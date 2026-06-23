@@ -124,8 +124,21 @@ public final class HardForkApplyTxErrCodec {
         return Optional.empty(); // empty failure list
       }
       r.readArrayHeader(); // ConwayLedgerPredFailure  [ledgerTag, …]
-      if (r.readUInt() != 1) {
-        return Optional.empty(); // only ConwayUtxowFailure (tag 1) is modelled
+      long ledgerTag = r.readUInt();
+      if (ledgerTag == 3) { // ConwayGovFailure → ConwayGovPredFailure  [govTag, …]
+        long govLen = r.readArrayHeader();
+        long govTag = r.readUInt();
+        if (govTag == 4
+            && govLen == 3) { // ProposalDepositIncorrect [4, provided, required] (ToGroup)
+          long provided = r.readUInt();
+          long required = r.readUInt();
+          return Optional.of(
+              new ConwayApplyTxErr.GovernanceProposalDepositMismatch(provided, required));
+        }
+        return Optional.empty(); // other GOV failures not yet modelled
+      }
+      if (ledgerTag != 1) {
+        return Optional.empty(); // ConwayCertsFailure(2) + direct LEDGER failures not yet modelled
       }
       long utxowLen = r.readArrayHeader(); // ConwayUtxowPredFailure  [utxowTag, …]
       long utxowTag = r.readUInt();
@@ -343,6 +356,13 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(3).writeUInt(14);
         writeExUnits(w, e.maxMem(), e.maxSteps()); // expected = max (first)
         writeExUnits(w, e.providedMem(), e.providedSteps()); // supplied = provided (second)
+      }
+      case ConwayApplyTxErr.GovernanceProposalDepositMismatch g -> {
+        // ConwayLedgerPredFailure.ConwayGovFailure(3) →
+        // ConwayGovPredFailure.ProposalDepositIncorrect
+        // (GOV Sum 4) !> ToGroup mm (no swap) → [provided(supplied), required(expected)].
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(3).writeUInt(4).writeUInt(g.provided()).writeUInt(g.required());
       }
       case ConwayApplyTxErr.WrongNetwork wn -> {
         beginConwayUtxoFailure(w);

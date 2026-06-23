@@ -438,6 +438,15 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3124, "The transaction references addresses from a different network.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.GovernanceProposalDepositMismatch f) {
+      String data =
+          Json.obj()
+              .raw("providedDeposit", ada(f.provided()))
+              .raw("expectedDeposit", ada(f.required()))
+              .build();
+      return new JsonRpcError(
+          3155, "The governance proposal deposit does not match the required amount.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

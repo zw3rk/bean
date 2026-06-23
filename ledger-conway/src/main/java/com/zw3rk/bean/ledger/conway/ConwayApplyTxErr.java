@@ -58,7 +58,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ValueNotConserved,
         ConwayApplyTxErr.NonAdaCollateral,
         ConwayApplyTxErr.ExecutionUnitsTooLarge,
-        ConwayApplyTxErr.WrongNetwork {
+        ConwayApplyTxErr.WrongNetwork,
+        ConwayApplyTxErr.GovernanceProposalDepositMismatch {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -276,6 +277,16 @@ public sealed interface ConwayApplyTxErr
       addresses = copyHashes(addresses);
     }
   }
+
+  /**
+   * {@code ConwayGovPredFailure.ProposalDepositIncorrect} (LEDGER {@code ConwayGovFailure}=3 → GOV
+   * Sum 4) — a governance proposal's deposit does not match the protocol-required amount. A {@code
+   * Mismatch RelEQ Coin} encoded {@code ToGroup} (no swap) → {@code [provided, required]}. Maps to
+   * 3155 {@code {providedDeposit, expectedDeposit}} (both {@code Value<AdaOnly>}). The first
+   * LEDGER- level (non-UTXOW) failure bean decodes — entry point for the GOV sub-tree.
+   */
+  record GovernanceProposalDepositMismatch(long provided, long required)
+      implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

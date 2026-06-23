@@ -321,6 +321,14 @@ final class OgmiosConformanceTest {
         HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.WrongNetwork(1, List.of(addrA))));
   }
 
+  @Test
+  void submitTransactionReject_govProposalDepositMismatch_conformsToSchema() {
+    // GOV sub-tree entry: ConwayGovFailure(3) → ProposalDepositIncorrect(4) → 3155.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.GovernanceProposalDepositMismatch(500_000, 1_000_000)));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];
