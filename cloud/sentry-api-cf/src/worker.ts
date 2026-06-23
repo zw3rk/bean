@@ -98,11 +98,16 @@ async function handle(req: Request, env: Env): Promise<Response> {
         return json(
           await query(
             env,
-            `SELECT network, fork_anchor, role, branch_tip, length_blocks, tip_slot
+            // Dedup the ReplacingMergeTree (the forktracker full-reloads it) by branch identity, and
+            // prefer real short reorgs over sparse-capture artifacts (length_blocks <= 12).
+            `SELECT network, fork_anchor, role, branch_tip,
+                    max(length_blocks) AS length_blocks, max(tip_slot) AS tip_slot
              FROM sentry.fork_branch
              WHERE fork_anchor IN (
-               SELECT fork_anchor FROM sentry.fork_branch GROUP BY fork_anchor
+               SELECT fork_anchor FROM sentry.fork_branch
+               GROUP BY fork_anchor HAVING max(length_blocks) <= 12
                ORDER BY max(tip_slot) DESC LIMIT 8)
+             GROUP BY network, fork_anchor, role, branch_tip
              ORDER BY tip_slot DESC, role`,
           ),
         );
