@@ -615,6 +615,15 @@ final class OgmiosRpc {
           "The stake-credential registration deposit does not match the required amount.",
           data);
     }
+    if (decoded instanceof ConwayApplyTxErr.TreasuryValueMismatch f) {
+      String data =
+          Json.obj()
+              .raw("computedWithdrawal", ada(f.computed()))
+              .raw("providedWithdrawal", ada(f.provided()))
+              .build();
+      return new JsonRpcError(
+          3158, "The declared current-treasury value does not match the ledger's.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.ZeroTreasuryWithdrawals) {
       return new JsonRpcError(
           3168, "Some proposals contain empty (pointless) treasury withdrawals.");

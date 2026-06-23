@@ -89,7 +89,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ProposalNetworkMismatch,
         ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch,
         ConwayApplyTxErr.ZeroTreasuryWithdrawals,
-        ConwayApplyTxErr.DisallowedProposalDuringBootstrap {
+        ConwayApplyTxErr.DisallowedProposalDuringBootstrap,
+        ConwayApplyTxErr.TreasuryValueMismatch {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -618,6 +619,15 @@ public sealed interface ConwayApplyTxErr
    * which needs no data; the (complex) {@code ProposalProcedure} arg is not read.
    */
   record DisallowedProposalDuringBootstrap() implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayLedgerPredFailure.ConwayTreasuryValueMismatch} (LEDGER Sum 5) — the transaction's
+   * declared current-treasury value does not match the ledger's. A {@code Mismatch Coin} encoded
+   * {@code ToGroup (swapMismatch mm)} (swaps, like {@code FeeTooSmall}) → wire {@code [computed,
+   * provided]}. Maps to 3158 {@code {computedWithdrawal, providedWithdrawal}} (the sole treasury
+   * mismatch code).
+   */
+  record TreasuryValueMismatch(long computed, long provided) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

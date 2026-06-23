@@ -198,6 +198,12 @@ public final class HardForkApplyTxErrCodec {
         long max = r.readUInt();
         return Optional.of(new ConwayApplyTxErr.RefScriptsSizeTooBig(measured, max));
       }
+      if (ledgerTag
+          == 5) { // ConwayTreasuryValueMismatch [5, computed, provided] (swapped Mismatch)
+        long computed = r.readUInt();
+        long provided = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.TreasuryValueMismatch(computed, provided));
+      }
       if (ledgerTag == 2) { // ConwayCertsFailure → CertFailure(1) → ConwayCertPredFailure[certTag]
         r.readArrayHeader();
         if (r.readUInt() != 1) {
@@ -677,6 +683,10 @@ public final class HardForkApplyTxErrCodec {
           // ConwayTxRefScriptsSizeTooBig (LEDGER Sum 6) !> ToGroup mm (no swap) → [6, measured,
           // max].
           w.writeArrayHeader(3).writeUInt(6).writeUInt(rs.measured()).writeUInt(rs.max());
+      case ConwayApplyTxErr.TreasuryValueMismatch tv ->
+          // ConwayTreasuryValueMismatch (LEDGER Sum 5) !> ToGroup(swapMismatch) → [5, computed,
+          // prov].
+          w.writeArrayHeader(3).writeUInt(5).writeUInt(tv.computed()).writeUInt(tv.provided());
       case ConwayApplyTxErr.OutputTooBig o -> {
         beginConwayUtxoFailure(w);
         // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]; each TxOut a Babbage map

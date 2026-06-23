@@ -363,6 +363,14 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_treasuryValueMismatch_conformsToSchema() {
+    // LEDGER ConwayTreasuryValueMismatch(5): swapped Mismatch Coin → 3158.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.TreasuryValueMismatch(50_000_000, 49_000_000)));
+  }
+
+  @Test
   void submitTransactionReject_noDataGovFailures_conformToSchema() {
     // No-data GOV codes: ZeroTreasuryWithdrawals(15)→3168,
     // DisallowedProposalDuringBootstrap(12)→3165.
