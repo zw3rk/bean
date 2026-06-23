@@ -12,12 +12,27 @@ title: "Ogmios endpoint conformance review — bean-index HTTP + WebSocket vs og
     `Block<Praos>` (`OgmiosBlock.render` re-parses the Conway header_body), with a conformant
     `Tip{slot,id,height}` (`OgmiosBlock.tipOf`). `transactions` is omitted (Ogmios marks it
     non-required). Verified: a real Conway block → schema-valid `NextBlockResponse`.
-  - **ApplyTxErr decoder (T1.9) — framework + 5 common variants done; complex long tail open.**
-    `decodeFirst` branches the whole Conway predicate-failure tree; typed + schema-verified:
-    `FeeTooSmall`→3122, `BadInputsUtxo`→3117, `InputSetEmpty`→3121, `MaxTxSize`→3119,
-    `InvalidMetadata`→3108 (the most common node rejections, authoritative `Sum` tags from
-    cardano-ledger). The remaining ~65 variants carry complex args (multi-asset `Value`, witness
-    `NonEmpty` sets, scripts, governance) and fall back to `-32000` + raw reason.
+  - **ApplyTxErr decoder (T1.9) — 24 variants typed (whole UTXO+UTXOW tree) + a proven scope
+    boundary.** `decodeFirst` branches the full Conway predicate-failure tree (LEDGER → UTXOW → UTXO,
+    plus the GOV sub-branch). Typed + round-trip + schema-verified (24): the entire UTXO+UTXOW
+    surface — `FeeTooSmall`/3122, `BadInputsUtxo`/3117, `InputSetEmpty`/3121, `MaxTxSize`/3119,
+    `OutsideValidityInterval`/3118, `InsufficientCollateral`/3128, `IncorrectTotalCollateral`/3135,
+    `OutsideForecast`/3130, `ValueNotConserved`/3123, `NonAdaCollateral`/3133, `NoCollateralInputs`/
+    3132, `ExecutionUnitsTooLarge`/3134, `WrongNetwork`/3124, `InvalidWitnesses`/3100,
+    `MissingSignatories`/3101, `MissingScripts`/3102, `FailingNativeScripts`/3103,
+    `ExtraneousScripts`/3104, `MissingMetadataHash`/3105, `MissingMetadata`/3106,
+    `ConflictingMetadataHash`/3107, `InvalidMetadata`/3108, `MalformedScripts`/3116 — plus the GOV
+    `GovernanceProposalDepositMismatch`/3155. A real **`MaxTxSize` wire-order bug** was caught + fixed
+    (`Regression_ogmios60_maxtxsize_mismatch_order`).
+    **Proven architectural boundary (by ledger-source inspection):** the full ~74-variant set is
+    **not** reconstructable from the raw `ApplyTxErr` — Ogmios enriches its `data` from the tx +
+    ledger state that a reject-reason decoder does not have. Confirmed: `ProposalCantFollow` carries a
+    `GovPurposeId` but 3162 wants two `ProtocolVersion`s; `InvalidGuardrailsScriptHash` carries one
+    `StrictMaybe ScriptHash` but 3163 wants two; `IncorrectDepositDELEG` carries a single `Coin` but
+    3151 wants `{expected, provided}`. Only failures whose ledger data equals the Ogmios data map
+    cleanly (e.g. `ProposalDepositIncorrect = Mismatch Coin`). The common-rejection surface is
+    complete; the remaining cert/gov surface is largely architecturally blocked, with a few
+    cleanly-mappable entity/output-list variants left. Unmodelled shapes fall back to `-32000` + raw.
 - **Date:** 2026-06-23
 - **Scope:** `bean-index`'s Ogmios-compatible JSON-RPC endpoint — `OgmiosRpc`,
   `OgmiosServer` (HTTP), `OgmiosWebSocketServer` + `WebSocketFraming` (WS). Backs
