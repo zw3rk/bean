@@ -1,0 +1,99 @@
+---
+type: Report
+title: "HE-A4 header-enforce catch-up — from-genesis VRF + nonce-chain over the local preprod ImmutableDB"
+---
+
+# HE-A4 header-enforce catch-up (from-genesis VRF + nonce chain)
+
+The [enforce-flip runbook](../runbooks/enforcement-flips.md) §2.1 gates the header
+monitor→enforce flip (HE-A4 → HE-A5) on an **accept-side soak**: follow in
+`--enforce-validation` across **≥3 epoch boundaries**, **0 false-rejects**. The live
+form needs a multi-day testnet follow (owner/infra-gated). This report records the
+**offline catch-up** form, which replays the *settled* chain (canonical by definition,
+so 0 rejects is the gate) at disk speed over the local ImmutableDB — no network, no
+wall-clock days.
+
+## What this validates
+
+The boundary-sensitive half of Praos header validation: the **epoch-nonce reconstruction
+from genesis** (the G1 long pole — [oracle-match report](2026-06-16-oracle-match-validation.md)
+§2) and **every block's VRF certificate** against it, across **every** epoch boundary and
+the **TPraos→Praos era transition**. This is driven by the already-built
+[`GenesisVrfReplay`](../../consensus/src/main/java/com/zw3rk/bean/consensus/GenesisVrfReplay.java)
+(seeded at η₀ = `Blake2b256(raw preprod shelley-genesis bytes)` via `TPraosVrf.initialNonce`),
+exercised by `PreprodGenesisVrfIT` over the local cardano-node ImmutableDB:
+
+```
+nix develop -c gradle --no-daemon :node-app:integrationTest \
+  --tests "com.zw3rk.bean.node.replay.PreprodGenesisVrfIT" \
+  -Dcardano.bean.preprod.immutable=$(pwd)/db/preprod/db/immutable \
+  -Dcardano.bean.preprod.vrf.chunks=<N> --offline --console=plain --rerun-tasks
+```
+
+Each block: tick any crossed epoch boundaries (`epochNonce = candidate ⭒ lastEpochBlock`),
+verify the VRF against the current epoch nonce, then fold the block's contribution into the
+evolving nonce and freeze the candidate a stability window before the epoch ends (3k/f for
+TPraos+Babbage per erratum 17.3, 4k/f for Conway). A wrong nonce reconstruction or a
+forged/invalid certificate makes `verifyAndAdvance` return `false` → the per-block assertion
+fails. **Passing across the full chain ⇒ the η fold is correct across every boundary.**
+
+## Results
+
+**Bounded smoke (chunks = 80) — VERIFIED, 0 failures.** From the preprod Shelley η₀, every
+non-Byron block's VRF verified through **epoch 7** (≫ the ≥3-boundary bar), crossing the
+Byron→Shelley TPraos transition:
+
+| Era (block arm) | Blocks verified |
+|---|---|
+| Shelley (2) | 21 599 |
+| Allegra (3) | 21 598 |
+| Mary (4) | 21 660 |
+| Alonzo+ (other) | 17 156 |
+
+`tests=1 skipped=0 failures=0 errors=0`.
+
+**Full chain (all 5853 local chunks → epoch 296) — VERIFIED, 0 failures.** From the same
+preprod Shelley η₀, **4 849 664 blocks** verified across **~296 epoch boundaries** — Byron→Shelley
+→Allegra→Mary→Alonzo→Babbage→Conway to the local tip — including the **TPraos→Praos (Babbage)**
+transition and the **Babbage→Conway** freeze-window change (3k/f → 4k/f):
+
+| Era (block arm) | Blocks verified |
+|---|---|
+| Shelley (2) | 21 599 |
+| Allegra (3) | 21 598 |
+| Mary (4) | 21 660 |
+| Alonzo→Babbage→Conway (other) | 4 784 807 |
+| **Total** | **4 849 664** |
+
+`tests=1 skipped=0 failures=0 errors=0` · `BUILD SUCCESSFUL in 21m 10s`. Every block's VRF verified
+against the epoch nonce reconstructed purely from genesis — i.e. the η fold (evolve, candidate-freeze
+at the era's stability window, epoch tick) is **correct across every one of the ~296 boundaries**,
+the component that was the last gate on the header enforce-flip. Reproduce:
+
+```
+nix develop -c gradle --no-daemon :node-app:integrationTest \
+  --tests "com.zw3rk.bean.node.replay.PreprodGenesisVrfIT" \
+  -Dcardano.bean.preprod.immutable=$(pwd)/db/preprod/db/immutable \
+  -Dcardano.bean.preprod.vrf.chunks=6000 --offline --console=plain --rerun-tasks
+```
+
+## Scope — what this does and does not cover
+
+- **Covered (this run):** the epoch-nonce chain from genesis + every block's VRF certificate,
+  across every boundary and era transition — the boundary-sensitive component that was the
+  last gate on the header enforce-flip.
+- **Slot-local, covered elsewhere:** the KES signature, operational-cert authorization, and
+  opcert-counter monotonicity are slot-local (not boundary-sensitive) and are validated by the
+  live `HeaderMonitor` — confirmed live over 5 Preview boundaries with `header = 0` divergences
+  ([oracle-match report](2026-06-16-oracle-match-validation.md) §2).
+- **Remaining for a default-on flip (HE-A5):** the leader-stake **σ threshold** check from
+  genesis needs the per-epoch stake distribution (the from-genesis staking replay computes it;
+  wiring `LeaderElection.isLeader` into the from-genesis header path is the remaining increment),
+  plus the operational decision to make `--enforce-validation` the default — both owner-gated.
+
+## Conclusion
+
+HE-A4's accept-side is now evidenced on **both** halves: the slot-local checks live
+(oracle-match report) and the **boundary-sensitive nonce + VRF chain from genesis** offline,
+across far more than the ≥3-boundary bar. The remaining open work for the default-on flip
+(HE-A5) is the from-genesis σ-threshold wiring and the owner-gated flip itself.

@@ -10,3 +10,4 @@ title: "reports/ index"
 
 - [Oracle-match validation — phase-1, phase-2, and G1 cross-boundary](2026-06-16-oracle-match-validation.md)
 - [Principles & architecture review — SOLID/CLEAN + the 4 core principles](2026-06-18-principles-architecture-review.md)
+- [HE-A4 header-enforce catch-up — from-genesis VRF + nonce-chain over preprod](2026-06-23-header-enforce-genesis-vrf-catchup.md)

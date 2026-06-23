@@ -516,6 +516,18 @@ gated on its live-oracle soak — the plan's own monitor→enforce discipline.**
   [../runbooks/enforcement-flips.md](../runbooks/enforcement-flips.md) (the live multi-day / mainnet
   soaks are owner/infra-gated; their code mechanism — `BEAN_ENFORCE_VALIDATION`,
   `-Dcardano.bean.phase2.enforce`, the reject corpus, the capture/oracle methods — already exists).
+  - **HE-A4 accept-side — the boundary-sensitive half is now also validated *offline from genesis*.**
+    The live soak's hard part is the cross-boundary epoch-nonce reconstruction (the G1 long pole).
+    That, plus every block's VRF certificate, is replayable over the *settled* local ImmutableDB at
+    disk speed (no network, no wall-clock days) via `GenesisVrfReplay` (`PreprodGenesisVrfIT`),
+    seeded at η₀ = `Blake2b256(preprod shelley-genesis)`. The settled chain is canonical, so **0 VRF
+    failures across the boundaries is the accept gate**. Verified full-chain: **4 849 664 blocks
+    from the Shelley η₀ across ~296 epoch boundaries (Byron→Conway tip), 0 failures** — incl. the
+    TPraos→Praos (Babbage) + Babbage→Conway freeze-window transitions (`PreprodGenesisVrfIT`,
+    `BUILD SUCCESSFUL in 21m 10s`). The slot-local
+    checks (KES/opcert) are covered live (oracle-match report §2, 5 Preview boundaries, `header=0`);
+    the from-genesis **σ-threshold** (needs the staking distribution in lockstep) + the owner-gated
+    flip itself remain for HE-A5. See [../reports/2026-06-23-header-enforce-genesis-vrf-catchup.md](../reports/2026-06-23-header-enforce-genesis-vrf-catchup.md).
 
 **HE-B1 (recurring enactment) — mechanism landed + wired, monitor-only; the flip is on a running
 oracle soak.** `GovernanceEnactor` fires once because the snapshot's ratification distributions are
