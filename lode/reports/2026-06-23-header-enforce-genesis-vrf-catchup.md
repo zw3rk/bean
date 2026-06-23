@@ -107,12 +107,16 @@ canonical chain is a false-reject to investigate.
   opcert-counter monotonicity are slot-local (not boundary-sensitive) and are validated by the
   live `HeaderMonitor` — confirmed live over 5 Preview boundaries with `header = 0` divergences
   ([oracle-match report](2026-06-16-oracle-match-validation.md) §2).
-- **Leader-stake σ threshold (#57) — decision core + overlay half landed.** `GenesisLeadership.leads`
-  composes the overlay schedule with the stake VRF lottery (with a per-epoch `d` overload); the
-  overlay half is validated over **4 320 real Preview d==1 blocks, 0 false-rejects**
-  (`PreviewGenesisLeadershipIT`). The remaining increment (3b) is the `d==0` stake-lottery window
-  (needs the from-genesis staking distribution in lockstep) + the `0<d<1` exact-rational overlay
-  split — substantial; the live soak below already validates σ-leadership in *enforce* mode.
+- **Leader-stake σ threshold (#57) — decision core + BOTH leadership branches validated against the
+  real chain.** `GenesisLeadership.leads` composes the overlay schedule with the stake VRF lottery
+  (with a per-epoch `d` overload). Validated over real settled blocks, 0 false-rejects:
+  - **overlay branch** — **4 320** real Preview `d==1` blocks (`PreviewGenesisLeadershipIT`);
+  - **stake-lottery branch** — **1 117** real preprod `d==0` blocks at epoch 296, σ from the
+    snapshot's leadership distribution (RATIFY-cert-proven from-genesis), 0 issuers absent
+    (`PreprodSnapshotLeadershipIT`).
+  The only remaining piece is the `0<d<1` exact-rational overlay split (the BFT-overlay
+  decentralisation-transition era — the lowest-value historical edge); the live soak below already
+  validates σ-leadership in *enforce* mode for the modern `d==0` chain.
 - **Remaining for a default-on flip (HE-A5):** the live enforce-mode soak (below) crossing ≥3
   boundaries, plus the operational decision to make `--enforce-validation` the default — owner-gated.
 
