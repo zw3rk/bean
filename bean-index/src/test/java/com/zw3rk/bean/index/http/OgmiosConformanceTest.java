@@ -385,6 +385,13 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_missingCostModels_conformsToSchema() {
+    // UTXOS CollectErrors→NoCostModel(2) → 3115 {missingCostModels:[Language]}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.MissingCostModels(List.of(2, 0))));
+  }
+
+  @Test
   void submitTransactionReject_missingRedeemers_conformsToSchema() {
     // UTXOW MissingRedeemers(10): NonEmpty (PlutusPurpose AsItem=spend, ScriptHash) → 3109.
     assertRejectConforms(

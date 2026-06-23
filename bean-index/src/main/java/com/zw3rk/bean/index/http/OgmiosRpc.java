@@ -468,6 +468,15 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3113, "The script-integrity hash does not match the computed one.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.MissingCostModels f) {
+      Json.Arr langs = Json.arr();
+      for (int lang : f.languages()) {
+        langs.str(plutusLanguage(lang));
+      }
+      String data = Json.obj().raw("missingCostModels", langs.build()).build();
+      return new JsonRpcError(
+          3115, "No cost model is available for some Plutus script languages.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.MissingRedeemers f) {
       Json.Arr purposes = Json.arr();
       for (ConwayApplyTxErr.SpendRedeemer sr : f.redeemers()) {
@@ -878,6 +887,16 @@ final class OgmiosRpc {
   /** A nullable {@code Digest<Blake2b,256>}: the hex-string JSON, or {@code null} (StrictMaybe). */
   private static String hashOrNull(byte[] hash) {
     return hash == null ? "null" : Json.string(HEX.formatHex(hash));
+  }
+
+  /** The Ogmios {@code Language} enum for a Conway Plutus-language index (0=V1 … 3=V4). */
+  private static String plutusLanguage(int lang) {
+    return switch (lang) {
+      case 1 -> "plutus:v2";
+      case 2 -> "plutus:v3";
+      case 3 -> "plutus:v4";
+      default -> "plutus:v1"; // 0
+    };
   }
 
   /**

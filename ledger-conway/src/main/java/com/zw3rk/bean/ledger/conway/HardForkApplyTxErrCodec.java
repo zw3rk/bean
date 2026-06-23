@@ -376,6 +376,25 @@ public final class HardForkApplyTxErrCodec {
       // UtxoFailure (UTXOW Sum 0) → a specific ConwayUtxoPredFailure.
       long predLen = r.readArrayHeader(); // the specific ConwayUtxoPredFailure array
       long predTag = r.readUInt();
+      if (predTag == 0 && predLen == 2) { // UtxosFailure → ConwayUtxosPredFailure [utxosTag, …]
+        r.readArrayHeader();
+        if (r.readUInt() != 1) { // only CollectErrors(1) modelled
+          return Optional.empty();
+        }
+        long n = r.readArrayHeader(); // NonEmpty CollectError
+        List<Integer> langs = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // CollectError [tag, arg]
+          if (r.readUInt() == 2) { // NoCostModel → Language
+            langs.add((int) r.readUInt());
+          } else {
+            r.skipValue(); // other CollectError args (NoRedeemer/NoWitness/BadTranslation)
+          }
+        }
+        return langs.isEmpty()
+            ? Optional.empty()
+            : Optional.of(new ConwayApplyTxErr.MissingCostModels(langs));
+      }
       if (predTag == 5 && predLen == 3) { // FeeTooSmallUTxO [5, minFee, suppliedFee]
         long minFee = r.readUInt();
         long suppliedFee = r.readUInt();
@@ -558,6 +577,19 @@ public final class HardForkApplyTxErrCodec {
         // ConwayUtxowPredFailure.InvalidMetadata(8).
         w.writeArrayHeader(2).writeUInt(1);
         w.writeArrayHeader(1).writeUInt(8);
+      }
+      case ConwayApplyTxErr.MissingCostModels mcm -> {
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
+        w.writeArrayHeader(2).writeUInt(0); // UtxoFailure
+        w.writeArrayHeader(2).writeUInt(0); // UtxosFailure
+        w.writeArrayHeader(2).writeUInt(1); // CollectErrors [1, NonEmpty CollectError]
+        boolean indef = beginColl(w, mcm.languages().size());
+        for (int lang : mcm.languages()) {
+          w.writeArrayHeader(2)
+              .writeUInt(2)
+              .writeUInt(lang); // CollectError [2=NoCostModel, Language]
+        }
+        endColl(w, indef);
       }
       case ConwayApplyTxErr.MissingRedeemers mr -> {
         w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure

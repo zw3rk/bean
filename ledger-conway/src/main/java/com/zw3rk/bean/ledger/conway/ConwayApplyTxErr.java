@@ -100,7 +100,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ScriptIntegrityHashMismatch,
         ConwayApplyTxErr.ScriptsNotPaidUtxo,
         ConwayApplyTxErr.MissingRedeemers,
-        ConwayApplyTxErr.InvalidPrevGovActionId {
+        ConwayApplyTxErr.InvalidPrevGovActionId,
+        ConwayApplyTxErr.MissingCostModels {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -773,6 +774,19 @@ public sealed interface ConwayApplyTxErr
       implements ConwayApplyTxErr {
     public InvalidPrevGovActionId {
       anchorHash = anchorHash.clone();
+    }
+  }
+
+  /**
+   * {@code CollectError.NoCostModel} — Plutus scripts run but no cost model is available for their
+   * language. Nested UTXOW(1) → UtxoFailure(0) → UtxosFailure(0) → CollectErrors(1) → {@code
+   * NoCostModel(2) Language}; the decoder collects the {@code NoCostModel} languages and skips the
+   * other {@code CollectError}s. {@code languages}: 0=PlutusV1 … 3=PlutusV4. Maps to 3115 {@code
+   * {missingCostModels}}.
+   */
+  record MissingCostModels(List<Integer> languages) implements ConwayApplyTxErr {
+    public MissingCostModels {
+      languages = List.copyOf(languages);
     }
   }
 
