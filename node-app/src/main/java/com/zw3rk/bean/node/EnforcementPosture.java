@@ -72,10 +72,14 @@ public final class EnforcementPosture {
         .append('\n');
     b.append(" phase-1  : follow ").append(phase1Follow).append("  |  mempool enforce\n");
     b.append(" phase-2  : follow MONITOR-only (trusts is_valid)  |  mempool enforce\n");
-    if (!enforce) {
+    if (enforce) {
       b.append(
-          " note     : follow validates and LOGS divergences; it does not reject. Set"
-              + " BEAN_ENFORCE_VALIDATION=1 to reject (header + phase-1).\n");
+          " note     : header + phase-1 enforce is DEFAULT-ON (rejects divergences). Kill-switch:"
+              + " BEAN_ENFORCE_VALIDATION=0 or --monitor reverts to monitor mode.\n");
+    } else {
+      b.append(
+          " note     : MONITOR mode — the BEAN_ENFORCE_VALIDATION=0/--monitor kill-switch is engaged;"
+              + " follow validates and LOGS divergences but does not reject. Enforce is the default.\n");
     }
     b.append("═════════════════════════════════════════════════════════════════");
     return b.toString();

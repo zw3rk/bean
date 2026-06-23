@@ -60,11 +60,17 @@ public record NodeConfig(
     // from the live η + σ the producer forges with) to an iCalendar file, refreshed each epoch.
     // Requires --producer + --ledger-peers (the live next-epoch η source). null ⇒ off.
     Path leadershipIcal = null;
-    // CONS-2 enforce flip: when set, the phase-1 block monitor REJECTS a followed block whose
-    // transactions bean's phase-1 (incl. the TX-8/9/10 + GOV checks) would reject, instead of only
-    // logging the divergence. OFF by default — gate it on a divergence-clean soak (see
-    // BlockValidator). Settable via --enforce-validation or BEAN_ENFORCE_VALIDATION=1.
-    boolean enforceValidation = isEnvTrue(System.getenv("BEAN_ENFORCE_VALIDATION"));
+    // HE-A5 + HE-B6 enforce flip (2026-06-23): header + phase-1 enforce is now DEFAULT-ON. The
+    // HeaderMonitor and the phase-1 block monitor REJECT a followed header/block bean's validation
+    // would reject (single-peer halts-and-alerts; multi-peer de-peers — §4 of the runbook), rather
+    // than only logging the divergence. Gated on: the synthetic enforce soak (SyntheticEnforceSoakIT
+    // — production HeaderMonitor in enforce mode over settled boundaries + injected duplicate
+    // re-delivery, 0 false-rejects), the from-genesis VRF + nonce chain (GenesisVrfReplay, all
+    // boundaries), the G1 idempotency regression, and the live oracle-match enforce soaks (Preprod
+    // e293→tip incl. PV10→PV11, Preview e1325→tip, 0 real rejects). See
+    // lode/runbooks/enforcement-flips.md. KILL-SWITCH: BEAN_ENFORCE_VALIDATION=0 (or --monitor)
+    // reverts to monitor mode.
+    boolean enforceValidation = !isEnvFalse(System.getenv("BEAN_ENFORCE_VALIDATION"));
     // --peers host:port,host:port (experimental): follow MULTIPLE peers and run bean's own Praos
     // fork choice across their candidate chains (MultiPeerFollower) instead of trusting one peer
     // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot (the
@@ -156,6 +162,7 @@ public record NodeConfig(
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
+        case "--monitor", "--no-enforce-validation" -> enforceValidation = false; // kill-switch
         case "--peers" -> peers = List.of(args[++i].split(","));
         case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
         case "--insecure-snapshot" -> insecureSnapshot = true;
@@ -207,6 +214,12 @@ public record NodeConfig(
   static boolean isEnvTrue(String value) {
     return value != null
         && (value.equals("1") || value.equalsIgnoreCase("true") || value.equalsIgnoreCase("yes"));
+  }
+
+  /** A "0"/"false"/"no" env value — the explicit kill-switch for a default-on flag. */
+  static boolean isEnvFalse(String value) {
+    return value != null
+        && (value.equals("0") || value.equalsIgnoreCase("false") || value.equalsIgnoreCase("no"));
   }
 
   /** Parse an integer env value, falling back to {@code dflt} when unset/blank/malformed. */

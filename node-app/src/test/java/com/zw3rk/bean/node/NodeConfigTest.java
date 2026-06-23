@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /** {@link NodeConfig} CLI parsing — the producer spin-to-boundary flags (#71). */
@@ -70,5 +71,46 @@ final class NodeConfigTest {
   void lsmUtxoDefaultsOffAndParses() {
     assertFalse(NodeConfig.parse(new String[] {}).lsmUtxo(), "off by default (gated cutover)");
     assertTrue(NodeConfig.parse(new String[] {"--lsm-utxo"}).lsmUtxo(), "--lsm-utxo selects it");
+  }
+
+  @Test
+  void enforceIsNowDefaultOn() {
+    // HE-A5 + HE-B6 flip: header + phase-1 enforce is the default (was OFF). Assumes the kill-switch
+    // env var is unset, as in CI — skip rather than mis-assert if an operator has it set locally.
+    Assumptions.assumeTrue(
+        System.getenv("BEAN_ENFORCE_VALIDATION") == null,
+        "BEAN_ENFORCE_VALIDATION is set in this environment; skipping the default-on assertion");
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertTrue(c.enforceValidation(), "header + phase-1 enforce is default-on after the flip");
+  }
+
+  @Test
+  void monitorFlagIsTheKillSwitch() {
+    // --monitor (and its alias) reverts a default-on node to monitor mode — the always-available
+    // kill-switch the runbook (HE-A5/HE-E3) requires.
+    assertFalse(
+        NodeConfig.parse(new String[] {"--monitor"}).enforceValidation(),
+        "--monitor reverts to monitor mode");
+    assertFalse(
+        NodeConfig.parse(new String[] {"--no-enforce-validation"}).enforceValidation(),
+        "--no-enforce-validation is the alias kill-switch");
+  }
+
+  @Test
+  void explicitEnforceFlagStillForcesOn() {
+    assertTrue(
+        NodeConfig.parse(new String[] {"--enforce-validation"}).enforceValidation(),
+        "--enforce-validation still forces enforce on (redundant but explicit)");
+  }
+
+  @Test
+  void isEnvFalseRecognisesTheKillSwitchValues() {
+    assertTrue(NodeConfig.isEnvFalse("0"));
+    assertTrue(NodeConfig.isEnvFalse("false"));
+    assertTrue(NodeConfig.isEnvFalse("FALSE"));
+    assertTrue(NodeConfig.isEnvFalse("no"));
+    assertFalse(NodeConfig.isEnvFalse("1"));
+    assertFalse(NodeConfig.isEnvFalse("true"));
+    assertFalse(NodeConfig.isEnvFalse(null));
   }
 }
