@@ -370,6 +370,12 @@ final class OgmiosConformanceTest {
     assertRejectConforms(
         HardForkApplyTxErrCodec.encode(
             new ConwayApplyTxErr.StakePoolCostTooLow(170_000_000, 340_000_000)));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(500, 600, 518)));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.PoolMetadataHashTooBig(hash(28, 0x62), 512)));
   }
 
   @Test

@@ -630,6 +630,27 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3143, "The stake pool's declared cost is below the protocol minimum.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.StakePoolRetirementWrongEpoch f) {
+      String data =
+          Json.obj()
+              .num("currentEpoch", f.currentEpoch())
+              .num("declaredEpoch", f.declaredEpoch())
+              .num("firstInvalidEpoch", f.firstInvalidEpoch())
+              .build();
+      return new JsonRpcError(
+          3142, "The stake pool retirement names an epoch outside the valid window.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.PoolMetadataHashTooBig f) {
+      String data =
+          Json.obj()
+              .raw(
+                  "infringingStakePool",
+                  Json.obj().str("id", Bech32.encode("pool", f.poolKeyHash())).build())
+              .raw("computedMetadataHashSize", numberOfBytes(f.computedSize()))
+              .build();
+      return new JsonRpcError(
+          3144, "The stake pool's metadata hash exceeds the maximum size.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.RefScriptsSizeTooBig f) {
       String data =
           Json.obj()

@@ -81,7 +81,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.DelegateeStakePoolNotRegistered,
         ConwayApplyTxErr.DelegDepositMismatch,
         ConwayApplyTxErr.PoolNotRegistered,
-        ConwayApplyTxErr.StakePoolCostTooLow {
+        ConwayApplyTxErr.StakePoolCostTooLow,
+        ConwayApplyTxErr.StakePoolRetirementWrongEpoch,
+        ConwayApplyTxErr.PoolMetadataHashTooBig {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -533,6 +535,26 @@ public sealed interface ConwayApplyTxErr
    * to 3143 {@code {declaredStakePoolCost, minimumStakePoolCost}}.
    */
   record StakePoolCostTooLow(long declared, long minimum) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code StakePoolRetirementWrongEpochPOOL} (POOL Sum 1) — a pool retirement names an epoch
+   * outside the valid window. Two coupled {@code Mismatch}es over the declared epoch; the wire
+   * carries {@code [currentEpoch, declaredEpoch, firstInvalidEpoch]} (gtExpected, ltSupplied,
+   * ltExpected). Maps to 3142 {@code {currentEpoch, declaredEpoch, firstInvalidEpoch}}.
+   */
+  record StakePoolRetirementWrongEpoch(
+      long currentEpoch, long declaredEpoch, long firstInvalidEpoch) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code PoolMedataHashTooBig} (POOL Sum 5) — a pool's metadata hash exceeds the allowed size.
+   * Carries the pool's 28-byte key hash and the computed size. Maps to 3144 {@code
+   * {infringingStakePool, computedMetadataHashSize}}.
+   */
+  record PoolMetadataHashTooBig(byte[] poolKeyHash, long computedSize) implements ConwayApplyTxErr {
+    public PoolMetadataHashTooBig {
+      poolKeyHash = poolKeyHash.clone();
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

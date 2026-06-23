@@ -202,6 +202,20 @@ public final class HardForkApplyTxErrCodec {
             long minimum = r.readUInt();
             return Optional.of(new ConwayApplyTxErr.StakePoolCostTooLow(declared, minimum));
           }
+          if (poolTag == 1
+              && poolLen == 4) { // StakePoolRetirementWrongEpochPOOL [1, cur, decl, inv]
+            long currentEpoch = r.readUInt();
+            long declaredEpoch = r.readUInt();
+            long firstInvalidEpoch = r.readUInt();
+            return Optional.of(
+                new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(
+                    currentEpoch, declaredEpoch, firstInvalidEpoch));
+          }
+          if (poolTag == 5 && poolLen == 3) { // PoolMedataHashTooBig [5, poolKeyHash, size]
+            byte[] poolKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            long size = r.readUInt();
+            return Optional.of(new ConwayApplyTxErr.PoolMetadataHashTooBig(poolKeyHash, size));
+          }
           return Optional.empty();
         }
         if (certTag == 3) { // GovCertFailure → ConwayGovCertPredFailure [govcertTag, …]
@@ -520,6 +534,22 @@ public final class HardForkApplyTxErrCodec {
       case ConwayApplyTxErr.StakePoolCostTooLow sct -> {
         beginPoolFailure(w);
         w.writeArrayHeader(3).writeUInt(3).writeUInt(sct.declared()).writeUInt(sct.minimum());
+      }
+      case ConwayApplyTxErr.StakePoolRetirementWrongEpoch re -> {
+        beginPoolFailure(w);
+        // [1, gtExpected=current, ltSupplied=declared, ltExpected=firstInvalid].
+        w.writeArrayHeader(4)
+            .writeUInt(1)
+            .writeUInt(re.currentEpoch())
+            .writeUInt(re.declaredEpoch())
+            .writeUInt(re.firstInvalidEpoch());
+      }
+      case ConwayApplyTxErr.PoolMetadataHashTooBig mh -> {
+        beginPoolFailure(w);
+        w.writeArrayHeader(3)
+            .writeUInt(5)
+            .writeBytes(mh.poolKeyHash())
+            .writeUInt(mh.computedSize());
       }
       case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeGovCertCred(w, 0, dar.drep());
       case ConwayApplyTxErr.DRepNotRegistered dnr -> writeGovCertCred(w, 1, dnr.drep());
