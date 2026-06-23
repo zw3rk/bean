@@ -19,8 +19,8 @@ package com.zw3rk.bean.index.http;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -46,7 +46,9 @@ final class OgmiosServerTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
     server = new OgmiosServer(index);
     base = "http://127.0.0.1:" + server.start(0);
     client = HttpClient.newHttpClient();
@@ -88,8 +90,23 @@ final class OgmiosServerTest {
 
   @Test
   void unknownMethodReturnsJsonRpcError() throws Exception {
-    String r = post("{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/rewardAccountSummaries\",\"id\":3}");
+    String r =
+        post(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/rewardAccountSummaries\",\"id\":3}");
     assertTrue(r.contains("-32601"), r);
     assertTrue(r.contains("\"error\""));
+  }
+
+  @Test
+  void getHealthReturnsHealthJson_notAParseError() throws Exception {
+    // H9: GET /health is a real health document, not the JSON-RPC parser's -32700.
+    String r =
+        client
+            .send(
+                HttpRequest.newBuilder(URI.create(base + "/health")).GET().build(),
+                HttpResponse.BodyHandlers.ofString())
+            .body();
+    assertTrue(r.contains("connectionStatus"), r);
+    assertTrue(!r.contains("parse error"), "must not be a JSON-RPC parse error: " + r);
   }
 }

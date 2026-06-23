@@ -16,10 +16,14 @@
  */
 package com.zw3rk.bean.index.http;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
@@ -117,5 +121,30 @@ final class OgmiosConformanceTest {
             + HEX.formatHex(minimalTx())
             + "\"}},\"id\":8}";
     OgmiosSchema.assertConforms("SubmitTransactionResponse", rpc.handleRequest(body));
+  }
+
+  @Test
+  void queryLedgerStateUtxoByOutputReferences_conformsToSchema() {
+    InMemoryIndex index = indexWithBlock();
+    Match m = index.matchesByAddress(addrA).get(0); // the 1 ADA output
+    OgmiosRpc rpc = new OgmiosRpc(index, null, null);
+    String body =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/utxo\",\"params\":{\"outputReferences\":[{\"transaction\":{\"id\":\""
+            + m.ref().txIdHex()
+            + "\"},\"index\":"
+            + m.ref().index()
+            + "}]},\"id\":4}";
+    OgmiosSchema.assertConforms("QueryLedgerStateUtxoResponse", rpc.handleRequest(body));
+  }
+
+  @Test
+  void queryLedgerStateUtxoWholeSet_returnsExplicitError_notEmptyArray() {
+    // H4: an unsupported whole-UTxO query must error, never silently return [] ("the UTxO is
+    // empty").
+    OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, null);
+    String r =
+        rpc.handleRequest("{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/utxo\",\"id\":9}");
+    assertTrue(r.contains("\"error\"") && r.contains("-32601"), r);
+    assertFalse(r.contains("\"result\":[]"), "must not masquerade as an empty UTxO: " + r);
   }
 }

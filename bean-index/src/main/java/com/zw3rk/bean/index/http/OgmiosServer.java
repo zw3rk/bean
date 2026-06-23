@@ -72,8 +72,25 @@ public final class OgmiosServer implements AutoCloseable {
   }
 
   private void handle(HttpExchange ex) throws IOException {
+    // Real Ogmios serves a health document at GET /health (k8s probes / monitoring hit it). Answer
+    // it instead of feeding it to the JSON-RPC parser (which used to return a -32700 parse error) —
+    // H9.
+    if ("GET".equalsIgnoreCase(ex.getRequestMethod())
+        && "/health".equals(ex.getRequestURI().getPath())) {
+      respond(ex, 200, health());
+      return;
+    }
     String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
     respond(ex, 200, rpc.handleRequest(body));
+  }
+
+  /** A minimal Ogmios-style health document: connection status + the last known chain tip. */
+  private String health() {
+    return Json.obj()
+        .str("connectionStatus", "connected")
+        .raw("lastKnownTip", rpc.tip())
+        .str("currentEra", "conway")
+        .build();
   }
 
   private static void respond(HttpExchange ex, int status, String body) throws IOException {

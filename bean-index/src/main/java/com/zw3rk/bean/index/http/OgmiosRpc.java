@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
@@ -151,8 +152,32 @@ final class OgmiosRpc {
           }
         }
       }
+      return arr.build();
     }
-    return arr.build();
+    if (params.get("outputReferences") instanceof List<?> refs) {
+      for (Object r : refs) {
+        if (r instanceof Map<?, ?> rm
+            && rm.get("transaction") instanceof Map<?, ?> txm
+            && txm.get("id") instanceof String txid
+            && rm.get("index") instanceof Number ix) {
+          final OutputRef ref;
+          try {
+            ref = new OutputRef(HEX.parseHex(txid), ix.longValue());
+          } catch (RuntimeException bad) {
+            throw new JsonRpcError(-32602, "invalid outputReference: " + bad.getMessage());
+          }
+          index.getMatch(ref).filter(Match::isUnspent).ifPresent(m -> arr.raw(utxoEntry(m)));
+        }
+      }
+      return arr.build();
+    }
+    // The whole-UTxO query (no params) is unbounded at chain scale; bean serves utxo by address or
+    // by output reference only. Fail explicitly rather than silently return [] — which a client
+    // reads as "the UTxO is empty" instead of "unsupported" (H4).
+    throw new JsonRpcError(
+        -32601,
+        "queryLedgerState/utxo: provide 'addresses' or 'outputReferences'; the whole-UTxO query is"
+            + " not served by bean-index");
   }
 
   private static String utxoEntry(Match m) {
