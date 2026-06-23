@@ -417,6 +417,18 @@ public final class HardForkApplyTxErrCodec {
         List<byte[]> addrs = readHashSet(r); // tag-258 + array of raw addresses
         return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
       }
+      if (predTag == 13 && predLen == 2) { // ScriptsNotPaidUTxO [13, UTxO map {TxIn: TxOut}]
+        long n = r.readMapHeader();
+        List<ConwayApplyTxErr.CollateralEntry> entries = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // TxIn [txId, index]
+          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          long ix = r.readUInt();
+          ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r); // TxOut
+          entries.add(new ConwayApplyTxErr.CollateralEntry(new Transaction.Input(txId, ix), out));
+        }
+        return Optional.of(new ConwayApplyTxErr.ScriptsNotPaidUtxo(entries));
+      }
       if (predTag == 18 && predLen == 3) { // TooManyCollateralInputs [18, maximum, counted]
         long maximum = r.readUInt();
         long counted = r.readUInt();
@@ -754,6 +766,16 @@ public final class HardForkApplyTxErrCodec {
           // ConwayTreasuryValueMismatch (LEDGER Sum 5) !> ToGroup(swapMismatch) → [5, computed,
           // prov].
           w.writeArrayHeader(3).writeUInt(5).writeUInt(tv.computed()).writeUInt(tv.provided());
+      case ConwayApplyTxErr.ScriptsNotPaidUtxo snp -> {
+        beginConwayUtxoFailure(w);
+        // ScriptsNotPaidUTxO [13, UTxO]; UTxO = CBOR map {TxIn: TxOut}.
+        w.writeArrayHeader(2).writeUInt(13);
+        w.writeMapHeader(snp.entries().size());
+        for (ConwayApplyTxErr.CollateralEntry e : snp.entries()) {
+          w.writeArrayHeader(2).writeBytes(e.input().txId()).writeUInt(e.input().index()); // TxIn
+          writeBabbageOutput(w, e.output()); // TxOut
+        }
+      }
       case ConwayApplyTxErr.TooManyCollateralInputs tmc -> {
         beginConwayUtxoFailure(w);
         // TooManyCollateralInputs (UTXO Sum 18, reversed Mismatch) → [18, maximum, counted].

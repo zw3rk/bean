@@ -363,6 +363,19 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_scriptsNotPaid_conformsToSchema() {
+    // UTXO ScriptsNotPaidUTxO(13): UTxO map → 3129 {unsuitableCollateralInputs}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ScriptsNotPaidUtxo(
+                List.of(
+                    new ConwayApplyTxErr.CollateralEntry(
+                        new Transaction.Input(hash(32, 0xC1), 0),
+                        new ConwayApplyTxErr.OutputTooBig.Output(
+                            addrA, 2_000_000, MultiAsset.EMPTY))))));
+  }
+
+  @Test
   void submitTransactionReject_scriptIntegrityHashMismatch_conformsToSchema() {
     // UTXOW PPViewHashesDontMatch(13): Mismatch StrictMaybe hash → 3113 (provided present, computed
     // null).

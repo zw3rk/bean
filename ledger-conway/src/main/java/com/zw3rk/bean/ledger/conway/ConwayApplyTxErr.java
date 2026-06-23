@@ -97,7 +97,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.TooManyCollateralInputs,
         ConwayApplyTxErr.BootstrapAddrAttrsTooBig,
         ConwayApplyTxErr.ExtraneousRedeemers,
-        ConwayApplyTxErr.ScriptIntegrityHashMismatch {
+        ConwayApplyTxErr.ScriptIntegrityHashMismatch,
+        ConwayApplyTxErr.ScriptsNotPaidUtxo {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -723,6 +724,20 @@ public sealed interface ConwayApplyTxErr
       computed = computed == null ? null : computed.clone();
     }
   }
+
+  /**
+   * {@code ScriptsNotPaidUTxO} (UTXO Sum 13) — collateral inputs that are locked by a script (so
+   * unsuitable as collateral). Carries a {@code UTxO} (a {@code Map TxIn TxOut}). Maps to 3129
+   * {@code {unsuitableCollateralInputs}} (the input references).
+   */
+  record ScriptsNotPaidUtxo(List<CollateralEntry> entries) implements ConwayApplyTxErr {
+    public ScriptsNotPaidUtxo {
+      entries = List.copyOf(entries);
+    }
+  }
+
+  /** One {@code UTxO} entry — a {@code TxIn} and its {@code TxOut}. */
+  record CollateralEntry(Transaction.Input input, OutputTooBig.Output output) {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

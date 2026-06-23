@@ -447,6 +447,18 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3155, "The governance proposal deposit does not match the required amount.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ScriptsNotPaidUtxo f) {
+      Json.Arr refs = Json.arr();
+      for (ConwayApplyTxErr.CollateralEntry e : f.entries()) {
+        refs.raw(
+            Json.obj()
+                .raw("transaction", Json.obj().str("id", HEX.formatHex(e.input().txId())).build())
+                .num("index", e.input().index())
+                .build());
+      }
+      String data = Json.obj().raw("unsuitableCollateralInputs", refs.build()).build();
+      return new JsonRpcError(3129, "Some collateral inputs are locked by a script.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.ScriptIntegrityHashMismatch f) {
       String data =
           Json.obj()
