@@ -25,15 +25,19 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.function.BiFunction;
+import java.util.function.IntFunction;
 
 /**
  * A Node-to-Node relay: it listens for inbound peers and serves each our chain. Per accepted
@@ -107,6 +111,24 @@ public final class RelayServer implements AutoCloseable {
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
   private volatile boolean running = true;
+
+  // #131: when set, advertise PeerSharingEnabled in our handshake AND serve the PeerSharing
+  // responder. Advertising makes peers willing to share OUR address (so more nodes discover and
+  // follow us → forged blocks reach more peers); the responder honours the advertisement (a peer
+  // that then queries us must get a reply, not a dead protocol). The source yields up to n of our
+  // PUBLIC peers — the caller MUST PS-1-filter it (never loopback / the reverse-SSH-tunnel
+  // address).
+  // null ⇒ peer-sharing off (advertise Disabled, no responder) — the prior behaviour.
+  private volatile IntFunction<List<PeerAddress>> peerSource;
+
+  /**
+   * #131: advertise PeerSharing + serve the responder, sharing up to {@code n} of {@code
+   * peerSource}'s peers. The caller is responsible for the PS-1 public-only filter on what it
+   * shares.
+   */
+  public void servePeerSharing(IntFunction<List<PeerAddress>> peerSource) {
+    this.peerSource = peerSource;
+  }
 
   /** Shorten the handshake read timeout (ms) — package-private, for tests. */
   void handshakeTimeoutMillis(int ms) {
@@ -239,8 +261,14 @@ public final class RelayServer implements AutoCloseable {
       mux.peerLabel("in " + socket.getRemoteSocketAddress());
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
+      // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else 0) —
+      // captured once here so the advertise and the responder agree for this connection.
+      final IntFunction<List<PeerAddress>> sharing = this.peerSource;
       HandshakeResult handshake =
-          HandshakeServer.respond(mux.responderChannel(MiniProtocolId.HANDSHAKE), networkMagic);
+          HandshakeServer.respond(
+              mux.responderChannel(MiniProtocolId.HANDSHAKE),
+              networkMagic,
+              sharing != null ? 1 : 0);
       if (handshake instanceof HandshakeResult.Accepted accepted) {
         // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
         // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
@@ -283,11 +311,24 @@ public final class RelayServer implements AutoCloseable {
                     new TxSubmission2Server(
                             liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2), txConsumer)
                         ::run);
+        // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
+        // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
+        Thread peerSharing =
+            sharing == null
+                ? null
+                : startResponder(
+                    liveMux,
+                    new PeerSharingServer(
+                            liveMux.responderChannel(MiniProtocolId.PEER_SHARING), sharing)
+                        ::run);
         chainSync.join(); // all return once any responder closes the mux (MUX-W2)
         blockFetch.join();
         keepAlive.join();
         if (txSubmission != null) {
           txSubmission.join();
+        }
+        if (peerSharing != null) {
+          peerSharing.join();
         }
         System.out.printf("📥 %s disconnected (was syncing our chain)%n", peer);
       } else if (handshake instanceof HandshakeResult.Refused refused) {

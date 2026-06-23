@@ -119,6 +119,30 @@ public final class FullNodeMain {
   }
 
   /**
+   * #131: parse a governor {@code host:port} (a RESOLVED ledger-peer IP — v4 or v6) into a {@link
+   * com.zw3rk.bean.network.protocols.peersharing.PeerAddress}, or {@code null} if
+   * unparseable. {@code getByName} on an IP literal does NOT do DNS, so the peer-sharing query path
+   * never blocks.
+   */
+  private static com.zw3rk.bean.network.protocols.peersharing.PeerAddress parsePeerAddress(
+      String hostPort) {
+    int c = hostPort.lastIndexOf(':');
+    if (c <= 0) {
+      return null;
+    }
+    String host = hostPort.substring(0, c);
+    if (host.startsWith("[") && host.endsWith("]")) {
+      host = host.substring(1, host.length() - 1);
+    }
+    try {
+      return com.zw3rk.bean.network.protocols.peersharing.PeerAddress.of(
+          java.net.InetAddress.getByName(host), Integer.parseInt(hostPort.substring(c + 1)));
+    } catch (RuntimeException | java.net.UnknownHostException e) {
+      return null; // unparseable / non-literal host → skip (never shared)
+    }
+  }
+
+  /**
    * The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
    * the UTxO-HD tables path. All null when no {@code --snapshot} was given.
    */
@@ -583,6 +607,34 @@ public final class FullNodeMain {
               ? null
               : com.zw3rk.bean.node.p2p.StickyPeers.wrap(
                   ledgerPeerSupplier, ledgerPeerTarget, 0.25, peerServedAt, stickyHotWindowMillis);
+
+      // #131: advertise PeerSharingEnabled + serve the responder on the inbound relay, sharing up
+      // to
+      // n of our resolved public ledger peers (PS-1: never loopback / the reverse-SSH tunnel). This
+      // makes peers willing to share OUR address, so more nodes discover and follow us → our forged
+      // blocks reach more peers (the diffusion-reach lever; the outbound duplex advertises to
+      // match).
+      // Setter on the running relay (volatile) — new connections pick it up.
+      if (relay != null && dynamicPeers != null) {
+        final java.util.function.Supplier<List<String>> shareSrc = dynamicPeers;
+        relay.servePeerSharing(
+            n -> {
+              List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> out =
+                  new java.util.ArrayList<>();
+              for (String hp : shareSrc.get()) {
+                if (out.size() >= n) {
+                  break;
+                }
+                var pa = parsePeerAddress(hp);
+                if (pa != null
+                    && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter
+                        .isPublic(pa)) {
+                  out.add(pa);
+                }
+              }
+              return out;
+            });
+      }
 
       // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
       // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker

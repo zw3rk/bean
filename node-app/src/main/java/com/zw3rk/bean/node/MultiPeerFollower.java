@@ -131,7 +131,12 @@ public final class MultiPeerFollower {
               // declare InitiatorAndResponder — otherwise the relay is told we don't serve and
               // never
               // ChainSyncs our forged blocks back (the cause of 0 outbound pulls).
-              false);
+              false,
+              // #131: advertise PeerSharingEnabled so the peer is willing to SHARE our address with
+              // others — more nodes discover and follow us, so our forged blocks reach more peers
+              // (the diffusion-reach lever). The inbound RelayServer advertises + serves the
+              // responder to match.
+              1);
       if (!(handshake instanceof HandshakeResult.Accepted)) {
         mux.close();
         // #130: a wrong-network / version-data mismatch (e.g. a Preview-registered DNS relay that

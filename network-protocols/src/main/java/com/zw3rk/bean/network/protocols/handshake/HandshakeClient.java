@@ -88,6 +88,25 @@ public final class HandshakeClient {
   }
 
   /**
+   * #131: negotiate over the full range declaring both the diffusion mode ({@code initiatorOnly})
+   * and our {@code peerSharing} willingness — for the producer's duplex outbound connections, which
+   * are {@code initiatorOnly=false} (we serve our chain back) AND advertise {@code peerSharing=1}
+   * so peers will share our address (more nodes discover and follow us → our forged blocks reach
+   * more peers). The pure-initiator {@link #negotiateWithPeerSharing} can't express the duplex
+   * mode.
+   */
+  public static HandshakeResult negotiate(
+      MuxChannel handshakeChannel, long networkMagic, boolean initiatorOnly, int peerSharing) {
+    return negotiate(
+        handshakeChannel,
+        networkMagic,
+        Handshake.MIN_VERSION,
+        MAX_VERSION,
+        initiatorOnly,
+        peerSharing);
+  }
+
+  /**
    * N2N-7: a peer's {@code Accepted} must name a version we actually proposed and echo the network
    * magic we offered. A MITM or compromised relay that "accepts" an unproposed version (a downgrade
    * lever) or a different network magic (wrong network) must be rejected per the Ouroboros

@@ -87,6 +87,35 @@ final class HandshakeServerTest {
     assertEquals(HandshakeClient.MAX_VERSION, serverAccepted.version());
   }
 
+  /**
+   * #131: the producer's diffusion-reach path — the server (our inbound RelayServer) advertises
+   * {@code PeerSharingEnabled} via {@code respond(.., 1)}, and the duplex client (our outbound
+   * {@code tcpFactory}: InitiatorAndResponder + peerSharing) negotiates it via the new {@code
+   * negotiate(channel, magic, initiatorOnly, peerSharing)} overload. The client sees the server's
+   * {@code peerSharing=1} in the accepted v14 version data.
+   */
+  @Test
+  @Timeout(15)
+  void advertisesPeerSharingOnTheDuplexConnection() throws IOException, InterruptedException {
+    connect();
+    AtomicReference<HandshakeResult> serverResult = new AtomicReference<>();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    serverResult.set(
+                        HandshakeServer.respond(
+                            serverMux.responderChannel(MiniProtocolId.HANDSHAKE), MAGIC, 1)));
+    HandshakeResult clientResult =
+        HandshakeClient.negotiate(clientMux.channel(MiniProtocolId.HANDSHAKE), MAGIC, false, 1);
+    server.join();
+
+    HandshakeResult.Accepted accepted =
+        assertInstanceOf(HandshakeResult.Accepted.class, clientResult);
+    assertEquals(1, accepted.data().peerSharing(), "server advertised PeerSharingEnabled (v14)");
+    assertInstanceOf(HandshakeResult.Accepted.class, serverResult.get());
+  }
+
   @Test
   @Timeout(15)
   void refusesAMismatchedNetworkMagic() throws IOException, InterruptedException {
