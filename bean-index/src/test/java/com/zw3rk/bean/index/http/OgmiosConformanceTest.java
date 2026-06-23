@@ -305,6 +305,15 @@ final class OgmiosConformanceTest {
         HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.NonAdaCollateral(2_000_000, value)));
   }
 
+  @Test
+  void submitTransactionReject_executionUnitsTooLarge_conformsToSchema() {
+    // Mismatch ExUnits, swapped (ToGroup swapMismatch) → [14, max, provided]; each [memory, steps].
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ExecutionUnitsTooLarge(
+                14_000_000, 10_000_000_000L, 14_000_000, 10_000_000_000L)));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

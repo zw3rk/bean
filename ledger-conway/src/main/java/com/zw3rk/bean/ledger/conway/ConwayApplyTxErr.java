@@ -56,7 +56,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.IncorrectTotalCollateral,
         ConwayApplyTxErr.OutsideForecast,
         ConwayApplyTxErr.ValueNotConserved,
-        ConwayApplyTxErr.NonAdaCollateral {
+        ConwayApplyTxErr.NonAdaCollateral,
+        ConwayApplyTxErr.ExecutionUnitsTooLarge {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -252,6 +253,16 @@ public sealed interface ConwayApplyTxErr
    * {@code {unsuitableCollateralValue}}.
    */
   record NonAdaCollateral(long coin, MultiAsset assets) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ExUnitsTooBigUTxO} (UTXO Sum 14) — the tx's total Plutus execution units exceed the
+   * protocol maximum. A {@code Mismatch ExUnits} encoded {@code ToGroup (swapMismatch mm)}
+   * (swapped, like {@code FeeTooSmall}) → wire {@code [max, provided]}, each {@code ExUnits =
+   * [memory, steps]}. Maps to 3134 {@code {providedExecutionUnits, maximumExecutionUnits}} (each
+   * {@code {memory,cpu}}).
+   */
+  record ExecutionUnitsTooLarge(long providedMem, long providedSteps, long maxMem, long maxSteps)
+      implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

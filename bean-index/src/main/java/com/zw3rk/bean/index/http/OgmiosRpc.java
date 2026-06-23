@@ -415,6 +415,15 @@ final class OgmiosRpc {
               .build();
       return new JsonRpcError(3133, "The collateral contains non-ada assets.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ExecutionUnitsTooLarge f) {
+      String data =
+          Json.obj()
+              .raw("providedExecutionUnits", exUnits(f.providedMem(), f.providedSteps()))
+              .raw("maximumExecutionUnits", exUnits(f.maxMem(), f.maxSteps()))
+              .build();
+      return new JsonRpcError(
+          3134, "The transaction's execution units exceed the maximum allowed.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
@@ -451,6 +460,11 @@ final class OgmiosRpc {
   /** An Ogmios {@code NumberOfBytes}: {@code {bytes:<n>}}. */
   private static String numberOfBytes(long n) {
     return Json.obj().num("bytes", n).build();
+  }
+
+  /** An Ogmios {@code ExecutionUnits}: {@code {memory, cpu}} (cpu = ledger ExUnits steps). */
+  private static String exUnits(long memory, long steps) {
+    return Json.obj().num("memory", memory).num("cpu", steps).build();
   }
 
   private static String txCborHex(Map<String, Object> params) {

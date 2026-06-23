@@ -227,6 +227,12 @@ public final class HardForkApplyTxErrCodec {
         MaryVal v = readMaryValue(r);
         return Optional.of(new ConwayApplyTxErr.NonAdaCollateral(v.coin(), v.assets()));
       }
+      if (predTag == 14 && predLen == 3) { // ExUnitsTooBigUTxO [14, max, provided] (swapped)
+        long[] max = readExUnits(r);
+        long[] provided = readExUnits(r);
+        return Optional.of(
+            new ConwayApplyTxErr.ExecutionUnitsTooLarge(provided[0], provided[1], max[0], max[1]));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -326,6 +332,13 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(15); // CollateralContainsNonADA [15, Value]
         writeMaryValue(w, nac.coin(), nac.assets());
       }
+      case ConwayApplyTxErr.ExecutionUnitsTooLarge e -> {
+        beginConwayUtxoFailure(w);
+        // ExUnitsTooBigUTxO Sum 14 !> ToGroup (swapMismatch mm) → [14, max, provided] (swapped).
+        w.writeArrayHeader(3).writeUInt(14);
+        writeExUnits(w, e.maxMem(), e.maxSteps()); // expected = max (first)
+        writeExUnits(w, e.providedMem(), e.providedSteps()); // supplied = provided (second)
+      }
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);
         // OutsideValidityIntervalUTxO [2, ValidityInterval, currentSlot]; ValidityInterval =
@@ -359,6 +372,17 @@ public final class HardForkApplyTxErrCodec {
         w.writeBytes(ae.getKey()).writeInt(ae.getValue().longValueExact());
       }
     }
+  }
+
+  /** An ExUnits pair {@code [memory, steps]} (the {@code Rec ExUnits} 2-array encoding). */
+  private static void writeExUnits(CborWriter w, long memory, long steps) {
+    w.writeArrayHeader(2).writeUInt(memory).writeUInt(steps);
+  }
+
+  /** Read an ExUnits {@code [memory, steps]} → {@code long[]{memory, steps}}. */
+  private static long[] readExUnits(CborReader r) {
+    r.readArrayHeader(); // [memory, steps]
+    return new long[] {r.readUInt(), r.readUInt()};
   }
 
   /** A decoded MaryValue (coin + asset bundle), the read counterpart of {@link #writeMaryValue}. */
