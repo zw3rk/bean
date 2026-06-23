@@ -189,9 +189,16 @@ The full preprod genesis fold (20.46 M UTxO / 6.03 M txs) **completes** with the
 3.2 GB** — vs **27.6 GB** for the same fold on-heap. The chain's data lives in **23.9 GB of OS-paged
 mmap** (matches 11.7 GB, of which ~half is the spend dead-space; secondaries 11.6 GB; `txById` 0.6 GB
 post-#127). That is the off-heap path's whole purpose (ADR-0006 / #115): a whole-history fold in
-bounded heap, the OS paging the sparse map files. The matches mmap is the obvious next target — a
-spend-side map that never rewrites the create record would roughly halve it (the ~2× dead-space) and
-make the data sizing exact rather than generous.
+bounded heap, the OS paging the sparse map files.
+
+**Spend-side map — done (#130).** A spend is now recorded in a separate `spentAt` map (keyed by the
+same output-ref) and merged on read, so the create record in `matches` is **never rewritten** — the
+matches `.dat` carries no dead-space. Measured on the same preprod fold: the matches `.dat` drops
+from **11.7 GB → ~6 GB** (create-only), `spentAt` adds ~2.3 GB, so net match storage is **11.7 →
+7.93 GB** and total off-heap mmap **23.9 → 20.1 GB**; the JVM heap is **2.4 GB** (still bounded) and
+the fold completes with no data-full (create-only fits the `m*512` budget — the sizing is now exact,
+not 2×). The differential test vs `InMemoryIndex` confirms spent status resolves correctly through
+the merge, including through secondary queries.
 
 > **A regression caught by re-measuring (#122):** the first compact form grew an array by one per add
 > — O(n) per add, so O(n²) over the fold for a high-fan-out key (a popular address / large policy) —
