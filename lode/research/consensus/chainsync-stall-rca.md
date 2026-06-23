@@ -5,8 +5,10 @@ title: "The recurring 150s ChainSync stall — RCA (#136)"
 
 # The recurring 150s keepalive-masked ChainSync stall (#136)
 
-**Status:** RCA done (2026-06-23), fix staged. Pre-existing — NOT caused by #129/#130/#131 (the
-prior bundle `e953af68`, without peer-sharing, had the identical ~2-stalls-per-45-min run).
+**Status:** RCA done (2026-06-23); **fix implemented** (`MultiPeerFollower.stallResponse`, gate the
+#69 watchdog's `forceReconnectAll` on a peer being genuinely ahead — see *Fix* below). Pre-existing
+— NOT caused by #129/#130/#131 (the prior bundle `e953af68`, without peer-sharing, had the identical
+~2-stalls-per-45-min run).
 
 ## Symptom
 
@@ -44,23 +46,40 @@ watchdog fires lands with **0 pulls** (no peers to serve it) → born-orphan on 
 let it forge while it was actually behind the *real* network. Stall + blunt recovery + poor peers ⇒
 the zero-pull orphans.
 
-## Fix directions
+## Fix (implemented)
 
-1. **Surgical recovery (targeted).** On a stall, reconnect only the *stale* peers (no ChainSync
-   activity for N s) and **preserve the responsive peers + the diffusion duplexes**, instead of
-   `forceReconnectAll()`. Needs a per-peer "last ChainSync message received" timestamp bean doesn't
-   currently expose (the `cs.i` age lives in the mux) — add it, or approximate via a per-peer
-   header-arrival stamp in `runPeer`. Reduces the diffusion-disrupting churn that makes the orphans.
-2. **Don't churn when nothing is fetchable.** Distinguish "a peer has a higher tip I can't fetch"
-   (real stall → reconnect, the #125 case, now bounded) from "all my peers are caught up to me"
-   (quiet/poor → top up with *fresh* peers, don't tear down the working set).
-3. **Peer quality (the root).** The deeper cause is the poor cold-start peer set — bean's peers
-   don't reflect the real network tip, so #68 mis-reads "caught up." This is the #131 (discovery) +
-   #76/#88 (delivery-ranked stickiness / fast-evict) + #135 (generational tiers) workstream.
+**Gate the blunt recovery on a peer being genuinely ahead of us** — RCA fix-direction 2, the
+simplest correct lever. `MultiPeerFollower.stallResponse(ourTipBlockNo, candidateTipBlockNos)`
+(pure, unit-tested) returns:
 
-The targeted, lowest-risk first step is (1)+(2): make the recovery preserve the diffusion surface
-and only replace the non-delivering peers — TDD a pure "which sessions to reconnect" decision, then
-wire it. Its own bundle/deploy.
+- `RECONNECT` — some peer's candidate tip is **beyond** our tip: a real fetch-stall (blocks we
+  should be pulling but are stuck on; #125-adjacent). Keep the existing `forceReconnectAll()` — no
+  recovery regression.
+- `PRESERVE_DIFFUSION` — **every** connected peer is caught up to us (the common case: quiet network
+  / poor cold-restart peer set). A blanket reconnect would get nothing new and tear down the
+  **outbound diffusion duplexes** (`N2nDuplex` per connection) → a forge right after lands 0-pull.
+  So *don't* reconnect: hold the diffusion surface and let the periodic ledger-peer reconcile + #88
+  health-evict bring **fresh** peers. Whichever finally shows a higher tip flips the next tick to
+  `RECONNECT` and recovers — self-healing, one reconcile-cycle slower, but diffusion stays up.
+
+Why not the originally-staged "surgical per-peer reconnect" (reconnect only the stale `cs.i`
+connections)? An ultrathink showed the signal it needs — last *ChainSync-wire* activity — isn't
+cleanly available at the `MultiPeerFollower` level (`requestNext` transparently waits through
+`AwaitReply`, so a requestNext-return stamp can't tell a healthy-quiet peer from a wedged one), and
+crucially it can't distinguish a *newly-connected-but-empty* peer from an *actively-delivering* one.
+The peer-ahead gate needs **no** new mux plumbing, uses signals already in hand
+(`registry.candidateTips()` vs our tip), is strictly *more conservative* than the blunt recovery
+(can't worsen diffusion), and directly removes the self-inflicted 0-pull coupling. The #125 bound
+already neutralised the *one-hung-peer-holds-`selectionMonitor`* case, so the residual stalls are
+exactly the no-peer-ahead case this gate targets.
+
+Regression: `Regression_136_quiet_stall_preserves_diffusion` (all-caught-up ⇒ `PRESERVE_DIFFUSION`;
+a fresh peer ahead ⇒ `RECONNECT`). Unit: `MultiPeerStallResponseTest`.
+
+**Still the root, separately:** peer quality — bean's cold-start peers don't reflect the real
+network tip, so #68 can mis-read "caught up." That's the #131 (discovery) + #76/#88 (delivery-ranked
+stickiness / fast-evict) + #135 (generational tiers) workstream. This fix removes the *damage* the
+stall does (the diffusion-destroying recovery); it does not by itself make the peer set good.
 
 ## Cross-refs
 - `node-app/.../MultiPeerFollower.java` — `forceReconnectAll`, `followDynamic` watchdog tick,

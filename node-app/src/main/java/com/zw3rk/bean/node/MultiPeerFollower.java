@@ -38,6 +38,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -584,11 +585,27 @@ public final class MultiPeerFollower {
         lastReconcileAtMillis = now;
       }
       if (watchdog.stalled(chainDb.tipVersion(), !threads.isEmpty(), now)) {
-        System.err.printf(
-            "[multipeer] STALL: tip frozen >%ds with %d peer(s) — forcing reconnect to break a"
-                + " keepalive-masked ChainSync stall%n",
-            STALL_RECOVERY_MILLIS / 1000, threads.size());
-        forceReconnectAll();
+        // #136: only the blunt reconnect when a peer is genuinely ahead of us (a real fetch-stall).
+        // If every peer is caught up to us (quiet network / poor peer set — the common case), a
+        // blanket reconnect gets nothing new and tears down our outbound diffusion duplexes, so a
+        // forge right after lands 0-pull → born-orphan. Preserve diffusion; the periodic reconcile
+        // +
+        // #88 health-evict bring fresh peers that surface a higher tip → next tick reconnects.
+        long ourTipBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+        List<Long> candidateTips =
+            registry.candidateTips().values().stream().map(SelectView::blockNo).toList();
+        if (stallResponse(ourTipBlockNo, candidateTips) == StallResponse.RECONNECT) {
+          System.err.printf(
+              "[multipeer] STALL: tip frozen >%ds with %d peer(s), a peer is ahead — forcing"
+                  + " reconnect to break a keepalive-masked ChainSync fetch-stall%n",
+              STALL_RECOVERY_MILLIS / 1000, threads.size());
+          forceReconnectAll();
+        } else {
+          System.err.printf(
+              "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us — preserving"
+                  + " diffusion, awaiting fresh peers (no blanket reconnect)%n",
+              STALL_RECOVERY_MILLIS / 1000, threads.size());
+        }
       }
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
@@ -730,6 +747,38 @@ public final class MultiPeerFollower {
 
   /** The peers to start and to stop for one reconcile step (see {@link #delta}). */
   record Delta(Set<String> toStart, Set<String> toStop) {}
+
+  /** #136: how to respond to a watchdog-detected stall — see {@link #stallResponse}. */
+  enum StallResponse {
+    /** A peer is genuinely ahead of us (a real fetch-stall): reconnect to re-anchor the read. */
+    RECONNECT,
+    /**
+     * Every peer is caught up to us (quiet network / poor peer set): keep the diffusion duplexes.
+     */
+    PRESERVE_DIFFUSION
+  }
+
+  /**
+   * #136: the pure stall-response decision. When the #69 watchdog sees the tip frozen &gt;150 s, a
+   * blunt {@link #forceReconnectAll()} is only warranted if a peer is genuinely <b>ahead</b> of our
+   * tip — blocks we should be fetching but are stuck on (a real fetch-stall a reconnect
+   * re-anchors). When every connected peer is caught up to us — a quiet network or a uniformly
+   * poor/wedged peer set, the common case (see {@code chainsync-stall-rca.md}) — reconnecting the
+   * same peers gets nothing new and only tears down our outbound diffusion duplexes ({@code
+   * N2nDuplex} per connection), so a forge landing right after lands <b>0-pull → born-orphan</b>.
+   * There we instead {@link StallResponse#PRESERVE_DIFFUSION} and let the periodic ledger-peer
+   * reconcile + #88 health-evict bring <b>fresh</b> peers; whichever finally shows a higher tip
+   * flips the next tick to {@link StallResponse#RECONNECT} and recovers. Order-independent over the
+   * candidate tips.
+   */
+  static StallResponse stallResponse(long ourTipBlockNo, Collection<Long> candidateTipBlockNos) {
+    for (long candidate : candidateTipBlockNos) {
+      if (candidate > ourTipBlockNo) {
+        return StallResponse.RECONNECT; // a peer has blocks beyond our tip — a real fetch-stall
+      }
+    }
+    return StallResponse.PRESERVE_DIFFUSION; // all caught up to us — reconnecting would only churn
+  }
 
   private static void joinQuietly(Thread t) {
     try {
