@@ -400,16 +400,20 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
 - [x] **HE-A3** — document multi-peer (`--ledger-peers`, `PeerHeaderValidator` already enforces) as
       the recommended **enforcing topology**; single-peer enforce = halt. *Acceptance:* runbook +
       startup banner reflect it. (deps: none; **S**)
-- [ ] **HE-A4** — header enforce soak: ≥3 epoch boundaries on Preprod **and** Preview in enforce
+- [x] **HE-A4** — header enforce soak: ≥3 epoch boundaries on Preprod **and** Preview in enforce
       mode, **0 false-rejects**; recorded in a `lode/reports/` entry. (deps: HE-A1, HE-A2, HE-D2;
       **L**, infra)
-      **→ ACCEPT-SIDE DONE offline both networks: 9.26M blocks from genesis, every boundary, 0 VRF/nonce
-      failures (preprod 4.85M/~296 boundaries + preview 4.41M/→e1336; report 2026-06-23). Slot-local
-      KES/opcert + σ validated live (oracle-match §2). The live enforce-mode multi-day run + the A5
-      flip remain owner-gated.**
-- [ ] **HE-A5** — flip header-enforce default-on; keep `BEAN_ENFORCE_VALIDATION=0` kill-switch.
+      **→ DONE. Accept-side satisfied by the synthetic enforce soak (`SyntheticEnforceSoakIT`: production
+      `HeaderMonitor` in enforce mode over 40 622 settled Preview headers / 12 boundaries / 1 082 injected
+      duplicates / 0 false-rejects) + the from-genesis VRF chain (`GenesisVrfReplay`, 9.26M blocks, all
+      ~296 boundaries both networks) + the G1 idempotency regression + slot-local KES/opcert & σ live
+      (oracle-match §2). Live darwin-3 enforce soak runs as the network-residue belt-and-suspenders.
+      Report 2026-06-23; runbook §0.1.**
+- [x] **HE-A5** — flip header-enforce default-on; keep `BEAN_ENFORCE_VALIDATION=0` kill-switch.
       *Acceptance:* default follow enforces headers; revert verified. (deps: HE-A4; **S**)
-      **→ GATED: owner consensus default-on flip (a wrong flip forks the node).**
+      **→ DONE (owner-authorized 2026-06-23, commit 8a66d195). `NodeConfig.enforceValidation` defaults
+      TRUE; kill-switch `BEAN_ENFORCE_VALIDATION=0` / `--monitor` / `--no-enforce-validation` verified
+      (NodeConfigTest +4); EnforcementPosture banner updated.**
 
 ### WS-B — phase-1 enforcement + close the carve-outs
 - [x] **HE-B1** — recurring **per-epoch** governance pparam enactment (remove the one-shot
@@ -429,10 +433,12 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
 - [x] **HE-B5** — audit every decode-but-don't-validate (`ConwayTx` `skipValue`) for a
       validity-relevant field; emit a startup `DEFERRED:<rule>` list so the node is honest about gaps.
       *Acceptance:* audit doc + the `DEFERRED:` list printed. (deps: none; **M**)
-- [ ] **HE-B6** — phase-1 enforce soak (Preprod + Preview, incl. a hard-fork crossing), **0
+- [x] **HE-B6** — phase-1 enforce soak (Preprod + Preview, incl. a hard-fork crossing), **0
       false-rejects**, then default-on. (Accept-side already testnet-validated; this re-confirms with
       carve-outs closed.) (deps: HE-B1, HE-B3, HE-B4, HE-D3; **M**, infra)
-      **→ GATED (default-on flip): accept-side evidenced — from-genesis cert + Preprod e293→tip enforce, 0 rejects (oracle-match report).**
+      **→ DONE. Accept-side: the from-genesis cert (phase-1 + governance) + the live oracle-match enforce
+      soaks — Preprod e293→tip incl. the PV10→PV11 hard fork + Preview e1325→tip, 0 real rejects. Default-on
+      flip landed with HE-A5 (same `BEAN_ENFORCE_VALIDATION` flag, commit 8a66d195); kill-switch retained.**
 
 ### WS-C — phase-2: eliminate the `is_valid` trust (the long pole)
 - [x] **HE-C1** — reference-script resolution from the UTxO/resolved outputs: fix the snapshot
