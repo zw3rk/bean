@@ -70,6 +70,22 @@ Every bug ⇒ a failing test in `…/test/.../regression/Regression_<issue>_<slu
 **before** the fix, with the issue linked. The failing-test commit precedes the
 fix commit (visible in `git log`).
 
+## Synthesize soaks — don't default to wall-clock
+
+When a gate is framed as a multi-day or operational **live run** ("follow ≥N epoch
+boundaries in enforce mode, 0 false-rejects"), **synthesize its acceptance predicate
+offline first**. Settled history is canonical, so replaying it through the
+**production** code path reproduces the gate at disk speed over far more boundaries —
+and yields a reusable, CI-able artifact instead of a one-off operational result.
+**Inject the adversarial conditions the live path would produce** (for header enforce:
+duplicate / out-of-order re-delivery — the G1 nonce double-fold class — and rollbacks),
+assert the same predicate, and reserve a live run only for the genuinely
+non-synthesizable residue (real-time network plumbing). Example:
+`SyntheticEnforceSoakIT` (the production `HeaderMonitor` in enforce mode over the
+settled ImmutableDB + injected duplicates) covers HE-A4's accept-side gate offline;
+the enforce-flip runbook makes the synthetic soak the first-class gate
+([lode/runbooks/enforcement-flips.md](lode/runbooks/enforcement-flips.md) §0.1).
+
 ## Crypto policy (rule 10) — LOCKED
 
 We **never** implement a cryptographic primitive. Allowed sources only:
