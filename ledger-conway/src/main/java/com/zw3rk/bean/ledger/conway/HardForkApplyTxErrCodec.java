@@ -164,6 +164,11 @@ public final class HardForkApplyTxErrCodec {
         }
         long govcertLen = r.readArrayHeader();
         long govcertTag = r.readUInt();
+        if (govcertTag == 2 && govcertLen == 3) { // DRepIncorrectDeposit [2, provided, expected]
+          long provided = r.readUInt();
+          long expected = r.readUInt();
+          return Optional.of(new ConwayApplyTxErr.DRepIncorrectDeposit(provided, expected));
+        }
         if (govcertLen == 2
             && (govcertTag == 0 || govcertTag == 1 || govcertTag == 3 || govcertTag == 5)) {
           ConwayApplyTxErr.Cred cred = readCredential(r);
@@ -447,6 +452,13 @@ public final class HardForkApplyTxErrCodec {
       case ConwayApplyTxErr.UnknownCommitteeMember ucm -> writeGovCertCred(w, 5, ucm.member());
       case ConwayApplyTxErr.CommitteeHasPreviouslyResigned chr ->
           writeGovCertCred(w, 3, chr.member());
+      case ConwayApplyTxErr.DRepIncorrectDeposit did -> {
+        // CERTS(2)→CertFailure(1)→GovCertFailure(3)→ConwayDRepIncorrectDeposit(2) !> ToGroup mm.
+        w.writeArrayHeader(2).writeUInt(2);
+        w.writeArrayHeader(2).writeUInt(1);
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(3).writeUInt(2).writeUInt(did.provided()).writeUInt(did.expected());
+      }
       case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep wd -> {
         // ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep(4) [4, NonEmpty KeyHash] (plain
         // list).

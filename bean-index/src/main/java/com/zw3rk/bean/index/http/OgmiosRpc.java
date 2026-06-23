@@ -549,6 +549,15 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3138, "The transaction references governance proposals that do not exist.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.DRepIncorrectDeposit f) {
+      String data =
+          Json.obj()
+              .raw("providedDeposit", ada(f.provided()))
+              .raw("expectedDeposit", ada(f.expected()))
+              .build();
+      return new JsonRpcError(
+          3151, "The DRep-registration deposit does not match the required amount.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

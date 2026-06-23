@@ -363,6 +363,14 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_drepIncorrectDeposit_conformsToSchema() {
+    // GOVCERT DRepIncorrectDeposit(2): ToGroup Mismatch Coin (both values) → 3151.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.DRepIncorrectDeposit(400_000, 500_000)));
+  }
+
+  @Test
   void submitTransactionReject_govActionsDoNotExist_conformsToSchema() {
     // GOV GovActionsDoNotExist(0): NonEmpty GovActionId → 3138 {unknownProposals}.
     assertRejectConforms(

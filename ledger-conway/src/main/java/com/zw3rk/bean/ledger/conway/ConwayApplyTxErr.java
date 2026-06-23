@@ -69,7 +69,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.DRepNotRegistered,
         ConwayApplyTxErr.UnknownCommitteeMember,
         ConwayApplyTxErr.CommitteeHasPreviouslyResigned,
-        ConwayApplyTxErr.GovActionsDoNotExist {
+        ConwayApplyTxErr.GovActionsDoNotExist,
+        ConwayApplyTxErr.DRepIncorrectDeposit {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -409,6 +410,13 @@ public sealed interface ConwayApplyTxErr
       govActions = List.copyOf(govActions);
     }
   }
+
+  /**
+   * {@code ConwayDRepIncorrectDeposit} (GOVCERT Sum 2) — a DRep-registration deposit that does not
+   * match the required amount. A {@code Mismatch Coin} encoded {@code ToGroup} (no swap) → wire
+   * {@code [provided, expected]}. Maps to 3151 {@code {providedDeposit, expectedDeposit}}.
+   */
+  record DRepIncorrectDeposit(long provided, long expected) implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {
