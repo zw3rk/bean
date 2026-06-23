@@ -70,11 +70,66 @@ final class OgmiosWebSocketServerTest {
       assertTrue(msg.contains(HEX.formatHex(block0)), "streams the block cbor: " + msg);
       assertTrue(msg.contains("\"id\":1"), "echoes the request id");
 
-      // The cursor advanced past the only block → the next response carries the tip, no block.
+      // The cursor advanced past block0. At the tip nextBlock now AWAITS the next ingested block
+      // (Ogmios blocks there) instead of a block-less forward — so streaming continues to block1.
+      byte[] hash1 = new byte[32];
+      hash1[0] = 0x01;
+      byte[] block1 = HEX.parseHex("8207820081");
+      store.put(1, hash1, block1);
       ws.sendText("{\"jsonrpc\":\"2.0\",\"method\":\"nextBlock\",\"id\":2}", true);
-      String caughtUp = messages.poll(5, TimeUnit.SECONDS);
-      assertNotNull(caughtUp);
-      assertTrue(caughtUp.contains("\"id\":2") && !caughtUp.contains("\"block\""), caughtUp);
+      String forward2 = messages.poll(5, TimeUnit.SECONDS);
+      assertNotNull(forward2);
+      assertTrue(
+          forward2.contains("\"id\":2") && forward2.contains(HEX.formatHex(block1)),
+          "streams the next block forward (never a block-less forward): " + forward2);
+
+      ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye");
+    }
+  }
+
+  @Test
+  void firehoseHonorsPointsRollsBackwardAndRejectsUnknown() throws Exception {
+    InMemoryIndex index = new InMemoryIndex();
+    InMemoryBlockStore store = new InMemoryBlockStore(16);
+    byte[] hash5 = new byte[32];
+    hash5[0] = 0x05;
+    store.put(5, hash5, HEX.parseHex("8207820080")); // a retained block at height 5
+    String id5 = HEX.formatHex(hash5);
+
+    try (OgmiosWebSocketServer server = new OgmiosWebSocketServer(index, null, null, store)) {
+      int port = server.start(0);
+      BlockingQueue<String> messages = new LinkedBlockingQueue<>();
+      WebSocket ws =
+          HttpClient.newHttpClient()
+              .newWebSocketBuilder()
+              .buildAsync(URI.create("ws://127.0.0.1:" + port + "/"), new Collector(messages))
+              .get(5, TimeUnit.SECONDS);
+
+      // W2: an unknown point → IntersectionNotFound (code 1000), NOT the tip.
+      ws.sendText(
+          "{\"jsonrpc\":\"2.0\",\"method\":\"findIntersection\",\"params\":{\"points\":[{\"slot\":1,\"id\":\"00000000000000000000000000000000000000000000000000000000deadbeef\"}]},\"id\":1}",
+          true);
+      String notFound = messages.poll(5, TimeUnit.SECONDS);
+      assertNotNull(notFound);
+      assertTrue(notFound.contains("1000") && notFound.contains("error"), notFound);
+
+      // W2: a point we hold → it is echoed as the intersection (not the tip).
+      ws.sendText(
+          "{\"jsonrpc\":\"2.0\",\"method\":\"findIntersection\",\"params\":{\"points\":[{\"slot\":999,\"id\":\""
+              + id5
+              + "\"}]},\"id\":2}",
+          true);
+      String found = messages.poll(5, TimeUnit.SECONDS);
+      assertNotNull(found);
+      assertTrue(found.contains("\"intersection\"") && found.contains(id5), found);
+
+      // W3: the first nextBlock after findIntersection rolls BACKWARD to that point.
+      ws.sendText("{\"jsonrpc\":\"2.0\",\"method\":\"nextBlock\",\"id\":3}", true);
+      String back = messages.poll(5, TimeUnit.SECONDS);
+      assertNotNull(back);
+      assertTrue(
+          back.contains("\"direction\":\"backward\"") && back.contains(id5),
+          "rolls backward to the intersection point: " + back);
 
       ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye");
     }

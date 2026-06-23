@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * Whole-block retrieval (ADR-0011) — the backing for UtxoRPC {@code SyncService.FetchBlock}/{@code
@@ -26,8 +27,8 @@ import java.util.Optional;
  * bytes (verbatim — never re-encoded, so a hash over them is stable).
  *
  * <p>Two impls keep the footprint goal honest: {@code ImmutableDbBlockStore} serves a co-located
- * node's settled blocks straight from disk (no extra heap), and {@code InMemoryBlockStore} retains a
- * bounded recent window for a standalone deployment.
+ * node's settled blocks straight from disk (no extra heap), and {@code InMemoryBlockStore} retains
+ * a bounded recent window for a standalone deployment.
  */
 public interface BlockStore {
 
@@ -39,6 +40,26 @@ public interface BlockStore {
 
   /** The tip (highest) block's raw bytes, if any. */
   Optional<byte[]> tipBlock();
+
+  /** The lowest retained block height (the earliest a chain-sync firehose can stream from). */
+  default OptionalLong lowestHeight() {
+    return OptionalLong.empty();
+  }
+
+  /** The height of a retained block by its hash (to resolve a chain-sync intersection point). */
+  default OptionalLong heightByHash(byte[] hash) {
+    return OptionalLong.empty();
+  }
+
+  /**
+   * Block-or-await {@code blockByHeight} for the chain-sync firehose: return the block at {@code
+   * blockNo} if retained, otherwise wait up to {@code timeoutMillis} for the ingest to add it
+   * (Ogmios {@code nextBlock} blocks at the tip). The default has no live ingest to wait on and
+   * just returns {@link #blockByHeight}.
+   */
+  default Optional<byte[]> awaitBlockByHeight(long blockNo, long timeoutMillis) {
+    return blockByHeight(blockNo);
+  }
 
   /** Up to {@code count} consecutive blocks from height {@code fromBlockNo} (for DumpHistory). */
   default List<byte[]> range(long fromBlockNo, int count) {

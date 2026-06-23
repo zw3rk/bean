@@ -29,8 +29,10 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * An Ogmios-compatible WebSocket bridge (ADR-0011) — Ogmios' native transport. The JDK has no
@@ -41,8 +43,12 @@ import java.util.Optional;
  * findIntersection} + {@code nextBlock} streaming whole blocks (their raw era-tagged CBOR) from the
  * {@link BlockStore}, the Ogmios {@code includeCbor} shape.
  *
- * <p>The firehose is a per-connection forward cursor over block heights (no live tail-following yet
- * — it streams the retained history then reports the tip).
+ * <p>The firehose is a per-connection cursor: {@code findIntersection} resolves the client's points
+ * against the retained chain (or {@code origin}), seeds the cursor, and arms a RollBackward to the
+ * intersection (or returns {@code IntersectionNotFound}); {@code nextBlock} then rolls backward
+ * once and afterwards forward, <b>awaiting</b> the next ingested block at the tip. Blocks are
+ * streamed as their raw era-tagged CBOR ({@code {block:{cbor}}}); rendering the fully-decoded
+ * Ogmios {@code Block} JSON is a follow-up (T1.10).
  */
 public final class OgmiosWebSocketServer implements AutoCloseable {
 
@@ -104,7 +110,7 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
       if (!upgrade(in, out)) {
         return;
       }
-      long cursor = 0; // forward firehose read head (block height)
+      Firehose fh = new Firehose(); // per-connection chain-sync state
       while (running) {
         WebSocketFraming.Frame f = WebSocketFraming.readFrame(in);
         if (f == null || f.opcode() == WebSocketFraming.OP_CLOSE) {
@@ -118,72 +124,149 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
         if (f.opcode() != WebSocketFraming.OP_TEXT) {
           continue;
         }
-        String request = new String(f.payload(), StandardCharsets.UTF_8);
-        cursor = respond(out, request, cursor);
+        respond(out, new String(f.payload(), StandardCharsets.UTF_8), fh);
       }
     } catch (IOException ignored) {
       // connection closed by peer / during shutdown
     }
   }
 
-  /** Dispatch one request frame; returns the (possibly advanced) firehose cursor. */
-  private long respond(OutputStream out, String request, long cursor) throws IOException {
+  /** Dispatch one request frame, mutating the per-connection firehose state. */
+  @SuppressWarnings("unchecked")
+  private void respond(OutputStream out, String request, Firehose fh) throws IOException {
     String method;
     Object id;
+    Map<String, Object> req;
     try {
-      @SuppressWarnings("unchecked")
-      Map<String, Object> req = (Map<String, Object>) JsonParser.parse(request);
+      req = (Map<String, Object>) JsonParser.parse(request);
       method = (String) req.get("method");
       id = req.get("id");
     } catch (RuntimeException bad) {
       write(out, WebSocketFraming.textFrame(OgmiosRpc.error(null, null, -32700, "parse error")));
-      return cursor;
+      return;
     }
-    return switch (method == null ? "" : method) {
-      case "findIntersection" -> {
-        write(out, WebSocketFraming.textFrame(findIntersection(id)));
-        yield 0; // reset the read head to origin
-      }
-      case "nextBlock" -> {
-        long[] next = {cursor};
-        write(out, WebSocketFraming.textFrame(nextBlock(id, next)));
-        yield next[0];
-      }
-      default -> {
-        write(out, WebSocketFraming.textFrame(rpc.handleRequest(request)));
-        yield cursor;
-      }
-    };
-  }
-
-  private String findIntersection(Object id) {
-    String tip = rpc.tip();
-    String result = Json.obj().raw("intersection", tip).raw("tip", tip).build();
-    return ogmios("findIntersection", result, id);
+    switch (method == null ? "" : method) {
+      case "findIntersection" ->
+          write(out, WebSocketFraming.textFrame(findIntersection(id, req, fh)));
+      case "nextBlock" -> write(out, WebSocketFraming.textFrame(nextBlock(id, fh)));
+      default -> write(out, WebSocketFraming.textFrame(rpc.handleRequest(request)));
+    }
   }
 
   /**
-   * Stream the next stored block forward, advancing {@code cursor[0]}; report the tip when caught
-   * up.
+   * Resolve the client's {@code params.points} against the retained chain (W2): seed the firehose
+   * at the highest point we hold (or origin), arming a RollBackward to it; otherwise an {@code
+   * IntersectionNotFound} error. Never ignores the points (the old bug always returned the tip).
    */
-  private String nextBlock(Object id, long[] cursor) {
-    Optional<byte[]> block =
-        blockStore == null ? Optional.empty() : blockStore.blockByHeight(cursor[0]);
-    String result;
-    if (block.isPresent()) {
-      String blockJson = Json.obj().str("cbor", HEX.formatHex(block.get())).build();
-      result =
-          Json.obj()
-              .str("direction", "forward")
-              .raw("block", blockJson)
-              .raw("tip", rpc.tip())
-              .build();
-      cursor[0]++;
-    } else {
-      // Caught up to the retained history: report the tip with no block (Ogmios "must wait").
-      result = Json.obj().str("direction", "forward").raw("tip", rpc.tip()).build();
+  private String findIntersection(Object id, Map<String, Object> req, Firehose fh) {
+    List<?> points =
+        req.get("params") instanceof Map<?, ?> p && p.get("points") instanceof List<?> l
+            ? l
+            : List.of();
+    String bestPoint = null;
+    long bestSlot = -1;
+    long seedHeight = 0;
+    boolean origin = false;
+    for (Object pt : points) {
+      if (pt instanceof String s && s.equals("origin")) {
+        origin = true;
+      } else if (pt instanceof Map<?, ?> m
+          && m.get("id") instanceof String idHex
+          && m.get("slot") instanceof Number slot
+          && blockStore != null) {
+        OptionalLong h;
+        try {
+          h = blockStore.heightByHash(HEX.parseHex(idHex));
+        } catch (RuntimeException badHex) {
+          continue;
+        }
+        if (h.isPresent() && slot.longValue() > bestSlot) {
+          bestSlot = slot.longValue();
+          bestPoint = Json.obj().num("slot", slot.longValue()).str("id", idHex).build();
+          seedHeight = h.getAsLong() + 1; // stream blocks AFTER the intersection
+        }
+      }
     }
-    return ogmios("nextBlock", result, id);
+    if (bestPoint != null) {
+      fh.arm(bestPoint, seedHeight);
+      return ogmios(
+          "findIntersection",
+          Json.obj().raw("intersection", bestPoint).raw("tip", rpc.tip()).build(),
+          id);
+    }
+    if (origin) {
+      long low = blockStore == null ? 0 : blockStore.lowestHeight().orElse(0);
+      fh.arm(Json.string("origin"), low);
+      return ogmios(
+          "findIntersection",
+          Json.obj().raw("intersection", Json.string("origin")).raw("tip", rpc.tip()).build(),
+          id);
+    }
+    String error =
+        Json.obj()
+            .num("code", 1000)
+            .str("message", "No intersection found.")
+            .raw("data", Json.obj().raw("tip", rpc.tip()).build())
+            .build();
+    return Json.obj()
+        .str("jsonrpc", "2.0")
+        .str("method", "findIntersection")
+        .raw("error", error)
+        .raw("id", OgmiosRpc.idJson(id))
+        .build();
+  }
+
+  /**
+   * Stream chain-sync forward (W1/W3/W4): the first {@code nextBlock} after a {@code
+   * findIntersection} rolls <b>backward</b> to the intersection; subsequent ones roll forward, each
+   * carrying the whole block (raw CBOR). At the tip it <b>awaits</b> the next ingested block
+   * (Ogmios blocks there) rather than emitting a block-less forward.
+   */
+  private String nextBlock(Object id, Firehose fh) {
+    if (fh.rollbackPending) {
+      fh.rollbackPending = false;
+      return ogmios(
+          "nextBlock",
+          Json.obj()
+              .str("direction", "backward")
+              .raw("point", fh.rollbackPoint)
+              .raw("tip", rpc.tip())
+              .build(),
+          id);
+    }
+    while (running && blockStore != null) {
+      Optional<byte[]> block = blockStore.awaitBlockByHeight(fh.height, AWAIT_TIP_MILLIS);
+      if (block.isPresent()) {
+        String result =
+            Json.obj()
+                .str("direction", "forward")
+                .raw("block", Json.obj().str("cbor", HEX.formatHex(block.get())).build())
+                .raw("tip", rpc.tip())
+                .build();
+        fh.height++;
+        return ogmios("nextBlock", result, id);
+      }
+      // timed out at the tip with no new block — loop and keep awaiting (Ogmios blocks here).
+    }
+    // no block store, or the server is stopping.
+    return ogmios(
+        "nextBlock", Json.obj().str("direction", "forward").raw("tip", rpc.tip()).build(), id);
+  }
+
+  /** How long {@code nextBlock} waits for the next block at the tip before re-checking shutdown. */
+  private static final long AWAIT_TIP_MILLIS = 1_000;
+
+  /** Per-connection chain-sync state: the forward read head + a one-shot pending RollBackward. */
+  private static final class Firehose {
+    long height; // next block height to stream forward
+    boolean rollbackPending; // the first nextBlock after findIntersection rolls back
+    String rollbackPoint = Json.string("origin"); // the PointOrOrigin to roll back to
+
+    void arm(String pointJson, long seedHeight) {
+      this.rollbackPoint = pointJson;
+      this.height = seedHeight;
+      this.rollbackPending = true;
+    }
   }
 
   private static String ogmios(String method, String result, Object id) {

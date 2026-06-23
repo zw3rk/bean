@@ -22,6 +22,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.TreeMap;
 
 /**
@@ -53,6 +54,44 @@ public final class InMemoryBlockStore implements BlockStore {
     while (byHeight.size() > maxBlocks) {
       byHash.remove(byHeight.pollFirstEntry().getValue());
     }
+    notifyAll(); // wake any chain-sync firehose awaiting a new block (awaitBlockByHeight)
+  }
+
+  @Override
+  public synchronized OptionalLong lowestHeight() {
+    return byHeight.isEmpty() ? OptionalLong.empty() : OptionalLong.of(byHeight.firstKey());
+  }
+
+  @Override
+  public synchronized OptionalLong heightByHash(byte[] hash) {
+    String hex = HEX.formatHex(hash);
+    for (Map.Entry<Long, String> e : byHeight.entrySet()) {
+      if (e.getValue().equals(hex)) {
+        return OptionalLong.of(e.getKey());
+      }
+    }
+    return OptionalLong.empty();
+  }
+
+  @Override
+  public synchronized Optional<byte[]> awaitBlockByHeight(long blockNo, long timeoutMillis) {
+    long deadline = System.currentTimeMillis() + timeoutMillis;
+    while (true) {
+      String hex = byHeight.get(blockNo);
+      if (hex != null) {
+        return copy(byHash.get(hex));
+      }
+      long remaining = deadline - System.currentTimeMillis();
+      if (remaining <= 0) {
+        return Optional.empty(); // timed out — the firehose loops and asks again
+      }
+      try {
+        wait(remaining);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return Optional.empty();
+      }
+    }
   }
 
   /** Drop every retained block with height &gt; {@code keepThroughBlockNo} (reorg rollback). */
@@ -77,7 +116,9 @@ public final class InMemoryBlockStore implements BlockStore {
 
   @Override
   public synchronized Optional<byte[]> tipBlock() {
-    return byHeight.isEmpty() ? Optional.empty() : copy(byHash.get(byHeight.lastEntry().getValue()));
+    return byHeight.isEmpty()
+        ? Optional.empty()
+        : copy(byHash.get(byHeight.lastEntry().getValue()));
   }
 
   public synchronized int size() {
