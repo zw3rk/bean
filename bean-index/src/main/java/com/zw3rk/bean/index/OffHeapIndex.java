@@ -79,18 +79,29 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
    */
   public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
     long m = Math.max(1024, expectedMatches);
-    this.matches = open(dir, "matches", m, m * 256);
-    this.byAddress = open(dir, "byAddress", m, m * 64);
-    this.byPaymentCred = open(dir, "byPaymentCred", m, m * 64);
-    this.byStakeCred = open(dir, "byStakeCred", m, m * 64);
-    this.byAsset = open(dir, "byAsset", m, m * 64);
-    this.byPolicy = open(dir, "byPolicy", m, m * 64);
-    this.byCreatingTx = open(dir, "byCreatingTx", m, m * 64);
-    this.bySpendingTx = open(dir, "bySpendingTx", m, m * 64);
+    // Per-record .dat budgets are deliberately generous — the files are sparse (only touched pages
+    // use disk), and two effects push the real usage past a naive one-record-per-output:
+    //   (1) a spend PUT-REPLACES its match record, leaving the old one dead in the matches .dat, so
+    //       matches needs ~2x the create-only size (a spend-side map that never rewrites the create
+    //       record would remove this dead-space — a future refinement; see ADR-0021 #130);
+    //   (2) every chained value-record in a secondary multimap repeats its KEY (the address / asset
+    // /
+    //       txId), so a key with many refs stores that key many times.
+    // These ceilings clear a full preprod/mainnet-scale fold (the 256x matches budget data-fulled
+    // at
+    // ~half the preprod chain because the dead-space was unaccounted).
+    this.matches = open(dir, "matches", m, m * 1024);
+    this.byAddress = open(dir, "byAddress", m, m * 256);
+    this.byPaymentCred = open(dir, "byPaymentCred", m, m * 256);
+    this.byStakeCred = open(dir, "byStakeCred", m, m * 256);
+    this.byAsset = open(dir, "byAsset", m, m * 256);
+    this.byPolicy = open(dir, "byPolicy", m, m * 256);
+    this.byCreatingTx = open(dir, "byCreatingTx", m, m * 256);
+    this.bySpendingTx = open(dir, "bySpendingTx", m, m * 256);
     this.txById = open(dir, "txById", m, m * 128);
-    this.datumByHash = open(dir, "datumByHash", m, m * 128);
+    this.datumByHash = open(dir, "datumByHash", m, m * 256);
     this.scriptByHash = open(dir, "scriptByHash", m, m * 256);
-    this.metadataBySlot = open(dir, "metadataBySlot", m, m * 128);
+    this.metadataBySlot = open(dir, "metadataBySlot", m, m * 256);
     this.assetSupply = open(dir, "assetSupply", m, m * 48);
     this.assetFirstMint = open(dir, "assetFirstMint", m, m * 48);
   }
