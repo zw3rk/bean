@@ -85,6 +85,24 @@ final class ConwayTxTest {
   }
 
   @Test
+  void decodesDijkstraThreeElementTransaction() {
+    // The Dijkstra era drops the top-level is_valid bool: a Dijkstra transaction is the 3-element
+    // [transaction_body, transaction_witness_set, auxiliary_data/null] (vs Conway's 4-element
+    // [..., bool valid, auxiliary_data/null]). This is a real tx built by cardano-cli 11.0.0.0
+    // (leios-prototype, magic-164), top byte 0x83. bean used to read the trailing aux null (0xf6)
+    // where it expected the is_valid bool -> "expected boolean but found 0xf6"; it must decode the
+    // 3-element form, defaulting valid=true (a Dijkstra standalone tx is always phase-1 valid).
+    byte[] tx =
+        java.util.HexFormat.of()
+            .parseHex(
+                "83a300d901028182582001c5d93d0d819cc846211e0503e562014ae8458be55c07a78145e7da6d416a8d00018282581d60835d206be661f51cb7c108b054b7a5b7726c97ef65e7672eb5f0f46c1a3b9aca0082581d601faeec190a498f3f9fe91511c9e76b12c07d7d4f25184d53630439791b00000002186978e0021a0007a120a100d90102818258200d709d9e78c2b40d6be3c21247098e1bb99dbb5238b70981b8aaaa9a0edc33105840fb57b9a852d00b9d94908873d11e13fde98441784698fadf9004ddc5cd6f9bcf7fd99e0aa2302152639e591d2ed5855ea7ba9244efea940c058dcd720189d10ef6");
+    ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(tx);
+    assertTrue(d.valid(), "Dijkstra tx has no top-level is_valid -> defaults to valid");
+    assertNull(d.rawAuxiliaryData(), "auxiliary_data is null (0xf6)");
+    assertEquals(500_000, d.body().fee(), "fee decoded from the 3-element Dijkstra tx");
+  }
+
+  @Test
   void decodesBodyFieldsAndTxId() {
     byte[] inputTxId = filled(32, 0xAB);
     byte[] address = filled(29, 0x00);
