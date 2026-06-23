@@ -48,6 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Stage E: follow several peers at once, run bean's own Praos fork choice across all their
@@ -133,6 +134,13 @@ public final class MultiPeerFollower {
               false);
       if (!(handshake instanceof HandshakeResult.Accepted)) {
         mux.close();
+        // #130: a wrong-network / version-data mismatch (e.g. a Preview-registered DNS relay that
+        // actually serves preprod) will refuse every retry — ban it so ledger-peer churn stops
+        // re-dialing it. A transient refusal stays a routine reconnectable disconnect.
+        String refusal = String.valueOf(handshake);
+        if (PeerBanPolicy.banOnHandshakeRefusal(refusal)) {
+          throw new WrongNetworkPeerException(address, refusal);
+        }
         throw new ProtocolException("handshake refused by " + address + ": " + handshake);
       }
       // Diffusion: serve our chain + push/pull the mempool over this same connection (Stage 1).
@@ -620,6 +628,15 @@ public final class MultiPeerFollower {
       Map<String, AtomicBoolean> wanted,
       Map<String, Thread> threads,
       BooleanSupplier running) {
+    // #130: drop banned peers (wrong network) from the desired set so ledger-peer churn never
+    // (re)starts a thread for one — otherwise a re-selected cross-network relay would spawn a fresh
+    // peer thread every reconcile only to exit immediately on the runPeer ban guard.
+    if (desired.stream().anyMatch(registry::isBanned)) {
+      desired =
+          desired.stream()
+              .filter(p -> !registry.isBanned(p))
+              .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
     Delta d = delta(wanted.keySet(), desired);
     for (String peer : d.toStart()) {
       AtomicBoolean w = new AtomicBoolean(true);
@@ -733,6 +750,13 @@ public final class MultiPeerFollower {
           }
           cursorPositioned = true;
         }
+      } catch (WrongNetworkPeerException wrongNet) {
+        // #130: a permanent wrong-network / version-data refusal — ban so the finally + loop guard
+        // exit and ledger-peer churn (via reconcile) never re-dials it. NOT a routine reconnect.
+        registry.ban(peer);
+        System.err.printf(
+            "[multipeer] peer %s BANNED — wrong network / version, no reconnect: %s%n",
+            peer, wrongNet.reason());
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
           return;
