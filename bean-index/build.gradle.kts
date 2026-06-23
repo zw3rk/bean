@@ -19,6 +19,11 @@ dependencies {
     implementation(project(":network-protocols"))
 
     testImplementation(project(":testkit"))
+    // Test-only (like JUnit/jqwik — never on the runtime classpath, so rule 10 holds): validate the
+    // Ogmios endpoint's responses against the vendored ogmios.dev v7.0 JSON schema. Brings Jackson
+    // (used only to parse bean's response strings into a JsonNode for the validator). See
+    // bean-index/src/test/resources/ogmios/v7.0/PROVENANCE.md and lode/plan/ogmios-conformance.md.
+    testImplementation("com.networknt:json-schema-validator:1.5.6")
 }
 
 // Deployable entrypoint (`make dist-index`): the `application` plugin's `installDist` produces a

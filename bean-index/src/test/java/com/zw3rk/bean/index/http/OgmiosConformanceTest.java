@@ -1,0 +1,120 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.http;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.node.TxSubmitter;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The Ogmios conformance gate (lode/plan/ogmios-conformance.md): bean's JSON-RPC responses are
+ * validated against the vendored ogmios.dev v7.0 schema via {@link OgmiosSchema}. The methods that
+ * are already conformant validate GREEN here; the known-broken ones live (red) in {@code
+ * OgmiosConformanceRedTest} until their remediation task lands, then move here.
+ */
+final class OgmiosConformanceTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
+
+  /** An index holding one block (slot 100) with a single 1 ADA output to {@code addrA}. */
+  private InMemoryIndex indexWithBlock() {
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+    return index;
+  }
+
+  /** A minimal structurally-valid Conway tx `[{}, {}, true, null]`. */
+  private static byte[] minimalTx() {
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(new byte[] {(byte) 0xA0})
+        .writeEncoded(new byte[] {(byte) 0xA0})
+        .writeEncoded(new byte[] {(byte) 0xF5})
+        .writeEncoded(new byte[] {(byte) 0xF6})
+        .toByteArray();
+  }
+
+  @Test
+  void queryNetworkTip_conformsToSchema() {
+    OgmiosRpc rpc = new OgmiosRpc(indexWithBlock(), null, null);
+    String r = rpc.handleRequest("{\"jsonrpc\":\"2.0\",\"method\":\"queryNetwork/tip\",\"id\":1}");
+    OgmiosSchema.assertConforms("QueryNetworkTipResponse", r);
+  }
+
+  @Test
+  void submitTransactionSuccess_conformsToSchema() {
+    TxSubmitter accept = genTx -> Optional.empty();
+    OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, accept);
+    String body =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"submitTransaction\",\"params\":{\"transaction\":{\"cbor\":\""
+            + HEX.formatHex(minimalTx())
+            + "\"}},\"id\":7}";
+    String r = rpc.handleRequest(body);
+    OgmiosSchema.assertConforms("SubmitTransactionResponse", r);
+  }
+
+  @Test
+  void queryLedgerStateUtxoByAddress_conformsToSchema() {
+    OgmiosRpc rpc = new OgmiosRpc(indexWithBlock(), null, null);
+    String body =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/utxo\",\"params\":{\"addresses\":[\""
+            + CardanoAddress.toBech32(addrA)
+            + "\"]},\"id\":2}";
+    OgmiosSchema.assertConforms("QueryLedgerStateUtxoResponse", rpc.handleRequest(body));
+  }
+
+  // ── RED acceptance tests (lode/plan/ogmios-conformance.md) — each remediation task removes the
+  // @Disabled, watches it go red, lands the fix, and leaves it green. ──────────────────────────
+
+  @Disabled("RED until T1.8 (H3): governanceProposals must be an array, not {proposalCount}")
+  @Test
+  void governanceProposals_conformsToSchema() {
+    OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, null);
+    String r =
+        rpc.handleRequest(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"queryLedgerState/governanceProposals\",\"id\":3}");
+    OgmiosSchema.assertConforms("QueryLedgerStateGovernanceProposalsResponse", r);
+  }
+
+  @Disabled(
+      "RED until T1.6 (H1): reject must be {code,message,data} typed, not {3122, hex-message}")
+  @Test
+  void submitTransactionReject_conformsToSchema() {
+    TxSubmitter reject = genTx -> Optional.of(new byte[] {0x01, 0x02, 0x03});
+    OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, reject);
+    String body =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"submitTransaction\",\"params\":{\"transaction\":{\"cbor\":\""
+            + HEX.formatHex(minimalTx())
+            + "\"}},\"id\":8}";
+    OgmiosSchema.assertConforms("SubmitTransactionResponse", rpc.handleRequest(body));
+  }
+}

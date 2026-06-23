@@ -66,7 +66,7 @@ C_DIM := \033[2m
 C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
-        conformance-upstream \
+        conformance-upstream conformance-ogmios \
         lint format jextract run forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check \
@@ -126,6 +126,9 @@ conformance-upstream: ## 🔬 Run UPLC conformance vs the upstream plutus-confor
 	$(GRADLE) :plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.ConformanceTest" \
 		-Dpluc.conformance.dir="$(HOME)/Projects/iohk/plutus-conformance/plutus-conformance/test-cases/uplc/evaluation" \
 		$(if $(SUBSET),-Dpluc.conformance.subset=$(SUBSET),) --rerun-tasks --no-build-cache
+
+conformance-ogmios: ## 🔌 Validate the bean-index Ogmios endpoint vs the vendored ogmios.dev v7.0 schema
+	$(GRADLE) :bean-index:test --tests "com.zw3rk.bean.index.http.Ogmios*Conformance*"
 
 pluc-diff: ## 🆚 Differential the CEK evaluator vs the PluC C reference (result + budget; needs PLUC_BIN or a checkout)
 	$(GRADLE) -Dpluc.differential=true :plutus-uplc:test \
