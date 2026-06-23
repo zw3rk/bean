@@ -540,6 +540,16 @@ gated on its live-oracle soak — the plan's own monitor→enforce discipline.**
     checks (KES/opcert) are covered live (oracle-match report §2, 5 Preview boundaries, `header=0`);
     the from-genesis **σ-threshold** (needs the staking distribution in lockstep) + the owner-gated
     flip itself remain for HE-A5. See [../reports/2026-06-23-header-enforce-genesis-vrf-catchup.md](../reports/2026-06-23-header-enforce-genesis-vrf-catchup.md).
+  - **HE-A4 + HE-B6 live enforce soak — RUNNING (2026-06-23) on aarch64-darwin-3.lan.** A single
+    `BEAN_ENFORCE_VALIDATION=1` follow validates **both** layers at once (posture banner: `header:
+    single-peer enforce (halts)` **and** `phase-1: follow enforce (halts)`), so crossing ≥3 Preview
+    boundaries (e1337→1340) with 0 false-rejects unblocks **both** HE-A5 (header flip) and the HE-B6
+    phase-1 default-on. Following from snapshot e1337, 0 rejects so far; owner-monitored ~3 days.
+  - **HE-A4 σ-threshold (#57) — decision core landed + tested** (`GenesisLeadership.leads`: overlay
+    schedule ∨ stake VRF lottery, with the per-epoch `d` overload). Remaining: the exact-rational
+    `0<d<1` overlay-slot port (decentralisation-transition era) and the heavy from-genesis staking
+    replay for the `d==0` σ window — both substantial; the live soak above already validates
+    σ-leadership in *enforce* mode (modern d=0), so #57 adds from-genesis historical depth.
 
 **HE-B1 (recurring enactment) — mechanism landed + wired, monitor-only; the flip is on a running
 oracle soak.** `GovernanceEnactor` fires once because the snapshot's ratification distributions are
