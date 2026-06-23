@@ -385,6 +385,17 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_missingRedeemers_conformsToSchema() {
+    // UTXOW MissingRedeemers(10): NonEmpty (PlutusPurpose AsItem=spend, ScriptHash) → 3109.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.MissingRedeemers(
+                List.of(
+                    new ConwayApplyTxErr.SpendRedeemer(
+                        new Transaction.Input(hash(32, 0xD1), 1), hash(28, 0xD2))))));
+  }
+
+  @Test
   void submitTransactionReject_extraneousRedeemers_conformsToSchema() {
     // UTXOW ExtraRedeemers(15): NonEmpty PlutusPurpose AsIx → 3110 {extraneousRedeemers}.
     assertRejectConforms(

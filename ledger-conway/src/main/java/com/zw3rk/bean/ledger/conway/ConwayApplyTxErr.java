@@ -98,7 +98,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.BootstrapAddrAttrsTooBig,
         ConwayApplyTxErr.ExtraneousRedeemers,
         ConwayApplyTxErr.ScriptIntegrityHashMismatch,
-        ConwayApplyTxErr.ScriptsNotPaidUtxo {
+        ConwayApplyTxErr.ScriptsNotPaidUtxo,
+        ConwayApplyTxErr.MissingRedeemers {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -738,6 +739,26 @@ public sealed interface ConwayApplyTxErr
 
   /** One {@code UTxO} entry — a {@code TxIn} and its {@code TxOut}. */
   record CollateralEntry(Transaction.Input input, OutputTooBig.Output output) {}
+
+  /**
+   * {@code MissingRedeemers} (UTXOW Sum 10) — Plutus scripts whose redeemers are missing. Carries a
+   * {@code NonEmpty (PlutusPurpose AsItem, ScriptHash)}. bean models the common <b>spending</b>
+   * purpose (item = {@code TxIn}); the decoder falls back (returns empty) for the richer
+   * certifying/proposing purposes whose {@code AsItem} is a full TxCert/ProposalProcedure. Maps to
+   * 3109 {@code {missingRedeemers:[ScriptPurpose]}}.
+   */
+  record MissingRedeemers(List<SpendRedeemer> redeemers) implements ConwayApplyTxErr {
+    public MissingRedeemers {
+      redeemers = List.copyOf(redeemers);
+    }
+  }
+
+  /** A missing-redeemer entry for a spending purpose — the spent {@code TxIn} + the script hash. */
+  record SpendRedeemer(Transaction.Input input, byte[] scriptHash) {
+    public SpendRedeemer {
+      scriptHash = scriptHash.clone();
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

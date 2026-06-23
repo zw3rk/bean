@@ -468,6 +468,25 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3113, "The script-integrity hash does not match the computed one.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.MissingRedeemers f) {
+      Json.Arr purposes = Json.arr();
+      for (ConwayApplyTxErr.SpendRedeemer sr : f.redeemers()) {
+        purposes.raw(
+            Json.obj()
+                .str("purpose", "spend")
+                .raw(
+                    "outputReference",
+                    Json.obj()
+                        .raw(
+                            "transaction",
+                            Json.obj().str("id", HEX.formatHex(sr.input().txId())).build())
+                        .num("index", sr.input().index())
+                        .build())
+                .build());
+      }
+      String data = Json.obj().raw("missingRedeemers", purposes.build()).build();
+      return new JsonRpcError(3109, "Some Plutus scripts are missing their redeemers.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.ExtraneousRedeemers f) {
       Json.Arr pointers = Json.arr();
       for (ConwayApplyTxErr.RedeemerPointer p : f.pointers()) {

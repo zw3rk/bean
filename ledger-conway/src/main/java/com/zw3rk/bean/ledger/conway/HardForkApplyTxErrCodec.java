@@ -329,6 +329,24 @@ public final class HardForkApplyTxErrCodec {
         byte[] computed = readStrictMaybeBytes(r);
         return Optional.of(new ConwayApplyTxErr.ScriptIntegrityHashMismatch(provided, computed));
       }
+      if (utxowTag == 10 && utxowLen == 2) { // MissingRedeemers [10, NonEmpty (AsItem, ScriptHash)]
+        long n = r.readArrayHeader();
+        List<ConwayApplyTxErr.SpendRedeemer> redeemers = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // (PlutusPurpose AsItem, ScriptHash)
+          r.readArrayHeader(); // PlutusPurpose [tag, item]
+          if (r.readUInt() != 0) {
+            return Optional.empty(); // only Spending modelled; fall back for cert/propose/…
+          }
+          r.readArrayHeader(); // TxIn [txId, index]
+          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          long ix = r.readUInt();
+          byte[] scriptHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          redeemers.add(
+              new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
+        }
+        return Optional.of(new ConwayApplyTxErr.MissingRedeemers(redeemers));
+      }
       if (utxowTag == 15 && utxowLen == 2) { // ExtraRedeemers [15, NonEmpty PlutusPurpose AsIx]
         long n = r.readArrayHeader();
         List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
@@ -526,6 +544,18 @@ public final class HardForkApplyTxErrCodec {
         // ConwayUtxowPredFailure.InvalidMetadata(8).
         w.writeArrayHeader(2).writeUInt(1);
         w.writeArrayHeader(1).writeUInt(8);
+      }
+      case ConwayApplyTxErr.MissingRedeemers mr -> {
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
+        w.writeArrayHeader(2).writeUInt(10); // MissingRedeemers [10, NonEmpty (AsItem, ScriptHash)]
+        boolean indef = beginColl(w, mr.redeemers().size());
+        for (ConwayApplyTxErr.SpendRedeemer sr : mr.redeemers()) {
+          w.writeArrayHeader(2); // (PlutusPurpose AsItem, ScriptHash)
+          w.writeArrayHeader(2).writeUInt(0); // PlutusPurpose [0=Spending, TxIn]
+          w.writeArrayHeader(2).writeBytes(sr.input().txId()).writeUInt(sr.input().index()); // TxIn
+          w.writeBytes(sr.scriptHash());
+        }
+        endColl(w, indef);
       }
       case ConwayApplyTxErr.ExtraneousRedeemers er -> {
         w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
