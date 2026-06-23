@@ -185,6 +185,14 @@ off-heap fold around **~10 min**, not a blocker. The remaining dead-space (a spe
 record, leaving the old one dead in `.dat`) is a disk-efficiency item — a future compaction pass —
 not a throughput one.
 
+The full preprod genesis fold (20.46 M UTxO / 6.03 M txs) **completes** with the **JVM heap bounded at
+3.2 GB** — vs **27.6 GB** for the same fold on-heap. The chain's data lives in **23.9 GB of OS-paged
+mmap** (matches 11.7 GB, of which ~half is the spend dead-space; secondaries 11.6 GB; `txById` 0.6 GB
+post-#127). That is the off-heap path's whole purpose (ADR-0006 / #115): a whole-history fold in
+bounded heap, the OS paging the sparse map files. The matches mmap is the obvious next target — a
+spend-side map that never rewrites the create record would roughly halve it (the ~2× dead-space) and
+make the data sizing exact rather than generous.
+
 > **A regression caught by re-measuring (#122):** the first compact form grew an array by one per add
 > — O(n) per add, so O(n²) over the fold for a high-fan-out key (a popular address / large policy) —
 > and **OOM'd** the post-fix fold at `refAdd`. The unit tests (small ref counts) missed it; the fold
