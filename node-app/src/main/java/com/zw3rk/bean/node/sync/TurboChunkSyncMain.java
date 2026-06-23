@@ -32,6 +32,10 @@ import java.nio.file.Path;
  * seeds the Byron genesis UTxO, and validates + stores them with the sharded fold + ed25519-dalek
  * batch verify.
  *
+ * <p><b>Not the peer turbo.</b> This is the <em>chunk-bulk</em> path and REQUIRES a source
+ * (`--dir`/`--mirror`). The <em>peer-CDN</em> turbo — parallel N2N BlockFetch over peers, needing no
+ * mirror — is {@link FromGenesisSyncMain}. See {@code lode/research/genesis-sync/sync-and-fold-paths.md}.
+ *
  * <pre>
  *   --dir &lt;immutable&gt;     local cardano-node ImmutableDB chunk dir (a mirror on disk), OR
  *   --mirror &lt;baseUrl&gt;   HTTP chunk mirror (&lt;baseUrl&gt;/NNNNN.chunk) + --chunks &lt;n&gt;

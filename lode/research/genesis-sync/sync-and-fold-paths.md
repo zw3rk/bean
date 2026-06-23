@@ -1,0 +1,68 @@
+---
+type: Reference
+title: "From-genesis: the sync paths and the fold paths (disambiguated)"
+---
+
+# From-genesis: sync paths and fold paths
+
+A single reference, because "turbo sync" is overloaded and the build vs project stages are easy to
+conflate. Two independent axes: **how you build the `ImmutableDb`** (sync) and **how you project it
+into the index** (fold).
+
+## Sync paths — building the `ImmutableDb`
+
+| path | gradle task | source | mechanism | use when |
+|---|---|---|---|---|
+| **`fromGenesisSync`** | `:node-app:fromGenesisSync` | **N2N peers — the peers ARE the CDN** | header conn → fixed-size units → **parallel multi-connection BlockFetch** + sharded decode/validate, saturating all cores | the default; needs no local data, just good peers |
+| **`turboSync`** | `:node-app:turboSync` (`TurboChunkSyncMain`) | **`--dir <local immutable>` OR `--mirror <http chunk url>`** | whole **chunk** bulk download, bypassing the ChainSync header protocol | only when you already HAVE a cardano-node immutable dir on disk or an HTTP chunk mirror |
+
+> **The trap:** "turbo" means two different things. **`fromGenesisSync` is the peer-CDN turbo** —
+> parallel N2N, no mirror. **`turboSync` is the chunk-bulk path** that *requires* a `--dir`/`--mirror`
+> source. They are not the same; do not say "turbo sync needs a mirror" — the peer one does not.
+> (See `from-genesis-peer-bound`: both are N2N-peer-bound for the default case; the chunk path is the
+> only one that takes a mirror, and only if you provide one.)
+
+**Peer pool matters** (the sync is bandwidth-bound). `--peers <comma-separated host:port>` seeds the
+pool; `--discover <n>` grows it via transitive PeerSharing. One peer ≈ 3–4 MB/s ⇒ ~17 h for mainnet;
+a wide pool (e.g. the 8 IOG + 11 CF backbone relays, grown to ~88) ⇒ **~1.5 h mainnet genesis→tip**.
+PeerSharing from a single seed may return nothing — seed broadly. Validation needs the **dalek
+ed25519 batch lib** (`make ed25519-batch-lib`); without it, witness verification is per-verify (much
+slower). With both: 13.59 M mainnet blocks validated in ~1h32m, 0 violations.
+
+## Fold paths — projecting blocks into the index
+
+| path | what it does | disk footprint |
+|---|---|---|
+| **`ImmutableDbBackfill.run`** | two-phase: fold a **complete** `ImmutableDb` once | needs the whole chain on disk (mainnet ~225 GB) |
+| **`ImmutableDbBackfill.runLive`** | **fold-during-sync**: fold a *growing* db as the sync writes it + the sync truncates behind the frontier | only the retention window + the index (the lean path — see [bean-index-from-genesis](../../plan/bean-index-from-genesis.md), wired by #143) |
+| **`BeanIndexMain.liveFollow`** (`--relay-host`) | N2N relay live-**tip** follow: fold NEW blocks to stay current after the backfill | bounded window |
+
+`run` and `runLive` are the *historical* fold; `liveFollow` keeps it current. They compose: backfill
+the history, then `--relay-host` follows the tip. `runLive` + `--history-retention` is the disk-lean
+alternative to a full-db `run`.
+
+## Era gotcha — Byron EBBs (the index projection)
+
+The from-genesis **fold** projects every era via `MultiEraBlockDecoder`. **Byron Epoch Boundary
+Blocks (EBBs)** — `cardanoBlock` **arm 0** — carry no transactions and **share their slot with the
+first regular block of the epoch**. The decoder must return `Optional.empty()` for arm 0 so the
+backfill *skips* them; otherwise the index's strictly-monotonic apply sees two blocks at one slot and
+throws `non-monotonic apply` (first hit at mainnet **slot 43200**, the epoch-2 boundary).
+
+This is **mainnet-specific**: mainnet has a Byron EBB per epoch (~200 of them); preprod/preview have a
+minimal Byron and never produce the colliding EBB, so every preprod fold was clean and only the
+mainnet fold exposed it. The validating *sync* handled EBBs fine — it was the decode-only *projection*
+that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.skipsByronEbbBoundaryBlocks`).
+
+## Mainnet deployment (idx, 2026-06-23)
+
+- **Box:** `idx.kalxas.com` (159.69.57.53), 8c/62 GB, with a **5.5 TB secondary disk** at
+  `/srv/bean-index` (root-owned; `sudo chown` a subdir). The 3 production snapshot-mode indexers
+  (mainnet/preprod/preview) run from `~/db` on the root disk; the from-genesis build lives entirely
+  on the secondary disk, `nice -n 19` so it never starves them.
+- **Two-phase** (the disk is plentiful, and `runLive` isn't wired yet — #143): Phase 1
+  `fromGenesisSync` → `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2
+  `bean-index --from-genesis --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the
+  all-history off-heap index. After the fold, the 225 GB db is droppable (the off-heap index +
+  `--relay-host` serve).
+- **Why idx and not ingest:** ingest had only 132 GB free; idx's secondary disk has ~5.3 TB.
