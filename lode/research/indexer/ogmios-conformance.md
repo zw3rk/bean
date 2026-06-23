@@ -5,7 +5,13 @@ title: "Ogmios endpoint conformance review — bean-index HTTP + WebSocket vs og
 
 # Ogmios endpoint conformance review
 
-- **Status:** review complete; remediation tracked in [ogmios-conformance plan](../../plan/ogmios-conformance.md).
+- **Status:** **remediated** (2026-06-23) — all findings in the [ogmios-conformance
+  plan](../../plan/ogmios-conformance.md) are implemented behind a schema-conformance gate
+  (`make conformance-ogmios`, validating bean's responses against the vendored ogmios.dev v7.0
+  schema). Two architectural limits are documented + tracked as follow-ups: the full
+  `ApplyTxErr` decoder for all 74 typed submit-failure variants (only `FeeTooSmall` is mapped
+  today; others fall back), and rendering the fully-decoded Ogmios `Block` JSON for `nextBlock`
+  RollForward (blocks stream as raw CBOR — the chain-sync *protocol* is conformant).
 - **Date:** 2026-06-23
 - **Scope:** `bean-index`'s Ogmios-compatible JSON-RPC endpoint — `OgmiosRpc`,
   `OgmiosServer` (HTTP), `OgmiosWebSocketServer` + `WebSocketFraming` (WS). Backs
