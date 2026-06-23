@@ -94,6 +94,21 @@ async function handle(req: Request, env: Env): Promise<Response> {
           ),
         );
 
+      if (p === "/v1/double-spends")
+        return json(
+          await query(
+            env,
+            `WITH losers AS (
+               SELECT DISTINCT arrayJoin(block_hashes) AS h FROM sentry.fork_branch WHERE role = 'loser')
+             SELECT network, count() AS total,
+                    countIf(block_hash IN (SELECT h FROM losers)
+                            OR contending_block_hash IN (SELECT h FROM losers)) AS fork_contention,
+                    countIf(block_hash NOT IN (SELECT h FROM losers)
+                            AND contending_block_hash NOT IN (SELECT h FROM losers)) AS adversarial
+             FROM sentry.tx_double_spend GROUP BY network ORDER BY total DESC`,
+          ),
+        );
+
       if (p === "/v1/forks")
         return json(
           await query(

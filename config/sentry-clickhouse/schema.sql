@@ -330,3 +330,20 @@ CREATE TABLE IF NOT EXISTS sentry.block_validation_result
 )
 ENGINE = ReplacingMergeTree(validated_at)
 ORDER BY (network, block_hash);
+
+-- Per-tx double-spend records (fork-aware #73). Emitted by the validator: a tx whose input was already
+-- spent by an earlier captured block, naming that contender. The fork-awareness is a JOIN at read time:
+-- a double-spend is FORK CONTENTION if block_hash OR contending_block_hash is on a fork_branch loser
+-- branch (consensus orphans one); otherwise it is ADVERSARIAL (both on the winning/main chain — a real
+-- double-spend, or a not-yet-resolved fork that will reclassify once it settles).
+CREATE TABLE IF NOT EXISTS sentry.tx_double_spend
+(
+    network               LowCardinality(String),
+    block_hash            String,                   -- the block whose tx double-spent an input
+    tx_id                 String,                   -- the double-spending tx
+    contending_block_hash String,                   -- the block that first spent the contested input
+    slot_no               UInt64,
+    detected_at           DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(detected_at)
+ORDER BY (network, block_hash, tx_id);
