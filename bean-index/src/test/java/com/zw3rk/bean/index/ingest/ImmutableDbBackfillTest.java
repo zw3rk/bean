@@ -27,9 +27,11 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -103,6 +105,47 @@ final class ImmutableDbBackfillTest {
 
       assertEquals(4, applied); // the pre-existing block + the 3 appended during the live fold
       assertEquals(List.of(0L, 1L, 2L, 3L), folded.stream().map(b -> b.blockNo()).toList());
+    }
+  }
+
+  @Test
+  void liveFollowFoldsBlocksFromAConcurrentWriter() throws InterruptedException {
+    // #143 (fold-during-sync): a WRITER thread appends to the ImmutableDb — as the from-genesis
+    // sync
+    // does — while runLive folds it CONCURRENTLY on this thread. Proves the shared-instance design
+    // is
+    // safe: ImmutableDb's synchronized append + lock-free atNumber/tip/size reads, and runLive
+    // following the growing tip. The outcome is deterministic (every appended block folded, in
+    // order)
+    // however the two threads interleave.
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-concurrent.dat"))) {
+      int n = 3000;
+      AtomicBoolean syncing = new AtomicBoolean(true);
+      Thread writer =
+          new Thread(
+              () -> {
+                for (long i = 0; i < n; i++) {
+                  db.append(i, i * 10, Fixtures.hash32((int) i), new byte[] {1}, new byte[] {2});
+                  if (i % 200 == 0) {
+                    try {
+                      Thread.sleep(1); // pace the writer so the reader truly follows a growing tip
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                  }
+                }
+                syncing.set(false);
+              });
+      List<IngestBlock> folded = Collections.synchronizedList(new ArrayList<>());
+      writer.start();
+      long applied = ImmutableDbBackfill.runLive(db, folded::add, STUB, syncing::get, 1);
+      writer.join();
+
+      assertEquals(n, applied, "every concurrently-appended block was folded live");
+      assertEquals(n, folded.size());
+      for (int i = 0; i < n; i++) {
+        assertEquals((long) i, folded.get(i).blockNo(), "folded in contiguous block order");
+      }
     }
   }
 

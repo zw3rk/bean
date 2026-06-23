@@ -34,7 +34,7 @@ slower). With both: 13.59 M mainnet blocks validated in ~1h32m, 0 violations.
 | path | what it does | disk footprint |
 |---|---|---|
 | **`ImmutableDbBackfill.run`** | two-phase: fold a **complete** `ImmutableDb` once | needs the whole chain on disk (mainnet ~225 GB) |
-| **`ImmutableDbBackfill.runLive`** | **fold-during-sync**: fold a *growing* db as the sync writes it + the sync truncates behind the frontier | only the retention window + the index (the lean path — see [bean-index-from-genesis](../../plan/bean-index-from-genesis.md), wired by #143) |
+| **`ImmutableDbBackfill.runLive`** | **fold-during-sync**: fold a *growing* db as the sync writes it + the sync truncates behind the frontier | only the retention window + the index (the lean path — wired as the `from-genesis-indexer` module's `FromGenesisLiveMain`, #143) |
 | **`BeanIndexMain.liveFollow`** (`--relay-host`) | N2N relay live-**tip** follow: fold NEW blocks to stay current after the backfill | bounded window |
 
 `run` and `runLive` are the *historical* fold; `liveFollow` keeps it current. They compose: backfill
@@ -69,9 +69,12 @@ that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.ski
   tolerates that). The index is ~320 GB and the root is shared with production's `~/db`, so watch the
   root free space. (Operational finding, not a code bug — no regression test applies; the lesson is
   the deployment rule above.)
-- **Two-phase** (the disk is plentiful, and `runLive` isn't wired yet — #143): Phase 1
-  `fromGenesisSync` → `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2
-  `bean-index --from-genesis --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the
-  all-history off-heap index. After the fold, the 225 GB db is droppable (the off-heap index +
-  `--relay-host` serve).
+- **Two-phase** (used for the mainnet build — the disk is plentiful): Phase 1 `fromGenesisSync` →
+  `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2 `bean-index --from-genesis
+  --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the all-history off-heap index.
+  After the fold, the 225 GB db is droppable (the off-heap index + `--relay-host` serve).
+- **One-phase (fold-during-sync)** — the `from-genesis-indexer` module (`FromGenesisLiveMain`, #143)
+  runs the sync (writer thread) + `runLive` fold (main thread) over one shared `ImmutableDb`, so the
+  whole chain never lands on disk at once (only the retention window + the index). Use it with
+  `--history-retention` when disk is the constraint; the two-phase path is simpler when it isn't.
 - **Why idx and not ingest:** ingest had only 132 GB free; idx's secondary disk has ~5.3 TB.
