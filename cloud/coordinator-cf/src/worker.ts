@@ -45,6 +45,11 @@ export default {
       if (method === "PUT" && url.pathname === "/v1/bodies/put") {
         return await putBody(url, req, env, ctx); // capability-checked, not bearer
       }
+      // GET /v1/bodies/<network>/<kind>/<idhex> → the raw block/tx CBOR from R2. PUBLIC + edge-cached:
+      // the bytes are public on-chain data, content-addressed + immutable; the central enricher fetches
+      // them without a bearer (the protected intelligence is the ClickHouse analytics, not raw bodies).
+      if (method === "GET" && url.pathname.startsWith("/v1/bodies/"))
+        return await getBody(url, env);
       if (
         env.AUTH_TOKEN &&
         !(await safeEqual(req.headers.get("Authorization") ?? "", `Bearer ${env.AUTH_TOKEN}`))
@@ -54,10 +59,6 @@ export default {
       if (method === "GET" && url.pathname === "/v1/known.bloom")
         return head(req, await serveBloom(url, env));
       if (method === "POST" && url.pathname === "/v1/bodies/claim") return await claim(req, url, env);
-      // GET /v1/bodies/<sha256> → the raw block/tx CBOR from R2 (the central enricher fetches bodies
-      // by content hash; bearer-authed above, behind edge cache).
-      if (method === "GET" && url.pathname.startsWith("/v1/bodies/"))
-        return await getBody(url, env);
       return new Response("not found", { status: 404 });
     } catch (e) {
       return new Response("error: " + (e as Error).message, { status: 500 });
