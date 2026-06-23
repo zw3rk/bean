@@ -93,7 +93,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.TreasuryValueMismatch,
         ConwayApplyTxErr.MissingRequiredDatums,
         ConwayApplyTxErr.NotAllowedSupplementalDatums,
-        ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered {
+        ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered,
+        ConwayApplyTxErr.TooManyCollateralInputs,
+        ConwayApplyTxErr.BootstrapAddrAttrsTooBig {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -668,6 +670,24 @@ public sealed interface ConwayApplyTxErr
     public StakePoolVrfKeyAlreadyRegistered {
       poolKeyHash = poolKeyHash.clone();
       vrfKeyHash = vrfKeyHash.clone();
+    }
+  }
+
+  /**
+   * {@code TooManyCollateralInputs} (UTXO Sum 18) — more collateral inputs than the protocol
+   * allows. A {@code Mismatch Word16} serialised in reverse → wire {@code [maximum, counted]}. Maps
+   * to 3131 {@code {maximumCollateralInputs, countedCollateralInputs}}.
+   */
+  record TooManyCollateralInputs(long maximum, long counted) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code OutputBootAddrAttrsTooBig} (UTXO Sum 10) — Byron bootstrap-address outputs whose
+   * attributes exceed the size limit. A {@code NonEmpty (TxOut era)} (plain list). Maps to 3126
+   * {@code {bootstrapOutputs}}.
+   */
+  record BootstrapAddrAttrsTooBig(List<OutputTooBig.Output> outputs) implements ConwayApplyTxErr {
+    public BootstrapAddrAttrsTooBig {
+      outputs = List.copyOf(outputs);
     }
   }
 

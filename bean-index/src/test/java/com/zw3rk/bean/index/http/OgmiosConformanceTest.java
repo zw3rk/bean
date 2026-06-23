@@ -363,6 +363,19 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_collateralAndBootstrapFailures_conformToSchema() {
+    // UTXO TooManyCollateralInputs(18)→3131; OutputBootAddrAttrsTooBig(10)→3126.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.TooManyCollateralInputs(3, 5)));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(
+                List.of(
+                    new ConwayApplyTxErr.OutputTooBig.Output(
+                        addrA, 1_000_000L, MultiAsset.EMPTY)))));
+  }
+
+  @Test
   void submitTransactionReject_datumAndVrfFailures_conformToSchema() {
     // UTXOW datum failures (11/12) → 3111/3112; POOL VRFKeyHashAlreadyRegistered(6) → 3170.
     assertRejectConforms(

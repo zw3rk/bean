@@ -447,6 +447,28 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3155, "The governance proposal deposit does not match the required amount.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.TooManyCollateralInputs f) {
+      String data =
+          Json.obj()
+              .num("maximumCollateralInputs", f.maximum())
+              .num("countedCollateralInputs", f.counted())
+              .build();
+      return new JsonRpcError(
+          3131, "The transaction has more collateral inputs than allowed.", data);
+    }
+    if (decoded instanceof ConwayApplyTxErr.BootstrapAddrAttrsTooBig f) {
+      Json.Arr outputs = Json.arr();
+      for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
+        outputs.raw(
+            Json.obj()
+                .str("address", CardanoAddress.toBech32(o.address()))
+                .raw("value", value(o.coin(), o.assets().quantities()))
+                .build());
+      }
+      String data = Json.obj().raw("bootstrapOutputs", outputs.build()).build();
+      return new JsonRpcError(
+          3126, "Some bootstrap-address outputs have oversized attributes.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.OutputTooBig f) {
       Json.Arr outputs = Json.arr();
       for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {

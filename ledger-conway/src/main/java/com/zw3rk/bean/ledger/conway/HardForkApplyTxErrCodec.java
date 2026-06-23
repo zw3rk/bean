@@ -403,6 +403,19 @@ public final class HardForkApplyTxErrCodec {
         List<byte[]> addrs = readHashSet(r); // tag-258 + array of raw addresses
         return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
       }
+      if (predTag == 18 && predLen == 3) { // TooManyCollateralInputs [18, maximum, counted]
+        long maximum = r.readUInt();
+        long counted = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.TooManyCollateralInputs(maximum, counted));
+      }
+      if (predTag == 10 && predLen == 2) { // OutputBootAddrAttrsTooBig [10, NonEmpty TxOut]
+        long n = r.readArrayHeader();
+        List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          outs.add(readBabbageOutput(r));
+        }
+        return Optional.of(new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(outs));
+      }
       if (predTag == 11 && predLen == 2) { // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]
         long n = r.readArrayHeader();
         List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
@@ -712,6 +725,21 @@ public final class HardForkApplyTxErrCodec {
           // ConwayTreasuryValueMismatch (LEDGER Sum 5) !> ToGroup(swapMismatch) → [5, computed,
           // prov].
           w.writeArrayHeader(3).writeUInt(5).writeUInt(tv.computed()).writeUInt(tv.provided());
+      case ConwayApplyTxErr.TooManyCollateralInputs tmc -> {
+        beginConwayUtxoFailure(w);
+        // TooManyCollateralInputs (UTXO Sum 18, reversed Mismatch) → [18, maximum, counted].
+        w.writeArrayHeader(3).writeUInt(18).writeUInt(tmc.maximum()).writeUInt(tmc.counted());
+      }
+      case ConwayApplyTxErr.BootstrapAddrAttrsTooBig boot -> {
+        beginConwayUtxoFailure(w);
+        // OutputBootAddrAttrsTooBig (UTXO Sum 10) [10, NonEmpty TxOut] (plain list).
+        w.writeArrayHeader(2).writeUInt(10);
+        boolean indef = beginColl(w, boot.outputs().size());
+        for (ConwayApplyTxErr.OutputTooBig.Output out : boot.outputs()) {
+          writeBabbageOutput(w, out);
+        }
+        endColl(w, indef);
+      }
       case ConwayApplyTxErr.OutputTooBig o -> {
         beginConwayUtxoFailure(w);
         // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]; each TxOut a Babbage map
