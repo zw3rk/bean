@@ -85,6 +85,19 @@ on a second network with a different η₀: **4 406 762 blocks** verified from t
 `BUILD SUCCESSFUL in 23m 6s` (`PreviewGenesisVrfIT`). Combined with preprod: **~9.26M blocks across
 every epoch boundary on both testnets, 0 VRF/nonce failures.**
 
+## Live enforce-mode soak (the operational confirmation) — RUNNING
+
+Launched 2026-06-23 on **aarch64-darwin-3.lan** (`~/bean-soak`, PID 13696) from the
+`cardano-bean-7bf76c76-darwin-arm64` dist bundle: `BEAN_ENFORCE_VALIDATION=1 --network preview
+--snapshot db/preview/db/ledger/115524604` (epoch ~1337). Boot confirmed the enforce posture —
+**header: single-peer enforce (halts)**, **phase-1: follow enforce (halts)** — and it is following +
+validating headers forward from the snapshot point (catching up to the Preview tip, **0 `header
+rejected`**). This is HE-A4 in *true* enforce mode (the HE-A1 halt engaged), complementing the offline
+from-genesis evidence above. **Acceptance (owner-monitored, ~3 days):** cross ≥3 epoch boundaries
+(1337→1340) with 0 false-rejects → unblocks **HE-A5**. Monitor: `ssh aarch64-darwin-3.lan 'grep -c
+"header rejected" ~/bean-soak/soak.log; tail ~/bean-soak/soak.log'`; a process exit (halt) on the
+canonical chain is a false-reject to investigate.
+
 ## Scope — what this does and does not cover
 
 - **Covered (this run):** the epoch-nonce chain from genesis + every block's VRF certificate,
