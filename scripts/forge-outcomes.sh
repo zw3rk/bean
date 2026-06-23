@@ -19,21 +19,31 @@ set -euo pipefail
 in="${1:-forge-metrics.csv}"
 out="${2:-${in/forge-metrics/forge-outcomes}}"
 koios="${3:-https://preview.koios.rest/api/v1}"
+# Praos RestrictedVRFTiebreaker window (slots): a height battle whose slot gap is within Δ is still
+# VRF-decided (a fair "luck" loss); beyond Δ the VRF tiebreak is disabled and the first-seen/
+# extended fork wins — a propagation race, i.e. we forged on a stale tip (forge-on-fork, fixable).
+# Δ=5 is the Shelley config value (RestrictedVRFTiebreaker 5). See
+# lode/research/consensus/chain-order-tiebreak.md.
+DELTA="${DELTA:-5}"
 
 [ -f "$in" ] || { echo "forge-outcomes: no such file: $in" >&2; exit 2; }
 
 # Incremental: landed / slot_battle / height_battle are terminal (a settled block's fate never
-# changes), so reuse any prior classification and only query Koios for new or still-"unknown"
-# forges. Lets a watch loop regenerate after every forge without re-hammering Koios.
-declare -A prior
+# changes), so reuse any prior classification — including its slot_gap + loss_kind — and only query
+# Koios for new, still-"unknown", or old-format (no loss_kind) rows. Keeps a watch loop cheap.
+declare -A prior prior_gap prior_kind
 if [ -f "$out" ]; then
-  while IFS=, read -r b _h o; do
-    [ "$b" != "block" ] && [ -n "$b" ] && prior[$b]="$o"
+  while IFS=, read -r b _h o g k; do
+    [ "$b" != "block" ] && [ -n "$b" ] && {
+      prior[$b]="$o"
+      prior_gap[$b]="$g"
+      prior_kind[$b]="$k"
+    }
   done < "$out"
 fi
 
-echo "block,hash,outcome" > "$out"
-declare -A tally
+echo "block,hash,outcome,slot_gap,loss_kind" > "$out"
+declare -A tally lossTally
 n=0
 # Skip the header; read slot/block/hash positionally (hash is the last field).
 while IFS=, read -r _iso slot blk _rest; do
@@ -43,15 +53,20 @@ while IFS=, read -r _iso slot blk _rest; do
   [ -z "$hash" ] && continue
 
   outcome="${prior[$blk]:-}"
-  if [[ "$outcome" =~ ^(landed|slot_battle|height_battle)$ ]]; then
-    : # already settled — reuse the prior classification, no Koios call
+  slot_gap="${prior_gap[$blk]:-}"
+  loss_kind="${prior_kind[$blk]:-}"
+  if [[ "$outcome" =~ ^(landed|slot_battle|height_battle)$ && -n "$loss_kind" ]]; then
+    : # already settled with the new fields — reuse, no Koios call
   else
+    slot_gap=""
+    loss_kind=""
     landed=$(curl -s --max-time 15 -X POST "$koios/block_info" \
                -H 'content-type: application/json' \
                -d "{\"_block_hashes\":[\"$hash\"]}" \
                | jq -r 'length' 2>/dev/null || echo 0)
     if [ "${landed:-0}" -gt 0 ] 2>/dev/null; then
       outcome=landed
+      loss_kind=landed
     else
       # Who won our height?
       canon=$(curl -s --max-time 15 \
@@ -65,22 +80,36 @@ while IFS=, read -r _iso slot blk _rest; do
         cslot=$(printf '%s' "$canon" | jq -r '.[0].abs_slot')
         if [ "$chash" = "$hash" ]; then
           outcome=landed
+          loss_kind=landed
         elif [ "$cslot" = "$slot" ]; then
-          outcome=slot_battle
+          outcome=slot_battle # same slot ⇒ VRF-decided (smaller VRF won)
+          slot_gap=0
+          loss_kind=vrf
         else
           outcome=height_battle
+          # |winner_slot − our_slot|: within Δ ⇒ still VRF-decided (fair); beyond Δ ⇒ we lost the
+          # propagation race having forged on a stale tip (the fixable forge-on-fork loss).
+          slot_gap=$(( cslot > slot ? cslot - slot : slot - cslot ))
+          if [ "$slot_gap" -le "$DELTA" ]; then loss_kind=vrf; else loss_kind=propagation; fi
         fi
       fi
     fi
   fi
 
-  echo "$blk,$hash,$outcome" >> "$out"
+  echo "$blk,$hash,$outcome,$slot_gap,$loss_kind" >> "$out"
   tally[$outcome]=$(( ${tally[$outcome]:-0} + 1 ))
+  [ -n "$loss_kind" ] && lossTally[$loss_kind]=$(( ${lossTally[$loss_kind]:-0} + 1 ))
   n=$((n + 1))
 done < "$in"
 
 printf 'forge-outcomes: %d forge(s) →' "$n" >&2
 for k in landed slot_battle height_battle orphaned unknown; do
   [ -n "${tally[$k]:-}" ] && printf ' %s=%d' "$k" "${tally[$k]}" >&2
+done
+# loss_kind split: vrf = irreducible luck (slot/close-height battle); propagation = fixable
+# forge-on-fork (lost the diffusion race beyond Δ=%s slots).
+printf '  | losses:' >&2
+for k in vrf propagation; do
+  [ -n "${lossTally[$k]:-}" ] && printf ' %s=%d' "$k" "${lossTally[$k]}" >&2
 done
 printf '  → %s\n' "$out" >&2

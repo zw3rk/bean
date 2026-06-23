@@ -67,14 +67,18 @@ stage_colors <- c(
 # Produced by scripts/forge-outcomes.sh: landed, or *why* orphaned — slot battle
 # (lost the VRF tiebreak at our own slot) vs height battle (a competing fork won
 # our height at a different slot, i.e. we forged on a shorter/behind chain).
-outcome_levels <- c("landed", "slot_battle", "height_battle", "orphaned", "unknown")
+# The meaningful split (forge-outcomes.sh loss_kind): VRF losses are irreducible luck (a slot
+# battle, or a height battle within Δ=5 slots — still VRF-decided); PROPAGATION losses are the
+# fixable forge-on-fork (a height battle beyond Δ — we forged on a stale/late tip). See
+# lode/research/consensus/chain-order-tiebreak.md.
+outcome_levels <- c("landed", "vrf_lost", "prop_lost", "orphaned", "unknown")
 outcome_colors <- c(
-  landed = "#009E73", slot_battle = "#E69F00", height_battle = "#D55E00",
+  landed = "#009E73", vrf_lost = "#E69F00", prop_lost = "#D55E00",
   orphaned = "grey40", unknown = "grey80"
 )
 outcome_labels <- c(
-  landed = "landed", slot_battle = "slot battle (lost VRF tiebreak)",
-  height_battle = "height battle (lost the fork)", orphaned = "orphaned",
+  landed = "landed", vrf_lost = "lost VRF tiebreak (luck)",
+  prop_lost = "lost propagation race (forge-on-fork)", orphaned = "orphaned",
   unknown = "unknown (too recent)"
 )
 
@@ -88,7 +92,16 @@ totalmap <- setNames(ord$total_ms, as.character(ord$block_no))
 outc <- data.frame(row = ord$row, outcome = factor("unknown", levels = outcome_levels))
 land_rate <- ""
 if (!is.null(outcomes)) {
-  om <- setNames(as.character(outcomes$outcome), as.character(outcomes$block))
+  # Refine the raw outcome (landed/slot_battle/height_battle) by loss_kind into the luck-vs-fixable
+  # split. Guarded so an old forge-outcomes.csv without a loss_kind column still renders.
+  refine <- function(o, k) {
+    ifelse(o == "landed", "landed",
+      ifelse(k == "vrf", "vrf_lost",
+        ifelse(k == "propagation", "prop_lost",
+          ifelse(o == "unknown", "unknown", "orphaned"))))
+  }
+  kind <- if ("loss_kind" %in% names(outcomes)) as.character(outcomes$loss_kind) else rep(NA, nrow(outcomes))
+  om <- setNames(refine(as.character(outcomes$outcome), kind), as.character(outcomes$block))
   raw <- ifelse(forge_order %in% names(om), om[forge_order], "unknown")
   raw[!(raw %in% outcome_levels)] <- "orphaned" # any other non-landed value ⇒ generic orphan
   outc$outcome <- factor(raw, levels = outcome_levels)
