@@ -138,6 +138,12 @@ public final class HardForkApplyTxErrCodec {
         if (govTag == 6 && govLen == 2) { // ConflictingCommitteeUpdate [6, Set Credential]
           return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
         }
+        if (govTag == 15) { // ZeroTreasuryWithdrawals (GovAction arg unread — 3168 needs no data)
+          return Optional.of(new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+        }
+        if (govTag == 12) { // DisallowedProposalDuringBootstrap (arg unread — 3165 needs no data)
+          return Optional.of(new ConwayApplyTxErr.DisallowedProposalDuringBootstrap());
+        }
         if (govTag == 2 && govLen == 3) { // ProposalProcedureNetworkIdMismatch [2, account, net]
           byte[] account = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
           long net = r.readUInt();
@@ -552,6 +558,12 @@ public final class HardForkApplyTxErrCodec {
             .writeUInt(wnp.suppliedNetId())
             .writeBytes(wnp.poolKeyHash());
       }
+      case ConwayApplyTxErr.ZeroTreasuryWithdrawals() ->
+          // ConwayGovFailure(3) → ZeroTreasuryWithdrawals (GOV Sum 15); GovAction arg dropped.
+          w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(15);
+      case ConwayApplyTxErr.DisallowedProposalDuringBootstrap() ->
+          // ConwayGovFailure(3) → DisallowedProposalDuringBootstrap (GOV Sum 12); arg dropped.
+          w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(12);
       case ConwayApplyTxErr.ProposalNetworkMismatch pnm -> {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
         // ProposalProcedureNetworkIdMismatch (GOV Sum 2) [2, rewardAccount, expectedNet].

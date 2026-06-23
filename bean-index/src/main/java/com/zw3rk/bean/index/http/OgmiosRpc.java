@@ -615,6 +615,16 @@ final class OgmiosRpc {
           "The stake-credential registration deposit does not match the required amount.",
           data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ZeroTreasuryWithdrawals) {
+      return new JsonRpcError(
+          3168, "Some proposals contain empty (pointless) treasury withdrawals.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.DisallowedProposalDuringBootstrap) {
+      return new JsonRpcError(
+          3165,
+          "The ledger is in a bootstrapping phase; only protocol-parameter changes, hard-fork"
+              + " initiations and info actions are authorized.");
+    }
     if (decoded instanceof ConwayApplyTxErr.ProposalNetworkMismatch f) {
       return new JsonRpcError(
           3124,

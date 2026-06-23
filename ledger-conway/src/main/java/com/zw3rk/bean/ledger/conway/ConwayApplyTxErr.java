@@ -87,7 +87,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.DelegateeDRepNotRegistered,
         ConwayApplyTxErr.WrongNetworkPool,
         ConwayApplyTxErr.ProposalNetworkMismatch,
-        ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch {
+        ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch,
+        ConwayApplyTxErr.ZeroTreasuryWithdrawals,
+        ConwayApplyTxErr.DisallowedProposalDuringBootstrap {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -601,6 +603,21 @@ public sealed interface ConwayApplyTxErr
       rewardAccounts = copyHashes(rewardAccounts);
     }
   }
+
+  /**
+   * {@code ConwayGovPredFailure.ZeroTreasuryWithdrawals} (GOV Sum 15) — a proposal with an empty
+   * treasury withdrawal. The ledger failure carries the offending {@code GovAction}, but Ogmios
+   * 3168 ({@code EmptyTreasuryWithdrawal}) needs <b>no</b> data, so bean models only the failure
+   * type; the decoder matches the tag without reading the (complex) {@code GovAction}.
+   */
+  record ZeroTreasuryWithdrawals() implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.DisallowedProposalDuringBootstrap} (GOV Sum 12) — a non-allowed
+   * proposal type during the bootstrap phase. Maps to 3165 ({@code UnauthorizedGovernanceAction}),
+   * which needs no data; the (complex) {@code ProposalProcedure} arg is not read.
+   */
+  record DisallowedProposalDuringBootstrap() implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

@@ -363,6 +363,16 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_noDataGovFailures_conformToSchema() {
+    // No-data GOV codes: ZeroTreasuryWithdrawals(15)→3168,
+    // DisallowedProposalDuringBootstrap(12)→3165.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.ZeroTreasuryWithdrawals()));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.DisallowedProposalDuringBootstrap()));
+  }
+
+  @Test
   void submitTransactionReject_networkMismatchAccounts_conformsToSchema() {
     // GOV reward-account network mismatches (2/3) → 3124 discriminatedType:rewardAccount.
     byte[] acct = new byte[29]; // stake-key reward account (header 0xE0), testnet
