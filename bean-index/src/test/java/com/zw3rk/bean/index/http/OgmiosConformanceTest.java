@@ -363,6 +363,15 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_govActionsDoNotExist_conformsToSchema() {
+    // GOV GovActionsDoNotExist(0): NonEmpty GovActionId → 3138 {unknownProposals}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.GovActionsDoNotExist(
+                List.of(new Transaction.Input(hash(32, 0x0B), 2)))));
+  }
+
+  @Test
   void submitTransactionReject_committeeHasResigned_conformsToSchema() {
     assertRejectConforms(
         HardForkApplyTxErrCodec.encode(

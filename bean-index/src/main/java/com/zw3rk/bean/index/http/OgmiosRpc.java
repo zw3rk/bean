@@ -536,6 +536,19 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3157, "A committee member named in the update has already resigned.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.GovActionsDoNotExist f) {
+      Json.Arr proposals = Json.arr();
+      for (Transaction.Input id : f.govActions()) {
+        proposals.raw(
+            Json.obj()
+                .raw("transaction", Json.obj().str("id", HEX.formatHex(id.txId())).build())
+                .num("index", id.index())
+                .build());
+      }
+      String data = Json.obj().raw("unknownProposals", proposals.build()).build();
+      return new JsonRpcError(
+          3138, "The transaction references governance proposals that do not exist.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

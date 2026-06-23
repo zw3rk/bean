@@ -68,7 +68,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.DRepAlreadyRegistered,
         ConwayApplyTxErr.DRepNotRegistered,
         ConwayApplyTxErr.UnknownCommitteeMember,
-        ConwayApplyTxErr.CommitteeHasPreviouslyResigned {
+        ConwayApplyTxErr.CommitteeHasPreviouslyResigned,
+        ConwayApplyTxErr.GovActionsDoNotExist {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -396,6 +397,18 @@ public sealed interface ConwayApplyTxErr
    * {@code ConwayCommitteeHasPreviouslyResigned} (GOVCERT Sum 3) — a member who already resigned.
    */
   record CommitteeHasPreviouslyResigned(Cred member) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.GovActionsDoNotExist} (LEDGER {@code ConwayGovFailure}=3 → GOV Sum
+   * 0) — references to governance actions that do not exist. A {@code NonEmpty GovActionId} (each
+   * {@code [txId, index]}, like a TxIn). Maps to 3138 {@code
+   * {unknownProposals:[GovernanceProposalReference]}}.
+   */
+  record GovActionsDoNotExist(List<Transaction.Input> govActions) implements ConwayApplyTxErr {
+    public GovActionsDoNotExist {
+      govActions = List.copyOf(govActions);
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

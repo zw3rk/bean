@@ -138,6 +138,16 @@ public final class HardForkApplyTxErrCodec {
         if (govTag == 6 && govLen == 2) { // ConflictingCommitteeUpdate [6, Set Credential]
           return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
         }
+        if (govTag == 0 && govLen == 2) { // GovActionsDoNotExist [0, NonEmpty GovActionId]
+          long n = r.readArrayHeader();
+          List<Transaction.Input> ids = new ArrayList<>();
+          for (long i = 0; i < n; i++) {
+            r.readArrayHeader(); // GovActionId [txId, index]
+            byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            ids.add(new Transaction.Input(txId, r.readUInt()));
+          }
+          return Optional.of(new ConwayApplyTxErr.GovActionsDoNotExist(ids));
+        }
         return Optional.empty(); // other GOV failures not yet modelled
       }
       if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
@@ -453,6 +463,18 @@ public final class HardForkApplyTxErrCodec {
         // (GOV Sum 4) !> ToGroup mm (no swap) → [provided(supplied), required(expected)].
         w.writeArrayHeader(2).writeUInt(3);
         w.writeArrayHeader(3).writeUInt(4).writeUInt(g.provided()).writeUInt(g.required());
+      }
+      case ConwayApplyTxErr.GovActionsDoNotExist ga -> {
+        // ConwayGovFailure(3) → GovActionsDoNotExist (GOV Sum 0) [0, NonEmpty GovActionId].
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(0);
+        boolean indef = beginColl(w, ga.govActions().size());
+        for (Transaction.Input id : ga.govActions()) {
+          w.writeArrayHeader(2)
+              .writeBytes(id.txId())
+              .writeUInt(id.index()); // GovActionId [txId, ix]
+        }
+        endColl(w, indef);
       }
       case ConwayApplyTxErr.OutputTooBig o -> {
         beginConwayUtxoFailure(w);
