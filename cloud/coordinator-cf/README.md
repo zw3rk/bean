@@ -90,3 +90,11 @@ coordinator.token = <AUTH_TOKEN>
 - The `BloomDO` makes the bloom flat-cost; remaining optional polish (plan §6 C4): **D1 + a claim
   Durable Object** for exact claim semantics (no double-upload under a forced race), and **pack-files**
   batching tiny tx bodies to cut R2 write requests.
+
+## R2 retention (#80)
+
+The `bean-sentry` bucket has a lifecycle rule `raw-body-retention`: objects under `raw/` expire after
+**30 days** (bounds storage growth). Safe because the enricher/validator resume from durable offsets
+(#79) rather than re-fetching old bodies. Re-apply with:
+
+    wrangler r2 bucket lifecycle add bean-sentry raw-body-retention raw/ --expire-days 30
