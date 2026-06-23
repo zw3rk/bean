@@ -12,7 +12,7 @@ title: "Ogmios endpoint conformance review — bean-index HTTP + WebSocket vs og
     `Block<Praos>` (`OgmiosBlock.render` re-parses the Conway header_body), with a conformant
     `Tip{slot,id,height}` (`OgmiosBlock.tipOf`). `transactions` is omitted (Ogmios marks it
     non-required). Verified: a real Conway block → schema-valid `NextBlockResponse`.
-  - **ApplyTxErr decoder (T1.9) — 24 variants typed (whole UTXO+UTXOW tree) + a proven scope
+  - **ApplyTxErr decoder (T1.9) — 26 variants typed (whole UTXO+UTXOW tree + GOV deposit + both output-list failures) + a proven scope
     boundary.** `decodeFirst` branches the full Conway predicate-failure tree (LEDGER → UTXOW → UTXO,
     plus the GOV sub-branch). Typed + round-trip + schema-verified (24): the entire UTXO+UTXOW
     surface — `FeeTooSmall`/3122, `BadInputsUtxo`/3117, `InputSetEmpty`/3121, `MaxTxSize`/3119,
