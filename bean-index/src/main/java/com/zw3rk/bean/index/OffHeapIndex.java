@@ -48,10 +48,10 @@ import java.util.OptionalLong;
  *
  * <p>Scope: <b>forward apply only</b> — the from-genesis backfill folds settled blocks, which are
  * below the rollback horizon and never rolled back (the live tip keeps using {@link
- * InMemoryIndex}'s on-heap, rollback-aware overlay). So there is no undo journal here; a spend
- * rewrites its match record (the prior record becomes dead space in the matches {@code .dat} — see
- * the constructor's sizing note and ADR-0021 #130), keeping spent outputs queryable with their
- * {@code spent_at} (Kupo semantics).
+ * InMemoryIndex}'s on-heap, rollback-aware overlay). So there is no undo journal here; a spend is
+ * recorded in a separate {@code spentAt} map (keyed by the same output-ref) and merged on read, so
+ * the create record in {@code matches} is <b>never rewritten</b> — no dead-space (ADR-0021 #130).
+ * Spent outputs stay queryable with their {@code spent_at} (Kupo semantics).
  */
 public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
