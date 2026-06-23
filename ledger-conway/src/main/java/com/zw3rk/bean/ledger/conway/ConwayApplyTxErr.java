@@ -26,11 +26,12 @@ import java.util.List;
  * {@code DeserialiseFailure … "expected list len"}; see {@code
  * lode/research/ouroboros-network/localtxsubmission-reject-reason.md}).
  *
- * <p>This is a {@code sealed} hierarchy modelling the failures bean's mempool actually produces. It
- * starts with {@link BadInputsUtxo} (the {@code input not found in UTxO} case — the only one the
- * on-chain tooling has exercised so far via M4.5) and is designed to grow (fee, value-conservation,
- * witness, …) as bean's {@link Mempool}/{@link LedgerValidator} learn to surface structured errors.
- * The wire encoding — including the HardFork + era-index envelope — lives in {@link
+ * <p>This is a {@code sealed} hierarchy modelling the Conway UTXO/UTXOW predicate failures bean
+ * decodes from a node's reject reason (to map them to typed Ogmios {@code SubmitTransactionFailure}
+ * codes) and/or produces from its own mempool. It covers the common rejections — bad inputs, fee,
+ * size, empty/no-collateral inputs, and the witness/script/metadata failures — and grows as more of
+ * the (complex-argument) long tail is modelled. The wire encoding — including the HardFork +
+ * era-index envelope and the authoritative Conway {@code Sum} tags — lives in {@link
  * HardForkApplyTxErrCodec}, kept separate so the data model stays codec-agnostic.
  */
 public sealed interface ConwayApplyTxErr

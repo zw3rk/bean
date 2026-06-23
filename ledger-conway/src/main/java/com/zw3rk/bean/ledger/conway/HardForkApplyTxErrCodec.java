@@ -101,11 +101,12 @@ public final class HardForkApplyTxErrCodec {
    * Decode the <b>first</b> predicate failure of a {@code HardForkApplyTxErr} reject reason, the
    * inverse of {@link #encode} for the cases bean models structurally. The decoder branches the
    * Conway predicate-failure tree at each level (ConwayLedgerPredFailure → ConwayUtxowPredFailure →
-   * ConwayUtxoPredFailure). Currently typed: {@code FeeTooSmall} (UTXO 5), {@code BadInputsUtxo}
-   * (UTXO 1), {@code InputSetEmpty} (UTXO 4), {@code MaxTxSize} (UTXO 3) and {@code
-   * InvalidMetadata} (UTXOW 8) — the most common node rejections. Returns {@link Optional#empty()}
-   * for any other shape (the long tail of complex-argument failures, T1.9) so the caller falls
-   * back.
+   * ConwayUtxoPredFailure). Typed today: UTXO failures {@code BadInputsUtxo}(1), {@code MaxTxSize}(3),
+   * {@code InputSetEmpty}(4), {@code FeeTooSmall}(5), {@code NoCollateralInputs}(19); UTXOW failures
+   * {@code MissingSignatories}(2), {@code MissingScripts}(3), {@code FailingNativeScripts}(4),
+   * {@code MissingMetadataHash}(5), {@code MissingMetadata}(6), {@code InvalidMetadata}(8), {@code
+   * ExtraneousScripts}(9), {@code MalformedScripts}(16). Returns {@link Optional#empty()} for any
+   * other shape (the long tail of complex-argument failures, T1.9) so the caller falls back.
    */
   public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
     try {
