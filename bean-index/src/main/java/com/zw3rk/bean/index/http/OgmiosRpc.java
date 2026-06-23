@@ -490,6 +490,13 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3164, "Some inputs are used both as spend inputs and reference inputs.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep f) {
+      return hashListError(
+          3150,
+          "marginalizedCredentials",
+          f.stakeKeyHashes(),
+          "Some withdrawals are from staking credentials not delegated to a DRep.");
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

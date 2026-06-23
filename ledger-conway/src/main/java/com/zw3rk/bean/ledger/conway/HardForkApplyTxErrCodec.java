@@ -137,8 +137,11 @@ public final class HardForkApplyTxErrCodec {
         }
         return Optional.empty(); // other GOV failures not yet modelled
       }
+      if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
+        return Optional.of(new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(readPlainList(r)));
+      }
       if (ledgerTag != 1) {
-        return Optional.empty(); // ConwayCertsFailure(2) + direct LEDGER failures not yet modelled
+        return Optional.empty(); // ConwayCertsFailure(2) + other LEDGER failures not yet modelled
       }
       long utxowLen = r.readArrayHeader(); // ConwayUtxowPredFailure  [utxowTag, …]
       long utxowTag = r.readUInt();
@@ -390,6 +393,16 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(3).writeUInt(14);
         writeExUnits(w, e.maxMem(), e.maxSteps()); // expected = max (first)
         writeExUnits(w, e.providedMem(), e.providedSteps()); // supplied = provided (second)
+      }
+      case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep wd -> {
+        // ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep(4) [4, NonEmpty KeyHash] (plain
+        // list).
+        w.writeArrayHeader(2).writeUInt(4);
+        boolean indef = beginColl(w, wd.stakeKeyHashes().size());
+        for (byte[] h : wd.stakeKeyHashes()) {
+          w.writeBytes(h);
+        }
+        endColl(w, indef);
       }
       case ConwayApplyTxErr.GovernanceProposalDepositMismatch g -> {
         // ConwayLedgerPredFailure.ConwayGovFailure(3) →

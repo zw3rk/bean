@@ -62,7 +62,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.GovernanceProposalDepositMismatch,
         ConwayApplyTxErr.OutputTooBig,
         ConwayApplyTxErr.BabbageOutputTooSmall,
-        ConwayApplyTxErr.BabbageNonDisjointRefInputs {
+        ConwayApplyTxErr.BabbageNonDisjointRefInputs,
+        ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -334,6 +335,17 @@ public sealed interface ConwayApplyTxErr
   record BabbageNonDisjointRefInputs(List<Transaction.Input> inputs) implements ConwayApplyTxErr {
     public BabbageNonDisjointRefInputs {
       inputs = List.copyOf(inputs);
+    }
+  }
+
+  /**
+   * {@code ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep} (LEDGER Sum 4) — withdrawals from
+   * staking credentials that are not delegated to a DRep. Carries a {@code NonEmpty (KeyHash
+   * Staking)} (28-byte key hashes) directly. Maps to 3150 {@code {marginalizedCredentials}}.
+   */
+  record WithdrawalsNotDelegatedToDRep(List<byte[]> stakeKeyHashes) implements ConwayApplyTxErr {
+    public WithdrawalsNotDelegatedToDRep {
+      stakeKeyHashes = copyHashes(stakeKeyHashes);
     }
   }
 

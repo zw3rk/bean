@@ -339,6 +339,14 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_wdrlNotDelegatedToDRep_conformsToSchema() {
+    // Direct LEDGER failure (ledgerTag 4): NonEmpty KeyHash → 3150 {marginalizedCredentials}.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(List.of(hash(28, 0xDD)))));
+  }
+
+  @Test
   void submitTransactionReject_nonDisjointRefInputs_conformsToSchema() {
     // BabbageNonDisjointRefInputs (NonEmpty TxIn) → 3164 {conflictingReferences}.
     assertRejectConforms(
