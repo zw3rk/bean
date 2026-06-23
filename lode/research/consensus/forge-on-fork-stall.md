@@ -153,11 +153,25 @@ selection tick (and thus the forge loop) up to ~60 s → the residual leap. The 
 suggests at least one freeze ran *longer* than 60 s (multiple stacked reconnects, or the find-
 intersect retry loop), which a single 60 s mux cap doesn't bound.
 
-**Aggravator (#130): wrong-network peer churn.** `195.90.214.121:3001` advertises
-`networkMagic = 1` (**preprod**) but is in this **preview** (`magic = 2`) node's peer set, so every
-attempt is refused (`version data mismatch`) — **16×** in the run. It is never blacklisted, so it is
-retried indefinitely, manufacturing exactly the adoption-error/reconnect churn that triggers the
-#129 freeze. First-refusal network-magic blacklisting removes this driver (and is low-risk).
+**Aggravator (#130): wrong-network peer churn — full provenance.** `195.90.214.121:3001` advertises
+`networkMagic = 1` (**preprod**) but is dialed by this **preview** (`magic = 2`) node, so every
+attempt is refused (`version data mismatch`) — **16×** in the run. Traced end-to-end (not inferred):
+
+- **How it entered:** `--ledger-peers` churn, not a static seed or peer-sharing (which is disabled).
+  Log: `[multipeer] churn: +4 -5 → following 13 peer(s); start=[195.90.214.121:3001, …]`. The static
+  `--peers` list is only `preview-node.play.dev.cardano.org:3001`.
+- **Why it's in the Preview ledger peers:** a **third-party Preview-registered pool**
+  (`pool1580a362kwnqt7v2lgun5t02u0r7dyl70x9nsy37zj46xkq8mp22`) registered a **DNS relay
+  `s2.lost-in.tech:3001`** (Koios `pool_relays`), and `dig s2.lost-in.tech` → **195.90.214.121**.
+  `--ledger-peers` reads every registered Preview pool relay, resolves the DNS, and dials it.
+- **Why it refuses:** that host actually runs a **preprod** node on :3001 (PTR `v99528.1blu.de`), so
+  it answers `magic=1`. This is the **pool operator's** cross-network/stale relay registration — not
+  our config and not a bean bug.
+
+bean's only defect is that it does not *remember* the refusal: ledger-churn keeps re-selecting the
+same dead peer, manufacturing the adoption-error/reconnect churn that triggers the #129 freeze.
+First-refusal network-magic blacklisting (don't re-add a peer that refused on `networkMagic`/version
+data) removes this driver and is low-risk (#130).
 
 **Status:** root-caused to the call-site class; the fix is the **deferred level-2 of #125** ("lift
 the blocking I/O out of `selectionMonitor`") generalized to the reconnect/re-intersect path — a
