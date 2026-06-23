@@ -128,4 +128,33 @@ final class OgmiosSchema {
               + response);
     }
   }
+
+  /**
+   * Assert {@code json} conforms to a {@code cardano.json#/definitions/<definition>} ledger type
+   * (e.g. {@code Block}) — used to validate a rendered object directly, not wrapped in a JSON-RPC
+   * response envelope.
+   */
+  static void assertConformsType(String definition, String json) {
+    JsonSchema schema =
+        FACTORY.getSchema(
+            SchemaLocation.of("classpath:ogmios/v7.0/cardano.json#/definitions/" + definition));
+    final JsonNode node;
+    try {
+      node = MAPPER.readTree(json);
+    } catch (Exception e) {
+      throw new IllegalArgumentException("not valid JSON: " + json, e);
+    }
+    Set<ValidationMessage> errors = schema.validate(node);
+    if (!errors.isEmpty()) {
+      fail(
+          "cardano.json/"
+              + definition
+              + " is NOT conformant:\n  "
+              + errors.stream()
+                  .map(ValidationMessage::getMessage)
+                  .collect(Collectors.joining("\n  "))
+              + "\n  json was: "
+              + json);
+    }
+  }
 }
