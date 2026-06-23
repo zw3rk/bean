@@ -28,6 +28,7 @@ import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -114,6 +115,21 @@ final class OgmiosConformanceTest {
     // A real node rejection bean's codec models: FeeTooSmall → the typed Ogmios 3122 error.
     byte[] reason =
         HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.FeeTooSmall(200_000L, 150_000L));
+    TxSubmitter reject = genTx -> Optional.of(reason);
+    OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, reject);
+    String body =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"submitTransaction\",\"params\":{\"transaction\":{\"cbor\":\""
+            + HEX.formatHex(minimalTx())
+            + "\"}},\"id\":8}";
+    OgmiosSchema.assertConforms("SubmitTransactionResponse", rpc.handleRequest(body));
+  }
+
+  @Test
+  void submitTransactionReject_badInputs_conformsToSchema() {
+    // BadInputsUtxo → the typed Ogmios 3117 UnknownOutputReferences error.
+    byte[] reason =
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.BadInputsUtxo(List.of(new Transaction.Input(new byte[32], 0))));
     TxSubmitter reject = genTx -> Optional.of(reason);
     OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, reject);
     String body =

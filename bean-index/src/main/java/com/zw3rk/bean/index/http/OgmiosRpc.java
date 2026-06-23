@@ -27,6 +27,7 @@ import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -265,8 +266,8 @@ final class OgmiosRpc {
    * the message.
    */
   private static JsonRpcError submitFailure(byte[] reason) {
-    Optional<ConwayApplyTxErr> decoded = HardForkApplyTxErrCodec.decodeFirst(reason);
-    if (decoded.orElse(null) instanceof ConwayApplyTxErr.FeeTooSmall fee) {
+    ConwayApplyTxErr decoded = HardForkApplyTxErrCodec.decodeFirst(reason).orElse(null);
+    if (decoded instanceof ConwayApplyTxErr.FeeTooSmall fee) {
       String data =
           Json.obj()
               .raw("minimumRequiredFee", ada(fee.minFee()))
@@ -275,8 +276,25 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3122, "The transaction's fee is below the minimum required for its size.", data);
     }
-    // Unclassified: bean cannot yet decode an arbitrary ApplyTxErr into a typed Ogmios failure
-    // (T1.9). Report the raw reason rather than a misleading typed code (never reuse 3122).
+    if (decoded instanceof ConwayApplyTxErr.BadInputsUtxo bad) {
+      // Ogmios 3117 UnknownOutputReferences: data.unknownOutputReferences =
+      // [TransactionOutputReference].
+      Json.Arr refs = Json.arr();
+      for (Transaction.Input in : bad.inputs()) {
+        refs.raw(
+            Json.obj()
+                .raw("transaction", Json.obj().str("id", HEX.formatHex(in.txId())).build())
+                .num("index", in.index())
+                .build());
+      }
+      String data = Json.obj().raw("unknownOutputReferences", refs.build()).build();
+      return new JsonRpcError(
+          3117,
+          "The transaction refers to unknown UTxO inputs (already spent or non-existent).",
+          data);
+    }
+    // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
+    // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
     return new JsonRpcError(
         -32000,

@@ -19,6 +19,8 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -125,6 +127,20 @@ public final class HardForkApplyTxErrCodec {
         long minFee = r.readUInt();
         long suppliedFee = r.readUInt();
         return Optional.of(new ConwayApplyTxErr.FeeTooSmall(minFee, suppliedFee));
+      }
+      if (predTag == 1 && predLen == 2) { // BadInputsUTxO [1, 258([ [txId,ix], … ])]
+        r.readTag(); // 258 (set)
+        long n = r.readArrayHeader(); // the (definite) array of TxIns
+        List<Transaction.Input> inputs = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader(); // TxIn = [txId, index]
+          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          long index = r.readUInt();
+          inputs.add(new Transaction.Input(txId, index));
+        }
+        if (!inputs.isEmpty()) {
+          return Optional.of(new ConwayApplyTxErr.BadInputsUtxo(inputs));
+        }
       }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
