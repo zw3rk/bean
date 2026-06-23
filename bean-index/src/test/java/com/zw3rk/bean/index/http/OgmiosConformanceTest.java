@@ -207,6 +207,18 @@ final class OgmiosConformanceTest {
         HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.MissingMetadata(hash(32, 0x77))));
   }
 
+  @Test
+  void submitTransactionReject_missingSignatories_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.MissingSignatories(List.of(hash(28, 0x88)))));
+  }
+
+  @Test
+  void submitTransactionReject_noCollateralInputs_conformsToSchema() {
+    assertRejectConforms(HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.NoCollateralInputs()));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

@@ -12,3 +12,4 @@ title: "research/bean-sentry/ index"
 - [RCA — sentry outbound connection resets](connection-reset-rca.md)
 - [Coordinator known-bodies bloom — rebuild cost & scaling](coordinator-bloom-cost.md)
 - [RCA — sentry occasional OOM](memory-oom-rca.md)
+- [bean-sentry validity labeling (Phase 3.4 / #64)](validity-labeling.md)

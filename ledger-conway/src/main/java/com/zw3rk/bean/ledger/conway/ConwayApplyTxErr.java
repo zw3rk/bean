@@ -44,7 +44,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ExtraneousScripts,
         ConwayApplyTxErr.MalformedScripts,
         ConwayApplyTxErr.MissingMetadataHash,
-        ConwayApplyTxErr.MissingMetadata {
+        ConwayApplyTxErr.MissingMetadata,
+        ConwayApplyTxErr.MissingSignatories,
+        ConwayApplyTxErr.NoCollateralInputs {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -149,6 +151,21 @@ public sealed interface ConwayApplyTxErr
       auxDataHash = auxDataHash.clone();
     }
   }
+
+  /**
+   * {@code MissingVKeyWitnessesUTXOW} (UTXOW Sum 2) — required verification-key witnesses (by their
+   * 28-byte key hash) are absent. A {@code NonEmptySet (KeyHash Witness)}.
+   */
+  record MissingSignatories(List<byte[]> keyHashes) implements ConwayApplyTxErr {
+    public MissingSignatories {
+      keyHashes = copyHashes(keyHashes);
+    }
+  }
+
+  /**
+   * {@code NoCollateralInputs} (UTXO Sum 19, no args) — a script tx supplies no collateral input.
+   */
+  record NoCollateralInputs() implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

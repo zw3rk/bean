@@ -1,3 +1,8 @@
+---
+type: Research
+title: "bean-sentry validity labeling (Phase 3.4 / #64)"
+---
+
 # bean-sentry validity labeling (Phase 3.4 / #64)
 
 **Status: BUILT + live (UTXO-rule core); phase-1-with-params + phase-2 are the documented deepening.**

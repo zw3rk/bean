@@ -34,6 +34,7 @@ title: "plan/ index"
 - [Plan — in-node Mithril snapshot verification (ADR-0013 track 1)](mithril-in-node-verification.md)
 - [Module-boundaries refactor — restore native confinement + consensus separation](module-boundaries-refactor.md)
 - [N2N multi-peer + block/mempool diffusion — scope, design, plan](n2n-multipeer-diffusion.md)
+- [Ogmios conformance remediation](ogmios-conformance.md)
 - [P2P go-live handoff — ledger-peer source + node wiring](p2p-node-wiring-handoff.md)
 - [Fast peer-quality eviction + scoring (where #76 left off)](peer-fast-eviction.md)
 - [Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)](peer-stickiness-by-delivery.md)

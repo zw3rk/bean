@@ -338,6 +338,17 @@ final class OgmiosRpc {
       return metadataHashError(
           3106, f.auxDataHash(), "The body declares a metadata hash but the metadata is missing.");
     }
+    if (decoded instanceof ConwayApplyTxErr.MissingSignatories f) {
+      return hashListError(
+          3101,
+          "missingSignatories",
+          f.keyHashes(),
+          "Required key-witness signatories are missing.");
+    }
+    if (decoded instanceof ConwayApplyTxErr.NoCollateralInputs) {
+      return new JsonRpcError(
+          3132, "The script transaction provides no collateral input."); // no data
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

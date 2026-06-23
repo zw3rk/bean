@@ -101,6 +101,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
+- [plan/ogmios-conformance.md](plan/ogmios-conformance.md) — Ogmios conformance remediation
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
 - [plan/peer-fast-eviction.md](plan/peer-fast-eviction.md) — Fast peer-quality eviction + scoring (where #76 left off)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
@@ -119,6 +120,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/bean-sentry/connection-reset-rca.md](research/bean-sentry/connection-reset-rca.md) — RCA — sentry outbound connection resets
 - [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
 - [research/bean-sentry/memory-oom-rca.md](research/bean-sentry/memory-oom-rca.md) — RCA — sentry occasional OOM
+- [research/bean-sentry/validity-labeling.md](research/bean-sentry/validity-labeling.md) — bean-sentry validity labeling (Phase 3.4 / #64)
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
@@ -144,6 +146,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/indexer/adapter-dsl.md](research/indexer/adapter-dsl.md) — DEX/NFT adapters — can they be data-driven?
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
+- [research/indexer/ogmios-conformance.md](research/indexer/ogmios-conformance.md) — Ogmios endpoint conformance review
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)

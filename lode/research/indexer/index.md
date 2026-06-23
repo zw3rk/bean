@@ -10,3 +10,4 @@ title: "research/indexer/ index"
 
 - [DEX/NFT adapters — can they be data-driven?](adapter-dsl.md)
 - [bean-index — research grounding](bean-index.md)
+- [Ogmios endpoint conformance review](ogmios-conformance.md)
