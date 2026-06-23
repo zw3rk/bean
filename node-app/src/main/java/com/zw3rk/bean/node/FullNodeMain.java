@@ -370,6 +370,25 @@ public final class FullNodeMain {
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(target.magic(), queryState);
 
     AtomicBoolean running = new AtomicBoolean(true);
+
+    // Periodic memory self-report for the off-heap-UTxO footprint soak (ADR-0013): a process can
+    // always read its own RSS/heap, even where `ps -o rss`/`jcmd` are blocked. The soak greps these
+    // `📊 mem:` lines (scripts/mem-csv.sh) — heap_used is the figure the off-heap design keeps flat
+    // while the mmap'd UTxO (in rss) grows.
+    Thread.ofVirtual()
+        .name("mem-report")
+        .start(
+            () -> {
+              while (running.get()) {
+                System.out.println("📊 mem: " + ProcessMemory.snapshot());
+                try {
+                  Thread.sleep(30_000);
+                } catch (InterruptedException e) {
+                  return;
+                }
+              }
+            });
+
     // Optional history truncation (ADR-0020): prune settled segments older than the retention
     // window
     // so the on-disk store stays bounded. Archival (the default) starts no pruner. The prune floor

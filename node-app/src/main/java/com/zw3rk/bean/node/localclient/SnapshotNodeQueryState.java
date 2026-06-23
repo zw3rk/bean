@@ -42,7 +42,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // them — the reference is replaced atomically, so a reader sees a complete old-or-new blob.
   private volatile byte[] rawPParams;
   private final ChainReader reader;
-  private final SnapshotUtxo utxo; // null when no UTxO table was supplied
+  private final SnapshotUtxoView utxo; // null when no UTxO table was supplied
 
   /** Without a UTxO — pparams + tip only (e.g. when only the {@code state} file is given). */
   public SnapshotNodeQueryState(byte[] snapshotState, ChainReader reader) {
@@ -51,12 +51,12 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   /**
    * @param snapshotState the snapshot {@code state} bytes (for protocol parameters)
-   * @param utxo the node's live UTxO (snapshot + applied blocks), or {@code null} to serve none —
-   *     the <em>same</em> instance the follow loop applies blocks into, so {@code query utxo} stays
-   *     current
+   * @param utxo the node's live UTxO (snapshot + applied blocks) — either {@link SnapshotUtxo} or
+   *     {@link SnapshotUtxoLsm}, the <em>same</em> instance the follow loop applies blocks into, so
+   *     {@code query utxo} stays current; or {@code null} to serve none
    * @param reader the followed chain (for the tip)
    */
-  public SnapshotNodeQueryState(byte[] snapshotState, SnapshotUtxo utxo, ChainReader reader) {
+  public SnapshotNodeQueryState(byte[] snapshotState, SnapshotUtxoView utxo, ChainReader reader) {
     this.rawPParams = SnapshotLoader.rawProtocolParams(snapshotState);
     this.reader = reader;
     this.utxo = utxo;

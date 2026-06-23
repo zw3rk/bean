@@ -1,0 +1,63 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import java.util.Arrays;
+
+/**
+ * A UTxO key: a 32-byte transaction id and a non-negative output index. The {@link MemTable} sorts
+ * by this key, and its ordering matches a {@link UtxoRun}'s on-disk key order ({@code txId}
+ * compared as unsigned bytes, then {@code ix} numerically — exactly the 40-byte {@code txId ‖
+ * ix-BE} layout a run sorts by), so a memtable flush feeds the run builder an already-sorted
+ * stream.
+ *
+ * <p>Byte-oriented (no ledger types) so {@code storage} stays a leaf. The {@code txId} array is
+ * defensively copied; treat the accessor's array as read-only.
+ */
+public record UtxoKey(byte[] txId, long ix) implements Comparable<UtxoKey> {
+
+  public UtxoKey {
+    if (txId.length != 32) {
+      throw new IllegalArgumentException("txId must be 32 bytes, was " + txId.length);
+    }
+    if (ix < 0) {
+      throw new IllegalArgumentException("ix must be non-negative, was " + ix);
+    }
+    txId = txId.clone();
+  }
+
+  @Override
+  public int compareTo(UtxoKey o) {
+    int c = Arrays.compareUnsigned(txId, o.txId);
+    return c != 0 ? c : Long.compare(ix, o.ix); // ix >= 0, so signed compare == numeric order
+  }
+
+  @Override
+  public boolean equals(Object o) {
+    return o instanceof UtxoKey k && ix == k.ix && Arrays.equals(txId, k.txId);
+  }
+
+  @Override
+  public int hashCode() {
+    return 31 * Arrays.hashCode(txId) + Long.hashCode(ix);
+  }
+
+  @Override
+  public String toString() {
+    return "UtxoKey[" + java.util.HexFormat.of().formatHex(txId, 0, 4) + "…#" + ix + "]";
+  }
+}

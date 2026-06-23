@@ -21,6 +21,13 @@ dependencies {
     testImplementation("com.tngtech.archunit:archunit:1.3.0")
 }
 
+// node-app uses the Foreign Function & Memory API at runtime (VRF via crypto-ffi-sodium, mmap
+// storage, and ProcessMemory's proc_pid_rusage self-report). Grant native access on the test JVMs
+// too so FFM-touching tests run without the restricted-method warning.
+tasks.withType<Test>().configureEach {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
 application {
     mainClass.set("com.zw3rk.bean.node.Main")
     applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")

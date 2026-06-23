@@ -1,0 +1,132 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Unit tests for {@link LsmUtxoStore} — the memtable + runs merge engine: reads layer the memtable
+ * over runs newest-first, deletes shadow older runs via tombstones, and a flush moves the settled
+ * prefix to disk while <b>bounding the memtable</b> (the off-heap UTxO's whole point).
+ */
+class LsmUtxoStoreTest {
+
+  private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
+
+  private static byte[] txId(int n) {
+    byte[] id = new byte[32];
+    id[0] = (byte) (n >>> 8);
+    id[1] = (byte) (n >>> 16);
+    id[31] = (byte) n;
+    return id;
+  }
+
+  @Test
+  void mergeMemtableOverRuns(@TempDir Path dir) throws Exception {
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      store.put(txId(1), 0, new byte[] {1}, 10);
+      assertArrayEquals(new byte[] {1}, store.get(txId(1), 0).orElseThrow());
+
+      store.flush(10);
+      assertEquals(1, store.runCount());
+      assertEquals(0, store.memtableSize());
+      assertArrayEquals(
+          new byte[] {1}, store.get(txId(1), 0).orElseThrow(), "value now lives in a run");
+
+      store.put(txId(2), 0, new byte[] {2}, 11);
+      assertArrayEquals(
+          new byte[] {2}, store.get(txId(2), 0).orElseThrow(), "newer value from memtable");
+
+      // Delete a key that lives in a run: a memtable tombstone must shadow it.
+      store.delete(txId(1), 0, 12);
+      assertTrue(store.get(txId(1), 0).isEmpty(), "tombstone in memtable shadows the run");
+
+      store.flush(12);
+      assertTrue(
+          store.get(txId(1), 0).isEmpty(), "tombstone now in a newer run shadows the older run");
+      assertArrayEquals(new byte[] {2}, store.get(txId(2), 0).orElseThrow());
+    }
+  }
+
+  @Test
+  void deleteOfUnflushedCreateLeavesNoTrace(@TempDir Path dir) throws Exception {
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      store.put(txId(5), 0, new byte[] {9}, 20);
+      store.delete(txId(5), 0, 21); // present + unflushed ⇒ just removed, no tombstone
+      assertTrue(store.get(txId(5), 0).isEmpty());
+      assertEquals(0, store.memtableSize());
+
+      assertNull(store.flush(21), "nothing settled to flush");
+      assertEquals(0, store.runCount());
+      assertTrue(store.get(txId(5), 0).isEmpty());
+    }
+  }
+
+  @Test
+  void flushOnlySettledSlots(@TempDir Path dir) throws Exception {
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      store.put(txId(1), 0, new byte[] {1}, 100);
+      assertNull(store.flush(50), "slot 100 is not settled at watermark 50");
+      assertEquals(1, store.memtableSize());
+      assertEquals(0, store.runCount());
+      assertArrayEquals(new byte[] {1}, store.get(txId(1), 0).orElseThrow());
+    }
+  }
+
+  @Test
+  void emptyValueIsPresentThroughFlush(@TempDir Path dir) throws Exception {
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      store.put(txId(1), 0, new byte[0], 1);
+      assertArrayEquals(new byte[0], store.get(txId(1), 0).orElseThrow());
+      store.flush(1);
+      assertArrayEquals(new byte[0], store.get(txId(1), 0).orElseThrow());
+    }
+  }
+
+  /**
+   * The load-bearing property: with a sliding settled watermark, the memtable stays bounded to the
+   * volatile window no matter how many blocks are processed — values older than the window live in
+   * runs, off the heap. This is the engine-level proof of ADR-0022's heap-bound guarantee.
+   */
+  @Test
+  void flushBoundsMemtableAcrossManyBlocks(@TempDir Path dir) throws Exception {
+    int blocks = 500;
+    int window = 50; // "k" expressed in slots, for the test
+    int perBlock = 10;
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      for (int blk = 0; blk < blocks; blk++) {
+        long slot = blk;
+        for (int j = 0; j < perBlock; j++) {
+          store.put(txId(blk * perBlock + j), 0, new byte[] {(byte) blk}, slot);
+        }
+        store.flush(slot - window); // everything older than the window is settled
+      }
+      long mt = store.memtableSize();
+      assertTrue(mt <= (long) perBlock * (window + 2), "memtable not bounded to the window: " + mt);
+      // Despite the bounded heap, every value is still resolvable (oldest lives in the oldest run).
+      assertArrayEquals(new byte[] {0}, store.get(txId(0), 0).orElseThrow());
+      assertArrayEquals(
+          new byte[] {(byte) (blocks - 1)},
+          store.get(txId((blocks - 1) * perBlock), 0).orElseThrow());
+      assertTrue(store.get(txId(blocks * perBlock + 1), 0).isEmpty());
+    }
+  }
+}

@@ -1,0 +1,161 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Unit tests for {@link UtxoRun} — one immutable, bloom-fronted, tombstone-aware LSM run.
+ * Generalises {@link RawUtxoStore}: a lookup is now 3-state ({@link UtxoLookup.Present} / {@code
+ * Tombstone} / {@code Absent}) so the engine can stop searching older runs at a deletion marker.
+ */
+class UtxoRunTest {
+
+  private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
+
+  private static byte[] txId(int n) {
+    byte[] id = new byte[32];
+    id[0] = (byte) (n >>> 8);
+    id[31] = (byte) n;
+    return id;
+  }
+
+  private static byte[] value(UtxoLookup l) {
+    return ((UtxoLookup.Present) l).value();
+  }
+
+  @Test
+  void presentTombstoneAbsent(@TempDir Path dir) throws Exception {
+    var entries =
+        List.of(
+            UtxoRun.Entry.of(txId(0x0C), 0, new byte[] {1, 2, 3}),
+            UtxoRun.Entry.of(txId(0x0A), 0, new byte[] {(byte) 0xAA}), // out of order on input
+            UtxoRun.Entry.tombstone(txId(0x0B), 7)); // a deletion marker
+
+    try (var run = UtxoRun.build(dir, "run-0001", entries.iterator(), BPK)) {
+      assertEquals(3, run.size());
+      assertArrayEquals(new byte[] {(byte) 0xAA}, value(run.get(txId(0x0A), 0)));
+      assertArrayEquals(new byte[] {1, 2, 3}, value(run.get(txId(0x0C), 0)));
+      assertInstanceOf(UtxoLookup.Tombstone.class, run.get(txId(0x0B), 7));
+      assertInstanceOf(UtxoLookup.Absent.class, run.get(txId(0x0B), 0), "same txId, wrong ix");
+      assertInstanceOf(UtxoLookup.Absent.class, run.get(txId(0xFF), 0), "never inserted");
+      assertTrue(run.containsValue(txId(0x0A), 0));
+      assertFalse(run.containsValue(txId(0x0B), 7), "a tombstone is not a present value");
+    }
+  }
+
+  @Test
+  void emptyRun(@TempDir Path dir) throws Exception {
+    try (var run = UtxoRun.build(dir, "run-empty", List.<UtxoRun.Entry>of().iterator(), BPK)) {
+      assertEquals(0, run.size());
+      assertInstanceOf(UtxoLookup.Absent.class, run.get(txId(1), 0));
+    }
+  }
+
+  @Test
+  void allTombstonesHasNoDataFile(@TempDir Path dir) throws Exception {
+    var entries = List.of(UtxoRun.Entry.tombstone(txId(1), 0), UtxoRun.Entry.tombstone(txId(2), 5));
+    try (var run = UtxoRun.build(dir, "run-tomb", entries.iterator(), BPK)) {
+      assertEquals(2, run.size());
+      assertInstanceOf(UtxoLookup.Tombstone.class, run.get(txId(1), 0));
+      assertInstanceOf(UtxoLookup.Tombstone.class, run.get(txId(2), 5));
+    }
+  }
+
+  @Test
+  void emptyValueIsPresentNotTombstone(@TempDir Path dir) throws Exception {
+    var entries = List.of(UtxoRun.Entry.of(txId(3), 0, new byte[0]));
+    try (var run = UtxoRun.build(dir, "run-emptyval", entries.iterator(), BPK)) {
+      UtxoLookup l = run.get(txId(3), 0);
+      assertInstanceOf(UtxoLookup.Present.class, l);
+      assertArrayEquals(new byte[0], value(l));
+    }
+  }
+
+  @Test
+  void reopenPersisted(@TempDir Path dir) throws Exception {
+    try (var run =
+        UtxoRun.build(
+            dir, "r", List.of(UtxoRun.Entry.of(txId(5), 0, new byte[] {42})).iterator(), BPK)) {
+      assertArrayEquals(new byte[] {42}, value(run.get(txId(5), 0)));
+    }
+    try (var run = UtxoRun.open(dir, "r")) {
+      assertEquals(1, run.size());
+      assertArrayEquals(new byte[] {42}, value(run.get(txId(5), 0)));
+    }
+  }
+
+  @Test
+  void manyEntriesBinarySearch(@TempDir Path dir) throws Exception {
+    int n = 5000;
+    List<UtxoRun.Entry> entries = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      if (i % 11 == 0) {
+        entries.add(UtxoRun.Entry.tombstone(txId(i), i % 4));
+      } else {
+        byte[] v = new byte[1 + (i % 37)];
+        for (int j = 0; j < v.length; j++) {
+          v[j] = (byte) (i + j);
+        }
+        entries.add(UtxoRun.Entry.of(txId(i), i % 4, v));
+      }
+    }
+    try (var run = UtxoRun.build(dir, "big", entries.iterator(), BPK)) {
+      assertEquals(n, run.size());
+      for (int i = 0; i < n; i++) {
+        UtxoLookup l = run.get(txId(i), i % 4);
+        if (i % 11 == 0) {
+          assertInstanceOf(UtxoLookup.Tombstone.class, l, "i=" + i);
+        } else {
+          assertInstanceOf(UtxoLookup.Present.class, l, "i=" + i);
+        }
+      }
+      assertInstanceOf(UtxoLookup.Absent.class, run.get(txId(n + 1), 0));
+    }
+  }
+
+  @Test
+  void valueIsDefensivelyCopied(@TempDir Path dir) throws Exception {
+    byte[] mutable = {1, 2, 3};
+    try (var run =
+        UtxoRun.build(dir, "r", List.of(UtxoRun.Entry.of(txId(9), 0, mutable)).iterator(), BPK)) {
+      mutable[0] = 99; // mutate the caller's array after build
+      assertArrayEquals(new byte[] {1, 2, 3}, value(run.get(txId(9), 0)));
+      byte[] got = value(run.get(txId(9), 0));
+      got[0] = 77; // mutate the returned array
+      assertArrayEquals(new byte[] {1, 2, 3}, value(run.get(txId(9), 0)));
+    }
+  }
+
+  @Test
+  void openRejectsBadHeader(@TempDir Path dir) throws Exception {
+    UtxoRun.build(dir, "r", List.of(UtxoRun.Entry.of(txId(1), 0, new byte[] {1})).iterator(), BPK)
+        .close();
+    // Corrupt the index magic.
+    Path idx = dir.resolve("r.idx");
+    byte[] bytes = java.nio.file.Files.readAllBytes(idx);
+    bytes[0] ^= 0xFF;
+    java.nio.file.Files.write(idx, bytes);
+    assertThrows(StorageException.class, () -> UtxoRun.open(dir, "r"));
+  }
+}

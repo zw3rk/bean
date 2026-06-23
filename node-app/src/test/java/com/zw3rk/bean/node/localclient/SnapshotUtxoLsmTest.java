@@ -1,0 +1,249 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The engine-backed live UTxO ({@link SnapshotUtxoLsm}) preserves the same observable apply / spend
+ * / create / rollback / idempotence contract as the proven heap overlay, while keeping the
+ * overlay's heap bounded by flushing to the LSM (ADR-0022 Stage 4). The base is an off-heap {@link
+ * RawUtxoStore}; post-snapshot activity lives in an {@link LsmUtxoStore} overlay.
+ */
+class SnapshotUtxoLsmTest {
+
+  private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
+
+  private static byte[] txId(int seed) {
+    byte[] id = new byte[32];
+    id[0] = (byte) (seed >>> 8);
+    id[31] = (byte) seed;
+    return id;
+  }
+
+  /** A Conway ada-only TxOut {@code {0: address, 1: coin}}. */
+  private static byte[] conwayTxOut(byte[] addr, long coin) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(addr)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .toByteArray();
+  }
+
+  private static byte[] enterpriseAddr(int fill) {
+    byte[] a = new byte[29];
+    a[0] = 0x60; // enterprise, testnet
+    java.util.Arrays.fill(a, 1, 29, (byte) fill);
+    return a;
+  }
+
+  private static byte[] txInQuery(byte[] txid, long ix) {
+    return new CborWriter()
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(txid)
+        .writeUInt(ix)
+        .toByteArray();
+  }
+
+  private static byte[] addrQuery(byte[] addr) {
+    return new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(addr).toByteArray();
+  }
+
+  private static int mapSize(byte[] utxoMapCbor) {
+    return (int) new CborReader(MemorySegment.ofArray(utxoMapCbor)).readMapHeader();
+  }
+
+  /** A block: one valid tx spending {@code (spendTxid, 0)} and creating {@code newTxOut}. */
+  private static ConwayBlockBody spendAndCreate(byte[] spendTxid, byte[] newTxOut) {
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(spendTxid)
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(1)
+            .writeEncoded(newTxOut)
+            .toByteArray();
+    Transaction tx =
+        new Transaction(new byte[0], List.of(new Transaction.Input(spendTxid, 0)), List.of(), 0);
+    return new ConwayBlockBody(
+        List.of(new ConwayBlockBody.BlockTransaction(tx, body, null, null, null, true)));
+  }
+
+  private static byte[] bodyTxId(ConwayBlockBody block) {
+    return ConwayTx.txId(block.transactions().get(0).bodyBytes());
+  }
+
+  @Test
+  void applySpendsCreatesAndRollsBack(@TempDir Path dir) throws Exception {
+    byte[] addrA = enterpriseAddr(0xAA);
+    byte[] addrCC = enterpriseAddr(0xCC);
+    byte[] txidA = txId(0xAA);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(new RawUtxoStore.Entry(txidA, 0, conwayTxOut(addrA, 5_000_000)))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+      SnapshotUtxoLsm utxo = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, null);
+
+      byte[] newTxOut = conwayTxOut(addrCC, 1_000_000);
+      ConwayBlockBody block = spendAndCreate(txidA, newTxOut);
+      byte[] newTxId = bodyTxId(block);
+
+      assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A present before");
+      assertEquals(0, mapSize(utxo.byAddress(addrQuery(addrCC))), "addrCC empty before");
+
+      utxo.apply(new LedgerPoint(100, new byte[] {1}), block);
+
+      assertEquals(0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A spent after apply");
+      assertEquals(1, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output present by txin");
+      assertEquals(1, mapSize(utxo.byAddress(addrQuery(addrCC))), "new output present by address");
+
+      // Unknown rollback target → no-op.
+      utxo.rollbackTo(new LedgerPoint(75, new byte[] {9}));
+      assertEquals(0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "no-op rollback — A still spent");
+
+      // Rollback to the base undoes the block.
+      utxo.rollbackTo(basePoint);
+      assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A restored after rollback");
+      assertEquals(
+          0, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output gone after rollback");
+      assertEquals(0, mapSize(utxo.byAddress(addrQuery(addrCC))), "addrCC empty after rollback");
+    }
+  }
+
+  @Test
+  void applyingTheSameBlockTwiceIsIdempotent(@TempDir Path dir) throws Exception {
+    byte[] txidA = txId(0xAB);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAB), 9)))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+      SnapshotUtxoLsm utxo = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, null);
+
+      ConwayBlockBody block = spendAndCreate(txidA, conwayTxOut(enterpriseAddr(0xCD), 7));
+      byte[] newTxId = bodyTxId(block);
+      LedgerPoint at100 = new LedgerPoint(100, new byte[] {1});
+
+      utxo.apply(at100, block);
+      utxo.apply(at100, block); // re-fetch/retry — must be a no-op, never a double spend/create
+
+      assertEquals(0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A spent exactly once");
+      assertEquals(
+          1, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output present exactly once");
+
+      utxo.rollbackTo(basePoint);
+      assertEquals(1, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A restored after rollback");
+      assertEquals(
+          0, mapSize(utxo.byTxIn(txInQuery(newTxId, 0))), "new output gone after rollback");
+    }
+  }
+
+  @Test
+  void persistAndReopenRecoversTheLiveState(@TempDir Path dir) throws Exception {
+    // Recovery-by-replay's durable half: persist() flushes the overlay to disk and checkpoints the
+    // resume point; a fresh instance over the reopened overlay sees the spends/creates and resumes
+    // from the flushed point (the chain is then re-followed from there).
+    byte[] addrCC = enterpriseAddr(0xCC);
+    byte[] txidA = txId(0xAA);
+    Path overlayDir = dir.resolve("overlay");
+    Path pointFile = dir.resolve("overlay-point");
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    byte[] newTxId;
+    try (RawUtxoStore base =
+        RawUtxoStore.build(
+            dir.resolve("base"),
+            List.of(new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 9)))
+                .iterator())) {
+      ConwayBlockBody block = spendAndCreate(txidA, conwayTxOut(addrCC, 1_000_000));
+      newTxId = bodyTxId(block);
+
+      LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK);
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
+      utxo.apply(new LedgerPoint(100, new byte[] {7}), block);
+      utxo.persist(); // flush the overlay + checkpoint the resume point
+      assertEquals(100, utxo.resumePoint().slot());
+      overlay.close();
+
+      // Restart: reopen the overlay and rebuild the live UTxO over it.
+      LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK);
+      SnapshotUtxoLsm resumed =
+          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 2160, 500, pointFile);
+      assertEquals(100, resumed.resumePoint().slot(), "resumes from the checkpoint, not the base");
+      assertEquals(0, mapSize(resumed.byTxIn(txInQuery(txidA, 0))), "A still spent after reopen");
+      assertEquals(
+          1, mapSize(resumed.byTxIn(txInQuery(newTxId, 0))), "created output durable after reopen");
+      reopened.close();
+    }
+  }
+
+  @Test
+  void overlayStaysBoundedWhileBaseSpendsAccumulate(@TempDir Path dir) throws Exception {
+    // Apply many blocks, each spending its predecessor's output and creating a new one, with a tiny
+    // rollback window so the memtable must flush — the overlay's heap stays bounded to the window.
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), List.<RawUtxoStore.Entry>of().iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK, 4)) {
+      // window = 8 blocks, flush every 10 applied blocks → the memtable must shed settled blocks.
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(
+              null, 0, base, overlay, new LedgerPoint(0, new byte[32]), 8, 10, null);
+
+      byte[] prevTxId =
+          txId(0); // a non-existent input for the first block (treated as a spend miss)
+      for (int i = 1; i <= 200; i++) {
+        ConwayBlockBody block = spendAndCreate(prevTxId, conwayTxOut(enterpriseAddr(i & 0xFF), i));
+        utxo.apply(new LedgerPoint(i, new byte[] {(byte) i}), block);
+        prevTxId = bodyTxId(block);
+      }
+      // The latest output is live; the memtable is bounded (it flushed settled blocks to runs).
+      assertEquals(1, mapSize(utxo.byTxIn(txInQuery(prevTxId, 0))), "latest output live");
+      assertTrue(
+          overlay.memtableSize() <= 2L * 8 + 50,
+          "overlay memtable bounded to ~window, not all 200 blocks: " + overlay.memtableSize());
+      assertTrue(overlay.runCount() >= 1, "settled blocks were flushed to runs");
+    }
+  }
+}

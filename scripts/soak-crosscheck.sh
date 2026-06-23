@@ -73,6 +73,7 @@ BEAN_RESTART_CMD="${BEAN_RESTART_CMD:-}"
 # The G1 validation-divergence patterns to gate on (header CONS-1 + phase-1 + governance). Phase-2
 # (`⚠ block phase-2 divergence`) is deliberately excluded — Plutus phase-2 is not yet in validation.
 G1_DIVERGENCE_PAT='\[hdrmon\] DIVERGENCE|⚠ block phase-1 divergence|⚠ GOV diverge'
+MEM_CSV="${MEM_CSV:-}" # if set, append a bean RSS/heap sample each tick (off-heap UTxO gate, ADR-0013)
 UTXO_SAMPLE="${UTXO_SAMPLE:-500}" # tx-ins to deep-check (bean serves by-tx-in, not --whole-utxo)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -271,6 +272,10 @@ while true; do
     info "  …tip did not parse (slot='$slot' epoch='$epoch'); retrying next tick"
     sleep "$INTERVAL"; continue
   fi
+
+  # --- optional RSS/heap sample for the off-heap UTxO gate (ADR-0013): RSS must stay bounded by
+  #     config, not grow with the chain. Opt-in via MEM_CSV; never fails the soak if sampling hiccups.
+  [ -n "$MEM_CSV" ] && bash "$HERE/rss-sample.sh" --once "$MEM_CSV" >/dev/null 2>&1
 
   # --- tip is equal by construction; protocol parameters must match every tick ---
   q_pparams "$BEAN_SOCKET"   >"$ARTIFACTS/bean-pparams.json"

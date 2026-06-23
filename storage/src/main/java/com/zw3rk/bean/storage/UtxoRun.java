@@ -1,0 +1,397 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import java.io.BufferedOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+
+/**
+ * One immutable LSM run: a sorted, memory-mapped index over a raw value-byte segment, fronted by a
+ * {@link BloomFilter}, with explicit <b>tombstones</b> for deletions. This is {@link RawUtxoStore}
+ * generalised into a building block of the {@link LsmUtxoStore} engine (ADR-0022): the engine holds
+ * several runs newest-to-oldest plus an in-memory memtable, and a key is resolved by consulting
+ * them in order until a {@link Lookup.Present} value or a {@link Lookup.Tombstone} (deletion) is
+ * found.
+ *
+ * <p>Three files in a directory, named after the run:
+ *
+ * <ul>
+ *   <li>{@code <name>.idx} — header then a sorted array of fixed 52-byte records {@code key(40) ‖
+ *       offset(8 BE) ‖ len(4 BE)}, sorted by the 40-byte key {@code txId ‖ ix-BE}. {@code len ==
+ *       -1} ({@link #TOMBSTONE_LEN}) marks a <b>tombstone</b> (the key is deleted; {@code offset}
+ *       unused). Lookup is an O(log n) binary search.
+ *   <li>{@code <name>.dat} — present values concatenated; a record's {@code (offset,len)} slices
+ *       its value (the raw TxOut CBOR, verbatim, so query results stay byte-exact with a stock
+ *       node).
+ *   <li>{@code <name>.bloom} — the {@link BloomFilter} over <i>all</i> keys (present and
+ *       tombstoned), so a run that the filter rules out is skipped without touching the index.
+ * </ul>
+ *
+ * <p>Byte-oriented like {@link RawUtxoStore} (keys {@code (txId,ix)}, opaque {@code byte[]} values)
+ * — no ledger types, so {@code storage} stays a leaf. Mapping uses the FFM API ({@link
+ * MemorySegment}, 64-bit offsets) so index/data files address well past 2&nbsp;GiB.
+ */
+public final class UtxoRun implements AutoCloseable {
+
+  private static final int MAGIC = 0x4252554E; // "BRUN"
+  private static final int VERSION = 1;
+  private static final int HEADER_BYTES = 16; // magic(4) ‖ version(4) ‖ count(8)
+  private static final int KEY_BYTES = 40; // txId(32) ‖ ix(8 BE)
+  private static final int RECORD_BYTES = 52; // key(40) ‖ offset(8) ‖ len(4)
+
+  /** Sentinel {@code len} marking a tombstone (deletion) rather than a present value. */
+  static final int TOMBSTONE_LEN = -1;
+
+  private static final byte[] EMPTY = new byte[0];
+
+  private static final ValueLayout.OfLong LONG_BE =
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
+  private static final ValueLayout.OfInt INT_BE =
+      ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
+
+  private final String name;
+  private final Arena arena; // owns the three mmap'd segments; released on close()
+  private final MemorySegment index; // the whole <name>.idx file
+  private final MemorySegment data; // the whole <name>.dat file (NULL when no present bytes)
+  private final BloomFilter bloom;
+  private final long count;
+
+  private UtxoRun(
+      String name,
+      Arena arena,
+      MemorySegment index,
+      MemorySegment data,
+      BloomFilter bloom,
+      long count) {
+    this.name = name;
+    this.arena = arena;
+    this.index = index;
+    this.data = data;
+    this.bloom = bloom;
+    this.count = count;
+  }
+
+  /** One run entry: a present value, or a tombstone (deletion marker) for {@code (txId, ix)}. */
+  public record Entry(byte[] txId, long ix, byte[] value, boolean tombstone) {
+    public Entry {
+      if (txId.length != 32) {
+        throw new IllegalArgumentException("txId must be 32 bytes, was " + txId.length);
+      }
+      if (ix < 0) {
+        throw new IllegalArgumentException("ix must be non-negative, was " + ix);
+      }
+      if (value == null) {
+        throw new IllegalArgumentException(
+            "value must be non-null (use Entry.tombstone for a delete)");
+      }
+      txId = txId.clone();
+      value = value.clone();
+    }
+
+    public static Entry of(byte[] txId, long ix, byte[] value) {
+      return new Entry(txId, ix, value, false);
+    }
+
+    public static Entry tombstone(byte[] txId, long ix) {
+      return new Entry(txId, ix, EMPTY, true);
+    }
+  }
+
+  // Lookups return the shared {@link UtxoLookup} (Present | Tombstone | Absent) so the engine can
+  // merge a run with the memtable and other runs uniformly.
+
+  // ---------------------------------------------------------------- building
+
+  /**
+   * Build a run named {@code name} in {@code dir} from {@code entries} (any order; keys must be
+   * unique — the memtable/merge that feeds this guarantees it). Present values stream to {@code
+   * <name>.dat}; the index records are sorted and written to {@code <name>.idx}; a bloom over all
+   * keys is written to {@code <name>.bloom}. Returns the run open (mmap'd) for reading.
+   */
+  public static UtxoRun build(Path dir, String name, Iterator<Entry> entries, int bitsPerKey)
+      throws IOException {
+    Files.createDirectories(dir);
+    Path datPath = dir.resolve(name + ".dat");
+    Path idxPath = dir.resolve(name + ".idx");
+    Path bloomPath = dir.resolve(name + ".bloom");
+
+    // Hold only fixed-size index records on the heap (40-byte key + offset/len); present values
+    // stream straight to .dat so build heap does not scale with the value bytes.
+    List<Rec> recs = new ArrayList<>();
+    long offset = 0;
+    try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(datPath))) {
+      while (entries.hasNext()) {
+        Entry e = entries.next();
+        byte[] key = key(e.txId(), e.ix());
+        if (e.tombstone()) {
+          recs.add(new Rec(key, 0, TOMBSTONE_LEN));
+        } else {
+          byte[] value = e.value();
+          out.write(value);
+          recs.add(new Rec(key, offset, value.length));
+          offset += value.length;
+        }
+      }
+    }
+
+    recs.sort((a, b) -> compareKey(a.key, b.key));
+
+    BloomFilter bloom = BloomFilter.create(recs.size(), bitsPerKey);
+    for (Rec r : recs) {
+      bloom.add(h1(r.key), h2(r.key));
+    }
+
+    try (DataOutputStream out =
+        new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(idxPath)))) {
+      out.writeInt(MAGIC);
+      out.writeInt(VERSION);
+      out.writeLong(recs.size());
+      for (Rec r : recs) {
+        out.write(r.key);
+        out.writeLong(r.offset);
+        out.writeInt(r.len);
+      }
+    }
+
+    try (DataOutputStream out =
+        new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(bloomPath)))) {
+      bloom.writeTo(out);
+    }
+
+    // Durability: the run files must be on disk before a manifest commits to them (Stage 3).
+    fsync(datPath);
+    fsync(idxPath);
+    fsync(bloomPath);
+    return open(dir, name);
+  }
+
+  private static void fsync(Path file) throws IOException {
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      ch.force(true);
+    }
+  }
+
+  private record Rec(byte[] key, long offset, int len) {}
+
+  // ----------------------------------------------------------------- opening
+
+  /**
+   * Open an already-built run — mmaps {@code <name>.idx}, {@code <name>.dat} and {@code
+   * <name>.bloom}.
+   */
+  public static UtxoRun open(Path dir, String name) throws IOException {
+    Path idxPath = dir.resolve(name + ".idx");
+    Path datPath = dir.resolve(name + ".dat");
+    Path bloomPath = dir.resolve(name + ".bloom");
+    Arena arena = Arena.ofShared();
+    try {
+      MemorySegment idx = mapReadOnly(arena, idxPath);
+      if (idx.byteSize() < HEADER_BYTES) {
+        throw new StorageException("run index " + idxPath + " is truncated");
+      }
+      int magic = idx.get(INT_BE, 0);
+      int version = idx.get(INT_BE, 4);
+      long count = idx.get(LONG_BE, 8);
+      if (magic != MAGIC || version != VERSION) {
+        throw new StorageException(
+            "run index " + idxPath + " bad header (magic/version): " + magic + "/" + version);
+      }
+      long expect = (long) HEADER_BYTES + count * RECORD_BYTES;
+      if (idx.byteSize() < expect) {
+        throw new StorageException(
+            "run index " + idxPath + " is short: " + idx.byteSize() + " < " + expect);
+      }
+      MemorySegment dat =
+          Files.size(datPath) == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
+      BloomFilter bloom = BloomFilter.open(mapReadOnly(arena, bloomPath));
+      return new UtxoRun(name, arena, idx, dat, bloom, count);
+    } catch (IOException | RuntimeException e) {
+      arena.close();
+      throw e;
+    }
+  }
+
+  private static MemorySegment mapReadOnly(Arena arena, Path file) throws IOException {
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+      return ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
+    }
+  }
+
+  // ----------------------------------------------------------------- reading
+
+  /** The 3-state lookup at {@code (txId, ix)}: present value, tombstone, or absent. */
+  public UtxoLookup get(byte[] txId, long ix) {
+    byte[] k = key(txId, ix);
+    if (!bloom.mightContain(h1(k), h2(k))) {
+      return UtxoLookup.ABSENT; // the filter never yields a false negative
+    }
+    long rec = find(k);
+    if (rec < 0) {
+      return UtxoLookup.ABSENT; // a bloom false positive
+    }
+    return valueAt(rec);
+  }
+
+  /**
+   * Whether {@code (txId, ix)} resolves to a present value in this run (not a tombstone/absent).
+   */
+  public boolean containsValue(byte[] txId, long ix) {
+    return get(txId, ix) instanceof UtxoLookup.Present;
+  }
+
+  /** The number of records (present + tombstones). */
+  public long size() {
+    return count;
+  }
+
+  /** This run's name (its file-name prefix). */
+  public String name() {
+    return name;
+  }
+
+  /**
+   * The 40-byte key of record {@code i} (0 ≤ i &lt; size), in sorted order. For merge/iteration.
+   */
+  byte[] keyAt(long i) {
+    long base = HEADER_BYTES + i * RECORD_BYTES;
+    byte[] k = new byte[KEY_BYTES];
+    MemorySegment.copy(index, ValueLayout.JAVA_BYTE, base, k, 0, KEY_BYTES);
+    return k;
+  }
+
+  /** The value (or tombstone) of record {@code i}. For merge/iteration. */
+  UtxoLookup valueAt(long i) {
+    long base = HEADER_BYTES + i * RECORD_BYTES;
+    int len = index.get(INT_BE, base + KEY_BYTES + 8);
+    if (len == TOMBSTONE_LEN) {
+      return UtxoLookup.TOMBSTONE;
+    }
+    if (len == 0) {
+      return new UtxoLookup.Present(EMPTY);
+    }
+    long offset = index.get(LONG_BE, base + KEY_BYTES);
+    byte[] out = new byte[len];
+    MemorySegment.copy(data, ValueLayout.JAVA_BYTE, offset, out, 0, len);
+    return new UtxoLookup.Present(out);
+  }
+
+  /** Binary search for {@code searchKey} (40 bytes); the record index, or -1 if absent. */
+  private long find(byte[] searchKey) {
+    long lo = 0;
+    long hi = count - 1;
+    while (lo <= hi) {
+      long mid = (lo + hi) >>> 1;
+      int cmp = compareRecordKey(mid, searchKey);
+      if (cmp < 0) {
+        lo = mid + 1;
+      } else if (cmp > 0) {
+        hi = mid - 1;
+      } else {
+        return mid;
+      }
+    }
+    return -1;
+  }
+
+  private int compareRecordKey(long i, byte[] searchKey) {
+    long base = HEADER_BYTES + i * RECORD_BYTES;
+    for (int j = 0; j < KEY_BYTES; j++) {
+      int a = index.get(ValueLayout.JAVA_BYTE, base + j) & 0xFF;
+      int b = searchKey[j] & 0xFF;
+      if (a != b) {
+        return a - b;
+      }
+    }
+    return 0;
+  }
+
+  // ------------------------------------------------------------------ shared
+
+  /** The 40-byte lookup key: the 32-byte txId followed by the index as big-endian u64. */
+  static byte[] key(byte[] txId, long ix) {
+    byte[] k = new byte[KEY_BYTES];
+    System.arraycopy(txId, 0, k, 0, 32);
+    for (int b = 0; b < 8; b++) {
+      k[39 - b] = (byte) (ix >>> (8 * b)); // big-endian so byte order == numeric order (ix >= 0)
+    }
+    return k;
+  }
+
+  /** The 32-byte txId of a 40-byte key (inverse of {@link #key}). For merge/iteration. */
+  static byte[] txIdOf(byte[] key) {
+    return java.util.Arrays.copyOf(key, 32);
+  }
+
+  /** The output index packed in the trailing 8 big-endian bytes of a 40-byte key. */
+  static long ixOf(byte[] key) {
+    long ix = 0;
+    for (int b = 32; b < KEY_BYTES; b++) {
+      ix = (ix << 8) | (key[b] & 0xFF);
+    }
+    return ix;
+  }
+
+  /** Unsigned lexicographic comparison of two 40-byte keys. */
+  static int compareKey(byte[] a, byte[] b) {
+    for (int i = 0; i < KEY_BYTES; i++) {
+      int d = (a[i] & 0xFF) - (b[i] & 0xFF);
+      if (d != 0) {
+        return d;
+      }
+    }
+    return 0;
+  }
+
+  /** First bloom hash word: the first 8 (uniformly random, Blake2b) bytes of the txId. */
+  static long h1(byte[] key) {
+    return readLongBE(key, 0);
+  }
+
+  /**
+   * Second bloom hash word: more txId bytes mixed with the index, so {@code (txId, ix)}
+   * discriminate.
+   */
+  static long h2(byte[] key) {
+    return readLongBE(key, 8) * 0x9E3779B97F4A7C15L + readLongBE(key, 32);
+  }
+
+  private static long readLongBE(byte[] b, int off) {
+    long v = 0;
+    for (int i = 0; i < 8; i++) {
+      v = (v << 8) | (b[off + i] & 0xFF);
+    }
+    return v;
+  }
+
+  @Override
+  public void close() {
+    arena.close();
+  }
+}

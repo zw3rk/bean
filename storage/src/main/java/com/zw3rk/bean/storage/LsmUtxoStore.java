@@ -1,0 +1,656 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * A log-structured merge store for the UTxO set (ADR-0022): a small in-memory {@link MemTable}
+ * fronting a stack of immutable on-disk {@link UtxoRun}s, newest-first, with tiered compaction and
+ * a durable {@link Manifest}. This is the generalisation of {@code RawUtxoStore} (one immutable
+ * base) into "one memtable + many runs", so the UTxO lives off-heap while the JVM heap stays
+ * bounded to the volatile window.
+ *
+ * <p><b>Reads</b> ({@link #get}) are lock-free: consult the memtable, then each run
+ * newest-to-oldest, stopping at the first {@link UtxoLookup.Present} or {@link
+ * UtxoLookup.Tombstone}; a run's bloom skips it when the key cannot be there. A read may observe a
+ * run being reclaimed by a concurrent compaction (an {@link IllegalStateException} from the closed
+ * mapping); it simply retries with the fresh run list, which no longer contains that run.
+ *
+ * <p><b>Writes</b> ({@link #put}/{@link #delete}) are single-writer (the block-application thread).
+ * A delete of a key still present-and-unflushed in the memtable just removes it; otherwise it
+ * writes a tombstone shadowing the value in an older run. The store assumes the UTxO
+ * insert-once/delete-once invariant (a {@code TxIn} is unique; flushed keys are settled and cannot
+ * be rolled back and re-created), on which that fast path depends.
+ *
+ * <p><b>Flush and compaction</b> are mutually excluded ({@code synchronized}); reads never block on
+ * them. {@link #flush} moves the settled prefix of the memtable into a new level-0 run. {@link
+ * #compactOnce} merges a level's contiguous runs (once it reaches the fanout) into one level-(n+1)
+ * run — a k-way merge keeping newest-wins per key and dropping tombstones only at the oldest level
+ * (where no older run could be shadowed). Runs are immutable, so compaction can run off the
+ * write/read path (a background thread) without stalling block processing — the bounded-tail-
+ * latency property an LSM needs to keep up with the chain. Every flush and compaction rewrites the
+ * manifest atomically before the superseded run files are deleted, so a crash always leaves a
+ * consistent run set (orphan files are discarded on {@link #open}).
+ */
+public final class LsmUtxoStore implements AutoCloseable {
+
+  /** Default compaction fanout: a level is merged once it holds this many runs. */
+  public static final int DEFAULT_FANOUT = 4;
+
+  /** A live run plus its metadata (level and slot range) as persisted in the manifest. */
+  record RunRef(UtxoRun run, int level, long minSlot, long maxSlot, long entryCount) {
+    String name() {
+      return run.name();
+    }
+  }
+
+  private final Path dir;
+  private final int bitsPerKey;
+  private final int fanout;
+  private final MemTable memtable = new MemTable();
+
+  /**
+   * Runs newest-first; an immutable list swapped atomically so readers see a consistent snapshot.
+   */
+  private final AtomicReference<List<RunRef>> runs;
+
+  private long nextRunSeq; // mutated only under the flush/compaction monitor
+  private volatile long highestFlushedSlot;
+
+  private LsmUtxoStore(
+      Path dir,
+      int bitsPerKey,
+      int fanout,
+      List<RunRef> initialRuns,
+      long nextRunSeq,
+      long highestFlushedSlot) {
+    this.dir = dir;
+    this.bitsPerKey = bitsPerKey;
+    this.fanout = fanout;
+    this.runs = new AtomicReference<>(List.copyOf(initialRuns));
+    this.nextRunSeq = nextRunSeq;
+    this.highestFlushedSlot = highestFlushedSlot;
+  }
+
+  /** A fresh, empty store under {@code dir} — any pre-existing runs/manifest are wiped. */
+  public static LsmUtxoStore create(Path dir, int bitsPerKey) throws IOException {
+    return create(dir, bitsPerKey, DEFAULT_FANOUT);
+  }
+
+  /** A fresh, empty store with an explicit compaction fanout. */
+  public static LsmUtxoStore create(Path dir, int bitsPerKey, int fanout) throws IOException {
+    Files.createDirectories(dir);
+    Files.deleteIfExists(dir.resolve(Manifest.FILE));
+    deleteRunFilesNotIn(dir, Set.of()); // wipe any stray run files
+    LsmUtxoStore store = new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(), 0, -1);
+    store.persistManifest();
+    return store;
+  }
+
+  /**
+   * Open an existing store under {@code dir}, discarding any run files the manifest does not list.
+   */
+  public static LsmUtxoStore open(Path dir, int bitsPerKey) throws IOException {
+    return open(dir, bitsPerKey, DEFAULT_FANOUT);
+  }
+
+  /** Open an existing store with an explicit compaction fanout. */
+  public static LsmUtxoStore open(Path dir, int bitsPerKey, int fanout) throws IOException {
+    Files.createDirectories(dir);
+    Manifest m = Manifest.read(dir);
+    List<RunRef> opened = new ArrayList<>(m.runs().size());
+    Set<String> live = new HashSet<>();
+    for (Manifest.Entry e : m.runs()) {
+      opened.add(
+          new RunRef(
+              UtxoRun.open(dir, e.name()), e.level(), e.minSlot(), e.maxSlot(), e.entryCount()));
+      live.add(e.name());
+    }
+    deleteRunFilesNotIn(
+        dir, live); // discard half-written orphans from a crash mid-flush/compaction
+    return new LsmUtxoStore(
+        dir, bitsPerKey, fanout, opened, m.nextRunSeq(), m.highestFlushedSlot());
+  }
+
+  /**
+   * Bootstrap a fresh store whose initial (oldest) run is built directly from {@code base} — a
+   * streaming iterator of the snapshot's UTxO, so the snapshot is never materialised on the heap.
+   * {@code baseSlot} is the snapshot's chain slot (the run's settled upper bound).
+   */
+  public static LsmUtxoStore bootstrap(
+      Path dir, int bitsPerKey, Iterator<UtxoRun.Entry> base, long baseSlot) throws IOException {
+    return bootstrap(dir, bitsPerKey, DEFAULT_FANOUT, base, baseSlot);
+  }
+
+  /** As {@link #bootstrap(Path, int, Iterator, long)} with an explicit compaction fanout. */
+  public static LsmUtxoStore bootstrap(
+      Path dir, int bitsPerKey, int fanout, Iterator<UtxoRun.Entry> base, long baseSlot)
+      throws IOException {
+    Files.createDirectories(dir);
+    Files.deleteIfExists(dir.resolve(Manifest.FILE));
+    deleteRunFilesNotIn(dir, Set.of());
+    UtxoRun run0 = UtxoRun.build(dir, runName(0), base, bitsPerKey);
+    RunRef ref = new RunRef(run0, 0, 0, baseSlot, run0.size());
+    LsmUtxoStore store = new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(ref), 1, baseSlot);
+    store.persistManifest();
+    return store;
+  }
+
+  // -------------------------------------------------------------------- write
+
+  /** Record the present value at {@code (txId, ix)} produced at {@code slot}. Single writer. */
+  public void put(byte[] txId, long ix, byte[] value, long slot) {
+    memtable.put(txId, ix, value, slot);
+  }
+
+  /**
+   * The memtable-only lookup at {@code (txId, ix)} — present iff there is an unflushed value in the
+   * volatile window. The block-application layer uses it to spend correctly (an unflushed create is
+   * removed; anything else is tombstoned) and to drive rollback.
+   */
+  public UtxoLookup memtableGet(byte[] txId, long ix) {
+    return memtable.get(txId, ix);
+  }
+
+  /**
+   * Remove {@code (txId, ix)} from the memtable outright (no tombstone) — the raw undo a rollback
+   * needs for a create or a spend it is reverting. Safe because rolled-back entries are within the
+   * (un-flushed) volatile window.
+   */
+  public void removeUnflushed(byte[] txId, long ix) {
+    memtable.remove(txId, ix);
+  }
+
+  /** Spend {@code (txId, ix)} at {@code slot}. Single writer. */
+  public void delete(byte[] txId, long ix, long slot) {
+    if (memtable.get(txId, ix) instanceof UtxoLookup.Present) {
+      memtable.remove(txId, ix); // an unflushed create cancels out — no tombstone needed
+    } else {
+      memtable.delete(txId, ix, slot); // shadow the value living in an older run
+    }
+  }
+
+  // --------------------------------------------------------------------- read
+
+  /**
+   * The value at {@code (txId, ix)}, merging the memtable over the runs newest-first. Concurrent.
+   */
+  public Optional<byte[]> get(byte[] txId, long ix) {
+    return lookup(txId, ix) instanceof UtxoLookup.Present p
+        ? Optional.of(p.value())
+        : Optional.empty();
+  }
+
+  /**
+   * The 3-state lookup at {@code (txId, ix)} across the whole store (memtable over runs,
+   * newest-first): {@link UtxoLookup.Present}, {@link UtxoLookup.Tombstone} (spent here), or {@link
+   * UtxoLookup.Absent} (not in this store — a caller layering over a separate base must consult
+   * that base). Concurrent; retries if a run is reclaimed by compaction.
+   */
+  public UtxoLookup lookup(byte[] txId, long ix) {
+    UtxoLookup m = memtable.get(txId, ix);
+    if (!(m instanceof UtxoLookup.Absent)) {
+      return m; // Present or Tombstone from the volatile window wins
+    }
+    for (int attempt = 0; ; attempt++) {
+      try {
+        for (RunRef rr : runs.get()) { // newest-first
+          UtxoLookup l = rr.run().get(txId, ix);
+          if (!(l instanceof UtxoLookup.Absent)) {
+            return l;
+          }
+        }
+        return UtxoLookup.ABSENT;
+      } catch (IllegalStateException reclaimed) {
+        // A run was closed by a concurrent compaction; retry against the fresh list (which no
+        // longer
+        // holds it). Bounded so a real bug cannot spin forever.
+        if (attempt >= 16) {
+          throw reclaimed;
+        }
+      }
+    }
+  }
+
+  /** Whether {@code (txId, ix)} resolves to a live (unspent) value. */
+  public boolean contains(byte[] txId, long ix) {
+    return get(txId, ix).isPresent();
+  }
+
+  /**
+   * Visit every <b>live</b> entry — the merged view of the memtable over all runs (newest-wins),
+   * skipping tombstoned (spent) keys — as {@code (40-byte key, value bytes)}. Used by the
+   * by-address query, which has no secondary index and must scan; an O(total live UTxO) pass.
+   * Concurrent; retries if a run is reclaimed by compaction mid-scan.
+   */
+  public void scanLive(java.util.function.BiConsumer<byte[], byte[]> visitor) {
+    for (int attempt = 0; ; attempt++) {
+      try {
+        List<RunRef> rs = runs.get();
+        PriorityQueue<ScanCursor> pq =
+            new PriorityQueue<>(
+                Comparator.<ScanCursor, byte[]>comparing(ScanCursor::key, UtxoRun::compareKey)
+                    .thenComparingInt(ScanCursor::rank));
+        ScanCursor mem = new MemCursor(memtable.snapshotSorted()); // rank 0 = newest
+        if (mem.has()) {
+          pq.add(mem);
+        }
+        for (int i = 0; i < rs.size(); i++) {
+          ScanCursor c = new RunScanCursor(rs.get(i).run(), i + 1);
+          if (c.has()) {
+            pq.add(c);
+          }
+        }
+        while (!pq.isEmpty()) {
+          ScanCursor first = pq.poll();
+          byte[] key = first.key();
+          UtxoLookup winner = first.value();
+          first.step();
+          if (first.has()) {
+            pq.add(first);
+          }
+          while (!pq.isEmpty() && UtxoRun.compareKey(pq.peek().key(), key) == 0) {
+            ScanCursor s = pq.poll();
+            s.step();
+            if (s.has()) {
+              pq.add(s);
+            }
+          }
+          if (winner instanceof UtxoLookup.Present p) {
+            visitor.accept(key, p.value());
+          }
+        }
+        return;
+      } catch (IllegalStateException reclaimed) {
+        if (attempt >= 16) {
+          throw reclaimed;
+        }
+      }
+    }
+  }
+
+  /**
+   * A merge source for {@link #scanLive}: a key-ordered cursor with a newness rank (lower = newer).
+   */
+  private interface ScanCursor {
+    boolean has();
+
+    byte[] key();
+
+    UtxoLookup value();
+
+    void step();
+
+    int rank();
+  }
+
+  /** Scan cursor over a sorted memtable snapshot (the newest source, rank 0). */
+  private static final class MemCursor implements ScanCursor {
+    private final List<MemTable.KeyLookup> list;
+    private int pos;
+
+    MemCursor(List<MemTable.KeyLookup> list) {
+      this.list = list;
+    }
+
+    public boolean has() {
+      return pos < list.size();
+    }
+
+    public byte[] key() {
+      return list.get(pos).key();
+    }
+
+    public UtxoLookup value() {
+      return list.get(pos).value();
+    }
+
+    public void step() {
+      pos++;
+    }
+
+    public int rank() {
+      return 0;
+    }
+  }
+
+  /** Scan cursor over a run's records in key order. */
+  private static final class RunScanCursor implements ScanCursor {
+    private final UtxoRun run;
+    private final int rank;
+    private final long size;
+    private long pos;
+
+    RunScanCursor(UtxoRun run, int rank) {
+      this.run = run;
+      this.rank = rank;
+      this.size = run.size();
+    }
+
+    public boolean has() {
+      return pos < size;
+    }
+
+    public byte[] key() {
+      return run.keyAt(pos);
+    }
+
+    public UtxoLookup value() {
+      return run.valueAt(pos);
+    }
+
+    public void step() {
+      pos++;
+    }
+
+    public int rank() {
+      return rank;
+    }
+  }
+
+  // -------------------------------------------------------------------- flush
+
+  /**
+   * Flush every memtable entry written at or before {@code settledSlot} into a new run and drop
+   * them from the heap. Returns the new run, or {@code null} if nothing was settled. Single writer.
+   */
+  public synchronized UtxoRun flush(long settledSlot) throws IOException {
+    List<UtxoRun.Entry> settled = memtable.collectSettled(settledSlot);
+    if (settled.isEmpty()) {
+      highestFlushedSlot = Math.max(highestFlushedSlot, settledSlot);
+      persistManifest();
+      return null;
+    }
+    long minSlot = highestFlushedSlot + 1;
+    UtxoRun run = UtxoRun.build(dir, runName(nextRunSeq), settled.iterator(), bitsPerKey);
+    nextRunSeq++;
+    RunRef ref = new RunRef(run, 0, minSlot, settledSlot, run.size());
+    runs.updateAndGet(
+        old -> prepend(ref, old)); // newest-first, published before the keys are dropped
+    highestFlushedSlot = Math.max(highestFlushedSlot, settledSlot);
+    persistManifest();
+    memtable.removeSettled(settledSlot);
+    return run;
+  }
+
+  // --------------------------------------------------------------- compaction
+
+  /**
+   * Merge one level's runs if it has reached the fanout, returning whether it did. Picks the newest
+   * (lowest-level) over-full contiguous segment, k-way merges it into one level-(n+1) run,
+   * publishes the new run set + manifest, then deletes the superseded run files. Safe to call
+   * repeatedly (e.g. from a background loop) and concurrently with reads.
+   */
+  public synchronized boolean compactOnce() throws IOException {
+    List<RunRef> cur = runs.get();
+    if (cur.size() < fanout) {
+      return false;
+    }
+    int i = 0;
+    while (i < cur.size()) {
+      int level = cur.get(i).level();
+      int j = i;
+      while (j < cur.size() && cur.get(j).level() == level) {
+        j++;
+      }
+      if (j - i >= fanout) {
+        compactSegment(cur, i, j, level);
+        return true;
+      }
+      i = j;
+    }
+    return false;
+  }
+
+  /** Run {@link #compactOnce} until no level is over-full. */
+  public void compactFully() throws IOException {
+    while (compactOnce()) {
+      // keep merging
+    }
+  }
+
+  private void compactSegment(List<RunRef> cur, int start, int end, int level) throws IOException {
+    List<RunRef> segment = new ArrayList<>(cur.subList(start, end));
+    boolean dropTombstones = (end == cur.size()); // the oldest segment: no older run to shadow
+    long minSlot = segment.stream().mapToLong(RunRef::minSlot).min().orElse(0);
+    long maxSlot = segment.stream().mapToLong(RunRef::maxSlot).max().orElse(0);
+
+    UtxoRun merged =
+        UtxoRun.build(dir, runName(nextRunSeq), mergeIterator(segment, dropTombstones), bitsPerKey);
+    nextRunSeq++;
+    RunRef mergedRef = new RunRef(merged, level + 1, minSlot, maxSlot, merged.size());
+
+    List<RunRef> next = new ArrayList<>(cur.size() - segment.size() + 1);
+    next.addAll(cur.subList(0, start));
+    next.add(mergedRef);
+    next.addAll(cur.subList(end, cur.size()));
+    runs.set(List.copyOf(next));
+    persistManifest(); // commit point: from here the merged run is authoritative
+
+    for (RunRef old : segment) {
+      closeQuietly(old.run());
+      deleteRunFiles(dir, old.name());
+    }
+  }
+
+  /**
+   * A streaming k-way merge of {@code segment} (newest-first): at each key the newest run's value
+   * wins; shadowed entries are skipped; tombstones are emitted unless {@code dropTombstones}.
+   */
+  private static Iterator<UtxoRun.Entry> mergeIterator(
+      List<RunRef> segment, boolean dropTombstones) {
+    return new Iterator<>() {
+      final PriorityQueue<Cursor> pq =
+          new PriorityQueue<>(
+              Comparator.<Cursor, byte[]>comparing(c -> c.currentKey, UtxoRun::compareKey)
+                  .thenComparingInt(c -> c.idx)); // ties: lowest idx = newest run wins
+      UtxoRun.Entry nextEntry;
+
+      {
+        for (int i = 0; i < segment.size(); i++) {
+          Cursor c = new Cursor(segment.get(i).run(), i);
+          if (c.hasCurrent()) {
+            pq.add(c);
+          }
+        }
+        advance();
+      }
+
+      @Override
+      public boolean hasNext() {
+        return nextEntry != null;
+      }
+
+      @Override
+      public UtxoRun.Entry next() {
+        if (nextEntry == null) {
+          throw new NoSuchElementException();
+        }
+        UtxoRun.Entry e = nextEntry;
+        advance();
+        return e;
+      }
+
+      private void advance() {
+        nextEntry = null;
+        while (!pq.isEmpty()) {
+          Cursor first = pq.poll(); // newest cursor at the smallest key
+          byte[] key = first.currentKey;
+          UtxoLookup winner = first.run.valueAt(first.pos);
+          first.step();
+          if (first.hasCurrent()) {
+            pq.add(first);
+          }
+          while (!pq.isEmpty() && UtxoRun.compareKey(pq.peek().currentKey, key) == 0) {
+            Cursor shadowed = pq.poll(); // older entry for the same key — dropped
+            shadowed.step();
+            if (shadowed.hasCurrent()) {
+              pq.add(shadowed);
+            }
+          }
+          if (dropTombstones && winner instanceof UtxoLookup.Tombstone) {
+            continue; // nothing older to shadow — drop the tombstone
+          }
+          byte[] txId = UtxoRun.txIdOf(key);
+          long ix = UtxoRun.ixOf(key);
+          nextEntry =
+              winner instanceof UtxoLookup.Present p
+                  ? UtxoRun.Entry.of(txId, ix, p.value())
+                  : UtxoRun.Entry.tombstone(txId, ix);
+          return;
+        }
+      }
+    };
+  }
+
+  /** A position in a run during a merge; caches the current key for the priority queue. */
+  private static final class Cursor {
+    final UtxoRun run;
+    final int idx; // position in the segment (0 = newest)
+    final long size;
+    long pos;
+    byte[] currentKey;
+
+    Cursor(UtxoRun run, int idx) {
+      this.run = run;
+      this.idx = idx;
+      this.size = run.size();
+      this.pos = 0;
+      this.currentKey = size > 0 ? run.keyAt(0) : null;
+    }
+
+    boolean hasCurrent() {
+      return pos < size;
+    }
+
+    void step() {
+      pos++;
+      currentKey = pos < size ? run.keyAt(pos) : null;
+    }
+  }
+
+  // ------------------------------------------------------------------ admin
+
+  /**
+   * The highest settled slot folded into the runs — the slot from which to replay the block log.
+   */
+  public long highestFlushedSlot() {
+    return highestFlushedSlot;
+  }
+
+  /** Live memtable entry count (volatile window). */
+  public long memtableSize() {
+    return memtable.size();
+  }
+
+  /** Approximate memtable heap footprint in bytes. */
+  public long memtableApproxBytes() {
+    return memtable.approxBytes();
+  }
+
+  /** Number of on-disk runs currently in the store. */
+  public int runCount() {
+    return runs.get().size();
+  }
+
+  /** Run levels newest-first — for diagnostics and tests. */
+  public List<Integer> runLevels() {
+    return runs.get().stream().map(RunRef::level).toList();
+  }
+
+  @Override
+  public synchronized void close() {
+    for (RunRef rr : runs.get()) {
+      closeQuietly(rr.run());
+    }
+  }
+
+  // ----------------------------------------------------------------- internals
+
+  private void persistManifest() throws IOException {
+    List<Manifest.Entry> entries =
+        runs.get().stream()
+            .map(
+                r ->
+                    new Manifest.Entry(
+                        r.name(), r.level(), r.minSlot(), r.maxSlot(), r.entryCount()))
+            .toList();
+    new Manifest(nextRunSeq, highestFlushedSlot, entries).write(dir);
+  }
+
+  private static List<RunRef> prepend(RunRef ref, List<RunRef> old) {
+    List<RunRef> next = new ArrayList<>(old.size() + 1);
+    next.add(ref);
+    next.addAll(old);
+    return List.copyOf(next);
+  }
+
+  static String runName(long seq) {
+    return String.format("run-%08x", seq);
+  }
+
+  /** Close a run's mmap, retrying briefly if a reader is mid-access (shared-arena handshake). */
+  private static void closeQuietly(UtxoRun run) {
+    for (int attempt = 0; attempt < 4096; attempt++) {
+      try {
+        run.close();
+        return;
+      } catch (IllegalStateException busy) {
+        Thread.onSpinWait();
+      }
+    }
+    // A reader has been mid-access for an implausibly long time; leave the mapping rather than risk
+    // memory unsafety. (Bounded, and effectively never reached for the microsecond-scale reads
+    // here.)
+  }
+
+  private static void deleteRunFiles(Path dir, String name) throws IOException {
+    Files.deleteIfExists(dir.resolve(name + ".idx"));
+    Files.deleteIfExists(dir.resolve(name + ".dat"));
+    Files.deleteIfExists(dir.resolve(name + ".bloom"));
+  }
+
+  /**
+   * Delete every {@code run-*} file whose run name is not in {@code live} (crash orphans / wipe).
+   */
+  private static void deleteRunFilesNotIn(Path dir, Set<String> live) throws IOException {
+    try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "run-*")) {
+      for (Path p : stream) {
+        String file = p.getFileName().toString();
+        int dot = file.lastIndexOf('.');
+        String runName = dot < 0 ? file : file.substring(0, dot);
+        if (!live.contains(runName)) {
+          Files.deleteIfExists(p);
+        }
+      }
+    }
+  }
+}
