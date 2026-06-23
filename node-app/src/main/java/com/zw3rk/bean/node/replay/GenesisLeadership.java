@@ -1,0 +1,77 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.consensus.LeaderElection;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import java.math.BigInteger;
+import java.util.Optional;
+
+/**
+ * From-genesis leadership decision (HE-A4 σ-threshold — the leadership half that pairs with the VRF
+ * + nonce chain already verified by {@link com.zw3rk.bean.consensus.GenesisVrfReplay}). It
+ * composes the TPraos overlay schedule ({@link OverlayLeadership}) with the Praos stake VRF lottery
+ * ({@link LeaderElection#isLeader}). For a settled block at {@code slot} issued by {@code
+ * issuerColdKeyHash} with the VRF-derived {@code leaderValue}:
+ *
+ * <ul>
+ *   <li><b>Overlay slot</b> — the {@code d}-schedule assigns it to a federated genesis delegate, so
+ *       the issuer must be exactly that delegate; the stake threshold does not apply (BFT-produced).
+ *   <li><b>Stake slot</b> — the issuer's leader value must clear its relative-stake threshold:
+ *       {@code isLeader(leaderValue, sigma, f)}.
+ * </ul>
+ *
+ * <p>The settled chain is the accept oracle: <b>0 false-rejects</b> ({@code leads == false} on a
+ * canonical block) across the validated window is the gate — exactly mirroring the {@code
+ * GenesisVrfReplay} accept test.
+ *
+ * <p><b>Scope — first increment.</b> Exact at {@code d == 1} (every block is overlay — e.g. Preview
+ * at genesis) and {@code d == 0} (every block is stake-elected). The {@code 0 < d < 1}
+ * decentralisation transition needs the exact-rational overlay-vs-stake split <em>and</em> the
+ * <b>per-epoch</b> {@code d} — it falls 1→0 via pre-Conway pparam updates (which the from-genesis
+ * replay tracks), whereas {@link OverlayLeadership#expectedActiveOverlayDelegate} reads the genesis
+ * {@code d} today. Threading per-epoch {@code d} through the overlay schedule is the next increment;
+ * until then callers must restrict the window to a constant-{@code d} region.
+ */
+public final class GenesisLeadership {
+
+  private GenesisLeadership() {}
+
+  /**
+   * Whether {@code issuerColdKeyHash} legitimately leads {@code slot}. {@code sigma} is the issuer's
+   * relative active stake for the leadership epoch (ignored on overlay slots); {@code
+   * activeSlotCoeff} is f.
+   */
+  public static boolean leads(
+      long slot,
+      String issuerColdKeyHash,
+      BigInteger leaderValue,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      ShelleyGenesis genesis) {
+    Optional<String> overlayDelegate =
+        OverlayLeadership.expectedActiveOverlayDelegate(slot, genesis);
+    if (overlayDelegate.isPresent()) {
+      // Overlay (BFT) slot: the issuer must be the scheduled genesis delegate; stake is irrelevant.
+      return overlayDelegate.get().equals(issuerColdKeyHash);
+    }
+    // Stake slot (d == 0, or a non-active-overlay slot): the VRF leader value clears the σ
+    // threshold. A zero-stake issuer (σ ≤ 0) never leads (enforced inside isLeader).
+    return LeaderElection.isLeader(leaderValue, sigma, activeSlotCoeff);
+  }
+}
