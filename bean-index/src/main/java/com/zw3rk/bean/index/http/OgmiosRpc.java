@@ -24,6 +24,8 @@ import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -86,7 +88,7 @@ final class OgmiosRpc {
           .raw("id", idJson(idValue))
           .build();
     } catch (JsonRpcError e) {
-      return error(method, idValue, e.code, e.getMessage());
+      return error(method, idValue, e.code, e.getMessage(), e.dataJson);
     } catch (RuntimeException bad) {
       return error(null, idValue, -32700, "parse error: " + bad.getMessage());
     }
@@ -107,10 +109,16 @@ final class OgmiosRpc {
   /** A JSON-RPC error a handler raises (e.g. a tx rejection) — mapped to the error object. */
   static final class JsonRpcError extends RuntimeException {
     final int code;
+    final String dataJson; // nullable: a pre-built JSON fragment for the error's typed `data`
 
     JsonRpcError(int code, String message) {
+      this(code, message, null);
+    }
+
+    JsonRpcError(int code, String message, String dataJson) {
       super(message);
       this.code = code;
+      this.dataJson = dataJson;
     }
   }
 
@@ -168,16 +176,31 @@ final class OgmiosRpc {
     return v.build();
   }
 
+  /**
+   * Ogmios {@code queryLedgerState/governanceProposals} → an <b>array</b> of {@code
+   * GovernanceProposalState}. bean-index tracks the count + rationale anchors, not the full state
+   * (deposit / returnAccount / votes / since+until epochs need ledger governance state this index
+   * does not retain). So: an empty array when nothing is tabled (conformant and correct), and an
+   * honest error when proposals exist that we cannot render fully — never the old wrong-shaped
+   * {@code {proposalCount}} object that broke every client iterating the result (H3).
+   */
   private String governanceProposals() {
     int count = projection == null ? 0 : projection.tabledProposalCount();
-    return Json.obj().num("proposalCount", count).build();
+    if (count == 0) {
+      return Json.arr().build(); // conformant: no proposals tabled
+    }
+    throw new JsonRpcError(
+        -32601,
+        "queryLedgerState/governanceProposals: full proposal state is not tracked by bean-index"
+            + " (only a count + rationale anchors)");
   }
 
   /**
    * Ogmios {@code submitTransaction}: proxy the serialized transaction to the wired node's
    * LocalTxSubmission. Params {@code {transaction:{cbor:"<hex>"}}}; accept → {@code
-   * {transaction:{id:"<txid>"}}}, reject → a JSON-RPC error with the raw {@code ApplyTxErr} hex.
-   * Requires a {@link TxSubmitter} (else {@code -32601}): the index has no mempool of its own.
+   * {transaction:{id:"<txid>"}}}, reject → a typed Ogmios {@code SubmitTransactionFailure} error
+   * (see {@link #submitFailure}). Requires a {@link TxSubmitter} (else {@code -32601}): the index
+   * has no mempool of its own.
    */
   private String submitTransaction(Map<String, Object> params) {
     if (submitter == null) {
@@ -191,10 +214,44 @@ final class OgmiosRpc {
     }
     Optional<byte[]> rejection = submitter.submitTx(ConwayGenTx.wrap(txCbor));
     if (rejection.isPresent()) {
-      throw new JsonRpcError(3122, "transaction rejected: " + HEX.formatHex(rejection.get()));
+      throw submitFailure(rejection.get());
     }
     String txid = HEX.formatHex(ConwayGenTx.txId(txCbor));
     return Json.obj().raw("transaction", Json.obj().str("id", txid).build()).build();
+  }
+
+  /**
+   * Map a node's raw {@code ApplyTxErr} reject reason to an Ogmios {@code SubmitTransactionFailure}
+   * error (H1/H2). bean decodes the cases its codec models — currently {@code FeeTooSmall} → the
+   * typed {@code 3122 TransactionFeeTooSmall} with {@code {minimumRequiredFee, providedFee}}. An
+   * unclassified rejection (bean has no full ApplyTxErr decoder yet — see T1.9) carries the raw
+   * reason in {@code data} under a server-error code, instead of the old practice of stamping
+   * <em>every</em> rejection {@code 3122} (which falsely meant "fee too small") with a hex blob in
+   * the message.
+   */
+  private static JsonRpcError submitFailure(byte[] reason) {
+    Optional<ConwayApplyTxErr> decoded = HardForkApplyTxErrCodec.decodeFirst(reason);
+    if (decoded.orElse(null) instanceof ConwayApplyTxErr.FeeTooSmall fee) {
+      String data =
+          Json.obj()
+              .raw("minimumRequiredFee", ada(fee.minFee()))
+              .raw("providedFee", ada(fee.suppliedFee()))
+              .build();
+      return new JsonRpcError(
+          3122, "The transaction's fee is below the minimum required for its size.", data);
+    }
+    // Unclassified: bean cannot yet decode an arbitrary ApplyTxErr into a typed Ogmios failure
+    // (T1.9). Report the raw reason rather than a misleading typed code (never reuse 3122).
+    String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();
+    return new JsonRpcError(
+        -32000,
+        "Transaction rejected; the failure reason is not yet classified by bean-index.",
+        data);
+  }
+
+  /** An Ogmios {@code Value<AdaOnly>}: {@code {ada:{lovelace:<n>}}}. */
+  private static String ada(long lovelace) {
+    return Json.obj().raw("ada", Json.obj().num("lovelace", lovelace).build()).build();
   }
 
   private static String txCborHex(Map<String, Object> params) {
@@ -205,13 +262,19 @@ final class OgmiosRpc {
   }
 
   static String error(String method, Object id, int code, String message) {
+    return error(method, id, code, message, null);
+  }
+
+  static String error(String method, Object id, int code, String message, String dataJson) {
     Json.Obj o = Json.obj().str("jsonrpc", "2.0");
     if (method != null) {
       o.str("method", method);
     }
-    return o.raw("error", Json.obj().num("code", code).str("message", message).build())
-        .raw("id", idJson(id))
-        .build();
+    Json.Obj err = Json.obj().num("code", code).str("message", message);
+    if (dataJson != null) {
+      err.raw("data", dataJson);
+    }
+    return o.raw("error", err.build()).raw("id", idJson(id)).build();
   }
 
   static String idJson(Object id) {

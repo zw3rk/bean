@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Encodes a Conway LocalTxSubmission reject reason as a {@code HardForkApplyTxErr}, the exact wire
@@ -92,6 +95,43 @@ public final class HardForkApplyTxErrCodec {
     return w.toByteArray();
   }
 
+  /**
+   * Decode the <b>first</b> predicate failure of a {@code HardForkApplyTxErr} reject reason, the
+   * inverse of {@link #encode} for the cases bean models structurally. Returns {@link
+   * Optional#empty()} for an unrecognized shape (an opaque node rejection bean cannot yet classify)
+   * — the caller falls back. Only {@code FeeTooSmall} is decoded here; {@code BadInputsUtxo} and
+   * the wider ApplyTxErr surface are follow-up work (T1.9 — full typed Ogmios mapping).
+   */
+  public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(bytes));
+      r.readArrayHeader(); // [Right a]            (len 1)
+      r.readArrayHeader(); // [eraIndex, ApplyTxError]  (len 2)
+      r.readUInt(); //        eraIndex (Conway = 6)
+      if (r.readArrayHeader() < 1) {
+        return Optional.empty(); // empty failure list
+      }
+      r.readArrayHeader(); // ConwayLedgerPredFailure.ConwayUtxowFailure  [1, …]
+      if (r.readUInt() != 1) {
+        return Optional.empty();
+      }
+      r.readArrayHeader(); // ConwayUtxowPredFailure.UtxoFailure          [0, …]
+      if (r.readUInt() != 0) {
+        return Optional.empty();
+      }
+      long predLen = r.readArrayHeader(); // the specific ConwayUtxoPredFailure array
+      long predTag = r.readUInt();
+      if (predTag == 5 && predLen == 3) { // FeeTooSmallUTxO [5, minFee, suppliedFee]
+        long minFee = r.readUInt();
+        long suppliedFee = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.FeeTooSmall(minFee, suppliedFee));
+      }
+      return Optional.empty();
+    } catch (RuntimeException unrecognized) {
+      return Optional.empty();
+    }
+  }
+
   /** Conway sets (enc ver &ge; 9) are prefixed with the CBOR "set" semantic tag (258). */
   private static final long SET_TAG = 258;
 
@@ -112,8 +152,10 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.FeeTooSmall fee -> {
         beginConwayUtxoFailure(w);
-        // ConwayUtxoPredFailure.FeeTooSmallUTxO (Sum tag 5) carries a Mismatch RelGTEQ Coin, encoded
-        // ToGroup (the two Coins inline) in swapped order => [5, expected(minFee), supplied(theFee)].
+        // ConwayUtxoPredFailure.FeeTooSmallUTxO (Sum tag 5) carries a Mismatch RelGTEQ Coin,
+        // encoded
+        // ToGroup (the two Coins inline) in swapped order => [5, expected(minFee),
+        // supplied(theFee)].
         // Oracle-confirmed: cardano-cli 10.15.1 decodes this as Mismatch {supplied, expected}.
         w.writeArrayHeader(3).writeUInt(5).writeUInt(fee.minFee()).writeUInt(fee.suppliedFee());
       }

@@ -17,12 +17,15 @@
 package com.zw3rk.bean.index.http;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -84,7 +87,9 @@ final class OgmiosSubmitTest {
   }
 
   @Test
-  void rejectedSubmissionReturnsError() throws Exception {
+  void rejectedSubmissionUnclassified_carriesRawReasonInData() throws Exception {
+    // An opaque rejection bean's codec can't decode → the fallback: a server-error code (NOT 3122,
+    // which specifically means fee-too-small) with the raw reason in `data.reportedRejection`.
     byte[] reason = {0x01, 0x02, 0x03};
     TxSubmitter reject = genTx -> Optional.of(reason);
     try (OgmiosServer server = new OgmiosServer(new InMemoryIndex(), null, reject)) {
@@ -94,8 +99,28 @@ final class OgmiosSubmitTest {
               + HEX.formatHex(minimalTx())
               + "\"}},\"id\":8}";
       String r = post(base, body);
-      assertTrue(r.contains("3122"), "carries the rejection code: " + r);
-      assertTrue(r.contains(HEX.formatHex(reason)), "carries the raw reason");
+      assertTrue(r.contains("-32000"), "fallback server-error code, not a fake 3122: " + r);
+      assertFalse(
+          r.contains("3122"), "must NOT mislabel an unclassified rejection as fee-too-small");
+      assertTrue(r.contains(HEX.formatHex(reason)), "raw reason preserved in data");
+    }
+  }
+
+  @Test
+  void rejectedFeeTooSmall_mapsToTypedOgmios3122() throws Exception {
+    byte[] reason =
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.FeeTooSmall(200_000L, 150_000L));
+    TxSubmitter reject = genTx -> Optional.of(reason);
+    try (OgmiosServer server = new OgmiosServer(new InMemoryIndex(), null, reject)) {
+      String base = "http://127.0.0.1:" + server.start(0);
+      String body =
+          "{\"jsonrpc\":\"2.0\",\"method\":\"submitTransaction\",\"params\":{\"transaction\":{\"cbor\":\""
+              + HEX.formatHex(minimalTx())
+              + "\"}},\"id\":8}";
+      String r = post(base, body);
+      assertTrue(r.contains("3122"), "FeeTooSmall → typed 3122: " + r);
+      assertTrue(
+          r.contains("minimumRequiredFee") && r.contains("200000"), "carries typed data: " + r);
     }
   }
 

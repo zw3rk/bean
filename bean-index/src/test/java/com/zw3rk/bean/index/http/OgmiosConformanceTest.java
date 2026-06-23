@@ -22,10 +22,11 @@ import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.node.TxSubmitter;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -95,7 +96,6 @@ final class OgmiosConformanceTest {
   // ── RED acceptance tests (lode/plan/ogmios-conformance.md) — each remediation task removes the
   // @Disabled, watches it go red, lands the fix, and leaves it green. ──────────────────────────
 
-  @Disabled("RED until T1.8 (H3): governanceProposals must be an array, not {proposalCount}")
   @Test
   void governanceProposals_conformsToSchema() {
     OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, null);
@@ -105,11 +105,12 @@ final class OgmiosConformanceTest {
     OgmiosSchema.assertConforms("QueryLedgerStateGovernanceProposalsResponse", r);
   }
 
-  @Disabled(
-      "RED until T1.6 (H1): reject must be {code,message,data} typed, not {3122, hex-message}")
   @Test
-  void submitTransactionReject_conformsToSchema() {
-    TxSubmitter reject = genTx -> Optional.of(new byte[] {0x01, 0x02, 0x03});
+  void submitTransactionReject_feeTooSmall_conformsToSchema() {
+    // A real node rejection bean's codec models: FeeTooSmall → the typed Ogmios 3122 error.
+    byte[] reason =
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.FeeTooSmall(200_000L, 150_000L));
+    TxSubmitter reject = genTx -> Optional.of(reason);
     OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, reject);
     String body =
         "{\"jsonrpc\":\"2.0\",\"method\":\"submitTransaction\",\"params\":{\"transaction\":{\"cbor\":\""
