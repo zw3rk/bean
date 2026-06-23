@@ -129,4 +129,35 @@ final class RatifyMonitorTest {
     m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1002), new byte[32]), new byte[0]);
     assertEquals(2, fires.get());
   }
+
+  @Test
+  void enactCallbackAppliesCandidatePparamsEachBoundary() {
+    // HE-B1 flip: the enact-callback ctor APPLIES each boundary's candidate pparams (vs the
+    // monitor-only default which applies nothing). Verifies the flip hook is invoked with the
+    // computed candidate.
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    long bootstrap = 1000;
+    java.util.List<byte[]> applied = new java.util.ArrayList<>();
+    RatifyMonitor m =
+        new RatifyMonitor(
+            epochs,
+            bootstrap,
+            GovRelation.ROOT,
+            () -> GovState.EMPTY,
+            () -> VoteDelegationState.EMPTY,
+            (Credential c) -> 0L,
+            Map::of,
+            () -> PPARAMS,
+            bestEffortInputs(),
+            applied::add);
+
+    // Before the first monitored boundary: nothing applied.
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(bootstrap), new byte[32]), new byte[0]);
+    assertTrue(applied.isEmpty());
+
+    // Entering bootstrap+1: the candidate pparams are applied (empty gov ⇒ unchanged pparams).
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1001), new byte[32]), new byte[0]);
+    assertEquals(1, applied.size());
+    assertArrayEquals(PPARAMS, applied.get(0), "candidate (unchanged) pparams applied each boundary");
+  }
 }

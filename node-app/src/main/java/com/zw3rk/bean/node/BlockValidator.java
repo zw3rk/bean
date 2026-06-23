@@ -85,6 +85,13 @@ public final class BlockValidator {
   // via setPhase2Enforce / -Dcardano.bean.phase2.enforce.
   private boolean phase2Enforce = false;
 
+  // HE-B1 flip: when the recurring enactment is APPLYING (the served govActionDeposit tracks the
+  // network), the ProposalDepositIncorrect carve-out below is removed and the check is enforced like
+  // every other phase-1 rule. Default false → the carve-out holds (monitor-only), because without
+  // recurring enactment bean's govActionDeposit goes stale and would false-reject. Set in lock-step
+  // with -Dcardano.bean.ratify.enact (FullNodeMain).
+  private boolean ratifyEnact = false;
+
   // GOV: supplies the live governance state so the DisallowedVoters vote check can resolve each
   // voted action's type. Wired after construction (the GovernanceTracker is built later — see
   // FullNodeMain). Null until wired, in which case the vote check defers (never false-rejects).
@@ -130,6 +137,15 @@ public final class BlockValidator {
    */
   public void setPhase2Enforce(boolean phase2Enforce) {
     this.phase2Enforce = phase2Enforce;
+  }
+
+  /**
+   * Enable HE-B1 enforcement of {@code ProposalDepositIncorrect} on the follow path — only valid in
+   * lock-step with the recurring-enactment apply (so the served {@code govActionDeposit} tracks the
+   * network). Off by default (the carve-out holds, monitor-only); see the carve-out comment.
+   */
+  public void setRatifyEnact(boolean ratifyEnact) {
+    this.ratifyEnact = ratifyEnact;
   }
 
   /**
@@ -380,8 +396,13 @@ public final class BlockValidator {
     // So it is monitor-only here (logged, never enforced) like phase-2; the mempool — which
     // validates un-chained txs — still enforces it. Every other phase-1 divergence still halts an
     // enforce-mode follower.
+    // HE-B1: with the recurring enactment applying, the served govActionDeposit is current, so the
+    // carve-out is removed and ProposalDepositIncorrect is enforced like every other phase-1 rule.
+    // Default (no recurring apply) keeps the carve-out — stale pparams would otherwise false-reject.
     List<String> enforceable =
-        divergences.stream().filter(d -> !d.contains("ProposalDepositIncorrect")).toList();
+        ratifyEnact
+            ? divergences
+            : divergences.stream().filter(d -> !d.contains("ProposalDepositIncorrect")).toList();
     boolean rejecting = enforce && !enforceable.isEmpty();
     System.err.println(
         "⚠ block phase-1 divergence at slot "

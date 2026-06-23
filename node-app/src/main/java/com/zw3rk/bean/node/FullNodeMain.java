@@ -712,6 +712,33 @@ public final class FullNodeMain {
           && snapshotQueryState != null) {
         final LedgerStateTracker lst = ledgerStateTracker;
         final NodeBootstrap.GovernanceSeed seed = govSeed;
+        // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes the
+        // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
+        // phase-1 validation + mempool (the same consumers the one-shot GovernanceEnactor feeds),
+        // instead of only logging. Gated on the soak (the candidate must match a node oracle byte-
+        // for-byte first — enacting wrong pparams forks the node); off by default → monitor-only.
+        boolean ratifyEnact = Boolean.getBoolean("cardano.bean.ratify.enact");
+        // In lock-step: with recurring enactment applying, enforce ProposalDepositIncorrect on the
+        // follow path (the served govActionDeposit now tracks the network — carve-out removed).
+        if (blockValidatorForEnact != null) {
+          blockValidatorForEnact.setRatifyEnact(ratifyEnact);
+        }
+        final SnapshotNodeQueryState sqs = snapshotQueryState;
+        java.util.function.Consumer<byte[]> ratifyEnactSink =
+            ratifyEnact
+                ? pp -> {
+                  sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
+                  ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
+                  if (blockValidatorForEnact != null) {
+                    blockValidatorForEnact.refreshProtocolParams(en); // phase-1 validation
+                  }
+                  if (mempoolForEnact != null) {
+                    mempoolForEnact.setProtocolParams(en); // mempool admission
+                  }
+                }
+                : pp -> {
+                  /* monitor-only (default): apply nothing */
+                };
         ratifyMonitor =
             new RatifyMonitor(
                 seed.epochs(),
@@ -727,10 +754,14 @@ public final class FullNodeMain {
                         seed.seed(),
                         seed.committeeHotAuthorizations(),
                         epoch,
-                        seed.committeeMinSize()));
+                        seed.committeeMinSize()),
+                ratifyEnactSink);
         System.err.println(
-            "🔬 recurring-RATIFY monitor armed (HE-B1, monitor-only — logs candidate pparams for"
-                + " the cardano-node soak)");
+            ratifyEnact
+                ? "⚖️  recurring-RATIFY ENACT armed (HE-B1, -Dcardano.bean.ratify.enact) — APPLYING"
+                    + " candidate pparams each boundary"
+                : "🔬 recurring-RATIFY monitor armed (HE-B1, monitor-only — logs candidate pparams"
+                    + " for the cardano-node soak)");
       }
 
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.

@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
@@ -68,10 +69,17 @@ public final class RatifyMonitor implements BlockSink {
   // epoch → the snapshot-seeded best-effort inputs (committee/DRep-expiry/per-action expiry); their
   // distributions are replaced with the live ones by LiveRatifyInputs.
   private final LongFunction<Inputs> bestEffortInputs;
+  // HE-B1 flip hook: applied each boundary with the candidate enacted pparams. The default is a
+  // NO-OP — the monitor only logs (the safe, shipped behaviour). FullNodeMain supplies a real
+  // consumer (enact into the served pparams + phase-1 validation + mempool) ONLY when the flip flag
+  // is set, AFTER the recurring computation is soak-verified against a node oracle (enacting wrong
+  // pparams forks the node). Default-off mirrors the phase-2 enforce flag.
+  private final Consumer<byte[]> enact;
 
   private GovRelation relation;
   private long lastMonitoredEpoch = Long.MIN_VALUE;
 
+  /** Monitor-only (the shipped default): computes + logs candidate pparams, applies nothing. */
   public RatifyMonitor(
       EpochSchedule epochs,
       long bootstrapEpoch,
@@ -82,6 +90,37 @@ public final class RatifyMonitor implements BlockSink {
       Supplier<Map<Credential, Long>> livePoolStakes,
       Supplier<byte[]> currentPParams,
       LongFunction<Inputs> bestEffortInputs) {
+    this(
+        epochs,
+        bootstrapEpoch,
+        initialRelation,
+        liveGovState,
+        liveDelegation,
+        stakeOf,
+        livePoolStakes,
+        currentPParams,
+        bestEffortInputs,
+        pparams -> {
+          /* monitor-only: apply nothing */
+        });
+  }
+
+  /**
+   * As above, additionally <b>applying</b> each boundary's candidate enacted pparams via {@code
+   * enact} (HE-B1 flip). Used only when the recurring enactment has been soak-verified and the
+   * operator has enabled it; a no-op {@code enact} is the monitor-only default.
+   */
+  public RatifyMonitor(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      GovRelation initialRelation,
+      Supplier<GovState> liveGovState,
+      Supplier<VoteDelegationState> liveDelegation,
+      ToLongFunction<Credential> stakeOf,
+      Supplier<Map<Credential, Long>> livePoolStakes,
+      Supplier<byte[]> currentPParams,
+      LongFunction<Inputs> bestEffortInputs,
+      Consumer<byte[]> enact) {
     this.epochs = epochs;
     this.firstEpoch = bootstrapEpoch + 1;
     this.relation = initialRelation;
@@ -91,6 +130,7 @@ public final class RatifyMonitor implements BlockSink {
     this.livePoolStakes = livePoolStakes;
     this.currentPParams = currentPParams;
     this.bestEffortInputs = bestEffortInputs;
+    this.enact = enact;
   }
 
   /**
@@ -124,13 +164,16 @@ public final class RatifyMonitor implements BlockSink {
       relation = outcome.enacted(); // thread the monitor's own enacted chain forward
       var pv = Enact.protocolVersionOf(outcome.pparams());
       System.out.printf(
-          "🔬 RATIFY-monitor epoch %d (HE-B1, monitor-only/unverified): candidate enacts %d"
+          "🔬 RATIFY-monitor epoch %d (HE-B1): candidate enacts %d"
               + " action(s), candidate protocol version %d.%d, candidate pparams %s%n",
           epoch,
           outcome.enactedIds().size(),
           pv.major(),
           pv.minor(),
           HexFormat.of().formatHex(outcome.pparams()));
+      // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
+      // soak-verified recurring enactment, apply the candidate pparams to the served state.
+      enact.accept(outcome.pparams());
     } catch (RuntimeException e) {
       // Monitor-only: never stall the follow loop. Log and move on.
       System.err.println("RATIFY-monitor skipped epoch " + epoch + ": " + e);
