@@ -65,13 +65,13 @@ public final class InMemoryIndex implements QueryIndex {
 
   // --- the match set + its secondary indexes (mutable, single-writer) ---------------------------
   private final Map<OutputRef, Match> matches = new HashMap<>();
-  private final Map<String, Object> byAddress = new HashMap<>();
+  private final Map<ByteKey, Object> byAddress = new HashMap<>();
   private final Map<Credential, Object> byPaymentCred = new HashMap<>();
   private final Map<Credential, Object> byStakeCred = new HashMap<>();
   private final Map<AssetId, Object> byAsset = new HashMap<>();
-  private final Map<String, Object> byPolicy = new HashMap<>();
-  private final Map<String, Object> byCreatingTx = new HashMap<>();
-  private final Map<String, Object> bySpendingTx = new HashMap<>();
+  private final Map<ByteKey, Object> byPolicy = new HashMap<>();
+  private final Map<ByteKey, Object> byCreatingTx = new HashMap<>();
+  private final Map<ByteKey, Object> bySpendingTx = new HashMap<>();
 
   // --- side tables ------------------------------------------------------------------------------
   private final Map<String, TxRecord> txById = new HashMap<>();
@@ -208,8 +208,8 @@ public final class InMemoryIndex implements QueryIndex {
     matches.put(ref, match);
     undo.add(() -> matches.remove(ref));
 
-    addToIndex(undo, byCreatingTx, ref.txIdHex(), ref);
-    addToIndex(undo, byAddress, HEX.formatHex(address), ref);
+    addToIndex(undo, byCreatingTx, new ByteKey(ref.txId()), ref);
+    addToIndex(undo, byAddress, new ByteKey(address), ref);
     Credential pay = Addresses.paymentCredentialOf(address);
     if (pay != null) {
       addToIndex(undo, byPaymentCred, pay, ref);
@@ -220,7 +220,7 @@ public final class InMemoryIndex implements QueryIndex {
     }
     for (AssetId asset : value.multiAsset().quantities().keySet()) {
       addToIndex(undo, byAsset, asset, ref);
-      addToIndex(undo, byPolicy, HEX.formatHex(asset.policyId()), ref);
+      addToIndex(undo, byPolicy, new ByteKey(asset.policyId()), ref);
     }
   }
 
@@ -254,7 +254,7 @@ public final class InMemoryIndex implements QueryIndex {
     Match spent = existing.withSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
     matches.put(ref, spent);
     undo.add(() -> matches.put(ref, existing));
-    addToIndex(undo, bySpendingTx, HEX.formatHex(spendingTxId), ref);
+    addToIndex(undo, bySpendingTx, new ByteKey(spendingTxId), ref);
   }
 
   /** Map each SPEND redeemer to its sorted-input position (its plutus-data argument). */
@@ -433,7 +433,7 @@ public final class InMemoryIndex implements QueryIndex {
   }
 
   public List<Match> matchesByAddress(byte[] address) {
-    return resolve(byAddress.get(HEX.formatHex(address)));
+    return resolve(byAddress.get(new ByteKey(address)));
   }
 
   public List<Match> matchesByPaymentCredential(Credential cred) {
@@ -449,17 +449,17 @@ public final class InMemoryIndex implements QueryIndex {
   }
 
   public List<Match> matchesByPolicy(byte[] policyId) {
-    return resolve(byPolicy.get(HEX.formatHex(policyId)));
+    return resolve(byPolicy.get(new ByteKey(policyId)));
   }
 
   /** Outputs created by transaction {@code txId} (its produced outputs). */
   public List<Match> createdBy(byte[] txId) {
-    return resolve(byCreatingTx.get(HEX.formatHex(txId)));
+    return resolve(byCreatingTx.get(new ByteKey(txId)));
   }
 
   /** Outputs consumed (spent) by transaction {@code txId} (the UTxOs it spent). */
   public List<Match> spentBy(byte[] txId) {
-    return resolve(bySpendingTx.get(HEX.formatHex(txId)));
+    return resolve(bySpendingTx.get(new ByteKey(txId)));
   }
 
   public Optional<byte[]> datum(byte[] hash) {
@@ -581,8 +581,8 @@ public final class InMemoryIndex implements QueryIndex {
       OutputRef ref = m.ref();
       byte[] address = m.address();
       matches.put(ref, m);
-      addRef(byCreatingTx, ref.txIdHex(), ref);
-      addRef(byAddress, HEX.formatHex(address), ref);
+      addRef(byCreatingTx, new ByteKey(ref.txId()), ref);
+      addRef(byAddress, new ByteKey(address), ref);
       Credential pay = Addresses.paymentCredentialOf(address);
       if (pay != null) {
         addRef(byPaymentCred, pay, ref);
@@ -593,9 +593,9 @@ public final class InMemoryIndex implements QueryIndex {
       }
       for (AssetId asset : m.assets().quantities().keySet()) {
         addRef(byAsset, asset, ref);
-        addRef(byPolicy, HEX.formatHex(asset.policyId()), ref);
+        addRef(byPolicy, new ByteKey(asset.policyId()), ref);
       }
-      m.spent().ifPresent(s -> addRef(bySpendingTx, HEX.formatHex(s.spendingTxId()), ref));
+      m.spent().ifPresent(s -> addRef(bySpendingTx, new ByteKey(s.spendingTxId()), ref));
     }
     assetSupply.putAll(supplies);
     assetFirstMint.putAll(firstMints);
