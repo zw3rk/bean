@@ -89,9 +89,9 @@ public sealed interface ConwayApplyTxErr
 
   /**
    * {@code ConwayUtxoPredFailure.MaxTxSizeUTxO (Mismatch RelLTEQ Word32)} (Sum 3) — the serialized
-   * transaction exceeds the protocol max size. The {@code Mismatch} is encoded {@code ToGroup}
-   * (inline, in expected-then-supplied order, like {@code FeeTooSmall}): expected = the {@code max}
-   * allowed, supplied = the {@code measured} size.
+   * transaction exceeds the protocol max size. Encoded {@code ToGroup mm} (no swap, unlike {@code
+   * FeeTooSmall}): {@code EncCBORGroup(Mismatch) = [mismatchSupplied, mismatchExpected]}, i.e. the
+   * wire is {@code [measured, max]}.
    */
   record MaxTxSize(long measured, long max) implements ConwayApplyTxErr {}
 

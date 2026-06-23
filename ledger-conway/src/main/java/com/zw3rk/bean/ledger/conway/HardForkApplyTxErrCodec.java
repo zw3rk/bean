@@ -178,9 +178,9 @@ public final class HardForkApplyTxErrCodec {
       if (predTag == 4 && predLen == 1) { // InputSetEmptyUTxO (no args)
         return Optional.of(new ConwayApplyTxErr.InputSetEmpty());
       }
-      if (predTag == 3 && predLen == 3) { // MaxTxSizeUTxO [3, max(expected), measured(supplied)]
-        long max = r.readUInt();
+      if (predTag == 3 && predLen == 3) { // MaxTxSizeUTxO [3, measured(supplied), max(expected)]
         long measured = r.readUInt();
+        long max = r.readUInt();
         return Optional.of(new ConwayApplyTxErr.MaxTxSize(measured, max));
       }
       if (predTag == 19 && predLen == 1) { // NoCollateralInputs (no args)
@@ -233,8 +233,10 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.MaxTxSize mx -> {
         beginConwayUtxoFailure(w);
-        // MaxTxSizeUTxO (Sum 3) !> ToGroup (Mismatch) = [expected(max), supplied(measured)].
-        w.writeArrayHeader(3).writeUInt(3).writeUInt(mx.max()).writeUInt(mx.measured());
+        // MaxTxSizeUTxO (Sum 3) !> ToGroup mm (NO swap, unlike FeeTooSmall) —
+        // EncCBORGroup(Mismatch)
+        // = [mismatchSupplied, mismatchExpected] = [measured, max] (verified vs cardano-ledger).
+        w.writeArrayHeader(3).writeUInt(3).writeUInt(mx.measured()).writeUInt(mx.max());
       }
       case ConwayApplyTxErr.InvalidMetadata ignored -> {
         // A UTXOW-level failure (sibling of UtxoFailure), no UtxoFailure wrapper, no args:
