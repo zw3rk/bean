@@ -143,7 +143,11 @@ public final class OffHeapHashMap implements AutoCloseable {
     }
     tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
     tbl.set(LONG_BE, slotOff(slot) + 8, rec + 1);
-    writeHeader();
+    // The header (count/dataEnd) is NOT written per op (#130) — that was a redundant write to the
+    // same header page on every put/add. It is persisted on {@link #close} (and {@link #flush});
+    // the
+    // live count/dataEnd fields stay correct in-process, so the only cost of skipping it is that a
+    // crash mid-fold leaves a stale header (re-fold rather than resume — a fold is rebuildable).
   }
 
   /**
@@ -160,6 +164,12 @@ public final class OffHeapHashMap implements AutoCloseable {
     }
     tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
     tbl.set(LONG_BE, slotOff(slot) + 8, rec + 1);
+  }
+
+  /**
+   * Persist the header (count/dataEnd) so the map can be reopened — call periodically for resume.
+   */
+  public void flush() {
     writeHeader();
   }
 
