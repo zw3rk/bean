@@ -54,6 +54,10 @@ export default {
       if (method === "GET" && url.pathname === "/v1/known.bloom")
         return head(req, await serveBloom(url, env));
       if (method === "POST" && url.pathname === "/v1/bodies/claim") return await claim(req, url, env);
+      // GET /v1/bodies/<sha256> → the raw block/tx CBOR from R2 (the central enricher fetches bodies
+      // by content hash; bearer-authed above, behind edge cache).
+      if (method === "GET" && url.pathname.startsWith("/v1/bodies/"))
+        return await getBody(url, env);
       return new Response("not found", { status: 404 });
     } catch (e) {
       return new Response("error: " + (e as Error).message, { status: 500 });
@@ -118,6 +122,25 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
   // Fold the id into the per-network bloom (incremental, O(1)) without delaying the PUT response.
   ctx.waitUntil(notifyBloom(env, key));
   return new Response(null, { status: 200 });
+}
+
+/**
+ * GET /v1/bodies/<network>/<kind>/<idhex> → the raw CBOR from R2 (`raw/<network>/<kind>/<idhex>`).
+ * Content-addressed + immutable, so it is aggressively edge-cached. The central enricher fetches
+ * captured block/tx bodies by their key here instead of re-receiving them through the event stream.
+ */
+async function getBody(url: URL, env: Env): Promise<Response> {
+  const suffix = url.pathname.slice("/v1/bodies/".length);
+  if (!/^[0-9a-z_]+\/[0-9a-z_]+\/[0-9a-f]{8,128}$/i.test(suffix))
+    return new Response("bad body key", { status: 400 });
+  const obj = await env.BUCKET.get(`raw/${suffix}`);
+  if (!obj) return new Response("not found", { status: 404 });
+  return new Response(obj.body, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "cache-control": "public, max-age=31536000, immutable",
+    },
+  });
 }
 
 /** Tell the network's BloomDO about a freshly-stored body. Key = `raw/<network>/<kind>/<idhex>`. */
