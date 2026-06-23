@@ -138,6 +138,21 @@ public final class HardForkApplyTxErrCodec {
         if (govTag == 6 && govLen == 2) { // ConflictingCommitteeUpdate [6, Set Credential]
           return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
         }
+        if (govTag == 2 && govLen == 3) { // ProposalProcedureNetworkIdMismatch [2, account, net]
+          byte[] account = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          long net = r.readUInt();
+          return Optional.of(new ConwayApplyTxErr.ProposalNetworkMismatch(account, net));
+        }
+        if (govTag == 3 && govLen == 3) { // TreasuryWithdrawalsNetworkIdMismatch [3, Set, net]
+          r.readTag(); // 258 (set)
+          long n = r.readArrayHeader();
+          List<byte[]> accounts = new ArrayList<>();
+          for (long i = 0; i < n; i++) {
+            accounts.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+          }
+          long net = r.readUInt();
+          return Optional.of(new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(accounts, net));
+        }
         if (govTag == 0 && govLen == 2) { // GovActionsDoNotExist [0, NonEmpty GovActionId]
           long n = r.readArrayHeader();
           List<Transaction.Input> ids = new ArrayList<>();
@@ -536,6 +551,26 @@ public final class HardForkApplyTxErrCodec {
             .writeUInt(wnp.expectedNetId())
             .writeUInt(wnp.suppliedNetId())
             .writeBytes(wnp.poolKeyHash());
+      }
+      case ConwayApplyTxErr.ProposalNetworkMismatch pnm -> {
+        w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
+        // ProposalProcedureNetworkIdMismatch (GOV Sum 2) [2, rewardAccount, expectedNet].
+        w.writeArrayHeader(3)
+            .writeUInt(2)
+            .writeBytes(pnm.rewardAccount())
+            .writeUInt(pnm.expectedNetwork());
+      }
+      case ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch twm -> {
+        w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
+        // TreasuryWithdrawalsNetworkIdMismatch (GOV Sum 3) [3, NonEmptySet account, expectedNet].
+        w.writeArrayHeader(3).writeUInt(3);
+        w.writeTag(SET_TAG);
+        boolean indef = beginColl(w, twm.rewardAccounts().size());
+        for (byte[] acct : twm.rewardAccounts()) {
+          w.writeBytes(acct);
+        }
+        endColl(w, indef);
+        w.writeUInt(twm.expectedNetwork());
       }
       case ConwayApplyTxErr.StakeKeyNonZeroBalance snb -> {
         beginDelegFailure(w);

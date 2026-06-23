@@ -85,7 +85,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.StakePoolRetirementWrongEpoch,
         ConwayApplyTxErr.PoolMetadataHashTooBig,
         ConwayApplyTxErr.DelegateeDRepNotRegistered,
-        ConwayApplyTxErr.WrongNetworkPool {
+        ConwayApplyTxErr.WrongNetworkPool,
+        ConwayApplyTxErr.ProposalNetworkMismatch,
+        ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -573,6 +575,30 @@ public sealed interface ConwayApplyTxErr
       implements ConwayApplyTxErr {
     public WrongNetworkPool {
       poolKeyHash = poolKeyHash.clone();
+    }
+  }
+
+  /**
+   * {@code ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch} (GOV Sum 2) — a governance
+   * proposal's return account is on the wrong network. Wire {@code [2, rewardAccount,
+   * expectedNet]}. Maps to 3124 with {@code discriminatedType: "rewardAccount"}.
+   */
+  record ProposalNetworkMismatch(byte[] rewardAccount, long expectedNetwork)
+      implements ConwayApplyTxErr {
+    public ProposalNetworkMismatch {
+      rewardAccount = rewardAccount.clone();
+    }
+  }
+
+  /**
+   * {@code ConwayGovPredFailure.TreasuryWithdrawalsNetworkIdMismatch} (GOV Sum 3) — treasury
+   * withdrawal accounts on the wrong network. Wire {@code [3, NonEmptySet rewardAccount,
+   * expectedNet]}. Maps to 3124 with {@code discriminatedType: "rewardAccount"}.
+   */
+  record TreasuryWithdrawalNetworkMismatch(List<byte[]> rewardAccounts, long expectedNetwork)
+      implements ConwayApplyTxErr {
+    public TreasuryWithdrawalNetworkMismatch {
+      rewardAccounts = copyHashes(rewardAccounts);
     }
   }
 

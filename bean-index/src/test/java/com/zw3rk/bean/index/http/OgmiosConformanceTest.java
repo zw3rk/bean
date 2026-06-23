@@ -363,6 +363,21 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_networkMismatchAccounts_conformsToSchema() {
+    // GOV reward-account network mismatches (2/3) → 3124 discriminatedType:rewardAccount.
+    byte[] acct = new byte[29]; // stake-key reward account (header 0xE0), testnet
+    acct[0] = (byte) 0xE0;
+    for (int i = 1; i < 29; i++) {
+      acct[i] = (byte) 0x9A;
+    }
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.ProposalNetworkMismatch(acct, 1)));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(List.of(acct), 1)));
+  }
+
+  @Test
   void submitTransactionReject_delegateeDRepNotRegistered_conformsToSchema() {
     // DELEG DelegateeDRepNotRegistered(5): a DRep Credential → 3153.
     assertRejectConforms(

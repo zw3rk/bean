@@ -615,6 +615,18 @@ final class OgmiosRpc {
           "The stake-credential registration deposit does not match the required amount.",
           data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ProposalNetworkMismatch f) {
+      return new JsonRpcError(
+          3124,
+          "The proposal's return account is on a different network.",
+          rewardAccountNetworkError(f.expectedNetwork(), List.of(f.rewardAccount())));
+    }
+    if (decoded instanceof ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch f) {
+      return new JsonRpcError(
+          3124,
+          "Some treasury-withdrawal accounts are on a different network.",
+          rewardAccountNetworkError(f.expectedNetwork(), f.rewardAccounts()));
+    }
     if (decoded instanceof ConwayApplyTxErr.DelegateeDRepNotRegistered f) {
       return new JsonRpcError(
           3153,
@@ -717,6 +729,19 @@ final class OgmiosRpc {
   /** An Ogmios {@code ExecutionUnits}: {@code {memory, cpu}} (cpu = ledger ExUnits steps). */
   private static String exUnits(long memory, long steps) {
     return Json.obj().num("memory", memory).num("cpu", steps).build();
+  }
+
+  /** A 3124 network-mismatch error over reward accounts (rendered as Bech32 stake addresses). */
+  private static String rewardAccountNetworkError(long expectedNetwork, List<byte[]> accounts) {
+    Json.Arr entities = Json.arr();
+    for (byte[] account : accounts) {
+      entities.str(CardanoAddress.toBech32(account));
+    }
+    return Json.obj()
+        .str("expectedNetwork", expectedNetwork == 1 ? "mainnet" : "testnet")
+        .str("discriminatedType", "rewardAccount")
+        .raw("invalidEntities", entities.build())
+        .build();
   }
 
   /** An Ogmios credential reference: {@code {id, from}} (from = verificationKey/script). */
