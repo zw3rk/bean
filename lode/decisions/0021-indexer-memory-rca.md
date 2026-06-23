@@ -200,6 +200,22 @@ the fold completes with no data-full (create-only fits the `m*512` budget — th
 not 2×). The differential test vs `InMemoryIndex` confirms spent status resolves correctly through
 the merge, including through secondary queries.
 
+**Key-dedup in the off-heap multimap — done (#136).** A secondary multimap stored its key in *every*
+chained value-record (`byAddress` kept the ~57-byte address ~20 M times for 2.67 M distinct
+addresses — ~59 % of its 1.98 GB). Now a key's first value lives in a head record (byte-identical to
+a `put` record, the slot points to it) and every further value is a key-less `valLen ‖ value ‖
+nextPtr` record chained off it — the key is stored **once**, single-valued keys pay zero overhead.
+Measured on the same preprod fold: the secondaries drop **11.55 → 7.46 GB (−35 %)** — byAddress
+1.98 → 1.19, byAsset 2.12 → 1.23, byPolicy 1.86 → 1.16 — pulling the total off-heap mmap **20.1 →
+16.0 GB**; matches/spentAt and the JVM heap (2.2 GB) are unchanged, the differential test stays green.
+
+**Net of both off-heap wins:** the preprod off-heap index is **23.9 → 16.0 GB (−33 %)** in bounded
+heap. The index is now meaningfully *smaller* than the raw chain (20 GB) rather than equal to it. It
+still extrapolates to **~240 GB for mainnet** (down from ~300) — above this box's 215 GB free — so a
+full-history mainnet fold needs a larger box or a prune-spent (live-UTxO-only) mode; the remaining
+chain-sized cost is the inherent all-history matches + the 6-way secondary replication, not key
+repetition.
+
 > **A regression caught by re-measuring (#122):** the first compact form grew an array by one per add
 > — O(n) per add, so O(n²) over the fold for a high-fan-out key (a popular address / large policy) —
 > and **OOM'd** the post-fix fold at `refAdd`. The unit tests (small ref counts) missed it; the fold
