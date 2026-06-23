@@ -216,6 +216,14 @@ public final class HardForkApplyTxErrCodec {
             long size = r.readUInt();
             return Optional.of(new ConwayApplyTxErr.PoolMetadataHashTooBig(poolKeyHash, size));
           }
+          if (poolTag == 4
+              && poolLen == 4) { // WrongNetworkPOOL [4, expectedNet, suppliedNet, pool]
+            long expectedNetId = r.readUInt();
+            long suppliedNetId = r.readUInt();
+            byte[] poolKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            return Optional.of(
+                new ConwayApplyTxErr.WrongNetworkPool(expectedNetId, suppliedNetId, poolKeyHash));
+          }
           return Optional.empty();
         }
         if (certTag == 3) { // GovCertFailure → ConwayGovCertPredFailure [govcertTag, …]
@@ -514,6 +522,20 @@ public final class HardForkApplyTxErrCodec {
         beginDelegFailure(w);
         w.writeArrayHeader(2).writeUInt(3); // [3, Credential]
         w.writeArrayHeader(2).writeUInt(snr.cred().kind()).writeBytes(snr.cred().hash());
+      }
+      case ConwayApplyTxErr.DelegateeDRepNotRegistered ddr -> {
+        beginDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(5); // [5, Credential DRep]
+        w.writeArrayHeader(2).writeUInt(ddr.drep().kind()).writeBytes(ddr.drep().hash());
+      }
+      case ConwayApplyTxErr.WrongNetworkPool wnp -> {
+        beginPoolFailure(w);
+        // [4, expectedNetId, suppliedNetId, poolKeyHash].
+        w.writeArrayHeader(4)
+            .writeUInt(4)
+            .writeUInt(wnp.expectedNetId())
+            .writeUInt(wnp.suppliedNetId())
+            .writeBytes(wnp.poolKeyHash());
       }
       case ConwayApplyTxErr.StakeKeyNonZeroBalance snb -> {
         beginDelegFailure(w);
@@ -881,6 +903,7 @@ public final class HardForkApplyTxErrCodec {
       case 2 -> Optional.of(new ConwayApplyTxErr.StakeKeyAlreadyRegistered(readCredential(r)));
       case 3 -> Optional.of(new ConwayApplyTxErr.StakeKeyNotRegistered(readCredential(r)));
       case 4 -> Optional.of(new ConwayApplyTxErr.StakeKeyNonZeroBalance(r.readUInt())); // Coin
+      case 5 -> Optional.of(new ConwayApplyTxErr.DelegateeDRepNotRegistered(readCredential(r)));
       case 6 -> // DelegateeStakePoolNotRegisteredDELEG (KeyHash StakePool)
           Optional.of(
               new ConwayApplyTxErr.DelegateeStakePoolNotRegistered(

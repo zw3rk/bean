@@ -83,7 +83,9 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.PoolNotRegistered,
         ConwayApplyTxErr.StakePoolCostTooLow,
         ConwayApplyTxErr.StakePoolRetirementWrongEpoch,
-        ConwayApplyTxErr.PoolMetadataHashTooBig {
+        ConwayApplyTxErr.PoolMetadataHashTooBig,
+        ConwayApplyTxErr.DelegateeDRepNotRegistered,
+        ConwayApplyTxErr.WrongNetworkPool {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -552,6 +554,24 @@ public sealed interface ConwayApplyTxErr
    */
   record PoolMetadataHashTooBig(byte[] poolKeyHash, long computedSize) implements ConwayApplyTxErr {
     public PoolMetadataHashTooBig {
+      poolKeyHash = poolKeyHash.clone();
+    }
+  }
+
+  /**
+   * {@code DelegateeDRepNotRegisteredDELEG} (DELEG Sum 5) — delegating to a DRep that is not
+   * registered. Carries the DRep credential. Maps to 3153 {@code {unknownDelegateRepresentative}}.
+   */
+  record DelegateeDRepNotRegistered(Cred drep) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code WrongNetworkPOOL} (POOL Sum 4) — a pool registration declares a network id different
+   * from the node's. Wire {@code [4, expectedNetId, suppliedNetId, poolKeyHash]}. Maps to 3124
+   * (network mismatch) with {@code discriminatedType: "stakePoolCertificate"}.
+   */
+  record WrongNetworkPool(long expectedNetId, long suppliedNetId, byte[] poolKeyHash)
+      implements ConwayApplyTxErr {
+    public WrongNetworkPool {
       poolKeyHash = poolKeyHash.clone();
     }
   }

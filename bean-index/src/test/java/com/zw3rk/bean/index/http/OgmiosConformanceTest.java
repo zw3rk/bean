@@ -363,6 +363,23 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_delegateeDRepNotRegistered_conformsToSchema() {
+    // DELEG DelegateeDRepNotRegistered(5): a DRep Credential → 3153.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.DelegateeDRepNotRegistered(
+                new ConwayApplyTxErr.Cred(0, hash(28, 0x71)))));
+  }
+
+  @Test
+  void submitTransactionReject_wrongNetworkPool_conformsToSchema() {
+    // POOL WrongNetworkPOOL(4): network mismatch → 3124 discriminatedType:stakePoolCertificate.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.WrongNetworkPool(1, 0, hash(28, 0x72))));
+  }
+
+  @Test
   void submitTransactionReject_poolFailures_conformToSchema() {
     // POOL sub-tree (CERTS→CertFailure→PoolFailure): NotRegistered(0) → 3140, CostTooLow(3) → 3143.
     assertRejectConforms(

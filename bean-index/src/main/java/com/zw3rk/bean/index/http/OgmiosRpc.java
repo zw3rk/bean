@@ -615,6 +615,22 @@ final class OgmiosRpc {
           "The stake-credential registration deposit does not match the required amount.",
           data);
     }
+    if (decoded instanceof ConwayApplyTxErr.DelegateeDRepNotRegistered f) {
+      return new JsonRpcError(
+          3153,
+          "The transaction delegates to a delegate-representative that is not registered.",
+          Json.obj().raw("unknownDelegateRepresentative", drepJson(f.drep())).build());
+    }
+    if (decoded instanceof ConwayApplyTxErr.WrongNetworkPool f) {
+      String data =
+          Json.obj()
+              .str("expectedNetwork", f.expectedNetId() == 1 ? "mainnet" : "testnet")
+              .str("discriminatedType", "stakePoolCertificate")
+              .raw(
+                  "invalidEntities", Json.arr().str(Bech32.encode("pool", f.poolKeyHash())).build())
+              .build();
+      return new JsonRpcError(3124, "The pool registration declares a different network id.", data);
+    }
     if (decoded instanceof ConwayApplyTxErr.PoolNotRegistered f) {
       String data =
           Json.obj().str("unknownStakePool", Bech32.encode("pool", f.poolKeyHash())).build();
