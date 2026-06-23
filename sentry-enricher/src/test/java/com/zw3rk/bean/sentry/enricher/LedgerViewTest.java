@@ -63,6 +63,26 @@ final class LedgerViewTest {
   }
 
   @Test
+  void stateRoundTripsThroughSerialization() throws Exception {
+    LedgerView a = new LedgerView();
+    a.classify("blkA", "aa", List.of(), 2); // aa#0, aa#1 unspent
+    a.classify("blkB", "bb", List.of("aa#0"), 1); // aa#0 spent-by blkB; bb#0 unspent
+    java.io.StringWriter sw = new java.io.StringWriter();
+    try (java.io.BufferedWriter w = new java.io.BufferedWriter(sw)) {
+      a.writeState(w);
+    }
+    LedgerView b = new LedgerView();
+    for (String line : sw.toString().split("\n")) {
+      b.readStateLine(line);
+    }
+    // The restored view knows aa#0 is spent (contender blkB) and aa#1/bb#0 are still spendable.
+    LedgerView.Result ds = b.classify("blkC", "cc", List.of("aa#0"), 0);
+    assertEquals(Verdict.DOUBLE_SPENT, ds.verdict());
+    assertEquals("blkB", ds.contendingBlock());
+    assertEquals(Verdict.ACCEPTED, b.classify("blkD", "dd", List.of("aa#1", "bb#0"), 0).verdict());
+  }
+
+  @Test
   void staysBoundedUnderAnUnboundedOutputStream() {
     LedgerView v = new LedgerView(16); // tiny cap to force eviction
     for (int i = 0; i < 1000; i++) {

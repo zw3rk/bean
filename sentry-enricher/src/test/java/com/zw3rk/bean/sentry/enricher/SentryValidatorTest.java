@@ -123,4 +123,34 @@ final class SentryValidatorTest {
         1, validator.validateOnce(), "the block is processed once across all three sensors");
     assertEquals(1, validator.validatedCount());
   }
+
+  @Test
+  void resumesFromSnapshotAfterRestart(@TempDir Path tmp) throws Exception {
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    Path out = tmp.resolve("out");
+    try (FileChannel ch =
+        FileChannel.open(
+            data.resolve("events.cbor.log"),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.APPEND)) {
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 1, "raw/preview/block/aa")));
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 2, "raw/preview/block/bb")));
+    }
+    Map<String, byte[]> r2 = new HashMap<>();
+    r2.put("preview/block/aa", new byte[] {1, 2, 3});
+    r2.put("preview/block/bb", new byte[] {4, 5, 6});
+    CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
+
+    SentryValidator v1 = new SentryValidator(data, out, fetcher);
+    assertEquals(2, v1.validateOnce(), "processes both blocks + snapshots the offset");
+    assertEquals(2, v1.validatedCount());
+
+    // "Restart": a fresh validator on the same dirs restores the offset instead of reprocessing.
+    SentryValidator v2 = new SentryValidator(data, out, fetcher);
+    assertEquals(2, v2.validatedCount(), "resumed from the snapshot, not genesis");
+    assertEquals(0, v2.validateOnce(), "nothing new to process after resuming");
+  }
 }

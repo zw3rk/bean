@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.sentry.enricher;
 
+import java.io.BufferedWriter;
+import java.io.IOException;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The quarantined ledger view behind {@link SentryValidator} — the param-free core of Cardano's
@@ -152,5 +155,37 @@ public final class LedgerView {
   /** The larger of the two tracked sets (for the bound assertion / the service log). */
   public int trackedCount() {
     return Math.max(unspent.size(), spent.size());
+  }
+
+  /**
+   * Serialize this view's UTxO state for a restart snapshot ({@code u <outref>} for an unspent
+   * output; {@code s <outref> <block>} for a spent one). Small in practice — the captured window is
+   * thousands of outrefs, not the 2M cap — so it is cheap to write each pass.
+   */
+  void writeState(BufferedWriter w) throws IOException {
+    for (String ref : unspent) {
+      w.write("u ");
+      w.write(ref);
+      w.write('\n');
+    }
+    for (Map.Entry<String, String> e : spent.entrySet()) {
+      w.write("s ");
+      w.write(e.getKey());
+      w.write(' ');
+      w.write(e.getValue());
+      w.write('\n');
+    }
+  }
+
+  /** Apply one serialized state line (from {@link #writeState}) when restoring from a snapshot. */
+  void readStateLine(String line) {
+    if (line.startsWith("u ")) {
+      addUnspent(line.substring(2));
+    } else if (line.startsWith("s ")) {
+      int sp = line.indexOf(' ', 2);
+      if (sp > 0) {
+        putSpent(line.substring(2, sp), line.substring(sp + 1));
+      }
+    }
   }
 }

@@ -23,11 +23,13 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -66,6 +68,7 @@ public final class SentryValidator {
   private final Path eventLog;
   private final Path resultOut;
   private final Path dsOut;
+  private final Path statePath;
   private final BodyFetcher fetcher;
   private final Map<String, LedgerView> views = new HashMap<>(); // one UTxO per network
   private long processedBlocks = 0; // contiguous block_body_seen events already classified
@@ -79,7 +82,10 @@ public final class SentryValidator {
     }
     this.resultOut = outDir.resolve("block_validation_result.jsonl");
     this.dsOut = outDir.resolve("tx_double_spend.jsonl");
+    this.statePath = outDir.resolve(".validator-state");
     this.fetcher = fetcher;
+    restore(); // resume from the last snapshot (offset + warm UTxO) rather than reprocessing
+               // genesis
   }
 
   /**
@@ -132,7 +138,55 @@ public final class SentryValidator {
     if (!dsRows.isEmpty()) {
       appendLines(dsOut, dsRows);
     }
+    if (done > 0) {
+      snapshot(); // persist offset + UTxO so a restart resumes here, not at genesis
+    }
     return done;
+  }
+
+  /** Atomically write the offset + every network's UTxO so a restart resumes warm. Best-effort. */
+  private void snapshot() {
+    Path tmp = statePath.resolveSibling(".validator-state.tmp");
+    try (BufferedWriter w = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+      w.write("offset " + processedBlocks + "\n");
+      for (Map.Entry<String, LedgerView> e : views.entrySet()) {
+        w.write("net " + e.getKey() + "\n");
+        e.getValue().writeState(w);
+      }
+    } catch (IOException ex) {
+      return; // best-effort — a missed snapshot just means a colder resume
+    }
+    try {
+      Files.move(
+          tmp, statePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException ex) {
+      // leave the previous snapshot in place
+    }
+  }
+
+  /**
+   * Restore the offset + per-network UTxO from the last snapshot; a corrupt one falls back to cold.
+   */
+  private void restore() {
+    if (!Files.exists(statePath)) {
+      return;
+    }
+    try {
+      LedgerView current = null;
+      for (String line : Files.readAllLines(statePath, StandardCharsets.UTF_8)) {
+        if (line.startsWith("offset ")) {
+          processedBlocks = Long.parseLong(line.substring("offset ".length()).trim());
+        } else if (line.startsWith("net ")) {
+          current =
+              views.computeIfAbsent(line.substring("net ".length()).trim(), k -> new LedgerView());
+        } else if (current != null) {
+          current.readStateLine(line);
+        }
+      }
+    } catch (IOException | RuntimeException corrupt) {
+      processedBlocks = 0; // unreadable snapshot → start cold (correct, just slower)
+      views.clear();
+    }
   }
 
   /** Decode one captured block + classify its txs through the network's quarantined ledger view. */
