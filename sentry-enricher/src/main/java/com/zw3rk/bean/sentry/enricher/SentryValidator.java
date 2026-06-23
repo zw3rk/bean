@@ -1,0 +1,203 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.enricher;
+
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.event.CborEventLog;
+import com.zw3rk.bean.sentry.event.SentryPayload;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The <b>quarantined accept/reject-at-tip validator</b> (Phase 3.4). It replays the captured {@code
+ * events.cbor.log} in order, fetches each block body from the coordinator (R2), decodes it with
+ * bean's <em>own</em> ledger codec ({@link BlockView} + {@link ConwayBlockBody} + {@link
+ * ConwayTx#decodeBody}), and runs every tx through a per-network {@link LedgerView} — the
+ * param-free UTXO rule (input-existence + double-spend) over a self-accumulated, bounded UTxO. It
+ * never touches the live node: its ledger view is built solely from the captured stream and
+ * influences nothing.
+ *
+ * <p>Per block it writes one {@code block_validation_result} row (accepted / double_spent /
+ * unresolved tx counts). On a clean network every tx is accepted (or unresolved before the window
+ * warms) with zero double-spends — the validator agreeing with consensus is the cross-check that it
+ * is correct; any double-spend is a real, actionable finding about an adversarial peer.
+ *
+ * <p>Blocks are processed strictly in capture order; a block whose body is not yet in R2 halts the
+ * pass (never skipped — that would corrupt the UTxO chain) and is retried next pass. The verdicts
+ * are a deterministic function of the captured sequence, so a restart (which re-warms the view from
+ * the start) reproduces them; {@code block_validation_result} is a ReplacingMergeTree, so the
+ * re-appended rows dedupe by block hash.
+ */
+public final class SentryValidator {
+
+  private final Path eventLog;
+  private final Path resultOut;
+  private final BodyFetcher fetcher;
+  private final Map<String, LedgerView> views = new HashMap<>(); // one UTxO per network
+  private long processedBlocks = 0; // contiguous block_body_seen events already classified
+
+  public SentryValidator(Path dataDir, Path outDir, BodyFetcher fetcher) {
+    this.eventLog = dataDir.resolve("events.cbor.log");
+    try {
+      Files.createDirectories(outDir);
+    } catch (IOException e) {
+      throw new UncheckedIOException("creating validator out dir " + outDir, e);
+    }
+    this.resultOut = outDir.resolve("block_validation_result.jsonl");
+    this.fetcher = fetcher;
+  }
+
+  /** A block body to validate, in capture order. */
+  private record BodyRef(String network, String rawObjectKey) {}
+
+  /** Validate every not-yet-seen block (in order, halting at the first unavailable body). */
+  public synchronized int validateOnce() {
+    if (!Files.exists(eventLog)) {
+      return 0;
+    }
+    List<BodyRef> blocks = new ArrayList<>();
+    CborEventLog.replay(
+        eventLog,
+        event -> {
+          if (event.payload() instanceof SentryPayload.BlockBodySeen b) {
+            blocks.add(new BodyRef(event.network(), b.rawObjectKey()));
+          }
+        });
+
+    List<String> rows = new ArrayList<>();
+    int done = 0;
+    for (long i = processedBlocks; i < blocks.size(); i++) {
+      BodyRef br = blocks.get((int) i);
+      if (br.rawObjectKey() == null || br.rawObjectKey().isBlank()) {
+        processedBlocks = i + 1; // nothing to fetch — advance past it
+        continue;
+      }
+      Optional<byte[]> body = fetcher.apply(CoordinatorEnricher.keySuffix(br.rawObjectKey()));
+      if (body.isEmpty()) {
+        break; // not in R2 yet — preserve order, retry next pass
+      }
+      validateBlock(br.network(), body.get()).ifPresent(rows::add);
+      processedBlocks = i + 1;
+      done++;
+    }
+    if (!rows.isEmpty()) {
+      appendLines(rows);
+    }
+    return done;
+  }
+
+  /** Decode one captured block + classify its txs through the network's quarantined ledger view. */
+  private Optional<String> validateBlock(String network, byte[] rawBlock) {
+    try {
+      BlockView view = BlockView.decode(rawBlock);
+      if (!view.isConway()) {
+        return Optional.empty(); // only Conway is decodable here
+      }
+      ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+      LedgerView ledger = views.computeIfAbsent(network, k -> new LedgerView());
+      int accepted = 0;
+      int doubleSpent = 0;
+      int unresolved = 0;
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        Transaction tx = ConwayTx.decodeBody(bt.bodyBytes());
+        String txId = HexFormat.of().formatHex(tx.txId());
+        List<String> inputRefs = new ArrayList<>(tx.inputs().size());
+        for (Transaction.Input in : tx.inputs()) {
+          inputRefs.add(HexFormat.of().formatHex(in.txId()) + "#" + in.index());
+        }
+        switch (ledger.classify(txId, inputRefs, tx.outputs().size())) {
+          case ACCEPTED -> accepted++;
+          case DOUBLE_SPENT -> doubleSpent++;
+          case UNRESOLVED -> unresolved++;
+        }
+      }
+      return Optional.of(
+          row(
+              network,
+              HexFormat.of().formatHex(view.headerHash()),
+              view.header().slot(),
+              view.header().blockNo(),
+              body.transactions().size(),
+              accepted,
+              doubleSpent,
+              unresolved));
+    } catch (RuntimeException undecodable) {
+      return Optional.empty(); // a single bad block never stalls the validator
+    }
+  }
+
+  private static String row(
+      String network,
+      String blockHash,
+      long slot,
+      long blockNo,
+      int txCount,
+      int accepted,
+      int doubleSpent,
+      int unresolved) {
+    return "{\"network\":\""
+        + network
+        + "\",\"block_hash\":\""
+        + blockHash
+        + "\",\"slot_no\":"
+        + slot
+        + ",\"block_no\":"
+        + blockNo
+        + ",\"tx_count\":"
+        + txCount
+        + ",\"accepted\":"
+        + accepted
+        + ",\"double_spent\":"
+        + doubleSpent
+        + ",\"unresolved\":"
+        + unresolved
+        + ",\"validated_at\":"
+        + (System.currentTimeMillis() / 1000)
+        + "}";
+  }
+
+  private void appendLines(List<String> rows) {
+    try {
+      Files.write(
+          resultOut,
+          (String.join("\n", rows) + "\n").getBytes(StandardCharsets.UTF_8),
+          StandardOpenOption.CREATE,
+          StandardOpenOption.APPEND);
+    } catch (IOException e) {
+      throw new UncheckedIOException("appending to " + resultOut, e);
+    }
+  }
+
+  /** Blocks validated so far (for the service log). */
+  public synchronized long validatedCount() {
+    return processedBlocks;
+  }
+}

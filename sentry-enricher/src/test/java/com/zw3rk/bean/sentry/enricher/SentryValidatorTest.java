@@ -1,0 +1,96 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.enricher;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.zw3rk.bean.sentry.event.CborEventLog;
+import com.zw3rk.bean.sentry.event.SentryEvent;
+import com.zw3rk.bean.sentry.event.SentryEventCodec;
+import com.zw3rk.bean.sentry.event.SentryPayload;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The quarantined validator's orchestration: in-order processing, halt-on-unavailable, idempotency.
+ */
+final class SentryValidatorTest {
+
+  private static SentryEvent blockBody(String network, int tag, String rawKey) {
+    byte[] h = new byte[32];
+    Arrays.fill(h, (byte) tag);
+    return new SentryEvent(
+        SentryEvent.SCHEMA_VERSION,
+        "e" + tag,
+        "s",
+        "b",
+        tag,
+        1L,
+        1L,
+        0L,
+        "c",
+        "hmac",
+        "k",
+        network,
+        2L,
+        "global-dedup",
+        "v",
+        new SentryPayload.BlockBodySeen(
+            h, h, 100 + tag, 10 + tag, 0, rawKey, SentryPayload.VerifyStatus.OK));
+  }
+
+  @Test
+  void processesInOrderHaltsAtAnUnavailableBodyThenResumes(@TempDir Path tmp) throws Exception {
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    try (FileChannel ch =
+        FileChannel.open(
+            data.resolve("events.cbor.log"),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.APPEND)) {
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 1, "raw/preview/block/aa")));
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 2, "raw/preview/block/bb")));
+    }
+
+    // Body store: block 1 present (garbage — undecodable, so no result row but still 'processed');
+    // block 2 absent at first, so the pass must halt after block 1 (order preserved).
+    Map<String, byte[]> r2 = new HashMap<>();
+    r2.put("preview/block/aa", new byte[] {1, 2, 3});
+    CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
+
+    SentryValidator validator = new SentryValidator(data, tmp.resolve("out"), fetcher);
+
+    assertEquals(1, validator.validateOnce(), "block 1 processed; halt at the unavailable block 2");
+    assertEquals(1, validator.validatedCount());
+    assertEquals(0, validator.validateOnce(), "block 2 still unavailable → nothing new");
+
+    // Block 2's body appears → the next pass resumes from where it halted.
+    r2.put("preview/block/bb", new byte[] {4, 5, 6});
+    assertEquals(1, validator.validateOnce(), "block 2 now processed");
+    assertEquals(2, validator.validatedCount());
+  }
+}
