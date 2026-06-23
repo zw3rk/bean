@@ -1,9 +1,44 @@
-# bean-sentry validity labeling (Phase 3.4 / #64) — design, deferred build
+# bean-sentry validity labeling (Phase 3.4 / #64)
 
-**Status: designed, unbuilt.** This is the one bean-sentry intelligence task that is a genuine
-multi-week build rather than a wiring job, and this note records *why* and *how* so it can be picked
-up cleanly. Every other phase (1, 2, 4, 5 + pool attribution + fork resolution + lost-tx fate) is
-**live + verified**; this one is the deliberate remainder.
+**Status: BUILT + live (UTXO-rule core); phase-1-with-params + phase-2 are the documented deepening.**
+
+The quarantined validator is implemented and running (`sentry-validator` service): it replays the
+captured stream, fetches each block body from the coordinator (R2), decodes it with bean's *own*
+ledger codec (`BlockView` + `ConwayBlockBody` + `ConwayTx.decodeBody`), and runs every tx through a
+per-network, self-accumulated, **bounded** UTxO — the param-free **UTXO rule** (input-existence +
+double-spend). It writes one `sentry.block_validation_result` row per captured block (accepted /
+double_spent / unresolved tx counts), served publicly at `/v1/validation`.
+
+Live verdicts (first 1000 blocks): mainnet 383 blk / 1434 tx → 550 accepted, 25 double_spent, 859
+unresolved; preprod + preview similar. The shape is the cross-check that it is *correct*: `accepted`
+= spends resolvable to an in-window output; `unresolved` = inputs created before the capture window
+(the bootstrap gap, the early majority); `double_spent` = an input spent by two captured blocks (real
+contention — but also fork branches, since we apply in capture order, see below).
+
+Code: `LedgerView` (pure, TDD'd — verdicts + boundedness), `SentryValidator` (fetch + bean-codec
+decode + classify; in-order, dedup-by-object-key so a block seen by ~12 sensors is applied once,
+halt-on-unavailable, capped per pass), `ValidatorMain`. Tests in `sentry-enricher` incl. the
+multi-sensor dedup regression.
+
+## The deepening (still to do — its own milestone)
+
+1. **Fork-aware double-spend.** `double_spent` currently counts "spent twice in the captured stream",
+   which on a forking chain includes competing-branch contention (consensus orphans one). Isolating a
+   *true* adversarial double-spend = apply only the winning chain (cross-reference the fork tracker's
+   loser set), or label the contender by whether its block is a fork-loser.
+2. **Witness rule (UTXOW) + value conservation.** Needs the resolved input values + protocol params
+   (deposits/min-fee), i.e. a snapshot-bootstrapped ledger state — reuse `LedgerValidator` /
+   `ValueConservation` against a real UTxO rather than the self-built window. This is the
+   `tx_validation_result` (tx-level, with `tip_hash`) home; the block-level summary here is the first
+   rung.
+3. **Plutus phase-2** (`Phase2Validator`) once phase-1-with-state lands.
+
+Below is the original design that this build realizes the first stage of.
+
+---
+
+This is the one bean-sentry task that was a genuine build rather than a wiring job. The rest of this
+note is the design; the UTXO-rule stage above is now implemented against it.
 
 ## Goal
 

@@ -72,6 +72,16 @@ export default {
           ),
         );
 
+      if (p === "/v1/validation")
+        return json(
+          await query(
+            env,
+            `SELECT network, count() AS blocks, sum(tx_count) AS txs, sum(accepted) AS accepted,
+                    sum(double_spent) AS double_spent, sum(unresolved) AS unresolved
+             FROM sentry.block_validation_result GROUP BY network ORDER BY blocks DESC`,
+          ),
+        );
+
       if (p === "/v1/forks")
         return json(
           await query(
