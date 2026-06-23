@@ -353,6 +353,18 @@ final class OgmiosRpc {
       return hashListError(
           3100, "invalidSignatories", f.vkeys(), "Some verification-key signatures do not verify.");
     }
+    if (decoded instanceof ConwayApplyTxErr.OutsideValidityInterval f) {
+      Json.Obj interval = Json.obj();
+      f.invalidBefore().ifPresent(s -> interval.num("invalidBefore", s));
+      f.invalidHereafter().ifPresent(s -> interval.num("invalidAfter", s));
+      String data =
+          Json.obj()
+              .raw("validityInterval", interval.build())
+              .num("currentSlot", f.currentSlot())
+              .build();
+      return new JsonRpcError(
+          3118, "The current slot is outside the transaction's validity interval.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * Encodes a Conway LocalTxSubmission reject reason as a {@code HardForkApplyTxErr}, the exact wire
@@ -185,6 +186,14 @@ public final class HardForkApplyTxErrCodec {
       if (predTag == 19 && predLen == 1) { // NoCollateralInputs (no args)
         return Optional.of(new ConwayApplyTxErr.NoCollateralInputs());
       }
+      if (predTag == 2 && predLen == 3) { // OutsideValidityIntervalUTxO [2, ValidityInterval, slot]
+        r.readArrayHeader(); // ValidityInterval [invalidBefore, invalidHereafter]
+        OptionalLong before = readStrictMaybeSlot(r);
+        OptionalLong hereafter = readStrictMaybeSlot(r);
+        long currentSlot = r.readUInt();
+        return Optional.of(
+            new ConwayApplyTxErr.OutsideValidityInterval(before, hereafter, currentSlot));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -248,6 +257,25 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(1).writeUInt(19); // NoCollateralInputs (UTXO Sum 19, no args)
       }
       case ConwayApplyTxErr.InvalidWitnesses iw -> encodeUtxowList(w, 1, iw.vkeys());
+      case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
+        beginConwayUtxoFailure(w);
+        // OutsideValidityIntervalUTxO [2, ValidityInterval, currentSlot]; ValidityInterval =
+        // encodeListLen 2 of StrictMaybe SlotNo (each []/[slot]).
+        w.writeArrayHeader(3).writeUInt(2);
+        w.writeArrayHeader(2);
+        writeStrictMaybeSlot(w, ovi.invalidBefore());
+        writeStrictMaybeSlot(w, ovi.invalidHereafter());
+        w.writeUInt(ovi.currentSlot());
+      }
+    }
+  }
+
+  /** A {@code StrictMaybe SlotNo}: {@code []} (SNothing) or {@code [slot]} (SJust). */
+  private static void writeStrictMaybeSlot(CborWriter w, OptionalLong slot) {
+    if (slot.isPresent()) {
+      w.writeArrayHeader(1).writeUInt(slot.getAsLong());
+    } else {
+      w.writeArrayHeader(0);
     }
   }
 
@@ -293,6 +321,12 @@ public final class HardForkApplyTxErrCodec {
   private static List<byte[]> readHashSet(CborReader r) {
     r.readTag(); // 258 (set)
     return readPlainList(r);
+  }
+
+  /** Read a {@code StrictMaybe SlotNo}: {@code []} → empty, {@code [slot]} → the slot. */
+  private static OptionalLong readStrictMaybeSlot(CborReader r) {
+    long n = r.readArrayHeader();
+    return n == 0 ? OptionalLong.empty() : OptionalLong.of(r.readUInt());
   }
 
   /** Read a plain CBOR list of byte strings ({@code NonEmpty}/list — no set tag). */

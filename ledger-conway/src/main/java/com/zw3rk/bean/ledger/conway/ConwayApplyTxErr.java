@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.List;
+import java.util.OptionalLong;
 
 /**
  * A structured Conway LEDGER predicate failure — the inner payload of a LocalTxSubmission {@code
@@ -48,7 +49,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MissingMetadata,
         ConwayApplyTxErr.MissingSignatories,
         ConwayApplyTxErr.NoCollateralInputs,
-        ConwayApplyTxErr.InvalidWitnesses {
+        ConwayApplyTxErr.InvalidWitnesses,
+        ConwayApplyTxErr.OutsideValidityInterval {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -179,6 +181,15 @@ public sealed interface ConwayApplyTxErr
       vkeys = copyHashes(vkeys);
     }
   }
+
+  /**
+   * {@code OutsideValidityIntervalUTxO} (UTXO Sum 2) — the current slot is outside the tx's
+   * validity interval. Carries the {@code ValidityInterval} ({@code invalidBefore}/{@code
+   * invalidHereafter}, each a {@code StrictMaybe SlotNo}) and the current slot.
+   */
+  record OutsideValidityInterval(
+      OptionalLong invalidBefore, OptionalLong invalidHereafter, long currentSlot)
+      implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

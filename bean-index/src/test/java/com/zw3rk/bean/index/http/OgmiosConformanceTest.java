@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -225,6 +226,23 @@ final class OgmiosConformanceTest {
     assertRejectConforms(
         HardForkApplyTxErrCodec.encode(
             new ConwayApplyTxErr.InvalidWitnesses(List.of(hash(32, 0x99), hash(32, 0xAA)))));
+  }
+
+  @Test
+  void submitTransactionReject_outsideValidityInterval_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.OutsideValidityInterval(
+                OptionalLong.of(100), OptionalLong.of(200), 150)));
+  }
+
+  @Test
+  void submitTransactionReject_outsideValidityInterval_openBound_conformsToSchema() {
+    // invalidBefore absent (StrictMaybe SNothing → CBOR []) — exercises the open-interval path.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.OutsideValidityInterval(
+                OptionalLong.empty(), OptionalLong.of(200), 250)));
   }
 
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
