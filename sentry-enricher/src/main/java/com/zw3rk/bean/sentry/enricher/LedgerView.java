@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.enricher;
 
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 
@@ -61,13 +62,24 @@ public final class LedgerView {
   }
 
   /**
+   * The classification of one tx: its {@link Verdict} and — on {@link Verdict#DOUBLE_SPENT} — the
+   * <em>contending</em> block hash (the block that first spent the contested input). That contender
+   * is what {@link SentryValidator} cross-references against the fork tracker's loser set: if
+   * either the spending or the contending block is a fork loser, the "double-spend" is just fork
+   * contention (consensus orphans one), not an adversarial double-spend. {@code contendingBlock} is
+   * {@code ""} unless the verdict is DOUBLE_SPENT.
+   */
+  public record Result(Verdict verdict, String contendingBlock) {}
+
+  /**
    * Default cap per tracked set (~2M outrefs ≈ a bounded recent window; ~order of a UTxO slice).
    */
   private static final int DEFAULT_MAX = 2_000_000;
 
   private final int max;
   private final LinkedHashSet<String> unspent = new LinkedHashSet<>();
-  private final LinkedHashSet<String> spent = new LinkedHashSet<>();
+  // outref → the block that first spent it (so a double-spend can name its contender).
+  private final LinkedHashMap<String, String> spent = new LinkedHashMap<>();
 
   public LedgerView() {
     this(DEFAULT_MAX);
@@ -78,20 +90,26 @@ public final class LedgerView {
   }
 
   /**
-   * Classify {@code (txId, inputRefs, outputCount)} against the current view, then apply it
-   * (consume the inputs, produce {@code outputCount} new outputs) so subsequent txs see its effect
-   * — mirroring what the chain did.
+   * Classify {@code (blockHash, txId, inputRefs, outputCount)} against the current view, then apply
+   * it (consume the inputs, produce {@code outputCount} new outputs) so subsequent txs see its
+   * effect — mirroring what the chain did.
    *
+   * @param blockHash the hash of the block carrying this tx (recorded as the spender of its inputs)
    * @param txId the tx id (hex)
    * @param inputRefs the spent outrefs, each {@code "<txid-hex>#<index>"}
    * @param outputCount how many outputs the tx produced
    */
-  public Verdict classify(String txId, List<String> inputRefs, int outputCount) {
+  public Result classify(String blockHash, String txId, List<String> inputRefs, int outputCount) {
     boolean doubleSpent = false;
     boolean unresolved = false;
+    String contendingBlock = "";
     for (String ref : inputRefs) {
-      if (spent.contains(ref)) {
+      String spender = spent.get(ref);
+      if (spender != null) {
         doubleSpent = true;
+        if (contendingBlock.isEmpty()) {
+          contendingBlock = spender; // the block that first spent this input
+        }
       } else if (!unspent.contains(ref)) {
         unresolved = true;
       }
@@ -100,21 +118,32 @@ public final class LedgerView {
         doubleSpent ? Verdict.DOUBLE_SPENT : unresolved ? Verdict.UNRESOLVED : Verdict.ACCEPTED;
 
     // Apply (regardless of verdict — the captured chain included it): consume inputs, produce
-    // outputs.
+    // outputs. The first spender of an outref is kept (putSpent doesn't overwrite), so the
+    // contender
+    // is always the original/legit spend.
     for (String ref : inputRefs) {
       unspent.remove(ref);
-      add(spent, ref);
+      putSpent(ref, blockHash);
     }
     for (int i = 0; i < outputCount; i++) {
-      add(unspent, txId + "#" + i);
+      addUnspent(txId + "#" + i);
     }
-    return verdict;
+    return new Result(verdict, doubleSpent ? contendingBlock : "");
   }
 
-  /** Insert into a bounded set, evicting the oldest entry when over the cap. */
-  private void add(LinkedHashSet<String> set, String entry) {
-    if (set.add(entry) && set.size() > max) {
-      Iterator<String> it = set.iterator();
+  /** Insert into the bounded unspent set, evicting the oldest entry when over the cap. */
+  private void addUnspent(String entry) {
+    if (unspent.add(entry) && unspent.size() > max) {
+      Iterator<String> it = unspent.iterator();
+      it.next();
+      it.remove();
+    }
+  }
+
+  /** Record the first spend of {@code ref} (keep the original spender), bounded + evict-oldest. */
+  private void putSpent(String ref, String blockHash) {
+    if (spent.putIfAbsent(ref, blockHash) == null && spent.size() > max) {
+      Iterator<String> it = spent.keySet().iterator();
       it.next();
       it.remove();
     }

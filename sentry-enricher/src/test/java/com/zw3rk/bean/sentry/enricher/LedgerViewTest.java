@@ -26,42 +26,47 @@ import org.junit.jupiter.api.Test;
 final class LedgerViewTest {
 
   @Test
-  void resolvesSpendsAndCatchesDoubleSpends() {
+  void resolvesSpendsAndCatchesDoubleSpendsWithContender() {
     LedgerView v = new LedgerView();
 
-    // txA has no resolvable parents in our window but creates two outputs (txA#0, txA#1). With no
-    // inputs to resolve it is trivially accepted, and its outputs enter the unspent set.
-    assertEquals(Verdict.ACCEPTED, v.classify("aa", List.of(), 2));
+    // txA (block blkA) creates two outputs; no inputs → accepted.
+    assertEquals(Verdict.ACCEPTED, v.classify("blkA", "aa", List.of(), 2).verdict());
 
-    // txB spends txA#0 — resolvable + unspent → accepted; txA#0 becomes spent.
-    assertEquals(Verdict.ACCEPTED, v.classify("bb", List.of("aa#0"), 1));
+    // txB (blkB) spends aa#0 — resolvable + unspent → accepted; aa#0 becomes spent-by blkB.
+    assertEquals(Verdict.ACCEPTED, v.classify("blkB", "bb", List.of("aa#0"), 1).verdict());
 
-    // txC tries to spend txA#0 again — already spent → a double-spend (the headline adversarial
-    // signal).
-    assertEquals(Verdict.DOUBLE_SPENT, v.classify("cc", List.of("aa#0"), 1));
+    // txC (blkC) double-spends aa#0 → DOUBLE_SPENT, naming blkB as the contender.
+    LedgerView.Result c = v.classify("blkC", "cc", List.of("aa#0"), 1);
+    assertEquals(Verdict.DOUBLE_SPENT, c.verdict());
+    assertEquals("blkB", c.contendingBlock());
 
-    // txD spends an outref never seen in our window (created before capture) → unresolved, not
-    // invalid.
-    assertEquals(Verdict.UNRESOLVED, v.classify("dd", List.of("99#0"), 1));
+    // txD spends an outref never seen in our window → unresolved, no contender.
+    LedgerView.Result d = v.classify("blkD", "dd", List.of("99#0"), 1);
+    assertEquals(Verdict.UNRESOLVED, d.verdict());
+    assertEquals("", d.contendingBlock());
 
-    // txE spends txA#1 (still unspent) AND bb#0 (created by txB) → both resolvable → accepted.
-    assertEquals(Verdict.ACCEPTED, v.classify("ee", List.of("aa#1", "bb#0"), 1));
+    // txE spends aa#1 (still unspent) AND bb#0 (created by txB) → both resolvable → accepted.
+    assertEquals(Verdict.ACCEPTED, v.classify("blkE", "ee", List.of("aa#1", "bb#0"), 1).verdict());
   }
 
   @Test
-  void doubleSpendWithinASingleClassifyChainIsCaught() {
+  void doubleSpendNamesTheFirstSpenderNotTheLatest() {
     LedgerView v = new LedgerView();
-    v.classify("aa", List.of(), 1); // creates aa#0
-    assertEquals(Verdict.ACCEPTED, v.classify("bb", List.of("aa#0"), 0)); // spends aa#0
-    // A second spender of aa#0, even immediately after, is a double-spend.
-    assertEquals(Verdict.DOUBLE_SPENT, v.classify("cc", List.of("aa#0"), 0));
+    v.classify("blkA", "aa", List.of(), 1); // creates aa#0
+    assertEquals(Verdict.ACCEPTED, v.classify("blkB", "bb", List.of("aa#0"), 0).verdict());
+    // A third spender still names the FIRST spender (blkB) as the contender, not blkB-the-second.
+    LedgerView.Result c = v.classify("blkC", "cc", List.of("aa#0"), 0);
+    assertEquals(Verdict.DOUBLE_SPENT, c.verdict());
+    assertEquals("blkB", c.contendingBlock());
+    LedgerView.Result d = v.classify("blkD", "dd", List.of("aa#0"), 0);
+    assertEquals("blkB", d.contendingBlock());
   }
 
   @Test
   void staysBoundedUnderAnUnboundedOutputStream() {
     LedgerView v = new LedgerView(16); // tiny cap to force eviction
     for (int i = 0; i < 1000; i++) {
-      v.classify("tx" + i, List.of(), 4); // 4 outputs each → far exceeds the cap
+      v.classify("blk" + i, "tx" + i, List.of(), 4); // 4 outputs each → far exceeds the cap
     }
     // The tracked set never exceeds the cap (the OOM lesson): old outrefs are evicted.
     org.junit.jupiter.api.Assertions.assertEquals(true, v.trackedCount() <= 16);

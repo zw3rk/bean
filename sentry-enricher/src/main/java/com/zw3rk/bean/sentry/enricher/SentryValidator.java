@@ -65,6 +65,7 @@ public final class SentryValidator {
 
   private final Path eventLog;
   private final Path resultOut;
+  private final Path dsOut;
   private final BodyFetcher fetcher;
   private final Map<String, LedgerView> views = new HashMap<>(); // one UTxO per network
   private long processedBlocks = 0; // contiguous block_body_seen events already classified
@@ -77,6 +78,7 @@ public final class SentryValidator {
       throw new UncheckedIOException("creating validator out dir " + outDir, e);
     }
     this.resultOut = outDir.resolve("block_validation_result.jsonl");
+    this.dsOut = outDir.resolve("tx_double_spend.jsonl");
     this.fetcher = fetcher;
   }
 
@@ -112,6 +114,7 @@ public final class SentryValidator {
     List<String> keys = new ArrayList<>(keyToNetwork.keySet());
 
     List<String> rows = new ArrayList<>();
+    List<String> dsRows = new ArrayList<>(); // tx_double_spend records (with the contending block)
     int done = 0;
     for (long i = processedBlocks; i < keys.size() && done < MAX_PER_PASS; i++) {
       String key = keys.get((int) i);
@@ -119,18 +122,21 @@ public final class SentryValidator {
       if (body.isEmpty()) {
         break; // not in R2 yet — preserve order, retry next pass
       }
-      validateBlock(keyToNetwork.get(key), body.get()).ifPresent(rows::add);
+      validateBlock(keyToNetwork.get(key), body.get(), dsRows).ifPresent(rows::add);
       processedBlocks = i + 1;
       done++;
     }
     if (!rows.isEmpty()) {
-      appendLines(rows);
+      appendLines(resultOut, rows);
+    }
+    if (!dsRows.isEmpty()) {
+      appendLines(dsOut, dsRows);
     }
     return done;
   }
 
   /** Decode one captured block + classify its txs through the network's quarantined ledger view. */
-  private Optional<String> validateBlock(String network, byte[] rawBlock) {
+  private Optional<String> validateBlock(String network, byte[] rawBlock, List<String> dsRows) {
     try {
       BlockView view = BlockView.decode(rawBlock);
       if (!view.isConway()) {
@@ -138,6 +144,8 @@ public final class SentryValidator {
       }
       ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
       LedgerView ledger = views.computeIfAbsent(network, k -> new LedgerView());
+      String blockHash = HexFormat.of().formatHex(view.headerHash());
+      long slot = view.header().slot();
       int accepted = 0;
       int doubleSpent = 0;
       int unresolved = 0;
@@ -148,17 +156,23 @@ public final class SentryValidator {
         for (Transaction.Input in : tx.inputs()) {
           inputRefs.add(HexFormat.of().formatHex(in.txId()) + "#" + in.index());
         }
-        switch (ledger.classify(txId, inputRefs, tx.outputs().size())) {
+        LedgerView.Result r = ledger.classify(blockHash, txId, inputRefs, tx.outputs().size());
+        switch (r.verdict()) {
           case ACCEPTED -> accepted++;
-          case DOUBLE_SPENT -> doubleSpent++;
+          case DOUBLE_SPENT -> {
+            doubleSpent++;
+            // Record the contended spend so the fork-aware pass can tell adversarial from fork
+            // contention (whether the spending or contending block is a fork loser).
+            dsRows.add(dsRow(network, blockHash, txId, r.contendingBlock(), slot));
+          }
           case UNRESOLVED -> unresolved++;
         }
       }
       return Optional.of(
           row(
               network,
-              HexFormat.of().formatHex(view.headerHash()),
-              view.header().slot(),
+              blockHash,
+              slot,
               view.header().blockNo(),
               body.transactions().size(),
               accepted,
@@ -167,6 +181,26 @@ public final class SentryValidator {
     } catch (RuntimeException undecodable) {
       return Optional.empty(); // a single bad block never stalls the validator
     }
+  }
+
+  /**
+   * One {@code sentry.tx_double_spend} row: a tx double-spending an input, naming the contender.
+   */
+  private static String dsRow(
+      String network, String blockHash, String txId, String contendingBlock, long slot) {
+    return "{\"network\":\""
+        + network
+        + "\",\"block_hash\":\""
+        + blockHash
+        + "\",\"tx_id\":\""
+        + txId
+        + "\",\"contending_block_hash\":\""
+        + contendingBlock
+        + "\",\"slot_no\":"
+        + slot
+        + ",\"detected_at\":"
+        + (System.currentTimeMillis() / 1000)
+        + "}";
   }
 
   private static String row(
@@ -199,15 +233,15 @@ public final class SentryValidator {
         + "}";
   }
 
-  private void appendLines(List<String> rows) {
+  private static void appendLines(Path file, List<String> rows) {
     try {
       Files.write(
-          resultOut,
+          file,
           (String.join("\n", rows) + "\n").getBytes(StandardCharsets.UTF_8),
           StandardOpenOption.CREATE,
           StandardOpenOption.APPEND);
     } catch (IOException e) {
-      throw new UncheckedIOException("appending to " + resultOut, e);
+      throw new UncheckedIOException("appending to " + file, e);
     }
   }
 
