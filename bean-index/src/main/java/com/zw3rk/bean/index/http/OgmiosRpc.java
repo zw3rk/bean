@@ -424,6 +424,20 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3134, "The transaction's execution units exceed the maximum allowed.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.WrongNetwork f) {
+      Json.Arr invalidEntities = Json.arr();
+      for (byte[] a : f.addresses()) {
+        invalidEntities.str(CardanoAddress.toBech32(a));
+      }
+      String data =
+          Json.obj()
+              .str("expectedNetwork", f.network() == 1 ? "mainnet" : "testnet")
+              .str("discriminatedType", "address")
+              .raw("invalidEntities", invalidEntities.build())
+              .build();
+      return new JsonRpcError(
+          3124, "The transaction references addresses from a different network.", data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

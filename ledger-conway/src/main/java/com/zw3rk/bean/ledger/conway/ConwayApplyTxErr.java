@@ -57,7 +57,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.OutsideForecast,
         ConwayApplyTxErr.ValueNotConserved,
         ConwayApplyTxErr.NonAdaCollateral,
-        ConwayApplyTxErr.ExecutionUnitsTooLarge {
+        ConwayApplyTxErr.ExecutionUnitsTooLarge,
+        ConwayApplyTxErr.WrongNetwork {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -263,6 +264,18 @@ public sealed interface ConwayApplyTxErr
    */
   record ExecutionUnitsTooLarge(long providedMem, long providedSteps, long maxMem, long maxSteps)
       implements ConwayApplyTxErr {}
+
+  /**
+   * {@code WrongNetwork} (UTXO Sum 7) — the tx references payment/stake addresses bound to a
+   * different network. Carries the expected {@code Network} (0 = testnet, 1 = mainnet) and the
+   * {@code NonEmptySet Addr} of offending raw addresses. Maps to 3124 {@code NetworkMismatch} with
+   * {@code discriminatedType:"address"} + the Bech32-rendered {@code invalidEntities}.
+   */
+  record WrongNetwork(int network, List<byte[]> addresses) implements ConwayApplyTxErr {
+    public WrongNetwork {
+      addresses = copyHashes(addresses);
+    }
+  }
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {

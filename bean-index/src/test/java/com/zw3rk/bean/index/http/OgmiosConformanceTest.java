@@ -314,6 +314,13 @@ final class OgmiosConformanceTest {
                 14_000_000, 10_000_000_000L, 14_000_000, 10_000_000_000L)));
   }
 
+  @Test
+  void submitTransactionReject_wrongNetwork_conformsToSchema() {
+    // Network + NonEmptySet Addr → 3124 with discriminatedType:address + Bech32 invalidEntities.
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.WrongNetwork(1, List.of(addrA))));
+  }
+
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */
   private static byte[] hash(int n, int fill) {
     byte[] h = new byte[n];

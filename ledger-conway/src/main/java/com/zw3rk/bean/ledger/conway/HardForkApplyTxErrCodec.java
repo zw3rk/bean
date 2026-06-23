@@ -233,6 +233,11 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(
             new ConwayApplyTxErr.ExecutionUnitsTooLarge(provided[0], provided[1], max[0], max[1]));
       }
+      if (predTag == 7 && predLen == 3) { // WrongNetwork [7, Network, NonEmptySet Addr]
+        long network = r.readUInt();
+        List<byte[]> addrs = readHashSet(r); // tag-258 + array of raw addresses
+        return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -338,6 +343,18 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(3).writeUInt(14);
         writeExUnits(w, e.maxMem(), e.maxSteps()); // expected = max (first)
         writeExUnits(w, e.providedMem(), e.providedSteps()); // supplied = provided (second)
+      }
+      case ConwayApplyTxErr.WrongNetwork wn -> {
+        beginConwayUtxoFailure(w);
+        // WrongNetwork [7, Network, NonEmptySet Addr]; Addr set is tag-258 + array of raw
+        // addresses.
+        w.writeArrayHeader(3).writeUInt(7).writeUInt(wn.network());
+        w.writeTag(SET_TAG);
+        boolean indef = beginColl(w, wn.addresses().size());
+        for (byte[] a : wn.addresses()) {
+          w.writeBytes(a);
+        }
+        endColl(w, indef);
       }
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);
