@@ -20,10 +20,14 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -212,6 +216,13 @@ public final class HardForkApplyTxErrCodec {
       if (predTag == 17 && predLen == 2) { // OutsideForecast [17, SlotNo]
         return Optional.of(new ConwayApplyTxErr.OutsideForecast(r.readUInt()));
       }
+      if (predTag == 6 && predLen == 3) { // ValueNotConservedUTxO [6, consumed, produced]
+        MaryVal consumed = readMaryValue(r);
+        MaryVal produced = readMaryValue(r);
+        return Optional.of(
+            new ConwayApplyTxErr.ValueNotConserved(
+                consumed.coin(), consumed.assets(), produced.coin(), produced.assets()));
+      }
       return Optional.empty();
     } catch (RuntimeException unrecognized) {
       return Optional.empty();
@@ -299,6 +310,13 @@ public final class HardForkApplyTxErrCodec {
         beginConwayUtxoFailure(w);
         w.writeArrayHeader(2).writeUInt(17).writeUInt(ofc.slot()); // [17, SlotNo]
       }
+      case ConwayApplyTxErr.ValueNotConserved v -> {
+        beginConwayUtxoFailure(w);
+        // ValueNotConservedUTxO Sum 6 !> ToGroup mm → [6, consumed, produced] (Mismatch inline).
+        w.writeArrayHeader(3).writeUInt(6);
+        writeMaryValue(w, v.consumedCoin(), v.consumed());
+        writeMaryValue(w, v.producedCoin(), v.produced());
+      }
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);
         // OutsideValidityIntervalUTxO [2, ValidityInterval, currentSlot]; ValidityInterval =
@@ -310,6 +328,51 @@ public final class HardForkApplyTxErrCodec {
         w.writeUInt(ovi.currentSlot());
       }
     }
+  }
+
+  /**
+   * A MaryValue: just the {@code coin} (CBOR uint) when ada-only, else {@code [coin, {policy:
+   * {asset: qty}}]}. Policy/asset keys are emitted in canonical unsigned-byte order.
+   */
+  private static void writeMaryValue(CborWriter w, long coin, MultiAsset assets) {
+    if (assets.isEmpty()) {
+      w.writeUInt(coin);
+      return;
+    }
+    NavigableMap<byte[], NavigableMap<byte[], BigInteger>> grouped =
+        assets.grouped(Arrays::compareUnsigned);
+    w.writeArrayHeader(2).writeUInt(coin);
+    w.writeMapHeader(grouped.size());
+    for (Map.Entry<byte[], NavigableMap<byte[], BigInteger>> pe : grouped.entrySet()) {
+      w.writeBytes(pe.getKey());
+      w.writeMapHeader(pe.getValue().size());
+      for (Map.Entry<byte[], BigInteger> ae : pe.getValue().entrySet()) {
+        w.writeBytes(ae.getKey()).writeInt(ae.getValue().longValueExact());
+      }
+    }
+  }
+
+  /** A decoded MaryValue (coin + asset bundle), the read counterpart of {@link #writeMaryValue}. */
+  private record MaryVal(long coin, MultiAsset assets) {}
+
+  /** Read a MaryValue: a bare uint (ada-only) or {@code [coin, {policy:{asset:qty}}]}. */
+  private static MaryVal readMaryValue(CborReader r) {
+    if (r.peekMajorType() != 4) {
+      return new MaryVal(r.readUInt(), MultiAsset.EMPTY);
+    }
+    r.readArrayHeader(); // [coin, multiasset]
+    long coin = r.readUInt();
+    Map<AssetId, BigInteger> q = new LinkedHashMap<>();
+    long policies = r.readMapHeader();
+    for (long i = 0; i < policies; i++) {
+      byte[] policy = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      long names = r.readMapHeader();
+      for (long j = 0; j < names; j++) {
+        byte[] name = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        q.put(new AssetId(policy, name), r.readBigInteger());
+      }
+    }
+    return new MaryVal(coin, new MultiAsset(q));
   }
 
   /** A {@code StrictMaybe SlotNo}: {@code []} (SNothing) or {@code [slot]} (SJust). */

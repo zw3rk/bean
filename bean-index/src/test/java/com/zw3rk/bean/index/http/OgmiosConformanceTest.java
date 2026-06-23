@@ -26,11 +26,15 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.node.TxSubmitter;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
@@ -272,6 +276,25 @@ final class OgmiosConformanceTest {
   void submitTransactionReject_outsideForecast_conformsToSchema() {
     assertRejectConforms(
         HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.OutsideForecast(999_999)));
+  }
+
+  @Test
+  void submitTransactionReject_valueNotConserved_adaOnly_conformsToSchema() {
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ValueNotConserved(
+                5_000_000, MultiAsset.EMPTY, 4_000_000, MultiAsset.EMPTY)));
+  }
+
+  @Test
+  void submitTransactionReject_valueNotConserved_multiAsset_conformsToSchema() {
+    // Exercises the multi-asset MaryValue codec (policy → asset → quantity) round-trip + render.
+    MultiAsset consumed =
+        new MultiAsset(Map.of(new AssetId(hash(28, 0x01), hash(4, 0x54)), BigInteger.valueOf(10)));
+    assertRejectConforms(
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ValueNotConserved(
+                5_000_000, consumed, 4_000_000, MultiAsset.EMPTY)));
   }
 
   /** An {@code n}-byte hash filled with {@code fill} (a distinct, valid-length fixture hash). */

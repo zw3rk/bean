@@ -397,6 +397,17 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3130, "A slot in the validity interval is beyond the forecastable horizon.", data);
     }
+    if (decoded instanceof ConwayApplyTxErr.ValueNotConserved f) {
+      String data =
+          Json.obj()
+              .raw("valueConsumed", value(f.consumedCoin(), f.consumed().quantities()))
+              .raw("valueProduced", value(f.producedCoin(), f.produced().quantities()))
+              .build();
+      return new JsonRpcError(
+          3123,
+          "The transaction does not conserve value (consumed does not equal produced).",
+          data);
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

@@ -54,7 +54,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ConflictingMetadataHash,
         ConwayApplyTxErr.InsufficientCollateral,
         ConwayApplyTxErr.IncorrectTotalCollateral,
-        ConwayApplyTxErr.OutsideForecast {
+        ConwayApplyTxErr.OutsideForecast,
+        ConwayApplyTxErr.ValueNotConserved {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -231,6 +232,18 @@ public sealed interface ConwayApplyTxErr
    * 3130 {@code {unforeseeableSlot}}.
    */
   record OutsideForecast(long slot) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ValueNotConservedUTxO} (UTXO Sum 6) — the value the tx consumes (inputs + minted +
+   * withdrawals + refunds) does not equal the value it produces (outputs + fee + deposits). A
+   * {@code Mismatch RelEQ Value} encoded {@code ToGroup} (no swap) → wire {@code [consumed,
+   * produced]} (the verified construction: {@code mismatchSupplied = consumedValue}, {@code
+   * mismatchExpected = producedValue}). Each side is a MaryValue (coin + multi-asset bundle). Maps
+   * to 3123 {@code {valueConsumed, valueProduced}}.
+   */
+  record ValueNotConserved(
+      long consumedCoin, MultiAsset consumed, long producedCoin, MultiAsset produced)
+      implements ConwayApplyTxErr {}
 
   /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {
