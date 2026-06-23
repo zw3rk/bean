@@ -94,6 +94,19 @@ async function handle(req: Request, env: Env): Promise<Response> {
           ),
         );
 
+      if (p === "/v1/fork-tree")
+        return json(
+          await query(
+            env,
+            `SELECT network, fork_anchor, role, branch_tip, length_blocks, tip_slot
+             FROM sentry.fork_branch
+             WHERE fork_anchor IN (
+               SELECT fork_anchor FROM sentry.fork_branch GROUP BY fork_anchor
+               ORDER BY max(tip_slot) DESC LIMIT 8)
+             ORDER BY tip_slot DESC, role`,
+          ),
+        );
+
       if (p === "/v1/propagation") {
         // The most recent multi-sensor block → each sensor's first-seen offset (ms) from the
         // earliest sighting. The observatory renders this as a waterfall (the block racing the globe).
