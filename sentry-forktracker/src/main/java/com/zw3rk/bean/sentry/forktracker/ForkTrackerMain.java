@@ -57,10 +57,15 @@ public final class ForkTrackerMain {
                     "forktracker.settle.depth", Integer.toString(ForkTracker.DEFAULT_SETTLE_DEPTH))
                 .trim());
 
-    ForkTracker tracker = new ForkTracker(dataDir, outDir, settleDepth);
+    // Optional: the enricher's block_contents.jsonl (block → tx-ids). When set, resolved forks also
+    // get lost-tx-fate classification (tx_lost_fate.jsonl).
+    String blockContents = props.getProperty("forktracker.block.contents", "").trim();
+    Path blockContentsFile = blockContents.isEmpty() ? null : Path.of(blockContents);
+
+    ForkTracker tracker = new ForkTracker(dataDir, outDir, settleDepth, blockContentsFile);
     System.err.printf(
-        "🌿 bean-sentry-forktracker: data=%s out=%s interval=%dms settleDepth=%d%n",
-        dataDir, outDir, interval, settleDepth);
+        "🌿 bean-sentry-forktracker: data=%s out=%s interval=%dms settleDepth=%d lostTxFate=%b%n",
+        dataDir, outDir, interval, settleDepth, blockContentsFile != null);
 
     if (interval <= 0) {
       System.err.printf("found %d fork event(s); exiting (one-shot)%n", tracker.run());

@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -58,13 +59,26 @@ public final class ForkTracker {
   private final Path eventLog;
   private final Path forkOut;
   private final Path branchOut;
+  private final Path lostFateOut;
+  private final Path
+      blockContentsFile; // nullable — the enricher's block_contents.jsonl (block→tx-ids)
   private final int settleDepth;
 
   public ForkTracker(Path dataDir, Path outDir) {
-    this(dataDir, outDir, DEFAULT_SETTLE_DEPTH);
+    this(dataDir, outDir, DEFAULT_SETTLE_DEPTH, null);
   }
 
   public ForkTracker(Path dataDir, Path outDir, int settleDepth) {
+    this(dataDir, outDir, settleDepth, null);
+  }
+
+  /**
+   * As above, plus {@code blockContentsFile} — the enricher's {@code block_contents.jsonl} (block →
+   * tx-ids). When supplied, each resolved fork's loser-branch txs are classified against the
+   * winning chain into {@code tx_lost_fate.jsonl} (REINCLUDED / ORPHANED; CONFLICTING needs tx
+   * inputs, which block_contents does not carry).
+   */
+  public ForkTracker(Path dataDir, Path outDir, int settleDepth, Path blockContentsFile) {
     try {
       Files.createDirectories(outDir);
     } catch (IOException e) {
@@ -73,7 +87,65 @@ public final class ForkTracker {
     this.eventLog = dataDir.resolve("events.cbor.log");
     this.forkOut = outDir.resolve("fork_events.jsonl");
     this.branchOut = outDir.resolve("fork_branch.jsonl");
+    this.lostFateOut = outDir.resolve("tx_lost_fate.jsonl");
+    this.blockContentsFile = blockContentsFile;
     this.settleDepth = settleDepth;
+  }
+
+  /** Parse the enricher's {@code block_contents.jsonl} into {@code blockHash → tx-ids}. */
+  private Map<String, List<String>> loadBlockTxIds() {
+    Map<String, List<String>> map = new HashMap<>();
+    if (blockContentsFile == null || !Files.exists(blockContentsFile)) {
+      return map;
+    }
+    try {
+      for (String line : Files.readAllLines(blockContentsFile)) {
+        if (line.isBlank()) {
+          continue;
+        }
+        String hash = jsonStr(line, "block_hash");
+        if (hash != null) {
+          map.put(hash, jsonStrArray(line, "tx_ids"));
+        }
+      }
+    } catch (IOException ignored) {
+      // best-effort: lost-tx-fate is enrichment, never a hard dependency of fork resolution
+    }
+    return map;
+  }
+
+  /** Extract a string field's value from one JSONL line (the enricher's controlled hex output). */
+  static String jsonStr(String line, String key) {
+    String needle = "\"" + key + "\":\"";
+    int i = line.indexOf(needle);
+    if (i < 0) {
+      return null;
+    }
+    i += needle.length();
+    int j = line.indexOf('"', i);
+    return j < 0 ? null : line.substring(i, j);
+  }
+
+  /** Extract a flat string-array field (e.g. {@code "tx_ids":["..","..."]}) from one JSONL line. */
+  static List<String> jsonStrArray(String line, String key) {
+    String needle = "\"" + key + "\":[";
+    int i = line.indexOf(needle);
+    if (i < 0) {
+      return List.of();
+    }
+    i += needle.length();
+    int j = line.indexOf(']', i);
+    if (j < 0 || j <= i) {
+      return List.of();
+    }
+    List<String> out = new ArrayList<>();
+    for (String part : line.substring(i, j).split(",")) {
+      String t = part.trim();
+      if (t.length() >= 2 && t.charAt(0) == '"' && t.charAt(t.length() - 1) == '"') {
+        out.add(t.substring(1, t.length() - 1));
+      }
+    }
+    return out;
   }
 
   /**
@@ -110,8 +182,11 @@ public final class ForkTracker {
           }
         });
 
-    // Resolve every fork over each network's DAG; emit fork_resolved events + per-branch rows.
+    // Resolve every fork over each network's DAG; emit fork_resolved events + per-branch rows, and
+    // (when block contents are available) classify the fate of each loser branch's txs.
+    Map<String, List<String>> blockTxs = loadBlockTxIds();
     List<String> branchRows = new ArrayList<>();
+    List<String> lostFateRows = new ArrayList<>();
     for (var e : dags.entrySet()) {
       String network = e.getKey();
       for (BlockDag.ForkResolution fr : e.getValue().resolveForks(settleDepth)) {
@@ -129,6 +204,7 @@ public final class ForkTracker {
           for (BlockDag.Branch l : fr.losers()) {
             branchRows.add(branchJson(network, fr.anchorHash(), l, "loser"));
           }
+          classifyLostTxs(network, fr, w, blockTxs, lostFateRows);
         } else {
           // Undecided fork: record every competing branch as 'undecided' for the viz.
           for (BlockDag.Branch b : fr.losers()) {
@@ -140,7 +216,44 @@ public final class ForkTracker {
 
     writeAtomic(forkOut, events.stream().map(ForkEvent::toJson).toList());
     writeAtomic(branchOut, branchRows);
+    if (blockContentsFile != null) {
+      writeAtomic(lostFateOut, lostFateRows);
+    }
     return events.size();
+  }
+
+  /**
+   * Classify the fate of every tx on each loser branch of a resolved fork against the winning chain
+   * (REINCLUDED if its id reappears, else ORPHANED — CONFLICTING needs tx inputs, absent here).
+   */
+  private static void classifyLostTxs(
+      String network,
+      BlockDag.ForkResolution fr,
+      BlockDag.Branch winner,
+      Map<String, List<String>> blockTxs,
+      List<String> out) {
+    if (blockTxs.isEmpty()) {
+      return;
+    }
+    List<LostTxFateClassifier.WinningBlock> winningChain = new ArrayList<>();
+    for (String h : winner.blockHashes()) {
+      winningChain.add(
+          new LostTxFateClassifier.WinningBlock(
+              h, new HashSet<>(blockTxs.getOrDefault(h, List.of())), Map.of()));
+    }
+    for (BlockDag.Branch loser : fr.losers()) {
+      for (String losingBlock : loser.blockHashes()) {
+        List<String> lostTxIds = blockTxs.getOrDefault(losingBlock, List.of());
+        if (lostTxIds.isEmpty()) {
+          continue;
+        }
+        for (LostTxFateClassifier.TxFate tf :
+            LostTxFateClassifier.classify(
+                network, fr.anchorHash(), losingBlock, lostTxIds, Map.of(), winningChain)) {
+          out.add(tf.toJson());
+        }
+      }
+    }
   }
 
   /** One {@code sentry.fork_branch} row: a branch of a fork + its role + block set. */

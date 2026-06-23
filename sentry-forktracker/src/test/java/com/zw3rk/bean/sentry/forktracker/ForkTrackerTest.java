@@ -205,4 +205,67 @@ final class ForkTrackerTest {
     ForkTracker tracker = new ForkTracker(dataDir, outDir);
     assertEquals(0, tracker.run(), "one child each on two networks is not a fork");
   }
+
+  @Test
+  void parsesBlockHashAndTxIdsFromAnEnricherLine() {
+    String line =
+        "{\"block_hash\":\"aa11\",\"block_cbor_sha256\":\"bb22\",\"tx_count\":2,"
+            + "\"tx_ids\":[\"cc33\",\"dd44\"]}";
+    assertEquals("aa11", ForkTracker.jsonStr(line, "block_hash"));
+    assertEquals(List.of("cc33", "dd44"), ForkTracker.jsonStrArray(line, "tx_ids"));
+    assertTrue(ForkTracker.jsonStrArray("{\"tx_ids\":[]}", "tx_ids").isEmpty());
+    assertTrue(ForkTracker.jsonStrArray(line, "missing").isEmpty());
+  }
+
+  @Test
+  void classifiesLostTxFateForAResolvedFork(@TempDir Path dataDir, @TempDir Path outDir)
+      throws IOException {
+    Path log = dataDir.resolve("events.cbor.log");
+    byte[] anchor = h(0x01);
+    try (FileChannel ch =
+        FileChannel.open(
+            log, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0A), anchor, 100, 10)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x0B), anchor, 100, 10))); // loser
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x1A), h(0x0A), 101, 11)));
+      CborEventLog.append(ch, SentryEventCodec.encode(header(h(0x2A), h(0x1A), 102, 12)));
+      ch.force(true);
+    }
+    // The enricher's block_contents: the loser block 0x0B carried two txs; the winner re-includes
+    // one.
+    String hex0B = java.util.HexFormat.of().formatHex(h(0x0B));
+    String hex1A = java.util.HexFormat.of().formatHex(h(0x1A));
+    String txLost = "ab".repeat(32);
+    String txReinc = "cd".repeat(32);
+    Path blockContents = dataDir.resolve("block_contents.jsonl");
+    Files.write(
+        blockContents,
+        List.of(
+            "{\"block_hash\":\""
+                + hex0B
+                + "\",\"tx_ids\":[\""
+                + txLost
+                + "\",\""
+                + txReinc
+                + "\"]}",
+            "{\"block_hash\":\"" + hex1A + "\",\"tx_ids\":[\"" + txReinc + "\"]}"));
+
+    new ForkTracker(dataDir, outDir, 2, blockContents).run();
+
+    List<String> fates = Files.readAllLines(outDir.resolve("tx_lost_fate.jsonl"));
+    assertTrue(
+        fates.stream()
+            .anyMatch(
+                l ->
+                    l.contains("\"tx_id\":\"" + txReinc + "\"")
+                        && l.contains("\"fate\":\"reincluded\"")),
+        fates.toString());
+    assertTrue(
+        fates.stream()
+            .anyMatch(
+                l ->
+                    l.contains("\"tx_id\":\"" + txLost + "\"")
+                        && l.contains("\"fate\":\"orphaned\"")),
+        fates.toString());
+  }
 }
