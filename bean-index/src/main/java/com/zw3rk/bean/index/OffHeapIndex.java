@@ -119,7 +119,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   private void ingestTx(BlockTransaction btx, IndexPoint point, long blockNo, int blockIndex) {
     Transaction tx = btx.tx();
     byte[] txId = tx.txId();
-    txById.put(txId, encodeTxRecord(new TxRecord(point, blockNo, blockIndex, btx.bodyBytes())));
+    txById.put(txId, encodeTxRecord(new TxRecord(point, blockNo, blockIndex)));
     if (btx.auxBytes() != null) {
       metadataBySlot.add(
           slotKey(point.slot()), encodeMetadata(new MetadataEntry(hex(txId), btx.auxBytes())));
@@ -439,14 +439,12 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   private static byte[] encodeTxRecord(TxRecord r) {
     byte[] hash = r.point().hash();
-    return ByteBuffer.allocate(8 + 4 + hash.length + 8 + 4 + 4 + r.bytes().length)
+    return ByteBuffer.allocate(8 + 4 + hash.length + 8 + 4)
         .putLong(r.point().slot())
         .putInt(hash.length)
         .put(hash)
         .putLong(r.blockNo())
         .putInt(r.blockIndex())
-        .putInt(r.bytes().length)
-        .put(r.bytes())
         .array();
   }
 
@@ -457,9 +455,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     buf.get(hash);
     long blockNo = buf.getLong();
     int blockIndex = buf.getInt();
-    byte[] body = new byte[buf.getInt()];
-    buf.get(body);
-    return new TxRecord(new IndexPoint(slot, hash), blockNo, blockIndex, body);
+    return new TxRecord(new IndexPoint(slot, hash), blockNo, blockIndex);
   }
 
   private static byte[] encodeScript(ScriptEntry e) {

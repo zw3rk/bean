@@ -16,50 +16,29 @@
  */
 package com.zw3rk.bean.index;
 
-import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * Where a transaction landed and its raw body bytes (ADR-0011, Tier&nbsp;1 {@code tx-id -> &#123;slot,
- * blockNo, bytes&#125;}). Backs tx-by-id lookups and UtxoRPC {@code ReadTx}; the bytes are the
- * transaction body CBOR exactly as decoded (never a re-encoding), so a hash over them is stable.
+ * Where a transaction landed: {@code tx-id -> {slot, blockNo, blockIndex}} (ADR-0011, Tier&nbsp;1).
+ * Backs tx-by-id lookups and UtxoRPC {@code ReadTx} location queries.
+ *
+ * <p><b>The raw tx body is deliberately NOT retained</b> (ADR-0021 #127). A from-genesis fold would
+ * otherwise hold every transaction's body on the Java heap — ~6&nbsp;GB at preprod scale, tens of
+ * GB on mainnet — and nothing serves it (the entity API returns the location + the
+ * produced/consumed outputs, never the body). If a raw-tx surface is ever wanted, fetch the body on
+ * demand from the settled block store ({@code BlockStore}) by {@code (blockNo, blockIndex)} rather
+ * than caching it.
  */
-public record TxRecord(IndexPoint point, long blockNo, int blockIndex, byte[] bytes) {
+public record TxRecord(IndexPoint point, long blockNo, int blockIndex) {
 
   public TxRecord {
     Objects.requireNonNull(point, "point");
-    Objects.requireNonNull(bytes, "bytes");
     if (blockNo < 0 || blockIndex < 0) {
       throw new IllegalArgumentException("blockNo/blockIndex must be non-negative");
     }
-    bytes = bytes.clone();
   }
 
   public long slot() {
     return point.slot();
-  }
-
-  /** The raw transaction body CBOR. <b>Returns a copy.</b> */
-  @Override
-  public byte[] bytes() {
-    return bytes.clone();
-  }
-
-  @Override
-  public boolean equals(Object o) {
-    return o instanceof TxRecord t
-        && point.equals(t.point)
-        && blockNo == t.blockNo
-        && blockIndex == t.blockIndex
-        && Arrays.equals(bytes, t.bytes);
-  }
-
-  @Override
-  public int hashCode() {
-    int h = point.hashCode();
-    h = 31 * h + Long.hashCode(blockNo);
-    h = 31 * h + blockIndex;
-    h = 31 * h + Arrays.hashCode(bytes);
-    return h;
   }
 }

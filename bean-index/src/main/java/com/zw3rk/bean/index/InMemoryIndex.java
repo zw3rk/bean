@@ -126,7 +126,7 @@ public final class InMemoryIndex implements QueryIndex {
     Transaction tx = btx.tx();
     String txIdHex = HEX.formatHex(tx.txId());
 
-    putTx(undo, txIdHex, new TxRecord(point, blockNo, blockIndex, btx.bodyBytes()));
+    putTx(undo, txIdHex, new TxRecord(point, blockNo, blockIndex));
     if (btx.auxBytes() != null) {
       putMetadata(undo, point.slot(), new MetadataEntry(txIdHex, btx.auxBytes()));
     }
@@ -517,10 +517,6 @@ public final class InMemoryIndex implements QueryIndex {
             secondary("byPolicy", byPolicy),
             secondary("byCreatingTx", byCreatingTx),
             secondary("bySpendingTx", bySpendingTx));
-    long txBodyBytes = 0;
-    for (TxRecord r : txById.values()) {
-      txBodyBytes += r.bytes() == null ? 0 : r.bytes().length;
-    }
     long metadataEntries = 0;
     for (List<MetadataEntry> l : metadataBySlot.values()) {
       metadataEntries += l.size();
@@ -532,7 +528,7 @@ public final class InMemoryIndex implements QueryIndex {
         matches.size() * EST_PER_MATCH,
         secs,
         txById.size(),
-        txById.size() * EST_PER_TX_FIXED + txBodyBytes,
+        txById.size() * EST_PER_TX_FIXED, // #127: tx bodies no longer retained
         datumByHash.size(),
         scriptByHash.size(),
         metadataEntries,
