@@ -68,7 +68,20 @@ public final class OverlayLeadership {
    * work.
    */
   public static Optional<String> expectedActiveOverlayDelegate(long slot, ShelleyGenesis genesis) {
-    double d = genesis.decentralisationParam();
+    return expectedActiveOverlayDelegate(slot, genesis.decentralisationParam(), genesis);
+  }
+
+  /**
+   * As {@link #expectedActiveOverlayDelegate(long, ShelleyGenesis)} but with an explicit <b>{@code
+   * d}</b> — the decentralisation parameter <em>in force for {@code slot}'s epoch</em>, not the
+   * genesis value. {@code d} falls 1→0 over the chain via pre-Conway pparam updates (which the
+   * from-genesis replay tracks), so a from-genesis leadership check past the first epoch must pass
+   * the per-epoch {@code d} here. Exact at {@code d == 1} (all overlay) and {@code d == 0} (none);
+   * the exact-rational overlay-vs-stake split for {@code 0 < d < 1} is the remaining increment (see
+   * class doc).
+   */
+  public static Optional<String> expectedActiveOverlayDelegate(
+      long slot, double d, ShelleyGenesis genesis) {
     double asc = genesis.activeSlotsCoeff();
     if (d <= 0.0 || asc <= 0.0) {
       return Optional.empty(); // fully decentralised, or no overlay

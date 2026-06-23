@@ -64,8 +64,32 @@ public final class GenesisLeadership {
       Ratio sigma,
       Ratio activeSlotCoeff,
       ShelleyGenesis genesis) {
+    return leads(
+        slot,
+        issuerColdKeyHash,
+        leaderValue,
+        sigma,
+        activeSlotCoeff,
+        genesis.decentralisationParam(),
+        genesis);
+  }
+
+  /**
+   * As {@link #leads(long, String, BigInteger, Ratio, Ratio, ShelleyGenesis)} but with the
+   * <b>per-epoch</b> decentralisation parameter {@code d} (the value in force for {@code slot}'s
+   * epoch, not the genesis value) — required for a from-genesis check past the first epoch, since
+   * {@code d} falls 1→0 across the chain.
+   */
+  public static boolean leads(
+      long slot,
+      String issuerColdKeyHash,
+      BigInteger leaderValue,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      double d,
+      ShelleyGenesis genesis) {
     Optional<String> overlayDelegate =
-        OverlayLeadership.expectedActiveOverlayDelegate(slot, genesis);
+        OverlayLeadership.expectedActiveOverlayDelegate(slot, d, genesis);
     if (overlayDelegate.isPresent()) {
       // Overlay (BFT) slot: the issuer must be the scheduled genesis delegate; stake is irrelevant.
       return overlayDelegate.get().equals(issuerColdKeyHash);

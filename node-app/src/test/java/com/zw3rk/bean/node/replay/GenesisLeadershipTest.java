@@ -79,4 +79,20 @@ final class GenesisLeadershipTest {
         GenesisLeadership.leads(stakeSlot, "ab".repeat(28), BigInteger.ONE, Ratio.ZERO, F, g),
         "σ = 0 ⇒ never leads on a stake slot");
   }
+
+  @Test
+  void perEpochDOverridesGenesisD() throws Exception {
+    // Preview genesis is d == 1, so slot 0 is overlay under the genesis-d path. But once
+    // decentralisation has completed (d == 0 in force for the epoch), the SAME slot is a stake slot
+    // — the per-epoch-d overload must take the d == 0 branch (no overlay), so a zero-stake issuer
+    // no longer "leads" as a delegate.
+    ShelleyGenesis g = previewGenesis();
+    String delegate = OverlayLeadership.expectedActiveOverlayDelegate(0, g).orElseThrow();
+    // Genesis-d (d == 1): slot 0 is the delegate's overlay slot.
+    assertTrue(GenesisLeadership.leads(0, delegate, BigInteger.ZERO, Ratio.ZERO, F, g));
+    // Per-epoch d == 0: slot 0 is now a stake slot — the genesis delegate with σ = 0 does NOT lead.
+    assertFalse(
+        GenesisLeadership.leads(0, delegate, BigInteger.ZERO, Ratio.ZERO, F, 0.0, g),
+        "with d == 0 in force, slot 0 is stake-elected, not an overlay slot");
+  }
 }
