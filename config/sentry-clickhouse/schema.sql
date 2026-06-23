@@ -307,3 +307,26 @@ CREATE TABLE IF NOT EXISTS sentry.tx_validation_result
 )
 ENGINE = ReplacingMergeTree(validated_at)
 ORDER BY (network, tx_id, tip_hash);
+
+-- Quarantined accept/reject-at-tip validation, BLOCK-level summary (Phase 3.4 / #64). Produced by the
+-- sentry-validator (SentryValidator): it replays the captured stream, fetches each block body from the
+-- coordinator, decodes it with bean's own ledger codec, and runs every tx through a per-network,
+-- self-accumulated, bounded UTxO — the param-free UTXO rule (input-existence + double-spend). One row
+-- per captured block: how many of its txs were accepted / double_spent / unresolved (input created
+-- before the capture window). On a clean network double_spent is 0 (the validator agreeing with
+-- consensus is the cross-check); a non-zero double_spent is a real adversarial finding. Witness/value/
+-- phase-2 deepening lives in tx_validation_result above (needs a snapshot-bootstrapped state).
+CREATE TABLE IF NOT EXISTS sentry.block_validation_result
+(
+    network       LowCardinality(String),
+    block_hash    String,
+    slot_no       UInt64,
+    block_no      UInt64,
+    tx_count      UInt32,
+    accepted      UInt32,                   -- txs whose inputs all resolve to a known unspent output
+    double_spent  UInt32,                   -- txs spending an already-consumed input (invalid at any tip)
+    unresolved    UInt32,                   -- txs with an input created before the capture window
+    validated_at  DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(validated_at)
+ORDER BY (network, block_hash);
