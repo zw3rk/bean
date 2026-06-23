@@ -531,8 +531,17 @@ public final class FullNodeMain {
       java.util.function.Supplier<List<String>> ledgerPeerSupplier = null;
       if (ledgerPeerTarget > 0 && ledgerStateTracker != null) {
         final List<String> roots = peers; // the --peers roots (may be empty)
+        // #129: cache DNS so the per-60s ledger-peer resample stops re-resolving the same ~hundreds
+        // of relays every reconcile — uninterruptible timed-out native lookups otherwise accumulate
+        // as orphaned threads / pinned carriers, adding memory pressure (a contributor to the
+        // whole-JVM forge stalls). Positive 10 min / negative 2 min (dead relays retried, not
+        // hammered).
         final var dns =
-            new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver();
+            new com.zw3rk.bean.network.protocols.peerselection.CachingDnsResolver(
+                new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver(),
+                600_000L,
+                120_000L,
+                System::currentTimeMillis);
         final var rng = new java.util.Random();
         final var tracker = ledgerStateTracker;
         final int peerTarget = ledgerPeerTarget;
