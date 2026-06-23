@@ -80,10 +80,17 @@ public final class ConwayTx {
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
-    r.readArrayHeader(); // [body, witness_set, valid, auxiliary_data/null]
+    // Conway: [body, witness_set, bool valid, auxiliary_data/null] (4 elements). The Dijkstra era
+    // dropped the top-level is_valid bool, so a Dijkstra tx is [body, witness_set,
+    // auxiliary_data/null] (3 elements). Branch on the array length so both decode; a Dijkstra
+    // standalone tx carries no top-level validity flag, so default valid=true when it is absent.
+    long n = r.readArrayHeader();
     byte[] rawBody = bytes(r.readRawItem());
     byte[] rawWitnessSet = bytes(r.readRawItem());
-    boolean valid = r.readBool();
+    boolean valid = true;
+    if (n >= 4) {
+      valid = r.readBool();
+    }
     byte[] rawAuxiliaryData = null;
     if (r.peekMajorType() == 7) {
       r.readNull(); // no auxiliary data
