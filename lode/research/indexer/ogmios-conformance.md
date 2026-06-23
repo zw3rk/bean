@@ -7,11 +7,17 @@ title: "Ogmios endpoint conformance review — bean-index HTTP + WebSocket vs og
 
 - **Status:** **remediated** (2026-06-23) — all findings in the [ogmios-conformance
   plan](../../plan/ogmios-conformance.md) are implemented behind a schema-conformance gate
-  (`make conformance-ogmios`, validating bean's responses against the vendored ogmios.dev v7.0
-  schema). Two architectural limits are documented + tracked as follow-ups: the full
-  `ApplyTxErr` decoder for all 74 typed submit-failure variants (only `FeeTooSmall` is mapped
-  today; others fall back), and rendering the fully-decoded Ogmios `Block` JSON for `nextBlock`
-  RollForward (blocks stream as raw CBOR — the chain-sync *protocol* is conformant).
+  (`make conformance-ogmios`). Follow-up progress:
+  - **Block rendering (T1.10) — DONE.** `nextBlock` RollForward now streams a fully-decoded Ogmios
+    `Block<Praos>` (`OgmiosBlock.render` re-parses the Conway header_body), with a conformant
+    `Tip{slot,id,height}` (`OgmiosBlock.tipOf`). `transactions` is omitted (Ogmios marks it
+    non-required). Verified: a real Conway block → schema-valid `NextBlockResponse`.
+  - **ApplyTxErr decoder (T1.9) — framework + 5 common variants done; complex long tail open.**
+    `decodeFirst` branches the whole Conway predicate-failure tree; typed + schema-verified:
+    `FeeTooSmall`→3122, `BadInputsUtxo`→3117, `InputSetEmpty`→3121, `MaxTxSize`→3119,
+    `InvalidMetadata`→3108 (the most common node rejections, authoritative `Sum` tags from
+    cardano-ledger). The remaining ~65 variants carry complex args (multi-asset `Value`, witness
+    `NonEmpty` sets, scripts, governance) and fall back to `-32000` + raw reason.
 - **Date:** 2026-06-23
 - **Scope:** `bean-index`'s Ogmios-compatible JSON-RPC endpoint — `OgmiosRpc`,
   `OgmiosServer` (HTTP), `OgmiosWebSocketServer` + `WebSocketFraming` (WS). Backs
