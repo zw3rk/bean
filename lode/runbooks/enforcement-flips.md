@@ -30,6 +30,35 @@ and the **mainnet sequence** (HE-E5, HE-E6).
 The live chain has no invalid blocks, so it can only prove the accept side — the reject corpus is the
 other half. A layer is eligible for default-on only when **both** are green for it.
 
+### 0.1 The accept-side soak — **synthesize it where possible** (don't default to a wall-clock run)
+
+The accept-side oracle (the canonical chain) can be exercised **offline, at disk speed**, instead of
+via a multi-day live follow — and that is the **preferred** form. Settled history is canonical, so any
+reject of a settled block is by definition a **false-reject**. So: replay settled blocks through the
+**production enforce path** and **inject the adversarial live-delivery patterns a live follower would
+produce** — duplicate / out-of-order re-delivery (the G1 nonce double-fold class), rollbacks — then
+assert **0 false-rejects across the boundaries crossed**. This crosses **far more** boundaries than a
+wall-clock-bounded live run, in minutes, and yields a reusable, CI-able artifact instead of a one-off
+operational result.
+
+- **Header (HE-A4):** `SyntheticEnforceSoakIT` drives the production `HeaderMonitor` in enforce mode
+  over the settled ImmutableDB (seeded from a snapshot's nonces), injecting duplicate re-delivery —
+  **validated: 40 622 Preview headers across 12 boundaries, 1 082 duplicates, 0 false-rejects**.
+  Complemented by the from-genesis VRF + nonce chain (`GenesisVrfReplay`, all ~296 preprod + preview
+  boundaries) and the G1 idempotency regression (`Regression_nonce_duplicate_block_double_fold`).
+- **Phase-1 (HE-B6):** the from-genesis cert (`make genesis-ratify`) replays phase-1 + governance from
+  genesis; plus the prior live `--enforce-validation` runs (Preprod e293→tip incl. the PV10→PV11 hard
+  fork, Preview e1325→tip; oracle-match report, 0 real rejects).
+- **What a synthetic soak does NOT cover:** genuine real-time network events — relay drops/reconnects,
+  live forks. That is **network-layer resilience**, orthogonal to the consensus enforce gate; treat it
+  as a separate concern, **not** a blocker on the flip.
+
+**Therefore:** a layer's accept-side is satisfied when its **synthetic soak + reject corpus** are green.
+A live multi-day run is **belt-and-suspenders for the real-time-network residue**, not the consensus
+gate — useful, but not a prerequisite. With both oracles green, the default-on flip is an informed
+**owner judgment**, not a ~3-day wait. **Always reach for the synthetic form first; reserve live runs
+for the genuinely non-synthesizable residue.**
+
 ---
 
 ## 1. The kill-switch (HE-A5, HE-E3) — always available
@@ -53,15 +82,21 @@ chain's `is_valid`); the mempool enforces phase-2 today.
 
 ## 2. Per-layer soak gates
 
-For each layer: (a) reject corpus green; (b) accept-side soak; (c) default-on. Run the soak on a
-host with a Mithril snapshot (`make snapshot`) and a stock `cardano-node` on the same db as the
-**oracle** (the methodology proven in [../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)).
+For each layer: (a) reject corpus green; (b) accept-side soak — **synthetic first (§0.1)**, live only
+for the non-synthesizable residue; (c) default-on. The synthetic soak runs offline from the settled
+ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make snapshot`) + a stock
+`cardano-node` oracle (the methodology proven in [../reports/2026-06-16-oracle-match-validation.md](../reports/2026-06-16-oracle-match-validation.md)).
 
 ### 2.1 Header (HE-A4 → HE-A5)
 - **Reject corpus:** `make verify-rejects` (the `HeaderRejectCorpusTest` family).
-- **Soak:** follow Preprod **and** Preview in `--enforce-validation` across **≥3 epoch boundaries**,
-  including a hard-fork crossing; **0 false-rejects**. The G1 cross-boundary nonce precondition is
-  already met (confirmed live: 5 Preview boundaries, 0 header divergences — oracle-match report §2).
+- **Soak — synthetic (preferred, §0.1):** `SyntheticEnforceSoakIT` — production `HeaderMonitor` in
+  enforce mode over the settled ImmutableDB + injected duplicate re-delivery; **done: 40 622 Preview
+  headers / 12 boundaries / 1 082 dupes / 0 false-rejects**. With the from-genesis VRF chain
+  (`GenesisVrfReplay`) + the G1 idempotency regression, the **consensus** accept-side is satisfied.
+- **Soak — live (belt-and-suspenders for the real-time-network residue):** follow Preprod **and**
+  Preview in `--enforce-validation` across **≥3 epoch boundaries**, including a hard-fork crossing;
+  **0 false-rejects**. The G1 cross-boundary nonce precondition is already met (confirmed live:
+  5 Preview boundaries, 0 header divergences — oracle-match report §2).
   Watch for `header rejected at slot …` (a `HeaderValidationException`); any on the canonical chain
   is a false-reject → stop, do not flip.
 - **Default-on:** once green, make `--enforce-validation` the default for header on the multi-peer
