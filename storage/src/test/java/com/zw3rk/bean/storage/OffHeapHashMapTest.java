@@ -81,6 +81,28 @@ final class OffHeapHashMapTest {
   }
 
   @Test
+  void addStoresTheKeyOnceNotPerValue(@TempDir Path dir) throws IOException {
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 1 << 20)) {
+      byte[] key = new byte[64]; // a large key makes per-value key repetition obvious
+      for (int i = 0; i < key.length; i++) {
+        key[i] = (byte) 0xAB;
+      }
+      int n = 500;
+      for (int i = 0; i < n; i++) {
+        m.add(key, b("v" + i));
+      }
+      assertEquals(n, m.getAll(key).size(), "every value is retained");
+      assertEquals(1, m.size(), "one key");
+      // The 64-byte key is stored ONCE (in the head record), not n times (#136): bytesUsed must be
+      // far below the would-be-repeated n*(keyLen + key + value-record) size.
+      long ifKeyRepeated = (long) n * (4 + key.length + 4 + 4 + 8);
+      assertTrue(
+          m.bytesUsed() < ifKeyRepeated / 2,
+          "key-dedup: bytesUsed " + m.bytesUsed() + " should be well under " + ifKeyRepeated);
+    }
+  }
+
+  @Test
   void forEachScansEveryRecord(@TempDir Path dir) throws IOException {
     Map<String, String> seen = new HashMap<>();
     try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 1 << 16)) {

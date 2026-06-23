@@ -44,10 +44,12 @@ import java.util.Optional;
  *       {@code recPtr == 0} marks an empty slot; otherwise it is {@code recordOffset + 1} into
  *       {@code .dat}. Capacity is a power of two, fixed at creation (sized for the workload);
  *       linear probing resolves collisions.
- *   <li><b>{@code .dat}</b> — append-only records {@code keyLen(u32) ‖ key ‖ valLen(u32) ‖ value ‖
- *       nextPtr(u64)}. {@code nextPtr} chains earlier values for the <em>same</em> key (the
- *       multimap case); {@link #put} replaces (chain length 1), {@link #add} prepends (a value
- *       list).
+ *   <li><b>{@code .dat}</b> — append-only records. A <em>head</em> record {@code keyLen(u32) ‖ key
+ *       ‖ valLen(u32) ‖ value ‖ nextPtr(u64)} carries a key with its first value ({@link #put}
+ *       writes one; {@link #add} writes one for a key's first value). For a multimap, every
+ *       <em>further</em> value is a key-less {@code valLen ‖ value ‖ nextPtr} record chained off
+ *       the head — so the key is stored <b>once</b>, not per value (#136). {@code nextPtr} chains
+ *       them; {@link #put} replaces (chain length 1).
  * </ul>
  *
  * Both files are mapped at a fixed byte size at creation (a sparse file — only touched pages use
@@ -152,18 +154,29 @@ public final class OffHeapHashMap implements AutoCloseable {
 
   /**
    * Append {@code value} to {@code key}'s value list (the multi-valued / secondary-index case): a
-   * later {@link #getAll} returns every added value, most-recent first.
+   * later {@link #getAll} returns every added value.
+   *
+   * <p><b>Key-dedup (#136):</b> the key is stored <b>once</b>, in the head record (which also
+   * carries the first value, exactly like a {@link #put} record). Every subsequent value is a
+   * value-only record {@code valLen ‖ value ‖ nextPtr} prepended to the head's chain — the key is
+   * never repeated per value. So a key with N values costs one key + N values, not N×(key+value).
+   * Single-valued keys pay no overhead at all (their head record is identical to a put record).
    */
   public void add(byte[] key, byte[] value) {
     long slot = findSlot(key);
     long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
-    long prev = recPtr == 0 ? 0L : recPtr; // chain head = previous record offset+1 (0 = none)
-    long rec = append(key, value, prev);
     if (recPtr == 0) {
+      long head = append(key, value, 0L); // a head record: key + first value, no chain yet
+      tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
+      tbl.set(LONG_BE, slotOff(slot) + 8, head + 1);
       count++;
+    } else {
+      // Existing key: prepend a value-only record to the head's chain (O(1); the key is not
+      // restored).
+      long head = recPtr - 1;
+      long vrec = appendValueOnly(value, readNext(head));
+      setNext(head, vrec + 1);
     }
-    tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
-    tbl.set(LONG_BE, slotOff(slot) + 8, rec + 1);
   }
 
   /**
@@ -187,22 +200,30 @@ public final class OffHeapHashMap implements AutoCloseable {
     return probe(key) >= 0;
   }
 
-  /** Every value for {@code key} (most-recent first), or an empty list. */
+  /** Every value for {@code key}, or an empty list. */
   public List<byte[]> getAll(byte[] key) {
     long slot = probe(key);
     if (slot < 0) {
       return List.of();
     }
     List<byte[]> out = new ArrayList<>();
-    long rec = tbl.get(LONG_BE, slotOff(slot) + 8); // offset+1
-    while (rec != 0) {
-      out.add(readValue(rec - 1));
-      rec = readNext(rec - 1);
+    long head = tbl.get(LONG_BE, slotOff(slot) + 8) - 1;
+    out.add(readValue(head)); // the head record (key + first value)
+    long next = readNext(head); // then the value-only chain (#136)
+    while (next != 0) {
+      long voff = next - 1;
+      out.add(readValueOnly(voff));
+      next = readNextOnly(voff);
     }
     return out;
   }
 
-  /** Iterate every (key, value) record in insertion order — a full scan over {@code .dat}. */
+  /**
+   * Iterate every (key, value) record in insertion order — a full scan over {@code .dat}. Valid
+   * only when every key is single-valued (a {@link #put} map, or an {@link #add} map whose keys
+   * each got exactly one value): a key-deduped multimap (#136) has key-less value-only records this
+   * linear scan cannot attribute to a key — use {@link #forEachLive} / {@link #getAll} there.
+   */
   public void forEach(EntryConsumer consumer) {
     long off = DATA_BASE;
     while (off < dataEnd) {
@@ -244,9 +265,38 @@ public final class OffHeapHashMap implements AutoCloseable {
 
   // -------------------------------------------------------------------- internals
 
+  /**
+   * A head record {@code keyLen ‖ key ‖ valLen ‖ value ‖ nextPtr} (a put, or a key's first add).
+   */
   private long append(byte[] key, byte[] value, long nextPtr) {
     long rec = dataEnd;
     long need = 4L + key.length + 4L + value.length + 8L;
+    ensureCapacity(rec, need);
+    dat.set(INT_BE, rec, key.length);
+    MemorySegment.copy(key, 0, dat, ValueLayout.JAVA_BYTE, rec + 4, key.length);
+    long vOff = rec + 4 + key.length;
+    dat.set(INT_BE, vOff, value.length);
+    MemorySegment.copy(value, 0, dat, ValueLayout.JAVA_BYTE, vOff + 4, value.length);
+    dat.set(LONG_BE, vOff + 4 + value.length, nextPtr);
+    dataEnd = rec + need;
+    return rec;
+  }
+
+  /**
+   * A value-only chain record {@code valLen ‖ value ‖ nextPtr} (no key — see {@link #add}, #136).
+   */
+  private long appendValueOnly(byte[] value, long nextPtr) {
+    long rec = dataEnd;
+    long need = 4L + value.length + 8L;
+    ensureCapacity(rec, need);
+    dat.set(INT_BE, rec, value.length);
+    MemorySegment.copy(value, 0, dat, ValueLayout.JAVA_BYTE, rec + 4, value.length);
+    dat.set(LONG_BE, rec + 4 + value.length, nextPtr);
+    dataEnd = rec + need;
+    return rec;
+  }
+
+  private void ensureCapacity(long rec, long need) {
     if (rec + need > dat.byteSize()) {
       throw new StorageException(
           "off-heap map data full: need "
@@ -257,14 +307,6 @@ public final class OffHeapHashMap implements AutoCloseable {
               + dat.byteSize()
               + " bytes (re-create with a larger dataBytes)");
     }
-    dat.set(INT_BE, rec, key.length);
-    MemorySegment.copy(key, 0, dat, ValueLayout.JAVA_BYTE, rec + 4, key.length);
-    long vOff = rec + 4 + key.length;
-    dat.set(INT_BE, vOff, value.length);
-    MemorySegment.copy(value, 0, dat, ValueLayout.JAVA_BYTE, vOff + 4, value.length);
-    dat.set(LONG_BE, vOff + 4 + value.length, nextPtr);
-    dataEnd = rec + need;
-    return rec;
   }
 
   /** Find the slot for {@code key} (existing or the empty slot to insert into); never negative. */
@@ -328,6 +370,30 @@ public final class OffHeapHashMap implements AutoCloseable {
     long vOff = recOffset + 4 + keyLen;
     int valLen = dat.get(INT_BE, vOff);
     return dat.get(LONG_BE, vOff + 4 + valLen);
+  }
+
+  /** Read the value of a value-only chain record {@code valLen ‖ value ‖ nextPtr} (#136). */
+  private byte[] readValueOnly(long recOffset) {
+    int valLen = dat.get(INT_BE, recOffset);
+    byte[] val = new byte[valLen];
+    MemorySegment.copy(dat, ValueLayout.JAVA_BYTE, recOffset + 4, val, 0, valLen);
+    return val;
+  }
+
+  /** Read the {@code nextPtr} of a value-only chain record. */
+  private long readNextOnly(long recOffset) {
+    int valLen = dat.get(INT_BE, recOffset);
+    return dat.get(LONG_BE, recOffset + 4 + valLen);
+  }
+
+  /**
+   * Overwrite the {@code nextPtr} of a head record (key+value layout), to prepend a chain value.
+   */
+  private void setNext(long recOffset, long nextPtr) {
+    int keyLen = dat.get(INT_BE, recOffset);
+    long vOff = recOffset + 4 + keyLen;
+    int valLen = dat.get(INT_BE, vOff);
+    dat.set(LONG_BE, vOff + 4 + valLen, nextPtr);
   }
 
   private long slotOff(long slot) {
