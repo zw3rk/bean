@@ -209,9 +209,16 @@ pA <- ggplot() +
   ) +
   # on-chain fate chip in the reserved left lane
   geom_point(data = outc, aes(x = chip_x, y = row, colour = outcome), shape = 15, size = 2.7) +
+  # Seed one invisible (size-0) point per outcome level so EVERY category gets a coloured legend key
+  # even when this run's data contains none of it (e.g. no "orphaned"/"unknown"). drop=FALSE/limits
+  # alone is not enough: a level with no data row resolves its key colour to NA (bare text, no swatch).
+  # With a seeded row per level each key resolves to its own colour; override.aes restores key size.
+  geom_point(data = data.frame(outcome = factor(outcome_levels, levels = outcome_levels)),
+             aes(x = chip_x, y = 1, colour = outcome), shape = 15, size = 0, na.rm = TRUE) +
   scale_fill_manual(values = stage_colors, guide = "none") + # stage identity is in Panel B's donut
   scale_colour_manual(values = outcome_colors, breaks = outcome_levels, labels = outcome_labels,
                       name = "on-chain", drop = FALSE) +
+  guides(colour = guide_legend(override.aes = list(size = 3.2))) +
   scale_x_log10(
     limits = c(xlo, xmax_data * 1.4), breaks = x_breaks, labels = x_labels,
     expand = expansion(mult = c(0, 0.02)),
