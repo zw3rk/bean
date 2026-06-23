@@ -37,7 +37,8 @@ public sealed interface ConwayApplyTxErr
     permits ConwayApplyTxErr.BadInputsUtxo,
         ConwayApplyTxErr.FeeTooSmall,
         ConwayApplyTxErr.InputSetEmpty,
-        ConwayApplyTxErr.MaxTxSize {
+        ConwayApplyTxErr.MaxTxSize,
+        ConwayApplyTxErr.InvalidMetadata {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -81,4 +82,11 @@ public sealed interface ConwayApplyTxErr
    * allowed, supplied = the {@code measured} size.
    */
   record MaxTxSize(long measured, long max) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayUtxowPredFailure.InvalidMetadata} (UTXOW Sum 8, no args) — the transaction's
+   * auxiliary data (metadata) is structurally invalid. This sits at the UTXOW level (a sibling of
+   * {@code UtxoFailure}), not under the UTXO rule.
+   */
+  record InvalidMetadata() implements ConwayApplyTxErr {}
 }

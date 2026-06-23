@@ -305,6 +305,10 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3119, "The transaction exceeds the maximum permitted serialized size.", sizeData);
     }
+    if (decoded instanceof ConwayApplyTxErr.InvalidMetadata) {
+      return new JsonRpcError(
+          3108, "The transaction's metadata is structurally invalid."); // no data
+    }
     // Unclassified: bean cannot yet decode this ApplyTxErr variant into a typed Ogmios failure
     // (T1.9 — the long tail). Report the raw reason rather than a misleading typed code.
     String data = Json.obj().str("reportedRejection", HEX.formatHex(reason)).build();

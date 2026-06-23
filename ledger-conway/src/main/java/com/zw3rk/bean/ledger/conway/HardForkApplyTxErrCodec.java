@@ -113,14 +113,19 @@ public final class HardForkApplyTxErrCodec {
       if (r.readArrayHeader() < 1) {
         return Optional.empty(); // empty failure list
       }
-      r.readArrayHeader(); // ConwayLedgerPredFailure.ConwayUtxowFailure  [1, …]
+      r.readArrayHeader(); // ConwayLedgerPredFailure  [ledgerTag, …]
       if (r.readUInt() != 1) {
-        return Optional.empty();
+        return Optional.empty(); // only ConwayUtxowFailure (tag 1) is modelled
       }
-      r.readArrayHeader(); // ConwayUtxowPredFailure.UtxoFailure          [0, …]
-      if (r.readUInt() != 0) {
-        return Optional.empty();
+      long utxowLen = r.readArrayHeader(); // ConwayUtxowPredFailure  [utxowTag, …]
+      long utxowTag = r.readUInt();
+      if (utxowTag == 8 && utxowLen == 1) { // InvalidMetadata (UTXOW Sum 8, no args)
+        return Optional.of(new ConwayApplyTxErr.InvalidMetadata());
       }
+      if (utxowTag != 0) {
+        return Optional.empty(); // beyond UtxoFailure + InvalidMetadata: fall back (long tail)
+      }
+      // UtxoFailure (UTXOW Sum 0) → a specific ConwayUtxoPredFailure.
       long predLen = r.readArrayHeader(); // the specific ConwayUtxoPredFailure array
       long predTag = r.readUInt();
       if (predTag == 5 && predLen == 3) { // FeeTooSmallUTxO [5, minFee, suppliedFee]
@@ -191,6 +196,13 @@ public final class HardForkApplyTxErrCodec {
         beginConwayUtxoFailure(w);
         // MaxTxSizeUTxO (Sum 3) !> ToGroup (Mismatch) = [expected(max), supplied(measured)].
         w.writeArrayHeader(3).writeUInt(3).writeUInt(mx.max()).writeUInt(mx.measured());
+      }
+      case ConwayApplyTxErr.InvalidMetadata ignored -> {
+        // A UTXOW-level failure (sibling of UtxoFailure), no UtxoFailure wrapper, no args:
+        // ConwayLedgerPredFailure.ConwayUtxowFailure(1) →
+        // ConwayUtxowPredFailure.InvalidMetadata(8).
+        w.writeArrayHeader(2).writeUInt(1);
+        w.writeArrayHeader(1).writeUInt(8);
       }
     }
   }

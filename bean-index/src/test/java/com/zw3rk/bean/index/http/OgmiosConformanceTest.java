@@ -162,6 +162,12 @@ final class OgmiosConformanceTest {
   }
 
   @Test
+  void submitTransactionReject_invalidMetadata_conformsToSchema() {
+    // A UTXOW-level failure (not under UtxoFailure) → the typed Ogmios 3108 InvalidMetadata.
+    assertRejectConforms(HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.InvalidMetadata()));
+  }
+
+  @Test
   void queryLedgerStateUtxoByOutputReferences_conformsToSchema() {
     InMemoryIndex index = indexWithBlock();
     Match m = index.matchesByAddress(addrA).get(0); // the 1 ADA output
