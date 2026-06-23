@@ -114,9 +114,11 @@ canonical chain is a false-reject to investigate.
   - **stake-lottery branch** — **1 117** real preprod `d==0` blocks at epoch 296, σ from the
     snapshot's leadership distribution (RATIFY-cert-proven from-genesis), 0 issuers absent
     (`PreprodSnapshotLeadershipIT`).
-  The only remaining piece is the `0<d<1` exact-rational overlay split (the BFT-overlay
-  decentralisation-transition era — the lowest-value historical edge); the live soak below already
-  validates σ-leadership in *enforce* mode for the modern `d==0` chain.
+  The `0<d<1` exact-rational overlay split is now **also done** (#62): `isOverlaySlot` ports
+  cardano-ledger's `ceil(s·d)` step-up gate (exact BigInteger, per-epoch `d`) so a stake slot is
+  never misclassified as overlay across the decentralisation transition — unit-tested incl. the
+  asc-aligned-stake-slot bug-fix case. So #57 (the leadership-σ half) is complete end-to-end; the
+  live soak below additionally validates σ-leadership in *enforce* mode for the modern `d==0` chain.
 - **Remaining for a default-on flip (HE-A5):** the live enforce-mode soak (below) crossing ≥3
   boundaries, plus the operational decision to make `--enforce-validation` the default — owner-gated.
 
