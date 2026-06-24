@@ -46,6 +46,9 @@ public final class CompositeSettled implements SettledStore {
   public CompositeSettled(RawUtxoStore base, LsmUtxoStore overlay) {
     this.base = Objects.requireNonNull(base, "base");
     this.overlay = Objects.requireNonNull(overlay, "overlay");
+    // Keep tombstones that shadow a base value during oldest-level compaction (the base is the true
+    // bottom beneath the overlay) — else a spent base UTxO would be resurrected. See BaseFloor.
+    overlay.setBaseFloor((txId, ix) -> base.get(txId, ix).isPresent());
   }
 
   @Override

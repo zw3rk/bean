@@ -126,6 +126,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     this.maxHistory = maxHistory;
     this.flushEvery = flushEvery;
     this.pointFile = pointFile;
+    // Overlay-over-base: keep tombstones that shadow a base value during compaction — else a spent
+    // base UTxO is resurrected when its tombstone reaches the overlay's oldest level (the base, not
+    // that level, is the true bottom). See LsmUtxoStore.BaseFloor.
+    if (base != null) {
+      overlay.setBaseFloor((txId, ix) -> base.get(txId, ix).isPresent());
+    }
     this.settledPoint = basePoint;
     this.currentPoint = basePoint;
     if (pointFile != null && Files.isRegularFile(pointFile)) {

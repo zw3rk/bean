@@ -83,6 +83,31 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   private final AtomicReference<List<RunRef>> runs;
 
   private long nextRunSeq; // mutated only under the flush/compaction monitor
+
+  /**
+   * Optional guard for the overlay-over-base composition. When this store is the LSM <b>overlay</b>
+   * above an immutable snapshot base ({@code SnapshotUtxoLsm} / {@code CompositeSettled}), its
+   * "oldest level" is <i>not</i> the true bottom — the base sits beneath it. A tombstone for a key
+   * still present in that base must therefore NOT be dropped during oldest-level compaction, or the
+   * spent base UTxO would be resurrected. This predicate reports which keys still have a base
+   * value; their tombstones are kept. Null for a standalone store (drop all oldest-level
+   * tombstones, the normal LSM behaviour). Set once at wiring; read on the compaction thread.
+   */
+  private volatile BaseFloor baseFloor;
+
+  /**
+   * Reports whether {@code (txId, ix)} still has a value in the immutable base beneath the overlay.
+   */
+  @FunctionalInterface
+  public interface BaseFloor {
+    boolean shadowsBase(byte[] txId, long ix);
+  }
+
+  /** Wire the base-floor guard for the overlay-over-base composition; see {@link #baseFloor}. */
+  public void setBaseFloor(BaseFloor floor) {
+    this.baseFloor = floor;
+  }
+
   private volatile long highestFlushedSlot;
 
   private LsmUtxoStore(
@@ -469,7 +494,11 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     long maxSlot = segment.stream().mapToLong(RunRef::maxSlot).max().orElse(0);
 
     UtxoRun merged =
-        UtxoRun.build(dir, runName(nextRunSeq), mergeIterator(segment, dropTombstones), bitsPerKey);
+        UtxoRun.build(
+            dir,
+            runName(nextRunSeq),
+            mergeIterator(segment, dropTombstones, baseFloor),
+            bitsPerKey);
     nextRunSeq++;
     RunRef mergedRef = new RunRef(merged, level + 1, minSlot, maxSlot, merged.size());
 
@@ -491,7 +520,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * wins; shadowed entries are skipped; tombstones are emitted unless {@code dropTombstones}.
    */
   private static Iterator<UtxoRun.Entry> mergeIterator(
-      List<RunRef> segment, boolean dropTombstones) {
+      List<RunRef> segment, boolean dropTombstones, BaseFloor baseFloor) {
     return new Iterator<>() {
       final PriorityQueue<Cursor> pq =
           new PriorityQueue<>(
@@ -541,11 +570,13 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
               pq.add(shadowed);
             }
           }
-          if (dropTombstones && winner instanceof UtxoLookup.Tombstone) {
-            continue; // nothing older to shadow — drop the tombstone
-          }
           byte[] txId = UtxoRun.txIdOf(key);
           long ix = UtxoRun.ixOf(key);
+          if (dropTombstones
+              && winner instanceof UtxoLookup.Tombstone
+              && (baseFloor == null || !baseFloor.shadowsBase(txId, ix))) {
+            continue; // oldest level and no base value beneath — drop the tombstone
+          }
           nextEntry =
               winner instanceof UtxoLookup.Present p
                   ? UtxoRun.Entry.of(txId, ix, p.value())
