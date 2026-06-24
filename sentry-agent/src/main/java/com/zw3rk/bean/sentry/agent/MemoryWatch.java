@@ -90,12 +90,21 @@ public final class MemoryWatch {
         },
         null,
         null);
-    // The heap threshold above only catches a HEAP OOM. On a small container the more likely OOM is
-    // RSS breaching the cgroup limit (off-heap: metaspace/threads/native/direct) → a silent kernel
-    // OOM-kill with NO heap pressure. Poll RSS vs the cgroup limit to catch that precursor too.
-    long cgroupMax = cgroupMemoryLimitBytes();
-    if (cgroupMax > 0) {
-      Thread.ofVirtual().name("sentry-rss-watch").start(() -> rssWatchLoop(cgroupMax));
+    // The heap threshold above only catches a HEAP OOM. On a small box the more likely OOM is RSS
+    // breaching the memory limit (off-heap: metaspace/threads/native/direct) → a silent kernel
+    // OOM-kill with NO heap pressure. Poll RSS vs the limit to catch that precursor too.
+    //
+    // The limit is the cgroup memory.max where present, but on a fly.io Firecracker **microVM** the
+    // in-guest cgroup is unconstrained (memory.max = "max"): the RAM cap lives at the hypervisor,
+    // so
+    // the guest only sees it as /proc/meminfo MemTotal. Without the fallback the watcher never
+    // armed
+    // there — exactly the blind kernel-OOM we saw on iad (no NMT dump before exit 137). Fall back
+    // to
+    // MemTotal so the on-pressure NMT/histogram dump fires before the wall on a microVM too.
+    long limit = effectiveMemoryLimitBytes();
+    if (limit > 0) {
+      Thread.ofVirtual().name("sentry-rss-watch").start(() -> rssWatchLoop(limit));
     }
   }
 
@@ -223,6 +232,43 @@ public final class MemoryWatch {
       return v2;
     }
     return parseCgroupMax(readFile("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
+  }
+
+  /**
+   * The memory ceiling the RSS watcher polls against: the cgroup limit if one is set, else (a fly
+   * Firecracker microVM, where the guest cgroup is unconstrained) the VM's {@code /proc/meminfo}
+   * MemTotal. {@code -1} only if neither is knowable.
+   */
+  static long effectiveMemoryLimitBytes() {
+    return pickLimit(cgroupMemoryLimitBytes(), memTotalBytes());
+  }
+
+  /** The cgroup limit when set (&gt; 0), otherwise the host/VM MemTotal — pure, for tests. */
+  static long pickLimit(long cgroupBytes, long memTotalBytes) {
+    return cgroupBytes > 0 ? cgroupBytes : memTotalBytes;
+  }
+
+  /** Total RAM the kernel reports in {@code /proc/meminfo}, in bytes; {@code -1} if absent. */
+  static long memTotalBytes() {
+    long kb = parseMemTotalKb(readFile("/proc/meminfo"));
+    return kb > 0 ? kb << 10 : -1;
+  }
+
+  /** Parse {@code MemTotal} (kB) from {@code /proc/meminfo} content; {@code -1} if absent. */
+  static long parseMemTotalKb(String meminfo) {
+    for (String line : meminfo.split("\n")) {
+      if (line.startsWith("MemTotal:")) {
+        String[] parts = line.trim().split("\\s+");
+        if (parts.length >= 2) {
+          try {
+            return Long.parseLong(parts[1]);
+          } catch (NumberFormatException ignore) {
+            return -1;
+          }
+        }
+      }
+    }
+    return -1;
   }
 
   /** Parse a cgroup limit file: {@code "max"} (unlimited) or a huge sentinel ⇒ {@code -1}. */

@@ -76,4 +76,26 @@ final class MemoryWatchTest {
     assertEquals(-1L, MemoryWatch.parseCgroupMax("9223372036854771712")); // v1 sentinel
     assertEquals(-1L, MemoryWatch.parseCgroupMax(""));
   }
+
+  @Test
+  void parsesMemTotalFromMeminfo() {
+    String meminfo = "MemTotal:         251234 kB\nMemFree:  100000 kB\nMemAvailable: 120000 kB\n";
+    assertEquals(251234L, MemoryWatch.parseMemTotalKb(meminfo));
+  }
+
+  @Test
+  void parseMemTotalReturnsMinusOneWhenAbsent() {
+    assertEquals(-1L, MemoryWatch.parseMemTotalKb("MemFree:  100000 kB\n"));
+  }
+
+  @Test
+  void pickLimitPrefersCgroupButFallsBackToMemTotalOnAMicroVm() {
+    // Container: a real cgroup limit wins.
+    assertEquals(268435456L, MemoryWatch.pickLimit(268435456L, 999_999_999L));
+    // fly Firecracker microVM: cgroup unconstrained (-1) ⇒ fall back to the VM's MemTotal, so the
+    // RSS-pressure watcher still arms (it never did before — the blind kernel-OOM on iad).
+    assertEquals(257_286_144L, MemoryWatch.pickLimit(-1L, 257_286_144L));
+    // Neither knowable ⇒ -1 (watcher stays off rather than poll against a bogus ceiling).
+    assertEquals(-1L, MemoryWatch.pickLimit(-1L, -1L));
+  }
 }

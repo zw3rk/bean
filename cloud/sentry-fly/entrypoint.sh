@@ -54,10 +54,21 @@ fi
 # Native-RSS fix (RCA 2026-06-24): MALLOC_ARENA_MAX=1 stops glibc spinning up per-thread malloc arenas
 # that inflate native RSS on this 256 MB box — free + safe, the classic glibc-in-a-small-container fix.
 export MALLOC_ARENA_MAX=1
-# Right-size to fit 256 with headroom: heap 40→30% (peak heap ~63/100 MiB, so plenty), and cap direct
-# buffers (was uncapped → ~heap default). Metaspace/code stay 96/32 until an NMT dump sizes a cut.
-JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -XX:MaxRAMPercentage=30.0 -XX:MaxMetaspaceSize=96m \
- -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
+# Root cause (RCA 2026-06-24, iad exit 137 oom_killed): fly runs us in a Firecracker **microVM** with
+# NO cgroup memory limit, so -XX:+UseContainerSupport can't see the RAM cap and sizes the heap (and
+# every %-based ergonomic) off a mis-detected number — heap came out ~100 MiB on a 256 MB box, so
+# heap+metaspace+code+direct+threads+native oversubscribed the VM and the kernel OOM-killed us with NO
+# warning. Pin MaxRAM to the VM's REAL RAM (/proc/meminfo MemTotal) so MaxRAMPercentage is taken
+# against the true ceiling; self-sizes across 256↔512 MB. (Paired with MemoryWatch's MemTotal
+# fallback, which now arms the RSS-pressure NMT dump on a microVM too — we were blind before.)
+MEM_KB=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null || true)
+MAXRAM=""
+[ -n "$MEM_KB" ] && MAXRAM="-XX:MaxRAM=${MEM_KB}k"
+
+# Right-size to fit the VM with headroom: heap 30% of the (now correct) MaxRAM, and cap direct buffers
+# (was uncapped → ~heap default). Metaspace/code stay 96/32 until an NMT dump sizes a cut.
+JVM="-XX:+UseContainerSupport ${MAXRAM} -XX:+UseSerialGC -XX:MaxRAMPercentage=30.0 \
+ -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
 export SENTRY_AGENT_OPTS="$JVM \
