@@ -64,6 +64,37 @@ final class CoinUtxoMapTest {
   }
 
   @Test
+  void scaleFillKeepsTheDataOffHeap() {
+    // ADR-0010 Stage 5 / from-genesis to-tip-at-scale, SYNTHESIZED (CLAUDE.md "synthesize soaks —
+    // don't default to wall-clock"): filling the live-coin table to a multi-hundred-MB size keeps
+    // the data OFF the JVM heap. The old long[] backing would have grown the heap by the same
+    // amount and OOM'd a small -Xmx; here the JVM heap barely moves while the off-heap segment
+    // scales. (The live full-mainnet from-genesis run is the non-synthesizable residue.)
+    int n = 2_000_000;
+    Runtime rt = Runtime.getRuntime();
+    System.gc();
+    long heapBefore = rt.totalMemory() - rt.freeMemory();
+    CoinUtxoMap m = new CoinUtxoMap(n);
+    byte[] t = new byte[32];
+    for (int i = 0; i < n; i++) {
+      t[0] = (byte) i;
+      t[1] = (byte) (i >>> 8);
+      t[2] = (byte) (i >>> 16);
+      t[3] = (byte) (i >>> 24); // distinct 32-byte ids (first 4 bytes = i, rest 0)
+      m.put(t, 0, i + 1L);
+    }
+    assertEquals(n, m.size());
+    long offHeap = m.offHeapBytes();
+    assertTrue(
+        offHeap > (long) n * 40, n + " entries occupy ~" + (offHeap >> 20) + " MiB off-heap");
+    System.gc();
+    long heapDelta = (rt.totalMemory() - rt.freeMemory()) - heapBefore;
+    assertTrue(
+        heapDelta < offHeap / 2,
+        "JVM heap grew ~" + (heapDelta >> 20) + " MiB vs ~" + (offHeap >> 20) + " MiB off-heap");
+  }
+
+  @Test
   void updateOverwritesCoin() {
     CoinUtxoMap m = new CoinUtxoMap(8);
     byte[] a = txid(2);
