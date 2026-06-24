@@ -479,6 +479,93 @@ final class DijkstraTxTest {
   }
 
   @Test
+  void decodesGoldenSubTransaction() {
+    // The golden's parent carries one sub_transaction (body key 23). It must now decode through the
+    // typed SubTransaction path (increment 3): the sub_transaction_body is the strict subset
+    // (no fee, no collateral, no nesting) and carries required_top_level_guards (key 24), which the
+    // top-level body never has — the reused DijkstraTx.decodeBody owns key 24 too. Its
+    // direct_deposits/account_balance_intervals (keys 25/26) are preserved (validation of them is a
+    // later increment), so the DECODE reaches deeper than the former assert-absent.
+    byte[] tx = resource("/golden/dijkstra-tx.cbor");
+    DijkstraTransaction body = DijkstraTx.decodeTransaction(tx).body();
+    assertTrue(body.subTransactionsDecoded().isPresent(), "golden carries sub_transactions");
+    var subs = body.subTransactionsDecoded().get();
+    assertEquals(1, subs.size(), "golden has exactly one sub_transaction");
+    SubTransaction sub = subs.get(0);
+    // the sub-tx body is the strict subset: inputs (0) present, NO fee (key 2 absent -> fee 0).
+    assertEquals(0, sub.body().fee(), "a sub_transaction_body carries no fee");
+    assertTrue(
+        sub.body().requiredTopLevelGuards().isPresent(),
+        "the golden's sub-tx carries required_top_level_guards (key 24)");
+    // the sub-tx's body id is Blake2b-256 of its OWN sub_transaction_body bytes.
+    assertArrayEquals(Blake2b.hash256(sub.rawBody()), sub.body().txId());
+  }
+
+  @Test
+  void rejectsSubTransactionBodyCarryingFee() {
+    // A sub_transaction_body is a strict subset that NEVER carries a fee (key 2) — the fee is the
+    // parent's, accounted at the aggregate. A sub-tx body with a fee is rejected at decode so bean
+    // never admits a hierarchy the Dijkstra network rejects.
+    byte[] subBodyWithFee =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(1)
+            .writeArrayHeader(0) // outputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee — FORBIDDEN in a sub_transaction_body
+            .toByteArray();
+    byte[] subTx =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeEncoded(subBodyWithFee)
+            .writeMapHeader(0)
+            .writeNull()
+            .toByteArray();
+    byte[] subTxSet =
+        new CborWriter().writeTag(258).writeArrayHeader(1).writeEncoded(subTx).toByteArray();
+    assertThrows(IllegalStateException.class, () -> SubTransaction.decodeOrderedSet(subTxSet));
+  }
+
+  @Test
+  void rejectsNestedSubTransaction() {
+    // A sub_transaction_body must NOT carry nested sub_transactions (key 23) — the CDDL forbids
+    // nesting. Reject it at decode.
+    byte[] innerSubTx =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeArrayHeader(0) // a minimal inner sub_transaction_body {0: []}
+            .writeMapHeader(0)
+            .writeNull()
+            .toByteArray();
+    byte[] nestedSubBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(1)
+            .writeArrayHeader(0) // outputs
+            .writeUInt(23) // nested sub_transactions — FORBIDDEN
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeEncoded(innerSubTx)
+            .toByteArray();
+    byte[] subTx =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeEncoded(nestedSubBody)
+            .writeMapHeader(0)
+            .writeNull()
+            .toByteArray();
+    byte[] subTxSet =
+        new CborWriter().writeTag(258).writeArrayHeader(1).writeEncoded(subTx).toByteArray();
+    assertThrows(IllegalStateException.class, () -> SubTransaction.decodeOrderedSet(subTxSet));
+  }
+
+  @Test
   void rejectsFourElementTransaction() {
     // A 4-element [body, wits, bool, aux] is the CONWAY form (with is_valid). A Dijkstra standalone
     // tx is strictly 3-element; the is_valid moved to block level. Reject the Conway shape so the

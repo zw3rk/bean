@@ -33,11 +33,19 @@ import java.util.Optional;
  *       Conway {@link Transaction}'s own id is computed over a Conway-only re-projection of the
  *       body (with the Dijkstra keys stripped) and is therefore <b>not</b> authoritative; always
  *       read {@link #txId()} here;
- *   <li>the four new body keys, preserved as raw CBOR so the validator increment can interpret them
+ *   <li>the new body keys, preserved as raw CBOR so the validator increment can interpret them
  *       without re-decoding the whole body: {@code guards} (key 14), {@code subTransactions} (key
- *       23), {@code directDeposits} (key 25), {@code accountBalanceIntervals} (key 26). Each is
- *       {@link Optional#empty()} when the body omits that key.
+ *       23), {@code requiredTopLevelGuards} (key 24 — only present in a {@code
+ *       sub_transaction_body}), {@code directDeposits} (key 25), {@code accountBalanceIntervals}
+ *       (key 26). Each is {@link Optional#empty()} when the body omits that key.
  * </ul>
+ *
+ * <p>This record is shared by the top-level {@code transaction_body} and the {@code
+ * sub_transaction_body} of a sub-transaction (key 23). The sub-tx body is a strict subset that
+ * never carries a fee (key 2), collateral (keys 13/16/17) or nested sub-transactions (key 23), but
+ * may carry {@code required_top_level_guards} (key 24), which the top-level body never has. The
+ * {@code conway.fee()} of a sub-tx body is therefore always 0 (the single fee is the parent's,
+ * accounted at the aggregate — see {@link DijkstraLedgerValidator}).
  *
  * <p>The {@code byte[]} fields are defensively copied in the compact constructor; the generated
  * accessors return the internal arrays, which callers must treat as read-only.
@@ -47,6 +55,7 @@ public record DijkstraTransaction(
     Transaction conway,
     Optional<byte[]> guards,
     Optional<byte[]> subTransactions,
+    Optional<byte[]> requiredTopLevelGuards,
     Optional<byte[]> directDeposits,
     Optional<byte[]> accountBalanceIntervals) {
 
@@ -55,6 +64,7 @@ public record DijkstraTransaction(
     txId = txId.clone();
     guards = guards.map(byte[]::clone);
     subTransactions = subTransactions.map(byte[]::clone);
+    requiredTopLevelGuards = requiredTopLevelGuards.map(byte[]::clone);
     directDeposits = directDeposits.map(byte[]::clone);
     accountBalanceIntervals = accountBalanceIntervals.map(byte[]::clone);
   }
@@ -105,5 +115,18 @@ public record DijkstraTransaction(
    */
   public Optional<DijkstraGuards> guardsDecoded() {
     return guards.map(DijkstraGuards::decode);
+  }
+
+  /**
+   * The typed {@code sub_transactions} (body key 23), decoded from the preserved raw CBOR — {@link
+   * Optional#empty()} when the body carries none. Each element is a {@link SubTransaction} (its own
+   * {@code sub_transaction_body} + witness set), decoded on demand. The list preserves wire order
+   * and is non-empty when present (the CDDL {@code nonempty_oset}). The validator folds each
+   * sub-tx's consumed/produced value into the parent's aggregate and phase-1-checks each level (see
+   * {@link DijkstraLedgerValidator}). Decoded on demand (the body's id is over the raw bytes, never
+   * this).
+   */
+  public Optional<List<SubTransaction>> subTransactionsDecoded() {
+    return subTransactions.map(SubTransaction::decodeOrderedSet);
   }
 }
