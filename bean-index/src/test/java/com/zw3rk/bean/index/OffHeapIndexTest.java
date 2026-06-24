@@ -140,17 +140,16 @@ final class OffHeapIndexTest {
   }
 
   @Test
-  void tablesStaySmallUntilKeysArriveRatherThanPreallocatingTheHint(@TempDir Path dir)
-      throws IOException {
-    // Regression (#145): the tables GROW on demand, so an index sized (hint) for 10M outputs but
-    // fed
-    // only tens of thousands keeps its tables grown for the ACTUAL keys — never a 10M-slot (~256 MB
-    // each) pre-allocation. That dense growth is the whole point: a hash table is probed at random,
-    // so pre-sizing it for the final count scatters the early keys across a multi-GB table and
-    // page-faults on every probe. Growing from small keeps the fold's working set proportional to
-    // progress.
-    int n = 60_000;
-    try (OffHeapIndex off = new OffHeapIndex(dir, 10_000_000)) {
+  void lsmFlushAndCompactionMatchTheOnHeapIndex(@TempDir Path dir) throws IOException {
+    // ADR-0025 (replaces the #145 hash-table sizing test — the LSM backing has no probed table, so
+    // that "don't scatter early keys" concern is structurally gone). A tiny flush budget spills
+    // each
+    // map to many on-disk runs (the real mainnet path), so this exercises read-across-runs AND
+    // compaction through the differential oracle: every query must match the on-heap index, both
+    // before compaction (memtable + many runs) and after (each map a single run).
+    InMemoryIndex heap = new InMemoryIndex();
+    try (OffHeapIndex off = new OffHeapIndex(dir, 32 * 1024, 10)) { // 32 KB budget ⇒ many runs
+      int n = 2000;
       for (int i = 0; i < n; i++) {
         byte[] txId = new byte[32];
         txId[0] = (byte) i;
@@ -158,28 +157,23 @@ final class OffHeapIndexTest {
         txId[2] = (byte) (i >>> 16);
         byte[] addr = new byte[29];
         addr[0] = 0x61;
-        addr[1] = (byte) i;
-        addr[2] = (byte) (i >>> 8);
+        addr[1] = (byte) (i % 50); // 50 addresses ⇒ byAddress is a real multimap spread over runs
         Transaction.Output out =
             new Transaction.Output(
                 addr,
                 new Transaction.Value(
                     1_000L + i, com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY));
         Transaction t = new Transaction(txId, List.of(), List.of(out), 0L);
-        off.apply(new IngestBlock(new IndexPoint(1000L + i, txId), i, List.of(btx(t, true))));
+        IngestBlock blk =
+            new IngestBlock(new IndexPoint(1000L + i, txId), i, List.of(btx(t, true)));
+        heap.apply(blk);
+        off.apply(blk);
       }
-      // A 10M-slot pre-allocation is ~256 MB per table; grown for 60k keys each table is a few MB.
-      for (String map : List.of("matches", "byAddress", "byCreatingTx", "txById")) {
-        long sz = tableSize(dir, map);
-        assertTrue(
-            sz < 16L << 20, map + " grew dense for the keys, not pre-allocated to 10M: " + sz);
-      }
-      assertEquals(n, off.allMatches().size(), "every output is still indexed after the grows");
+      assertSameIndex(heap, off); // reads gather across the memtable + many runs
+      off.compact();
+      assertSameIndex(heap, off); // each map is now a single run
+      assertEquals(n, off.allMatches().size());
     }
-  }
-
-  private static long tableSize(Path dir, String map) throws IOException {
-    return java.nio.file.Files.size(dir.resolve(map).resolve("map.tbl"));
   }
 
   // -------------------------------------------------------------------- helpers

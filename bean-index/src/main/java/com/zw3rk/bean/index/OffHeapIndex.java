@@ -25,7 +25,8 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
-import com.zw3rk.bean.storage.OffHeapHashMap;
+import com.zw3rk.bean.storage.LsmSortedStore;
+import com.zw3rk.bean.storage.MergePolicy;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -37,13 +38,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BinaryOperator;
 
 /**
  * A <b>forward-only, off-heap</b> projection of the chain — the genesis-scale backing for the
  * {@code --from-genesis} fold (ADR-0006, the off-heap footprint goal; #115). It mirrors {@link
  * InMemoryIndex}'s projection exactly (a {@code MultiEraBlockDecoderTest}-style differential test
  * pins the equivalence) but holds every match + secondary index + side table in mutable
- * memory-mapped {@link OffHeapHashMap}s, so the Java heap does <b>not</b> grow with the chain: a
+ * memory-mapped {@link LsmSortedStore}s, so the Java heap does <b>not</b> grow with the chain: a
  * whole-history fold of mainnet survives in bounded heap, the OS paging the (sparse) map files.
  *
  * <p>Scope: <b>forward apply only</b> — the from-genesis backfill folds settled blocks, which are
@@ -56,69 +58,90 @@ import java.util.OptionalLong;
 public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   // The match set + its secondary indexes + side tables, each a mutable mmap'd map.
-  private final OffHeapHashMap matches; // refKey -> MatchCodec(create-only match) — never rewritten
-  private final OffHeapHashMap
+  private final LsmSortedStore matches; // refKey -> MatchCodec(create-only match) — never rewritten
+  private final LsmSortedStore
       spentAt; // refKey -> MatchCodec.encodeSpend(spend) — the spend-side store (#130)
-  private final OffHeapHashMap byAddress; // address -> refKey* (multimap)
-  private final OffHeapHashMap byPaymentCred; // credKey -> refKey*
-  private final OffHeapHashMap byStakeCred; // credKey -> refKey*
-  private final OffHeapHashMap byAsset; // assetKey -> refKey*
-  private final OffHeapHashMap byPolicy; // policy -> refKey*
-  private final OffHeapHashMap byCreatingTx; // txId -> refKey*
-  private final OffHeapHashMap bySpendingTx; // txId -> refKey*
-  private final OffHeapHashMap txById; // txId -> TxRecord
-  private final OffHeapHashMap datumByHash; // hash -> datum bytes
-  private final OffHeapHashMap scriptByHash; // hash -> ScriptEntry
-  private final OffHeapHashMap metadataBySlot; // slot -> MetadataEntry* (multimap)
-  private final OffHeapHashMap assetSupply; // assetKey -> BigInteger
-  private final OffHeapHashMap assetFirstMint; // assetKey -> slot (u64)
-  private final List<OffHeapHashMap> all = new ArrayList<>();
+  private final LsmSortedStore byAddress; // address -> refKey* (multimap)
+  private final LsmSortedStore byPaymentCred; // credKey -> refKey*
+  private final LsmSortedStore byStakeCred; // credKey -> refKey*
+  private final LsmSortedStore byAsset; // assetKey -> refKey*
+  private final LsmSortedStore byPolicy; // policy -> refKey*
+  private final LsmSortedStore byCreatingTx; // txId -> refKey*
+  private final LsmSortedStore bySpendingTx; // txId -> refKey*
+  private final LsmSortedStore txById; // txId -> TxRecord
+  private final LsmSortedStore datumByHash; // hash -> datum bytes
+  private final LsmSortedStore scriptByHash; // hash -> ScriptEntry
+  private final LsmSortedStore metadataBySlot; // slot -> MetadataEntry* (multimap)
+  private final LsmSortedStore assetSupply; // assetKey -> BigInteger
+  private final LsmSortedStore assetFirstMint; // assetKey -> slot (u64)
+  private final List<LsmSortedStore> all = new ArrayList<>();
 
   private IndexPoint tip; // null == origin
 
-  // Both the hash tables (#145) and the record arenas (ADR-0024) grow on demand, so every map seeds
-  // from these small sizes and grows from there — nothing is sized up front. The table is probed at
-  // random, so growing it dense (from small) keeps the from-genesis fold's working set proportional
-  // to progress (fits RAM ⇒ CPU-bound) instead of scattering early keys across a final-size table.
-  // The .dat is append-only, so it grows by a cheap remap (no rehash, no data move) — see ADR-0024.
-  private static final long INIT_SLOTS = 1 << 16; // initial table slots (doubles + rehashes)
-  private static final long INIT_DATA = 1 << 20; // initial record-arena bytes (grows by remap)
+  // The LSM backing (ADR-0025): each map buffers writes in a memtable and flushes a SEQUENTIAL run
+  // once it reaches this budget — so the from-genesis fold writes sequentially (no random faults ≫
+  // RAM, no rehashes) and the runs live on the big HDD. 128 MB × 15 maps ≈ 2 GB of memtables.
+  private static final long DEFAULT_FLUSH_BUDGET = 128L << 20;
+  private static final int BLOOM_BITS = 10;
 
-  /**
-   * Create a fully self-sizing off-heap index under {@code dir}: both the hash tables and the
-   * record arenas grow on demand (#145, ADR-0024), so nothing needs to be sized up front.
-   */
+  // assetSupply accumulates a signed BigInteger total; assetFirstMint keeps the earliest slot. As
+  // merge operators these let the fold WRITE-ONLY — the combine finishes at compaction / query
+  // time,
+  // so the one read-modify-write the hash index still had (assetSupply.get) is gone (ADR-0025).
+  private static final BinaryOperator<byte[]> SUM_SUPPLY =
+      (a, b) -> new BigInteger(a).add(new BigInteger(b)).toByteArray();
+  private static final BinaryOperator<byte[]> MIN_SLOT =
+      (a, b) -> readLong(a, 0) <= readLong(b, 0) ? a : b;
+
+  private final long flushBudget;
+  private final int bloomBits;
+
+  /** Create a fully self-sizing LSM-backed off-heap index under {@code dir} (ADR-0025). */
   public OffHeapIndex(Path dir) throws IOException {
-    this.matches = open(dir, "matches");
-    this.spentAt = open(dir, "spentAt");
-    this.byAddress = open(dir, "byAddress");
-    this.byPaymentCred = open(dir, "byPaymentCred");
-    this.byStakeCred = open(dir, "byStakeCred");
-    this.byAsset = open(dir, "byAsset");
-    this.byPolicy = open(dir, "byPolicy");
-    this.byCreatingTx = open(dir, "byCreatingTx");
-    this.bySpendingTx = open(dir, "bySpendingTx");
-    this.txById = open(dir, "txById");
-    this.datumByHash = open(dir, "datumByHash");
-    this.scriptByHash = open(dir, "scriptByHash");
-    this.metadataBySlot = open(dir, "metadataBySlot");
-    this.assetSupply = open(dir, "assetSupply");
-    this.assetFirstMint = open(dir, "assetFirstMint");
+    this(dir, DEFAULT_FLUSH_BUDGET, BLOOM_BITS);
   }
 
   /**
-   * Legacy constructor. {@code expectedMatches} is no longer needed — both the tables and the
-   * record arenas grow on demand (#145, ADR-0024) — and is ignored. Prefer {@link
-   * #OffHeapIndex(Path)}.
+   * Legacy constructor. {@code expectedMatches} is no longer needed (the LSM self-sizes) and is
+   * ignored. Prefer {@link #OffHeapIndex(Path)}.
    */
   public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
-    this(dir);
+    this(dir, DEFAULT_FLUSH_BUDGET, BLOOM_BITS);
   }
 
-  private OffHeapHashMap open(Path dir, String name) throws IOException {
-    OffHeapHashMap map = OffHeapHashMap.create(dir.resolve(name), INIT_SLOTS, INIT_DATA);
+  /** LSM-backed index with an explicit per-map flush budget + bloom bits (tuning / tests). */
+  public OffHeapIndex(Path dir, long flushBudgetBytes, int bloomBitsPerKey) throws IOException {
+    this.flushBudget = flushBudgetBytes;
+    this.bloomBits = bloomBitsPerKey;
+    this.matches = open(dir, "matches", new MergePolicy.KeepFirst());
+    this.spentAt = open(dir, "spentAt", new MergePolicy.KeepFirst());
+    this.byAddress = open(dir, "byAddress", new MergePolicy.KeepAll());
+    this.byPaymentCred = open(dir, "byPaymentCred", new MergePolicy.KeepAll());
+    this.byStakeCred = open(dir, "byStakeCred", new MergePolicy.KeepAll());
+    this.byAsset = open(dir, "byAsset", new MergePolicy.KeepAll());
+    this.byPolicy = open(dir, "byPolicy", new MergePolicy.KeepAll());
+    this.byCreatingTx = open(dir, "byCreatingTx", new MergePolicy.KeepAll());
+    this.bySpendingTx = open(dir, "bySpendingTx", new MergePolicy.KeepAll());
+    this.txById = open(dir, "txById", new MergePolicy.KeepFirst());
+    this.datumByHash = open(dir, "datumByHash", new MergePolicy.KeepFirst());
+    this.scriptByHash = open(dir, "scriptByHash", new MergePolicy.KeepFirst());
+    this.metadataBySlot = open(dir, "metadataBySlot", new MergePolicy.KeepAll());
+    this.assetSupply = open(dir, "assetSupply", new MergePolicy.Accumulate(SUM_SUPPLY));
+    this.assetFirstMint = open(dir, "assetFirstMint", new MergePolicy.Accumulate(MIN_SLOT));
+  }
+
+  private LsmSortedStore open(Path dir, String name, MergePolicy policy) throws IOException {
+    LsmSortedStore map =
+        LsmSortedStore.create(dir.resolve(name), name, policy, flushBudget, bloomBits);
     all.add(map);
     return map;
+  }
+
+  /** Compact every map to a single run — call after the backfill for fast serving (ADR-0025). */
+  public void compact() throws IOException {
+    for (LsmSortedStore m : all) {
+      m.compact();
+    }
   }
 
   // ================================ ingest ======================================================
@@ -245,10 +268,9 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   private void applyMint(AssetId asset, BigInteger qty, long slot) {
     byte[] key = assetKey(asset);
-    BigInteger before = assetSupply.get(key).map(BigInteger::new).orElse(BigInteger.ZERO);
-    assetSupply.put(key, before.add(qty).toByteArray());
-    if (qty.signum() > 0 && !assetFirstMint.containsKey(key)) {
-      assetFirstMint.put(key, slotKey(slot));
+    assetSupply.merge(key, qty.toByteArray()); // SUM — folds in; no read-modify-write (ADR-0025)
+    if (qty.signum() > 0) {
+      assetFirstMint.merge(key, slotKey(slot)); // MIN — keeps the earliest mint slot
     }
   }
 
@@ -274,15 +296,13 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   }
 
   private void putDatum(byte[] hash, byte[] datum) {
-    if (!datumByHash.containsKey(hash)) {
-      datumByHash.put(hash, datum);
-    }
+    // No containsKey guard: a repeated hash carries the same datum and KeepFirst dedups at
+    // compaction, so this stays a write — no read-modify-write that would page-fault (ADR-0025).
+    datumByHash.put(hash, datum);
   }
 
   private void putScript(byte[] hash, ScriptEntry entry) {
-    if (!scriptByHash.containsKey(hash)) {
-      scriptByHash.put(hash, encodeScript(entry));
-    }
+    scriptByHash.put(hash, encodeScript(entry));
   }
 
   private static String plutusLang(WitnessSet.PlutusScript s) {
@@ -379,7 +399,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   /** Every match (a full scan over the matches map), for snapshots / oracle cross-checks. */
   public List<Match> allMatches() {
     List<Match> out = new ArrayList<>();
-    matches.forEachLive((k, v) -> out.add(decodeMatch(k, v)));
+    matches.forEach((k, v) -> out.add(decodeMatch(k, v)));
     return out;
   }
 
@@ -414,19 +434,20 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
         secs,
         txById.size(),
         txById.bytesUsed(),
-        datumByHash.size(),
-        scriptByHash.size(),
-        metadataBySlot.size(),
-        assetSupply.size());
+        datumByHash.distinctKeyCount(), // a datum hash may recur across flushes ⇒ count distinct
+        scriptByHash.distinctKeyCount(),
+        metadataBySlot.distinctKeyCount(), // a multimap (slot → metadata*)
+        assetSupply.distinctKeyCount()); // accumulator partials span runs ⇒ count distinct assets
   }
 
-  private static IndexMemoryReport.Secondary offSecondary(String name, OffHeapHashMap m) {
-    return new IndexMemoryReport.Secondary(name, m.size(), 0, m.bytesUsed());
+  private static IndexMemoryReport.Secondary offSecondary(String name, LsmSortedStore m) {
+    // keys = distinct keys (a multimap key has many value records); refs = total value records.
+    return new IndexMemoryReport.Secondary(name, m.distinctKeyCount(), m.size(), m.bytesUsed());
   }
 
   @Override
   public void close() {
-    for (OffHeapHashMap m : all) {
+    for (LsmSortedStore m : all) {
       m.close();
     }
   }

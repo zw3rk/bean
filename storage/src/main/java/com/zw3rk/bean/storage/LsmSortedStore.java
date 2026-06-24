@@ -18,13 +18,16 @@ package com.zw3rk.bean.storage;
 
 import com.zw3rk.bean.storage.SortedRun.Entry;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 
 /**
@@ -94,20 +97,24 @@ public final class LsmSortedStore implements AutoCloseable {
 
   // ------------------------------------------------------------------ writes
 
+  // Writes are drop-in for OffHeapHashMap (no checked exception): they only touch the in-RAM
+  // memtable; the occasional flush's IOException surfaces as an UncheckedIOException (a disk error
+  // mid-fold is fatal anyway).
+
   /** Unique-KV write: replace any value for {@code key}. */
-  public void put(byte[] key, byte[] value) throws IOException {
+  public void put(byte[] key, byte[] value) {
     memtable.put(key, value);
     maybeFlush();
   }
 
   /** Multimap write: append {@code value} to {@code key}'s values. */
-  public void add(byte[] key, byte[] value) throws IOException {
+  public void add(byte[] key, byte[] value) {
     memtable.add(key, value);
     maybeFlush();
   }
 
   /** Accumulator write: fold {@code value} into {@code key}'s value via the store's op. */
-  public void merge(byte[] key, byte[] value) throws IOException {
+  public void merge(byte[] key, byte[] value) {
     memtable.merge(
         key,
         value,
@@ -116,9 +123,13 @@ public final class LsmSortedStore implements AutoCloseable {
     maybeFlush();
   }
 
-  private void maybeFlush() throws IOException {
+  private void maybeFlush() {
     if (memtable.byteSize() >= flushBudgetBytes) {
-      flush();
+      try {
+        flush();
+      } catch (IOException e) {
+        throw new UncheckedIOException("flush failed (" + name + ")", e);
+      }
     }
   }
 
@@ -158,6 +169,70 @@ public final class LsmSortedStore implements AutoCloseable {
       distinct.addAll(run.getAll(key));
     }
     return new ArrayList<>(distinct);
+  }
+
+  /** Whether {@code key} has any value (across the memtable and runs). */
+  public boolean containsKey(byte[] key) {
+    if (memtable.get(key).isPresent()) {
+      return true;
+    }
+    for (SortedRun run : runs) {
+      if (run.get(key).isPresent()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Total records across the memtable + runs (key,value pairs — for a multimap, &gt; distinct
+   * keys).
+   */
+  public long size() {
+    long n = memtable.pairCount();
+    for (SortedRun run : runs) {
+      n += run.size();
+    }
+    return n;
+  }
+
+  /** Distinct keys across the memtable + runs (a merged scan — for memory/diagnostic reports). */
+  public long distinctKeyCount() {
+    List<Iterator<Entry>> inputs = new ArrayList<>(runs.size() + 1);
+    inputs.add(memtable.sortedEntries());
+    for (SortedRun run : runs) {
+      inputs.add(run.all());
+    }
+    Iterator<Entry> it = SortedMerge.merge(inputs, policy);
+    long count = 0;
+    byte[] prev = null;
+    while (it.hasNext()) {
+      byte[] k = it.next().key();
+      if (prev == null || !Arrays.equals(prev, k)) {
+        count++;
+        prev = k;
+      }
+    }
+    return count;
+  }
+
+  /** Approximate off-heap bytes (run data + index segments, plus the buffered memtable). */
+  public long bytesUsed() {
+    long n = memtable.byteSize();
+    for (SortedRun run : runs) {
+      n += run.byteSize();
+    }
+    return n;
+  }
+
+  /** Visit every policy-reduced entry — a full scan for snapshots / oracle cross-checks. */
+  public void forEach(BiConsumer<byte[], byte[]> consumer) {
+    List<Iterator<Entry>> inputs = new ArrayList<>(runs.size() + 1);
+    inputs.add(memtable.sortedEntries());
+    for (SortedRun run : runs) {
+      inputs.add(run.all());
+    }
+    SortedMerge.merge(inputs, policy).forEachRemaining(e -> consumer.accept(e.key(), e.value()));
   }
 
   // --------------------------------------------------------------- lifecycle
@@ -227,8 +302,12 @@ public final class LsmSortedStore implements AutoCloseable {
   }
 
   @Override
-  public void close() throws IOException {
-    flush();
+  public void close() {
+    try {
+      flush();
+    } catch (IOException e) {
+      throw new UncheckedIOException("close flush failed (" + name + ")", e);
+    }
     for (SortedRun r : runs) {
       r.close();
     }

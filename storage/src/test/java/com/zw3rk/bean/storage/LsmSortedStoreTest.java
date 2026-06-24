@@ -167,4 +167,20 @@ final class LsmSortedStoreTest {
       assertThrows(StorageException.class, () -> m.merge(b("k"), b("v")));
     }
   }
+
+  @Test
+  void distinctKeyCountDedupsAcrossRunsAndMultivalues(@TempDir Path dir) throws IOException {
+    // size() counts value records; distinctKeyCount() counts keys (for the memory report). A
+    // multimap key with several values, recurring across runs, is one distinct key.
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "byAddr", new MergePolicy.KeepAll(), 1 << 20, 10)) {
+      m.add(b("a"), b("r1"));
+      m.add(b("a"), b("r2"));
+      m.flush(); // run 0: a→{r1,r2}
+      m.add(b("a"), b("r3")); // "a" again, now also in the memtable
+      m.add(b("b"), b("r4"));
+      assertEquals(2, m.distinctKeyCount(), "distinct keys a,b across run + memtable");
+      assertEquals(4, m.size(), "four value records total");
+    }
+  }
 }

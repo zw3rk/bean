@@ -284,6 +284,11 @@ public final class SortedRun implements AutoCloseable {
     return count;
   }
 
+  /** On-disk bytes (the data + index segments) — for footprint reporting. */
+  public long byteSize() {
+    return (dat == MemorySegment.NULL ? 0 : dat.byteSize()) + idx.byteSize();
+  }
+
   /** This run's name (its file-name prefix). */
   public String name() {
     return name;
