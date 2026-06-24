@@ -15,10 +15,12 @@
 import { buildLayout, diffLayout } from "./chain-model.ts";
 import { chainBlocksSql, chainForksSql, settleDepthSql } from "./chain-sql.ts";
 import { query, type ClickhouseEnv } from "./clickhouse.ts";
+import { fetchPanels } from "./panels.ts";
 import type { ChainBlockRow, ForkBranchRow, ChainResponse, ChainLayout, ChainDiff } from "./chain-types.ts";
 
 const ALARM_MS = 2_000; // alarm cadence — the poll lands here in #14; the skeleton just heartbeats
 const HEARTBEAT_MS = 15_000; // SSE comment keepalive (stops intermediaries idling the connection out)
+const PANELS_MS = 15_000; // coarse cadence for the aggregate-panel snapshot (not every 2 s tick)
 const WINDOW_MINUTES = 30; // the recent window the hub holds (~90 blocks at ~20 s/block)
 const DEFAULT_SETTLE_DEPTH = 12; // K fallback when the network has no settle_depth event yet
 const RING_MAX = 512; // recent `update` frames retained for Last-Event-ID replay (bounded memory)
@@ -86,6 +88,7 @@ export class ChainHubDO {
   private layout: ChainLayout | null = null; // the current server-side spine authority
   private settleDepth = DEFAULT_SETTLE_DEPTH;
   private lastHeartbeat = 0;
+  private lastPanels = 0; // last `panels` snapshot emission (gates the coarse PANELS_MS cadence)
   private readonly ring: Array<{ id: number; frame: string }> = []; // recent `update` frames (resume)
   private readonly clients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private readonly enc = new TextEncoder();
@@ -136,8 +139,10 @@ export class ChainHubDO {
    * The poll loop (B-v1). While ≥1 client is connected: fetch the recent window, run the server-side
    * ChainModel, diff against the last layout, and broadcast one `update` (the new layout + the
    * {added,demoted,promoted,settled} classification the animator plays) only when something changed.
-   * A periodic heartbeat keeps the link warm. Zero clients → the alarm lapses (zero cost unwatched).
-   * A ClickHouse blip is swallowed: keep the last layout and retry next tick.
+   * On a COARSE PANELS_MS cadence (not every 2 s tick) it also fetches and broadcasts the aggregate
+   * `panels` snapshot, so the whole observatory streams from this one DO instead of polling ten REST
+   * endpoints. A periodic heartbeat keeps the link warm. Zero clients → the alarm lapses (zero cost
+   * unwatched). A ClickHouse blip is swallowed at each stage: keep the last state and retry next tick.
    */
   async alarm(): Promise<void> {
     if (this.clients.size === 0) return; // nobody watching → let the alarm lapse
@@ -151,6 +156,17 @@ export class ChainHubDO {
       /* ClickHouse hiccup — keep the last layout; retry next tick */
     }
     const now = Date.now();
+    // Coarse aggregate-panel snapshot — periodic (every PANELS_MS), not a per-block delta, so it
+    // carries no sequence id / ring: a reconnecting client just gets the next one within PANELS_MS.
+    if (now - this.lastPanels >= PANELS_MS) {
+      this.lastPanels = now; // advance even on failure so one slow query can't pin the cadence
+      try {
+        const bundle = await fetchPanels(this.env);
+        await this.broadcast(sseFrame("panels", bundle));
+      } catch {
+        /* ClickHouse hiccup — skip this panels snapshot; the next tick retries */
+      }
+    }
     if (now - this.lastHeartbeat >= HEARTBEAT_MS) {
       await this.broadcast(sseComment("hb"));
       this.lastHeartbeat = now;

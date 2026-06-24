@@ -24,6 +24,20 @@
 import { chainBlocksSql, chainForksSql, clampMinutes, settleDepthSql, validateNetwork } from "./chain-sql.ts";
 import type { ChainBlockRow, ChainResponse, ForkBranchRow } from "./chain-types.ts";
 import { query } from "./clickhouse.ts";
+import {
+  diffusionSql,
+  doubleSpendsSql,
+  forksSql,
+  forkTreeSql,
+  networksSql,
+  poolsSql,
+  propagationRecentSql,
+  propagationSensorsSql,
+  sensorsSql,
+  txValidationRejectsSql,
+  txValidationSummarySql,
+  validationSql,
+} from "./panels.ts";
 
 // The Durable Object class must be exported from the Worker entrypoint for its binding (ADR-0026 —
 // the per-network live-chain streaming hub).
@@ -120,92 +134,29 @@ async function handle(req: Request, env: Env): Promise<Response> {
   try {
       if (p === "/v1/health") return json({ status: "ok" });
 
-      if (p === "/v1/networks")
-        return json(
-          await query(
-            env,
-            `SELECT network, count() AS events, uniqExact(sensor_id) AS sensors,
-                    toString(max(observed_at)) AS latest
-             FROM sentry.events GROUP BY network ORDER BY events DESC`,
-          ),
-        );
+      // The aggregate observatory panels are now backed by the pure builders in panels.ts (the single
+      // source of truth shared with the streaming hub's `panels` event); these routes stay
+      // behaviour-identical — same SQL, same JSON shape.
+      if (p === "/v1/networks") return json(await query(env, networksSql()));
 
-      if (p === "/v1/sensors")
-        return json(
-          await query(
-            env,
-            `SELECT sensor_id, count() AS events, uniqExact(network) AS networks,
-                    toString(max(observed_at)) AS latest
-             FROM sentry.events GROUP BY sensor_id ORDER BY events DESC`,
-          ),
-        );
+      if (p === "/v1/sensors") return json(await query(env, sensorsSql()));
 
-      if (p === "/v1/pools")
-        return json(
-          await query(
-            env,
-            `SELECT e.pool_id AS pool_id, e.network AS network, e.blocks AS blocks,
-                    coalesce(d.ticker, '') AS ticker, coalesce(d.pool_name, '') AS pool_name
-             FROM (
-               SELECT JSONExtractString(payload, 'issuer_vkey_hash') AS pool_id, network, count() AS blocks
-               FROM sentry.events WHERE event_kind = 'block_header_seen'
-                 AND JSONExtractString(payload, 'issuer_vkey_hash') != ''
-               GROUP BY pool_id, network) e
-             LEFT JOIN sentry.pool_dim d ON d.pool_id = e.pool_id
-             ORDER BY blocks DESC LIMIT 100`,
-          ),
-        );
+      if (p === "/v1/pools") return json(await query(env, poolsSql()));
 
-      if (p === "/v1/validation")
-        return json(
-          await query(
-            env,
-            `SELECT network, count() AS blocks, sum(tx_count) AS txs, sum(accepted) AS accepted,
-                    sum(double_spent) AS double_spent, sum(unresolved) AS unresolved
-             FROM sentry.block_validation_result GROUP BY network ORDER BY blocks DESC`,
-          ),
-        );
+      if (p === "/v1/validation") return json(await query(env, validationSql()));
 
       // The DEEP dry-run validator (ADR-0025): per-network accept/reject summary + the recent
       // rejects (a would-be-invalid tx a peer pushed — the marquee adversarial finding). FINAL
       // dedupes the ReplacingMergeTree by (network, tx_id, tip_hash); a reject is "at this tip".
       if (p === "/v1/tx-validation") {
         const [summary, rejects] = await Promise.all([
-          query(
-            env,
-            `SELECT network, count() AS total,
-                    countIf(result = 'accept') AS accepts, countIf(result = 'reject') AS rejects
-             FROM sentry.tx_validation_result FINAL GROUP BY network ORDER BY total DESC`,
-          ),
-          query(
-            env,
-            `SELECT network, tx_id, tip_slot, reject_reason
-             FROM sentry.tx_validation_result FINAL
-             WHERE result = 'reject' ORDER BY validated_at DESC LIMIT 25`,
-          ),
+          query(env, txValidationSummarySql()),
+          query(env, txValidationRejectsSql()),
         ]);
         return json({ summary, rejects });
       }
 
-      if (p === "/v1/fork-tree")
-        return json(
-          await query(
-            env,
-            // Real competing forks only — those that produced a loser (the forktracker re-records a
-            // winner each pass as its tip advances, so collapse to the latest branch per role).
-            `SELECT network, fork_anchor, role,
-                    argMax(branch_tip, tip_slot) AS branch_tip,
-                    argMax(length_blocks, tip_slot) AS length_blocks,
-                    max(tip_slot) AS last_slot
-             FROM sentry.fork_branch
-             WHERE fork_anchor IN (
-               SELECT fork_anchor FROM sentry.fork_branch
-               GROUP BY fork_anchor HAVING uniqExactIf(branch_tip, role = 'loser') >= 1
-               ORDER BY max(tip_slot) DESC LIMIT 8)
-             GROUP BY network, fork_anchor, role
-             ORDER BY last_slot DESC, role`,
-          ),
-        );
+      if (p === "/v1/fork-tree") return json(await query(env, forkTreeSql()));
 
       // The live chain view's data source (lode/plan/bean-sentry-live-chain-view.md §3): the
       // windowed prev-hash DAG (one row per block, across all sensors) + the current fork verdicts +
@@ -234,67 +185,25 @@ async function handle(req: Request, env: Env): Promise<Response> {
       if (p === "/v1/propagation") {
         // The most recent multi-sensor block → each sensor's first-seen offset (ms) from the
         // earliest sighting. The observatory renders this as a waterfall (the block racing the globe).
-        const recent = (await query(
-          env,
-          `SELECT JSONExtractString(payload, 'block_hash') AS block_hash, any(network) AS network,
-                  toString(min(observed_at_unix_nanos)) AS t0
-           FROM sentry.events WHERE event_kind = 'block_header_seen'
-             AND observed_at > now() - INTERVAL 20 MINUTE
-           GROUP BY block_hash HAVING uniqExact(sensor_id) >= 4 ORDER BY min(observed_at_unix_nanos) DESC LIMIT 1`,
-        )) as Array<{ block_hash: string; network: string; t0: string }>;
+        // The two SQL halves live in panels.ts; the block_hash/t0 guard between them stays here.
+        const recent = (await query(env, propagationRecentSql())) as Array<{
+          block_hash: string;
+          network: string;
+          t0: string;
+        }>;
         const r = recent[0];
         if (!r || !/^[0-9a-f]{64}$/.test(r.block_hash) || !/^\d+$/.test(r.t0)) {
           return json({ block_hash: null, network: null, sensors: [] });
         }
-        const sensors = await query(
-          env,
-          `SELECT sensor_id, round((min(observed_at_unix_nanos) - ${r.t0}) / 1e6, 1) AS offset_ms
-           FROM sentry.events WHERE event_kind = 'block_header_seen'
-             AND JSONExtractString(payload, 'block_hash') = '${r.block_hash}'
-           GROUP BY sensor_id ORDER BY offset_ms ASC`,
-        );
+        const sensors = await query(env, propagationSensorsSql(r.block_hash, r.t0));
         return json({ block_hash: r.block_hash, network: r.network, sensors });
       }
 
-      if (p === "/v1/double-spends")
-        return json(
-          await query(
-            env,
-            `WITH losers AS (
-               SELECT DISTINCT arrayJoin(block_hashes) AS h FROM sentry.fork_branch WHERE role = 'loser')
-             SELECT network, count() AS total,
-                    countIf(block_hash IN (SELECT h FROM losers)
-                            OR contending_block_hash IN (SELECT h FROM losers)) AS fork_contention,
-                    countIf(block_hash NOT IN (SELECT h FROM losers)
-                            AND contending_block_hash NOT IN (SELECT h FROM losers)) AS adversarial
-             FROM sentry.tx_double_spend GROUP BY network ORDER BY total DESC`,
-          ),
-        );
+      if (p === "/v1/double-spends") return json(await query(env, doubleSpendsSql()));
 
-      if (p === "/v1/forks")
-        return json(
-          await query(
-            env,
-            `SELECT network, kind, anchor_hash, related, slot_no, toString(detected_at) AS detected_at
-             FROM sentry.fork_events ORDER BY slot_no DESC LIMIT 100`,
-          ),
-        );
+      if (p === "/v1/forks") return json(await query(env, forksSql()));
 
-      if (p === "/v1/diffusion")
-        return json(
-          await query(
-            env,
-            `SELECT count() AS blocks,
-                    round(quantile(0.5)(spread_ms), 1) AS p50_ms,
-                    round(quantile(0.9)(spread_ms), 1) AS p90_ms,
-                    round(quantile(0.99)(spread_ms), 1) AS p99_ms
-             FROM (
-               SELECT JSONExtractString(payload, 'block_hash') AS h,
-                      (max(observed_at_unix_nanos) - min(observed_at_unix_nanos)) / 1e6 AS spread_ms
-               FROM sentry.events WHERE event_kind = 'block_header_seen'
-               GROUP BY h HAVING uniqExact(sensor_id) > 1)`,
-          ),
-        );
+      if (p === "/v1/diffusion") return json(await query(env, diffusionSql()));
 
       const block = p.match(/^\/v1\/blocks\/([0-9a-f]{64})$/);
       if (block) {

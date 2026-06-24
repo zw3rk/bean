@@ -167,11 +167,15 @@ const ANIM = Object.freeze({
  * @param {string} apiBase e.g. "https://sentry-api.kalxas.com" (no trailing slash needed).
  * @param {string} network e.g. "preview".
  * @param {HTMLElement} mountEl the container the SVG is rendered into.
- * @param {{ onStatus?: (s:string, err?:boolean)=>void }} [opts]
+ * @param {{ onStatus?: (s:string, err?:boolean)=>void, onPanels?: (bundle:object)=>void }} [opts]
+ *   `onPanels` receives the parsed aggregate-panel bundle from the DO's coarse `panels` event — so
+ *   this ONE EventSource carries both the chain stream and the rest of the observatory (the SPA can
+ *   stop polling). It is optional; omit it and the stream behaves exactly as before.
  * @returns {{ close: ()=>void }} a handle; `.close()` stops the stream.
  */
 export function connectChainStream(apiBase, network, mountEl, opts = {}) {
   const onStatus = typeof opts.onStatus === "function" ? opts.onStatus : () => {};
+  const onPanels = typeof opts.onPanels === "function" ? opts.onPanels : null;
   const url = apiBase + "/v1/stream?network=" + encodeURIComponent(network);
 
   /** @type {ChainLayout|null} the last layout we rendered — the FLIP's `prev`. */
@@ -209,6 +213,19 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
     lastLayout = null;
     onStatus("resetting…");
   });
+
+  // The coarse aggregate-panel snapshot (the DO emits one every ~15 s). Routing it through this same
+  // EventSource is what lets the whole observatory run off ONE stream — the SPA renders these panels
+  // from `onPanels` instead of polling ten REST endpoints. Only wired when a callback was supplied.
+  if (onPanels) {
+    es.addEventListener("panels", (ev) => {
+      try {
+        onPanels(JSON.parse(ev.data));
+      } catch {
+        /* a malformed frame must not kill the stream */
+      }
+    });
+  }
 
   return {
     close() {

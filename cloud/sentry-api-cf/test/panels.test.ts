@@ -1,0 +1,134 @@
+// Copyright 2026 zw3rk pte. ltd.
+// Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+// SPDX-License-Identifier: Apache-2.0
+//
+// +/- coverage for the pure aggregate-panel SQL builders (src/panels.ts) — the single source of
+// truth shared by the REST routes (worker.ts) and the streaming hub's `panels` event. The builders
+// never reach ClickHouse here: we assert on the emitted strings (each targets the right table/clause)
+// and on the bundle shape. `fetchPanels` is exercised against a stubbed `query` env so its keying +
+// the propagation no-data fallback are pinned without a network.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  diffusionSql,
+  doubleSpendsSql,
+  fetchPanels,
+  forksSql,
+  forkTreeSql,
+  networksSql,
+  poolsSql,
+  propagationRecentSql,
+  propagationSensorsSql,
+  sensorsSql,
+  txValidationRejectsSql,
+  txValidationSummarySql,
+  validationSql,
+} from "../src/panels.ts";
+
+// ── POSITIVE: each builder emits SQL against its expected table/clause ────────────────────────────
+
+test("networksSql aggregates per-network event/sensor counts from sentry.events", () => {
+  const sql = networksSql();
+  assert.match(sql, /FROM sentry\.events/);
+  assert.match(sql, /GROUP BY network ORDER BY events DESC/);
+  for (const col of ["events", "sensors", "latest"]) assert.ok(sql.includes(`AS ${col}`));
+});
+
+test("diffusionSql computes p50/p90/p99 spread quantiles over multi-sensor blocks", () => {
+  const sql = diffusionSql();
+  assert.match(sql, /FROM sentry\.events WHERE event_kind = 'block_header_seen'/);
+  assert.match(sql, /quantile\(0\.5\)\(spread_ms\)/);
+  assert.match(sql, /quantile\(0\.99\)\(spread_ms\)/);
+  assert.match(sql, /HAVING uniqExact\(sensor_id\) > 1/);
+});
+
+test("validationSql reads per-network verdict counters from block_validation_result", () => {
+  const sql = validationSql();
+  assert.match(sql, /FROM sentry\.block_validation_result/);
+  for (const col of ["blocks", "txs", "accepted", "double_spent", "unresolved"]) {
+    assert.ok(sql.includes(`AS ${col}`), `aliases AS ${col}`);
+  }
+});
+
+test("poolsSql joins issuer-vkey block counts to sentry.pool_dim", () => {
+  const sql = poolsSql();
+  assert.match(sql, /sentry\.pool_dim/);
+  assert.match(sql, /JSONExtractString\(payload, 'issuer_vkey_hash'\)/);
+  assert.match(sql, /ORDER BY blocks DESC LIMIT 100/);
+});
+
+test("sensorsSql aggregates per-sensor activity from sentry.events", () => {
+  const sql = sensorsSql();
+  assert.match(sql, /FROM sentry\.events/);
+  assert.match(sql, /GROUP BY sensor_id ORDER BY events DESC/);
+});
+
+test("forksSql reads the recent fork feed from sentry.fork_events", () => {
+  const sql = forksSql();
+  assert.match(sql, /FROM sentry\.fork_events/);
+  assert.match(sql, /ORDER BY slot_no DESC LIMIT 100/);
+});
+
+test("forkTreeSql collapses competing branches per (anchor, role) from fork_branch", () => {
+  const sql = forkTreeSql();
+  assert.match(sql, /FROM sentry\.fork_branch/);
+  assert.match(sql, /HAVING uniqExactIf\(branch_tip, role = 'loser'\) >= 1/);
+  assert.match(sql, /GROUP BY network, fork_anchor, role/);
+});
+
+test("doubleSpendsSql splits fork-contention vs adversarial over tx_double_spend", () => {
+  const sql = doubleSpendsSql();
+  assert.match(sql, /FROM sentry\.tx_double_spend/);
+  assert.match(sql, /AS fork_contention/);
+  assert.match(sql, /AS adversarial/);
+});
+
+test("txValidationSummarySql / txValidationRejectsSql read tx_validation_result FINAL", () => {
+  const summary = txValidationSummarySql();
+  assert.match(summary, /FROM sentry\.tx_validation_result FINAL/);
+  assert.match(summary, /countIf\(result = 'accept'\) AS accepts/);
+  const rejects = txValidationRejectsSql();
+  assert.match(rejects, /FROM sentry\.tx_validation_result FINAL/);
+  assert.match(rejects, /WHERE result = 'reject' ORDER BY validated_at DESC LIMIT 25/);
+});
+
+test("propagationRecentSql finds the latest >=4-sensor block; propagationSensorsSql interpolates hash/t0", () => {
+  const recent = propagationRecentSql();
+  assert.match(recent, /HAVING uniqExact\(sensor_id\) >= 4/);
+  assert.match(recent, /INTERVAL 20 MINUTE/);
+  const hash = "a".repeat(64);
+  const sensors = propagationSensorsSql(hash, "123456");
+  assert.ok(sensors.includes(`'${hash}'`), "block hash literal interpolated");
+  assert.ok(sensors.includes("- 123456)"), "t0 interpolated into the offset math");
+});
+
+// ── fetchPanels: bundle shape + the propagation no-data fallback (stubbed query) ──────────────────
+
+/** A fake env (any shape) — the stub `query` ignores it; we just need the type to satisfy fetchPanels. */
+const ENV = { CLICKHOUSE_URL: "x", CLICKHOUSE_USER: "x", CLICKHOUSE_PASSWORD: "x" };
+
+test("fetchPanels is exported and returns the full keyed bundle", async () => {
+  assert.equal(typeof fetchPanels, "function");
+  // Stub the network: every query returns an empty array. The propagation head row is then empty, so
+  // the dependent per-sensor query is skipped and propagation falls back to the no-data shape.
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const bundle = await fetchPanels(ENV);
+    for (const key of [
+      "networks", "diffusion", "validation", "pools", "sensors",
+      "forks", "propagation", "doubleSpends", "forkTree", "txValidation",
+    ]) {
+      assert.ok(key in bundle, `bundle has key ${key}`);
+    }
+    // txValidation is the two-query {summary, rejects} shape.
+    const tv = bundle.txValidation as { summary: unknown; rejects: unknown };
+    assert.ok("summary" in tv && "rejects" in tv, "txValidation = {summary, rejects}");
+    // No recent multi-sensor block → the no-data propagation fallback.
+    assert.deepEqual(bundle.propagation, { block_hash: null, network: null, sensors: [] });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

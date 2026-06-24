@@ -6,8 +6,9 @@
   bean-sentry observatory — a static, edge-served single page over the public read-only API
   (sentry-api.kalxas.com). Live, auto-streaming: per-network capture, block-propagation percentiles
   across the global sensor fleet, pool block-production, the quarantined validator's UTXO-rule
-  verdicts, the capture fleet, and the recent fork feed. Refreshes itself every few seconds (the API
-  edge-caches 5 s, so this stays cheap); the top bar counts down to the next pull.
+  verdicts, the capture fleet, and the recent fork feed. The WHOLE page now runs off ONE EventSource
+  (the per-network ChainHubDO, ADR-0026): the chain panel animates each `update`, and every other
+  panel is painted from the coarse `panels` snapshot the DO emits every ~15 s. No polling.
 -->
 <html lang="en">
   <head>
@@ -105,8 +106,6 @@
     </footer>
 
     <script>
-      const API = "https://sentry-api.kalxas.com";
-      const INTERVAL = 6000;
       // fly region → [lat, lon] for the sensor world-map.
       const REGIONS = { sjc:[37.3,-121.9], iad:[39,-77.5], fra:[50.1,8.7], ams:[52.4,4.9], lhr:[51.5,-0.1],
         sin:[1.4,103.8], syd:[-33.9,151.2], bom:[19.1,72.9], jnb:[-26.2,28], nrt:[35.7,139.7], gru:[-23.5,-46.6],
@@ -115,7 +114,6 @@
         den:[39.7,-104.9], atl:[33.6,-84.4], ewr:[40.7,-74.2], mad:[40.4,-3.7], phx:[33.4,-112] };
       const short = (h) => (h && h.length > 16 ? h.slice(0, 8) + "…" + h.slice(-6) : h || "");
       const num = (n) => Number(n).toLocaleString();
-      const get = (p) => fetch(API + p).then((r) => r.json());
 
       function rows(el, headers, data, cells) {
         const head = "<thead><tr>" + headers.map((h) => `<th>${h}</th>`).join("") + "</tr></thead>";
@@ -127,119 +125,125 @@
         setTimeout(() => panel.classList.remove("flash"), 500);
       }
 
-      function countdown() {
+      // A brief pulse of the top bar on each `panels` snapshot — a visual "fresh data landed" cue (it
+      // used to count down to the next poll; now it just sweeps once per stream snapshot).
+      function pulseBar() {
         const bar = document.getElementById("bar");
         bar.style.transition = "none";
         bar.style.width = "0";
         requestAnimationFrame(() => {
-          bar.style.transition = `width ${INTERVAL}ms linear`;
+          bar.style.transition = "width 600ms linear";
           bar.style.width = "100%";
         });
       }
 
-      async function refresh() {
-        countdown();
-        try {
-          const [nets, diff, val, pools, sensors, forks, prop, ds, ft, txval] = await Promise.all([
-            get("/v1/networks"), get("/v1/diffusion"), get("/v1/validation"),
-            get("/v1/pools"), get("/v1/sensors"), get("/v1/forks"),
-            get("/v1/propagation"), get("/v1/double-spends"), get("/v1/fork-tree"),
-            get("/v1/tx-validation"),
-          ]);
-          const d = (diff && diff[0]) || {};
-          const adv = (ds || []).reduce((a, x) => a + Number(x.adversarial || 0), 0);
-          const metrics = [
-            { v: (d.p50_ms ?? "–") + "ms", l: "p50 spread" },
-            { v: (d.p90_ms ?? "–") + "ms", l: "p90 spread" },
-            { v: (d.p99_ms ?? "–") + "ms", l: "p99 spread" },
-            { v: num(d.blocks ?? 0), l: "multi-sensor blocks" },
-            { v: num(adv), l: "adversarial double-spends", bad: adv > 0 },
-          ];
-          document.getElementById("diffusion").innerHTML = metrics
-            .map((m) => `<div><div class="v" style="${m.bad ? "color:var(--bad)" : ""}">${m.v}</div><div class="l">${m.l}</div></div>`)
-            .join("");
+      // Render EVERY aggregate panel from one stream bundle. PURE (DOM-writing only, no fetching): the
+      // body is the old refresh() with its fetch/Promise.all removed — the data now arrives over the
+      // single EventSource as a coarse `panels` snapshot (see the module script below). The bundle
+      // keys mirror the server (panels.ts fetchPanels): {networks, diffusion, validation, pools,
+      // sensors, forks, propagation, doubleSpends, forkTree, txValidation:{summary,rejects}}.
+      function renderPanels(data) {
+        if (!data) return;
+        pulseBar();
+        const nets = data.networks || [], val = data.validation || [], pools = data.pools || [];
+        const sensors = data.sensors || [], forks = data.forks || [], ft = data.forkTree || [];
+        const diff = data.diffusion || [], ds = data.doubleSpends || [];
+        const prop = data.propagation || null, txval = data.txValidation || null;
 
-          const wf = (prop && prop.sensors) || [];
-          const maxOff = Math.max(1, ...wf.map((s) => Number(s.offset_ms)));
-          document.getElementById("waterfall").innerHTML = prop && prop.block_hash
-            ? `<div class="meta">${prop.network} · block ${short(prop.block_hash)} · ${wf.length} sensors · span ${maxOff}ms</div>` +
-              wf.map((s) => `<div class="wf"><span class="name">${s.sensor_id}</span><span class="track"><span class="fill" style="width:${((Number(s.offset_ms) / maxOff) * 100).toFixed(1)}%"></span></span><span class="ms">${s.offset_ms}ms</span></div>`).join("")
-            : `<span class="l">no recent multi-sensor block (try again shortly)</span>`;
-          rows("networks", ["network", "events", "sensors", "latest"], nets,
-            (n) => [`<td>${n.network}</td>`, `<td class="num">${num(n.events)}</td>`, `<td class="num">${n.sensors}</td>`, `<td class="hash">${(n.latest || "").slice(11, 19)}</td>`]);
-          rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
-            (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
+        const d = (diff && diff[0]) || {};
+        const adv = (ds || []).reduce((a, x) => a + Number(x.adversarial || 0), 0);
+        const metrics = [
+          { v: (d.p50_ms ?? "–") + "ms", l: "p50 spread" },
+          { v: (d.p90_ms ?? "–") + "ms", l: "p90 spread" },
+          { v: (d.p99_ms ?? "–") + "ms", l: "p99 spread" },
+          { v: num(d.blocks ?? 0), l: "multi-sensor blocks" },
+          { v: num(adv), l: "adversarial double-spends", bad: adv > 0 },
+        ];
+        document.getElementById("diffusion").innerHTML = metrics
+          .map((m) => `<div><div class="v" style="${m.bad ? "color:var(--bad)" : ""}">${m.v}</div><div class="l">${m.l}</div></div>`)
+          .join("");
 
-          // deep validator (ADR-0025): per-network accept/reject summary + the recent rejects (a
-          // would-be-invalid tx a peer pushed — the marquee adversarial finding).
-          const tvSummary = (txval && txval.summary) || [];
-          const tvRejects = (txval && txval.rejects) || [];
-          const totalRej = tvSummary.reduce((a, x) => a + Number(x.rejects || 0), 0);
-          const sumHtml = tvSummary.length
-            ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> accept · <span style="${Number(s.rejects) > 0 ? "color:var(--bad)" : "color:var(--dim)"}">${num(s.rejects)}</span> reject`).join(" &nbsp;·&nbsp; ") + `</div>`
-            : `<span class="l">no tx verdicts yet (deep validator warming up)</span>`;
-          const rejHtml = tvRejects.length
-            ? `<table><tbody>` + tvRejects.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
-            : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects — every captured tx a correct node would accept at the tip</div>` : "");
-          document.getElementById("txvalidation").innerHTML = sumHtml + rejHtml;
-          rows("pools", ["pool", "net", "blocks"], pools.slice(0, 12),
-            (p) => [`<td>${p.ticker ? `<span class="tk">${p.ticker}</span>` : `<span class="hash">${short(p.pool_id)}</span>`}</td>`, `<td>${p.network}</td>`, `<td class="num">${num(p.blocks)}</td>`]);
-          rows("sensors", ["sensor", "events", "nets"], sensors.slice(0, 12),
-            (s) => [`<td>${s.sensor_id}</td>`, `<td class="num">${num(s.events)}</td>`, `<td class="num">${s.networks}</td>`]);
-          rows("forks", ["network", "kind", "anchor", "slot"], forks.slice(0, 16),
-            (f) => [`<td>${f.network}</td>`, `<td><span class="kind ${f.kind}">${f.kind}</span></td>`, `<td class="hash">${short(f.anchor_hash)}</td>`, `<td class="num">${num(f.slot_no)}</td>`]);
+        const wf = (prop && prop.sensors) || [];
+        const maxOff = Math.max(1, ...wf.map((s) => Number(s.offset_ms)));
+        document.getElementById("waterfall").innerHTML = prop && prop.block_hash
+          ? `<div class="meta">${prop.network} · block ${short(prop.block_hash)} · ${wf.length} sensors · span ${maxOff}ms</div>` +
+            wf.map((s) => `<div class="wf"><span class="name">${s.sensor_id}</span><span class="track"><span class="fill" style="width:${((Number(s.offset_ms) / maxOff) * 100).toFixed(1)}%"></span></span><span class="ms">${s.offset_ms}ms</span></div>`).join("")
+          : `<span class="l">no recent multi-sensor block (try again shortly)</span>`;
+        rows("networks", ["network", "events", "sensors", "latest"], nets,
+          (n) => [`<td>${n.network}</td>`, `<td class="num">${num(n.events)}</td>`, `<td class="num">${n.sensors}</td>`, `<td class="hash">${(n.latest || "").slice(11, 19)}</td>`]);
+        rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
+          (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
 
-          // fork-tree DAG: group branches by their fork anchor.
-          const byFork = {};
-          (ft || []).forEach((b) => { (byFork[b.fork_anchor] = byFork[b.fork_anchor] || []).push(b); });
-          const maxLen = Math.max(1, ...(ft || []).map((b) => Number(b.length_blocks)));
-          const ftHtml = Object.entries(byFork).slice(0, 8).map(([anchor, brs]) =>
-            `<div class="fk"><div class="anchor">${brs[0].network} · anchor ${short(anchor)}</div>` +
-            brs.map((b) => {
-              const label = b.role === "winner" ? "✓ winner" : b.role === "loser" ? "✗ orphaned" : "undecided";
-              const w = (Number(b.length_blocks) / maxLen) * 60 + 4;
-              return `<div class="branch"><span class="role ${b.role}">${label}</span><span class="blk ${b.role}" style="width:${w}px"></span><span class="tip">${b.length_blocks} blk · ${short(b.branch_tip)}</span></div>`;
-            }).join("") + `</div>`).join("");
-          document.getElementById("forktree").innerHTML = ftHtml || `<span class="l">no recent forks</span>`;
+        // deep validator (ADR-0025): per-network accept/reject summary + the recent rejects (a
+        // would-be-invalid tx a peer pushed — the marquee adversarial finding).
+        const tvSummary = (txval && txval.summary) || [];
+        const tvRejects = (txval && txval.rejects) || [];
+        const sumHtml = tvSummary.length
+          ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> accept · <span style="${Number(s.rejects) > 0 ? "color:var(--bad)" : "color:var(--dim)"}">${num(s.rejects)}</span> reject`).join(" &nbsp;·&nbsp; ") + `</div>`
+          : `<span class="l">no tx verdicts yet (deep validator warming up)</span>`;
+        const rejHtml = tvRejects.length
+          ? `<table><tbody>` + tvRejects.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
+          : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects — every captured tx a correct node would accept at the tip</div>` : "");
+        document.getElementById("txvalidation").innerHTML = sumHtml + rejHtml;
+        rows("pools", ["pool", "net", "blocks"], pools.slice(0, 12),
+          (p) => [`<td>${p.ticker ? `<span class="tk">${p.ticker}</span>` : `<span class="hash">${short(p.pool_id)}</span>`}</td>`, `<td>${p.network}</td>`, `<td class="num">${num(p.blocks)}</td>`]);
+        rows("sensors", ["sensor", "events", "nets"], sensors.slice(0, 12),
+          (s) => [`<td>${s.sensor_id}</td>`, `<td class="num">${num(s.events)}</td>`, `<td class="num">${s.networks}</td>`]);
+        rows("forks", ["network", "kind", "anchor", "slot"], forks.slice(0, 16),
+          (f) => [`<td>${f.network}</td>`, `<td><span class="kind ${f.kind}">${f.kind}</span></td>`, `<td class="hash">${short(f.anchor_hash)}</td>`, `<td class="num">${num(f.slot_no)}</td>`]);
 
-          // sensor world-map: dots positioned by region lat/lon, sized by activity.
-          const maxEv = Math.max(1, ...sensors.map((s) => Number(s.events)));
-          document.getElementById("map").innerHTML = sensors.map((s) => {
-            const r = REGIONS[s.sensor_id];
-            if (!r) return "";
-            const x = ((r[1] + 180) / 360) * 100, y = ((90 - r[0]) / 180) * 100;
-            const sz = 6 + Math.sqrt(Number(s.events) / maxEv) * 18;
-            return `<div class="dot" style="left:${x}%;top:${y}%;width:${sz}px;height:${sz}px"></div><div class="lbl" style="left:${x}%;top:${y}%">${s.sensor_id}</div>`;
-          }).join("") || `<span class="l" style="padding:12px;display:inline-block">no sensors</span>`;
+        // fork-tree DAG: group branches by their fork anchor.
+        const byFork = {};
+        (ft || []).forEach((b) => { (byFork[b.fork_anchor] = byFork[b.fork_anchor] || []).push(b); });
+        const maxLen = Math.max(1, ...(ft || []).map((b) => Number(b.length_blocks)));
+        const ftHtml = Object.entries(byFork).slice(0, 8).map(([anchor, brs]) =>
+          `<div class="fk"><div class="anchor">${brs[0].network} · anchor ${short(anchor)}</div>` +
+          brs.map((b) => {
+            const label = b.role === "winner" ? "✓ winner" : b.role === "loser" ? "✗ orphaned" : "undecided";
+            const w = (Number(b.length_blocks) / maxLen) * 60 + 4;
+            return `<div class="branch"><span class="role ${b.role}">${label}</span><span class="blk ${b.role}" style="width:${w}px"></span><span class="tip">${b.length_blocks} blk · ${short(b.branch_tip)}</span></div>`;
+          }).join("") + `</div>`).join("");
+        document.getElementById("forktree").innerHTML = ftHtml || `<span class="l">no recent forks</span>`;
 
-          document.getElementById("dot").classList.remove("err");
-          document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
-        } catch (e) {
-          document.getElementById("dot").classList.add("err");
-          document.getElementById("status").textContent = "reconnecting… (" + e.message + ")";
-        }
+        // sensor world-map: dots positioned by region lat/lon, sized by activity.
+        const maxEv = Math.max(1, ...sensors.map((s) => Number(s.events)));
+        document.getElementById("map").innerHTML = sensors.map((s) => {
+          const r = REGIONS[s.sensor_id];
+          if (!r) return "";
+          const x = ((r[1] + 180) / 360) * 100, y = ((90 - r[0]) / 180) * 100;
+          const sz = 6 + Math.sqrt(Number(s.events) / maxEv) * 18;
+          return `<div class="dot" style="left:${x}%;top:${y}%;width:${sz}px;height:${sz}px"></div><div class="lbl" style="left:${x}%;top:${y}%">${s.sensor_id}</div>`;
+        }).join("") || `<span class="l" style="padding:12px;display:inline-block">no sensors</span>`;
+
+        document.getElementById("dot").classList.remove("err");
+        document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
       }
-      refresh();
-      setInterval(refresh, INTERVAL);
+
+      // Exposed so the module script (which holds the EventSource) can drive the panels from the stream.
+      window.renderPanels = renderPanels;
     </script>
 
     <!--
-      Live chain view (lode/plan/bean-sentry-live-chain-view.md §6). Separate ES module so it can
-      import the pure renderer + FLIP animator. This is the SSE CUTOVER for the CHAIN panel only: it
-      streams the per-network ChainHubDO (ADR-0026) over EventSource, renders each `init`, and ANIMATES
-      every `update` (the reorg track-switch falls out of the position change). The other panels still
-      poll via the refresh() script above — their cutover is a separate task.
+      The observatory's SINGLE stream (lode/plan/bean-sentry-live-chain-view.md §6, ADR-0026). One
+      EventSource against the per-network ChainHubDO carries BOTH the chain view AND the aggregate
+      panels: connectChainStream renders/animates each chain `init`/`update`, and its `onPanels`
+      callback hands the coarse `panels` snapshot to renderPanels above — so the whole page streams and
+      NOTHING polls. (The chain panel's per-block FLIP animator is in chain-stream.js, untouched.)
     -->
     <script type="module">
       import { connectChainStream } from "./chain-stream.js";
 
-      // Same API base the polling script uses (sentry-api.kalxas.com over the sentry ClickHouse).
+      // Same API base the page was built against (sentry-api.kalxas.com over the sentry ClickHouse).
       const API = "https://sentry-api.kalxas.com";
       const statusEl = document.getElementById("chain-status");
       connectChainStream(API, "preview", document.getElementById("chain"), {
         onStatus(s, err) {
           statusEl.textContent = s;
           statusEl.classList.toggle("err", !!err);
+        },
+        // The coarse aggregate-panel snapshot the DO emits every ~15 s → paint every other panel.
+        onPanels(bundle) {
+          window.renderPanels(bundle);
         },
       });
     </script>
