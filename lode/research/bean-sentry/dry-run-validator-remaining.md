@@ -112,13 +112,22 @@ from a genuinely-invalid tx — yet only the latter is the marquee finding. Fix:
 rejects as the tip advances, or defer validation until the tip passes the tx's expected inclusion
 slot.
 
-## 7 — Tech-debt: snapshot bootstrap+evolve exists three ways
+## 7 — Tech-debt: snapshot bootstrap+evolve exists three ways → migrate onto master's L2 substrate
 
 node-app (`SnapshotUtxo`/`RawUtxoBootstrap`), bean-index (`SnapshotBootstrap`), and the new
 `SnapshotUtxoScan`/`LiveLedgerState` each re-implement "scan a snapshot into an off-heap store +
-evolve by blocks." ADR-0025 accepted this (no clean lower home today); a shared
-`ledger-snapshot`/L2-handle module (master's new ADR-0023 L2 versioned-handle work may be the
-substrate) could consolidate them.
+evolve by blocks." ADR-0025 accepted this for now (no clean lower home at the time).
+
+> **Resolution (investigated): the substrate is master's L2 work — do NOT extract a competing module
+> now.** Master is actively building exactly this: `storage.LedgerHandle` (ADR-0023) — an *immutable*
+> chain of `OverlayLayer` diffs over a settled `SettledStore`/`CompositeSettled` backing, with O(1)
+> fork-duplicate (retain the handle) under the byte-leaf/settled-is-stable invariants — plus
+> `node-app.UtxoBlockDiff` (the pure block→diff). That is the shared snapshot+evolve+rollback
+> primitive all three consumers want; a parallel extraction in this branch would collide with that
+> live refactor and duplicate it. **Plan:** once L2 stabilises, migrate `LiveLedgerState` onto
+> `LedgerHandle` — which also *removes* its hand-rolled k-deep `BlockDiff` journal + `rollbackTo`
+> (§1a), since handle-retention gives reorg/fork undo for free, and folds `SnapshotUtxoScan` into the
+> `SettledStore` bootstrap. Tracked as the migration, not a fresh module.
 
 ---
 
