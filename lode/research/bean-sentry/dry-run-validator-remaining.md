@@ -75,12 +75,24 @@ This is the synthesize-soaks deliverable.
   enacted governance (bean-index's `LedgerProjection` already folds it) and re-pin at the boundary.
   (A future on-chain cost-model change rides this same re-pin once phase-2 is pparams-driven.)
 
-## 4 — Phase-1 is UTXO + UTXOW + value + fee + network (no DELEG/GOV)
+## 4 — Phase-1 is UTXO + UTXOW + value + fee + network (no DELEG/GOV) — and must stay so for now
 
-`DryRunValidator` sets no `CertState`, so checks needing registered-pool / stake / DRep state
-(certificate deposit/refund correctness, deregistration validity, vote eligibility) are deferred.
-Verdicts are sound for the implemented rules; full fidelity needs a `CertState` fed from a ledger
-projection.
+`DryRunValidator` sets no `CertState`, so `LedgerValidator` uses the **carve-out**: a pool-registration
+tx skips the ADA value-conservation check (it cannot tell a first registration from a re-registration
+without registered-pool state), and other DELEG/GOV cert checks are deferred. Verdicts are sound for
+the implemented rules.
+
+> **Investigated — NOT a dry-run gap to fix now (§4 gated on the node's HE-B2.6).** The **node itself**
+> defers the snapshot `CertState` seed (`node-app/DeferredRules` HE-B2.6: "without the CertState seed the
+> carve-out is the default"), so the node also runs the carve-out. The dry-run with `certState = null`
+> is therefore **node-consistent** — which is exactly what the #76 accept oracle requires. Seeding a
+> `CertState` in the dry-run *ahead of the node* would make it **stricter than the node** and reject
+> pool-reg txs the node accepts → the oracle would false-fail. The fold itself is trivial
+> (`CertState.applyCertificates` per tx, rollback-aware like the UTxO journal); the hard + risk-bearing
+> part is the snapshot seed (pre-snapshot pools/stake/DReps), and an EMPTY seed is *worse* than none
+> (mis-detects pre-snapshot re-registrations → false-rejects). So: **adopt a seeded `CertState` in the
+> dry-run only when the node lands HE-B2.6**, reusing the same snapshot seed, so the two stay
+> consistent. Until then the carve-out is the correct, node-matching behaviour.
 
 ## 5 — Deployment + durability (`DryRunValidatorMain` built, not deployed)
 
