@@ -140,42 +140,41 @@ final class OffHeapIndexTest {
   }
 
   @Test
-  void mapTablesAreSizedToTheirOwnCardinalityNotTheGlobalOutputCount(@TempDir Path dir)
+  void tablesStaySmallUntilKeysArriveRatherThanPreallocatingTheHint(@TempDir Path dir)
       throws IOException {
-    // Regression (#145): every map used to get the global output-count capacity, so the secondary
-    // maps (a handful of keys) carried matches-sized hash tables — ~140 GB of mostly-empty,
-    // scattered
-    // table that made the from-genesis fold page-fault-bound. Each table must now scale to ITS OWN
-    // cardinality: matches/spentAt large, the secondaries proportionally far smaller.
-    long m = 1_000_000;
-    try (OffHeapIndex off = new OffHeapIndex(dir, m)) {
-      long matchesTbl = tableSize(dir, "matches");
-      assertEquals(matchesTbl, tableSize(dir, "spentAt"), "matches & spentAt both ~every output");
-      assertTrue(tableSize(dir, "byAsset") < matchesTbl / 2, "byAsset (m/4) far below matches");
-      assertTrue(tableSize(dir, "byPolicy") < matchesTbl / 8, "byPolicy (m/16) far below matches");
-      assertTrue(tableSize(dir, "scriptByHash") < matchesTbl / 32, "scriptByHash (m/64) tiny");
-      long total = 0;
-      for (String n :
-          List.of(
-              "matches",
-              "spentAt",
-              "byAddress",
-              "byPaymentCred",
-              "byStakeCred",
-              "byAsset",
-              "byPolicy",
-              "byCreatingTx",
-              "bySpendingTx",
-              "txById",
-              "datumByHash",
-              "scriptByHash",
-              "metadataBySlot",
-              "assetSupply",
-              "assetFirstMint")) {
-        total += tableSize(dir, n);
+    // Regression (#145): the tables GROW on demand, so an index sized (hint) for 10M outputs but
+    // fed
+    // only tens of thousands keeps its tables grown for the ACTUAL keys — never a 10M-slot (~256 MB
+    // each) pre-allocation. That dense growth is the whole point: a hash table is probed at random,
+    // so pre-sizing it for the final count scatters the early keys across a multi-GB table and
+    // page-faults on every probe. Growing from small keeps the fold's working set proportional to
+    // progress.
+    int n = 60_000;
+    try (OffHeapIndex off = new OffHeapIndex(dir, 10_000_000)) {
+      for (int i = 0; i < n; i++) {
+        byte[] txId = new byte[32];
+        txId[0] = (byte) i;
+        txId[1] = (byte) (i >>> 8);
+        txId[2] = (byte) (i >>> 16);
+        byte[] addr = new byte[29];
+        addr[0] = 0x61;
+        addr[1] = (byte) i;
+        addr[2] = (byte) (i >>> 8);
+        Transaction.Output out =
+            new Transaction.Output(
+                addr,
+                new Transaction.Value(
+                    1_000L + i, com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY));
+        Transaction t = new Transaction(txId, List.of(), List.of(out), 0L);
+        off.apply(new IngestBlock(new IndexPoint(1000L + i, txId), i, List.of(btx(t, true))));
       }
-      // The 15 tables together are now a fraction of the old uniform 15x-matches footprint.
-      assertTrue(total < 6L * matchesTbl, "total table footprint < 6x matches (was 15x): " + total);
+      // A 10M-slot pre-allocation is ~256 MB per table; grown for 60k keys each table is a few MB.
+      for (String map : List.of("matches", "byAddress", "byCreatingTx", "txById")) {
+        long sz = tableSize(dir, map);
+        assertTrue(
+            sz < 16L << 20, map + " grew dense for the keys, not pre-allocated to 10M: " + sz);
+      }
+      assertEquals(n, off.allMatches().size(), "every output is still indexed after the grows");
     }
   }
 

@@ -79,45 +79,39 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   /**
    * Create an off-heap index under {@code dir}, sized for roughly {@code expectedMatches} outputs.
    * The map files are sparse and the hash tables grow on demand (#145), so {@code expectedMatches}
-   * is a sizing hint, not a hard cap — each map starts sized to its own cardinality and doubles if a
-   * workload exceeds it.
+   * is a sizing hint, not a hard cap — each map starts sized to its own cardinality and doubles if
+   * a workload exceeds it.
    */
   public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
     long m = Math.max(1024, expectedMatches);
-    // Each map's HASH TABLE is sized to ITS OWN cardinality, not the global output count `m`. The
-    // maps hold wildly different key counts — outputs (matches/spentAt) ≫ txs ≫ addresses ≫ payment
-    // creds ≫ assets ≫ stake creds / policies ≫ scripts. Sizing every table for `m` bloated the
-    // index
-    // to ~140 GB of mostly-empty, scattered table pages (only ~20 GB was real data), and since the
-    // tables are randomly probed, the from-genesis fold page-faulted on every insert (#145). The
-    // divisors below are conservative cardinality ratios — chosen so load factors stay well under 1
-    // even on mainnet's full history (under-sizing would overflow mid-fold, so headroom >
-    // tightness).
-    // Per-record .dat budgets are unchanged: sparse ceilings, only touched pages use disk. The
-    // spend-side map (#130) keeps the create record immutable — a spend goes to {@code spentAt},
-    // never rewriting matches.
-    this.matches = open(dir, "matches", slots(m, 1), m * 512); // ~every output
-    this.spentAt = open(dir, "spentAt", slots(m, 1), m * 160); // ~every output is eventually spent
-    this.byAddress = open(dir, "byAddress", slots(m, 4), m * 256); // distinct addresses
-    this.byPaymentCred = open(dir, "byPaymentCred", slots(m, 8), m * 256);
-    this.byStakeCred = open(dir, "byStakeCred", slots(m, 16), m * 256);
-    this.byAsset = open(dir, "byAsset", slots(m, 4), m * 256); // distinct native assets (NFT-heavy)
-    this.byPolicy = open(dir, "byPolicy", slots(m, 16), m * 256);
-    this.byCreatingTx = open(dir, "byCreatingTx", slots(m, 4), m * 256); // distinct txs
-    this.bySpendingTx = open(dir, "bySpendingTx", slots(m, 4), m * 256);
-    this.txById = open(dir, "txById", slots(m, 4), m * 128);
-    this.datumByHash = open(dir, "datumByHash", slots(m, 8), m * 256);
-    this.scriptByHash = open(dir, "scriptByHash", slots(m, 64), m * 256);
-    this.metadataBySlot = open(dir, "metadataBySlot", slots(m, 8), m * 256);
-    this.assetSupply = open(dir, "assetSupply", slots(m, 4), m * 48);
-    this.assetFirstMint = open(dir, "assetFirstMint", slots(m, 4), m * 48);
-  }
-
-  /**
-   * Per-map table capacity: a fraction of the global output estimate, floored so tests stay valid.
-   */
-  private static long slots(long m, long divisor) {
-    return Math.max(1024, m / divisor);
+    // Tables grow on demand (#145), so each map STARTS SMALL and doubles + rehashes as its keys
+    // arrive — staying DENSE, sized to the keys folded so far, not to the final cardinality. This
+    // is
+    // the whole point: a hash table is probed at random, so sizing it for the final count makes the
+    // few-million early keys scatter across a multi-GB table and page-fault on every probe. Growing
+    // from small keeps the from-genesis fold's working set proportional to progress (a few GB
+    // through
+    // most of the fold, fitting RAM ⇒ CPU-bound), and the table only approaches its full size — and
+    // RAM pressure — near the very end. The .dat budgets stay per-cardinality: sparse ceilings
+    // sized
+    // for the final data (they do NOT grow; only the slot table does). The spend-side map (#130)
+    // keeps the create record immutable — a spend goes to {@code spentAt}, never rewriting matches.
+    long t = 1 << 16; // initial table slots; each map grows independently as its keys arrive
+    this.matches = open(dir, "matches", t, m * 512);
+    this.spentAt = open(dir, "spentAt", t, m * 160);
+    this.byAddress = open(dir, "byAddress", t, m * 256);
+    this.byPaymentCred = open(dir, "byPaymentCred", t, m * 256);
+    this.byStakeCred = open(dir, "byStakeCred", t, m * 256);
+    this.byAsset = open(dir, "byAsset", t, m * 256);
+    this.byPolicy = open(dir, "byPolicy", t, m * 256);
+    this.byCreatingTx = open(dir, "byCreatingTx", t, m * 256);
+    this.bySpendingTx = open(dir, "bySpendingTx", t, m * 256);
+    this.txById = open(dir, "txById", t, m * 128);
+    this.datumByHash = open(dir, "datumByHash", t, m * 256);
+    this.scriptByHash = open(dir, "scriptByHash", t, m * 256);
+    this.metadataBySlot = open(dir, "metadataBySlot", t, m * 256);
+    this.assetSupply = open(dir, "assetSupply", t, m * 48);
+    this.assetFirstMint = open(dir, "assetFirstMint", t, m * 48);
   }
 
   private OffHeapHashMap open(Path dir, String name, long cap, long data) throws IOException {
