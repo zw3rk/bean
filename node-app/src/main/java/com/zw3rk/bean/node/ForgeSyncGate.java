@@ -51,7 +51,7 @@ package com.zw3rk.bean.node;
  * <em>fresh</em> signal at the same tip means the network genuinely is there (a real quiet stretch,
  * follow alive) and we still lead — so the backstop only fires when we are provably blind.
  */
-final class ForgeSyncGate {
+public final class ForgeSyncGate {
 
   /**
    * A pool may lead only when its adopted tip is within this many slots of the network tip. Chosen
@@ -127,7 +127,7 @@ final class ForgeSyncGate {
    * (forge-fragility-rca.md). <b>Fail-open</b> when {@code !followingNetwork}: a sole producer /
    * devnet IS the chain, so its own tip is the tip — never veto (protects M3.5 liveness).
    */
-  static boolean tipTooStaleToForge(
+  public static boolean tipTooStaleToForge(
       long beanTipSlot, long wallClockSlot, long maxSlotsBehind, boolean followingNetwork) {
     if (!followingNetwork) {
       return false; // no real network ⇒ our tip is the tip ⇒ never too stale
@@ -141,7 +141,7 @@ final class ForgeSyncGate {
   /**
    * #137: the late-spin decision for one leader slot — forge now, wait for a fresh tip, or skip.
    */
-  enum ForgeAction {
+  public enum ForgeAction {
     /** The current tip is a fresh, best, valid parent — forge {@code S} on it now. */
     FORGE,
     /**
@@ -168,7 +168,7 @@ final class ForgeSyncGate {
    *       else <b>SKIP</b>.
    * </ul>
    */
-  static ForgeAction forgeAction(
+  public static ForgeAction forgeAction(
       long tipSlot,
       long tipBlockNo,
       long leaderSlot,
