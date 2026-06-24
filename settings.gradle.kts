@@ -49,4 +49,8 @@ include(
     // serves the bloom + claim contract over a local body store (R2-sink-swappable). See
     // lode/plan/bean-sentry-coordinator.md §3.
     "sentry-coordinator",
+    // bean-sentry-validator: the DEEP dry-run validator (ADR-0023). Judges captured txs with the
+    // full Conway rules against a real, live UTxO + protocol params (Mithril snapshot bootstrap,
+    // evolved by the winning chain). Quarantined: a read-only ledger view, never the live node.
+    "sentry-validator",
 )
