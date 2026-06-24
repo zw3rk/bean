@@ -161,6 +161,22 @@ final class LiveLedgerStateTest {
   }
 
   @Test
+  void repinUpdatesProtocolParamsAndHash(@TempDir Path dir) throws Exception {
+    ProtocolParams pp2 = new ProtocolParams(100, 200);
+    byte[] raw2 = {9, 8, 7};
+    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
+      String before = state.protocolParamsHash();
+      state.repin(pp2, raw2); // a governance ParameterChange re-pins the params
+      assertEquals(pp2, state.protocolParams(), "repin swaps the deployed params");
+      assertNotEquals(before, state.protocolParamsHash(), "the verdict's pparams hash follows");
+      assertEquals(
+          HexFormat.of().formatHex(Blake2b.hash256(raw2)),
+          state.protocolParamsHash(),
+          "the hash is Blake2b-256 of the new pparams CBOR");
+    }
+  }
+
+  @Test
   void applyIsIdempotentPerChainPoint(@TempDir Path dir) throws Exception {
     byte[] raw = block();
     BlockView view = BlockView.decode(raw);

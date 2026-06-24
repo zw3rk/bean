@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
 import java.io.IOException;
@@ -93,6 +94,7 @@ public final class DryRunValidatorMain {
 
       AtomicBoolean running = new AtomicBoolean(true);
       Runtime.getRuntime().addShutdownHook(new Thread(() -> running.set(false)));
+      int sincePparamsRefresh = 0;
       while (running.get()) {
         int blocks = evolve.evolveOnce(); // advance the UTxO/tip first…
         int txs = txFeed.drainOnce(sink); // …then judge captured txs against the new tip
@@ -101,8 +103,40 @@ public final class DryRunValidatorMain {
               "applied %d block(s) (tip %d), validated %d tx(s)%n",
               blocks, state.tip().map(t -> t.slot()).orElse(0L), txs);
         }
+        // §3b: re-pin pparams from the node-refreshed snapshot so an enacted governance
+        // ParameterChange (which the snapshot's state already reflects) is picked up — we do not
+        // re-run Conway ratification here.
+        if (++sincePparamsRefresh >= PPARAMS_REFRESH_PASSES) {
+          refreshPparams(state, snapshotDir);
+          sincePparamsRefresh = 0;
+        }
         Thread.sleep(interval);
       }
+    }
+  }
+
+  /**
+   * Passes between pparams refreshes (≈ hours at the default interval; pparams change ≤ per epoch).
+   */
+  private static final int PPARAMS_REFRESH_PASSES = 240;
+
+  /** Re-pin {@code state}'s protocol parameters from the snapshot's current {@code state} file. */
+  private static void refreshPparams(LiveLedgerState state, Path snapshotDir) {
+    Path stateFile = snapshotDir.resolve("state");
+    if (!Files.isRegularFile(stateFile)) {
+      return; // snapshot rotated/absent — keep the current params
+    }
+    try {
+      byte[] stateBytes = Files.readAllBytes(stateFile);
+      byte[] raw = SnapshotLoader.rawProtocolParams(stateBytes);
+      String newHash =
+          java.util.HexFormat.of().formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(raw));
+      if (!newHash.equals(state.protocolParamsHash())) {
+        state.repin(SnapshotLoader.loadProtocolParams(stateBytes), raw);
+        System.err.printf("re-pinned protocol parameters (pparams hash → %s)%n", newHash);
+      }
+    } catch (IOException | RuntimeException e) {
+      System.err.println("pparams refresh failed (keeping current): " + e.getMessage());
     }
   }
 

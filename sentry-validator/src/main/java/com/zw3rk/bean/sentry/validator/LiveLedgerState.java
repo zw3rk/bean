@@ -75,8 +75,8 @@ public final class LiveLedgerState implements AutoCloseable {
   private static final int DEFAULT_FLUSH_EVERY = 200; // blocks between settled-prefix flushes
 
   private final LsmUtxoStore utxo;
-  private final ProtocolParams pparams;
-  private final String pparamsHash; // Blake2b-256 of the on-chain pparams CBOR, lowercase hex
+  private volatile ProtocolParams pparams; // re-pinned on a governance ParameterChange (§3b)
+  private volatile String pparamsHash; // Blake2b-256 of the on-chain pparams CBOR, lowercase hex
   private final LedgerPoint basePoint; // the snapshot point — the rollback floor
   private final int maxHistory; // bounded undo-journal depth (≥ k)
   private final int flushEvery;
@@ -214,6 +214,19 @@ public final class LiveLedgerState implements AutoCloseable {
   /** The deployed protocol parameters at the current tip. */
   public ProtocolParams protocolParams() {
     return pparams;
+  }
+
+  /**
+   * Re-pin the protocol parameters (§3b) — e.g. after a governance {@code ParameterChange} is
+   * enacted at an epoch boundary. The dry-run does not re-implement Conway governance ratification
+   * (that is the node's job); the orchestrator refreshes pparams from the node-produced snapshot's
+   * {@code state} (which already reflects the enacted change) and calls this. Updates {@link
+   * #protocolParams()} and the {@link #protocolParamsHash()} so subsequent verdicts (and their
+   * rows) are judged under — and attributable to — the current parameter set.
+   */
+  public void repin(ProtocolParams pparams, byte[] pparamsRaw) {
+    this.pparams = pparams;
+    this.pparamsHash = HexFormat.of().formatHex(Blake2b.hash256(pparamsRaw.clone()));
   }
 
   /**
