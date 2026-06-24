@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.bench;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -72,6 +73,38 @@ class CorpusExportMainTest {
       assertEquals(3, c.tipBlockNo());
       assertArrayEquals(filled(32, 3), c.tipHash());
       assertEquals("preprod", c.network());
+    }
+  }
+
+  @Test
+  void resolvesFromBlockFromASnapshotPointHash(@TempDir Path dir) throws IOException {
+    // --from-snapshot needs the corpus to start at the block *after* the snapshot's chain point,
+    // so that the corpus's recorded predecessor (from-block − 1) is exactly the snapshot point and
+    // ReplayBenchmarkMain's `corpus.snapshotHash() == basePoint.hash()` guard passes. Given the
+    // snapshot point's header hash, the from-block is that block's number + 1.
+    Path immutable = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      for (int i = 1; i <= 4; i++) {
+        db.append(i, i * 10L, filled(32, i), filled(4, i), filled(8, i * 16));
+      }
+      // Snapshot taken at block #2 ⇒ replay must start at #3.
+      assertEquals(3, CorpusExportMain.fromBlockForSnapshot(db, filled(32, 2)));
+      // The store's tip (#4) ⇒ start at #5 (nothing to replay yet, but the from-block is correct).
+      assertEquals(5, CorpusExportMain.fromBlockForSnapshot(db, filled(32, 4)));
+    }
+  }
+
+  @Test
+  void throwsWhenTheSnapshotPointIsNotInTheStore(@TempDir Path dir) throws IOException {
+    Path immutable = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      for (int i = 1; i <= 3; i++) {
+        db.append(i, i * 10L, filled(32, i), filled(4, i), filled(8, i));
+      }
+      // A hash that is not in the store: the snapshot was taken on a different chain/store.
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> CorpusExportMain.fromBlockForSnapshot(db, filled(32, 99)));
     }
   }
 

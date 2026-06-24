@@ -44,6 +44,7 @@ FORK_INTERVAL ?=                     # `make sentry-forktracker` poll ms; 0 = on
 # Benchmark / measurement harness — lode/plan/sync-measurement-harness.md
 IMMUTABLE     ?=                     # `corpus-export` ImmutableDb file (e.g. node-app/db/preview/immutable)
 FROM_BLOCK    ?=                     # `corpus-export` first block number (its predecessor = the snapshot point)
+FROM_SNAPSHOT ?=                     # `corpus-export` snapshot dir to follow (derives FROM_BLOCK; alt to FROM_BLOCK)
 COUNT         ?= 4096                # `corpus-export` number of blocks to capture
 OUT           ?=                     # output path (corpus dir for export; metrics.json for bench-replay)
 CORPUS        ?=                     # corpus dir for `bench-replay`
@@ -360,9 +361,9 @@ index-soak: ## 🗂  Oracle cross-check: backfill an ImmutableDb + diff the inde
 	# Oracle: cardano-cli query utxo --whole-utxo --output-json > <OUT>, dumped at the same tip the ImmutableDb ends.
 
 #=== Benchmark (chain-validation harness — lode/plan/sync-measurement-harness.md) ===
-corpus-export: ## 📼 Export a fixed block corpus from a local ImmutableDb (IMMUTABLE= FROM_BLOCK= COUNT= OUT=)
-	@test -n "$(strip $(IMMUTABLE))" -a -n "$(strip $(OUT))" -a -n "$(strip $(FROM_BLOCK))" || { printf "$(C_B)corpus-export needs IMMUTABLE= OUT= FROM_BLOCK= [COUNT=$(COUNT)]$(C_RST)\n"; exit 2; }
-	$(GRADLE) :node-app:corpusExport -PcorpusArgs="--immutable $(strip $(IMMUTABLE)) --out $(strip $(OUT)) --from-block $(strip $(FROM_BLOCK)) --count $(strip $(COUNT)) --network $(NETWORK)"
+corpus-export: ## 📼 Export a fixed block corpus from a local ImmutableDb (IMMUTABLE= COUNT= OUT= and either FROM_BLOCK= or FROM_SNAPSHOT=)
+	@test -n "$(strip $(IMMUTABLE))" -a -n "$(strip $(OUT))" -a \( -n "$(strip $(FROM_BLOCK))" -o -n "$(strip $(FROM_SNAPSHOT))" \) || { printf "$(C_B)corpus-export needs IMMUTABLE= OUT= and FROM_BLOCK= or FROM_SNAPSHOT= [COUNT=$(COUNT)]$(C_RST)\n"; exit 2; }
+	$(GRADLE) :node-app:corpusExport -PcorpusArgs="--immutable $(strip $(IMMUTABLE)) --out $(strip $(OUT)) $(if $(strip $(FROM_SNAPSHOT)),--from-snapshot $(strip $(FROM_SNAPSHOT)),--from-block $(strip $(FROM_BLOCK))) --count $(strip $(COUNT)) --network $(NETWORK)"
 
 bench-replay: ## ⏱  Replay a corpus with NO network (CORPUS= SNAPSHOT_DIR= BENCH_VALIDATE=none|monitor|enforce); monitor/enforce verify phase-1 + GOV (DisallowedVoters + proposal deposit/network) and log ⚠ divergences vs the on-chain blocks
 	@test -n "$(strip $(CORPUS))" -a -n "$(strip $(SNAPSHOT_DIR))" || { printf "$(C_B)bench-replay needs CORPUS= and SNAPSHOT_DIR=$(C_RST)\n"; exit 2; }

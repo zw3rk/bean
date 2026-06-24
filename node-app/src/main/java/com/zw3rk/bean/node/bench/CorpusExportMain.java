@@ -16,11 +16,15 @@
  */
 package com.zw3rk.bean.node.bench;
 
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -50,6 +54,7 @@ public final class CorpusExportMain {
     Path immutable = null;
     Path out = null;
     long fromBlock = -1;
+    Path fromSnapshot = null;
     long count = -1;
     String network = "unknown";
     String commit = gitCommit();
@@ -58,15 +63,27 @@ public final class CorpusExportMain {
         case "--immutable" -> immutable = Path.of(args[i + 1]);
         case "--out" -> out = Path.of(args[i + 1]);
         case "--from-block" -> fromBlock = Long.parseLong(args[i + 1]);
+        case "--from-snapshot" -> fromSnapshot = Path.of(args[i + 1]);
         case "--count" -> count = Long.parseLong(args[i + 1]);
         case "--network" -> network = args[i + 1];
         case "--commit" -> commit = args[i + 1];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
+    // --from-snapshot derives --from-block from a bean ledger snapshot directory, so the corpus
+    // follows exactly that snapshot (its predecessor = the snapshot's chain point). This is the
+    // ergonomic path for a phase-2 / phase-1 is_valid aggregate: bench-replay against the same
+    // snapshot the corpus follows (see lode/runbooks/phase2-divergence-forensics.md).
+    if (fromSnapshot != null && immutable != null) {
+      if (fromBlock >= 0) {
+        throw new IllegalArgumentException("pass either --from-block or --from-snapshot, not both");
+      }
+      fromBlock = resolveFromBlock(immutable, fromSnapshot);
+    }
     if (immutable == null || out == null || fromBlock < 0 || count <= 0) {
       System.err.println(
-          "usage: corpusExport --immutable <file> --out <dir> --from-block <n> --count <m>"
+          "usage: corpusExport --immutable <file> --out <dir>"
+              + " (--from-block <n> | --from-snapshot <dir>) --count <m>"
               + " [--network <net>] [--commit <hex>]");
       System.exit(2);
       return;
@@ -136,6 +153,45 @@ public final class CorpusExportMain {
           out, new BlockCorpus.ExportMeta(network, snapSlot, snapHash, commit, capturedAt), blocks);
       return exported[0];
     }
+  }
+
+  /**
+   * The {@code --from-block} that makes a corpus follow the snapshot in {@code snapshotDir}: the
+   * block <em>after</em> the snapshot's chain point, so the corpus's recorded predecessor (the
+   * snapshot point) matches {@code SnapshotLoader.loadChainPoint} — exactly what {@link
+   * ReplayBenchmarkMain} asserts ({@code corpus.snapshotHash() == basePoint.hash()}). Reads the
+   * snapshot's {@code state} (a dir or the file itself), decodes the headerState chain point, and
+   * looks up that block in the store.
+   */
+  static long resolveFromBlock(Path immutableFile, Path snapshotDir) throws IOException {
+    Path stateFile =
+        Files.isDirectory(snapshotDir) ? snapshotDir.resolve("state") : snapshotDir;
+    LedgerPoint point = SnapshotLoader.loadChainPoint(Files.readAllBytes(stateFile));
+    if (point == null) {
+      throw new IllegalArgumentException(
+          "snapshot " + snapshotDir + " is at origin (no chain point) — nothing to follow");
+    }
+    try (ImmutableDb db = new ImmutableDb(immutableFile)) {
+      return fromBlockForSnapshot(db, point.hash());
+    }
+  }
+
+  /**
+   * The {@code --from-block} for a corpus that follows the block whose header hash is {@code
+   * snapshotPointHash} (i.e. the snapshot's chain point): that block's number + 1. Throws if the
+   * point is not in the store (the snapshot was taken on a different store/chain).
+   */
+  static long fromBlockForSnapshot(ImmutableDb db, byte[] snapshotPointHash) {
+    ImmutableDb.StoredBlock at =
+        db.get(snapshotPointHash)
+            .orElseThrow(
+                () ->
+                    new IllegalArgumentException(
+                        "snapshot chain point "
+                            + HexFormat.of().formatHex(snapshotPointHash)
+                            + " is not in the ImmutableDb — export from the store the snapshot was"
+                            + " taken on"));
+    return at.blockNo() + 1;
   }
 
   /** Best-effort short git commit for provenance; {@code "unknown"} if git is unavailable. */
