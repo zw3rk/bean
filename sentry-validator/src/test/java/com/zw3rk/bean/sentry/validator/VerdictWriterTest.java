@@ -1,0 +1,79 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.validator;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.sentry.validator.DryRunValidator.Result;
+import com.zw3rk.bean.sentry.validator.DryRunValidator.Verdict;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The tx_validation_result feed (#88): a verdict serializes to a single JSONEachRow line whose keys
+ * match the ClickHouse columns, the validator-only columns (validation_mode='dryrun',
+ * validator_node_id) are filled, numbers are unquoted, and a free-text reject_reason is
+ * JSON-escaped so it never breaks the line.
+ */
+final class VerdictWriterTest {
+
+  @Test
+  void acceptVerdictMapsToTheTableColumns() {
+    Verdict v = new Verdict("preview", "abcd", "ff00", 42, "pph", Result.ACCEPT, "");
+    String json = VerdictWriter.toJson(v, "node-1");
+    assertTrue(json.contains("\"network\":\"preview\""), json);
+    assertTrue(json.contains("\"tx_id\":\"abcd\""), json);
+    assertTrue(json.contains("\"validator_node_id\":\"node-1\""), json);
+    assertTrue(json.contains("\"tip_hash\":\"ff00\""), json);
+    assertTrue(json.contains("\"tip_slot\":42"), "tip_slot is an unquoted number: " + json);
+    assertTrue(json.contains("\"validation_mode\":\"dryrun\""), json);
+    assertTrue(json.contains("\"protocol_params_hash\":\"pph\""), json);
+    assertTrue(json.contains("\"result\":\"accept\""), json);
+    assertTrue(json.contains("\"reject_reason\":\"\""), json);
+  }
+
+  @Test
+  void rejectReasonIsJsonEscapedAndStaysOnOneLine(@TempDir Path dir) throws Exception {
+    Path out = dir.resolve("tx_validation_result.jsonl");
+    VerdictWriter w = new VerdictWriter(out, "node-1");
+    // A reject reason with a quote, newline and tab — must not break the JSONL line.
+    Verdict v =
+        new Verdict(
+            "mainnet", "dead", "beef", 7, "h", Result.REJECT, "input not found: \"x\"\nslot\t9");
+    w.write(v);
+
+    List<String> lines = Files.readAllLines(out);
+    assertEquals(1, lines.size(), "an escaped reason must not split into multiple lines");
+    String line = lines.get(0);
+    assertTrue(line.contains("\"result\":\"reject\""), line);
+    assertTrue(line.contains("\\\"x\\\""), "the embedded quotes are escaped: " + line);
+    assertTrue(line.contains("\\n") && line.contains("\\t"), "newline/tab escaped: " + line);
+  }
+
+  @Test
+  void appendsOneLinePerVerdict(@TempDir Path dir) throws Exception {
+    Path out = dir.resolve("tx_validation_result.jsonl");
+    VerdictWriter w = new VerdictWriter(out, "n");
+    w.write(new Verdict("preview", "a", "t", 1, "p", Result.ACCEPT, ""));
+    w.write(new Verdict("preview", "b", "t", 1, "p", Result.REJECT, "bad"));
+    assertEquals(2, Files.readAllLines(out).size());
+  }
+}
