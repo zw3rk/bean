@@ -26,7 +26,7 @@ test("chainBlocksSql targets block_header_seen with the network literal and the 
   assert.match(sql, /ORDER BY block_no ASC, slot_no ASC/);
   assert.ok(sql.includes("INTERVAL 30 MINUTE"), "minutes interpolated into the window");
   // Columns aliased exactly to the ChainBlockRow field names.
-  for (const col of ["prev_hash", "slot_no", "block_no", "pool_id", "first_seen_ns", "sensors"]) {
+  for (const col of ["prev_hash", "slot_no", "block_no", "pool_id", "first_seen_ns", "sensors", "body_size"]) {
     assert.ok(sql.includes(`AS ${col}`), `aliases AS ${col}`);
   }
 });

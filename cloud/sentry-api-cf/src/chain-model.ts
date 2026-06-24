@@ -103,6 +103,7 @@ export function buildLayout(resp: ChainResponse): ChainLayout {
       pool: b.pool_id,
       firstSeenNs: b.first_seen_ns,
       sensors: b.sensors,
+      bodySize: Number(b.body_size) || 0,
       lane: onTheSpine ? 0 : laneByHash.get(b.block_hash) ?? 0,
       role,
     };

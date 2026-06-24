@@ -34,6 +34,7 @@ function blk(
     pool_id: opts.pool_id ?? "pool",
     first_seen_ns: opts.first_seen_ns ?? String(blockNo * 1000),
     sensors: opts.sensors ?? 1,
+    body_size: opts.body_size,
   };
 }
 
@@ -53,6 +54,14 @@ function roleOf(layout: ChainLayout, hash: string): string {
   assert.ok(b, `block ${hash} must be placed`);
   return b!.role;
 }
+
+test("buildLayout carries block_body_size → PlacedBlock.bodySize (0 when the row omits it)", () => {
+  const layout = buildLayout(resp([blk("A", "ROOT", 1, { body_size: 16427 }), blk("B", "A", 2)]));
+  const a = layout.blocks.find((x) => x.hash === "A")!;
+  const b = layout.blocks.find((x) => x.hash === "B")!;
+  assert.equal(a.bodySize, 16427);
+  assert.equal(b.bodySize, 0); // a row with no body_size → 0 (graceful for pre-capture blocks)
+});
 
 // ── 2. DEPTH-1 TIP FLIP / reorg — the marquee, written FIRST (red→green) ─────────────────────────
 

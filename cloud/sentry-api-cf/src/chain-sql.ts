@@ -50,7 +50,8 @@ export function chainBlocksSql(network: string, minutes: number): string {
     `SELECT h.block_hash, any(h.prev_hash) AS prev_hash, any(h.slot_no) AS slot_no, ` +
     `any(h.block_no) AS block_no, any(h.issuer_vkey_hash) AS pool_id, ` +
     `toString(min(h.observed_at_unix_nanos)) AS first_seen_ns, ` +
-    `toUInt32(uniqExact(h.sensor_id)) AS sensors ` +
+    `toUInt32(uniqExact(h.sensor_id)) AS sensors, ` +
+    `toUInt32(max(h.block_body_size)) AS body_size ` + // header-declared body bytes → fullness (0 if absent)
     `FROM sentry.block_header_seen h ` +
     `WHERE h.network = '${net}' AND h.observed_at > now() - INTERVAL ${minutes} MINUTE ` +
     `GROUP BY h.block_hash ORDER BY block_no ASC, slot_no ASC`

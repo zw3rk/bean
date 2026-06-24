@@ -35,6 +35,7 @@ function placed(
     pool: opts.pool ?? "POOL",
     firstSeenNs: opts.firstSeenNs ?? String(blockNo * 1000),
     sensors: opts.sensors ?? 1,
+    bodySize: opts.bodySize ?? 0,
     lane: opts.lane ?? 0,
     role: opts.role ?? "spine",
   };
@@ -53,16 +54,17 @@ function layout(blocks: PlacedBlock[]): ChainLayout {
   };
 }
 
-/** Count <rect …/> elements (one per node). */
+/** Count block nodes — one <g data-hash> per block (each block now draws 2 rects: capacity + fill). */
 function countNodes(svg: string): number {
-  return (svg.match(/<rect /g) || []).length;
+  return (svg.match(/<g data-hash=/g) || []).length;
 }
 
 /** Pull the `y` centre of a node by extracting the rect for a given block hash's <g>. */
 function nodeRectY(svg: string, hash: string): number {
   const g = svg.match(new RegExp(`<g data-hash="${hash}"[^>]*>(.*?)</g>`));
   assert.ok(g, `expected a <g> for ${hash}`);
-  const m = g![1].match(/<rect [^>]*y="([\d.]+)"/);
+  // Anchor on the leading space so we match the `y=` attribute, not `opacit·y="0.28"` on the rect.
+  const m = g![1].match(/<rect [^>]* y="([\d.]+)"/);
   assert.ok(m, `expected a rect with y for ${hash}`);
   return Number(m![1]);
 }
@@ -203,6 +205,18 @@ test("a pool ticker is drawn ABOVE a block when tickerOf resolves its pool (else
   assert.match(g![1], />BEAN<\/text>/); // ticker label present, inside the <g> (animates with the node)
   const bare = renderChainSvg(layout([placed("h2", "h0", 6, { pool: "POOLY" })]), { tickerOf: () => "" });
   assert.ok(!/BEAN/.test(bare), "no ticker label when tickerOf returns empty");
+});
+
+test("a block draws a fullness fill (capacity rect + solid fill ∝ bodySize) and reports % in the tooltip", () => {
+  const svg = renderChainSvg(layout([placed("h1", "h0", 5, { bodySize: 45056 })])); // ~50% of 90112
+  const g = svg.match(/<g data-hash="h1"[^>]*>(.*?)<\/g>/);
+  assert.ok(g, "block <g> present");
+  assert.match(g![0], /data-body-size="45056"/);
+  assert.equal((g![1].match(/<rect /g) || []).length, 2, "a faint capacity rect + a solid fill rect");
+  assert.match(g![1], /opacity="0.28"/); // the capacity rect
+  assert.match(svg, /50% full/); // tooltip
+  // bodySize 0 (a sensor predating capture) → no fullness shown; renders solid (like before).
+  assert.ok(!/% full/.test(renderChainSvg(layout([placed("h2", "h0", 6)]))), "no fullness when bodySize unknown");
 });
 
 // ── pure helper unit tests ───────────────────────────────────────────────────────────────────────

@@ -36,6 +36,9 @@ const DEFAULTS = Object.freeze({
   marginY: 60, // top/bottom padding (room for the slanted labels below the lowest lane)
 });
 
+/** Protocol maxBlockBodySize (~88 KB on current Cardano) — the denominator for per-block fullness. */
+const MAX_BLOCK_BODY = 90112;
+
 // ── pure geometry helpers (exported for unit tests) ─────────────────────────────────────────────────
 
 /**
@@ -204,11 +207,19 @@ export function renderChainSvg(layout, opts = {}) {
     const rx = cx - cfg.nodeW / 2;
     const ry = cy - cfg.nodeH / 2;
 
-    // Tooltip: the facts, never an inferred verdict (plan §7). short hash, slot, height, sensors.
+    // Fullness: the block is drawn as a faint capacity rect with a SOLID fill rising from the bottom,
+    // height ∝ block_body_size / maxBlockBodySize — a fuel gauge per block. bodySize 0 (a sensor that
+    // predates the capture, or genuinely an empty header) → solid, so old blocks render as before.
+    const fullness = b.bodySize > 0 ? Math.min(1, b.bodySize / MAX_BLOCK_BODY) : 1;
+    const fillH = cfg.nodeH * fullness;
+    const fillY = ry + cfg.nodeH - fillH;
+
+    // Tooltip: the facts, never an inferred verdict (plan §7). short hash, slot, height, sensors, fullness.
     const title =
       `${shortHash(b.hash)} · slot ${b.slot} · block ${b.blockNo} · ` +
       `${b.sensors} sensor${b.sensors === 1 ? "" : "s"}` +
-      (b.pool ? ` · ${shortHash(b.pool)}` : "");
+      (b.pool ? ` · ${shortHash(b.pool)}` : "") +
+      (b.bodySize > 0 ? ` · ${Math.round(fullness * 100)}% full` : "");
 
     // The block-number label, SLANTED (rotate -40° about its anchor, anchored at its end) so that
     // consecutive numbers tuck down-left and never overlap. It lives INSIDE the <g> so the FLIP
@@ -232,10 +243,12 @@ export function renderChainSvg(layout, opts = {}) {
     nodeParts.push(
       `<g data-hash="${esc(b.hash)}" data-role="${esc(b.role)}" data-block-no="${esc(b.blockNo)}" ` +
         `data-slot="${esc(b.slot)}" data-pool="${esc(b.pool)}" data-sensors="${esc(b.sensors)}" ` +
-        `data-first-seen="${esc(b.firstSeenNs)}" data-prev="${esc(b.prevHash)}">` +
+        `data-first-seen="${esc(b.firstSeenNs)}" data-prev="${esc(b.prevHash)}" data-body-size="${esc(b.bodySize)}">` +
+        // capacity (faint) + fullness fill (solid, from the bottom)
         `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" ` +
-        `width="${cfg.nodeW}" height="${cfg.nodeH}" rx="3" ` +
-        `fill="${fill}" />` +
+        `width="${cfg.nodeW}" height="${cfg.nodeH}" rx="3" fill="${fill}" opacity="0.28" />` +
+        `<rect x="${rx.toFixed(1)}" y="${fillY.toFixed(1)}" ` +
+        `width="${cfg.nodeW}" height="${fillH.toFixed(1)}" rx="2" fill="${fill}" />` +
         tickerLabel +
         label +
         `<title>${esc(title)}</title>` +

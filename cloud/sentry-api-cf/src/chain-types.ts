@@ -22,6 +22,7 @@ export interface ChainBlockRow {
   pool_id: string; // issuer_vkey_hash (hex Blake2b-224 cold-key hash); ticker resolved separately
   first_seen_ns: string; // min(observed_at_unix_nanos) across sensors — uint64 as a string
   sensors: number; // uniqExact(sensor_id) — confidence
+  body_size?: number; // header-declared block_body_size (bytes) → fullness; 0/absent for pre-capture blocks
 }
 
 /** One branch of a fork, from sentry.fork_branch — which tips are resolved winners/losers. */
@@ -57,6 +58,7 @@ export interface PlacedBlock {
   pool: string;
   firstSeenNs: string;
   sensors: number;
+  bodySize: number; // block_body_size (bytes) → fullness; 0 when the capturing sensor predates the field
   lane: number; // 0 = spine; +1 above, -1 below, ±2… for further competitors
   role: PlacedRole; // 'spine' for on-spine blocks; the fork_branch role for strands
 }
