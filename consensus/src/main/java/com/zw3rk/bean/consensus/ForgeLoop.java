@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
@@ -329,11 +330,48 @@ public final class ForgeLoop {
     long tipGap = tipSlot < 0 ? slot : slot - tipSlot;
 
     // 4. Body from the supplied transactions (empty list ⇒ empty block); BlockForge.body assembles
-    //    the four parallel segments byte-exactly from each tx's preserved raw CBOR.
+    //    the four parallel Conway segments byte-exactly from each tx's preserved raw CBOR. These
+    //    four segments are shared by both eras — Dijkstra's arm-8 ranking block is the same four
+    //    Conway body segments plus two cert segments (see step 5).
     BlockBody body = BlockForge.body(bodyTxs);
-    byte[] bodyHash = BlockForge.bodyHash(body);
 
-    // 5. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
+    // Which era do we forge? Resolve the ENACTED protocol major through the Era registry (never a
+    // hard-coded major), so a Dijkstra major (12) forges the arm-8 Leios ranking block while every
+    // Conway major (9..11) keeps the unchanged arm-7 path. The producer-spine refuse gate
+    // (ProducerWiring) has already ensured the enacted major is one bean can forge, but we resolve
+    // here independently so the forged bytes always match the major we stamp into the header.
+    boolean forgeDijkstra =
+        Era.forProtocolMajor(protocolMajor).map(e -> e == Era.DIJKSTRA).orElse(false);
+
+    // 5. Body hash + block assembly, era-specific. The header_body (step 6) is identical for both
+    //    eras — it just commits to whichever block_body_hash this era computes.
+    byte[] bodyHash;
+    long bodySize;
+    if (forgeDijkstra) {
+      // Dijkstra arm-8 ranking block: the four Conway body segments + two StrictMaybe certificate
+      // segments (leios_cert, peras_cert). A no-EB block carries no certs, so both are CBOR null
+      // (0xf6). The block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
+      byte[] nullCert = new CborWriter().writeNull().toByteArray();
+      List<byte[]> segments =
+          List.of(
+              body.transactionBodies(),
+              body.transactionWitnessSets(),
+              body.auxiliaryDataSet(),
+              body.invalidTransactions(),
+              nullCert,
+              nullCert);
+      bodyHash = DijkstraBlock.bodyHash(segments);
+      bodySize = 0;
+      for (byte[] seg : segments) {
+        bodySize += seg.length;
+      }
+    } else {
+      // Conway arm-7 block: the four-segment hashAlonzoTxSeq over the body's own segments.
+      bodyHash = BlockForge.bodyHash(body);
+      bodySize = body.size();
+    }
+
+    // 6. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
     byte[] headerBody =
         BlockForge.headerBody(
             blockNo,
@@ -342,38 +380,57 @@ public final class ForgeLoop {
             issuerColdVkey,
             vrf.verificationKey(),
             cert,
-            body.size(),
+            bodySize,
             bodyHash,
             opcert,
             protocolMajor,
             protocolMinor);
     byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
     long tSign = System.nanoTime();
-    byte[] block = BlockForge.assembleBlock(header, body);
 
-    // 6. The block's identity hash is Blake2b-256 over the *full* header CBOR ([header_body,
+    // 7. The block's identity hash is Blake2b-256 over the *full* header CBOR ([header_body,
     // kes_signature]) — the same thing BlockHeader.headerHash computes and a peer's prev-hash
     // linkage expects (Praos Header.hs hashes the annotated header). Hashing only header_body here
     // would keep our own chain self-consistent but trip a real node's UnexpectedPrevHash check.
-    // Then wrap the header for ChainSync (era arm 6, ns8) and append.
+    // Then wrap the header for ChainSync (ns8 telescope index for the forged era) and assemble the
+    // cardanoBlock union arm.
     byte[] hash = Blake2b.hash256(header);
+    int telescopeIndex = (forgeDijkstra ? Era.DIJKSTRA : Era.CONWAY).telescopeIndex();
     byte[] ns8Header =
         new CborWriter()
             .writeArrayHeader(2)
-            .writeUInt(Era.CONWAY.telescopeIndex())
+            .writeUInt(telescopeIndex)
             .writeCborInCbor(header)
             .toByteArray();
-    // On the wire the block is the cardanoBlock union arm [7, conway_block]
-    // (BlockView.CONWAY_BLOCK)
-    // — the HardFork era envelope a peer's decoder expects around the era block; BlockFetch then
-    // wraps this in tag-24. (forged.block() keeps the bare conway_block for callers that splice
-    // it.)
-    byte[] cardanoBlock =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(Era.CONWAY.blockArm())
-            .writeEncoded(block)
-            .toByteArray();
+    // On the wire the block is the cardanoBlock union arm — the HardFork era envelope a peer's
+    // decoder expects around the era block; BlockFetch then wraps this in tag-24. For Conway it is
+    // [7, conway_block] (BlockView.CONWAY_BLOCK), the bare conway_block in forged.block(). For
+    // Dijkstra it is the arm-8 [8, [praos_header, 6 segments]] DijkstraBlock.encode already builds
+    // (decodable straight back by DijkstraBlock.decode), so forged.block() carries that same form.
+    byte[] cardanoBlock;
+    byte[] block;
+    if (forgeDijkstra) {
+      byte[] nullCert = new CborWriter().writeNull().toByteArray();
+      cardanoBlock =
+          DijkstraBlock.encode(
+              header,
+              body.transactionBodies(),
+              body.transactionWitnessSets(),
+              body.auxiliaryDataSet(),
+              body.invalidTransactions(),
+              nullCert,
+              nullCert);
+      block =
+          cardanoBlock; // the arm-8 block is its own bare form (DijkstraBlock.decode accepts it)
+    } else {
+      block = BlockForge.assembleBlock(header, body);
+      cardanoBlock =
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(Era.CONWAY.blockArm())
+              .writeEncoded(block)
+              .toByteArray();
+    }
     long tEnc = System.nanoTime();
     // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
     // zero hash stands in for the absent predecessor.
