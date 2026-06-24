@@ -68,20 +68,9 @@ final class NodeConfigTest {
   }
 
   @Test
-  void lsmUtxoDefaultsOnWithHeapOptOut() {
-    assertTrue(
-        NodeConfig.parse(new String[] {}).lsmUtxo(), "off-heap LSM is the default (soak passed)");
-    assertFalse(
-        NodeConfig.parse(new String[] {"--heap-utxo"}).lsmUtxo(),
-        "--heap-utxo opts back to the overlay");
-    assertTrue(
-        NodeConfig.parse(new String[] {"--lsm-utxo"}).lsmUtxo(),
-        "--lsm-utxo still accepted (default)");
-  }
-
-  @Test
   void enforceIsNowDefaultOn() {
-    // HE-A5 + HE-B6 flip: header + phase-1 enforce is the default (was OFF). Assumes the kill-switch
+    // HE-A5 + HE-B6 flip: header + phase-1 enforce is the default (was OFF). Assumes the
+    // kill-switch
     // env var is unset, as in CI — skip rather than mis-assert if an operator has it set locally.
     Assumptions.assumeTrue(
         System.getenv("BEAN_ENFORCE_VALIDATION") == null,

@@ -18,12 +18,10 @@ package com.zw3rk.bean.node.localclient;
 
 /**
  * The N2C read surface of the node's live UTxO: {@code GetUTxOByTxIn} / {@code GetUTxOByAddress},
- * each returning the {@code { [txid, ix] => txOut }} CBOR map a {@code cardano-cli} expects. Both
- * the proven heap overlay ({@link SnapshotUtxo}) and the off-heap engine-backed ({@link
- * SnapshotUtxoLsm}) implement it, so {@link SnapshotNodeQueryState} and {@code FullNodeMain} are
- * agnostic to which is selected (the {@code --lsm-utxo} flag), and the two are pinned to the
- * <b>same observable behaviour</b> by {@code UtxoViewConformanceTest} — the guard against the two
- * paths drifting while they coexist.
+ * each returning the {@code { [txid, ix] => txOut }} CBOR map a {@code cardano-cli} expects. The
+ * off-heap engine-backed {@link SnapshotUtxoLsm} implements it (the proven heap overlay was retired
+ * after a broad equivalence gate), so {@link SnapshotNodeQueryState} and {@code FullNodeMain} stay
+ * decoupled from the storage engine behind this interface.
  */
 public interface SnapshotUtxoView {
 

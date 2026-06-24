@@ -10,9 +10,11 @@ title: "ADR-0022 — Layered UTxO/ledger storage engine (a minimal LSM over Memo
   **L1 is the DEFAULT live-UTxO path as of 2026-06-24**, after a ≥1-epoch
   byte-exact + bounded-RSS soak vs a stock cardano-node oracle (Preview epoch
   1337→1338: zero tip/pparams/utxo/header/phase-1/gov divergence; bean heap held
-  ~650 MiB / RSS ~1.5 GiB under `-Xmx2g` while following). `--heap-utxo` opts back
-  to the proven `SnapshotUtxo` overlay, kept as a fallback under the
-  `UtxoViewConformanceTest` guard.
+  ~650 MiB / RSS ~1.5 GiB under `-Xmx2g` while following). The proven on-heap
+  `SnapshotUtxo` overlay (and the `UtxoViewConformanceTest` guard) were then
+  **retired** once L1 also passed a broad equivalence gate — `SnapshotUtxo` ≡
+  `SnapshotUtxoLsm` byte-for-byte over 300 blocks incl. the flush/compaction
+  machinery — so `SnapshotUtxoLsm` is now the sole live-UTxO path.
 - **Date:** 2026-06-23 (flipped to default 2026-06-24)
 - **Related:** [ADR-0006](0006-off-heap-storage.md) (off-heap direction),
   [ADR-0010](0010-off-heap-ledger-storage.md) (off-heap UTxO base — this is its

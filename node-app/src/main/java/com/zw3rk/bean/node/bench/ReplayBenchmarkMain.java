@@ -34,9 +34,11 @@ import com.zw3rk.bean.node.HeaderMonitor;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.node.localclient.SnapshotUtxo;
+import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
+import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.lang.management.GarbageCollectorMXBean;
@@ -341,9 +343,10 @@ public final class ReplayBenchmarkMain {
       throws IOException {
     Path tmp = Files.createTempDirectory("replay-run");
     try (ChainDb chainDb = new ChainDb(new ImmutableDb(tmp.resolve("immutable")), 2160)) {
-      SnapshotUtxo utxo =
-          new SnapshotUtxo(tablesFile, networkId, tmp.resolve("overlay"), basePoint);
-      utxo.attachBaseStore(rawUtxo);
+      LsmUtxoStore overlay =
+          LsmUtxoStore.create(tmp.resolve("overlay-lsm"), BloomFilter.DEFAULT_BITS_PER_KEY);
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, overlay, basePoint, null);
 
       BlockValidator validator =
           validate == Validate.NONE

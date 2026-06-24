@@ -76,10 +76,6 @@ if [ -n "${BEAN_JFR:-}" ]; then
   [ -n "${BEAN_JFR_OUT:-}" ] && JFR_PROP+=("-PbeanJfrOut=$BEAN_JFR_OUT")
 fi
 
-# The off-heap LSM live UTxO (ADR-0022) is the DEFAULT (passed the soak). HEAP_UTXO=1 opts back to
-# the proven on-heap overlay (--heap-utxo).
-UTXO_ARG=""
-[ -n "${HEAP_UTXO:-}" ] && UTXO_ARG=" --heap-utxo"
-
-echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}${EXTRA:+ [$EXTRA]}${BEAN_JFR:+ [JFR:$BEAN_JFR]}${UTXO_ARG:+ [heap-UTxO]}" >&2
-exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" "${CAPTURE_PROP[@]}" "${JFR_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE$UTXO_ARG${EXTRA:+ $EXTRA}"
+# The off-heap LSM live UTxO (ADR-0022) is the only live-UTxO path (the heap overlay was retired).
+echo "🫘 cardano-bean: starting full node on $NET ($SNAP)${ENFORCE:+ [ENFORCE]}${EXTRA:+ [$EXTRA]}${BEAN_JFR:+ [JFR:$BEAN_JFR]}" >&2
+exec gradle --no-daemon :node-app:fullNode "${LIBSODIUM_PROP[@]}" "${CAPTURE_PROP[@]}" "${JFR_PROP[@]}" -PnodeArgs="--network $NET --snapshot $SNAP$ENFORCE${EXTRA:+ $EXTRA}"

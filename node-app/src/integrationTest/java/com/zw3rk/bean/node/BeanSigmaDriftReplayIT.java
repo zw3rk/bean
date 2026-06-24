@@ -24,8 +24,10 @@ import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.node.localclient.SnapshotUtxo;
+import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
 import com.zw3rk.bean.node.replay.ImmutableChunk;
+import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -162,8 +164,10 @@ final class BeanSigmaDriftReplayIT {
     Path tmp = Files.createTempDirectory("sigma-drift");
     try (RawUtxoStore rawUtxo =
         RawUtxoBootstrap.fromTables(tablesFile, TESTNET, tmp.resolve("u"))) {
-      SnapshotUtxo utxo = new SnapshotUtxo(tablesFile, TESTNET, tmp.resolve("overlay"), basePoint);
-      utxo.attachBaseStore(rawUtxo);
+      LsmUtxoStore overlay =
+          LsmUtxoStore.create(tmp.resolve("overlay-lsm"), BloomFilter.DEFAULT_BITS_PER_KEY);
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(tablesFile, TESTNET, rawUtxo, overlay, basePoint, null);
       LedgerStateTracker tracker =
           FullNodeMain.buildLedgerStateTracker(state, utxo, "preview", PREVIEW_MAGIC);
       assertNotNull(tracker, "tracker must seed from the snapshot");

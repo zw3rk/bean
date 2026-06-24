@@ -21,7 +21,6 @@ TX_FILE       ?=                     # optional: tx CBOR hex (one/line) to forge
 N2C_SOCKET    ?= db/node.socket      # Unix socket for `n2c-serve` (cardano-cli --socket-path)
 N2C_MAGIC     ?= 2                    # network magic for `n2c-serve` (Preview)
 SNAPSHOT      ?=                     # snapshot dir for `make node` (auto-discovered if unset)
-HEAP_UTXO     ?=                     # off-heap LSM UTxO is the default (ADR-0022); `make node HEAP_UTXO=1` ⇒ proven heap overlay
 START         ?=                     # `make snapshot START=<immutable#>` ⇒ minimal (bean-only) fetch; empty ⇒ full (oracle)
 EPOCHS        ?= 1                   # `make soak` gate: epoch boundaries with zero divergence
 INTERVAL      ?= 60                  # `make soak` seconds between tip/pparams cross-checks
@@ -283,14 +282,14 @@ node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2
 	# would then come up empty and the node would fail CRY-1. The nix-store `bash` is not
 	# SIP-protected, so DYLD survives. (Verified on aarch64-darwin: shebang ⇒ DYLD empty;
 	# `bash run-node.sh` ⇒ DYLD set, libsodium resolves, full Mithril verify + follow pass.)
-	HEAP_UTXO=$(strip $(HEAP_UTXO)) $(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
+	$(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
 node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic, OUT=<file>); analyse with `make perf-analyse REC=<file>`
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
 	@P="$(strip $(PROFILE))"; P="$${P:-live}"; \
 	 O="$(strip $(OUT))"; O="$${O:-bean-$$P.jfr}"; \
 	 printf "$(C_B)🎥 recording JFR profile '%s' → %s$(C_RST)\n" "$$P" "$(CURDIR)/$$O" >&2; \
-	 BEAN_JFR="$$P" BEAN_JFR_OUT="$(CURDIR)/$$O" HEAP_UTXO=$(strip $(HEAP_UTXO)) $(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
+	 BEAN_JFR="$$P" BEAN_JFR_OUT="$(CURDIR)/$$O" $(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
 
 genesis-replay: ## 🧬 Validate the chain from genesis (witnesses + value conservation) over IMMUTABLE=<dir> GENESIS=<byron-genesis.json> [CHUNKS=N]
 	$(GRADLE) :node-app:genesisReplay -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(GENESIS)) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"

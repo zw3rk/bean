@@ -7,13 +7,14 @@ fast-bootstrap _fallback_, not the default**
 ([ADR-0018](lode/decisions/0018-genesis-sync-full-historical-validation.md)). Large state
 lives **off-heap / on-disk**: the settled block store (`ImmutableDb`) keeps only
 an offset index on the heap and reads block bytes from disk; the **live UTxO is
-off-heap by default** in a log-structured merge store — a memtable over
-bloom-filtered, mmap'd runs via the Foreign Function & Memory API
-([ADR-0022](lode/decisions/0022-layered-utxo-storage-engine.md); `--heap-utxo`
-opts back to the proven on-heap overlay) — so the heap stays bounded as the UTxO
-grows across eras. The default flipped after a ≥1-epoch byte-exact + bounded-RSS
-soak vs a stock cardano-node oracle (Preview epoch 1337→1338, zero divergence).
-The many concurrent network mini-protocols run on **virtual threads**.
+off-heap** in a log-structured merge store — a memtable over bloom-filtered,
+mmap'd runs via the Foreign Function & Memory API
+([ADR-0022](lode/decisions/0022-layered-utxo-storage-engine.md)) — so the heap
+stays bounded as the UTxO grows across eras. It is the only live-UTxO path: the
+proven on-heap overlay was retired after a ≥1-epoch byte-exact soak vs a stock
+cardano-node oracle (Preview epoch 1337→1338, zero divergence) + a broad
+equivalence gate. The many concurrent network mini-protocols run on **virtual
+threads**.
 
 > **First thing, every session:** run `make` for the menu. All work goes through
 > the nix dev shell: `nix develop -c make <target>`. Never invoke `gradle`,

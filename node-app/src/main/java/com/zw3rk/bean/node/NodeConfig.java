@@ -47,8 +47,7 @@ public record NodeConfig(
     boolean forgeSpinToBoundary,
     long forgeSpinPreBoundaryMillis,
     String historyRetention,
-    String immutableChunk,
-    boolean lsmUtxo) {
+    String immutableChunk) {
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
   public static NodeConfig parse(String[] args) {
@@ -63,7 +62,8 @@ public record NodeConfig(
     // HE-A5 + HE-B6 enforce flip (2026-06-23): header + phase-1 enforce is now DEFAULT-ON. The
     // HeaderMonitor and the phase-1 block monitor REJECT a followed header/block bean's validation
     // would reject (single-peer halts-and-alerts; multi-peer de-peers — §4 of the runbook), rather
-    // than only logging the divergence. Gated on: the synthetic enforce soak (SyntheticEnforceSoakIT
+    // than only logging the divergence. Gated on: the synthetic enforce soak
+    // (SyntheticEnforceSoakIT
     // — production HeaderMonitor in enforce mode over settled boundaries + injected duplicate
     // re-delivery, 0 false-rejects), the from-genesis VRF + nonce chain (GenesisVrfReplay, all
     // boundaries), the G1 idempotency regression, and the live oracle-match enforce soaks (Preprod
@@ -146,12 +146,6 @@ public record NodeConfig(
     // null ⇒ default 512MB byte budget that also breaks at the epoch boundary (epoch-aligned
     // chunks).
     String immutableChunk = null;
-    // --lsm-utxo (ADR-0022): the off-heap LSM live-UTxO engine — its memtable is flushed to disk so
-    // the JVM heap stays bounded to the volatile window. DEFAULT since it passed the >=1-epoch
-    // byte-exact + bounded-RSS soak vs a stock cardano-node oracle (2026-06-24, Preview epoch
-    // 1337->1338, zero tip/pparams/utxo/validation divergence). --heap-utxo (BEAN_HEAP_UTXO=1) opts
-    // back to the proven on-heap created/spent overlay; --lsm-utxo is still accepted (the default).
-    boolean lsmUtxo = !isEnvTrue(System.getenv("BEAN_HEAP_UTXO"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -182,8 +176,6 @@ public record NodeConfig(
             forgeSpinPreBoundaryMillis = Long.parseLong(args[++i]);
         case "--history-retention" -> historyRetention = args[++i];
         case "--immutable-chunk" -> immutableChunk = args[++i];
-        case "--lsm-utxo" -> lsmUtxo = true;
-        case "--heap-utxo" -> lsmUtxo = false;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -207,8 +199,7 @@ public record NodeConfig(
         forgeSpinToBoundary,
         forgeSpinPreBoundaryMillis,
         historyRetention,
-        immutableChunk,
-        lsmUtxo);
+        immutableChunk);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

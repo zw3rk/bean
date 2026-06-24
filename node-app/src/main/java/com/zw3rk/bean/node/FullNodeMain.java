@@ -45,7 +45,6 @@ import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
-import com.zw3rk.bean.node.localclient.SnapshotUtxo;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
@@ -174,7 +173,6 @@ public final class FullNodeMain {
     List<String> peers = cfg.peers();
     int ledgerPeerTarget = cfg.ledgerPeerTarget();
     boolean insecureSnapshot = cfg.insecureSnapshot();
-    boolean lsmUtxo = cfg.lsmUtxo();
     Path ancillaryVkey = cfg.ancillaryVkey();
     boolean producerMode = cfg.producerMode();
     java.util.List<Path> poolKeysDirs = cfg.poolKeysDirs();
@@ -250,15 +248,14 @@ public final class FullNodeMain {
     // checkpointed to db/<net>/utxo-overlay, so a restart resumes near the tip rather than
     // re-following from the snapshot. Serve query tip from the followed chain; with a snapshot, its
     // real pparams + (kept-current) UTxO.
-    Path overlayFile = dbDir.resolve("utxo-overlay");
     final LiveUtxo snapshotUtxo;
     if (tablesFile == null) {
       snapshotUtxo = null;
-    } else if (lsmUtxo) {
-      // Off-heap live UTxO (ADR-0022): post-snapshot creates/spents live in an LSM overlay whose
-      // memtable is flushed to disk, so the heap stays bounded to the volatile window however long
-      // the node runs. Resume the overlay when a prior run left its checkpoint (the point file),
-      // else start it fresh over the off-heap snapshot base.
+    } else {
+      // Off-heap live UTxO (ADR-0022) — the sole path since the heap fallback was retired: post-
+      // snapshot creates/spents live in an LSM overlay whose memtable is flushed to disk, so the
+      // heap stays bounded to the volatile window however long the node runs. Resume the overlay
+      // when a prior run left its checkpoint (the point file), else start it fresh over the base.
       Path overlayDir = dbDir.resolve("utxo-overlay-lsm");
       Path lsmPointFile = dbDir.resolve("utxo-overlay-lsm-point");
       LsmUtxoStore lsmOverlay =
@@ -267,9 +264,7 @@ public final class FullNodeMain {
               : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
       snapshotUtxo =
           new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, basePoint, lsmPointFile);
-      System.out.println("live UTxO: off-heap LSM overlay (--lsm-utxo, ADR-0022)");
-    } else {
-      snapshotUtxo = new SnapshotUtxo(tablesFile, networkId, overlayFile, basePoint);
+      System.out.println("live UTxO: off-heap LSM (ADR-0022)");
     }
     if (snapshotUtxo != null && rawUtxo != null) {
       // Serve query utxo's by-txin lookups from the off-heap index (O(log n)) instead of a scan.
@@ -712,7 +707,8 @@ public final class FullNodeMain {
           && snapshotQueryState != null) {
         final LedgerStateTracker lst = ledgerStateTracker;
         final NodeBootstrap.GovernanceSeed seed = govSeed;
-        // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes the
+        // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes
+        // the
         // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
         // phase-1 validation + mempool (the same consumers the one-shot GovernanceEnactor feeds),
         // instead of only logging. Gated on the soak (the candidate must match a node oracle byte-

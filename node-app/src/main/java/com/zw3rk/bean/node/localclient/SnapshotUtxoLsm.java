@@ -398,7 +398,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * seed of a derived aggregate (e.g. the incremental stake), not a hot path.
    */
   @Override
-  public synchronized void forEachLiveOutput(SnapshotUtxo.LiveOutputVisitor visitor) {
+  public synchronized void forEachLiveOutput(LiveUtxo.LiveOutputVisitor visitor) {
     if (tables != null) {
       scanTable(
           (input, value) -> {
