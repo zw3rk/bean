@@ -72,3 +72,7 @@ artifacts/
 # Sentry fly deploy staging — `make sentry-fly-deploy` rm -rf's + re-copies this from
 # build/sentry-dist each run, so the bundled jars are build artifacts, not source.
 /cloud/sentry-fly/sentry-agent/
+
+# producer runtime telemetry (bean.forge.csv default + diffusion)
+/forge-metrics.csv
+/forge-diffusion.csv
