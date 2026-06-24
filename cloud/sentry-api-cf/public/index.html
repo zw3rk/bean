@@ -66,6 +66,11 @@
       #map .lbl { position:absolute; font-size:10px; color:var(--fg); transform:translate(-50%,10px); white-space:nowrap; }
       #chainview svg { width:100%; height:auto; }
       #chainview #chain { overflow-x:auto; }
+      /* FLIP animation hooks (chain-stream.js seeds inverted transforms, then transitions to zero).
+         px translate on an SVG <g> is already in user-space units, so no transform-box override. */
+      #chainview g[data-hash] { will-change:transform,opacity; }
+      #chainview .chain-status { color:var(--dim); font-size:12px; margin-bottom:8px; }
+      #chainview .chain-status.err { color:var(--bad); }
     </style>
   </head>
   <body>
@@ -90,7 +95,7 @@
       <section class="panel"><h2>pools — block production</h2><table id="pools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>capture fleet (sensors)</h2><table id="sensors"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>recent forks — competing tips · rollbacks · resolutions</h2><table id="forks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
-      <section class="panel wide" id="chainview"><h2>live chain — spine + forks (newest →)</h2><div id="chain"></div></section>
+      <section class="panel wide" id="chainview"><h2>live chain — spine + forks (newest →)</h2><div class="chain-status" id="chain-status">connecting…</div><div id="chain"></div></section>
       <section class="panel wide"><h2>fork-tree — competing branches (winner ✓ vs orphaned ✗, bar = blocks)</h2><div id="forktree"><span class="l">loading…</span></div></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2><div id="map"><span class="l" style="padding:12px;display:inline-block">loading…</span></div></section>
     </main>
@@ -219,35 +224,24 @@
     </script>
 
     <!--
-      Live chain view (lode/plan/bean-sentry-live-chain-view.md). Separate ES module so it can import
-      the pure SVG renderer. For now it draws a small EMBEDDED DEMO ChainLayout: a spine with one
-      orphaned strand. This is a PLACEHOLDER until the SSE stream (ADR-0026) wires real `init`/delta
-      data at the site cutover — the existing polling script above is intentionally left untouched.
+      Live chain view (lode/plan/bean-sentry-live-chain-view.md §6). Separate ES module so it can
+      import the pure renderer + FLIP animator. This is the SSE CUTOVER for the CHAIN panel only: it
+      streams the per-network ChainHubDO (ADR-0026) over EventSource, renders each `init`, and ANIMATES
+      every `update` (the reorg track-switch falls out of the position change). The other panels still
+      poll via the refresh() script above — their cutover is a separate task.
     -->
     <script type="module">
-      import { renderChainSvg } from "./chain-render.js";
+      import { connectChainStream } from "./chain-stream.js";
 
-      // Demo fixture: a 6-block spine, a same-height competitor demoted to a loser strand (below),
-      // and an undecided fork strand (above) at the current tip height — the shape §1 illustrates.
-      const DEMO = {
-        network: "preview",
-        minBlockNo: 100,
-        maxBlockNo: 105,
-        tip: "f0f0",
-        spine: ["a0", "b1", "c2", "d3", "e4", "f5"],
-        blocks: [
-          { hash: "a0", prevHash: "zz", slot: 1000, blockNo: 100, pool: "BEAN1", firstSeenNs: "1", sensors: 5, lane: 0, role: "spine" },
-          { hash: "b1", prevHash: "a0", slot: 1020, blockNo: 101, pool: "JAVA0", firstSeenNs: "2", sensors: 6, lane: 0, role: "spine" },
-          { hash: "c2", prevHash: "b1", slot: 1041, blockNo: 102, pool: "BEAN3", firstSeenNs: "3", sensors: 4, lane: 0, role: "spine" },
-          { hash: "x2", prevHash: "b1", slot: 1042, blockNo: 102, pool: "ORPH", firstSeenNs: "9", sensors: 1, lane: -1, role: "loser" },
-          { hash: "d3", prevHash: "c2", slot: 1063, blockNo: 103, pool: "JAVA2", firstSeenNs: "4", sensors: 6, lane: 0, role: "spine" },
-          { hash: "e4", prevHash: "d3", slot: 1081, blockNo: 104, pool: "BEAN7", firstSeenNs: "5", sensors: 5, lane: 0, role: "spine" },
-          { hash: "f5", prevHash: "e4", slot: 1100, blockNo: 105, pool: "JAVA9", firstSeenNs: "6", sensors: 3, lane: 0, role: "spine" },
-          { hash: "g5", prevHash: "e4", slot: 1101, blockNo: 105, pool: "FORK", firstSeenNs: "8", sensors: 1, lane: 1, role: "undecided" },
-        ],
-      };
-
-      document.getElementById("chain").innerHTML = renderChainSvg(DEMO);
+      // Same API base the polling script uses (sentry-api.kalxas.com over the sentry ClickHouse).
+      const API = "https://sentry-api.kalxas.com";
+      const statusEl = document.getElementById("chain-status");
+      connectChainStream(API, "preview", document.getElementById("chain"), {
+        onStatus(s, err) {
+          statusEl.textContent = s;
+          statusEl.classList.toggle("err", !!err);
+        },
+      });
     </script>
   </body>
 </html>
