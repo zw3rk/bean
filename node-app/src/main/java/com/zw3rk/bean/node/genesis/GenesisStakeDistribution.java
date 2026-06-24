@@ -21,8 +21,10 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.node.replay.GenesisUtxo;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -53,9 +55,15 @@ import java.util.Map;
  * genesis {@code mark = set = go} at epoch 0, so {@link LedgerState#poolDistributionForEpoch}{@code
  * (0)} aggregates it into the {@link com.zw3rk.bean.ledger.conway.PoolDistribution} the VRF
  * leader check consumes — the relative stake {@code poolStake / totalActiveStake} is σ. Seeding all
- * three slots with the same genesis snapshot is the one-time init; the live freeze/rotation path
- * (the σ-drift-sensitive evolution) is untouched — it takes over from the first epoch boundary the
- * follower crosses.
+ * three slots with the same genesis snapshot is the one-time init for epoch 0 and 1.
+ *
+ * <p><b>The same delegation + UTxO stake is also seeded into the LIVE ledger state</b> (the live
+ * delegation map and the incremental UTxO stake), mirroring the snapshot bootstrap path. This is
+ * essential: the live freeze/rotation path freezes a fresh {@code mark} at each epoch boundary by
+ * iterating the live delegation map, so seeding only the frozen snapshots left the self-frozen
+ * {@code mark} empty and leadership σ collapsed to 0 from epoch 2 on (and the σ-watch live views
+ * read 0 from the first slot — the live 2-bean devnet finding). With the live state seeded, σ
+ * survives boundaries and the live freeze/rotation evolution takes over correctly from genesis.
  *
  * <p>Pure, side-effect-confined: the only mutation is the {@code seedXxx} calls on the supplied
  * {@link LedgerState}. Builds an empty-but-present distribution when {@code staking} is absent or
@@ -70,9 +78,31 @@ public final class GenesisStakeDistribution {
 
   /**
    * Parse {@code shelleyGenesisJson} and seed {@code ledgerState} with the genesis stake-pool
-   * distribution at epoch 0 (the {@link StakeSnapshot} as {@code mark = set = go}) plus every
-   * registered pool's VRF key hash. After this {@code ledgerState.poolDistributionForEpoch(0)}
-   * yields the per-pool σ for leader election.
+   * distribution at epoch 0 (the {@link StakeSnapshot} as {@code mark = set = go}), every
+   * registered pool's VRF key hash, <b>and the live delegation + UTxO-stake maps</b>. After this
+   * {@code ledgerState.poolDistributionForEpoch(0)} yields the per-pool σ for leader election, and
+   * that σ <em>survives epoch boundaries</em>.
+   *
+   * <p>Seeding the live state is what the snapshot bootstrap path already does ({@code
+   * FullNodeMain} — {@link LedgerState#seedDelegations}/{@link LedgerState#seedUtxo}) and the
+   * genesis path previously omitted, with two symptoms from one cause:
+   *
+   * <ul>
+   *   <li>The σ-drift heartbeat reads the live views ({@link LedgerState#liveDelegatedStake}/{@link
+   *       LedgerState#liveDelegatorCount}); without the live seed they were 0 from the first slot —
+   *       the live 2-bean devnet's {@code [σ-watch] liveStake=0 delegators=0 registered=true}.
+   *   <li>{@link LedgerState#tickEpoch} freezes a fresh {@code mark} by iterating the live
+   *       delegation map ({@code freezeLiveSnapshot}); with it empty, the self-frozen {@code mark}
+   *       is empty and leadership σ collapses to 0 from epoch 2 on (the seeded set/mark only cover
+   *       epoch 0 and 1). The producer leads epoch 0/1 from the seeded snapshots, then nothing.
+   * </ul>
+   *
+   * <p>The live UTxO stake is seeded by replaying the genesis {@code initialFunds} outputs through
+   * {@link LedgerState#seedUtxo} under their {@code initialFundsPseudoTxIn} ({@link
+   * GenesisUtxo#fromShelleyInitialFunds}) — the same refs the live UTxO uses — so when those funds
+   * are later spent the live stake is decremented correctly (enterprise outputs carry no inline
+   * stake credential and so contribute to no pool, matching the frozen snapshot built from the base
+   * addresses' stake halves).
    */
   public static void seedInto(LedgerState ledgerState, String shelleyGenesisJson) {
     GenesisStaking staking = parse(shelleyGenesisJson);
@@ -82,13 +112,26 @@ public final class GenesisStakeDistribution {
     // Register each pool's VRF key so distributionOf keeps it (a pool with no known VRF key — and
     // hence not leader-validatable — would be dropped from the distribution).
     ledgerState.seedPoolVrfKeys(staking.poolVrfKeyHash);
+    // Seed the LIVE delegation map (cred → pool) and register the delegating credentials, so the
+    // per-boundary freeze (freezeLiveSnapshot) reproduces the genesis delegation rather than an
+    // empty one — and so the σ-watch live views are non-zero. Mirrors the snapshot path's
+    // seedDelegations(loadAccounts → poolDelegation).
+    ledgerState.seedDelegations(staking.delegations);
+    // Seed the LIVE UTxO stake by replaying the genesis initialFunds outputs through the same
+    // incremental-stake primitive the snapshot path uses (seedUtxo), keyed by each output's
+    // initialFundsPseudoTxIn so a later spend of those funds subtracts the right stake.
+    for (GenesisUtxo.ShelleyEntry entry :
+        GenesisUtxo.fromShelleyInitialFunds(staking.initialFunds)) {
+      ledgerState.seedUtxo(entry.input(), entry.address(), entry.lovelace());
+    }
   }
 
   /** The genesis staking inputs assembled from the JSON, ready to build the snapshot. */
   private record GenesisStaking(
       Map<Credential, Long> stakeByCredential,
       Map<Credential, byte[]> delegations,
-      Map<String, byte[]> poolVrfKeyHash) {}
+      Map<String, byte[]> poolVrfKeyHash,
+      Map<String, Long> initialFunds) {}
 
   /**
    * Assemble the genesis staking inputs from the parsed JSON: the per-credential stake (from {@code
@@ -125,14 +168,18 @@ public final class GenesisStakeDistribution {
 
     // initialFunds: addressHex -> coin. Sum each BASE address's coin under its embedded stake
     // credential; non-base addresses (enterprise/pointer/reward/Byron) have no inline stake
-    // credential and so contribute to no pool's σ (their UTxO stake is undelegated).
+    // credential and so contribute to no pool's σ (their UTxO stake is undelegated). The raw
+    // address→coin map is also retained (insertion order) to seed the live UTxO stake.
     Map<Credential, Long> stakeByCred = new HashMap<>();
+    Map<String, Long> rawInitialFunds = new LinkedHashMap<>();
     Map<?, ?> initialFunds = asObjectOrEmpty(m.get("initialFunds"));
     for (Map.Entry<?, ?> e : initialFunds.entrySet()) {
       if (!(e.getValue() instanceof Number coin)) {
         continue;
       }
-      byte[] address = HEX.parseHex(String.valueOf(e.getKey()));
+      String addrHex = String.valueOf(e.getKey());
+      rawInitialFunds.put(addrHex, coin.longValue());
+      byte[] address = HEX.parseHex(addrHex);
       Credential stakeCred = Addresses.stakeCredentialOf(address);
       if (stakeCred == null) {
         continue; // not a base address: no inline stake credential to delegate from
@@ -140,7 +187,7 @@ public final class GenesisStakeDistribution {
       stakeByCred.merge(stakeCred, coin.longValue(), Long::sum);
     }
 
-    return new GenesisStaking(stakeByCred, delegations, poolVrf);
+    return new GenesisStaking(stakeByCred, delegations, poolVrf, rawInitialFunds);
   }
 
   /** A JSON object, or an empty map for absent/null/non-object (so a missing block is harmless). */
