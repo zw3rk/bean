@@ -31,7 +31,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Evolves a network's {@link LiveLedgerState} along the <b>winning chain</b> (ADR-0024 §1c): each
+ * Evolves a network's {@link LiveLedgerState} along the <b>winning chain</b> (ADR-0025 §1c): each
  * pass it rebuilds a {@link BlockDag} from the captured headers, takes its {@link
  * BlockDag#canonicalChain() canonical chain} (the furthest-ahead branch, losers skipped), and
  * brings the UTxO up to it — applying new blocks in consensus order and, on a reorg, rolling the

@@ -16,7 +16,7 @@ routes = [
 [assets]
 directory = "./public"
 
-# Reject-alerting cron (ADR-0024 #89): every 5 min the scheduled handler posts new deep-validator
+# Reject-alerting cron (ADR-0025 #89): every 5 min the scheduled handler posts new deep-validator
 # rejects to Telegram (when TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID secrets are set; no-op otherwise).
 # The scan window (ALERT_WINDOW_MINUTES, default 6) slightly exceeds this interval so none are missed.
 [triggers]

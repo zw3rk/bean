@@ -27,7 +27,7 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * The node cross-check oracle (ADR-0024, #76) — the dry-run validator's standing <b>accept-side
+ * The node cross-check oracle (ADR-0025, #76) — the dry-run validator's standing <b>accept-side
  * regression gate</b>. It replays <em>settled</em> blocks (blocks the network adopted = valid by
  * consensus) through the production {@link DryRunValidator}: every {@code is_valid} transaction
  * must {@code accept}. A {@code reject} on a settled, adopted tx is a <b>validator bug</b>, not a

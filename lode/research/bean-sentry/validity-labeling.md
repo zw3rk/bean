@@ -46,7 +46,7 @@ Fork-aware double-spend (deepening #1) shipped as **#73**. What remains (#74/#75
 *ledger-state* validator: judge a captured tx/block with the **full** Conway rules against a **real,
 live UTxO + protocol params**, not the self-built window. Scoped here into ordered work items.
 
-> **The architecture is decided in [ADR-0024](../../decisions/0024-sentry-dry-run-validator.md)**
+> **The architecture is decided in [ADR-0025](../../decisions/0025-sentry-dry-run-validator.md)**
 > (2026-06-24). Summary below; the ADR is authoritative for the host/source/quarantine choices.
 
 > **Status (2026-06-24): the `sentry-validator` module + surface are BUILT + tested.**
@@ -74,7 +74,7 @@ live UTxO + protocol params**, not the self-built window. Scoped here into order
   `resolve(TxIn) → UtxoEntry` + `ProtocolParams`, a shape bean-index's *Match index* does not have;
   node-app's `SnapshotUtxo` has the shape but is N2C-coupled inside `node-app`. So we reuse the
   **primitives** both are built from, not either wrapper. (Full rationale + rejected alternatives:
-  ADR-0024.)
+  ADR-0025.)
 - **Live UTxO + pparams (the foundation).** Bootstrap from a Mithril Conway snapshot
   (`SnapshotLoader.forEachUtxo`, ledger-conway), evolve by the **winning-chain** blocks (consensus
   order from the forktracker; bodies from R2), and expose `resolve(TxIn) → UtxoEntry` + current

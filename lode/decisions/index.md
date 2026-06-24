@@ -32,4 +32,5 @@ title: "decisions/ index"
 - [ADR-0021 — Indexer memory: RCA and the path to a lean index](0021-indexer-memory-rca.md)
 - [ADR-0022: Layered (LSM) UTxO storage engine — off-heap by default](0022-layered-utxo-storage-engine.md)
 - [ADR-0023 — L2: versioned ledger handles (CoW diff layers over shared settled runs)](0023-l2-versioned-ledger-handles.md)
-- [ADR-0024: bean-sentry deep dry-run validator — host, live-UTxO source, feed, quarantine](0024-sentry-dry-run-validator.md)
+- [ADR-0024 — Growable off-heap maps (self-sizing tables + record arenas)](0024-growable-off-heap-maps.md)
+- [ADR-0025: bean-sentry deep dry-run validator — host, live-UTxO source, feed, quarantine](0025-sentry-dry-run-validator.md)

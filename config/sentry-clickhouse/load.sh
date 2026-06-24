@@ -38,7 +38,7 @@ load tx_identity    "$ENR/tx_identity.jsonl"
 # Workstream C fork-resolution outputs (forktracker fork_events.jsonl / fork_branch.jsonl).
 load fork_events    "$FORKS/fork_events.jsonl"
 load fork_branch    "$FORKS/fork_branch.jsonl"
-# Quarantined validator outputs (ADR-0024). The deep dry-run validator (sentry-validator) emits the
+# Quarantined validator outputs (ADR-0025). The deep dry-run validator (sentry-validator) emits the
 # tx-level tx_validation_result; the param-free block-level SentryValidator emits block_validation_result
 # + tx_double_spend. All three load via JSONEachRow (keys match the schema columns).
 load tx_validation_result    "$VALID/tx_validation_result.jsonl"

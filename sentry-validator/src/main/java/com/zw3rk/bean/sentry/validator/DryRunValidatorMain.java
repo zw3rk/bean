@@ -26,7 +26,7 @@ import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Entry point for the <b>deep dry-run validator</b> (ADR-0024): one process per network. It
+ * Entry point for the <b>deep dry-run validator</b> (ADR-0025): one process per network. It
  * assembles the built components into the quarantined service:
  *
  * <ol>

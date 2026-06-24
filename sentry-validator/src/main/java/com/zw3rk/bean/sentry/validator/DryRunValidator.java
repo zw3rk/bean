@@ -28,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The <b>dry-run validator</b> (ADR-0024, #74 + #75): judge a captured transaction against the live
+ * The <b>dry-run validator</b> (ADR-0025, #74 + #75): judge a captured transaction against the live
  * ledger state at the tip with the full Conway rules. Phase-1 — input existence, witnesses (UTXOW),
  * value conservation, fees/min-UTxO/size, network id, and the validity interval — via the reused
  * {@link LedgerValidator}; then phase-2 — Plutus script evaluation of the redeemers via {@link
@@ -36,7 +36,7 @@ import java.util.Map;
  * deferred-authorized). The outcome is an at-tip {@link Verdict}: {@code accept} or {@code
  * reject(reason)}.
  *
- * <p><b>Quarantine (ADR-0024).</b> Validation runs against a <em>copy</em> of the inputs resolved
+ * <p><b>Quarantine (ADR-0025).</b> Validation runs against a <em>copy</em> of the inputs resolved
  * from {@link LiveLedgerState} — never the live store. {@link LedgerValidator#applyTransaction}
  * spends/produces into that copy, so the live UTxO is never mutated and the dry-run can never
  * influence anything. {@code reject} means "rejected <em>at this tip</em>", never "invalid

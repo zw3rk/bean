@@ -18,13 +18,13 @@
 //   GET /v1/tx-validation          → deep dry-run validator: per-network accept/reject + recent rejects
 //
 // A cron trigger (scheduled) posts each new deep-validator REJECT to Telegram when
-// TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are configured (ADR-0024 #89 reject alerting).
+// TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are configured (ADR-0025 #89 reject alerting).
 
 export interface Env {
   CLICKHOUSE_URL: string;
   CLICKHOUSE_USER: string;
   CLICKHOUSE_PASSWORD: string;
-  // Optional reject-alerting (ADR-0024 #89): when both are set, the cron posts new deep-validator
+  // Optional reject-alerting (ADR-0025 #89): when both are set, the cron posts new deep-validator
   // rejects to Telegram. Set via `wrangler secret put TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
@@ -51,7 +51,7 @@ export default {
     return resp;
   },
 
-  // Reject alerting (ADR-0024 #89): on each cron tick, post the deep-validator rejects from the last
+  // Reject alerting (ADR-0025 #89): on each cron tick, post the deep-validator rejects from the last
   // window to Telegram. A reject is a would-be-invalid tx a peer pushed — the marquee finding. The
   // window slightly exceeds the cron interval so nothing is missed; a rare duplicate is acceptable
   // for an alert (a content-addressed dedupe would need KV state — deferred).
@@ -61,7 +61,7 @@ export default {
     const rows = (await query(
       env,
       // Only CONFIRMED (settled=1, reorg-proof) rejects — never alert on a volatile verdict a reorg
-      // may flip (ADR-0024 §1d); §6 re-validates volatile verdicts as the chain settles.
+      // may flip (ADR-0025 §1d); §6 re-validates volatile verdicts as the chain settles.
       `SELECT network, tx_id, tip_slot, reject_reason
        FROM sentry.tx_validation_result FINAL
        WHERE result = 'reject' AND settled = 1 AND validated_at > now() - INTERVAL ${mins} MINUTE
@@ -142,7 +142,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
           ),
         );
 
-      // The DEEP dry-run validator (ADR-0024): per-network accept/reject summary + the recent
+      // The DEEP dry-run validator (ADR-0025): per-network accept/reject summary + the recent
       // rejects (a would-be-invalid tx a peer pushed — the marquee adversarial finding). FINAL
       // dedupes the ReplacingMergeTree by (network, tx_id, tip_hash); a reject is "at this tip".
       if (p === "/v1/tx-validation") {

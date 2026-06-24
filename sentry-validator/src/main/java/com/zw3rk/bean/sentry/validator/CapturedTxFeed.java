@@ -35,7 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The deep validator's <b>captured-tx ingestion</b> (ADR-0024, #87): replay the captured {@code
+ * The deep validator's <b>captured-tx ingestion</b> (ADR-0025, #87): replay the captured {@code
  * events.cbor.log}, fetch each {@code tx_body_seen}'s body from the coordinator (R2), decode it
  * with bean's own codec ({@link ConwayTx#decodeTransaction} — the standalone {@code [body, wits,
  * valid, aux]} wire form a mempool tx takes), and hand each decoded tx to a {@link Sink} for

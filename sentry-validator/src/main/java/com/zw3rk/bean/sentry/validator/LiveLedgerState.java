@@ -44,7 +44,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * The deep dry-run validator's <b>live ledger state</b> (ADR-0024, foundation #86): a real,
+ * The deep dry-run validator's <b>live ledger state</b> (ADR-0025, foundation #86): a real,
  * resolvable UTxO + the current protocol parameters at the chain tip, against which a captured
  * transaction is judged by the full Conway rules.
  *
@@ -56,7 +56,7 @@ import java.util.Optional;
  * returns decode uniformly via {@link ConwayTx#decodeTxOutEntry}, whether they came from the
  * snapshot (re-encoded MemPack→Conway at scan time) or a followed block (raw outputs).
  *
- * <p><b>Quarantine (ADR-0024).</b> This view is read-only with respect to the network: it is fed by
+ * <p><b>Quarantine (ADR-0025).</b> This view is read-only with respect to the network: it is fed by
  * the captured/winning-chain feed and never admits, diffuses, or forges anything. {@link
  * #applyBlock} mirrors the node's canonical {@code SnapshotUtxo} application (spend inputs, create
  * outputs; a phase-2-invalid tx consumes its collateral and emits its collateral return) so the

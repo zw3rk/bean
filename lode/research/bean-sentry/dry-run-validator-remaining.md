@@ -5,7 +5,7 @@ title: "bean-sentry deep dry-run validator — remaining work (post-integration 
 
 # Deep dry-run validator — remaining work
 
-The `sentry-validator` module ([ADR-0024](../../decisions/0024-sentry-dry-run-validator.md);
+The `sentry-validator` module ([ADR-0025](../../decisions/0025-sentry-dry-run-validator.md);
 [validity-labeling.md](validity-labeling.md)) is **library-complete, tested, and runnable**
 (`LiveLedgerState`, `SnapshotUtxoScan`, `CapturedTxFeed`, `DryRunValidator` phase-1+2, `VerdictWriter`,
 `OracleReplay`, `BlockEvolveFeed`, `DryRunValidatorMain`; surface = `/v1/tx-validation` + observatory
@@ -84,7 +84,7 @@ slot.
 
 node-app (`SnapshotUtxo`/`RawUtxoBootstrap`), bean-index (`SnapshotBootstrap`), and the new
 `SnapshotUtxoScan`/`LiveLedgerState` each re-implement "scan a snapshot into an off-heap store +
-evolve by blocks." ADR-0024 accepted this (no clean lower home today); a shared
+evolve by blocks." ADR-0025 accepted this (no clean lower home today); a shared
 `ledger-snapshot`/L2-handle module (master's new ADR-0023 L2 versioned-handle work may be the
 substrate) could consolidate them.
 
