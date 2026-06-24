@@ -1,0 +1,85 @@
+// Copyright 2026 zw3rk pte. ltd.
+// Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+// SPDX-License-Identifier: Apache-2.0
+//
+// Pure SQL builders for the live chain view's `GET /v1/chain` endpoint (lode/plan/
+// bean-sentry-live-chain-view.md §3). No Cloudflare imports — just string assembly — so the
+// injection guard and the windowing logic are unit-testable in isolation (the +/- + regression
+// suite lives in test/chain-sql.test.ts). The ONLY value interpolated into SQL from the request is
+// the `network` tag; `validateNetwork` is the anti-injection gate every builder routes through, and
+// `clampMinutes` keeps the window an integer in a bounded range — so neither can carry a payload.
+
+/**
+ * Validate the ClickHouse `network` tag before it is interpolated into SQL. Networks are a
+ * LowCardinality(String) drawn from a tiny fixed alphabet (`preview`, `preprod`, `mainnet`,
+ * `magic_164`…), so we constrain it to lowercase alnum + `_`/`-`, 1..32 chars — anything else (a
+ * quote, a semicolon, a comment marker, an empty or over-long string) is rejected. This is the
+ * anti-injection guard; mirror it everywhere a network reaches a query string.
+ */
+export function validateNetwork(network: string): string {
+  if (!/^[a-z0-9_-]{1,32}$/.test(network)) {
+    throw new Error(`invalid network: ${JSON.stringify(network)}`);
+  }
+  return network;
+}
+
+/**
+ * Parse the `minutes` query param into a bounded integer window. Defaults to 30; clamps to
+ * [1, 360]; a missing or non-numeric value falls back to the default. The result is always a safe
+ * integer, so it can be interpolated into `INTERVAL <minutes> MINUTE` without further escaping.
+ */
+export function clampMinutes(raw: string | null): number {
+  // A missing/empty param defaults — guard explicitly, since Number(null)/Number("") are 0 (finite),
+  // not NaN, and would otherwise clamp to 1 rather than the intended default.
+  if (raw === null || raw.trim() === "") return 30;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 30;
+  return Math.min(360, Math.max(1, Math.trunc(n)));
+}
+
+/**
+ * The windowed prev-hash DAG: one row per block (not per sensor), aggregated across every sensor
+ * that saw it. Columns are aliased EXACTLY to the ChainBlockRow field names so the JSON rows map
+ * straight onto the type contract. `first_seen_ns` is the earliest sighting (the diffusion front) as
+ * a string — ClickHouse returns uint64 as a string in JSON, and we toString() it to keep that
+ * explicit. `minutes` is already an integer; `network` is guarded by validateNetwork.
+ */
+export function chainBlocksSql(network: string, minutes: number): string {
+  const net = validateNetwork(network);
+  return (
+    `SELECT h.block_hash, any(h.prev_hash) AS prev_hash, any(h.slot_no) AS slot_no, ` +
+    `any(h.block_no) AS block_no, any(h.issuer_vkey_hash) AS pool_id, ` +
+    `toString(min(h.observed_at_unix_nanos)) AS first_seen_ns, ` +
+    `toUInt32(uniqExact(h.sensor_id)) AS sensors ` +
+    `FROM sentry.block_header_seen h ` +
+    `WHERE h.network = '${net}' AND h.observed_at > now() - INTERVAL ${minutes} MINUTE ` +
+    `GROUP BY h.block_hash ORDER BY block_no ASC, slot_no ASC`
+  );
+}
+
+/**
+ * The current fork-branch roles for the network (the winner/loser/undecided verdicts + each
+ * branch's block set). Bounded to the 200 most recent branches by tip slot. Columns alias onto
+ * ForkBranchRow. `network` is guarded by validateNetwork.
+ */
+export function chainForksSql(network: string): string {
+  const net = validateNetwork(network);
+  return (
+    `SELECT fork_anchor, branch_tip, role, block_hashes ` +
+    `FROM sentry.fork_branch WHERE network = '${net}' ` +
+    `ORDER BY tip_slot DESC LIMIT 200`
+  );
+}
+
+/**
+ * The settle depth K for the network — the depth past which a branch is locked (the security
+ * param). Read from fork_events where value_name = 'settle_depth'; the endpoint defaults to 12 when
+ * this yields null/0. `network` is guarded by validateNetwork.
+ */
+export function settleDepthSql(network: string): string {
+  const net = validateNetwork(network);
+  return (
+    `SELECT max(value) AS settle_depth FROM sentry.fork_events ` +
+    `WHERE network = '${net}' AND value_name = 'settle_depth'`
+  );
+}

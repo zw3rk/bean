@@ -16,9 +16,13 @@
 //   GET /v1/blocks/<blockHash>     → a block's contents (tx-ids) + how many sensors saw it
 //   GET /v1/tx/<txId>              → which captured block(s) a tx landed in
 //   GET /v1/tx-validation          → deep dry-run validator: per-network accept/reject + recent rejects
+//   GET /v1/chain                  → the windowed prev-hash DAG + fork verdicts + settle depth K
 //
 // A cron trigger (scheduled) posts each new deep-validator REJECT to Telegram when
 // TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are configured (ADR-0025 #89 reject alerting).
+
+import { chainBlocksSql, chainForksSql, clampMinutes, settleDepthSql, validateNetwork } from "./chain-sql.ts";
+import type { ChainBlockRow, ChainResponse, ForkBranchRow } from "./chain-types.ts";
 
 export interface Env {
   CLICKHOUSE_URL: string;
@@ -184,6 +188,30 @@ async function handle(req: Request, env: Env): Promise<Response> {
              ORDER BY last_slot DESC, role`,
           ),
         );
+
+      // The live chain view's data source (lode/plan/bean-sentry-live-chain-view.md §3): the
+      // windowed prev-hash DAG (one row per block, across all sensors) + the current fork verdicts +
+      // the settle depth K. Per-network — `network` is validated before it touches SQL (an invalid
+      // tag → 400, never a query), and the minute window is clamped to a bounded integer.
+      if (p === "/v1/chain") {
+        let network: string;
+        try {
+          network = validateNetwork(url.searchParams.get("network") ?? "preview");
+        } catch {
+          return json({ error: "bad network" }, 400);
+        }
+        const minutes = clampMinutes(url.searchParams.get("minutes"));
+        const [blocks, forks, depth] = await Promise.all([
+          query(env, chainBlocksSql(network, minutes)) as Promise<ChainBlockRow[]>,
+          query(env, chainForksSql(network)) as Promise<ForkBranchRow[]>,
+          query(env, settleDepthSql(network)) as Promise<Array<{ settle_depth: number }>>,
+        ]);
+        // K from fork_events, defaulting to 12 when the network has no settle-depth event yet (or it
+        // came back 0/null) — a sane fallback so the renderer always has a lock depth.
+        const settle_depth = Number(depth[0]?.settle_depth) || 12;
+        const resp: ChainResponse = { network, settle_depth, blocks, forks };
+        return json(resp);
+      }
 
       if (p === "/v1/propagation") {
         // The most recent multi-sensor block → each sensor's first-seen offset (ms) from the
