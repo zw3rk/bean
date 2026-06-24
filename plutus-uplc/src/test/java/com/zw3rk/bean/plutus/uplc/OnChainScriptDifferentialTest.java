@@ -105,6 +105,11 @@ class OnChainScriptDifferentialTest {
     int decodeFail = 0, bothOk = 0, bothFail = 0, budgetOk = 0, variantSkip = 0;
     List<String> knownGaps = new ArrayList<>(); // divergences on Data-builtin scripts (tracked gap)
     List<String> unexpected = new ArrayList<>(); // any other divergence — a regression, must fail
+    // bean=ok but PluC FAILED TO DECODE (its flat decoder's fixed C-recursion depth cap / stricter
+    // trailing-bits handling) — a PluC limitation, NOT a bean divergence. Verified against the
+    // canonical uplc 1.65 (real plutus): it decodes+evals these the same as bean (→ `(con unit ())`).
+    // A non-decoding PluC cannot be the eval oracle for that script.
+    List<String> plucLimit = new ArrayList<>();
     List<String> budgetMismatches = new ArrayList<>();
 
     for (Path file : sample) {
@@ -157,10 +162,18 @@ class OnChainScriptDifferentialTest {
                 + (beanFailed ? "fail:" + beanErr : "ok")
                 + " pluc="
                 + (pr.failed() ? "fail:" + pr.diag() : "ok");
-        // A divergence on a script that uses the Data builtins is the
-        // documented bean Data-CBOR/list gap (tracked); a divergence on a
-        // script that does NOT touch Data is an unexpected regression.
-        (usesData ? knownGaps : unexpected).add(d);
+        if (!beanFailed && pr.failed() && isPlucDecodeLimit(pr.diag())) {
+          // PluC could not DECODE this script (its recursion-depth cap / trailing-bits strictness);
+          // bean accepts it and matches the canonical uplc. A non-decoding PluC is not the oracle —
+          // a PluC limitation, not a bean divergence. (A PluC RESULT-disagreement — it decoded and
+          // returned a different verdict — still falls to unexpected/knownGap below, a real bug.)
+          plucLimit.add(d);
+        } else {
+          // A divergence on a script that uses the Data builtins is the documented bean
+          // Data-CBOR/list gap (tracked); a divergence on a non-Data script is an unexpected
+          // regression.
+          (usesData ? knownGaps : unexpected).add(d);
+        }
         continue;
       }
       if (beanFailed) {
@@ -211,7 +224,7 @@ class OnChainScriptDifferentialTest {
 
     System.out.printf(
         "on-chain differential: %d scripts | decodeFail=%d bothOk=%d bothFail=%d "
-            + "budgetOk=%d budgetMismatch=%d variantSkip=%d knownGap=%d unexpected=%d%n",
+            + "budgetOk=%d budgetMismatch=%d variantSkip=%d knownGap=%d plucLimit=%d unexpected=%d%n",
         sample.size(),
         decodeFail,
         bothOk,
@@ -220,8 +233,10 @@ class OnChainScriptDifferentialTest {
         budgetMismatches.size(),
         variantSkip,
         knownGaps.size(),
+        plucLimit.size(),
         unexpected.size());
     knownGaps.forEach(d -> System.out.println("  known-gap (Data builtins) " + d));
+    plucLimit.forEach(d -> System.out.println("  pluc-decode-limit (bean ok, matches uplc) " + d));
     unexpected.forEach(d -> System.out.println("  UNEXPECTED " + d));
     budgetMismatches.stream().limit(15).forEach(d -> System.out.println("  budget " + d));
 
@@ -323,6 +338,27 @@ class OnChainScriptDifferentialTest {
       case UplcAst.Term.Constant ignored -> {}
       case UplcAst.Term.Error ignored -> {}
     }
+  }
+
+  /**
+   * Whether a PluC failure is a DECODE-side limitation — its flat decoder's fixed C-recursion depth
+   * cap ("Term nesting too deep") or stricter trailing-bits handling ("TooMuchSpace"/parse/deserialise
+   * error) — rather than an evaluation verdict. Such a PluC cannot serve as the eval oracle for that
+   * script: the real plutus (canonical {@code uplc} 1.65) decodes these and agrees with bean (verified
+   * on 632278C7B857 / 9EEB4EB61E76 / D64625465B44 → all eval to {@code (con unit ())}). bean has its
+   * own high {@code MAX_TERM_DEPTH} + a trailing-bits ({@code requireEndAfterFiller}) check, so this is
+   * not bean leniency — only PluC's C-recursion limit. A PluC <em>result</em> divergence (it DECODED
+   * and disagreed) is NOT excluded — that stays an unexpected regression.
+   */
+  private static boolean isPlucDecodeLimit(String diag) {
+    if (diag == null) {
+      return false;
+    }
+    String d = diag.toLowerCase(java.util.Locale.ROOT);
+    return d.contains("nesting too deep")
+        || d.contains("parse error")
+        || d.contains("toomuchspace")
+        || d.contains("deserial");
   }
 
   /** Locate the on-chain script corpus (PluC's validation benchmarks), or null. */
