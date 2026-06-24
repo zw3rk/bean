@@ -26,11 +26,17 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.UtxoLookup;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,10 +69,40 @@ import java.util.Optional;
  */
 public final class LiveLedgerState implements AutoCloseable {
 
+  /** The Praos security parameter k — the maximum rollback depth (the undo-journal depth). */
+  static final int SECURITY_PARAM_K = 2160;
+
+  private static final int DEFAULT_FLUSH_EVERY = 200; // blocks between settled-prefix flushes
+
   private final LsmUtxoStore utxo;
   private final ProtocolParams pparams;
   private final String pparamsHash; // Blake2b-256 of the on-chain pparams CBOR, lowercase hex
+  private final LedgerPoint basePoint; // the snapshot point — the rollback floor
+  private final int maxHistory; // bounded undo-journal depth (≥ k)
+  private final int flushEvery;
   private LedgerPoint tip; // the chain point this UTxO is current at (may be the snapshot point)
+
+  // Bounded per-block undo journal (newest last) — reverses the overlay on a rollback (reorg).
+  // Mirrors node-app's SnapshotUtxoLsm: a block ≥ maxHistory deep falls out (settled) and becomes a
+  // flush candidate, so the journal stays bounded and the k-window stays in the (rollback-able)
+  // memtable.
+  private final Deque<BlockDiff> history = new ArrayDeque<>();
+  private LedgerPoint pendingSettled; // oldest block that fell out of the window — safe to flush
+  private int sinceFlush;
+
+  /** One block's overlay diff — the inverse ops a rollback replays (mirrors SnapshotUtxoLsm). */
+  private static final class BlockDiff {
+    final LedgerPoint point;
+    final List<Transaction.Input> addedCreated = new ArrayList<>(); // outputs to remove on undo
+    final Map<Transaction.Input, byte[]> removedCreated =
+        new HashMap<>(); // in-window spends to restore
+    final List<Transaction.Input> addedSpent =
+        new ArrayList<>(); // base/flushed spends to un-tombstone
+
+    BlockDiff(LedgerPoint point) {
+      this.point = point;
+    }
+  }
 
   /**
    * Wrap an already-bootstrapped UTxO store + protocol parameters. The store's oldest run is the
@@ -82,10 +118,27 @@ public final class LiveLedgerState implements AutoCloseable {
    */
   public LiveLedgerState(
       LsmUtxoStore utxo, ProtocolParams pparams, byte[] pparamsRaw, LedgerPoint basePoint) {
+    this(utxo, pparams, pparamsRaw, basePoint, SECURITY_PARAM_K, DEFAULT_FLUSH_EVERY);
+  }
+
+  /**
+   * As above with an explicit journal depth + flush cadence (tests exercise the flush/rollback
+   * edge).
+   */
+  LiveLedgerState(
+      LsmUtxoStore utxo,
+      ProtocolParams pparams,
+      byte[] pparamsRaw,
+      LedgerPoint basePoint,
+      int maxHistory,
+      int flushEvery) {
     this.utxo = utxo;
     this.pparams = pparams;
     this.pparamsHash = HexFormat.of().formatHex(Blake2b.hash256(pparamsRaw.clone()));
+    this.basePoint = basePoint;
     this.tip = basePoint;
+    this.maxHistory = maxHistory;
+    this.flushEvery = flushEvery;
   }
 
   /**
@@ -191,10 +244,19 @@ public final class LiveLedgerState implements AutoCloseable {
       return; // already applied this (or a later) point — idempotent
     }
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+    BlockDiff diff = new BlockDiff(point); // record the inverse ops so a reorg can undo this block
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      applyTx(bt.bodyBytes(), bt.valid(), point.slot());
+      applyTxInto(bt.bodyBytes(), bt.valid(), point.slot(), diff);
+    }
+    history.addLast(diff);
+    while (history.size() > maxHistory) {
+      pendingSettled = history.removeFirst().point; // ≥ k deep — settled, safe to flush
     }
     tip = point;
+    if (++sinceFlush >= flushEvery && pendingSettled != null) {
+      flushSettled(pendingSettled.slot());
+      sinceFlush = 0;
+    }
   }
 
   /**
@@ -212,40 +274,111 @@ public final class LiveLedgerState implements AutoCloseable {
   /**
    * Evolve the UTxO by a single transaction's raw body (spend inputs, create outputs; a
    * phase-2-invalid tx consumes its collateral and emits its collateral return at index = the
-   * number of regular outputs — the Babbage rule, identical to the node's {@code SnapshotUtxo}).
-   * Does <em>not</em> move the tip — the caller advances it ({@link #advanceTip}) after a block's
-   * txs. Enables per-tx validate-then-apply replay (the #76 oracle), where a later tx in a block
-   * can spend an earlier one's output.
+   * number of regular outputs — the Babbage rule). Does <em>not</em> move the tip or record an undo
+   * diff — the forward-only primitive the #76 oracle uses for per-tx validate-then-apply replay
+   * (settled history, no rollback), where a later tx in a block can spend an earlier one's output.
+   * The live feed uses {@link #applyBlock} (journaled, rollback-able) instead.
    */
   public synchronized void applyTx(byte[] rawBody, boolean valid, long slot) {
+    applyTxInto(rawBody, valid, slot, null);
+  }
+
+  /** Apply one tx, recording the inverse ops into {@code diff} when non-null (for rollback). */
+  private void applyTxInto(byte[] rawBody, boolean valid, long slot, BlockDiff diff) {
     byte[] txId = ConwayTx.txId(rawBody);
     Transaction tx = ConwayTx.decodeBody(rawBody);
     if (valid) {
       for (Transaction.Input in : tx.inputs()) {
-        utxo.delete(in.txId(), in.index(), slot);
+        consume(in, slot, diff);
       }
       List<byte[]> outs = ConwayTx.rawOutputs(rawBody);
       for (int i = 0; i < outs.size(); i++) {
-        utxo.put(txId, i, outs.get(i), slot);
+        create(new Transaction.Input(txId, i), outs.get(i), slot, diff);
       }
     } else {
       Transaction.Collateral col = tx.collateral();
       if (col != null && !col.isEmpty()) {
         for (Transaction.Input in : col.inputs()) {
-          utxo.delete(in.txId(), in.index(), slot);
+          consume(in, slot, diff);
         }
         byte[] ret = ConwayTx.rawCollateralReturn(rawBody);
         if (ret != null) {
-          utxo.put(txId, tx.outputs().size(), ret, slot);
+          create(new Transaction.Input(txId, tx.outputs().size()), ret, slot, diff);
         }
       }
     }
+  }
+
+  /** Spend an input: drop an unflushed in-window create if it was one, else tombstone it. */
+  private void consume(Transaction.Input in, long slot, BlockDiff diff) {
+    if (utxo.memtableGet(in.txId(), in.index()) instanceof UtxoLookup.Present p) {
+      utxo.removeUnflushed(in.txId(), in.index()); // an unflushed create cancels out
+      if (diff != null) {
+        diff.removedCreated.put(in, p.value()); // … restored on rollback
+      }
+    } else {
+      utxo.delete(in.txId(), in.index(), slot); // tombstone a base / flushed value
+      if (diff != null) {
+        diff.addedSpent.add(in); // … un-tombstoned on rollback
+      }
+    }
+  }
+
+  private void create(Transaction.Input key, byte[] txOutCbor, long slot, BlockDiff diff) {
+    utxo.put(key.txId(), key.index(), txOutCbor, slot);
+    if (diff != null) {
+      diff.addedCreated.add(key); // … removed on rollback
+    }
+  }
+
+  /**
+   * Roll the UTxO back to {@code point} (a reorg): undo every block applied after it, in reverse.
+   * {@code point} must be the snapshot base or a block still within the undo window; a request
+   * deeper than the window is a no-op (in honest Praos a reorg never exceeds k — the caller is the
+   * authority). Replays each {@link BlockDiff}'s inverse: remove created outputs, restore in-window
+   * spends, and un-tombstone base spends.
+   */
+  public synchronized void rollbackTo(LedgerPoint point) {
+    boolean known =
+        (basePoint != null && point.equals(basePoint))
+            || history.stream().anyMatch(d -> d.point.equals(point));
+    if (!known) {
+      return; // deeper than our window — never in honest Praos; caller's chain DB is authority
+    }
+    while (!history.isEmpty() && !history.peekLast().point.equals(point)) {
+      BlockDiff d = history.removeLast();
+      for (Transaction.Input k : d.addedCreated) {
+        utxo.removeUnflushed(k.txId(), k.index()); // undo a create
+      }
+      d.removedCreated.forEach(
+          (k, v) -> utxo.put(k.txId(), k.index(), v, d.point.slot())); // restore an in-window spend
+      for (Transaction.Input k : d.addedSpent) {
+        utxo.removeUnflushed(k.txId(), k.index()); // undo a base spend (remove the tombstone)
+      }
+    }
+    tip = point;
   }
 
   /** Advance the tip forward to {@code point} (a no-op if it is not strictly ahead). */
   public synchronized void advanceTip(LedgerPoint point) {
     if (tip == null || point.slot() > tip.slot()) {
       tip = point;
+    }
+  }
+
+  /**
+   * Flush the settled prefix (entries at or below {@code settledSlot}) of the memtable into a run,
+   * bounding the heap. Only entries the k-window has passed are flushed, so anything still
+   * rollback-able stays in the memtable. The forward-only replay path (#76 oracle) calls this
+   * directly to bound memory over a long soak; the live {@link #applyBlock} calls it on its
+   * cadence.
+   */
+  public synchronized void flushSettled(long settledSlot) {
+    try {
+      utxo.flush(settledSlot);
+      utxo.compactOnce();
+    } catch (IOException e) {
+      throw new UncheckedIOException("flushing the dry-run UTxO failed", e);
     }
   }
 
