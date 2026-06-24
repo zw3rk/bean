@@ -85,6 +85,27 @@ public final class CostModel {
   }
 
   /**
+   * Build a usable cost model from an on-chain flat {@code cost_models} vector for {@code
+   * language}.
+   *
+   * <p>The on-chain Conway {@code cost_models} field is a map {@code {language_id -> [Int64]}}
+   * whose value is an ordered, unnamed list of cost-model parameter values; this reconstructs the
+   * CEK machine costs + per-builtin cost functions by zipping it with the canonical param order
+   * (A2) and folding it back into the vendored cost-model shape. See {@link CostModelFromFlat} for
+   * the full mapping (truncation/surplus rules, the template-shape subtlety). This is the A4 entry
+   * point — the consensus-correct model for evaluating a script under a given deployed protocol
+   * version.
+   *
+   * @param language the on-chain Plutus language (selects param order + structural shape)
+   * @param flatValues the on-chain ordered parameter values (defensively copied)
+   * @return the reconstructed CEK machine costs + per-builtin cost functions
+   */
+  public static CostModelFromFlat.CostModelParts fromFlatList(
+      CostModelParamOrder.PlutusLanguage language, long[] flatValues) {
+    return CostModelFromFlat.fromFlatList(language, flatValues);
+  }
+
+  /**
    * Add {@code delta} to the running budget; in restricting mode, abort if either CPU or memory now
    * exceeds the ceiling (the node fails on either).
    */
@@ -169,7 +190,7 @@ public final class CostModel {
    * The constant per-step costs of the CEK machine, parsed from {@code cekMachineCosts*.json}.
    * Every reducible term node charges one of these; {@code Error} charges nothing.
    */
-  record CekMachineCosts(
+  public record CekMachineCosts(
       ExBudget startup,
       ExBudget var,
       ExBudget constant,
@@ -198,8 +219,15 @@ public final class CostModel {
     }
 
     static CekMachineCosts load(String resource) {
-      String json = readResource(resource);
-      Map<String, Object> o = MiniJson.parseObject(json);
+      return fromObject(MiniJson.parseObject(readResource(resource)));
+    }
+
+    /**
+     * Build the CEK machine costs from an already-parsed {@code cekMachineCosts} object — the same
+     * shape {@link #load} parses from JSON. Shared so a model reconstructed from an on-chain flat
+     * vector ({@link CostModelFromFlat}) goes through the identical mapping as the vendored JSON.
+     */
+    static CekMachineCosts fromObject(Map<String, Object> o) {
       return new CekMachineCosts(
           budget(o, "cekStartupCost"), budget(o, "cekVarCost"),
           budget(o, "cekConstCost"), budget(o, "cekLamCost"),

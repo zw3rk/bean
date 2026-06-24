@@ -32,7 +32,7 @@ import java.util.Map;
  * (via {@link ExMemory}, with a few per-builtin overrides where Plutus feeds an
  * argument through a special size measure) and evaluate both functions.
  */
-final class BuiltinCostModel {
+public final class BuiltinCostModel {
 
     private record Entry(CostingFun cpu, CostingFun mem) {}
 
@@ -47,8 +47,16 @@ final class BuiltinCostModel {
 
     /** Parse a builtin cost model from a classpath JSON resource. */
     static BuiltinCostModel load(String resource) {
-        String json = readResource(resource);
-        Map<String, Object> obj = MiniJson.parseObject(json);
+        return fromObject(MiniJson.parseObject(readResource(resource)));
+    }
+
+    /**
+     * Build a builtin cost model from an already-parsed object — the same shape
+     * {@link #load} parses from JSON. Shared so a model reconstructed from an
+     * on-chain flat vector ({@link CostModelFromFlat}) is built through the
+     * identical {@link CostingFun#fromJson} path as the vendored variant-E JSON.
+     */
+    static BuiltinCostModel fromObject(Map<String, Object> obj) {
         // Index our enum's builtins by their canonical textual (JSON) name.
         Map<String, UplcAst.BuiltinFunction> byName = new java.util.HashMap<>();
         for (UplcAst.BuiltinFunction b : UplcAst.BuiltinFunction.values()) {
@@ -81,6 +89,21 @@ final class BuiltinCostModel {
             return ExBudget.ZERO;
         }
         long[] sizes = argSizes(fn, args);
+        return costFromSizes(fn, sizes);
+    }
+
+    /**
+     * The execution budget of a builtin from <em>already-computed</em> argument
+     * sizes, bypassing the argument-to-size measure. Used by the A3 cross-check to
+     * compare two models' cost functions point-wise on a sweep of sizes (so equal
+     * output proves identical shape + coefficients). Returns {@link ExBudget#ZERO}
+     * for a builtin the model has no entry for.
+     */
+    ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long[] sizes) {
+        Entry e = entries.get(fn);
+        if (e == null) {
+            return ExBudget.ZERO;
+        }
         return new ExBudget(e.cpu().cost(sizes), e.mem().cost(sizes));
     }
 

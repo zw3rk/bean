@@ -75,6 +75,49 @@ So **A3's mapping is: `zip(order(language), values)`** — pair the *i*-th vendo
 name with the *i*-th on-chain integer, ignore any surplus, and feed the named
 values into the same parser bean already uses for the variant-E JSON.
 
+## A3 — building a usable cost model from a flat vector (done)
+
+`CostModelFromFlat` (`plutus-uplc/.../plutus/uplc/CostModelFromFlat.java`) turns an
+on-chain flat vector into a usable model. The public entry point is
+`CostModel.fromFlatList(PlutusLanguage, long[])` → `CostModelFromFlat.CostModelParts`
+(a `{CekMachineCosts machine, BuiltinCostModel builtins}` record). The algorithm is
+the **inverse of the A2 leaf decomposition**:
+
+1. `tagWithParamNames` — zip `names(language)` with the values; a missing tail
+   defaults to `maxBound` (`Long.MAX_VALUE`), a surplus tail is ignored (upstream's
+   `zip` semantics).
+2. **Template-shape fill** — the flat list carries only numeric *coefficients*, not
+   the cost-function *shape* (the JSON `type` tag: `max_size`,
+   `above_and_below_diagonal`, …). The shape is fixed per language version and is
+   exactly what the vendored variant-E JSON encodes (PV11 = PlutusV3). So bean walks
+   the variant-E JSON as a **structural template**, copies every `type` tag verbatim,
+   and overwrites only the scalar leaves with the on-chain values keyed by the flat
+   name at each leaf. The same template is walked to *emit* names (A2) and to
+   *consume* values (A3), so the name↔leaf correspondence is identical by
+   construction.
+3. The reconstructed nested objects are fed back through the **proven**
+   `CekMachineCosts.fromObject` / `BuiltinCostModel.fromObject` / `CostingFun.fromJson`
+   parse path — no second cost-shape encoder.
+
+**Correctness gate (`CostModelFromFlatTest`):** `flattenVariantE(V3)` →
+`fromFlatList(V3, …)` rebuilds the variant-E model **byte-exactly** — all 350 leaves
+(every builtin cpu/memory coefficient + every CEK machine step cost) verified both
+structurally (nested-object equality vs the parsed template) and behaviourally (the
+rebuilt `BuiltinCostModel` produces the same cost as the static variant-E model over
+a sweep of argument sizes; the `CekMachineCosts` records are equal). V1/V2 build
+without error (their 10 legacy-division leaves are not asserted byte-exact, as
+expected). The **real-data leg** — loading the local preview snapshot's deployed V3
+vector and asserting it rebuilds to variant-E — is **deferred to A4**, which lives in
+node-app/ledger with the `ledger-conway` dep this module deliberately lacks (adding a
+module edge just for a test is not worth it).
+
+> **Subtlety A4 must know:** `fromFlatList` always uses the **variant-E JSON as the
+> shape template** (it is the PV11/PlutusV3 shape). This is byte-exact for **V3**
+> only. To evaluate a **V1/V2** script byte-exactly, the legacy integer-division
+> shape (linear CPU sub-model + a mod/remainder memory `minimum`) is needed; bean
+> does not yet vendor that shape, so V1/V2 division costs would diverge. For the
+> PV11-and-later mainnet path this is a non-issue — all live scripts are V3.
+
 ## Vendored into bean
 
 - Resource files, one name per line (`#` provenance header skipped by the loader):
