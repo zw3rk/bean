@@ -98,4 +98,47 @@ final class AnchorArchiveJobTest {
     assertEquals(1, sink.rows.size(), "dedup — no new archive on re-run");
     assertEquals(1, job.archivedCount());
   }
+
+  @Test
+  void reconcileRePushesKnownRowsWithoutRefetching() {
+    byte[] doc = "{\"ticker\":\"BEAN\"}".getBytes(StandardCharsets.UTF_8);
+    byte[] hash = Blake2b.hash256(doc);
+    Cert.PoolRegister.MetadataRef ref =
+        new Cert.PoolRegister.MetadataRef("https://pool.example/meta.json", hash);
+    LedgerProjection proj = new LedgerProjection();
+    proj.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(
+                        0x10,
+                        List.of(
+                            new Cert.PoolRegister(
+                                Fixtures.hash28(0x0B), Fixtures.hash32(0x0C), ref)))))));
+
+    int[] fetches = {0};
+    CollectingSink sink = new CollectingSink();
+    AnchorArchiveJob job =
+        new AnchorArchiveJob(
+            (url, h) -> {
+              fetches[0]++;
+              return new AnchorResolver.Result(AnchorResolver.Verdict.OK, doc);
+            },
+            new HashMap<String, byte[]>()::put,
+            sink,
+            AnchorMetadataParser.standard());
+
+    job.run(proj, "preview", 1L);
+    assertEquals(1, fetches[0], "one fetch on first archive");
+    assertEquals(1, sink.rows.size());
+
+    // Reconcile re-emits the known row to the sink (the CH self-heal) WITHOUT hitting the network.
+    job.reconcile(proj, "preview", 2L);
+    assertEquals(1, fetches[0], "reconcile must NOT re-fetch the source document");
+    assertEquals(2, sink.rows.size(), "the row is re-pushed for ClickHouse to re-converge");
+    assertEquals("BEAN", sink.rows.get(1).ticker());
+    assertEquals(2, sink.flushes, "reconcile flushes");
+  }
 }

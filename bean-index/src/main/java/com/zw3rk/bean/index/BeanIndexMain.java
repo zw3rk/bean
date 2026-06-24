@@ -157,12 +157,48 @@ public final class BeanIndexMain {
               new FsBlobStore(blobDir),
               anchorSink,
               AnchorMetadataParser.standard());
+      // Periodic reconcile (default hourly): ClickHouse is a write-only downstream copy that never
+      // pulls back, so a lost INSERT only heals on a re-push. A timer flags a reconcile; the
+      // chain-event thread actually runs it (so it sees a consistent projection — no cross-thread
+      // race), re-pushing the full anchor set so CH converges without needing a restart.
+      long reconcileSec =
+          Long.parseLong(opts.getOrDefault("--anchor-reconcile-interval-sec", "3600"));
+      java.util.concurrent.atomic.AtomicBoolean reconcileDue =
+          new java.util.concurrent.atomic.AtomicBoolean(false);
+      if (reconcileSec > 0) {
+        Thread.ofVirtual()
+            .name("anchor-reconcile-timer")
+            .start(
+                () -> {
+                  while (true) {
+                    try {
+                      Thread.sleep(reconcileSec * 1000L);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                      return;
+                    }
+                    reconcileDue.set(true);
+                  }
+                });
+      }
       archiveBus.subscribe(
           event -> {
             switch (event) {
               case ChainEvent.RollForward f -> {
                 projection.apply(f.block());
-                archiveJob.run(projection, network, Instant.now().getEpochSecond());
+                // A sink (ClickHouse) outage must NOT kill the follow loop: the sink retains its
+                // batch and the next block — or the periodic reconcile — re-sends it.
+                try {
+                  long now = Instant.now().getEpochSecond();
+                  archiveJob.run(projection, network, now);
+                  if (reconcileDue.compareAndSet(true, false)) {
+                    archiveJob.reconcile(projection, network, now);
+                  }
+                } catch (RuntimeException e) {
+                  System.err.println(
+                      "[bean-index] anchor archive push failed (retained, will retry): "
+                          + e.getMessage());
+                }
               }
               case ChainEvent.RollBackward b -> projection.rollbackTo(b.target());
               case ChainEvent.RollBackwardToOrigin ignored -> projection.rollbackToOrigin();

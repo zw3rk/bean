@@ -13,11 +13,13 @@ the serving API + streaming observatory at `sentry.kalxas.com` (`cloud/sentry-ap
 view, ADR-0026), and on Box A the `sentry-ingest.nix` module runs the **forktracker + enricher +
 quarantined validator**, the ingest streams events **real-time** via its `ClickHouseSink` (~2 s, the
 2-min `ch-load` timer is now a backstop) — so the fork / enrichment / validation / double-spend tables
-fill. **Remaining:** retire the external Koios pool-ticker dependency in favour of the authoritative
-`metadata_anchor` — the code is complete (bean-index's anchor archive seeds every pool from the
-snapshot + fail-closed-verifies each CIP-6 doc), and `pool-dim.mjs` is now **anchor-first** with Koios
-demoted to a transitional fallback (`NO_KOIOS=1` drops it); the operational step is enabling
-`--anchor-archive-clickhouse` on **all three** idx instances + confirming coverage (runbook
+fill. **Remaining:** stand up the authoritative `metadata_anchor` so the external Koios dependency is
+gone — the code is complete and **self-healing**: bean-index's anchor archive seeds every pool from the
+snapshot + fail-closed-verifies each CIP-6 doc, a **periodic reconcile** (`--anchor-reconcile-interval-sec`)
+re-pushes the full set so ClickHouse converges without a restart, and a ClickHouse outage can't kill the
+follow loop. `pool-dim.mjs` is now **anchor-only** (`USE_KOIOS=1` is a manual emergency override only —
+we don't rely on Koios or let it mask gaps). The operational step is enabling `--anchor-archive-clickhouse`
+on **all three** idx instances + confirming coverage (runbook
 [bean-sentry-indexer-box.md](../runbooks/bean-sentry-indexer-box.md) §"Retiring the external Koios
 dependency"). Also remaining: the optional B-v3 ingest→hub push. The executable to-do list
 that turns the *already-built* sentry stack + the *already-provisioned* boxes into a live intelligence

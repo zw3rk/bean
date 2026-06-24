@@ -7,12 +7,13 @@
 // AUTHORITATIVE source: our own `sentry.metadata_anchor`, filled by bean-index's anchor archive on the
 // idx box (`--anchor-archive-clickhouse`; runbook bean-sentry-indexer-box.md §"Retiring … Koios"). That job
 // SEEDS every pool from the snapshot's PState and fetches + fail-closed-verifies each pool's CIP-6 doc
-// (Blake2b-256 == on-chain hash) — for ALL networks, so it now covers mainnet/preprod too, not just
-// preview. This script therefore prefers the on-chain anchor and treats **Koios as a transitional
-// FALLBACK** for pools not yet in metadata_anchor. Set `NO_KOIOS=1` to drop the external dependency
-// entirely once anchor coverage is complete (watch the `koios=` count below — at ~0, remove Koios).
+// (Blake2b-256 == on-chain hash) for ALL networks, and a periodic reconcile keeps ClickHouse converged
+// to it — so it is complete + current without an external dependency. This script is therefore
+// **anchor-ONLY by default**: we do not rely on Koios and do not let it MASK anchor gaps (a missing
+// ticker is an honest, visible signal to fix the anchor path, not something to paper over). `USE_KOIOS=1`
+// re-enables Koios purely as a manual emergency override (its use shows in the `koios=` count below).
 //
-// Run (Node ≥ 20):  ROPASS=<sentry_ro password> [NO_KOIOS=1] node config/sentry-clickhouse/pool-dim.mjs > pool_dim.jsonl
+// Run (Node ≥ 20):  ROPASS=<sentry_ro password> [USE_KOIOS=1] node config/sentry-clickhouse/pool-dim.mjs > pool_dim.jsonl
 // then on the box:  clickhouse-client --input_format_skip_unknown_fields=1 \
 //                     --query "INSERT INTO sentry.pool_dim FORMAT JSONEachRow" < pool_dim.jsonl
 import { writeFileSync } from "node:fs";
@@ -55,9 +56,9 @@ const seen = await ch(
    FROM sentry.events WHERE event_kind = 'block_header_seen'
      AND JSONExtractString(payload, 'issuer_vkey_hash') != ''`,
 );
-const anchors = await anchorTickers(); // AUTHORITATIVE — our own verified CIP-6 docs, all networks
-// Koios is a transitional fallback for pools not yet in metadata_anchor; NO_KOIOS=1 disables it.
-const useKoios = process.env.NO_KOIOS !== "1";
+const anchors = await anchorTickers(); // AUTHORITATIVE + SOLE source — our own verified CIP-6 docs
+// Anchor-only by default; USE_KOIOS=1 re-enables Koios as a manual emergency override (not relied on).
+const useKoios = process.env.USE_KOIOS === "1";
 const registry = useKoios
   ? {
       mainnet: await koiosTickers("https://api.koios.rest"),

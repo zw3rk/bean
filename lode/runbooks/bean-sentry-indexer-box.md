@@ -174,6 +174,7 @@ From `BeanIndexMain.java` (`:53-116`, ports `:81-85`, follow `:140-171`, submit 
 | `--anchor-archive-db=<db>` | `sentry` | ClickHouse database for the anchor sink |
 | `--anchor-archive-user` / `-password` | empty | ClickHouse creds (`X-ClickHouse-User`/`Key`) |
 | `--anchor-blob-dir=<dir>` | `anchor-blobs` | content-addressed store for verified anchor blobs (swap for R2 at deploy) |
+| `--anchor-reconcile-interval-sec=<n>` | `3600` | periodic full re-push of the anchor set to ClickHouse (self-heal a lost INSERT without a restart); `0` disables |
 
 > **Off-chain metadata archive (Workstream E).** With an `--anchor-archive-*` sink set, bean-index
 > folds each followed block into a `LedgerProjection` and archives every new pool / DRep / governance
@@ -212,23 +213,28 @@ nix develop -c make index-serve \
 ### Retiring the external Koios dependency (authoritative pool tickers)
 
 Pool **tickers/names** are off-chain (CIP-6/SMASH) — historically `config/sentry-clickhouse/pool-dim.mjs`
-pulled them from **Koios** (mainnet/preprod only, a 3rd-party API). We don't need it: bean-index's
-anchor archive (above) IS the authoritative source — it seeds **every** pool from the snapshot PState
-and fetches + fail-closed-verifies each pool's CIP-6 doc into `sentry.metadata_anchor`, for **all**
-networks. To retire Koios:
+pulled them from **Koios** (mainnet/preprod only, a 3rd-party API). We **don't rely on it**: bean-index's
+anchor archive (above) is the authoritative, self-contained source — it seeds **every** pool from the
+snapshot PState and fetches + fail-closed-verifies each pool's CIP-6 doc into `sentry.metadata_anchor`,
+for **all** networks, and the **periodic reconcile** keeps ClickHouse converged to it. `pool-dim.mjs` is
+therefore **anchor-ONLY by default** — we don't let Koios *mask* anchor gaps (a missing ticker is an
+honest signal to fix the anchor path, not something to paper over).
+
+To run it:
 
 1. **Enable `--anchor-archive-clickhouse` on ALL three** bean-index instances (not just preview), so
-   `metadata_anchor` gains full mainnet/preprod coverage (the snapshot seed backfills pre-snapshot pools;
-   the live follow keeps it current). Verify: `SELECT network, count() FROM sentry.metadata_anchor
-   WHERE anchor_kind='pool' AND hash_verified='OK' GROUP BY network` ≈ the registered-pool counts.
-2. `pool-dim.mjs` already **prefers `metadata_anchor` over Koios** (anchor-first); Koios is now only a
-   transitional fallback. Its stderr prints `onchain=N koios=M` — **when `koios` reaches ~0**, the
-   anchor coverage is complete.
-3. **Drop Koios:** run `pool-dim.mjs` with `NO_KOIOS=1` (skips the external API entirely). At that point
-   the pipeline is fully self-contained — no external pool-metadata dependency.
+   `metadata_anchor` gains full coverage. The snapshot seed backfills pre-snapshot pools; the live follow
+   keeps it current; the reconcile (`--anchor-reconcile-interval-sec`, default hourly) re-pushes the full
+   set so a lost INSERT self-heals **without** a restart, and a ClickHouse outage can't kill the follow
+   loop (the sink retains its batch + the reconcile re-sends). Verify coverage: `SELECT network, count()
+   FROM sentry.metadata_anchor WHERE anchor_kind='pool' AND hash_verified='OK' GROUP BY network`
+   ≈ registered-pool counts.
+2. Run `pool-dim.mjs` as-is — it reads only `metadata_anchor` (its stderr prints `onchain=N koios=0`).
+   **No external dependency.** `USE_KOIOS=1` is a manual emergency override only (e.g. to bridge a known
+   anchor-coverage hole while it's fixed); using it shows up as a non-zero `koios=` count.
 
 (End state: bean-index's `cnt/PoolDimFeed` could write `pool_dim` directly per-epoch, making the
-`pool-dim.mjs` step itself optional — a further consolidation, not required to drop Koios.)
+`pool-dim.mjs` step itself optional — a further consolidation.)
 
 ---
 
