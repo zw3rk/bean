@@ -228,6 +228,11 @@ public final class LiveLedgerState implements AutoCloseable {
     return Optional.ofNullable(tip);
   }
 
+  /** The snapshot point the UTxO was bootstrapped at (the rollback floor), or empty at origin. */
+  public Optional<LedgerPoint> basePoint() {
+    return Optional.ofNullable(basePoint);
+  }
+
   // ------------------------------------------------------- block application
 
   /**

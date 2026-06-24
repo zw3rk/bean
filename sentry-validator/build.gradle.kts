@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":storage")) // LsmUtxoStore / UtxoRun (off-heap, bounded UTxO)
     implementation(project(":sentry-event")) // CborEventLog / SentryPayload (the captured feed)
     implementation(project(":sentry-enricher")) // CoordinatorEnricher.BodyFetcher (coordinator/R2 fetch)
+    implementation(project(":sentry-forktracker")) // BlockDag.canonicalChain (winning-chain order)
 }
 
 // DryRunValidatorMain assembles the components into the runnable per-network service (ADR-0024).

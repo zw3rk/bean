@@ -19,6 +19,7 @@ package com.zw3rk.bean.sentry.validator;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.event.CborEventLog;
@@ -34,18 +35,22 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The block-evolve feed (#16): applying captured blocks advances the live UTxO + tip, with
- * halt-on-unavailable (order preserved) and multi-sensor dedup.
+ * Block-evolve feed along the winning chain (#19): the canonical chain (built from captured
+ * headers, bodies fetched by the header→body join) advances the UTxO + tip; an unavailable body
+ * halts the pass; a reorg to a longer competing branch rolls back and re-applies (not stacks);
+ * other networks are ignored.
  */
 final class BlockEvolveFeedTest {
 
   private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
+  private static int seq = 0;
 
   private static byte[] block() throws IOException {
     try (var in =
@@ -54,15 +59,19 @@ final class BlockEvolveFeedTest {
     }
   }
 
-  private static SentryEvent blockBody(String network, int tag, String rawKey) {
-    byte[] h = new byte[32];
-    Arrays.fill(h, (byte) tag);
+  private static byte[] filled(int b) {
+    byte[] a = new byte[32];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static SentryEvent event(String network, SentryPayload payload) {
     return new SentryEvent(
         SentryEvent.SCHEMA_VERSION,
-        "e" + tag,
+        "e" + (seq++),
         "s",
         "b",
-        tag,
+        seq,
         1L,
         1L,
         0L,
@@ -73,8 +82,19 @@ final class BlockEvolveFeedTest {
         2L,
         "global-dedup",
         "v",
+        payload);
+  }
+
+  private static SentryEvent header(String net, byte[] hash, byte[] prev, long slot, long blockNo) {
+    return event(
+        net, new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, filled(0), filled(0)));
+  }
+
+  private static SentryEvent body(String net, byte[] hash, String key, long slot, long blockNo) {
+    return event(
+        net,
         new SentryPayload.BlockBodySeen(
-            h, h, 100 + tag, 10 + tag, 0, rawKey, SentryPayload.VerifyStatus.OK));
+            hash, filled(0), slot, blockNo, 1, key, SentryPayload.VerifyStatus.OK));
   }
 
   private static void writeLog(Path data, SentryEvent... events) throws IOException {
@@ -90,71 +110,102 @@ final class BlockEvolveFeedTest {
     }
   }
 
-  private static LiveLedgerState empty(Path dir) throws IOException {
+  private static LiveLedgerState state(Path dir, LedgerPoint base) throws IOException {
     return new LiveLedgerState(
-        LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY), PP, new byte[] {1}, null);
+        LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY), PP, new byte[] {1}, base);
   }
 
   @Test
-  void appliesACapturedBlockAndAdvancesTheTip(@TempDir Path tmp) throws Exception {
+  void appliesTheWinningChainAndAdvancesTheTip(@TempDir Path tmp) throws Exception {
     Path data = Files.createDirectories(tmp.resolve("data"));
     byte[] raw = block();
+    byte[] hx = BlockView.decode(raw).headerHash();
     long slot = BlockView.decode(raw).header().slot();
-    writeLog(data, blockBody("preview", 1, "raw/preview/block/aa"));
-    Map<String, byte[]> r2 = Map.of("preview/block/aa", raw);
+    long blockNo = BlockView.decode(raw).header().blockNo();
+    String key = "raw/preview/block/" + HexFormat.of().formatHex(hx);
+    writeLog(
+        data,
+        header("preview", hx, filled(0xAA), slot, blockNo),
+        body("preview", hx, key, slot, blockNo));
+    Map<String, byte[]> r2 = Map.of("preview/block/" + HexFormat.of().formatHex(hx), raw);
 
-    try (LiveLedgerState state = empty(tmp.resolve("utxo"))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
       assertEquals(1, feed.evolveOnce());
       assertEquals(1, feed.appliedCount());
-      assertEquals(slot, state.tip().orElseThrow().slot(), "the tip advances to the applied block");
+      assertEquals(slot, state.tip().orElseThrow().slot(), "the tip advances to the winning block");
     }
   }
 
   @Test
-  void haltsAtAnUnavailableBodyThenResumes(@TempDir Path tmp) throws Exception {
+  void haltsWhenBodyNotInR2ThenResumes(@TempDir Path tmp) throws Exception {
     Path data = Files.createDirectories(tmp.resolve("data"));
-    writeLog(data, blockBody("preview", 1, "raw/preview/block/aa"));
-    Map<String, byte[]> r2 = new HashMap<>(); // body absent at first
+    byte[] raw = block();
+    byte[] hx = BlockView.decode(raw).headerHash();
+    long slot = BlockView.decode(raw).header().slot();
+    long blockNo = BlockView.decode(raw).header().blockNo();
+    String suffix = "preview/block/" + HexFormat.of().formatHex(hx);
+    writeLog(
+        data,
+        header("preview", hx, filled(0xAA), slot, blockNo),
+        body("preview", hx, "raw/" + suffix, slot, blockNo));
 
-    try (LiveLedgerState state = empty(tmp.resolve("utxo"))) {
+    Map<String, byte[]> r2 = new HashMap<>(); // body absent at first
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
       assertEquals(0, feed.evolveOnce(), "halt while the body is unavailable");
-      r2.put("preview/block/aa", block());
+      r2.put(suffix, raw);
       assertEquals(1, feed.evolveOnce(), "resume once it lands in R2");
     }
   }
 
   @Test
-  void dedupsTheSameBlockSeenByManySensors(@TempDir Path tmp) throws Exception {
+  void reorgToALongerBranchRollsBackAndReapplies(@TempDir Path tmp) throws Exception {
     Path data = Files.createDirectories(tmp.resolve("data"));
+    byte[] raw = block();
+    // Block X (block_no 10) — applied first; then a competing block Y (block_no 20) off a different
+    // root becomes the winning chain, so X is no longer canonical → rollback + apply Y (not stack).
+    byte[] hx = filled(0x11);
+    byte[] hy = filled(0x22);
+    String keyX = "raw/preview/block/" + HexFormat.of().formatHex(hx);
+    String keyY = "raw/preview/block/" + HexFormat.of().formatHex(hy);
     writeLog(
-        data,
-        blockBody("preview", 1, "raw/preview/block/aa"),
-        blockBody("preview", 2, "raw/preview/block/aa"),
-        blockBody("preview", 3, "raw/preview/block/aa"));
-    Map<String, byte[]> r2 = Map.of("preview/block/aa", block());
+        data, header("preview", hx, filled(0xAA), 100, 10), body("preview", hx, keyX, 100, 10));
+    Map<String, byte[]> r2 = new HashMap<>();
+    r2.put("preview/block/" + HexFormat.of().formatHex(hx), raw);
+    r2.put("preview/block/" + HexFormat.of().formatHex(hy), raw); // same body bytes; distinct point
 
-    try (LiveLedgerState state = empty(tmp.resolve("utxo"))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
-      assertEquals(1, feed.evolveOnce(), "the block is applied once across all three sensors");
+      assertEquals(1, feed.evolveOnce(), "X applied");
+      assertEquals(100, state.tip().orElseThrow().slot());
+
+      // Y (block_no 20) appears on a competing branch → the new winning chain is [Y], not [X].
+      writeLog(
+          data, header("preview", hy, filled(0xBB), 200, 20), body("preview", hy, keyY, 200, 20));
+      assertEquals(1, feed.evolveOnce(), "reorg: X rolled back, Y applied");
+      assertEquals(1, feed.appliedCount(), "the applied chain is [Y], not [X, Y]");
+      assertEquals(200, state.tip().orElseThrow().slot(), "tip is now Y");
     }
   }
 
   @Test
   void ignoresOtherNetworks(@TempDir Path tmp) throws Exception {
     Path data = Files.createDirectories(tmp.resolve("data"));
-    writeLog(data, blockBody("mainnet", 1, "raw/mainnet/block/aa"));
-    Map<String, byte[]> r2 = Map.of("mainnet/block/aa", block());
+    byte[] raw = block();
+    byte[] hx = BlockView.decode(raw).headerHash();
+    String key = "raw/mainnet/block/" + HexFormat.of().formatHex(hx);
+    writeLog(data, header("mainnet", hx, filled(0xAA), 100, 10), body("mainnet", hx, key, 100, 10));
+    Map<String, byte[]> r2 = Map.of("mainnet/block/" + HexFormat.of().formatHex(hx), raw);
 
-    try (LiveLedgerState state = empty(tmp.resolve("utxo"))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
       assertEquals(0, feed.evolveOnce(), "a preview feed ignores mainnet blocks");
-      assertTrue(state.tip().isEmpty());
+      assertTrue(state.tip().orElseThrow().slot() == 1, "tip stays at base");
     }
   }
 }
