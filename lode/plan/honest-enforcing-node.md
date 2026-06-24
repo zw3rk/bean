@@ -478,16 +478,21 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       `Regression_bench_replay_slottime`. RE-RUN: **0 divergences** (1394→0), `correct:true`. The
       "+99 mem" / error-term were NOT ScriptContext field bugs — a measurement artifact; production
       was always correct. **bean's phase-2 is byte-exact on the A6 window via the production path.**
-      Report: lode/reports/2026-06-24-hec5-windowed-phase2-differential.md. (deps: HE-C4)
-      **→ The gate is SAFE (0 dangerous) AND byte-exact (0 divergences) on the A6 window.**
+      **Confirmed on a SECOND network:** a preprod deep-bootstrap (snapshot 126378758, > k < tip) —
+      12247-block live catch-up (FullNodeMain, phase-1 enforce + phase-2 monitor) + a 10087-block
+      `corpus-preprod` bench-replay — **0 phase-2 divergences, 0 phase-1 halts**, busy script-bearing
+      traffic (937 blocks > 5 KB). Report: lode/reports/2026-06-24-hec5-windowed-phase2-differential.md. (deps: HE-C4)
+      **→ The gate is SAFE (0 dangerous) AND byte-exact (0 divergences) on TWO networks: Preview (A6,
+      4246) + Preprod (10087 settled + 12247 live), ~14 k blocks total.**
 - [x] **HE-C6** — block-path phase-2 enforce mechanism landed (`-Dcardano.bean.phase2.enforce`,
       recompute → reject on `is_valid` mismatch; `FullNodeMain` → `BlockValidator.setPhase2Enforce`).
       **Decision (A6 re-run, 2026-06-24): stays DEFAULT-OFF / opt-in — for now.** With the bench
       slotTime fix the HE-C5 window is **0/4246 divergences** (the 1394 was a harness artifact), so
-      the prior basis for opt-in is gone. The flip is now well-supported but rests on ONE Preview,
-      V2-DEX-heavy window — broaden first (a V3-heavy window + a Preprod window + longer spans), then
-      owner sign-off. The **mempool enforces phase-2** throughout (the safe layer — a mempool reject
-      can't fork). (deps: HE-C5, HE-D4; **M**)
+      the prior basis for opt-in is gone — and phase-2 is now byte-exact on **two** networks (Preview
+      A6 + Preprod, ~14 k blocks, 0 divergences). The flip is well-supported; remaining prudent gates
+      before flipping: longer (multi-epoch) spans + V3-script-density quantification + owner sign-off.
+      The **mempool enforces phase-2** throughout (the safe layer — a mempool reject can't fork).
+      (deps: HE-C5, HE-D4; **M**)
 
 ### WS-E — cross-cutting (do alongside; some gate the flips)
 - [x] **HE-E1** — structured reject telemetry (verdict class, slot, txid/header-hash, peer) + a

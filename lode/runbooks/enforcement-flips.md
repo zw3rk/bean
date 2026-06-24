@@ -137,8 +137,11 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
     (production wires POSIX), flipping every DEX deadline check (+99 mem / error term). **Fixed
     (`8b228174`) + re-ran: 0 divergences (1394→0).** phase-2 is byte-exact on the window via the
     production path; the 1394 was a measurement artifact. It also first caught + fixed a critical A4
-    bug (V1/V2 maxBound cost → false exhaust → enforce halt; `1558d0da`). The gate is **SAFE and
-    byte-exact on A6**. Report: `lode/reports/2026-06-24-hec5-windowed-phase2-differential.md`.
+    bug (V1/V2 maxBound cost → false exhaust → enforce halt; `1558d0da`). **Confirmed on a SECOND
+    network:** a preprod deep-bootstrap (snapshot 126378758) — 12247-block live catch-up (phase-1
+    enforce + phase-2 monitor) + a 10087-block `corpus-preprod` bench-replay — **0 phase-2
+    divergences, 0 phase-1 halts**. The gate is **SAFE and byte-exact on two networks** (Preview A6 +
+    Preprod, ~14 k blocks). Report: `lode/reports/2026-06-24-hec5-windowed-phase2-differential.md`.
 - **Block-path enforce (HE-C6) — OPT-IN, gated on C5.** `-Dcardano.bean.phase2.enforce`
   (default-off; `FullNodeMain` → `BlockValidator.setPhase2Enforce`) makes a recompute-vs-`is_valid`
   disagreement reject the block. It stays **default-off** — unlike header/phase-1 (default-on,

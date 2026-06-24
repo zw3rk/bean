@@ -1,6 +1,6 @@
 ---
 type: Report
-title: "HE-C5 windowed phase-2 is_valid differential — the A4 cost-model bug + the bench raw-slot validRange bug it caught; phase-2 byte-exact on A6 via the production path (2026-06-24)"
+title: "HE-C5 windowed phase-2 is_valid differential — the A4 cost-model bug + the bench raw-slot validRange bug it caught; phase-2 byte-exact on Preview (A6) + Preprod via the production path (2026-06-24)"
 ---
 
 # HE-C5 — windowed phase-2 is_valid differential (A6)
@@ -75,7 +75,25 @@ Identical window, identical snapshot `115440709`, the `setSlotTime` fix:
 `correct:true`, 4246 blocks. **bean's phase-2 is byte-exact on the entire A6 window via the
 production path** (`/tmp/bench-A6-slottime.log`).
 
-## Verdict: HE-C5 is byte-exact on the A6 window via the production path
+## Broader window: Preprod (a second network)
+
+To check the fix beyond one Preview window, a deep-bootstrap catch-up on **preprod** — a different
+clock (a Byron slot-length prefix) and different traffic. The local preprod Mithril db was corrupted
+(an ancillary chunk hash mismatch — bean's fail-closed verify correctly rejected it); a fresh
+ancillary download fixed it, then bean bootstrapped from snapshot `126378758` (~10912 blocks < tip)
+and followed via `FullNodeMain` (the production path, SlotTime wired) in **phase-1 enforce + phase-2
+monitor**:
+
+- **Live catch-up: 12247 blocks** (slot 126378762→126656144) — **0 phase-2 divergences, 0 phase-1
+  enforce halts**. Substantial script-bearing traffic (937 blocks > 5 KB, max 64 KB).
+- **Reproducible artifact:** `corpus-preprod` (10087 settled blocks, 19.6 MB) `bench-replay
+  --validate monitor` → **0 phase-2 divergences, `correct:true`**, witness_verify 18.9 s
+  (`/tmp/bench-preprod.log`).
+
+So phase-2 is byte-exact on **two** networks now (Preview + Preprod), ~14 k blocks total, 0
+divergences — and phase-1 enforce ran clean across the 12247-block preprod catch-up.
+
+## Verdict: HE-C5 is byte-exact on two networks via the production path
 
 phase-2 is **safe** (0 dangerous, every run) AND **byte-exact** on the A6 window once the bench
 replays the production path (POSIX validRange): **0/4246 divergences**. The earlier "1394
@@ -85,15 +103,19 @@ forensic the prior verdict scoped (ctxdump field-diff for the +99 / error-term) 
 **moot**: there is no residual ScriptContext field bug on this window.
 
 **A7 / the enforce flip:** the evidentiary basis for keeping `-Dcardano.bean.phase2.enforce`
-default-off (the 1394 divergences) is gone for this window. The flip is now well-supported, but on
-**one** Preview, V2-DEX-heavy, 4246-block window — broaden before flipping: a V3-heavy window + a
-Preprod window + longer spans, then owner sign-off (the flip is owner-gated per
-`lode/runbooks/enforcement-flips.md`). Until then it stays opt-in; the mempool enforces phase-2 (the
-safe layer — a mempool reject can't fork).
+default-off (the 1394 divergences) is gone — they were a harness artifact, and phase-2 is now
+byte-exact on **two** networks (~14 k blocks, 0 divergences). The flip is well-supported; the
+remaining prudent gates before flipping are longer (multi-epoch) spans + V3-script-density
+quantification + owner sign-off (owner-gated per `lode/runbooks/enforcement-flips.md`). Until then
+it stays opt-in; the mempool enforces phase-2 (the safe layer — a mempool reject can't fork).
 
 ## Harness (reusable, this session)
 
 `corpus-export --from-snapshot <bean-snapshot>` (aligned-bootstrap-aware, `c9ea8aec`) → `bench-replay
---validate monitor`. To reproduce a window: bootstrap a bean from a snapshot > k behind the tip,
-let the catch-up settle, then export + replay. Commits: `1558d0da` (fix + regression), `c9ea8aec`
-(resolver), bench log `/tmp/bench-A6.log`.
+--validate monitor`. To reproduce a window: bootstrap a bean from a snapshot > k behind the tip, let
+the catch-up settle, then export + replay. Applied to Preview (`corpus-A6`) and Preprod
+(`corpus-preprod`). For a new network, `make node NETWORK=<net> SNAPSHOT=<older-snapshot>`
+deep-bootstraps from a Mithril snapshot > k behind tip and the catch-up itself runs the production
+phase-2 monitor (FullNodeMain wires the SlotTime). Commits: `8b228174` (bench SlotTime fix +
+regression), `1558d0da` (A4 cost-model fix), `c9ea8aec` (resolver). Logs:
+`/tmp/bench-A6-slottime.log`, `/tmp/bench-preprod.log`, `/tmp/preprod-catchup.log`.
