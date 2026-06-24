@@ -17,20 +17,24 @@
 package com.zw3rk.bean.sentry.validator;
 
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.sentry.validator.CapturedTxFeed.CapturedTx;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
- * The phase-1 <b>dry-run validator</b> (ADR-0023, #74): judge a captured transaction against the
- * live ledger state at the tip with the full Conway phase-1 rules — input existence, witnesses
- * (UTXOW), value conservation, fees/min-UTxO/size, network id, and the validity interval — via the
- * reused {@link LedgerValidator}. The outcome is an at-tip {@link Verdict}: {@code accept} or
- * {@code reject(reason)}.
+ * The <b>dry-run validator</b> (ADR-0023, #74 + #75): judge a captured transaction against the live
+ * ledger state at the tip with the full Conway rules. Phase-1 — input existence, witnesses (UTXOW),
+ * value conservation, fees/min-UTxO/size, network id, and the validity interval — via the reused
+ * {@link LedgerValidator}; then phase-2 — Plutus script evaluation of the redeemers via {@link
+ * Phase2Validator} (a script error or budget overrun rejects; a no-redeemer tx is
+ * deferred-authorized). The outcome is an at-tip {@link Verdict}: {@code accept} or {@code
+ * reject(reason)}.
  *
  * <p><b>Quarantine (ADR-0023).</b> Validation runs against a <em>copy</em> of the inputs resolved
  * from {@link LiveLedgerState} — never the live store. {@link LedgerValidator#applyTransaction}
@@ -88,17 +92,20 @@ public final class DryRunValidator {
     String tipHash = state.tip().map(p -> hex(p.hash())).orElse("");
     long tipSlot = state.tip().map(p -> p.slot()).orElse(0L);
 
-    // Resolve inputs (and any collateral) against the live tip into a MUTABLE COPY —
-    // applyTransaction
-    // spends/produces into it, so the live store is never touched (the quarantine invariant).
-    Map<Transaction.Input, UtxoEntry> work = new HashMap<>(state.resolveInputs(tx.inputs()));
+    // Resolve the inputs phase-1 AND phase-2 read — spent inputs, collateral, and reference inputs
+    // (a redeemer's validator may be a *reference* script in the UTxO) — into ONE read-only map.
+    // This is never the live store, so validation can never mutate it (the quarantine invariant).
+    Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>(state.resolveInputs(tx.inputs()));
     Transaction.Collateral collateral = tx.collateral();
     if (collateral != null) {
-      for (Transaction.Input in : collateral.inputs()) {
-        state.resolve(in).ifPresent(e -> work.put(in, e));
-      }
+      resolveInto(resolved, collateral.inputs(), state);
     }
+    resolveInto(resolved, tx.referenceInputs(), state);
 
+    // Phase-1 spends/produces into a COPY (so `resolved` stays intact for the phase-2 script
+    // context,
+    // which reads the pre-spend resolved inputs).
+    Map<Transaction.Input, UtxoEntry> work = new HashMap<>(resolved);
     LedgerValidator validator =
         new LedgerValidator(work, state.protocolParams(), networkId, slotTime);
     try {
@@ -107,7 +114,27 @@ public final class DryRunValidator {
       if (state.tip().isPresent()) {
         validator.requireValidityInterval(tx, tipSlot);
       }
-      validator.applyTransaction(tx, witnessSet);
+      validator.applyTransaction(tx, witnessSet); // phase-1: inputs/UTXOW/value/network/...
+
+      // Phase-2: evaluate the Plutus scripts the redeemers select. A no-redeemer tx is
+      // deferred-authorized (evaluateScripts is a no-op); a script that errors or overruns its
+      // declared budget makes the verdict reject ("rejected at this tip" all the same).
+      if (!witnessSet.redeemers().isEmpty()) {
+        Phase2Validator.Result p2 =
+            Phase2Validator.evaluateScripts(
+                tx, witnessSet, state.protocolParams(), resolved, slotTime);
+        if (!p2.valid()) {
+          return reject(
+              captured,
+              tipHash,
+              tipSlot,
+              state,
+              "phase-2 script failure: "
+                  + (p2.errors().isEmpty()
+                      ? "redeemer(s) " + p2.failedRedeemers()
+                      : String.join("; ", p2.errors())));
+        }
+      }
       return new Verdict(
           captured.network(),
           captured.txId(),
@@ -118,15 +145,37 @@ public final class DryRunValidator {
           "");
     } catch (RuntimeException reject) {
       String reason = reject.getMessage();
-      return new Verdict(
-          captured.network(),
-          captured.txId(),
+      return reject(
+          captured,
           tipHash,
           tipSlot,
-          state.protocolParamsHash(),
-          Result.REJECT,
+          state,
           reason != null ? reason : reject.getClass().getSimpleName());
     }
+  }
+
+  /**
+   * Resolve each input against the live tip into {@code out} (skipping any that do not resolve).
+   */
+  private static void resolveInto(
+      Map<Transaction.Input, UtxoEntry> out,
+      List<Transaction.Input> inputs,
+      LiveLedgerState state) {
+    for (Transaction.Input in : inputs) {
+      state.resolve(in).ifPresent(e -> out.put(in, e));
+    }
+  }
+
+  private static Verdict reject(
+      CapturedTx captured, String tipHash, long tipSlot, LiveLedgerState state, String reason) {
+    return new Verdict(
+        captured.network(),
+        captured.txId(),
+        tipHash,
+        tipSlot,
+        state.protocolParamsHash(),
+        Result.REJECT,
+        reason);
   }
 
   private static String hex(byte[] b) {
