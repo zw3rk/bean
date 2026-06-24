@@ -54,21 +54,26 @@ reject-alert cron are unchanged. The deploy **replaces the old polling SPA** wit
 **Optional secret** (only for the B-v3 push, D4): `wrangler secret put STREAM_INGEST_TOKEN`. When
 unset the push endpoint is closed (every push → 401); the hub's 2 s poll still drives the stream.
 
-### D2 — the forktracker (Box A; for the fork strands)
+### D2 — the forktracker (Box A) — ✅ already deployed (verified 2026-06-24)
 
-The spine renders from `sentry.block_header_seen` (already flowing), but the **fork strands +
-winner/loser roles + the reorg view** read `sentry.fork_branch` / `fork_events`, which only the
-**forktracker** populates — *built but not deployed* (deploy-doc Phase 2). Until it runs, the chain
-shows the spine only (all blocks "undecided", `settle_depth` falls back to 12) and the
-forks/fork-tree/double-spends panels are empty. Deploy `sentry-forktracker` on Box A
-([bean-sentry-deploy.md](../plan/bean-sentry-deploy.md) Phase 2).
+The fork strands + winner/loser roles read `sentry.fork_branch` / `fork_events`, populated by the
+**forktracker** — which the `sentry-ingest.nix` module *already defines and runs* (`sentry-forktracker.service`
+`active/enabled`). Verified: `fork_branch` has 148,898 rows (34,610 preview), and the live
+`/v1/chain?network=preview` surfaces **200 forks** in the window. (The deploy-doc "built but not
+deployed" line was stale — the module was ahead of the doc.) `settle_depth` stays at the 12 fallback
+because the fork_events carry no `settle_depth`-named rows yet; harmless.
 
-### D3 — near-real-time freshness (Box A; for liveness)
+### D3 — near-real-time freshness (Box A) — ✅ already working (verified 2026-06-24)
 
-Events land via a **2-min `load.sh` batch** today, so the streamed chain steps forward in ~2-min
-bursts even though the hub polls every 2 s. Set `clickhouse.url` (+ db/table/user/password) in the
-Box A `sentry-ingest` config so the existing **`ClickHouseSink`** (#19) streams events into ClickHouse
-within seconds; then the chain feels live. NixOS module change + redeploy the ingest.
+The ingest's `ClickHouseSink` (#19) streams each batch into ClickHouse — the module's launcher already
+sets `clickhouse.url=http://127.0.0.1:8123`, the running ingest logs `clickhouse=on` (since Jun 23),
+and the live jar contains `ClickHouseSink` (confirm with `jar tf …`, NOT `unzip` — the host has no
+`unzip`, so an `unzip` check falsely reports 0). Verified real-time: event freshness stays **~2 s**
+across a 30 s gap (a 2-min batch would grow to ~32 s). The 2-min `ch-load` timer remains a backstop.
+
+> **Lesson:** the `ClickHouseSink` *bundle refresh* is **not** needed — the running bundle already has
+> it. Before swapping the production ingest bundle, check `journalctl -u sentry-ingest | grep clickhouse=`
+> and the freshness delta; do not trust an `unzip` class check on the host (no `unzip` installed).
 
 ### D4 — ingest→hub push (optional, sub-second, poll-free)
 
@@ -93,9 +98,10 @@ node -e 'const w=new WebSocket("wss://sentry-api.kalxas.com/v1/stream?network=pr
 
 In a browser at `https://sentry.kalxas.com`: the **live chain** panel renders the spine with new
 blocks entering on the right; DevTools → Network shows **one EventSource** and **zero repeated
-`/v1/*` fetches** (polling is gone). Once D2 is up, a fork shows strands above/below + the
-track-switch reorg animation. **Verified at D1:** 59 spine blocks, SSE `init` (~23 KB layout), WS
-`init` (58 blocks), SPA `setInterval` count 0.
+`/v1/*` fetches** (polling is gone). A fork shows strands above/below + the track-switch reorg
+animation (D2 is live → fork data flows). **Verified 2026-06-24:** 59–63 spine blocks, **200 forks**
+in the window, SSE `init` (~23 KB layout), WS `init` (58 blocks), SPA `setInterval` 0, events
+real-time (~2 s). The full stack — D1 (Worker) + D2 (forktracker) + D3 (real-time ingest) — is live.
 
 ## Rollback
 
