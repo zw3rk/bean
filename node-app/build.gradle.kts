@@ -7,6 +7,11 @@ dependencies {
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor
     implementation(project(":storage"))
     implementation(project(":ledger-conway"))
+    // Dijkstra phase-1 validator + standalone-tx decoder for the Leios D1 TxApplier<LedgerHandle>
+    // binding (LedgerHandleTxApplier). Reuses ledger-conway byte-exact; node-app is the only module
+    // already depending on consensus + storage + ledger-conway, so it is the natural home for the
+    // cross-module binding (consensus must NOT depend on node-app).
+    implementation(project(":ledger-dijkstra"))
     implementation(project(":ledger-byron")) // Byron address codec for the genesis-UTxO loader (M8)
     implementation(project(":consensus"))
     implementation(project(":crypto")) // KES/Ed25519/Blake2b
