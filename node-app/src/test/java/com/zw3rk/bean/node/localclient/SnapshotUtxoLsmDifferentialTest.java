@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -29,7 +30,10 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.MultiForkUtxo;
 import com.zw3rk.bean.storage.RawUtxoStore;
+import com.zw3rk.bean.storage.SettledStore;
+import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
@@ -147,6 +151,53 @@ final class SnapshotUtxoLsmDifferentialTest {
           assertAllSurfacesAgree(impl, ref, spend, rnd, "block " + blk + " (slot " + slot + ")");
         }
       }
+    }
+  }
+
+  @Test
+  void adoptHandleSwitchesTheLiveViewAcrossForks(@TempDir Path dir) throws Exception {
+    // C2 at the sink: a multi-fork follower builds per-candidate handles over the sink's shared
+    // settled backing and publishes its selected fork with adoptHandle — an O(1) view switch.
+    Path tables = writeTables(dir);
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(
+                        new RawUtxoStore.Entry(txid(0xAA), 0, tag0Conway),
+                        new RawUtxoStore.Entry(txid(0xBB), 1, tag2Conway))
+                    .iterator());
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      SnapshotUtxoLsm sink =
+          new SnapshotUtxoLsm(
+              tables, NET, base, overlay, new LedgerPoint(100, hashFor(0)), 16, 8, null);
+
+      SettledStore backing = sink.settledBacking();
+      MultiForkUtxo forks = new MultiForkUtxo(backing, "main");
+      forks.fork("main", "A");
+      forks.fork("main", "B");
+      byte[] out3 = conwayTxOut(enterpriseAddr(7), 1234);
+      forks.apply("A", Map.of(new UtxoKey(txid(3), 0), new UtxoLookup.Present(out3)), 101);
+      forks.apply("B", Map.of(new UtxoKey(txid(0xAA), 0), UtxoLookup.TOMBSTONE), 101);
+
+      Transaction.Input three = new Transaction.Input(txid(3), 0);
+      Transaction.Input baseAa = new Transaction.Input(txid(0xAA), 0);
+
+      forks.adopt("A");
+      sink.adoptHandle(forks.selected());
+      Map<Transaction.Input, byte[]> viewA =
+          decodeUtxoMap(sink.byTxIn(txInSetOf(List.of(three, baseAa))));
+      assertEquals(HEX.formatHex(out3), HEX.formatHex(viewA.get(three)), "A created (3,0)");
+      assertEquals(
+          HEX.formatHex(tag0Conway), HEX.formatHex(viewA.get(baseAa)), "base (0xAA,0) live on A");
+
+      forks.adopt("B"); // O(1) switch
+      sink.adoptHandle(forks.selected());
+      Map<Transaction.Input, byte[]> viewB =
+          decodeUtxoMap(sink.byTxIn(txInSetOf(List.of(three, baseAa))));
+      assertTrue(viewB.isEmpty(), "B spent (0xAA,0) and never had (3,0)");
     }
   }
 

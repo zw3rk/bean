@@ -364,6 +364,26 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     return settledPoint;
   }
 
+  /**
+   * The shared settled backing (overlay over base/tables) — the anchor a multi-fork follower (an
+   * {@code com.zw3rk.bean.storage.MultiForkUtxo}, L2.3 C1) roots its per-candidate {@link
+   * LedgerHandle}s on, so every candidate reads the same settled UTxO beneath its volatile layers.
+   */
+  public SettledStore settledBacking() {
+    return settled;
+  }
+
+  /**
+   * Adopt {@code handle} as the live query view (L2.3 C2) — an O(1) chain-selection switch. A
+   * multi-fork follower that owns the volatile window in a {@code MultiForkUtxo} publishes its
+   * selected fork here after each selection pass. In that mode the follower (not {@link #apply})
+   * drives the fold + anchor; the single-peer follow path keeps using {@link #applyBlock}/{@link
+   * #rollbackTo} (do not mix the two on one node). The handle must share {@link #settledBacking()}.
+   */
+  public synchronized void adoptHandle(LedgerHandle handle) {
+    this.head = handle;
+  }
+
   /** Checkpoint the durable resume point now and flush the whole overlay (call on shutdown). */
   public synchronized void persist() {
     if (currentPoint != null) {
