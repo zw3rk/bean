@@ -1,0 +1,430 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.dijkstra;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.Arrays;
+import java.util.HexFormat;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Decoding Dijkstra-era standalone transactions ({@code [body, wits, aux/nil]} — no top-level
+ * is_valid). The body keys 0-22 are byte-identical to Conway and are decoded by reusing {@link
+ * com.zw3rk.bean.ledger.conway.ConwayTx}; the tests assert the Dijkstra phase-1 delta:
+ *
+ * <ul>
+ *   <li>a Conway-shaped (keys 0-22) Dijkstra tx decodes correctly (txid/inputs/outputs/fee);
+ *   <li>the new body keys 14 (guards) / 23 (sub_transactions) / 25 (direct_deposits) / 26
+ *       (account_balance_intervals) decode without loss;
+ *   <li>certificate tags 0 and 1 (deposit-free reg/dereg, removed in Dijkstra) are <b>rejected</b>;
+ *   <li>a malformed/truncated tx throws.
+ * </ul>
+ */
+final class DijkstraTxTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  /** A Conway-compatible tx_body {0: set[input], 1: [output], 2: fee} (keys 0-22 are unchanged). */
+  private static byte[] conwayShapedBody(
+      byte[] inputTxId, long index, byte[] address, long coin, long fee) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0) // inputs
+        .writeTag(258) // set
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(1)
+        .writeMapHeader(2) // post-alonzo output {0: addr, 1: value}
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2) // fee
+        .writeUInt(fee)
+        .toByteArray();
+  }
+
+  /** Wrap a body + (empty) witness set + nil aux into the 3-element Dijkstra transaction. */
+  private static byte[] standaloneTx(byte[] rawBody) {
+    byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeEncoded(rawBody)
+        .writeEncoded(rawWits)
+        .writeNull()
+        .toByteArray();
+  }
+
+  @Test
+  void decodesAConwayShapedDijkstraTransaction() {
+    // A Dijkstra standalone tx whose body uses only the Conway-identical keys 0-22 must decode by
+    // reusing the Conway body decode: the txid (Blake2b-256 of the EXACT body bytes), the input,
+    // the output, and the fee all match.
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] rawBody = conwayShapedBody(inputTxId, 7, address, 1_000_000, 170_000);
+    byte[] tx = standaloneTx(rawBody);
+
+    DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(tx);
+    assertTrue(d.valid(), "a Dijkstra standalone tx has no is_valid -> defaults to valid");
+    assertArrayEquals(rawBody, d.rawBody(), "raw body preserved verbatim (byte-exact)");
+    assertNull(d.rawAuxiliaryData(), "auxiliary_data is nil");
+
+    DijkstraTransaction body = d.body();
+    assertArrayEquals(
+        Blake2b.hash256(rawBody), body.txId(), "txid is Blake2b-256 of the EXACT body bytes");
+    assertEquals(1, body.inputs().size());
+    assertArrayEquals(inputTxId, body.inputs().get(0).txId());
+    assertEquals(7, body.inputs().get(0).index());
+    assertEquals(1, body.outputs().size());
+    assertArrayEquals(address, body.outputs().get(0).address());
+    assertEquals(1_000_000, body.outputs().get(0).value().coin());
+    assertEquals(170_000, body.fee());
+  }
+
+  @Test
+  void decodesNewBodyKeysWithoutLoss() {
+    // The Dijkstra delta adds four body keys Conway has no notion of: 14 guards, 23
+    // sub_transactions,
+    // 25 direct_deposits, 26 account_balance_intervals. For this increment it is enough to
+    // decode-and-PRESERVE them (raw CBOR), so a real Dijkstra tx round-trips and they are available
+    // to the validator increment. Conway's strict decoder would reject keys 23/25/26 (unknown key)
+    // and mis-read key 14 (Conway required_signers) -> the Dijkstra decoder must own these keys.
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] guardKeyhash = filled(28, 0x14);
+    byte[] depositAccount = filled(29, 0xE0);
+    byte[] intervalCred = filled(28, 0x1A);
+
+    // body { 0: inputs, 1: outputs, 2: fee, 14: guards (nonempty_set<addr_keyhash>),
+    //        23: sub_transactions (nonempty_oset<sub_transaction>),
+    //        25: direct_deposits ({reward_account => coin}),
+    //        26: account_balance_intervals ({credential => [lo, hi]}) }
+    byte[] subTxBody =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0) // sub-tx inputs
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0xCD))
+            .writeUInt(0)
+            .writeUInt(1) // sub-tx outputs (empty)
+            .writeArrayHeader(0)
+            .toByteArray();
+    byte[] subTx =
+        new CborWriter()
+            .writeArrayHeader(3) // sub_transaction = [sub_transaction_body, wits, aux/nil]
+            .writeEncoded(subTxBody)
+            .writeMapHeader(0) // wits
+            .writeNull() // aux
+            .toByteArray();
+
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(7)
+            .writeUInt(0) // inputs
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputTxId)
+            .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(address)
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .writeUInt(2) // fee
+            .writeUInt(170_000)
+            .writeUInt(14) // guards = nonempty_set<addr_keyhash>
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeBytes(guardKeyhash)
+            .writeUInt(23) // sub_transactions = nonempty_oset<sub_transaction>
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeEncoded(subTx)
+            .writeUInt(25) // direct_deposits = { reward_account => coin }
+            .writeMapHeader(1)
+            .writeBytes(depositAccount)
+            .writeUInt(2_000_000)
+            .writeUInt(26) // account_balance_intervals = { credential => account_balance_interval }
+            .writeMapHeader(1)
+            .writeArrayHeader(2) // credential = [type, hash]
+            .writeUInt(0)
+            .writeBytes(intervalCred)
+            .writeArrayHeader(2) // [inclusive_lower_bound, exclusive_upper_bound]
+            .writeUInt(5_000_000)
+            .writeNull()
+            .toByteArray();
+
+    byte[] tx = standaloneTx(rawBody);
+    DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(tx);
+    DijkstraTransaction body = d.body();
+
+    // txid is over the EXACT original body bytes (incl. the new keys) — not a re-encoded subset.
+    assertArrayEquals(Blake2b.hash256(rawBody), body.txId());
+    // the Conway-shared fields still decode through the reused path
+    assertEquals(1, body.inputs().size());
+    assertEquals(170_000, body.fee());
+
+    // the four new keys are preserved as raw CBOR (no loss)
+    assertTrue(body.guards().isPresent(), "guards (key 14) preserved");
+    assertTrue(body.subTransactions().isPresent(), "sub_transactions (key 23) preserved");
+    assertTrue(body.directDeposits().isPresent(), "direct_deposits (key 25) preserved");
+    assertTrue(
+        body.accountBalanceIntervals().isPresent(), "account_balance_intervals (key 26) preserved");
+
+    // and they round-trip byte-for-byte: the preserved bytes equal the value CBOR we wrote.
+    assertArrayEquals(
+        new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(guardKeyhash).toByteArray(),
+        body.guards().get());
+    assertArrayEquals(
+        new CborWriter().writeTag(258).writeArrayHeader(1).writeEncoded(subTx).toByteArray(),
+        body.subTransactions().get());
+    assertArrayEquals(
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeBytes(depositAccount)
+            .writeUInt(2_000_000)
+            .toByteArray(),
+        body.directDeposits().get());
+  }
+
+  @Test
+  void preservesGuardsAsCredentialOrderedSet() {
+    // guards = nonempty_set<addr_keyhash> / nonempty_oset<credential>. The credential form is
+    // [type, hash] pairs, which Conway's required_signers decoder (a plain byte-string set) cannot
+    // read. The Dijkstra decoder owns key 14 and preserves either wire form verbatim.
+    byte[] cred = filled(28, 0x99);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(14) // guards = nonempty_oset<credential>
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2) // credential = [1, script_hash]
+            .writeUInt(1)
+            .writeBytes(cred)
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    assertArrayEquals(Blake2b.hash256(rawBody), body.txId());
+    assertTrue(body.guards().isPresent());
+    assertArrayEquals(
+        new CborWriter()
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeBytes(cred)
+            .toByteArray(),
+        body.guards().get());
+  }
+
+  @Test
+  void rejectsCertificateTagZero() {
+    // Dijkstra removed the deposit-free stake_registration (tag 0). Conway ACCEPTS it; the Dijkstra
+    // decode must reject it (the era delta) so bean never admits a tx the Dijkstra network rejects.
+    byte[] keyhash = filled(28, 0xAA);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(4) // certificates = [ stake_registration(0, [0, keyhash]) ]
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0) // tag 0 — removed in Dijkstra
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(keyhash)
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeBody(rawBody));
+  }
+
+  @Test
+  void rejectsCertificateTagOne() {
+    // Dijkstra removed the deposit-free stake_deregistration (tag 1). Conway ACCEPTS it; reject it.
+    byte[] keyhash = filled(28, 0xBB);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(4) // certificates = [ stake_deregistration(1, [0, keyhash]) ]
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(1) // tag 1 — removed in Dijkstra
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(keyhash)
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeBody(rawBody));
+  }
+
+  @Test
+  void acceptsSurvivingCertificateTag() {
+    // The surviving certificate tags (2-4, 7-18) have the same wire shape as Conway and decode via
+    // the reused path. A reg_cert (tag 7, with explicit deposit) is accepted.
+    byte[] keyhash = filled(28, 0xAA);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(4) // certificates = [ reg_cert(7, [0, keyhash], 2_000_000) ]
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(3)
+            .writeUInt(7)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(keyhash)
+            .writeUInt(2_000_000)
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    assertEquals(2_000_000, body.certificates().explicitDeposits());
+  }
+
+  @Test
+  void rejectsTrailingBytesAfterTransaction() {
+    // Like Conway's standalone decode, a Dijkstra tx is decoded with no leftover bytes tolerated.
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] tx = standaloneTx(rawBody);
+    byte[] withTrailer = Arrays.copyOf(tx, tx.length + 1); // one extra byte
+    assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(withTrailer));
+  }
+
+  @Test
+  void rejectsTruncatedTransaction() {
+    // A truncated transaction (the body header promises more than the bytes carry) must throw.
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] tx = standaloneTx(rawBody);
+    byte[] truncated = Arrays.copyOf(tx, tx.length - 5);
+    assertThrows(RuntimeException.class, () -> DijkstraTx.decodeTransaction(truncated));
+  }
+
+  /** Load a binary test resource from the classpath. */
+  private static byte[] resource(String path) {
+    try (var in = DijkstraTxTest.class.getResourceAsStream(path)) {
+      if (in == null) {
+        throw new IllegalStateException("missing test resource " + path);
+      }
+      return in.readAllBytes();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  @Test
+  void decodesUpstreamGoldenTransaction() {
+    // Authoritative positive vector: the Dijkstra golden tx ported from
+    // input-output-hk/cardano-ledger @ 29c7e30 (eras/dijkstra/impl/golden/tx.cbor, Apache-2.0). It
+    // is the 3-element standalone form whose body exercises EVERY Dijkstra body key (0-26, incl.
+    // the
+    // new 14 guards / 23 sub_transactions / 25 direct_deposits / 26 account_balance_intervals) and
+    // 16 certificates spanning the surviving tags (2,3,4,7,8,9,10,11,14,15,16,17,18 — none of the
+    // removed 0/1). Reference values were computed independently (Python blake2b over the body).
+    byte[] tx = resource("/golden/dijkstra-tx.cbor");
+    DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(tx);
+    DijkstraTransaction body = d.body();
+
+    assertTrue(d.valid(), "a Dijkstra standalone tx defaults to valid");
+    assertEquals(
+        "a00370a1a00993575cb067a1f89b0693ae27fbe1ae158c1f7f7026b5a8faee6b",
+        HexFormat.of().formatHex(body.txId()),
+        "txid = Blake2b-256 of the golden body bytes (independent reference)");
+    // the txid is over the EXACT original body bytes (carrying the Dijkstra keys), not a
+    // re-encoding
+    assertArrayEquals(Blake2b.hash256(d.rawBody()), body.txId());
+
+    assertEquals(3, body.fee(), "fee decoded through the reused Conway path");
+    assertEquals(1, body.inputs().size());
+    assertEquals(
+        "ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25",
+        HexFormat.of().formatHex(body.inputs().get(0).txId()));
+    assertEquals(0, body.inputs().get(0).index());
+    assertEquals(11, body.outputs().size());
+
+    // 16 certificates decoded via the reused Conway cert path (tags 0/1 absent — none rejected).
+    assertEquals(16, body.certificates().certs().size());
+
+    // the four new Dijkstra keys are present and preserved (no loss).
+    assertTrue(body.guards().isPresent(), "guards (key 14) present in the golden");
+    assertTrue(body.subTransactions().isPresent(), "sub_transactions (key 23) present");
+    assertTrue(body.directDeposits().isPresent(), "direct_deposits (key 25) present");
+    assertTrue(
+        body.accountBalanceIntervals().isPresent(), "account_balance_intervals (key 26) present");
+
+    // the golden's witness set carries the Dijkstra `guarding` redeemer (tag 6), which the reused
+    // Conway decoder does not know — so the TYPED witness set is empty, but the verbatim bytes are
+    // always preserved (full typed witness decoding — guarding redeemers, Plutus V4 — is deferred).
+    assertTrue(
+        d.witnessSet().isEmpty(),
+        "the golden's guarding redeemer (tag 6) is a Dijkstra witness novelty -> not typed via"
+            + " Conway");
+    assertTrue(d.rawWitnessSet().length > 0, "raw witness set preserved verbatim");
+  }
+
+  @Test
+  void rejectsFourElementTransaction() {
+    // A 4-element [body, wits, bool, aux] is the CONWAY form (with is_valid). A Dijkstra standalone
+    // tx is strictly 3-element; the is_valid moved to block level. Reject the Conway shape so the
+    // era boundary is explicit (an is_valid flag must never be read off a Dijkstra tx).
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] tx =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(rawBody)
+            .writeEncoded(rawWits)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray();
+    assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(tx));
+  }
+}

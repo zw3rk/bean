@@ -1,0 +1,240 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.dijkstra;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Optional;
+
+/**
+ * Decoder for Dijkstra-era standalone transactions. The Dijkstra transaction is the 3-element
+ * {@code transaction = [transaction_body, transaction_witness_set, auxiliary_data/nil]} — the
+ * top-level {@code is_valid} bool of Conway moved to block level, so a standalone Dijkstra tx is
+ * always phase-1 valid ({@code valid = true}).
+ *
+ * <p>The body keys 0-22 are byte-identical to Conway. This decoder therefore <em>reuses</em> the
+ * Conway body decode rather than copying it: it splits the Dijkstra-specific keys (14 {@code
+ * guards}, 23 {@code sub_transactions}, 25 {@code direct_deposits}, 26 {@code
+ * account_balance_intervals}) off the body, hands the Conway-shaped remainder to {@link
+ * ConwayTx#decodeBody(byte[])}, and preserves the Dijkstra keys as raw CBOR (full sub-tx / guard
+ * validation is a later increment). The Dijkstra phase-1 delta this decoder enforces is the
+ * <em>removal</em> of certificate tags 0/1: it rejects them before delegating (Conway still accepts
+ * them). The transaction id stays over the <em>original</em> body bytes — never the re-projection.
+ *
+ * <p>CDDL pinned: {@link PinnedCddl#COMMIT}.
+ */
+public final class DijkstraTx {
+
+  private DijkstraTx() {}
+
+  // Dijkstra-specific transaction_body keys (absent from / re-purposed vs Conway). Conway's strict
+  // body decoder rejects 23/25/26 as unknown and reads 14 as `required_signers`; this decoder owns
+  // them and hands Conway only the keys it shares (0-22 minus 14).
+  private static final int KEY_GUARDS =
+      14; // nonempty_set<addr_keyhash> / nonempty_oset<credential>
+  private static final int KEY_SUB_TRANSACTIONS = 23; // nonempty_oset<sub_transaction>
+  private static final int KEY_DIRECT_DEPOSITS = 25; // { + reward_account => coin }
+  private static final int KEY_ACCOUNT_BALANCE_INTERVALS = 26; // { + credential => interval }
+  private static final int KEY_CERTIFICATES = 4; // certificates — tags 0/1 removed in Dijkstra
+
+  /**
+   * A decoded standalone Dijkstra transaction, preserving each part's raw bytes (so a forge / block
+   * splice can re-emit it byte-for-byte). {@code rawAuxiliaryData} is {@code null} when the
+   * transaction carries none; {@code valid} is always {@code true} (Dijkstra carries no top-level
+   * is_valid).
+   *
+   * <p>{@code witnessSet} is the witness set typed through the reused Conway decoder, but only when
+   * that decode succeeds: Dijkstra adds witness-set novelties Conway has no notion of — the {@code
+   * guarding} redeemer (tag 6) and Plutus V4 scripts — so a Dijkstra witness set is not in general
+   * a Conway one. It is therefore {@link Optional#empty()} when the Conway decode rejects a
+   * Dijkstra novelty; the verbatim {@code rawWitnessSet} is always preserved so the witnessing
+   * increment can interpret it fully. (Typed witness decoding — guarding redeemers, Plutus V4 — is
+   * deferred.)
+   */
+  public record DecodedTransaction(
+      DijkstraTransaction body,
+      Optional<WitnessSet> witnessSet,
+      byte[] rawBody,
+      byte[] rawWitnessSet,
+      byte[] rawAuxiliaryData,
+      boolean valid) {}
+
+  /**
+   * Decode a standalone Dijkstra transaction, preserving each part's raw bytes. The body must be
+   * the 3-element form; a 4-element array is the Conway shape (with is_valid) and is rejected — an
+   * is_valid flag must never be read off a Dijkstra tx (it would mis-parse the auxiliary data).
+   * Rejects any trailing bytes after the transaction (the node's {@code decodeFull} does too).
+   */
+  public static DecodedTransaction decodeTransaction(byte[] txCbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
+    long n = r.readArrayHeader();
+    if (n != 3) {
+      throw new IllegalStateException(
+          "Dijkstra transaction must be a 3-element [body, witness_set, auxiliary_data/nil], got "
+              + n
+              + " elements");
+    }
+    byte[] rawBody = bytes(r.readRawItem());
+    byte[] rawWitnessSet = bytes(r.readRawItem());
+    byte[] rawAuxiliaryData = null;
+    if (r.peekMajorType() == 7) {
+      r.readNull(); // auxiliary_data = nil
+    } else {
+      rawAuxiliaryData = bytes(r.readRawItem());
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after transaction");
+    }
+    return new DecodedTransaction(
+        decodeBody(rawBody),
+        typeWitnessSet(rawWitnessSet),
+        rawBody,
+        rawWitnessSet,
+        rawAuxiliaryData,
+        true);
+  }
+
+  /**
+   * Type the witness set through the reused Conway decoder, returning {@link Optional#empty()} when
+   * it carries a Dijkstra-only novelty Conway rejects (the {@code guarding} redeemer tag 6, a
+   * Plutus V4 script). The raw bytes are preserved separately, so a Dijkstra witness set is never
+   * lost — full typed decoding is the witnessing increment. We narrow the catch to {@link
+   * IllegalStateException} (the decoders' malformed-input signal) so a genuine programming error
+   * still surfaces.
+   */
+  private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
+    try {
+      return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
+    } catch (IllegalStateException e) {
+      return Optional.empty(); // a Dijkstra witness novelty (guarding redeemer / Plutus V4)
+    }
+  }
+
+  /**
+   * Decode one Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys (14/23/25/26)
+   * off, rejects certificate tags 0/1, and delegates the Conway-shaped remainder to {@link
+   * ConwayTx#decodeBody(byte[])} (full reuse — no copy). The transaction id is Blake2b-256 of the
+   * <em>original</em> body bytes (never the re-projection handed to Conway).
+   */
+  public static DijkstraTransaction decodeBody(byte[] body) {
+    byte[] txId = Blake2b.hash256(body); // over the ORIGINAL bytes — the canonical id
+
+    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+
+    // Re-emit the Conway-shared keys verbatim into a new body so ConwayTx (strict on unknown keys)
+    // can decode them; capture the Dijkstra-specific keys' raw value CBOR for preservation.
+    CborWriter conwayBody = new CborWriter();
+    Optional<byte[]> guards = Optional.empty();
+    Optional<byte[]> subTransactions = Optional.empty();
+    Optional<byte[]> directDeposits = Optional.empty();
+    Optional<byte[]> accountBalanceIntervals = Optional.empty();
+
+    // Two passes are avoided: we buffer the shared (key, value) pairs and count them, then write a
+    // definite-length map header followed by the buffered pairs. Buffering keeps the original value
+    // bytes verbatim (readRawItem), so the Conway field decode is byte-faithful.
+    CborWriter sharedPairs = new CborWriter();
+    int sharedCount = 0;
+
+    long i = 0;
+    while (indef ? !r.tryReadBreak() : i < n) {
+      i++;
+      int key = (int) r.readUInt();
+      switch (key) {
+        case KEY_GUARDS -> guards = Optional.of(bytes(r.readRawItem()));
+        case KEY_SUB_TRANSACTIONS -> subTransactions = Optional.of(bytes(r.readRawItem()));
+        case KEY_DIRECT_DEPOSITS -> directDeposits = Optional.of(bytes(r.readRawItem()));
+        case KEY_ACCOUNT_BALANCE_INTERVALS ->
+            accountBalanceIntervals = Optional.of(bytes(r.readRawItem()));
+        case KEY_CERTIFICATES -> {
+          byte[] certs = bytes(r.readRawItem());
+          requireNoRemovedCertificateTags(certs);
+          sharedPairs.writeUInt(key).writeEncoded(certs);
+          sharedCount++;
+        }
+        default -> {
+          // Any other key (0-22) is Conway-shared (or Conway's strict decoder will reject it as
+          // unknown — the same behaviour we want for an out-of-range Dijkstra body key).
+          sharedPairs.writeUInt(key).writeEncoded(bytes(r.readRawItem()));
+          sharedCount++;
+        }
+      }
+    }
+    conwayBody.writeMapHeader(sharedCount).writeEncoded(sharedPairs.toByteArray());
+
+    // Reuse the Conway body decode for every shared field (inputs/outputs/fee/certs/…). Its own
+    // txid
+    // is over this re-projection and is NOT authoritative — DijkstraTransaction.txId() overrides
+    // it.
+    Transaction conway = ConwayTx.decodeBody(conwayBody.toByteArray());
+
+    return new DijkstraTransaction(
+        txId, conway, guards, subTransactions, directDeposits, accountBalanceIntervals);
+  }
+
+  /**
+   * Reject the certificate tags Dijkstra removed: 0 ({@code stake_registration}) and 1 ({@code
+   * stake_deregistration}), the deposit-free reg/dereg. Conway still accepts them, so this is the
+   * decode-time enforcement of the Dijkstra cert delta — a focused scan of the {@code certificates}
+   * set that reads only each cert's leading tag. The surviving tags (2-4, 7-18) are left for the
+   * reused Conway cert decoder to handle (their wire shape is unchanged).
+   */
+  private static void requireNoRemovedCertificateTags(byte[] certs) {
+    CborReader r = new CborReader(MemorySegment.ofArray(certs));
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional set tag (258) — value not asserted here (the Conway decode does that)
+    }
+    long count = r.readArrayHeader();
+    boolean indef = count < 0;
+    long i = 0;
+    while (indef ? !r.tryReadBreak() : i < count) {
+      i++;
+      long arity = r.readArrayHeader(); // certificate = [tag, field...]
+      long tag = r.readUInt();
+      if (tag == 0 || tag == 1) {
+        throw new IllegalStateException(
+            "certificate tag "
+                + tag
+                + " (stake_registration/deregistration) is removed in Dijkstra");
+      }
+      // Only the leading tag is inspected here; the reused Conway cert decoder fully decodes the
+      // surviving tags. Skip the rest of this certificate's fields (arity - 1, the tag consumed) so
+      // the reader is positioned at the next certificate. An indefinite cert array is not a real
+      // wire shape (sets are definite), but tolerate it by reading to its break.
+      if (arity < 0) {
+        while (!r.tryReadBreak()) {
+          r.skipValue();
+        }
+      } else {
+        for (long f = 1; f < arity; f++) {
+          r.skipValue();
+        }
+      }
+    }
+  }
+
+  private static byte[] bytes(MemorySegment segment) {
+    return segment.toArray(ValueLayout.JAVA_BYTE);
+  }
+}
