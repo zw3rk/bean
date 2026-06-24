@@ -88,6 +88,22 @@ public final class MultiForkUtxo {
     forks.put(forkId, h.apply(diff, slot));
   }
 
+  /**
+   * Publish an externally-computed successor {@code handle} for {@code forkId} (it must already be
+   * a registered fork). This is the seam for application paths that build a fork's next handle
+   * <i>off-line</i> over the immutable {@link LedgerHandle} chain — e.g. the Leios EB applicator,
+   * which validates and extends a fork's handle through {@link LedgerHandle#apply} and then writes
+   * the result back here. The handle the caller passes must be a successor of (or equal to) the
+   * fork's current handle, so the per-fork chain stays linear; passing an unrelated handle would
+   * silently rewrite the fork's history.
+   */
+  public void replace(Object forkId, LedgerHandle handle) {
+    if (!forks.containsKey(forkId)) {
+      throw new IllegalArgumentException("unknown fork " + forkId);
+    }
+    forks.put(forkId, handle);
+  }
+
   /** Adopt {@code forkId} as the selected chain — an O(1) switch (the reorg payoff). */
   public void adopt(Object forkId) {
     if (!forks.containsKey(forkId)) {
