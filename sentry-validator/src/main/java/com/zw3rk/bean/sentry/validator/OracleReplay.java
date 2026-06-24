@@ -108,6 +108,7 @@ public final class OracleReplay {
     long validated = 0;
     long rejected = 0;
     List<Reject> rejects = new ArrayList<>();
+    long sinceFlush = 0;
     while (rawBlocks.hasNext()) {
       BlockView view = BlockView.decode(rawBlocks.next());
       if (!view.isConway()) {
@@ -125,7 +126,16 @@ public final class OracleReplay {
           rejects.add(rj);
         }
       }
+      // Settled replay never rolls back, so flush everything applied so far to keep the memtable
+      // bounded over an epoch+ soak (the §2 gate replays many thousands of blocks).
+      if (++sinceFlush >= FLUSH_EVERY) {
+        state.flushSettled(point.slot());
+        sinceFlush = 0;
+      }
     }
     return new Result(validated, rejected, rejects);
   }
+
+  /** Blocks between settled-prefix flushes during a forward replay (bounds the memtable). */
+  private static final int FLUSH_EVERY = 1000;
 }
