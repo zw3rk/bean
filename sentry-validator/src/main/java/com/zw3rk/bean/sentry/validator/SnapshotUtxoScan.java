@@ -35,7 +35,7 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 
 /**
- * Bootstrap the dry-run validator's off-heap UTxO from a node ledger snapshot (ADR-0023, #86): scan
+ * Bootstrap the dry-run validator's off-heap UTxO from a node ledger snapshot (ADR-0024, #86): scan
  * the snapshot's UTxO-HD {@code tables} file straight into the oldest run of an {@link
  * LsmUtxoStore}, re-encoding each MemPack TxOut to its Conway CBOR ({@link
  * MemPackTxOut#toConwayTxOut}) so the store holds <em>Conway TxOut bytes</em> uniformly with the
@@ -46,7 +46,7 @@ import java.util.NoSuchElementException;
  * <p>This is the side-car twin of the node's {@code RawUtxoBootstrap}: the same MemPack→Conway
  * re-encode and the same TxIn key parse, kept here because {@code storage} (the LSM) and {@code
  * ledger-conway} (MemPack) are independent modules with no common lower home (so the glue lives in
- * each consumer; ADR-0023 §dependency direction). The {@code FileChannel.map} is a
+ * each consumer; ADR-0024 §dependency direction). The {@code FileChannel.map} is a
  * restricted-method <em>warning</em>, identical to {@code SnapshotLoader.forEachUtxo} — not an FFM
  * downcall — so it carries no native-access grant (ADR-0008).
  */

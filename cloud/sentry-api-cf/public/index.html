@@ -162,7 +162,7 @@
           rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
             (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
 
-          // deep validator (ADR-0023): per-network accept/reject summary + the recent rejects (a
+          // deep validator (ADR-0024): per-network accept/reject summary + the recent rejects (a
           // would-be-invalid tx a peer pushed — the marquee adversarial finding).
           const tvSummary = (txval && txval.summary) || [];
           const tvRejects = (txval && txval.rejects) || [];

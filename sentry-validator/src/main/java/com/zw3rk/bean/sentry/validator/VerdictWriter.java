@@ -25,7 +25,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
 /**
- * Writes dry-run {@link Verdict}s as {@code tx_validation_result.jsonl} (ADR-0023, #88) — one JSON
+ * Writes dry-run {@link Verdict}s as {@code tx_validation_result.jsonl} (ADR-0024, #88) — one JSON
  * object per line whose keys match the {@code sentry.tx_validation_result} columns exactly, so the
  * ClickHouse loader ingests it via {@code FORMAT JSONEachRow} (config/sentry-clickhouse/load.sh).
  *

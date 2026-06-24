@@ -28,7 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Evolves a network's {@link LiveLedgerState} by the blocks the sentry captured (ADR-0023, the
+ * Evolves a network's {@link LiveLedgerState} by the blocks the sentry captured (ADR-0024, the
  * runnable-service evolve path): replay the {@code block_body_seen} feed, fetch each block body
  * from the coordinator, and {@link LiveLedgerState#applyBlock apply} it — advancing the UTxO + tip
  * the dry-run validates against.

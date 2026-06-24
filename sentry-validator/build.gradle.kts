@@ -3,7 +3,7 @@ plugins {
     application
 }
 
-// bean-sentry-validator (ADR-0023): the DEEP dry-run validator. Judges captured txs with the full
+// bean-sentry-validator (ADR-0024): the DEEP dry-run validator. Judges captured txs with the full
 // Conway rules against a real, live UTxO + protocol params bootstrapped from a Mithril snapshot and
 // evolved by the winning chain. Quarantined — a read-only ledger view, never the live node — so it
 // reuses the ledger-conway validators + the storage LSM rather than coupling to the node/bean-index
@@ -23,7 +23,7 @@ dependencies {
     implementation(project(":sentry-enricher")) // CoordinatorEnricher.BodyFetcher (coordinator/R2 fetch)
 }
 
-// DryRunValidatorMain assembles the components into the runnable per-network service (ADR-0023).
+// DryRunValidatorMain assembles the components into the runnable per-network service (ADR-0024).
 application {
     mainClass = "com.zw3rk.bean.sentry.validator.DryRunValidatorMain"
 }

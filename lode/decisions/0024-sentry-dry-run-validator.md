@@ -1,9 +1,9 @@
 ---
 type: ADR
-title: "ADR-0023: bean-sentry deep dry-run validator — host, live-UTxO source, feed, quarantine"
+title: "ADR-0024: bean-sentry deep dry-run validator — host, live-UTxO source, feed, quarantine"
 ---
 
-# ADR-0023: bean-sentry deep dry-run validator
+# ADR-0024: bean-sentry deep dry-run validator
 
 - **Status:** **Accepted** (2026-06-24). Scopes the buildable seam #74/#75/#76 + #85–#89; the
   `tx_validation_result` table + at-tip semantics already exist (`config/sentry-clickhouse/schema.sql`).
