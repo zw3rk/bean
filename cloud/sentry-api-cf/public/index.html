@@ -64,6 +64,8 @@
       #map { position:relative; height:300px; background:#0e1620 radial-gradient(circle at 50% 40%, #14202c, #0b0f14); border-radius:8px; overflow:hidden; border:1px solid var(--line); }
       #map .dot { position:absolute; border-radius:50%; background:var(--accent); transform:translate(-50%,-50%); box-shadow:0 0 10px var(--accent); }
       #map .lbl { position:absolute; font-size:10px; color:var(--fg); transform:translate(-50%,10px); white-space:nowrap; }
+      #chainview svg { width:100%; height:auto; }
+      #chainview #chain { overflow-x:auto; }
     </style>
   </head>
   <body>
@@ -88,6 +90,7 @@
       <section class="panel"><h2>pools — block production</h2><table id="pools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>capture fleet (sensors)</h2><table id="sensors"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>recent forks — competing tips · rollbacks · resolutions</h2><table id="forks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide" id="chainview"><h2>live chain — spine + forks (newest →)</h2><div id="chain"></div></section>
       <section class="panel wide"><h2>fork-tree — competing branches (winner ✓ vs orphaned ✗, bar = blocks)</h2><div id="forktree"><span class="l">loading…</span></div></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2><div id="map"><span class="l" style="padding:12px;display:inline-block">loading…</span></div></section>
     </main>
@@ -213,6 +216,38 @@
       }
       refresh();
       setInterval(refresh, INTERVAL);
+    </script>
+
+    <!--
+      Live chain view (lode/plan/bean-sentry-live-chain-view.md). Separate ES module so it can import
+      the pure SVG renderer. For now it draws a small EMBEDDED DEMO ChainLayout: a spine with one
+      orphaned strand. This is a PLACEHOLDER until the SSE stream (ADR-0026) wires real `init`/delta
+      data at the site cutover — the existing polling script above is intentionally left untouched.
+    -->
+    <script type="module">
+      import { renderChainSvg } from "./chain-render.js";
+
+      // Demo fixture: a 6-block spine, a same-height competitor demoted to a loser strand (below),
+      // and an undecided fork strand (above) at the current tip height — the shape §1 illustrates.
+      const DEMO = {
+        network: "preview",
+        minBlockNo: 100,
+        maxBlockNo: 105,
+        tip: "f0f0",
+        spine: ["a0", "b1", "c2", "d3", "e4", "f5"],
+        blocks: [
+          { hash: "a0", prevHash: "zz", slot: 1000, blockNo: 100, pool: "BEAN1", firstSeenNs: "1", sensors: 5, lane: 0, role: "spine" },
+          { hash: "b1", prevHash: "a0", slot: 1020, blockNo: 101, pool: "JAVA0", firstSeenNs: "2", sensors: 6, lane: 0, role: "spine" },
+          { hash: "c2", prevHash: "b1", slot: 1041, blockNo: 102, pool: "BEAN3", firstSeenNs: "3", sensors: 4, lane: 0, role: "spine" },
+          { hash: "x2", prevHash: "b1", slot: 1042, blockNo: 102, pool: "ORPH", firstSeenNs: "9", sensors: 1, lane: -1, role: "loser" },
+          { hash: "d3", prevHash: "c2", slot: 1063, blockNo: 103, pool: "JAVA2", firstSeenNs: "4", sensors: 6, lane: 0, role: "spine" },
+          { hash: "e4", prevHash: "d3", slot: 1081, blockNo: 104, pool: "BEAN7", firstSeenNs: "5", sensors: 5, lane: 0, role: "spine" },
+          { hash: "f5", prevHash: "e4", slot: 1100, blockNo: 105, pool: "JAVA9", firstSeenNs: "6", sensors: 3, lane: 0, role: "spine" },
+          { hash: "g5", prevHash: "e4", slot: 1101, blockNo: 105, pool: "FORK", firstSeenNs: "8", sensors: 1, lane: 1, role: "undecided" },
+        ],
+      };
+
+      document.getElementById("chain").innerHTML = renderChainSvg(DEMO);
     </script>
   </body>
 </html>
