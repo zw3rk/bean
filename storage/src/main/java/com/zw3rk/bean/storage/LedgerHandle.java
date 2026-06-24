@@ -169,6 +169,33 @@ public final class LedgerHandle {
     return net;
   }
 
+  /**
+   * Re-anchor a fork past {@code settledSlot} WITHOUT re-settling (ADR-0023 L2.3 C3): drop every
+   * layer at or below {@code settledSlot}, keeping the layers above as a fresh chain. Unlike {@link
+   * #foldThrough} this does NOT write to the backing — the caller has already settled that common
+   * prefix (e.g. via one representative fork of a multi-fork window), so the other forks just shed
+   * the now-redundant prefix. The dropped layers are GC-reclaimed. O(surviving layers).
+   */
+  public LedgerHandle dropSettledPrefix(long settledSlot) {
+    List<OverlayLayer> survivors = new ArrayList<>(); // newest→oldest
+    boolean anyDropped = false;
+    for (OverlayLayer l = head; l != null; l = l.parent()) {
+      if (l.slot() > settledSlot) {
+        survivors.add(l);
+      } else {
+        anyDropped = true;
+      }
+    }
+    if (!anyDropped) {
+      return this;
+    }
+    OverlayLayer rebuilt = null;
+    for (int i = survivors.size() - 1; i >= 0; i--) {
+      rebuilt = new OverlayLayer(rebuilt, survivors.get(i).slot(), survivors.get(i).diffs());
+    }
+    return new LedgerHandle(rebuilt, settled);
+  }
+
   /** The number of volatile layers above the settled backing (the fork-window depth). */
   public int depth() {
     int d = 0;
