@@ -470,6 +470,12 @@ final class DijkstraTxTest {
         "the golden's guarding redeemer (tag 6) is a Dijkstra witness novelty -> not typed via"
             + " Conway");
     assertTrue(d.rawWitnessSet().length > 0, "raw witness set preserved verbatim");
+    // recognition names the exact novelty in the golden's witness set: the guarding redeemer
+    // (redeemer_tag 6). This pins recognition against real upstream bytes, not just synthetic ones.
+    assertEquals(
+        DijkstraWitnessSet.Novelty.GUARDING_REDEEMER,
+        DijkstraWitnessSet.recognise(d.rawWitnessSet()),
+        "the golden carries a guarding redeemer (redeemer_tag 6)");
   }
 
   @Test

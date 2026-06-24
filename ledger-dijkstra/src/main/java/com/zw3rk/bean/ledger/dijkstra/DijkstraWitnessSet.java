@@ -1,0 +1,215 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.dijkstra;
+
+import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+
+/**
+ * Recognition of the two Dijkstra witness-set novelties the reused Conway witness decoder cannot
+ * type (per the pinned CDDL @ {@link PinnedCddl#COMMIT}):
+ *
+ * <ul>
+ *   <li>the {@code script_require_guard} native-script arm {@code [6, credential]} — a 7th {@code
+ *       native_script} variant Conway's {@code NativeScriptDecoder} rejects (it knows tags 0-5);
+ *   <li>the {@code guarding} redeemer ({@code redeemer_tag} 6) — a 7th redeemer purpose Conway's
+ *       redeemer decoder rejects (it knows tags 0-5).
+ * </ul>
+ *
+ * <p>Conway's witness decode <em>throws</em> on either, which {@link DijkstraTx#decodeTransaction}
+ * already turns into an empty typed witness set (the verbatim bytes are always preserved). This
+ * scanner lets the validator <em>recognise</em> which novelty is present — so the deferral is an
+ * explicit, documented decision (full native guard-script evaluation against the body {@code
+ * guards} set, and Plutus guard evaluation, are phase-2) rather than an opaque decode failure. The
+ * scan is read-only: it inspects only the native-script tags (witness-set key 1) and the redeemer
+ * tags (key 5), skipping every value it does not need.
+ */
+public final class DijkstraWitnessSet {
+
+  private DijkstraWitnessSet() {}
+
+  /** Which Dijkstra witness-set novelty a raw witness set carries (if any). */
+  public enum Novelty {
+    /** No Dijkstra-only witness construct — a Conway-typeable witness set. */
+    NONE,
+    /** A {@code script_require_guard} native-script arm (tag 6) — a native guard obligation. */
+    SCRIPT_REQUIRE_GUARD,
+    /** A {@code guarding} redeemer (redeemer_tag 6) — a Plutus guard (phase-2). */
+    GUARDING_REDEEMER
+  }
+
+  private static final int KEY_NATIVE_SCRIPTS = 1;
+  private static final int KEY_REDEEMERS = 5;
+  private static final int NATIVE_SCRIPT_REQUIRE_GUARD_TAG = 6;
+  private static final int REDEEMER_TAG_GUARDING = 6;
+
+  /**
+   * Recognise the Dijkstra novelty (if any) in a raw witness set. Returns {@link
+   * Novelty#GUARDING_REDEEMER} when any redeemer carries tag 6 (checked first — a guarding redeemer
+   * implies Plutus, the stronger deferral), else {@link Novelty#SCRIPT_REQUIRE_GUARD} when any
+   * native script carries the {@code [6, credential]} arm, else {@link Novelty#NONE}. A malformed
+   * witness set is reported as {@link Novelty#NONE} (the reused Conway decode will reject it for
+   * the right reason); this scanner only classifies the Dijkstra extensions.
+   */
+  public static Novelty recognise(byte[] rawWitnessSet) {
+    boolean requireGuard = false;
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      long i = 0;
+      while (indef ? !r.tryReadBreak() : i < n) {
+        i++;
+        int key = (int) r.readUInt();
+        switch (key) {
+          case KEY_NATIVE_SCRIPTS -> requireGuard |= scanNativeScripts(r);
+          case KEY_REDEEMERS -> {
+            if (scanRedeemers(r)) {
+              return Novelty.GUARDING_REDEEMER; // Plutus guard — the stronger (phase-2) deferral
+            }
+          }
+          default -> r.skipValue(); // any other witness key is irrelevant to recognition
+        }
+      }
+    } catch (RuntimeException malformed) {
+      return Novelty.NONE; // not our concern — the Conway decode reports the real error
+    }
+    return requireGuard ? Novelty.SCRIPT_REQUIRE_GUARD : Novelty.NONE;
+  }
+
+  /**
+   * Scan the {@code native_scripts} array (witness-set key 1) for a {@code script_require_guard}
+   * (tag 6) anywhere in the script forest. Reads each script head; descends {@code script_all/any}
+   * ({@code 1}/{@code 2}) and {@code script_n_of_k} ({@code 3}) with an explicit work-stack
+   * (CBOR-DEPTH: no recursion), skips leaf payloads, and reports tag 6.
+   */
+  private static boolean scanNativeScripts(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // optional 258 set tag
+    }
+    long count = r.readArrayHeader();
+    boolean indef = count < 0;
+    long i = 0;
+    boolean found = false;
+    // Read EVERY script in full (never early-return), so the reader ends aligned for the witness
+    // set's remaining keys (e.g. a following redeemers key 5). We only OR the per-script result.
+    while (indef ? !r.tryReadBreak() : i < count) {
+      i++;
+      found |= scanOneNativeScript(r);
+    }
+    return found;
+  }
+
+  /**
+   * Read one native script in full (iteratively, CBOR-DEPTH) and report whether it contains a tag-6
+   * {@code script_require_guard} arm. Always consumes the whole script — including the credential
+   * of any guard arm — so the reader stays aligned.
+   */
+  private static boolean scanOneNativeScript(CborReader r) {
+    boolean found = false;
+    long pending = 1; // native scripts still to read at the current frontier
+    while (pending > 0) {
+      pending--;
+      if (r.peekMajorType() == 6) {
+        r.readTag(); // tolerate an optional set tag before a sub-script list
+      }
+      r.readArrayHeader(); // native_script = [tag, ...]
+      int tag = (int) r.readUInt();
+      switch (tag) {
+        case NATIVE_SCRIPT_REQUIRE_GUARD_TAG -> {
+          r.skipValue(); // script_require_guard = [6, credential] — consume the credential
+          found = true;
+        }
+        case 0 -> r.skipValue(); // script_pubkey = [0, addr_keyhash]
+        case 1, 2 -> pending += childCount(r); // script_all / script_any = [t, [* native_script]]
+        case 3 -> { // script_n_of_k = [3, n, [* native_script]]
+          r.readUInt(); // threshold n
+          pending += childCount(r);
+        }
+        case 4, 5 -> r.readUInt(); // invalid_before / invalid_hereafter = [t, slot]
+        default -> {
+          // An unknown native-script tag is malformed; let the Conway decode report it. Skipping
+          // here keeps the scan total — recognition never throws on a shape it does not own.
+        }
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Read a sub-script list header (tolerating a 258 set tag) and return its element count (>=0).
+   */
+  private static long childCount(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      r.readTag();
+    }
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      // An indefinite sub-script list cannot be counted up-front; consume it fully here, scanning
+      // each child, and contribute nothing to `pending`. (Indefinite native-script lists are not a
+      // real wire shape — sets are definite — but the scan stays total.)
+      while (!r.tryReadBreak()) {
+        scanOneNativeScript(r);
+      }
+      return 0;
+    }
+    return n;
+  }
+
+  /**
+   * Scan the {@code redeemers} witness (key 5) — Conway map form {@code { [tag, index] => [data,
+   * ex_units] }} or the legacy array form — for a guarding redeemer (tag 6). Returns true on the
+   * first tag-6 key; skips every redeemer value.
+   */
+  private static boolean scanRedeemers(CborReader r) {
+    if (r.peekMajorType() == 5) { // Conway map form
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      long i = 0;
+      while (indef ? !r.tryReadBreak() : i < n) {
+        i++;
+        r.readArrayHeader(); // key: [tag, index]
+        int tag = (int) r.readUInt();
+        r.readUInt(); // index
+        r.skipValue(); // value: [data, ex_units]
+        if (tag == REDEEMER_TAG_GUARDING) {
+          return true;
+        }
+      }
+      return false;
+    }
+    // legacy array form: [ [tag, index, data, ex_units], ... ]
+    if (r.peekMajorType() == 6) {
+      r.readTag();
+    }
+    long n = r.readArrayHeader();
+    boolean indef = n < 0;
+    long i = 0;
+    while (indef ? !r.tryReadBreak() : i < n) {
+      i++;
+      r.readArrayHeader(); // [tag, index, data, ex_units]
+      int tag = (int) r.readUInt();
+      r.readUInt(); // index
+      r.skipValue(); // data
+      r.skipValue(); // ex_units
+      if (tag == REDEEMER_TAG_GUARDING) {
+        return true;
+      }
+    }
+    return false;
+  }
+}

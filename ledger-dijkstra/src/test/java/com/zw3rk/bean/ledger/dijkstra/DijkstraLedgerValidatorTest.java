@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.dijkstra;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -328,7 +329,8 @@ final class DijkstraLedgerValidatorTest {
 
   @Test
   void rejectsKeyHashGuardWhenItsRequiredSignatureIsMissing() {
-    // (-) A KEY-HASH guard declares a DIFFERENT key than the one that witnesses the tx. The input is
+    // (-) A KEY-HASH guard declares a DIFFERENT key than the one that witnesses the tx. The input
+    // is
     // key-locked by the witness key (so the input obligation is met), but the guard's own required
     // signature is absent -> UTXOW completeness fails (missing required vkey witness).
     byte[] vkey = Ed25519.derivePublicKey(SEED);
@@ -346,14 +348,22 @@ final class DijkstraLedgerValidatorTest {
         utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
 
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
-    assertThrows(
-        ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    // Reject for the RIGHT reason: the guard's required vkey witness is absent (UTXOW
+    // completeness),
+    // not because guards are still asserted out-of-scope.
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        e.getMessage().contains("missing required vkey witness"),
+        "expected a UTXOW missing-witness rejection, was: " + e.getMessage());
   }
 
   @Test
   void appliesScriptHashGuardSatisfiedByNativeScriptInWitnessSet() {
     // (+) A SCRIPT-HASH guard names a native script's hash. The native script (a script_pubkey over
-    // the witness key) is provided in the witness set and is satisfied by the present signer, so the
+    // the witness key) is provided in the witness set and is satisfied by the present signer, so
+    // the
     // guarding-script obligation is met (cardano-ledger GuardingPurpose). The spent input is
     // key-locked by the same witness key (so the input obligation is independently met).
     byte[] vkey = Ed25519.derivePublicKey(SEED);
@@ -379,7 +389,8 @@ final class DijkstraLedgerValidatorTest {
   @Test
   void rejectsScriptHashGuardWhenNativeScriptUnsatisfied() {
     // (-) A SCRIPT-HASH guard names a native script (script_pubkey over a key that is NOT the
-    // witness key). The script is provided but cannot be satisfied — its required signer never signs
+    // witness key). The script is provided but cannot be satisfied — its required signer never
+    // signs
     // -> the guarding native script is unsatisfied (UTXOW). The spent input is key-locked by the
     // witness key so the input obligation alone is met; the guard is the sole reason for rejection.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
@@ -400,8 +411,14 @@ final class DijkstraLedgerValidatorTest {
         utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
 
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
-    assertThrows(
-        ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    // Reject for the RIGHT reason: the guarding native script is present but not satisfied (its
+    // required signer never signs) — a UTXOW native-script failure, not the deferral.
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        e.getMessage().contains("native script not satisfied"),
+        "expected a UTXOW unsatisfied-native-script rejection, was: " + e.getMessage());
   }
 
   // ---- deferred Dijkstra-only features (assert-absent) ----------------------
