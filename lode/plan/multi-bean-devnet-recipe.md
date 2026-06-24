@@ -85,3 +85,35 @@ T1.3 + T0/T1.1 + T1.5 → copy `demo/proto-devnet/config/` + splice BEAN keys �
 M3.5 gate (stock node adopts bean's Dijkstra RB) → multi-bean mesh (leadership rotates,
 fork-choice converges) → later EB production (freeze-gated). Cite upstream `demo/proto-devnet/`
 @ ouroboros-leios master.
+
+## F. RESULT — T1.6 gate PASSED (2026-06-24, leios-m8)
+A 2-pool magic-42 `create-testnet-data` genesis (`db/dev2bean/`, `d=0`, `genDelegs {}`)
++ `db/dev2bean-run.sh`: both beans **forge Dijkstra arm-8 RBs from genesis (no snapshot)**,
+diffuse, decode+adopt each other's blocks (no decode/validation errors), fork-choice
+converges (shared chain, 7+ forges each, tips advancing, forge ~11 ms).
+
+**Topology that works:** each bean `--target localhost:PEER:42 --listen SELF` (a *mutual
+mesh*: `--target` is the single-peer follow AND supplies magic 42, since `--network leios`
+alone = magic 164; `--listen` relay-serves the peer). Use `--monitor` for bring-up.
+`--protocol-major 12` → arm-8. **Do NOT use `--peers`** — that takes `followMultiPeer`,
+which *requires a snapshot* (per-peer validators seeded from it) and so cannot bootstrap
+from genesis. (If `--peers`-from-genesis is ever needed, the multi-peer η `seedIfUnset`
+fix is already in place; the per-peer-validator snapshot dependency would still need work.)
+
+**Five bugs the gate found (all fixed + regression-tested on leios-m8):**
+1. σ live-seed `c6491713` — `GenesisStakeDistribution.seedInto` now also seeds the LIVE
+   delegation + UTxO stake (was: frozen snapshots only → σ collapsed past epoch 1).
+2. multi-peer η `ad14ad64` — `LiveEpochNonce.seedIfUnset` the genesis η (was: set only on
+   adoption → none at genesis → `produce()` empty).
+3. single-peer η `7896a824` — `ProducerWiring.resolveFollowEpochNonce` returns null when
+   fromGenesis → `BlockProducer` self-maintains η (was: read the empty-at-genesis
+   HeaderMonitor → `forEpoch(0)`=null every slot).
+4. **THE blocker** `64edd9bb` — `ForgeSyncGate.caughtUp` fail-opens for the sole genesis
+   producer (no tip + no *known* network tip), instead of vetoing because `beanTip<0` while
+   wall-clock advanced.
+5. warn-throttle underflow `7896a824` — `dueForSyncWarn` short-circuits the `Long.MIN_VALUE`
+   sentinel; the old `wallClockSlot - MIN_VALUE` underflowed so the "catching up" veto
+   warning never fired and *hid* bug #4.
+
+**Follow-ups (not blocking T1):** automated N-producer devnet IT; stock-node Dijkstra-RB
+adoption (the M3.5-equivalent inverse gate); T2 EB production/vote/cert.
