@@ -358,25 +358,44 @@ public final class FullNodeMain {
     // it was lossy, and RawUtxoStore is the clean off-heap successor; storage is a ledger-free
     // leaf.)
 
-    // A reloaded overlay may put us past the snapshot: resume from its point and align the ChainDb
-    // to it; if the ChainDb can't be aligned, discard the overlay and rebuild from the snapshot.
-    if (snapshotUtxo != null
-        && basePoint != null
-        && snapshotUtxo.currentPoint() != null
-        && snapshotUtxo.currentPoint().slot() > basePoint.slot()
-        && !snapshotUtxo.currentPoint().equals(basePoint)) { // full point comparison (slot + hash)
+    // A reloaded overlay may put us past the snapshot. Resuming from its checkpoint is safe ONLY
+    // for
+    // a pure relay; a live ledger state tracker (producer/leadership/σ) must fresh-fold so the σ
+    // state and the UTxO stay at the same point — its delegation/reward state is snapshot-seeded
+    // and
+    // fold-advanced and NOT persisted, so resuming the UTxO ahead of it freezes σ at the snapshot
+    // epoch and false-rejects canonical blocks on leadership (#157, the #149 wedge). See
+    // OverlayResumePolicy.
+    if (snapshotUtxo != null && basePoint != null && snapshotUtxo.currentPoint() != null) {
       LedgerPoint resume = snapshotUtxo.currentPoint();
-      var tip = chainDb.tip();
-      boolean aligned =
-          tip.isEmpty()
-              || Arrays.equals(tip.get().hash(), resume.hash())
-              || chainDb.rollbackTo(resume.hash());
-      if (aligned) {
-        snapshotPoint = Point.at(resume.slot(), resume.hash());
-        System.out.printf("↻ resuming the live UTxO from slot %d (checkpoint)%n", resume.slot());
-      } else {
-        snapshotUtxo.reset(
-            basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
+      switch (OverlayResumePolicy.decide(snapshotStateBytes != null, resume, basePoint)) {
+        case RESUME_FROM_CHECKPOINT -> {
+          var tip = chainDb.tip();
+          boolean aligned =
+              tip.isEmpty()
+                  || Arrays.equals(tip.get().hash(), resume.hash())
+                  || chainDb.rollbackTo(resume.hash());
+          if (aligned) {
+            snapshotPoint = Point.at(resume.slot(), resume.hash());
+            System.out.printf(
+                "↻ resuming the live UTxO from slot %d (checkpoint)%n", resume.slot());
+          } else {
+            snapshotUtxo.reset(
+                basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
+          }
+        }
+        case FRESH_FOLD_FROM_SNAPSHOT -> {
+          // Only act if the overlay is actually ahead — else it is already at the base, nothing to
+          // do. Ahead + a ledger tracker ⇒ discard the resumed overlay and rebuild from the
+          // snapshot.
+          if (resume.slot() > basePoint.slot() && !resume.equals(basePoint)) {
+            snapshotUtxo.reset(basePoint);
+            System.out.printf(
+                "↻ ledger tracker active — fresh-folding the live UTxO from snapshot slot %d"
+                    + " (overlay resume would desync σ, #157)%n",
+                basePoint.slot());
+          }
+        }
       }
     }
     SnapshotNodeQueryState snapshotQueryState =
