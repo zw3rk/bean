@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosRbFields;
 import com.zw3rk.bean.storage.MultiForkUtxo;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -54,6 +55,19 @@ import java.util.Optional;
  * protocol/wiring error — the certified EB must be applied (its fork built) before the CertRB that
  * extends it. {@link #baseFork} fails loudly rather than silently extending the predecessor.
  *
+ * <p><b>D3 — pipelined EBs.</b> Beyond the D2 base-state selection, this class drives the
+ * <i>pipeline</i> of in-flight EBs (the D3 task). Each registered EB ({@link #registerEb}) is one
+ * speculative {@link MultiForkUtxo} fork, applied independently and concurrently with the others
+ * (CoW keeps them from interfering). On certification {@link #certify} <b>adopts</b> the certified
+ * fork (an O(1) switch to the certified line) and <b>prunes</b> the EBs abandoned by that
+ * certification; a lone losing EB is dropped with {@link #abandon}. The <b>work-reuse set</b> (the
+ * {@link LeiosEbApplicator} seen-tx skip) maps directly onto handle-extension: a transaction
+ * already applied in a parent fork's layers is visible to a child fork through CoW inheritance, so
+ * the applicator skips it rather than re-applying it (re-applying an already-consumed input would
+ * be a double-spend). Linear Leios on this branch has only EBs — no separate Input Block type — so
+ * "one fork per in-flight IB/EB" is realised EB-only; an IB would register identically were the
+ * model to add one.
+ *
  * <p><b>Threading.</b> This mirrors {@link MultiForkUtxo}'s single-writer contract: the
  * follow/selection loop owns both the fork set and this EB registry, mutating them under its own
  * monitor. The registry holds only a small {@code EB id → fork id} map and never the (immutable)
@@ -68,6 +82,18 @@ public final class LeiosDualLedgerState {
    * through this map. Mutable, but confined to this instance under the single-writer follow loop.
    */
   private final Map<String, Object> ebForkByHash = new HashMap<>();
+
+  /**
+   * The <b>in-flight</b> (speculative, not-yet-resolved) EBs: hash (hex) → fork id, in registration
+   * order. D3 pipelines one speculative {@link MultiForkUtxo} fork per in-flight EB; on
+   * certification ({@link #certify}) the certified fork is adopted and the remaining in-flight
+   * forks are pruned, and an explicitly-abandoned EB ({@link #abandon}) is pruned on its own. An EB
+   * leaves this map exactly when it is certified or abandoned — {@code ebForkByHash} keeps the
+   * certified fork for a later CertRB to resolve through {@link #baseFork}, but the
+   * speculative-line bookkeeping ends here. {@link LinkedHashMap} so pruning visits siblings
+   * deterministically.
+   */
+  private final Map<String, Object> inFlightEbByHash = new LinkedHashMap<>();
 
   /** A dual ledger state over an existing multi-fork ledger (the candidate registry). */
   public LeiosDualLedgerState(MultiForkUtxo forks) {
@@ -88,7 +114,70 @@ public final class LeiosDualLedgerState {
     Object ebFork = "eb:" + key;
     forks.fork(parentForkId, ebFork); // O(1) CoW: the EB line starts as a copy of its announcer
     ebForkByHash.put(key, ebFork);
+    inFlightEbByHash.put(key, ebFork); // pipelined: this EB's speculative line is now in flight
     return ebFork;
+  }
+
+  /**
+   * The number of EBs whose speculative line is currently in flight (registered but not yet {@link
+   * #certify certified} or {@link #abandon abandoned}). With D3's pipelining this equals the number
+   * of live speculative EB forks the {@link MultiForkUtxo} carries beyond the RB lines.
+   */
+  public int inFlightCount() {
+    return inFlightEbByHash.size();
+  }
+
+  /**
+   * <b>D3 — certify (adopt the certified fork, prune the abandoned ones).</b> When a Ranking Block
+   * carries a quorum certificate over the EB named by {@code ebHash}, that EB's speculative line
+   * becomes the chain: {@link MultiForkUtxo#adopt adopt} it as the selected view (an O(1) pointer
+   * switch — the pipelining payoff, no rollback-replay) and then {@link MultiForkUtxo#prune prune}
+   * every <i>other</i> in-flight EB's fork (the speculative lines abandoned by this certification).
+   * The certified fork's handle is left in {@link #ebForkByHash} so a later CertRB can extend it
+   * via {@link #baseFork}; only the speculative bookkeeping is cleared.
+   *
+   * <p><b>§9 error.</b> Certifying an EB that was never registered (no speculative fork) is a
+   * protocol/wiring error — the EB must have been applied (its fork built) before its certificate
+   * is processed.
+   *
+   * @return the certified EB's fork id (now the selected line in the {@link MultiForkUtxo})
+   */
+  public Object certify(byte[] ebHash) {
+    String key = HexFormat.of().formatHex(ebHash);
+    Object winner = inFlightEbByHash.get(key);
+    if (winner == null) {
+      throw new IllegalStateException(
+          "certifying an EB that is not in flight (never registered, or already resolved): " + key);
+    }
+    forks.adopt(winner); // O(1) switch to the certified line BEFORE pruning (cannot prune selected)
+    for (Map.Entry<String, Object> e : inFlightEbByHash.entrySet()) {
+      if (!e.getKey().equals(key)) {
+        forks.prune(e.getValue()); // reclaim each abandoned speculative line
+      }
+    }
+    inFlightEbByHash.clear(); // none of these EBs are speculative any longer
+    return winner;
+  }
+
+  /**
+   * <b>D3 — abandon (prune a single losing EB's speculative line).</b> An EB that loses the
+   * certification race outright — never certified, e.g. an equivocation or a stale announcement —
+   * is dropped: {@link MultiForkUtxo#prune prune} its fork (reclaiming its layers) and deregister
+   * it from both the speculative set and {@link #ebForkByHash}. Unlike {@link #certify} this
+   * resolves one EB without touching the others or the selected view.
+   *
+   * <p><b>Error.</b> Abandoning an EB that is not in flight (never registered, or already resolved)
+   * is a wiring error.
+   */
+  public void abandon(byte[] ebHash) {
+    String key = HexFormat.of().formatHex(ebHash);
+    Object fork = inFlightEbByHash.remove(key);
+    if (fork == null) {
+      throw new IllegalStateException(
+          "abandoning an EB that is not in flight (never registered, or already resolved): " + key);
+    }
+    ebForkByHash.remove(key);
+    forks.prune(fork); // reclaim the abandoned speculative line
   }
 
   /**
