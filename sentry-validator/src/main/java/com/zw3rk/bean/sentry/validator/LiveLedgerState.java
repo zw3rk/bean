@@ -198,6 +198,18 @@ public final class LiveLedgerState implements AutoCloseable {
   }
 
   /**
+   * Evolve the UTxO by a followed block, deriving its chain point from the block header (the
+   * convenience the live feed uses, where the block carries its own point). Conway-only.
+   */
+  public synchronized void applyBlock(byte[] rawBlock) {
+    BlockView view = BlockView.decode(rawBlock);
+    if (!view.isConway()) {
+      return;
+    }
+    applyBlock(new LedgerPoint(view.header().slot(), view.headerHash()), rawBlock);
+  }
+
+  /**
    * Evolve the UTxO by a single transaction's raw body (spend inputs, create outputs; a
    * phase-2-invalid tx consumes its collateral and emits its collateral return at index = the
    * number of regular outputs — the Babbage rule, identical to the node's {@code SnapshotUtxo}).

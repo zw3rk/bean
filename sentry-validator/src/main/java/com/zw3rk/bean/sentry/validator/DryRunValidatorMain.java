@@ -1,0 +1,128 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.validator;
+
+import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher;
+import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Entry point for the <b>deep dry-run validator</b> (ADR-0023): one process per network. It
+ * assembles the built components into the quarantined service:
+ *
+ * <ol>
+ *   <li>bootstrap {@link LiveLedgerState} from the network's Mithril snapshot (off-heap UTxO +
+ *       pparams at the snapshot tip);
+ *   <li>each tick, evolve the UTxO by the captured blocks ({@link BlockEvolveFeed}) — advancing the
+ *       tip — then drain the captured txs ({@link CapturedTxFeed}), judge each against the tip
+ *       ({@link DryRunValidator}: phase-1 + phase-2), and write the verdicts ({@link VerdictWriter}
+ *       → {@code tx_validation_result.jsonl}, loaded to ClickHouse by {@code load.sh}).
+ * </ol>
+ *
+ * <p>Quarantined: the ledger view is read-only w.r.t. the network and never admits/diffuses/forges.
+ * Config is a {@code .properties} file (first arg) under {@code -Dsentry.<key>} overrides,
+ * mirroring the enricher/validator mains. {@code validator.interval.millis=0} makes a single
+ * backfill pass.
+ */
+public final class DryRunValidatorMain {
+
+  private DryRunValidatorMain() {}
+
+  public static void main(String[] args) throws InterruptedException, IOException {
+    Properties props = loadConfig(args.length > 0 ? args[0] : "config/sentry-dryrun.properties");
+
+    String network = props.getProperty("validator.network", "preview").trim();
+    int networkId = Integer.parseInt(props.getProperty("validator.network.id", "0").trim());
+    Path snapshotDir = Path.of(props.getProperty("validator.snapshot.dir", "snapshot"));
+    Path lsmDir = Path.of(props.getProperty("validator.lsm.dir", "sentry-dryrun-utxo"));
+    Path dataDir = Path.of(props.getProperty("validator.data.dir", "sentry-ingest-data"));
+    Path outDir = Path.of(props.getProperty("validator.out.dir", "sentry-validated"));
+    String nodeId = props.getProperty("validator.node.id", network + "-dryrun").trim();
+    long interval = Long.parseLong(props.getProperty("validator.interval.millis", "30000").trim());
+    String coordinatorUrl = props.getProperty("validator.coordinator.url", "").trim();
+    if (coordinatorUrl.isEmpty()) {
+      System.err.println(
+          "validator.coordinator.url is required (where block + tx bodies are fetched)");
+      return;
+    }
+
+    BodyFetcher fetcher = CoordinatorEnricher.httpFetcher(coordinatorUrl);
+    System.err.printf(
+        "⚖️  bean-sentry deep dry-run validator: net=%s id=%d snapshot=%s lsm=%s out=%s"
+            + " interval=%dms%n",
+        network, networkId, snapshotDir, lsmDir, outDir, interval);
+
+    try (LiveLedgerState state = LiveLedgerState.bootstrap(snapshotDir, networkId, lsmDir)) {
+      state
+          .tip()
+          .ifPresent(t -> System.err.printf("bootstrapped UTxO at snapshot slot %d%n", t.slot()));
+      BlockEvolveFeed evolve = new BlockEvolveFeed(dataDir, fetcher, state, network);
+      CapturedTxFeed txFeed = new CapturedTxFeed(dataDir, outDir, fetcher);
+      DryRunValidator validator = new DryRunValidator(networkId);
+      VerdictWriter writer =
+          new VerdictWriter(outDir.resolve("tx_validation_result.jsonl"), nodeId);
+
+      CapturedTxFeed.Sink sink = captured -> writer.write(validator.validate(captured, state));
+
+      if (interval <= 0) {
+        int blocks = evolve.evolveOnce();
+        int txs = txFeed.drainOnce(sink);
+        System.err.printf(
+            "one-shot: applied %d block(s), validated %d tx(s); exiting%n", blocks, txs);
+        return;
+      }
+
+      AtomicBoolean running = new AtomicBoolean(true);
+      Runtime.getRuntime().addShutdownHook(new Thread(() -> running.set(false)));
+      while (running.get()) {
+        int blocks = evolve.evolveOnce(); // advance the UTxO/tip first…
+        int txs = txFeed.drainOnce(sink); // …then judge captured txs against the new tip
+        if (blocks > 0 || txs > 0) {
+          System.err.printf(
+              "applied %d block(s) (tip %d), validated %d tx(s)%n",
+              blocks, state.tip().map(t -> t.slot()).orElse(0L), txs);
+        }
+        Thread.sleep(interval);
+      }
+    }
+  }
+
+  /** Load the {@code .properties} file (if present) then layer {@code -Dsentry.<key>} overrides. */
+  private static Properties loadConfig(String path) {
+    Properties props = new Properties();
+    Path configFile = Path.of(path);
+    if (Files.exists(configFile)) {
+      try (var in = Files.newInputStream(configFile)) {
+        props.load(in);
+      } catch (IOException e) {
+        throw new UncheckedIOException("reading " + configFile, e);
+      }
+    }
+    String prefix = "sentry.";
+    for (String name : System.getProperties().stringPropertyNames()) {
+      if (name.startsWith(prefix) && name.length() > prefix.length()) {
+        props.setProperty(name.substring(prefix.length()), System.getProperty(name));
+      }
+    }
+    return props;
+  }
+}

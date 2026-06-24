@@ -1,5 +1,6 @@
 plugins {
     id("cardano-bean.java-conventions")
+    application
 }
 
 // bean-sentry-validator (ADR-0023): the DEEP dry-run validator. Judges captured txs with the full
@@ -20,4 +21,9 @@ dependencies {
     implementation(project(":storage")) // LsmUtxoStore / UtxoRun (off-heap, bounded UTxO)
     implementation(project(":sentry-event")) // CborEventLog / SentryPayload (the captured feed)
     implementation(project(":sentry-enricher")) // CoordinatorEnricher.BodyFetcher (coordinator/R2 fetch)
+}
+
+// DryRunValidatorMain assembles the components into the runnable per-network service (ADR-0023).
+application {
+    mainClass = "com.zw3rk.bean.sentry.validator.DryRunValidatorMain"
 }
