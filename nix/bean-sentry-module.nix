@@ -85,6 +85,48 @@ let
       };
     };
 
+  # The deep dry-run validator — ONE systemd unit per network (ADR-0025): it bootstraps a live UTxO +
+  # pparams from that network's snapshot, evolves it along the winning chain, judges captured txs, and
+  # writes tx_validation_result.jsonl (loaded by config/sentry-clickhouse/load.sh).
+  validatorService = name: v:
+    let
+      vdir = "${cfg.stateDir}/validated/${name}";
+      props = {
+        "validator.network" = v.network;
+        "validator.network.id" = v.networkId;
+        "validator.snapshot.dir" = v.snapshotDir;
+        "validator.lsm.dir" = "${vdir}/utxo";
+        "validator.data.dir" = cfg.stateDir;
+        "validator.out.dir" = vdir;
+        "validator.coordinator.url" = v.coordinatorUrl;
+        "validator.node.id" = if v.nodeId != null then v.nodeId else "${config.networking.hostName}-${name}";
+        "validator.interval.millis" = v.intervalMillis;
+      } // v.extraSettings;
+    in
+    nameValuePair "bean-sentry-validator-${name}" {
+      description = "bean-sentry deep dry-run validator — ${v.network}";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      preStart = "mkdir -p ${vdir}/utxo";
+      environment = jreEnv // { SENTRY_VALIDATOR_OPTS = dProps props; };
+      serviceConfig = hardening // {
+        ExecStart = "${cfg.package}/sentry-validator/bin/sentry-validator ${vdir}/sentry-dryrun.properties";
+      };
+    };
+
+  validatorOpts = { name, ... }: {
+    options = {
+      network = mkOption { type = types.str; example = "preview"; description = "Network tag (matches the agents' tag) — the analytics partition + the feed filter."; };
+      networkId = mkOption { type = types.int; default = 0; description = "0 testnet (preview/preprod) / 1 mainnet."; };
+      snapshotDir = mkOption { type = types.str; example = "/var/lib/bean/preview/snapshot"; description = "A bean/Mithril snapshot dir (state + tables), kept fresh by a co-located node — bootstraps the UTxO + pparams and is re-read for pparams currency (§3b). A path string (NOT a store path — it is large + operator-managed)."; };
+      coordinatorUrl = mkOption { type = types.str; example = "https://sentry-coordinator.example"; description = "Coordinator base URL where block + tx bodies are fetched (R2)."; };
+      nodeId = mkOption { type = types.nullOr types.str; default = null; description = "validator_node_id stamped on verdicts; defaults to <hostname>-<name>."; };
+      intervalMillis = mkOption { type = types.int; default = 30000; description = "Poll cadence (0 = one-shot backfill)."; };
+      extraSettings = mkOption { type = types.attrsOf (types.either types.str types.int); default = { }; description = "Extra validator.<key> overrides for this network."; };
+    };
+  };
+
   agentOpts = { name, ... }: {
     options = {
       network = mkOption {
@@ -177,6 +219,17 @@ in
       intervalMillis = mkOption { type = types.int; default = 5000; description = "Poll cadence (0 = one-shot)."; };
     };
 
+    validators = mkOption {
+      type = types.attrsOf (types.submodule validatorOpts);
+      default = { };
+      description = "Deep dry-run validators — ONE per network (ADR-0025); each needs a co-located snapshot + the coordinator URL.";
+      example = literalExpression ''
+        {
+          preview = { network = "preview"; networkId = 0; snapshotDir = "/var/lib/bean/preview/snapshot"; coordinatorUrl = "https://sentry-coordinator.example"; };
+        }
+      '';
+    };
+
     agents = mkOption {
       type = types.attrsOf (types.submodule agentOpts);
       default = { };
@@ -190,7 +243,7 @@ in
     };
   };
 
-  config = mkIf (cfg.ingest.enable || cfg.enricher.enable || cfg.forktracker.enable || cfg.agents != { }) {
+  config = mkIf (cfg.ingest.enable || cfg.enricher.enable || cfg.forktracker.enable || cfg.agents != { } || cfg.validators != { }) {
     users.users.${cfg.user} = mkIf (cfg.user == "bean-sentry") {
       isSystemUser = true;
       group = cfg.group;
@@ -204,6 +257,7 @@ in
       "d ${cfg.stateDir}/enriched 0750 ${cfg.user} ${cfg.group} - -"
       "d ${cfg.stateDir}/forks 0750 ${cfg.user} ${cfg.group} - -"
       "d ${cfg.stateDir}/agents 0750 ${cfg.user} ${cfg.group} - -"
+      "d ${cfg.stateDir}/validated 0750 ${cfg.user} ${cfg.group} - -"
     ];
 
     systemd.services = lib.mkMerge [
@@ -252,6 +306,8 @@ in
       })
 
       (mapAttrs' agentService cfg.agents)
+
+      (mapAttrs' validatorService cfg.validators)
     ];
 
     assertions = [

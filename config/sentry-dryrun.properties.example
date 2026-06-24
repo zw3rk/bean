@@ -1,0 +1,30 @@
+# bean-sentry deep dry-run validator (ADR-0025) — one process per network.
+# All keys can also be passed as -Dsentry.<key> (the launcher's SENTRY_VALIDATOR_OPTS); the NixOS
+# module (services.bean-sentry.validators.<name>) renders them for you. This file is the standalone
+# form for `sentry-validator/bin/sentry-validator <this-file>`.
+
+# Which network this instance validates (matches the agents' tag + the captured-feed filter).
+validator.network=preview
+# 0 = testnet (preview/preprod), 1 = mainnet — for compact ada-only address reconstruction.
+validator.network.id=0
+
+# A bean/Mithril snapshot dir (its `state` file + UTxO `tables`), kept fresh by a co-located node:
+# bootstraps the live UTxO + protocol params, and is re-read periodically for pparams currency (§3b).
+validator.snapshot.dir=/var/lib/bean/preview/snapshot
+# A fresh working dir for the off-heap LSM UTxO (rebuilt on each (re)start; durable-resume is §5b).
+validator.lsm.dir=/var/lib/bean-sentry/validated/preview/utxo
+
+# The captured feed (the ingest's events.cbor.log lives here) + where verdicts are written.
+validator.data.dir=/var/lib/bean-sentry
+validator.out.dir=/var/lib/bean-sentry/validated/preview
+
+# Where block + tx bodies are fetched (the coordinator / R2).
+validator.coordinator.url=https://sentry-coordinator.example
+
+# Stamped on every verdict row (validator_node_id); identifies which node produced the label.
+validator.node.id=preview-dryrun
+# Poll cadence in ms (0 = a single one-shot backfill pass, then exit).
+validator.interval.millis=30000
+
+# Load the verdicts into ClickHouse (per network dir):
+#   config/sentry-clickhouse/load.sh '' '' '' /var/lib/bean-sentry/validated/preview
