@@ -76,46 +76,47 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   private IndexPoint tip; // null == origin
 
+  // Both the hash tables (#145) and the record arenas (ADR-0024) grow on demand, so every map seeds
+  // from these small sizes and grows from there — nothing is sized up front. The table is probed at
+  // random, so growing it dense (from small) keeps the from-genesis fold's working set proportional
+  // to progress (fits RAM ⇒ CPU-bound) instead of scattering early keys across a final-size table.
+  // The .dat is append-only, so it grows by a cheap remap (no rehash, no data move) — see ADR-0024.
+  private static final long INIT_SLOTS = 1 << 16; // initial table slots (doubles + rehashes)
+  private static final long INIT_DATA = 1 << 20; // initial record-arena bytes (grows by remap)
+
   /**
-   * Create an off-heap index under {@code dir}, sized for roughly {@code expectedMatches} outputs.
-   * The map files are sparse and the hash tables grow on demand (#145), so {@code expectedMatches}
-   * is a sizing hint, not a hard cap — each map starts sized to its own cardinality and doubles if
-   * a workload exceeds it.
+   * Create a fully self-sizing off-heap index under {@code dir}: both the hash tables and the
+   * record arenas grow on demand (#145, ADR-0024), so nothing needs to be sized up front.
    */
-  public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
-    long m = Math.max(1024, expectedMatches);
-    // Tables grow on demand (#145), so each map STARTS SMALL and doubles + rehashes as its keys
-    // arrive — staying DENSE, sized to the keys folded so far, not to the final cardinality. This
-    // is
-    // the whole point: a hash table is probed at random, so sizing it for the final count makes the
-    // few-million early keys scatter across a multi-GB table and page-fault on every probe. Growing
-    // from small keeps the from-genesis fold's working set proportional to progress (a few GB
-    // through
-    // most of the fold, fitting RAM ⇒ CPU-bound), and the table only approaches its full size — and
-    // RAM pressure — near the very end. The .dat budgets stay per-cardinality: sparse ceilings
-    // sized
-    // for the final data (they do NOT grow; only the slot table does). The spend-side map (#130)
-    // keeps the create record immutable — a spend goes to {@code spentAt}, never rewriting matches.
-    long t = 1 << 16; // initial table slots; each map grows independently as its keys arrive
-    this.matches = open(dir, "matches", t, m * 512);
-    this.spentAt = open(dir, "spentAt", t, m * 160);
-    this.byAddress = open(dir, "byAddress", t, m * 256);
-    this.byPaymentCred = open(dir, "byPaymentCred", t, m * 256);
-    this.byStakeCred = open(dir, "byStakeCred", t, m * 256);
-    this.byAsset = open(dir, "byAsset", t, m * 256);
-    this.byPolicy = open(dir, "byPolicy", t, m * 256);
-    this.byCreatingTx = open(dir, "byCreatingTx", t, m * 256);
-    this.bySpendingTx = open(dir, "bySpendingTx", t, m * 256);
-    this.txById = open(dir, "txById", t, m * 128);
-    this.datumByHash = open(dir, "datumByHash", t, m * 256);
-    this.scriptByHash = open(dir, "scriptByHash", t, m * 256);
-    this.metadataBySlot = open(dir, "metadataBySlot", t, m * 256);
-    this.assetSupply = open(dir, "assetSupply", t, m * 48);
-    this.assetFirstMint = open(dir, "assetFirstMint", t, m * 48);
+  public OffHeapIndex(Path dir) throws IOException {
+    this.matches = open(dir, "matches");
+    this.spentAt = open(dir, "spentAt");
+    this.byAddress = open(dir, "byAddress");
+    this.byPaymentCred = open(dir, "byPaymentCred");
+    this.byStakeCred = open(dir, "byStakeCred");
+    this.byAsset = open(dir, "byAsset");
+    this.byPolicy = open(dir, "byPolicy");
+    this.byCreatingTx = open(dir, "byCreatingTx");
+    this.bySpendingTx = open(dir, "bySpendingTx");
+    this.txById = open(dir, "txById");
+    this.datumByHash = open(dir, "datumByHash");
+    this.scriptByHash = open(dir, "scriptByHash");
+    this.metadataBySlot = open(dir, "metadataBySlot");
+    this.assetSupply = open(dir, "assetSupply");
+    this.assetFirstMint = open(dir, "assetFirstMint");
   }
 
-  private OffHeapHashMap open(Path dir, String name, long cap, long data) throws IOException {
-    OffHeapHashMap map = OffHeapHashMap.create(dir.resolve(name), cap, data);
+  /**
+   * Legacy constructor. {@code expectedMatches} is no longer needed — both the tables and the
+   * record arenas grow on demand (#145, ADR-0024) — and is ignored. Prefer {@link
+   * #OffHeapIndex(Path)}.
+   */
+  public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
+    this(dir);
+  }
+
+  private OffHeapHashMap open(Path dir, String name) throws IOException {
+    OffHeapHashMap map = OffHeapHashMap.create(dir.resolve(name), INIT_SLOTS, INIT_DATA);
     all.add(map);
     return map;
   }
