@@ -423,6 +423,18 @@ public final class LedgerState {
     return stake.credentialCount();
   }
 
+  /**
+   * A read-only view of the live <b>incremental</b> per-credential UTxO stake (#159 σ-exactness
+   * check). This is maintained by {@link #applyTransaction} via {@code recordedProduce}/{@code
+   * recordedConsume}; it MUST equal a fresh re-derivation from the live UTxO ({@code
+   * forEachLiveOutput} → {@link #seedUtxo}). A divergence is a produce/consume/undo drift that
+   * makes σ wrong — the residual that false-rejects razor-thin marginal leadership blocks. Exposed
+   * for {@code StakeConsistencyCheck} to diff against the off-heap UTxO scan.
+   */
+  public Map<Credential, Long> incrementalStakeByCredential() {
+    return stake.byCredential();
+  }
+
   /** The number of staking credentials currently delegating to some pool. */
   public int delegationCount() {
     return delegations.size();
