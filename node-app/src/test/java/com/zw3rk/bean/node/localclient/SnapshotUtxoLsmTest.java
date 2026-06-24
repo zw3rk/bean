@@ -111,6 +111,34 @@ class SnapshotUtxoLsmTest {
   }
 
   @Test
+  void appliesADijkstraRankingBlockRatherThanSkippingIt(@TempDir Path dir) throws Exception {
+    // Regression (leios-m8→master rebase port): applyBlock was Conway-only — `if (!block.isConway())
+    // return` — so on a Dijkstra net (e.g. magic-164) the LSM overlay never advanced and `query
+    // utxo` served nothing. A Dijkstra arm-8 ranking block must be applied: its first four
+    // segregated-witness segments are the Conway-shaped body. Even an empty-body RB must advance the
+    // applied point (proving it was recognised, not skipped).
+    byte[] rb;
+    try (java.io.InputStream in =
+        SnapshotUtxoLsmTest.class.getResourceAsStream("/leios/rb-81117-dijkstra.cbor")) {
+      rb = in.readAllBytes();
+    }
+    LedgerPoint basePoint = new LedgerPoint(0, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, null);
+      assertEquals(0, utxo.currentPoint().slot(), "starts at the genesis base point");
+
+      utxo.applyBlock(new LedgerPoint(1_689_116, new byte[32]), rb); // rb-81117's slot
+
+      assertEquals(
+          1_689_116,
+          utxo.currentPoint().slot(),
+          "the Dijkstra ranking block was applied (not skipped as non-Conway)");
+    }
+  }
+
+  @Test
   void applySpendsCreatesAndRollsBack(@TempDir Path dir) throws Exception {
     byte[] addrA = enterpriseAddr(0xAA);
     byte[] addrCC = enterpriseAddr(0xCC);
