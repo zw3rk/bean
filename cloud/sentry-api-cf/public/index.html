@@ -42,10 +42,28 @@
       .chip .c { opacity:.65; font-variant-numeric:tabular-nums; margin-left:5px; }
       #hero .chain-status { margin-left:auto; color:var(--dim); font-size:12px; }
       #hero .chain-status.err { color:var(--bad); }
-      #chain { overflow-x:auto; min-height:330px; display:flex; align-items:center; }
-      #chain svg { width:100%; height:auto; min-height:300px; display:block; }
-      #chain .l { color:var(--dim); }
-      #chain g[data-hash] { will-change:transform,opacity; }
+      /* The chain renders at NATURAL width (bigger blocks) and scrolls horizontally; a fixed height
+         scales it to fill the hero, and chain-stream.js auto-scrolls to the newest (rightmost) block. */
+      #chain { overflow-x:auto; overflow-y:hidden; min-height:300px; }
+      #chain svg { height:300px; width:auto; display:block; }
+      #chain .l { color:var(--dim); padding:130px 8px; display:inline-block; }
+      #chain g[data-hash] { will-change:transform,opacity; cursor:pointer; }
+      #chain g[data-hash] rect { transition:filter .15s; }
+      #chain g[data-hash]:hover rect { filter:brightness(1.45); }
+      /* click-to-expand block detail (under the chain) */
+      #blockdetail { margin-top:14px; background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--accent);
+                     border-radius:8px; padding:12px 16px; font-size:13px; max-width:680px; }
+      #blockdetail[hidden] { display:none; }
+      #blockdetail .bd-head { display:flex; align-items:baseline; gap:12px; margin-bottom:8px; }
+      #blockdetail .bd-head .n { font-size:18px; color:var(--accent); font-variant-numeric:tabular-nums; }
+      #blockdetail .bd-head .role { font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--warn); }
+      #blockdetail .bd-head .role.loser { color:var(--bad); }
+      #blockdetail .bd-head .role.spine, #blockdetail .bd-head .role.winner { color:var(--accent); }
+      #blockdetail .bd-close { margin-left:auto; cursor:pointer; color:var(--dim); border:none; background:none; font:inherit; font-size:18px; line-height:1; }
+      #blockdetail .grid { display:grid; grid-template-columns:auto 1fr; gap:3px 14px; }
+      #blockdetail .grid .k { color:var(--dim); }
+      #blockdetail .grid .v { font-variant-numeric:tabular-nums; word-break:break-all; }
+      #blockdetail .grid .v.tk { color:var(--accent); }
 
       /* ── the secondary panel grid ─────────────────────────────────────────────────────────────── */
       main { padding:24px; display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; max-width:1480px; }
@@ -69,27 +87,9 @@
       .warnz { color:var(--warn); }
       a { color:var(--accent); }
       footer { padding:18px 24px; color:var(--dim); border-top:1px solid var(--line); }
-      #waterfall .meta { color:var(--dim); font-size:12px; margin-bottom:10px; }
-      #waterfall .wf { display:flex; align-items:center; gap:10px; padding:2px 0; }
-      #waterfall .name { width:56px; color:var(--dim); font-size:12px; text-align:right; }
-      #waterfall .track { flex:1; background:var(--line); border-radius:3px; height:14px; position:relative; }
-      #waterfall .fill { position:absolute; left:0; top:0; bottom:0; background:var(--accent); border-radius:3px; transition:width .4s; }
-      #waterfall .ms { width:64px; font-size:12px; font-variant-numeric:tabular-nums; }
-      #forktree .fk { margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
-      #forktree .anchor { color:var(--dim); font-size:12px; margin-bottom:4px; }
-      #forktree .branch { display:flex; align-items:center; gap:8px; padding:1px 0; }
-      #forktree .role { width:84px; font-size:12px; }
-      #forktree .role.winner { color:var(--accent); }
-      #forktree .role.loser, #forktree .role.undecided { color:var(--warn); }
-      #forktree .blk { height:12px; min-width:4px; background:var(--accent); border-radius:2px; }
-      #forktree .loser .blk, #forktree .undecided .blk { background:var(--warn); }
-      #forktree .tip { font-size:11px; color:var(--dim); }
-
-      /* ── the world map (an equirectangular continents outline behind the sensor dots) ─────────── */
-      #map { position:relative; height:300px; background:#0e1620; border-radius:8px; overflow:hidden; border:1px solid var(--line); }
-      #map svg.worldmap { position:absolute; inset:0; width:100%; height:100%; }
-      #map svg.worldmap path { fill:var(--line); opacity:.5; }
-      #map svg.worldmap .grat { stroke:var(--line); stroke-width:.5; fill:none; opacity:.45; }
+      /* ── the world map (REAL Natural Earth 110m continents behind the sensor dots) ─────────────── */
+      #map { position:relative; height:340px; background:#0e1620; border-radius:8px; overflow:hidden; border:1px solid var(--line); }
+      #map img.worldmap { position:absolute; inset:0; width:100%; height:100%; opacity:.8; }
       #map #mapdots { position:absolute; inset:0; }
       #map .dot { position:absolute; border-radius:50%; background:var(--accent); transform:translate(-50%,-50%); box-shadow:0 0 10px var(--accent); }
       #map .lbl { position:absolute; font-size:10px; color:var(--fg); transform:translate(-50%,10px); white-space:nowrap; text-shadow:0 0 4px var(--bg); }
@@ -106,11 +106,12 @@
     <!-- HERO: the live chain — the central feature. Network selector + status sit in its bar. -->
     <section id="hero">
       <div class="herobar">
-        <h2>live chain<span class="hint">spine ·──·──· · forks ↑↓ · newest →</span></h2>
+        <h2>live chain<span class="hint">spine ·──·──· · forks ↑↓ · newest → · click a block for details</span></h2>
         <div id="netsel"></div>
         <span class="chain-status" id="chain-status">connecting…</span>
       </div>
       <div id="chain"><span class="l">connecting…</span></div>
+      <div id="blockdetail" hidden></div>
     </section>
 
     <!-- Everything below is scoped to the SELECTED network (the per-network DO supplies it). -->
@@ -119,34 +120,15 @@
         <h2>block propagation — header first-seen spread across the sensor fleet</h2>
         <div class="big" id="diffusion"><span class="l">loading…</span></div>
       </section>
-      <section class="panel wide">
-        <h2>propagation waterfall — a recent block reaching each sensor (offset from first sighting)</h2>
-        <div id="waterfall"><span class="l">loading…</span></div>
-      </section>
-      <section class="panel"><h2>networks</h2><table id="networks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
       <section class="panel"><h2>pools — block production</h2><table id="pools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>capture fleet (sensors)</h2><table id="sensors"><tbody><tr><td>loading…</td></tr></tbody></table></section>
-      <section class="panel wide"><h2>recent forks — competing tips · rollbacks · resolutions</h2><table id="forks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
-      <section class="panel wide"><h2>fork-tree — competing branches (winner ✓ vs orphaned ✗, bar = blocks)</h2><div id="forktree"><span class="l">loading…</span></div></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>
         <div id="map">
-          <!-- equirectangular continents (viewBox = lon+180 × 90-lat, stretched to fill); dots overlay. -->
-          <svg class="worldmap" viewBox="0 0 360 180" preserveAspectRatio="none" aria-hidden="true">
-            <g class="grat">
-              <line x1="60" y1="0" x2="60" y2="180" /><line x1="120" y1="0" x2="120" y2="180" />
-              <line x1="180" y1="0" x2="180" y2="180" /><line x1="240" y1="0" x2="240" y2="180" />
-              <line x1="300" y1="0" x2="300" y2="180" />
-              <line x1="0" y1="45" x2="360" y2="45" /><line x1="0" y1="90" x2="360" y2="90" /><line x1="0" y1="135" x2="360" y2="135" />
-            </g>
-            <path d="M20,28 L95,22 L120,42 L98,66 L72,72 L48,56 L32,40 Z" />
-            <path d="M100,80 L130,82 L148,110 L134,148 L116,150 L106,118 Z" />
-            <path d="M168,24 L216,24 L222,44 L196,54 L172,46 Z" />
-            <path d="M165,58 L232,56 L240,88 L218,128 L198,128 L184,92 L168,72 Z" />
-            <path d="M210,18 L358,14 L358,68 L300,82 L252,78 L224,54 L214,34 Z" />
-            <path d="M294,102 L336,104 L340,126 L312,130 L298,118 Z" />
-          </svg>
+          <!-- real equirectangular (plate carrée) Natural Earth 110m land; dots overlay with the same
+               projection (x=(lon+180)/360, y=(90-lat)/180), so they land on the right continents. -->
+          <img class="worldmap" src="world.svg" alt="" aria-hidden="true" />
           <div id="mapdots"><span class="l" style="padding:12px;display:inline-block">loading…</span></div>
         </div>
       </section>
@@ -188,17 +170,17 @@
         });
       }
 
-      // Render EVERY aggregate panel from one stream bundle (DOM-writing only, no fetching). The bundle
+      // Render every aggregate panel from one stream bundle (DOM-writing only, no fetching). The bundle
       // is the SELECTED network's (the per-network DO scopes it) except `networks`, which is the global
       // overview that drives the selector. Keys: {networks, diffusion, validation, pools, sensors,
-      // forks, propagation, doubleSpends, forkTree, txValidation:{summary,rejects}}.
+      // doubleSpends, txValidation:{summary,rejects}}. (Fork activity now lives in the hero chain.)
       function renderPanels(data) {
         if (!data) return;
         pulseBar();
-        const nets = data.networks || [], val = data.validation || [], pools = data.pools || [];
-        const sensors = data.sensors || [], forks = data.forks || [], ft = data.forkTree || [];
-        const diff = data.diffusion || [], ds = data.doubleSpends || [];
-        const prop = data.propagation || null, txval = data.txValidation || null;
+        const val = data.validation || [], pools = data.pools || [], sensors = data.sensors || [];
+        const diff = data.diffusion || [], ds = data.doubleSpends || [], txval = data.txValidation || null;
+        // expose pool_id → {ticker,pool_name} so the chain block-detail can name the maker without a fetch.
+        window.__poolBy = new Map(pools.map((p) => [p.pool_id, p]));
 
         const d = (diff && diff[0]) || {};
         const adv = (ds || []).reduce((a, x) => a + Number(x.adversarial || 0), 0);
@@ -213,14 +195,6 @@
           .map((m) => `<div><div class="v" style="${m.bad ? "color:var(--bad)" : ""}">${m.v}</div><div class="l">${m.l}</div></div>`)
           .join("");
 
-        const wf = (prop && prop.sensors) || [];
-        const maxOff = Math.max(1, ...wf.map((s) => Number(s.offset_ms)));
-        document.getElementById("waterfall").innerHTML = prop && prop.block_hash
-          ? `<div class="meta">${prop.network} · block ${short(prop.block_hash)} · ${wf.length} sensors · span ${maxOff}ms</div>` +
-            wf.map((s) => `<div class="wf"><span class="name">${s.sensor_id}</span><span class="track"><span class="fill" style="width:${((Number(s.offset_ms) / maxOff) * 100).toFixed(1)}%"></span></span><span class="ms">${s.offset_ms}ms</span></div>`).join("")
-          : `<span class="l">no recent multi-sensor block (try again shortly)</span>`;
-        rows("networks", ["network", "events", "sensors", "latest"], nets,
-          (n) => [`<td>${n.network}</td>`, `<td class="num">${num(n.events)}</td>`, `<td class="num">${n.sensors}</td>`, `<td class="hash">${(n.latest || "").slice(11, 19)}</td>`]);
         rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
           (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
 
@@ -237,20 +211,6 @@
           (p) => [`<td>${p.ticker ? `<span class="tk">${p.ticker}</span>` : `<span class="hash">${short(p.pool_id)}</span>`}</td>`, `<td>${p.network}</td>`, `<td class="num">${num(p.blocks)}</td>`]);
         rows("sensors", ["sensor", "events", "nets"], sensors.slice(0, 12),
           (s) => [`<td>${s.sensor_id}</td>`, `<td class="num">${num(s.events)}</td>`, `<td class="num">${s.networks}</td>`]);
-        rows("forks", ["network", "kind", "anchor", "slot"], forks.slice(0, 16),
-          (f) => [`<td>${f.network}</td>`, `<td><span class="kind ${f.kind}">${f.kind}</span></td>`, `<td class="hash">${short(f.anchor_hash)}</td>`, `<td class="num">${num(f.slot_no)}</td>`]);
-
-        const byFork = {};
-        (ft || []).forEach((b) => { (byFork[b.fork_anchor] = byFork[b.fork_anchor] || []).push(b); });
-        const maxLen = Math.max(1, ...(ft || []).map((b) => Number(b.length_blocks)));
-        const ftHtml = Object.entries(byFork).slice(0, 8).map(([anchor, brs]) =>
-          `<div class="fk"><div class="anchor">${brs[0].network} · anchor ${short(anchor)}</div>` +
-          brs.map((b) => {
-            const label = b.role === "winner" ? "✓ winner" : b.role === "loser" ? "✗ orphaned" : "undecided";
-            const w = (Number(b.length_blocks) / maxLen) * 60 + 4;
-            return `<div class="branch"><span class="role ${b.role}">${label}</span><span class="blk ${b.role}" style="width:${w}px"></span><span class="tip">${b.length_blocks} blk · ${short(b.branch_tip)}</span></div>`;
-          }).join("") + `</div>`).join("");
-        document.getElementById("forktree").innerHTML = ftHtml || `<span class="l">no recent forks</span>`;
 
         // sensor world-map: dots over the continents (same equirectangular projection as the SVG).
         const maxEv = Math.max(1, ...sensors.map((s) => Number(s.events)));
@@ -301,6 +261,7 @@
         net = n;
         netselEl.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.net === net));
         chainEl.innerHTML = `<span class="l">switching to ${net}…</span>`;
+        document.getElementById("blockdetail").hidden = true;
         if (handle) handle.close();
         connect();
       }
@@ -311,6 +272,45 @@
           onPanels(bundle) { renderNetsel(bundle.networks); window.renderPanels(bundle); },
         });
       }
+
+      // ── click a block → expand its details ───────────────────────────────────────────────────────
+      // Each block <g> carries data-* (chain-render.js); the maker's ticker is enriched from the pools
+      // bundle (window.__poolBy). The sensors capture HEADERS, so we surface header-level facts (no body).
+      const detailEl = document.getElementById("blockdetail");
+      const shortH = (h) => (h && h.length > 16 ? h.slice(0, 10) + "…" + h.slice(-8) : h || "—");
+      function showBlock(g) {
+        const d = g.dataset;
+        const pool = d.pool || "";
+        const pinfo = (window.__poolBy && window.__poolBy.get(pool)) || null;
+        const maker = pinfo && pinfo.ticker
+          ? `<span class="tk">${pinfo.ticker}</span>${pinfo.pool_name ? " · " + pinfo.pool_name : ""}`
+          : (pool ? `<span class="hash">${shortH(pool)}</span>` : "—");
+        const ns = d.firstSeen && /^\d+$/.test(d.firstSeen) ? Number(BigInt(d.firstSeen) / 1000000n) : null;
+        const seen = ns ? new Date(ns).toLocaleTimeString() : "—";
+        const role = d.role || "undecided";
+        const roleLabel = role === "spine" ? "on the spine" : role === "loser" ? "orphaned (off-spine)"
+          : role === "winner" ? "fork winner" : "unsettled";
+        detailEl.innerHTML =
+          `<div class="bd-head"><span class="n">block ${Number(d.blockNo).toLocaleString()}</span>` +
+          `<span class="role ${role}">${roleLabel}</span>` +
+          `<button class="bd-close" title="close" aria-label="close">×</button></div>` +
+          `<div class="grid">` +
+          `<span class="k">slot</span><span class="v">${Number(d.slot).toLocaleString()}</span>` +
+          `<span class="k">made by</span><span class="v tk">${maker}</span>` +
+          `<span class="k">issuer key</span><span class="v">${pool || "—"}</span>` +
+          `<span class="k">sensors saw it</span><span class="v">${d.sensors}</span>` +
+          `<span class="k">first seen</span><span class="v">${seen}</span>` +
+          `<span class="k">hash</span><span class="v">${d.hash}</span>` +
+          `<span class="k">prev hash</span><span class="v">${d.prev || "—"}</span>` +
+          `</div>` +
+          `<div class="l" style="margin-top:8px;font-size:12px">Sensors capture block headers — tx contents live in the raw body on the coordinator.</div>`;
+        detailEl.hidden = false;
+        detailEl.querySelector(".bd-close").onclick = () => { detailEl.hidden = true; };
+      }
+      chainEl.addEventListener("click", (e) => {
+        const g = e.target.closest("g[data-hash]");
+        if (g) showBlock(g);
+      });
 
       connect();
     </script>
