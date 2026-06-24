@@ -54,6 +54,18 @@ public record EpochSchedule(
     };
   }
 
+  /**
+   * The schedule for a {@code create-testnet-data} devnet seeded purely from {@code
+   * shelley-genesis.json} (T1.5 #51 — the snapshot-less magic-164 Leios proto-devnet). Such a net
+   * has <b>no Byron prefix</b> (it starts in a Praos era at slot 0, like Preview) and runs 1-second
+   * slots, so the epoch of an absolute slot is simply {@code slot / epochLength} — derived from the
+   * genesis {@code epochLength} rather than the hard-coded per-magic table. The first Shelley
+   * slot/epoch are 0, matching the {@code preview} anchor shape.
+   */
+  public static EpochSchedule fromGenesis(long epochLength) {
+    return new EpochSchedule(epochLength, 0, 0, epochLength);
+  }
+
   /** The schedule for a network magic (Preprod=1, Mainnet=764824073, else Preview). */
   public static EpochSchedule forMagic(long networkMagic) {
     return forNetwork(

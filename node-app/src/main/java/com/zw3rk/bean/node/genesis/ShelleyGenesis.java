@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.mithril.MithrilJson;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -154,7 +155,21 @@ public record ShelleyGenesis(
   /** A JSON decimal → the exact {@link Ratio} cardano uses (e.g. {@code 0.003 → 3/1000}). */
   private static Ratio exactRatio(double value) {
     BigDecimal d = BigDecimal.valueOf(value);
-    return Ratio.of(d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+    return Ratio.of(
+        d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+  }
+
+  /**
+   * The genesis {@code systemStart} as an {@link Instant} — slot 0's wall-clock time. With 1-second
+   * slots (every Shelley-onward network) a single linear {@link
+   * com.zw3rk.bean.consensus.SlotClock} from this maps wall-clock↔absolute slot exactly. This
+   * is the system-start the producer needs on a snapshot-less net (T1.5 #51): the magic→start table
+   * knows only Preprod/Preview, but the genesis carries it for any network (e.g. the magic-164
+   * devnet). The string is the ISO-8601 {@code systemStart} field (e.g. {@code
+   * 2024-01-01T00:00:00Z}).
+   */
+  public Instant systemStartInstant() {
+    return Instant.parse(systemStart);
   }
 
   /**
