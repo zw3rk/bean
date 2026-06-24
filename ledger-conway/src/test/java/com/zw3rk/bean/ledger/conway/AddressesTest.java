@@ -63,6 +63,43 @@ final class AddressesTest {
   }
 
   @Test
+  void rewardAccountKeyCredential() {
+    byte[] hash = hash28();
+    byte[] acct = new byte[29]; // reward account: header + 28-byte hash
+    acct[0] = (byte) 0xE0; // type 14 (reward/stake), key, testnet
+    System.arraycopy(hash, 0, acct, 1, 28);
+    Credential cred = Addresses.rewardAccountCredential(acct);
+    assertFalse(cred.isScript(), "type nibble 14 ⇒ key hash");
+    assertArrayEquals(hash, cred.hash());
+  }
+
+  @Test
+  void rewardAccountScriptCredential() {
+    byte[] hash = hash28();
+    byte[] acct = new byte[29];
+    acct[0] = (byte) 0xF1; // type 15 (reward/stake), script, mainnet
+    System.arraycopy(hash, 0, acct, 1, 28);
+    Credential cred = Addresses.rewardAccountCredential(acct);
+    assertTrue(cred.isScript(), "type nibble 15 ⇒ script hash");
+    assertArrayEquals(hash, cred.hash());
+  }
+
+  @Test
+  void rewardAccountCredentialRejectsNonRewardShapes() {
+    byte[] base = new byte[57];
+    base[0] = 0x00; // base address (type 0) is not a reward account
+    assertNull(Addresses.rewardAccountCredential(base));
+    byte[] enterprise = new byte[29];
+    enterprise[0] = 0x61; // type 6 (enterprise) — 29 bytes but wrong type nibble
+    assertNull(Addresses.rewardAccountCredential(enterprise));
+    byte[] byron = new byte[29];
+    byron[0] = (byte) 0x82; // type 8 (Byron) — bit 7 set, must NOT be read as a reward account
+    assertNull(Addresses.rewardAccountCredential(byron));
+    assertNull(Addresses.rewardAccountCredential(new byte[28]), "too short");
+    assertNull(Addresses.rewardAccountCredential(null), "null");
+  }
+
+  @Test
   void stakeCredentialFromBaseAddress() {
     byte[] addr = new byte[57]; // base addr: header + 28 payment + 28 stake
     addr[0] = 0x00; // base, key payment, key stake
@@ -128,10 +165,10 @@ final class AddressesTest {
   }
 
   /**
-   * Pack a hash into an Addr28Extra exactly as cardano-ledger {@code
-   * encodeAddress28} does (four host-endian Word64; the hash is the big-endian
-   * bytes of {@code w0,w1,w2} and the high 32 bits of {@code w3}; {@code w3}
-   * bit 0 = is-key, bit 1 = mainnet), then decode and assert it comes back.
+   * Pack a hash into an Addr28Extra exactly as cardano-ledger {@code encodeAddress28} does (four
+   * host-endian Word64; the hash is the big-endian bytes of {@code w0,w1,w2} and the high 32 bits
+   * of {@code w3}; {@code w3} bit 0 = is-key, bit 1 = mainnet), then decode and assert it comes
+   * back.
    */
   private static void assertRoundTrip(byte[] hash, boolean isKey) {
     long w0 = longBE(hash, 0);
