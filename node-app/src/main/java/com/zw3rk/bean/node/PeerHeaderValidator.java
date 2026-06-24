@@ -83,6 +83,14 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
 
   private static final HexFormat HEX = HexFormat.of();
 
+  /**
+   * #149 diagnostic: with {@code -Dcardano.bean.header.diag=true}, name the failing check
+   * (opcert-counter vs the injected crypto chain) and the σ/η/counter inputs on a reject — so a
+   * false-reject of a canonical block (which bans every peer and wedges the multi-peer follow) is
+   * attributable. Pairs with {@code HeaderValidator}'s sub-check log. Off by default.
+   */
+  private static final boolean DIAG = Boolean.getBoolean("cardano.bean.header.diag");
+
   private final long snapshotEpoch;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
   private final EpochSchedule epochs;
@@ -234,6 +242,22 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, stake != null);
 
     if (!opcertOk || !cryptoOk) {
+      if (DIAG) {
+        byte[] eta = nonces.epoch().value();
+        System.err.printf(
+            "[hdr-diag] peer-validator REJECT slot %d issuer %s… counter %d (recorded m=%s):"
+                + " opcertOk=%b cryptoOk=%b | σ=%s leadershipChecked=%b epoch=%d η=%s…%n",
+            slot,
+            issuerHex.substring(0, Math.min(12, issuerHex.length())),
+            counter,
+            m == null ? "none" : Long.toString(m),
+            opcertOk,
+            cryptoOk,
+            sigma,
+            stake != null,
+            currentEpoch,
+            HEX.formatHex(eta, 0, Math.min(8, eta.length)));
+      }
       nonces = prevNonces; // a rejected header must not advance the nonce
       currentEpoch = prevEpoch;
       return false;

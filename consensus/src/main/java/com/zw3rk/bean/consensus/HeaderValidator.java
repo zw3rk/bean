@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Optional;
 
 /**
@@ -50,6 +51,14 @@ import java.util.Optional;
 public final class HeaderValidator {
 
   private HeaderValidator() {}
+
+  /**
+   * #149 diagnostic: when {@code -Dcardano.bean.header.diag=true}, {@link #verify} names the exact
+   * failing sub-check (ocert / KES-window / KES-sig / VRF / leadership) on a reject — the validator
+   * is otherwise silent, so a multi-peer false-reject of a canonical block (which bans every peer
+   * and wedges the follow) gives no reason. Off by default (zero hot-path cost); read once at load.
+   */
+  private static final boolean DIAG = Boolean.getBoolean("cardano.bean.header.diag");
 
   /**
    * Verify a Conway header ({@code [header_body, kes_signature]}). Returns {@code false} on any
@@ -103,6 +112,9 @@ public final class HeaderValidator {
       boolean checkLeadership) {
     Optional<DecodedHeader> decoded = decodeHeader(header);
     if (decoded.isEmpty()) {
+      if (DIAG) {
+        System.err.println("[hdr-diag] REJECT MALFORMED (undecodable header)");
+      }
       return false; // malformed header (e.g. a negative slot)
     }
     DecodedHeader d = decoded.get();
@@ -111,6 +123,11 @@ public final class HeaderValidator {
     OperationalCert ocert =
         new OperationalCert(d.hotKesVkey(), d.counter(), d.ocertKesPeriod(), d.ocertSigma());
     if (!ocert.verify(d.issuerVkey())) {
+      if (DIAG) {
+        System.err.printf(
+            "[hdr-diag] REJECT slot %d OCERT (cold key did not authorize the hot KES key)%n",
+            d.slot());
+      }
       return false;
     }
     // 2. KES period window + signature over the header_body. floorDiv (not /) to match ForgeLoop's
@@ -118,16 +135,37 @@ public final class HeaderValidator {
     // negative.
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
     if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
+      if (DIAG) {
+        System.err.printf(
+            "[hdr-diag] REJECT slot %d KES-WINDOW (blockKesPeriod %d outside the opcert window,"
+                + " ocertKesPeriod %d, maxEvol %d)%n",
+            d.slot(),
+            blockKesPeriod,
+            d.ocertKesPeriod(),
+            Math.min(maxKesEvolutions, Sum6Kes.PERIODS));
+      }
       return false;
     }
     int keyPeriod = Math.toIntExact(blockKesPeriod - d.ocertKesPeriod());
     if (!Sum6Kes.verify(d.hotKesVkey(), keyPeriod, d.headerBody(), d.kesSignature())) {
+      if (DIAG) {
+        System.err.printf(
+            "[hdr-diag] REJECT slot %d KES-SIG (keyPeriod %d)%n", d.slot(), keyPeriod);
+      }
       return false;
     }
     // 3. The VRF certificate is valid for this slot and yields the carried output.
     Optional<byte[]> output =
         SodiumVrf.verify(d.vrfVkey(), LeaderElection.vrfInput(d.slot(), epochNonce), d.vrfProof());
     if (output.isEmpty() || !Arrays.equals(output.get(), d.vrfOutput())) {
+      if (DIAG) {
+        System.err.printf(
+            "[hdr-diag] REJECT slot %d VRF (proof-valid=%b output-matches=%b) — epochNonce %s…%n",
+            d.slot(),
+            output.isPresent(),
+            output.isPresent() && Arrays.equals(output.get(), d.vrfOutput()),
+            HexFormat.of().formatHex(epochNonce, 0, Math.min(8, epochNonce.length)));
+      }
       return false;
     }
     // 4. The leader value clears the stake threshold (σ-dependent; skipped when not checking
@@ -136,8 +174,14 @@ public final class HeaderValidator {
     if (!checkLeadership) {
       return true;
     }
-    return LeaderElection.isLeader(
-        LeaderElection.leaderValue(d.vrfOutput()), sigma, activeSlotCoeff);
+    boolean led =
+        LeaderElection.isLeader(LeaderElection.leaderValue(d.vrfOutput()), sigma, activeSlotCoeff);
+    if (DIAG && !led) {
+      System.err.printf(
+          "[hdr-diag] REJECT slot %d LEADERSHIP (leader value not below the σ threshold; σ=%s)%n",
+          d.slot(), sigma);
+    }
+    return led;
   }
 
   /**
