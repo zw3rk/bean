@@ -98,6 +98,35 @@ final class SyntheticSigmaExactnessTest {
         .orElse(0L);
   }
 
+  /** A tx whose only effect is withdrawing {@code coin} from {@code rewardAccount}. */
+  private static Transaction withdraw(int txByte, byte[] rewardAccount, long coin) {
+    return new Transaction(
+        filled(32, txByte),
+        List.of(),
+        List.of(),
+        0L,
+        coin,
+        0L,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        0L,
+        List.of(),
+        List.of(new Transaction.Withdrawal(rewardAccount, coin)));
+  }
+
+  /** The testnet stake-key reward account (CIP-19 type 14) of {@code key(stakeByte)}. */
+  private static byte[] rewardAccount(int stakeByte) {
+    byte[] a = new byte[29];
+    a[0] = (byte) 0xE0; // type 14 (stake key), network 0 (testnet)
+    Arrays.fill(a, 1, 29, (byte) stakeByte);
+    return a;
+  }
+
   private static final byte[] POOL_A = filled(28, 0xAA);
   private static final byte[] POOL_B = filled(28, 0xBB);
 
@@ -194,6 +223,17 @@ final class SyntheticSigmaExactnessTest {
     // D1 now has 100 + 25 = 125 UTxO + 5 reward ⇒ A = 130 + D2(200) = 330 (#159 collateral fix).
     assertEquals(
         330L, sigmaOf(s, POOL_A), "invalid-tx collateral return credits the delegator's σ");
+  }
+
+  @Test
+  void withdrawingADelegatorsRewardEmptiesItFromSigma() {
+    LedgerState s = scenario();
+    // D1 (key 0x11) withdraws its full reward (5) — a withdrawal must empty the whole account.
+    s.applyTransaction(withdraw(0xC2, rewardAccount(0x11), 5L));
+    freeze(s);
+    // D1's reward 5 → 0 ⇒ A = D1(100 + 0) + D2(200) = 300 (#160: was 305 with the stale reward).
+    assertEquals(300L, sigmaOf(s, POOL_A), "withdrawn reward leaves the pool's σ");
+    assertEquals(60L, sigmaOf(s, POOL_B), "B (D3 did not withdraw) unaffected");
   }
 
   /** A non-existent pool id resolves to σ 0 (and never throws). */

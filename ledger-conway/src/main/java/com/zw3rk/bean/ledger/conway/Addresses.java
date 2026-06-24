@@ -26,20 +26,18 @@ import java.nio.ByteOrder;
  * <p>Two on-the-wire representations occur:
  *
  * <ul>
- *   <li><b>CIP-19 (Shelley) bytes</b> — the address as serialised in transaction
- *       outputs and in the MemPack {@code CompactAddr} forms (TxOut tags
- *       0/1/4/5). Byte 0 is the header: bit 7 set marks a Byron/bootstrap
- *       address (no Shelley credential), otherwise bit 4 set marks the payment
- *       credential as a script, and bytes [1, 29) are the 28-byte credential
- *       hash. (Verified against cardano-ledger {@code Cardano.Ledger.Address}:
- *       {@code payCredIsScript = 4}, {@code headerIsPaymentScript}.)
- *   <li><b>{@code Addr28Extra}</b> — the packed payment-hash form used by the
- *       MemPack ada-only TxOut tags 2/3. A 32-byte blob of four host-endian
- *       {@code Word64} {@code (w0,w1,w2,w3)}; the 28-byte hash is the big-endian
- *       rendering {@code BE(w0)‖BE(w1)‖BE(w2)‖BE(high 32 bits of w3)}
- *       ({@code PackedBytes28}), and {@code w3} bit 0 set means the payment
- *       credential is a <em>key</em> hash (clear means a script). (Verified
- *       against {@code Cardano.Ledger.Alonzo.TxOut.decodeAddress28}.)
+ *   <li><b>CIP-19 (Shelley) bytes</b> — the address as serialised in transaction outputs and in the
+ *       MemPack {@code CompactAddr} forms (TxOut tags 0/1/4/5). Byte 0 is the header: bit 7 set
+ *       marks a Byron/bootstrap address (no Shelley credential), otherwise bit 4 set marks the
+ *       payment credential as a script, and bytes [1, 29) are the 28-byte credential hash.
+ *       (Verified against cardano-ledger {@code Cardano.Ledger.Address}: {@code payCredIsScript =
+ *       4}, {@code headerIsPaymentScript}.)
+ *   <li><b>{@code Addr28Extra}</b> — the packed payment-hash form used by the MemPack ada-only
+ *       TxOut tags 2/3. A 32-byte blob of four host-endian {@code Word64} {@code (w0,w1,w2,w3)};
+ *       the 28-byte hash is the big-endian rendering {@code BE(w0)‖BE(w1)‖BE(w2)‖BE(high 32 bits of
+ *       w3)} ({@code PackedBytes28}), and {@code w3} bit 0 set means the payment credential is a
+ *       <em>key</em> hash (clear means a script). (Verified against {@code
+ *       Cardano.Ledger.Alonzo.TxOut.decodeAddress28}.)
  * </ul>
  */
 public final class Addresses {
@@ -54,9 +52,9 @@ public final class Addresses {
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
 
   /**
-   * The network id in a CIP-19 address header's low nibble (0 = testnet, 1 =
-   * mainnet), or {@code -1} for a Byron/bootstrap or malformed address (whose
-   * network is encoded differently and is not checked here).
+   * The network id in a CIP-19 address header's low nibble (0 = testnet, 1 = mainnet), or {@code
+   * -1} for a Byron/bootstrap or malformed address (whose network is encoded differently and is not
+   * checked here).
    */
   public static int networkId(byte[] address) {
     if (address.length < 1 || (address[0] & BYRON_HEADER_BIT) != 0) {
@@ -66,9 +64,8 @@ public final class Addresses {
   }
 
   /**
-   * The payment credential of a CIP-19 address, or {@code null} for a
-   * Byron/bootstrap address (which has no Shelley credential) or any address too
-   * short to carry a 29-byte payment prefix.
+   * The payment credential of a CIP-19 address, or {@code null} for a Byron/bootstrap address
+   * (which has no Shelley credential) or any address too short to carry a 29-byte payment prefix.
    */
   public static Credential paymentCredentialOf(byte[] address) {
     if (address.length < 29 || (address[0] & BYRON_HEADER_BIT) != 0) {
@@ -81,9 +78,9 @@ public final class Addresses {
   }
 
   /**
-   * As {@link #paymentCredentialOf(byte[])} but reading the address directly
-   * from a segment (the MemPack {@code CompactAddr} hot path), copying only the
-   * 28-byte hash rather than the whole address.
+   * As {@link #paymentCredentialOf(byte[])} but reading the address directly from a segment (the
+   * MemPack {@code CompactAddr} hot path), copying only the 28-byte hash rather than the whole
+   * address.
    */
   public static Credential paymentCredentialOf(MemorySegment seg, long offset, long length) {
     if (length < 29) {
@@ -100,20 +97,42 @@ public final class Addresses {
   }
 
   /**
-   * The stake credential of a CIP-19 <b>base</b> address (bytes [29, 57), a key
-   * hash unless header bit 5 marks it a script), or {@code null} for any other
-   * address shape (enterprise/pointer/reward/Byron have no inline stake
-   * credential). Verified against cardano-ledger {@code Cardano.Ledger.Address}:
-   * {@code notBaseAddr = 6}, {@code stakeCredIsScript = 5}.
+   * The stake credential of a CIP-19 <b>base</b> address (bytes [29, 57), a key hash unless header
+   * bit 5 marks it a script), or {@code null} for any other address shape
+   * (enterprise/pointer/reward/Byron have no inline stake credential). Verified against
+   * cardano-ledger {@code Cardano.Ledger.Address}: {@code notBaseAddr = 6}, {@code
+   * stakeCredIsScript = 5}.
    */
   public static Credential stakeCredentialOf(byte[] address) {
-    if (address.length < BASE_ADDRESS_LEN || (address[0] & (BYRON_HEADER_BIT | NOT_BASE_BIT)) != 0) {
+    if (address.length < BASE_ADDRESS_LEN
+        || (address[0] & (BYRON_HEADER_BIT | NOT_BASE_BIT)) != 0) {
       return null; // not a base address: no inline stake credential
     }
     boolean isScript = (address[0] & STAKE_SCRIPT_BIT) != 0;
     byte[] hash = new byte[28];
     System.arraycopy(address, 29, hash, 0, 28);
     return new Credential(isScript, hash);
+  }
+
+  /**
+   * The staking credential of a CIP-19 <b>reward (stake) account</b> — the 29-byte {@code header ‖
+   * 28-byte hash} a withdrawal names (tx_body key 5). The header type nibble is {@code 14} (key) or
+   * {@code 15} (script); any other shape (base/enterprise/pointer/Byron) returns {@code null}.
+   * Distinct from {@link #stakeCredentialOf}: a reward account's type nibble has bit 7 set, so the
+   * Byron shortcut there must not be applied — the type is checked explicitly. Used to debit the
+   * named credential's reward balance when a tx withdraws it (the reward half of σ, #160).
+   */
+  public static Credential rewardAccountCredential(byte[] rewardAccount) {
+    if (rewardAccount == null || rewardAccount.length != 29) {
+      return null;
+    }
+    int type = (rewardAccount[0] & 0xFF) >>> 4; // header high nibble (CIP-19 address type)
+    if (type != 14 && type != 15) {
+      return null; // not a reward/stake account
+    }
+    byte[] hash = new byte[28];
+    System.arraycopy(rewardAccount, 1, hash, 0, 28);
+    return new Credential(type == 15, hash); // type 15 ⇒ script, type 14 ⇒ key
   }
 
   /** As {@link #stakeCredentialOf(byte[])} but reading directly from a segment. */
@@ -132,10 +151,9 @@ public final class Addresses {
   }
 
   /**
-   * The payment credential packed in a MemPack {@code Addr28Extra} (a 32-byte
-   * segment of four host-endian {@code Word64}). The hash is rendered big-endian
-   * from {@code w0,w1,w2} and the high 32 bits of {@code w3}; {@code w3} bit 0
-   * set selects a key hash, clear selects a script hash.
+   * The payment credential packed in a MemPack {@code Addr28Extra} (a 32-byte segment of four
+   * host-endian {@code Word64}). The hash is rendered big-endian from {@code w0,w1,w2} and the high
+   * 32 bits of {@code w3}; {@code w3} bit 0 set selects a key hash, clear selects a script hash.
    */
   public static Credential fromAddr28Extra(MemorySegment seg, long offset) {
     long w0 = seg.get(LONG_NATIVE, offset);

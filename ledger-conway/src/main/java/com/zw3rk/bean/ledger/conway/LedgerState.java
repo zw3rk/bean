@@ -391,6 +391,20 @@ public final class LedgerState {
       Transaction.Output o = outs.get(i);
       recordedProduce(new Transaction.Input(tx.txId(), i), o.address(), o.value().coin());
     }
+    // #160: a withdrawal empties a reward account — Cardano requires withdrawing the WHOLE balance,
+    // so the named credential's reward half of σ drops to 0 (the withdrawn coin re-enters the UTxO
+    // via the tx's outputs above, where it is already counted). Without this the reward balance
+    // went
+    // stale and σ over-counted withdrawn delegators. Recorded for reorg undo via mergeReward.
+    for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+      Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+      if (c != null) {
+        long prior = rewardBalances.getOrDefault(c, 0L);
+        if (prior != 0L) {
+          mergeReward(c, -prior); // empty the account (post-withdrawal balance is 0)
+        }
+      }
+    }
   }
 
   /**
