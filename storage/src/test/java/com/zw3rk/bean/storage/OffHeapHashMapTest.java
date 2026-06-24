@@ -19,7 +19,6 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -118,9 +117,25 @@ final class OffHeapHashMapTest {
   }
 
   @Test
-  void dataFullThrowsClearly(@TempDir Path dir) throws IOException {
-    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 64)) { // tiny data arena
-      assertThrows(StorageException.class, () -> m.put(b("key"), new byte[128]));
+  void dataArenaGrowsBeyondItsInitialSize(@TempDir Path dir) throws IOException {
+    // #146 / ADR-0024: the .dat (record arena) grows on demand too — append-only, so it just remaps
+    // the same file larger (no rehash, no data move). A value far larger than the tiny initial
+    // arena,
+    // then thousands more records, must all succeed (grow) and stay retrievable — never throw.
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 64)) { // tiny 64-byte data arena
+      byte[] big = new byte[4096];
+      for (int i = 0; i < big.length; i++) {
+        big[i] = (byte) i;
+      }
+      m.put(b("key"), big);
+      assertArrayEquals(
+          big, m.get(b("key")).orElseThrow(), "a value bigger than the arena grew it");
+      for (int i = 0; i < 5000; i++) {
+        m.put(b("k" + i), b("v" + i));
+      }
+      assertEquals(5001, m.size(), "all records held after the .dat grew");
+      assertArrayEquals(
+          b("v4999"), m.get(b("k4999")).orElseThrow(), "last record survived the grows");
     }
   }
 

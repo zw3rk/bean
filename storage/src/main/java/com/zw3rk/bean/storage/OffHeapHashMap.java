@@ -43,8 +43,8 @@ import java.util.Optional;
  *   <li><b>{@code .tbl}</b> — a 32-byte header ({@code magic ‖ version ‖ capacity ‖ count ‖
  *       dataEnd}) then {@code capacity} 16-byte slots {@code fingerprint(u64) ‖ recPtr(u64)}.
  *       {@code recPtr == 0} marks an empty slot; otherwise it is {@code recordOffset + 1} into
- *       {@code .dat}. Capacity is a power of two, fixed at creation (sized for the workload);
- *       linear probing resolves collisions.
+ *       {@code .dat}. Capacity is a power of two; linear probing resolves collisions. The table
+ *       GROWS (doubles + rehashes) at 0.75 load, so capacity is an initial size, not a cap.
  *   <li><b>{@code .dat}</b> — append-only records. A <em>head</em> record {@code keyLen(u32) ‖ key
  *       ‖ valLen(u32) ‖ value ‖ nextPtr(u64)} carries a key with its first value ({@link #put}
  *       writes one; {@link #add} writes one for a key's first value). For a multimap, every
@@ -53,9 +53,11 @@ import java.util.Optional;
  *       them; {@link #put} replaces (chain length 1).
  * </ul>
  *
- * Both files are mapped at a fixed byte size at creation (a sparse file — only touched pages use
- * disk). Exceeding the data size or the table load factor throws a clear error to re-create larger;
- * dynamic remap-on-grow is a later refinement. Not thread-safe — a single folding thread owns it.
+ * Both files start small and <b>grow on demand</b> (ADR-0024): the {@code .tbl} doubles + rehashes at
+ * 0.75 load; the append-only {@code .dat} remaps larger when an append overflows it (records never
+ * move, so no rehash). So the {@link #create} sizes are seeds, not caps — the map self-sizes from
+ * nothing. Files are sparse (only touched pages use disk). Not thread-safe — a single folding thread
+ * owns it (a grow swaps the live mapping).
  */
 public final class OffHeapHashMap implements AutoCloseable {
 
@@ -76,10 +78,10 @@ public final class OffHeapHashMap implements AutoCloseable {
   private static final double GROW_LOAD = 0.75; // double the table once it is this full
 
   private final Path dir;
-  private final Arena datArena; // holds the .dat mapping (records — never re-mapped)
-  private Arena tblArena; // holds the .tbl mapping — replaced on grow so the old table is freed
+  private Arena datArena; // holds the .dat mapping — replaced on grow (records are NOT moved)
+  private Arena tblArena; // holds the .tbl mapping — replaced on grow (the slot table is rehashed)
   private MemorySegment tbl; // the slot table; doubled + rehashed when load reaches GROW_LOAD
-  private final MemorySegment dat;
+  private MemorySegment dat; // the record arena; remapped larger when an append overflows it
   private long capacity; // slot count (power of two) — doubles on grow
   private long capMask; // capacity - 1
   private long count;
@@ -106,9 +108,10 @@ public final class OffHeapHashMap implements AutoCloseable {
   }
 
   /**
-   * Create (or truncate) a map at {@code dir} sized for {@code capacity} slots (rounded up to a
-   * power of two) and {@code dataBytes} of key/value storage. Both are mapped sparse, so the sizes
-   * are ceilings, not allocations.
+   * Create a map at {@code dir} seeded with {@code capacity} slots (rounded up to a power of two) and
+   * {@code dataBytes} of record storage. Both are <b>initial</b> sizes — the table grows + rehashes
+   * and the data arena remaps larger on demand (ADR-0024), so these are seeds, not caps. Mapped
+   * sparse, so only touched pages use disk.
    */
   public static OffHeapHashMap create(Path dir, long capacity, long dataBytes) throws IOException {
     Files.createDirectories(dir);
@@ -316,15 +319,35 @@ public final class OffHeapHashMap implements AutoCloseable {
 
   private void ensureCapacity(long rec, long need) {
     if (rec + need > dat.byteSize()) {
-      throw new StorageException(
-          "off-heap map data full: need "
-              + need
-              + " at "
-              + rec
-              + " of "
-              + dat.byteSize()
-              + " bytes (re-create with a larger dataBytes)");
+      growData(rec + need);
     }
+  }
+
+  /**
+   * Grow the append-only record arena to hold at least {@code required} bytes by remapping the SAME
+   * {@code .dat} file larger. Records are addressed by absolute offset and never move, so — unlike
+   * the slot table — there is NO rehash and NO data copy: the existing bytes stay put and every
+   * recPtr / nextPtr stays valid. The page cache is shared across mappings of one file, so writes
+   * through the old mapping are visible through the new one. Growth is chunked (double up to 1 GB,
+   * then +1 GB) to bound apparent over-allocation. So the map's capacity AND its data are both
+   * hints, not caps — it grows from nothing. See ADR-0024.
+   */
+  private void growData(long required) {
+    long newSize = dat.byteSize();
+    while (newSize < required) {
+      newSize += Math.min(newSize, 1L << 30);
+    }
+    Arena newArena = Arena.ofShared();
+    MemorySegment newDat;
+    try {
+      newDat = map(newArena, dir.resolve(DAT), newSize);
+    } catch (IOException e) {
+      newArena.close();
+      throw new StorageException("off-heap map data grow: cannot remap " + dir.resolve(DAT), e);
+    }
+    datArena.close(); // free the old (smaller) mapping; the .dat file content is unchanged
+    dat = newDat;
+    datArena = newArena;
   }
 
   /** Find the slot for {@code key} (existing or the empty slot to insert into); never negative. */
