@@ -69,6 +69,38 @@ public final class UtxoBlockDiff {
   }
 
   /**
+   * The forward diff of a single <b>phase-1-valid</b> transaction whose body keys 0-22 are
+   * Conway-shaped (a standalone Dijkstra transaction, which carries no top-level {@code is_valid} —
+   * it is always valid — and whose inputs/outputs are byte-identical to Conway): every spent input
+   * is a {@link UtxoLookup#TOMBSTONE}, every created output a {@link UtxoLookup.Present} of its raw
+   * (verbatim) TxOut bytes at index {@code 0..|outputs|-1}. This is the per-tx form the Leios D1
+   * {@code TxApplier<LedgerHandle>} extends a speculative handle with, reusing the same
+   * create/spend mapping as the block fold above.
+   *
+   * <p>{@code txId} is the canonical id over the original body bytes (Blake2b-256 of {@code
+   * rawBody}); for a Dijkstra tx pass {@code DijkstraTransaction.txId()}. {@code rawOutputs} are
+   * the raw CBOR of body key 1 (e.g. {@link ConwayTx#rawOutputs(byte[])}), preserved verbatim so a
+   * served entry is byte-identical. The returned map is a deterministic-order {@link
+   * LinkedHashMap}: spends first, then creates. A create-then-spend within the <i>same</i> tx is
+   * not representable (an output is only created at its own txid), so no in-tx cancellation arises
+   * here — unlike the block fold, which nets across transactions.
+   *
+   * <p>Pure: it reads only its arguments and returns a fresh map; the {@code Present} values
+   * reference {@code rawOutputs} entries (not copied) — treat them as read-only.
+   */
+  public static Map<UtxoKey, UtxoLookup> ofValidTx(
+      byte[] txId, List<Transaction.Input> inputs, List<byte[]> rawOutputs) {
+    Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
+    for (Transaction.Input in : inputs) {
+      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+    }
+    for (int i = 0; i < rawOutputs.size(); i++) {
+      diff.put(new UtxoKey(txId, i), new UtxoLookup.Present(rawOutputs.get(i)));
+    }
+    return diff;
+  }
+
+  /**
    * Fold one transaction's UTxO changes into {@code diff} (in place), matching {@link
    * SnapshotUtxoLsm#apply}'s per-transaction handling of the {@code is_valid} flag. Spent inputs
    * become {@link UtxoLookup#TOMBSTONE}, created outputs become {@link UtxoLookup.Present}; later
