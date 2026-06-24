@@ -138,4 +138,43 @@ final class OffHeapHashMapTest {
       assertTrue(m.get(b("key-" + n)).isEmpty());
     }
   }
+
+  @Test
+  void growsBeyondInitialCapacityKeepingEveryEntry(@TempDir Path dir) throws IOException {
+    // #145: a map's initial capacity is a sizing HINT, not a hard cap. Inserting far more keys than
+    // the initial 64 slots must GROW the table (double + rehash, ~10 times here), never throw, and
+    // every key must survive the rehashes intact.
+    int n = 50_000;
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 8 << 20)) {
+      for (int i = 0; i < n; i++) {
+        m.put(b("key" + i), b("val" + i));
+      }
+      assertEquals(n, m.size(), "every distinct key held after the table grew");
+      for (int i = 0; i < n; i += 7) {
+        assertArrayEquals(
+            b("val" + i), m.get(b("key" + i)).orElseThrow(), "key " + i + " survived");
+      }
+    }
+  }
+
+  @Test
+  void growPreservesMultimapValueChains(@TempDir Path dir) throws IOException {
+    // grow rebuilds the slot table but NOT the .dat — the #136 value-only chains (recPtr into .dat)
+    // must stay intact across the rehashes.
+    int n = 20_000;
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 64, 8 << 20)) {
+      for (int i = 0; i < n; i++) {
+        m.add(b("k" + i), b("a" + i));
+        m.add(b("k" + i), b("b" + i)); // a second, chained value for the same key
+      }
+      assertEquals(n, m.size());
+      for (int i = 0; i < n; i += 11) {
+        Set<String> vals = new HashSet<>();
+        for (byte[] v : m.getAll(b("k" + i))) {
+          vals.add(new String(v, StandardCharsets.UTF_8));
+        }
+        assertEquals(Set.of("a" + i, "b" + i), vals, "both chained values for k" + i + " survived");
+      }
+    }
+  }
 }

@@ -24,6 +24,7 @@ import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,17 +73,30 @@ public final class OffHeapHashMap implements AutoCloseable {
   private static final String TBL = "map.tbl";
   private static final String DAT = "map.dat";
 
-  private final Arena arena;
-  private final MemorySegment tbl;
+  private static final double GROW_LOAD = 0.75; // double the table once it is this full
+
+  private final Path dir;
+  private final Arena datArena; // holds the .dat mapping (records — never re-mapped)
+  private Arena tblArena; // holds the .tbl mapping — replaced on grow so the old table is freed
+  private MemorySegment tbl; // the slot table; doubled + rehashed when load reaches GROW_LOAD
   private final MemorySegment dat;
-  private final long capacity; // slot count (power of two)
-  private final long capMask; // capacity - 1
+  private long capacity; // slot count (power of two) — doubles on grow
+  private long capMask; // capacity - 1
   private long count;
   private long dataEnd; // next free byte in .dat
 
   private OffHeapHashMap(
-      Arena arena, MemorySegment tbl, MemorySegment dat, long capacity, long count, long dataEnd) {
-    this.arena = arena;
+      Path dir,
+      Arena tblArena,
+      Arena datArena,
+      MemorySegment tbl,
+      MemorySegment dat,
+      long capacity,
+      long count,
+      long dataEnd) {
+    this.dir = dir;
+    this.tblArena = tblArena;
+    this.datArena = datArena;
     this.tbl = tbl;
     this.dat = dat;
     this.capacity = capacity;
@@ -100,15 +114,17 @@ public final class OffHeapHashMap implements AutoCloseable {
     Files.createDirectories(dir);
     long cap = Long.highestOneBit(Math.max(2, capacity - 1)) << 1; // next power of two ≥ capacity
     long tblBytes = HEADER_BYTES + cap * SLOT_BYTES;
-    Arena arena = Arena.ofShared();
-    MemorySegment tbl = map(arena, dir.resolve(TBL), tblBytes);
-    MemorySegment dat = map(arena, dir.resolve(DAT), Math.max(DATA_BASE + 1, dataBytes));
+    // Separate arenas: the .tbl is re-mapped (and the old mapping freed) on grow; the .dat is not.
+    Arena tblArena = Arena.ofShared();
+    Arena datArena = Arena.ofShared();
+    MemorySegment tbl = map(tblArena, dir.resolve(TBL), tblBytes);
+    MemorySegment dat = map(datArena, dir.resolve(DAT), Math.max(DATA_BASE + 1, dataBytes));
     tbl.set(INT_BE, 0, MAGIC);
     tbl.set(INT_BE, 4, VERSION);
     tbl.set(LONG_BE, 8, cap);
     tbl.set(LONG_BE, 16, 0L); // count
     tbl.set(LONG_BE, 24, DATA_BASE); // dataEnd
-    return new OffHeapHashMap(arena, tbl, dat, cap, 0, DATA_BASE);
+    return new OffHeapHashMap(dir, tblArena, datArena, tbl, dat, cap, 0, DATA_BASE);
   }
 
   private static MemorySegment map(Arena arena, Path file, long size) throws IOException {
@@ -137,6 +153,7 @@ public final class OffHeapHashMap implements AutoCloseable {
    * single-valued / primary case). The replaced value bytes become dead space in {@code .dat}.
    */
   public void put(byte[] key, byte[] value) {
+    maybeGrow();
     long slot = findSlot(key);
     long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
     long rec = append(key, value, 0L); // a fresh single-element chain
@@ -163,6 +180,7 @@ public final class OffHeapHashMap implements AutoCloseable {
    * Single-valued keys pay no overhead at all (their head record is identical to a put record).
    */
   public void add(byte[] key, byte[] value) {
+    maybeGrow();
     long slot = findSlot(key);
     long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
     if (recPtr == 0) {
@@ -418,6 +436,66 @@ public final class OffHeapHashMap implements AutoCloseable {
   @Override
   public void close() {
     writeHeader();
-    arena.close();
+    tblArena.close();
+    datArena.close();
+  }
+
+  /**
+   * Double the slot table and rehash into it once it reaches {@link #GROW_LOAD}, so a map's initial
+   * capacity is a sizing HINT, not a hard cap. The {@code .dat} (records + #136 value-only chains)
+   * is untouched — only the slot array is rebuilt — so every record pointer stays valid. The old
+   * table's arena is closed (its pages freed, so a small map never holds a large dead table).
+   * Single-threaded, like the rest of the map.
+   */
+  private void maybeGrow() {
+    if (count >= (long) (capacity * GROW_LOAD)) {
+      grow();
+    }
+  }
+
+  private void grow() {
+    long newCap = capacity << 1;
+    long newTblBytes = HEADER_BYTES + newCap * SLOT_BYTES;
+    Path tmp = dir.resolve(TBL + ".grow");
+    Arena newArena = Arena.ofShared();
+    MemorySegment newTbl;
+    try {
+      Files.deleteIfExists(tmp); // a fresh, zero-filled table (no stale slots from a prior grow)
+      newTbl = map(newArena, tmp, newTblBytes);
+    } catch (IOException e) {
+      newArena.close();
+      throw new StorageException("off-heap map grow: cannot map " + tmp, e);
+    }
+    newTbl.set(INT_BE, 0, MAGIC);
+    newTbl.set(INT_BE, 4, VERSION);
+    newTbl.set(LONG_BE, 8, newCap);
+    newTbl.set(LONG_BE, 16, count);
+    newTbl.set(LONG_BE, 24, dataEnd);
+    long newMask = newCap - 1;
+    for (long s = 0; s < capacity; s++) {
+      long base = slotOff(s);
+      long recPtr = tbl.get(LONG_BE, base + 8);
+      if (recPtr == 0) {
+        continue;
+      }
+      long fp = tbl.get(LONG_BE, base);
+      long ns = fp & newMask;
+      while (newTbl.get(LONG_BE, HEADER_BYTES + ns * SLOT_BYTES + 8) != 0) {
+        ns = (ns + 1) & newMask;
+      }
+      long nbase = HEADER_BYTES + ns * SLOT_BYTES;
+      newTbl.set(LONG_BE, nbase, fp);
+      newTbl.set(LONG_BE, nbase + 8, recPtr);
+    }
+    tblArena.close(); // free the old table; the .dat (datArena) is untouched
+    try {
+      Files.move(tmp, dir.resolve(TBL), StandardCopyOption.REPLACE_EXISTING);
+    } catch (IOException e) {
+      throw new StorageException("off-heap map grow: cannot promote " + tmp, e);
+    }
+    tbl = newTbl;
+    tblArena = newArena;
+    capacity = newCap;
+    capMask = newMask;
   }
 }
