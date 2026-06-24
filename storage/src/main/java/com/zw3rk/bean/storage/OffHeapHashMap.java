@@ -145,8 +145,24 @@ public final class OffHeapHashMap implements AutoCloseable {
     long tblBytes = HEADER_BYTES + cap * SLOT_BYTES;
     // Separate arenas: the .tbl is re-mapped (and the old mapping freed) on grow; the .dat is not.
     Arena tblArena = Arena.ofShared();
-    Arena datArena = Arena.ofShared();
     MemorySegment tbl = map(tblArena, dir.resolve(TBL), tblBytes);
+    // Version stamping: the header carries MAGIC ‖ VERSION. If a file already exists with our magic
+    // but a different version, fail loudly rather than silently misreading an older/newer on-disk
+    // layout. (A fresh/zeroed file has magic 0 and is initialised clean below.)
+    int priorMagic = tbl.get(INT_BE, 0);
+    int priorVersion = tbl.get(INT_BE, 4);
+    if (priorMagic == MAGIC && priorVersion != VERSION) {
+      tblArena.close();
+      throw new StorageException(
+          "off-heap map "
+              + dir
+              + " is format v"
+              + priorVersion
+              + " but this build writes v"
+              + VERSION
+              + " — delete and rebuild the index");
+    }
+    Arena datArena = Arena.ofShared();
     MemorySegment dat = map(datArena, dir.resolve(DAT), Math.max(DATA_BASE + 1, dataBytes));
     tbl.set(INT_BE, 0, MAGIC);
     tbl.set(INT_BE, 4, VERSION);

@@ -19,10 +19,13 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -207,5 +210,44 @@ final class OffHeapHashMapTest {
         assertArrayEquals(b("v" + i), m.get(b("k" + i)).orElseThrow(), "k" + i);
       }
     }
+  }
+
+  @Test
+  void slotTableStaysCompact(@TempDir Path dir) throws IOException {
+    // Regression guard for the #148 RCA: the slot table must stay COMPACT (16 B/slot). A bigger
+    // slot
+    // doubles the table, which pushes it past RAM sooner and turns the previously-in-RAM rehashes
+    // into DISK-bound stalls — #148's 32-byte slot caused ~30-min rehash freezes mid-fold (the
+    // rehash's read of the now-evicted old table page-faulted, and it wrote 2x the data). If you
+    // grow
+    // the slot, this fails — justify the table-memory cost (and the RAM/rehash impact) first.
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 1024, 1 << 16)) {
+      long tbl = Files.size(dir.resolve("map.tbl"));
+      // 32-byte header + capacity(1024) x SLOT_BYTES: 16 B/slot => ~16 KB; a 32-byte slot => ~32
+      // KB.
+      assertTrue(
+          tbl <= 32 + 1024L * 20,
+          "slot table is " + tbl + " B for 1024 slots — slot bloated past 16 B? (#148 regression)");
+    }
+  }
+
+  @Test
+  void detectsAVersionMismatchRatherThanMisreadingAnOldFile(@TempDir Path dir) throws IOException {
+    // The .tbl header stamps a format VERSION; opening a file with our magic but a DIFFERENT
+    // version
+    // must fail loudly, not silently misread an older/newer on-disk layout. Simulate a
+    // foreign-version
+    // file by stamping a different version, then assert create() rejects it.
+    Path mapDir = dir.resolve("m");
+    try (OffHeapHashMap m = OffHeapHashMap.create(mapDir, 64, 1 << 16)) {
+      m.put(b("k"), b("v"));
+    }
+    try (RandomAccessFile raf = new RandomAccessFile(mapDir.resolve("map.tbl").toFile(), "rw")) {
+      raf.seek(4); // the version field (the magic is the first 4 bytes)
+      raf.writeInt(99); // stamp a different format version
+    }
+    StorageException e =
+        assertThrows(StorageException.class, () -> OffHeapHashMap.create(mapDir, 64, 1 << 16));
+    assertTrue(e.getMessage().contains("format v99"), e.getMessage());
   }
 }
