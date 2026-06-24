@@ -12,15 +12,16 @@
 // watching (zero cost unwatched). The incremental poll → diff → `block`/`reorg`/`settle` broadcast
 // (B-v1, task #14) and the Last-Event-ID resume ring (task #15) layer onto the seams left here.
 
-import { buildLayout } from "./chain-model.ts";
+import { buildLayout, diffLayout } from "./chain-model.ts";
 import { chainBlocksSql, chainForksSql, settleDepthSql } from "./chain-sql.ts";
 import { query, type ClickhouseEnv } from "./clickhouse.ts";
-import type { ChainBlockRow, ForkBranchRow, ChainResponse, ChainLayout } from "./chain-types.ts";
+import type { ChainBlockRow, ForkBranchRow, ChainResponse, ChainLayout, ChainDiff } from "./chain-types.ts";
 
 const ALARM_MS = 2_000; // alarm cadence — the poll lands here in #14; the skeleton just heartbeats
 const HEARTBEAT_MS = 15_000; // SSE comment keepalive (stops intermediaries idling the connection out)
 const WINDOW_MINUTES = 30; // the recent window the hub holds (~90 blocks at ~20 s/block)
 const DEFAULT_SETTLE_DEPTH = 12; // K fallback when the network has no settle_depth event yet
+const RING_MAX = 512; // recent `update` frames retained for Last-Event-ID replay (bounded memory)
 
 /** The env the hub needs — ClickHouse creds only (a structural subset of the Worker Env). */
 export type ChainHubEnv = ClickhouseEnv;
@@ -47,6 +48,36 @@ export function emptyLayout(network: string): ChainLayout {
   return { network, blocks: [], spine: [], tip: null, minBlockNo: 0, maxBlockNo: 0 };
 }
 
+/** Did a diff carry a change worth broadcasting — a new block, a reorg, or a settle? */
+export function changed(diff: ChainDiff): boolean {
+  return (
+    diff.added.length > 0 ||
+    diff.demoted.length > 0 ||
+    diff.promoted.length > 0 ||
+    diff.settled.length > 0
+  );
+}
+
+/**
+ * Decide how to (re)start a client given the Last-Event-ID it echoed (or null on a fresh connect) and
+ * the hub's resume ring. Pure, so the resume logic is testable without the workers runtime.
+ *   - no Last-Event-ID            → cold start: send `init`.
+ *   - already current / behind but still within the ring → replay just the missed `update` frames.
+ *   - resumed past the ring (gap) → `reset` then a fresh `init` so the client rebuilds.
+ */
+export function planResume(
+  ring: ReadonlyArray<{ id: number; frame: string }>,
+  lastId: number | null,
+  seq: number,
+): { reset: boolean; replay: string[]; init: boolean } {
+  if (lastId === null) return { reset: false, replay: [], init: true };
+  const covered = lastId >= seq || (ring.length > 0 && ring[0].id <= lastId + 1);
+  if (covered) {
+    return { reset: false, replay: ring.filter((e) => e.id > lastId).map((e) => e.frame), init: false };
+  }
+  return { reset: true, replay: [], init: true };
+}
+
 // ── the Durable Object ───────────────────────────────────────────────────────────────────────────
 
 export class ChainHubDO {
@@ -55,6 +86,7 @@ export class ChainHubDO {
   private layout: ChainLayout | null = null; // the current server-side spine authority
   private settleDepth = DEFAULT_SETTLE_DEPTH;
   private lastHeartbeat = 0;
+  private readonly ring: Array<{ id: number; frame: string }> = []; // recent `update` frames (resume)
   private readonly clients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private readonly enc = new TextEncoder();
 
@@ -63,7 +95,11 @@ export class ChainHubDO {
     private readonly env: ChainHubEnv,
   ) {}
 
-  /** A client opening the SSE stream: register it, send `init`, ensure the alarm loop is running. */
+  /**
+   * A client opening the SSE stream. Register it, then RESUME (replay the `update` frames it missed,
+   * if it echoed a Last-Event-ID still covered by the ring) or COLD-START (`init`; a `reset` precedes
+   * it when the client resumed past the ring). Ensure the poll/heartbeat alarm is running.
+   */
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const net = url.searchParams.get("network");
@@ -74,9 +110,14 @@ export class ChainHubDO {
     const writer = writable.getWriter();
     this.clients.add(writer);
 
-    // Send the current snapshot as `init` immediately (lazily refreshed from ClickHouse).
-    void this.sendInit(writer);
-    // Heartbeat/poll loop (poll body lands in #14); started only while ≥1 client is connected.
+    // Resume from Last-Event-ID when the ring still covers the gap; else (re)build via init.
+    const last = req.headers.get("Last-Event-ID");
+    const lastId = last !== null && /^\d+$/.test(last) ? Number(last) : null;
+    const plan = planResume(this.ring, lastId, this.seq);
+    if (plan.reset) void this.writeTo(writer, sseFrame("reset", { reason: "gap" }));
+    for (const frame of plan.replay) void this.writeTo(writer, frame);
+    if (plan.init) void this.sendInit(writer);
+    // Poll/heartbeat loop — started only while ≥1 client is connected.
     void this.ensureAlarm();
     // Drop the client when the request is aborted (browser navigated away / connection closed).
     req.signal.addEventListener("abort", () => this.drop(writer));
@@ -92,12 +133,23 @@ export class ChainHubDO {
   }
 
   /**
-   * The alarm loop. While ≥1 client is connected: (#14 will poll ClickHouse, diff, and broadcast
-   * deltas here) — the skeleton sends a periodic heartbeat and reschedules. With zero clients the
-   * alarm simply lapses (we do not reschedule), so an unwatched hub costs nothing.
+   * The poll loop (B-v1). While ≥1 client is connected: fetch the recent window, run the server-side
+   * ChainModel, diff against the last layout, and broadcast one `update` (the new layout + the
+   * {added,demoted,promoted,settled} classification the animator plays) only when something changed.
+   * A periodic heartbeat keeps the link warm. Zero clients → the alarm lapses (zero cost unwatched).
+   * A ClickHouse blip is swallowed: keep the last layout and retry next tick.
    */
   async alarm(): Promise<void> {
     if (this.clients.size === 0) return; // nobody watching → let the alarm lapse
+    try {
+      const { layout: next, settleDepth } = await this.fetchLayout();
+      const diff = diffLayout(this.layout, next, settleDepth);
+      this.layout = next;
+      this.settleDepth = settleDepth;
+      if (changed(diff)) await this.emitUpdate(diff, next);
+    } catch {
+      /* ClickHouse hiccup — keep the last layout; retry next tick */
+    }
     const now = Date.now();
     if (now - this.lastHeartbeat >= HEARTBEAT_MS) {
       await this.broadcast(sseComment("hb"));
@@ -108,43 +160,52 @@ export class ChainHubDO {
 
   // ── internals ───────────────────────────────────────────────────────────────────────────────
 
-  /** Send the `init` snapshot to one writer — the full current layout + settle depth + seq. */
+  /** Send the `init` snapshot to one writer — the full current layout + settle depth, tagged with seq. */
   private async sendInit(writer: WritableStreamDefaultWriter<Uint8Array>): Promise<void> {
-    let layout = this.layout;
-    let depth = this.settleDepth;
-    if (!layout) {
+    if (!this.layout) {
       try {
-        await this.refresh(); // populates this.layout + this.settleDepth from ClickHouse
-        layout = this.layout;
-        depth = this.settleDepth;
+        const { layout, settleDepth } = await this.fetchLayout();
+        this.layout = layout;
+        this.settleDepth = settleDepth;
       } catch {
         // ClickHouse unreachable (e.g. local dev) → an empty init, so the stream still works.
-        layout = emptyLayout(this.network);
-        depth = DEFAULT_SETTLE_DEPTH;
+        this.layout = emptyLayout(this.network);
+        this.settleDepth = DEFAULT_SETTLE_DEPTH;
       }
     }
     await this.writeTo(
       writer,
-      sseFrame("init", { network: this.network, settleDepth: depth, layout }, this.seq),
+      sseFrame(
+        "init",
+        { network: this.network, settleDepth: this.settleDepth, layout: this.layout },
+        this.seq,
+      ),
     );
   }
 
-  /** Query the recent window and run the server-side ChainModel; updates this.layout/settleDepth. */
-  private async refresh(): Promise<ChainLayout> {
+  /** Query the recent window and run the server-side ChainModel — pure (no field mutation). */
+  private async fetchLayout(): Promise<{ layout: ChainLayout; settleDepth: number }> {
     const [blocks, forks, depthRows] = await Promise.all([
       query(this.env, chainBlocksSql(this.network, WINDOW_MINUTES)) as Promise<ChainBlockRow[]>,
       query(this.env, chainForksSql(this.network)) as Promise<ForkBranchRow[]>,
       query(this.env, settleDepthSql(this.network)) as Promise<Array<{ settle_depth: number }>>,
     ]);
-    this.settleDepth = Number(depthRows[0]?.settle_depth) || DEFAULT_SETTLE_DEPTH;
-    const resp: ChainResponse = {
-      network: this.network,
-      settle_depth: this.settleDepth,
-      blocks,
-      forks,
-    };
-    this.layout = buildLayout(resp);
-    return this.layout;
+    const settleDepth = Number(depthRows[0]?.settle_depth) || DEFAULT_SETTLE_DEPTH;
+    const resp: ChainResponse = { network: this.network, settle_depth: settleDepth, blocks, forks };
+    return { layout: buildLayout(resp), settleDepth };
+  }
+
+  /** Emit (and retain for replay) one `update` frame with a fresh sequence id, to every client. */
+  private async emitUpdate(diff: ChainDiff, layout: ChainLayout): Promise<void> {
+    const id = ++this.seq;
+    const frame = sseFrame(
+      "update",
+      { network: this.network, settleDepth: this.settleDepth, diff, layout },
+      id,
+    );
+    this.ring.push({ id, frame });
+    if (this.ring.length > RING_MAX) this.ring.shift();
+    await this.broadcast(frame);
   }
 
   /** Broadcast a frame to every connected client; a write failure drops that client. */
