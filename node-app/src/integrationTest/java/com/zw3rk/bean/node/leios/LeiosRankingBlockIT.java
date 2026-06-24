@@ -83,13 +83,13 @@ final class LeiosRankingBlockIT {
         }
         DijkstraBlock rb = DijkstraBlock.decode(blocks.get(0));
         System.out.printf(
-            "[LeiosRbIT] RB blockNo=%d slot=%d: %d tx(s), announcesEb=%s certifiesEb=%s"
+            "[LeiosRbIT] RB blockNo=%d slot=%d: %d tx(s), leiosCert=%s perasCert=%s"
                 + " bodyHashValid=%s%n",
             h.blockNo(),
             h.slot(),
             rb.transactionCount(),
-            rb.announcesEb(),
-            rb.carriesCertificate(),
+            rb.carriesLeiosCert(),
+            rb.carriesPerasCert(),
             rb.bodyHashValid());
         assertTrue(
             rb.bodyHashValid(),
