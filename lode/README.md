@@ -84,6 +84,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
 - [plan/bean-sentry-coordinator.md](plan/bean-sentry-coordinator.md) — bean-sentry-coordinator — body-dedup + R2 write broker
+- [plan/bean-sentry-deploy-handoff.md](plan/bean-sentry-deploy-handoff.md) — bean-sentry — deploy-agent handoff
 - [plan/bean-sentry-deploy.md](plan/bean-sentry-deploy.md) — bean-sentry — full deploy to-do
 - [plan/bean-sentry-design.md](plan/bean-sentry-design.md) — bean-sentry — lightweight Cardano network-capture agent
 - [plan/bean-sentry-enrichment-design.md](plan/bean-sentry-enrichment-design.md) — bean-sentry — deep enrichment (Milestone III)
