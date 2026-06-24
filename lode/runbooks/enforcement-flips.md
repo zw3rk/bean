@@ -110,14 +110,35 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
 - **Default-on:** flip phase-1 enforce default after the carve-outs are closed and the soak is clean.
 
 ### 2.3 Phase-2 (HE-C4 → HE-C5 → HE-C6)
-- **Eval tails (HE-C4):** with HE-C1/C2/C3 in, re-soak from a fresh minimal Mithril snapshot with
-  `BEAN_PHASE2_CAPTURE` and drive the documented `Encountered error term` / `HEAD_LIST` /
-  memory-budget tails to **0** (forensics: [phase2-divergence-forensics.md](phase2-divergence-forensics.md)).
-- **From-genesis differential (HE-C5):** recompute `is_valid` over a large window (from genesis on
-  testnet; sampled on mainnet) and match the chain's flag **both directions** — 0 mismatches. This
-  is the gate that lets bean stop trusting `is_valid`.
-- **Block-path enforce (HE-C6):** only after C5 is green, wire the recompute-and-reject and flip its
-  (separate) default. The mempool stays enforcing throughout.
+- **Eval tails (HE-C4) — DISCHARGED OFFLINE (synthesize-first, per §0.1).** The tails the live
+  preprod soak surfaced (`Encountered error term` ≈10010× = the V3-SPEND *datum* class;
+  `HEAD_LIST` = the *multi-mint* class; the memory-budget false-exhaust = serialiseData / a
+  context shape) were each root-caused, fixed, and locked by **offline oracles** rather than a
+  re-soak: `onchain-diff` (CEK eval + budget byte-exact vs canonical `uplc` on ~150 real
+  scripts), `TranslationGoldenTest` (ScriptContext byte-exact per-field on 100 real Conway txs —
+  the datum mechanism), `Phase2RejectCorpusTest` (the reject direction), and 10 per-class
+  regressions. All green on master 2026-06-24. (`BEAN_PHASE2_CAPTURE` from a fresh snapshot
+  remains the *live* fallback for any class an oracle can't reach.)
+- **is_valid aggregate (HE-C5) — the live residue.** Recompute `is_valid` over real contiguous
+  traffic and match the chain's flag **both directions** (0 mismatches) — the gate that lets bean
+  stop trusting `is_valid`. Two synthesizable forms, both disqualified on current local data:
+  - **From-genesis** is a **false oracle** — bean hardcodes the variant-E/PV11 cost model
+    (`SnapshotLoader` skips deployed `cost_models`), so budget-sensitive scripts on the older PVs
+    a from-genesis replay traverses falsely diverge. Use it ONLY restricted to error-term
+    classes, or first add per-PV cost-model loading.
+  - **Windowed** (a fresh snapshot + a settled forward window; single current-PV cost model) is
+    the clean form. Harness: `make corpus-export FROM_SNAPSHOT=<dir> IMMUTABLE=<store> COUNT=N
+    OUT=<corpus>` then `make bench-replay SNAPSHOT_DIR=<dir> CORPUS=<corpus> BENCH_VALIDATE=monitor`
+    and grep `⚠ block phase-2 divergence`. **Requires an aligned snapshot+immutable**
+    (`--from-snapshot` fails loudly otherwise); bean's own snapshots sit at the follow tip ahead
+    of any settled window, so an aligned pair comes only from a live bean follow that settles past
+    its snapshot — reserve that live run.
+- **Block-path enforce (HE-C6) — OPT-IN, gated on C5.** `-Dcardano.bean.phase2.enforce`
+  (default-off; `FullNodeMain` → `BlockValidator.setPhase2Enforce`) makes a recompute-vs-`is_valid`
+  disagreement reject the block. It stays **default-off** — unlike header/phase-1 (default-on,
+  fully synthesizable accept-side) — until the windowed is_valid aggregate is green, because a
+  wrong block-path phase-2 enforce **forks** the node. The **mempool enforces phase-2 throughout**
+  (admission — a mempool reject can't fork), so opt-in block enforce is the safe posture, not a gap.
 
 ---
 

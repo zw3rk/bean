@@ -451,14 +451,22 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       (`ConwayTx.java:342` no longer skipped); language views; **bit-exact** CPU/mem budget
       accounting (kills the ~7× memory false-exhaust). *Acceptance:* budget matches the node on a
       corpus + the conformance goldens. (deps: HE-C2; **L**)
-- [ ] **HE-C4** — close the eval tails (`HEAD_LIST` ~98×, etc.) to 0 on a fresh post-fix soak.
-      *Acceptance:* tails = 0. (deps: HE-C1, HE-C2, HE-C3; **M**, infra)
-      **→ GATED: live re-soak on the post-`af0a6c22` build (datum fix landed; soak node predates it); residual `HEAD_LIST`/memory-budget tails. Likely a concurrent M5 session's workstream.**
-- [ ] **HE-C5** — from-genesis / broad-history differential: recompute `is_valid` for a large window
-      (from genesis on testnet; sampled on mainnet) and match the chain's flag **exactly both
-      directions** (0 mismatches). *Acceptance:* 0 mismatches over the window. (deps: HE-C4; **XL**,
-      infra)
-      **→ GATED: deps HE-C4 (the phase-2 eval long pole). The offline-replay method exists (bench-replay / on-chain differential).**
+- [x] **HE-C4** — eval tails closed, **discharged OFFLINE** (2026-06-24, synthesize-first). The
+      live classes were each root-caused + locked by offline oracles, not a re-soak: ≈10010×
+      `Encountered error term` = the V3-SPEND datum bug (`af0a6c22` + `TranslationGoldenTest` byte-exact
+      on 100 real Conway txs); `HEAD_LIST` = the multi-mint class (`Regression_phase2_multi_mint_script_pairing`);
+      the memory-budget false-exhaust = serialiseData / context shape (`onchain-diff` budgetMismatch=0
+      + `Regression_serialiseData_canonical_cbor`). *Acceptance met:* onchain-diff +
+      TranslationGoldenTest + Phase2RejectCorpusTest all green on master. (deps: HE-C1, HE-C2, HE-C3)
+- [ ] **HE-C5** — the contiguous-traffic `is_valid` aggregate — **the live residue.** Two
+      synthesizable forms, both disqualified on current local data: **from-genesis is a false oracle**
+      (bean hardcodes the PV11 cost model; older-PV budget scripts falsely diverge — needs per-PV
+      cost-model loading or error-term-only restriction); **windowed** (fresh snapshot + settled
+      forward window, single current-PV model) is clean, and the reproducible harness exists
+      (`corpus-export --from-snapshot` → `bench-replay BENCH_VALIDATE=monitor`), but **no local
+      snapshot/immutable pair aligns** (bean's snapshots sit at the follow tip, ahead of any settled
+      window). *Acceptance:* 0 mismatches both directions over an aligned window. (deps: HE-C4; **XL**, infra)
+      **→ GATED: needs an aligned fresh-snapshot + settled-forward-window from a live bean follow (the residue), OR per-PV cost-model loading. Harness ready — `make corpus-export FROM_SNAPSHOT=…` then `make bench-replay … BENCH_VALIDATE=monitor`.**
 - [x] **HE-C6** — add the block-path phase-2 enforce (recompute → **reject on `is_valid`
       mismatch**); remove the trust at `BlockValidator.java:202,220` + the `LedgerValidator`
       apply-as-invalid decision; default-off until HE-C1..C5 green; mempool stays enforcing.

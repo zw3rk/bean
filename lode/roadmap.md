@@ -462,14 +462,42 @@ else null) is byte-faithful to `getBabbageSpendingDatum`. The **live soak
 (`b93684497`, 07:43) predates the fix (`af0a6c22`, 09:01)** — that is why its log still
 shows ≈10010×.
 
-- **Remaining:** re-soak on the post-`af0a6c22` build to confirm ≈10010× → ~0 (the live
-  proof; the soak node must be redeployed — it predates the fix). Then the small tails:
-  `HEAD_LIST` (≈98×) and the memory-budget precision false-exhaust (≈7×). Only then can
-  phase-2 be enforced live.
+- **Mechanisms discharged OFFLINE (2026-06-24, HE-C4).** The §9.2 gate's *mechanisms* are
+  now confirmed on master by three green offline oracles + the per-class regressions — the
+  synthesize-first discharge of "≈10010× → ~0 + tails → 0":
+  - **onchain-diff** — CEK eval byte-exact + budget-exact vs canonical `uplc` on ~150 real
+    on-chain scripts (`bothOk`, `budgetMismatch=0`; the only residue is PluC's own
+    C-recursion limit, where bean matches canonical `uplc`).
+  - **`TranslationGoldenTest`** — bean's ScriptContext is byte-exact per-field against
+    cardano-ledger's translation golden on **100 real Conway txs** (the regression gate that
+    pins the ≈10010× *datum* mechanism, plus V1/V2 TxId wrapping, B-stage fields).
+  - **`Phase2RejectCorpusTest`** — the is_valid=false (reject) direction.
+  - 10 per-class regressions: datum (`af0a6c22`), multi-mint (the `HEAD_LIST`-on-MINT class),
+    serialiseData canonical CBOR, V1/V2 TxId, validRange slot→POSIX, ref-script resolution.
+- **Remaining = the contiguous-traffic AGGREGATE (HE-C5) — the live residue.** Two
+  synthesizable forms of the is_valid aggregate, both disqualified on current local data:
+  (1) **from-genesis** is a *false oracle* — bean hardcodes the variant-E/PV11 cost model
+  (`SnapshotLoader` skips deployed `cost_models`), so budget-sensitive scripts on the older
+  PVs a from-genesis replay traverses falsely diverge (and the deep-catch-up flood, forensics
+  step-6 trap, applies); (2) **windowed** (a fresh snapshot + a settled forward window, single
+  current-PV cost model) is the clean form — the reproducible harness exists
+  (`corpus-export --from-snapshot` → `bench-replay BENCH_VALIDATE=monitor`, driving the
+  production `BlockValidator.phase2Divergences` is_valid path), but **none of the local bean
+  ledger snapshots align with the local immutables** (their chain points aren't in the
+  from-genesis stores; bean's snapshots also sit at the follow tip ahead of any settled forward
+  window). So a windowed aggregate needs an aligned fresh-snapshot + settled-forward-window,
+  which only a live bean follow produces — the non-synthesizable residue (same shape as the
+  header live residue). Unblocks default-on: an aligned fresh Plutus-heavy snapshot, **or**
+  per-PV cost-model loading enabling a from-genesis error-term differential.
+- **Enforce posture (HE-C6): block-path phase-2 enforce stays OPT-IN** (`-Dcardano.bean
+  .phase2.enforce`, default-off; `FullNodeMain`), unlike header+phase-1 (flipped default-on,
+  whose accept-side is fully synthesizable from settled data). The **mempool already enforces
+  phase-2** (admission — the safe layer; a mempool reject can't fork the chain, a wrong
+  block-path enforce can). Gate to default-on = a clean windowed is_valid aggregate.
 - **Refs:** `af0a6c22`; upstream `Cardano.Ledger.Babbage.UTxO.getBabbageSpendingDatum`
   + `Cardano.Ledger.Conway.UTxO` (`getSpendingDatum = getBabbageSpendingDatum`);
-  `lode/runbooks/phase2-divergence-forensics.md`; capture + ctxdump inputs in
-  `artifacts/phase2-capture/`.
+  `lode/runbooks/phase2-divergence-forensics.md`;
+  `lode/reports/2026-06-24-phase2-finish-offline-oracles.md`.
 
 ### 9.3 (tracked elsewhere) `--producer` G1c rewards
 
