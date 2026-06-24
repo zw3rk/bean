@@ -144,26 +144,24 @@ test("a malicious network is rejected (injection guard via validateNetwork)", ()
 /** A fake env (any shape) — the stub `query` ignores it; we just need the type to satisfy fetchPanels. */
 const ENV = { CLICKHOUSE_URL: "x", CLICKHOUSE_USER: "x", CLICKHOUSE_PASSWORD: "x" };
 
-test("fetchPanels is exported and returns the full keyed bundle", async () => {
+test("fetchPanels returns only the kept panels (waterfall/forks/fork-tree retired)", async () => {
   assert.equal(typeof fetchPanels, "function");
-  // Stub the network: every query returns an empty array. The propagation head row is then empty, so
-  // the dependent per-sensor query is skipped and propagation falls back to the no-data shape.
+  // Stub the network: every query returns an empty array.
   const origFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } });
   try {
     const bundle = await fetchPanels(ENV);
-    for (const key of [
-      "networks", "diffusion", "validation", "pools", "sensors",
-      "forks", "propagation", "doubleSpends", "forkTree", "txValidation",
-    ]) {
+    for (const key of ["networks", "diffusion", "validation", "pools", "sensors", "doubleSpends", "txValidation"]) {
       assert.ok(key in bundle, `bundle has key ${key}`);
+    }
+    // The retired panels' data must NOT be fetched anymore (the SPA no longer renders them).
+    for (const gone of ["propagation", "forks", "forkTree"]) {
+      assert.ok(!(gone in bundle), `bundle no longer carries ${gone}`);
     }
     // txValidation is the two-query {summary, rejects} shape.
     const tv = bundle.txValidation as { summary: unknown; rejects: unknown };
     assert.ok("summary" in tv && "rejects" in tv, "txValidation = {summary, rejects}");
-    // No recent multi-sensor block → the no-data propagation fallback.
-    assert.deepEqual(bundle.propagation, { block_hash: null, network: null, sensors: [] });
   } finally {
     globalThis.fetch = origFetch;
   }

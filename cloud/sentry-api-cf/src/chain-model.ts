@@ -160,6 +160,9 @@ function betterTip(a: ChainBlockRow, b: ChainBlockRow, winnerTips: Set<string>):
 function buildRoleIndex(forks: ForkBranchRow[]): Map<string, PlacedRole> {
   const m = new Map<string, PlacedRole>();
   for (const f of forks) {
+    // The branch TIP is always known (cheap column) — colour it even when block_hashes was dropped,
+    // so an orphaned strand's tip still shows as 'loser' (red) in the hero. Tips take precedence.
+    if (f.branch_tip) m.set(f.branch_tip, f.role);
     for (const h of f.block_hashes ?? []) {
       if (!m.has(h)) m.set(h, f.role);
     }

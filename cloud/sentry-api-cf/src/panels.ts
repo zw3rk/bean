@@ -189,52 +189,27 @@ export function txValidationRejectsSql(net?: string): string {
 /**
  * Run every aggregate-panel query in parallel and return one bundle keyed by panel name — the exact
  * shape the SPA's `renderPanels` consumes (and the DO emits over the `panels` SSE event). `network`
- * scopes every panel except the global `networks` overview; the streaming hub always passes its own
- * network so each query stays small (and finishes inside the ClickHouse timeout).
+ * scopes every panel except the global `networks` overview (which drives the selector); the streaming
+ * hub always passes its own network so each query stays small (and finishes inside the timeout).
  *
- * Propagation is special: its sensor offsets depend on the recent-block query's result, so we await
- * that first, validate `block_hash`/`t0` (same regexes as worker.ts; an empty/garbled head row yields
- * the no-data shape), then issue the dependent query.
+ * Only the panels the SPA still renders are fetched. The propagation waterfall, the recent-fork feed,
+ * and the fork-tree panels were retired (fork activity now lives in the hero chain's strands), so their
+ * queries are no longer run here — the `forksSql`/`forkTreeSql`/`propagation*Sql` builders remain for
+ * the standalone REST routes (worker.ts). `doubleSpends` stays: the diffusion headline shows the
+ * adversarial double-spend count.
  */
 export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise<Record<string, unknown>> {
-  const [
-    networks,
-    diffusion,
-    validation,
-    pools,
-    sensors,
-    forks,
-    doubleSpends,
-    forkTree,
-    txSummary,
-    txRejects,
-    propRecent,
-  ] = await Promise.all([
-    query(env, networksSql()),
-    query(env, diffusionSql(network)),
-    query(env, validationSql(network)),
-    query(env, poolsSql(network)),
-    query(env, sensorsSql(network)),
-    query(env, forksSql(network)),
-    query(env, doubleSpendsSql(network)),
-    query(env, forkTreeSql(network)),
-    query(env, txValidationSummarySql(network)),
-    query(env, txValidationRejectsSql(network)),
-    query(env, propagationRecentSql(network)) as Promise<
-      Array<{ block_hash: string; network: string; t0: string }>
-    >,
-  ]);
-
-  // Propagation: the per-sensor waterfall depends on the head row (mirrors worker.ts's two-step).
-  const r = propRecent[0];
-  let propagation: unknown;
-  if (!r || !/^[0-9a-f]{64}$/.test(r.block_hash) || !/^\d+$/.test(r.t0)) {
-    propagation = { block_hash: null, network: null, sensors: [] };
-  } else {
-    const propSensors = await query(env, propagationSensorsSql(r.block_hash, r.t0, network));
-    // Scoped queries omit `any(network)` (see propagationRecentSql), so fall back to the param.
-    propagation = { block_hash: r.block_hash, network: r.network ?? network ?? null, sensors: propSensors };
-  }
+  const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects] =
+    await Promise.all([
+      query(env, networksSql()),
+      query(env, diffusionSql(network)),
+      query(env, validationSql(network)),
+      query(env, poolsSql(network)),
+      query(env, sensorsSql(network)),
+      query(env, doubleSpendsSql(network)),
+      query(env, txValidationSummarySql(network)),
+      query(env, txValidationRejectsSql(network)),
+    ]);
 
   return {
     networks,
@@ -242,10 +217,7 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
     validation,
     pools,
     sensors,
-    forks,
-    propagation,
     doubleSpends,
-    forkTree,
     txValidation: { summary: txSummary, rejects: txRejects },
   };
 }
