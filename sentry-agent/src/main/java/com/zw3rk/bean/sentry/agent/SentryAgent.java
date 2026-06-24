@@ -147,8 +147,14 @@ public final class SentryAgent implements AutoCloseable {
     GeoResolver geoResolver = BundledGeoResolver.load();
     List<FollowGroup> gs = new ArrayList<>();
     for (SentryConfig.NetworkUnit unit : config.networks()) {
+      // Seed the pool with EVERY resolved address of each seed, not just one per name. A mainnet
+      // backbone DNS name resolves to many relay IPs (~29 across the 3 backbones); dialing the name
+      // alone uses one, so the pool would start at one candidate per name and depend entirely on
+      // PeerSharing to find the rest — which mainnet backbones share unreliably (some regions saw
+      // mainnet pool==seeds, i.e. nothing discovered, while preview/preprod expanded fine).
+      List<PeerAddress> seeds = expandSeeds(unit.peers());
       PeerPool pool = new PeerPool(Math.max(1024, unit.targetPeers() * 64));
-      pool.seed(unit.peers());
+      pool.seed(seeds);
       // per-network seen-caches (a txid on preview ≠ preprod) — small: the fleet bloom does the
       // real
       // dedup, so this is just a short-window re-fetch guard (~72 B/entry). Shared with inbound
@@ -202,7 +208,7 @@ public final class SentryAgent implements AutoCloseable {
           config.outboundPeerselection()
               ? new PeerSelectionOutbound(
                   unit.network(),
-                  unit.peers(),
+                  seeds,
                   unit.targetPeers(),
                   config.connectTimeoutMillis(),
                   (int) config.readTimeoutMillis(),
@@ -238,6 +244,42 @@ public final class SentryAgent implements AutoCloseable {
     addAdvertised(out, config.advertiseV4(), unit.inboundPort());
     addAdvertised(out, config.advertiseV6(), unit.inboundPort());
     return out;
+  }
+
+  /** Resolves a host to its addresses — {@link java.net.InetAddress#getAllByName} in production. */
+  @FunctionalInterface
+  interface HostResolver {
+    java.net.InetAddress[] resolve(String host) throws java.net.UnknownHostException;
+  }
+
+  /**
+   * Expand each seed to ALL its resolved addresses (deduped, ports preserved). A seed is usually a
+   * DNS name (e.g. a mainnet backbone) that resolves to many relay IPs; seeding only the name
+   * leaves the pool at one candidate per name and wholly dependent on PeerSharing — which mainnet
+   * backbones share unreliably. An IP literal resolves to just itself. A seed that fails to resolve
+   * is kept verbatim (the dialer will retry resolution), so this never drops a configured seed.
+   */
+  static List<PeerAddress> expandSeeds(List<PeerAddress> seeds) {
+    return expandSeeds(seeds, java.net.InetAddress::getAllByName);
+  }
+
+  static List<PeerAddress> expandSeeds(List<PeerAddress> seeds, HostResolver resolver) {
+    java.util.LinkedHashSet<PeerAddress> out = new java.util.LinkedHashSet<>();
+    for (PeerAddress seed : seeds) {
+      try {
+        java.net.InetAddress[] addrs = resolver.resolve(seed.host());
+        if (addrs.length == 0) {
+          out.add(seed);
+          continue;
+        }
+        for (java.net.InetAddress a : addrs) {
+          out.add(new PeerAddress(a.getHostAddress(), seed.port()));
+        }
+      } catch (java.net.UnknownHostException e) {
+        out.add(seed); // keep the raw seed; resolution is retried at dial time
+      }
+    }
+    return List.copyOf(out);
   }
 
   private static void addAdvertised(
