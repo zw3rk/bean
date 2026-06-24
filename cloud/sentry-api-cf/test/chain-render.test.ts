@@ -194,6 +194,17 @@ test("the under-block label is the SLANTED block number, inside the <g> so it an
   assert.match(g![1], />4413207<\/text>/); // the label is the block number, not the pool hash
 });
 
+test("a pool ticker is drawn ABOVE a block when tickerOf resolves its pool (else nothing)", () => {
+  const named = renderChainSvg(layout([placed("h1", "h0", 5, { pool: "POOLX" })]), {
+    tickerOf: (p) => (p === "POOLX" ? "BEAN" : ""),
+  });
+  const g = named.match(/<g data-hash="h1"[^>]*>(.*?)<\/g>/);
+  assert.ok(g, "block <g> present");
+  assert.match(g![1], />BEAN<\/text>/); // ticker label present, inside the <g> (animates with the node)
+  const bare = renderChainSvg(layout([placed("h2", "h0", 6, { pool: "POOLY" })]), { tickerOf: () => "" });
+  assert.ok(!/BEAN/.test(bare), "no ticker label when tickerOf returns empty");
+});
+
 // ── pure helper unit tests ───────────────────────────────────────────────────────────────────────
 
 test("blockX places newest on the right (monotonic in blockNo)", () => {

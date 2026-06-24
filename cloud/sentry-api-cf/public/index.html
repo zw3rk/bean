@@ -42,6 +42,8 @@
       .chip .c { opacity:.65; font-variant-numeric:tabular-nums; margin-left:5px; }
       #hero .chain-status { margin-left:auto; color:var(--dim); font-size:12px; }
       #hero .chain-status.err { color:var(--bad); }
+      #forkstat { color:var(--dim); font-size:12px; white-space:nowrap; }
+      #forkstat.has { color:var(--warn); }
       /* The chain renders at NATURAL width (bigger blocks) and scrolls horizontally; a fixed height
          scales it to fill the hero, and chain-stream.js auto-scrolls to the newest (rightmost) block. */
       #chain { overflow-x:auto; overflow-y:hidden; min-height:300px; }
@@ -108,6 +110,7 @@
       <div class="herobar">
         <h2>live chain<span class="hint">spine ·──·──· · forks ↑↓ · newest → · click a block for details</span></h2>
         <div id="netsel"></div>
+        <span id="forkstat" title="orphaned (losing) block tips seen in roughly the last day — forks are rare on a healthy chain, so most of the time the chain is a single spine"></span>
         <span class="chain-status" id="chain-status">connecting…</span>
       </div>
       <div id="chain"><span class="l">connecting…</span></div>
@@ -222,6 +225,11 @@
           return `<div class="dot" style="left:${x}%;top:${y}%;width:${sz}px;height:${sz}px"></div><div class="lbl" style="left:${x}%;top:${y}%">${s.sensor_id}</div>`;
         }).join("") || `<span class="l" style="padding:12px;display:inline-block">no sensors</span>`;
 
+        // forks indicator: orphaned (loser) tips in ~the last day — usually 0, which is the point.
+        const fc = (data.forkCount && data.forkCount[0] && Number(data.forkCount[0].forks)) || 0;
+        const fsEl = document.getElementById("forkstat");
+        if (fsEl) { fsEl.textContent = "⑂ " + fc + " orphan" + (fc === 1 ? "" : "s") + " · 24h"; fsEl.classList.toggle("has", fc > 0); }
+
         document.getElementById("dot").classList.remove("err");
         document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
       }
@@ -269,7 +277,9 @@
       function connect() {
         handle = connectChainStream(API, net, chainEl, {
           onStatus(s, err) { statusEl.textContent = net + " · " + s; statusEl.classList.toggle("err", !!err); },
-          onPanels(bundle) { renderNetsel(bundle.networks); window.renderPanels(bundle); },
+          // renderPanels populates window.__poolBy; rerender so pool tickers appear above blocks at once.
+          onPanels(bundle) { renderNetsel(bundle.networks); window.renderPanels(bundle); if (handle) handle.rerender(); },
+          tickerOf: (pool) => ((window.__poolBy && window.__poolBy.get(pool)) || {}).ticker || "",
         });
       }
 

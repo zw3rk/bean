@@ -184,6 +184,19 @@ export function txValidationRejectsSql(net?: string): string {
   );
 }
 
+/**
+ * Count of distinct ORPHANED (loser) branch tips within roughly the last day (~86 400 slots) — the
+ * "forks are rare" stat for the hero. No block_hashes read (just the keys), so it stays fast.
+ */
+export function forkCountSql(net?: string): string {
+  const inner = net ? ` WHERE network = '${validateNetwork(net)}'` : "";
+  return (
+    `SELECT uniqExact(branch_tip) AS forks FROM sentry.fork_branch ` +
+    `WHERE role = 'loser'${netClause(net, "AND")} ` +
+    `AND tip_slot > (SELECT max(tip_slot) FROM sentry.fork_branch${inner}) - 86400`
+  );
+}
+
 // ── the parallel bundle fetch ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -199,7 +212,7 @@ export function txValidationRejectsSql(net?: string): string {
  * adversarial double-spend count.
  */
 export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise<Record<string, unknown>> {
-  const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects] =
+  const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects, forkCount] =
     await Promise.all([
       query(env, networksSql()),
       query(env, diffusionSql(network)),
@@ -209,6 +222,7 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
       query(env, doubleSpendsSql(network)),
       query(env, txValidationSummarySql(network)),
       query(env, txValidationRejectsSql(network)),
+      query(env, forkCountSql(network)),
     ]);
 
   return {
@@ -219,5 +233,6 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
     sensors,
     doubleSpends,
     txValidation: { summary: txSummary, rejects: txRejects },
+    forkCount, // [{ forks }] — distinct orphaned tips in ~the last day (the hero "forks are rare" stat)
   };
 }

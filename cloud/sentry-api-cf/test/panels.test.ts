@@ -14,6 +14,7 @@ import {
   diffusionSql,
   doubleSpendsSql,
   fetchPanels,
+  forkCountSql,
   forksSql,
   forkTreeSql,
   networksSql,
@@ -76,6 +77,14 @@ test("forkTreeSql collapses competing branches per (anchor, role) from fork_bran
   assert.match(sql, /FROM sentry\.fork_branch/);
   assert.match(sql, /HAVING uniqExactIf\(branch_tip, role = 'loser'\) >= 1/);
   assert.match(sql, /GROUP BY network, fork_anchor, role/);
+});
+
+test("forkCountSql counts distinct loser branch tips, recent + (when scoped) network-filtered", () => {
+  const sql = forkCountSql("preview");
+  assert.match(sql, /uniqExact\(branch_tip\) AS forks/);
+  assert.match(sql, /role = 'loser'/);
+  assert.match(sql, /AND network = 'preview'/);
+  assert.ok(!sql.includes("block_hashes"), "stays cheap — no block_hashes read");
 });
 
 test("doubleSpendsSql splits fork-contention vs adversarial over tx_double_spend", () => {
@@ -152,7 +161,7 @@ test("fetchPanels returns only the kept panels (waterfall/forks/fork-tree retire
     new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } });
   try {
     const bundle = await fetchPanels(ENV);
-    for (const key of ["networks", "diffusion", "validation", "pools", "sensors", "doubleSpends", "txValidation"]) {
+    for (const key of ["networks", "diffusion", "validation", "pools", "sensors", "doubleSpends", "txValidation", "forkCount"]) {
       assert.ok(key in bundle, `bundle has key ${key}`);
     }
     // The retired panels' data must NOT be fetched anymore (the SPA no longer renders them).

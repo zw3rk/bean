@@ -112,6 +112,9 @@ function esc(s) {
  */
 export function renderChainSvg(layout, opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
+  // Optional pool→ticker accessor (the SPA enriches issuer-vkey-hash → ticker from the pools bundle).
+  // When it returns a non-empty string for a block's pool, the ticker is drawn ABOVE that block.
+  const tickerOf = typeof opts.tickerOf === "function" ? opts.tickerOf : null;
 
   // Defensive: an absent/empty layout must render a harmless placeholder, never crash. This is the
   // path the embedded demo / a late SSE join hits before any block has arrived.
@@ -216,6 +219,14 @@ export function renderChainSvg(layout, opts = {}) {
       `transform="rotate(-40 ${cx.toFixed(1)} ${labelY.toFixed(1)})" fill="var(--dim)" ` +
       `font-family="ui-monospace,Menlo,monospace" font-size="11">${esc(b.blockNo)}</text>`;
 
+    // The maker's ticker ABOVE the block, for blocks whose pool we can name (else nothing — the issuer
+    // hash is in the tooltip / click detail). Inside the <g> so it slides with the node during a FLIP.
+    const ticker = tickerOf ? tickerOf(b.pool) : "";
+    const tickerLabel = ticker
+      ? `<text x="${cx.toFixed(1)}" y="${(ry - 9).toFixed(1)}" text-anchor="middle" fill="var(--accent)" ` +
+        `font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="600">${esc(ticker)}</text>`
+      : "";
+
     // The node. <title> is a child element (SVG native tooltip). data-* carry identity (ADR-0026 deltas
     // address blocks by hash) AND the facts the click-to-expand detail reads without another fetch.
     nodeParts.push(
@@ -225,6 +236,7 @@ export function renderChainSvg(layout, opts = {}) {
         `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" ` +
         `width="${cfg.nodeW}" height="${cfg.nodeH}" rx="3" ` +
         `fill="${fill}" />` +
+        tickerLabel +
         label +
         `<title>${esc(title)}</title>` +
         `</g>`,
