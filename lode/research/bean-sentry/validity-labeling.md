@@ -59,9 +59,12 @@ live UTxO + protocol params**, not the self-built window. Scoped here into order
 > - Surface (#89) — `GET /v1/tx-validation` (sentry-api-cf) + observatory panel + a cron that posts
 >   each new reject to Telegram.
 >
-> **Remaining: the runnable service** — `DryRunValidatorMain` assembling these per network (bootstrap
-> + winning-chain follow to evolve the UTxO + feed→validate→write) and its deploy wiring. Tracked
-> separately; the components above are library-complete and unit-tested.
+> **Remaining work** is analyzed in detail in
+> [dry-run-validator-remaining.md](dry-run-validator-remaining.md): the headline gaps are
+> `BlockEvolveFeed` winning-chain ordering + rollback (§1) and running the real accept-side soak (§2);
+> then pparams currency, phase-1 DELEG/GOV completeness, deployment/durability, signal quality, and
+> the snapshot-bootstrap tech-debt. `DryRunValidatorMain` assembles the (library-complete, unit-tested)
+> components; the residual is fork-correctness + production hardening.
 
 ### Architecture
 

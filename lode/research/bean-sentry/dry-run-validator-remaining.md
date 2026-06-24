@@ -1,0 +1,95 @@
+---
+type: Research
+title: "bean-sentry deep dry-run validator — remaining work (post-integration analysis)"
+---
+
+# Deep dry-run validator — remaining work
+
+The `sentry-validator` module ([ADR-0024](../../decisions/0024-sentry-dry-run-validator.md);
+[validity-labeling.md](validity-labeling.md)) is **library-complete, tested, and runnable**
+(`LiveLedgerState`, `SnapshotUtxoScan`, `CapturedTxFeed`, `DryRunValidator` phase-1+2, `VerdictWriter`,
+`OracleReplay`, `BlockEvolveFeed`, `DryRunValidatorMain`; surface = `/v1/tx-validation` + observatory
+panel + Telegram reject cron). This note records what stands between that and **trustworthy live
+verdicts**, in priority order, each with the concrete fix path and the evidence behind it. The two
+items that gate "trust the live verdicts" are **§1 (fork-correctness)** and **§2 (run the real accept
+soak)**; §3–§7 are production hardening.
+
+## 1 — `BlockEvolveFeed`: capture-order apply + no rollback (headline correctness gap)
+
+`BlockEvolveFeed.evolveOnce` advances the UTxO by applying `block_body_seen` bodies in **capture
+order**, with an **in-memory offset**, and **no reorg handling**. Three deficiencies:
+
+- **Not winning-chain order.** The captured stream interleaves the eventual loser and winner of a
+  fork; applying a loser block spends outputs consensus later orphans, diverging the UTxO from the
+  node. The winner set already exists — the forktracker's `BlockDag` / `sentry.fork_branch`
+  (role=winner|loser). The feed should drive off the **winner branch in consensus order** and skip
+  losers, not capture order.
+- **No rollback.** When an applied block becomes a fork-loser, its effects must be undone.
+  `LiveLedgerState` has no `rollbackTo`; `LsmUtxoStore` exposes only the `removeUnflushed` *primitive*
+  ("the raw undo a rollback needs"), not orchestration. Today the only correction is a full
+  re-bootstrap. Needs a bounded (k-deep) undo journal + `LiveLedgerState.rollbackTo(point)`, mirroring
+  node-app's `SnapshotUtxo` / `ReorgCoordinator`.
+- **Volatile-tip verdicts.** Applying to the latest block (not the k-settled tip) means a verdict can
+  be relative to a tip that later reorgs. Defensible under "at this tip", but ideally validate against
+  the settled (≥k) tip so verdicts do not flip.
+
+The current feed is correct on a clean chain (the common case) and gated by §2's oracle, but
+**fork-correctness is unimplemented**.
+
+## 2 — The accept-side gate has not been *run* on real data
+
+`OracleReplay` is built and CI-tests its mechanics (real accept via bootstrap txs, reject-detection,
+intra-block interleaving). The actual gate — replay a **real snapshot + a real settled-block range**
+and assert `rejected == 0` — needs a snapshot + ImmutableDB on a box and has not executed. Until it
+runs, the accept side is **unproven on real Conway txs** (real witnesses, real value/asset
+conservation, real scripts). This is the synthesize-soaks deliverable.
+
+## 3 — Protocol-parameter currency (two holes)
+
+- **Cost models dropped at bootstrap.** `SnapshotLoader.loadProtocolParams` skips field 15 (`//
+  skipValue // 15 costModels`) and `ProtocolParams` has no cost-model field, so phase-2 (#75)
+  evaluates under bean's built-in cost model, not the live on-chain one. The pass/fail verdict is
+  usually cost-model-independent, but the **budget-overrun boundary** can diverge from the node. Fix:
+  load the snapshot's cost models into the phase-2 context.
+- **No HF / governance tracking.** Pparams are pinned at the snapshot; an enacted `ParameterChange`
+  or a hard fork is not reflected → stale-param verdicts after a change. Fix: track enacted governance
+  (bean-index's `LedgerProjection` already folds it) and re-pin at the boundary.
+
+## 4 — Phase-1 is UTXO + UTXOW + value + fee + network (no DELEG/GOV)
+
+`DryRunValidator` sets no `CertState`, so checks needing registered-pool / stake / DRep state
+(certificate deposit/refund correctness, deregistration validity, vote eligibility) are deferred.
+Verdicts are sound for the implemented rules; full fidelity needs a `CertState` fed from a ledger
+projection.
+
+## 5 — Deployment + durability (`DryRunValidatorMain` built, not deployed)
+
+- No nix service / systemd unit, no per-network snapshot provisioning on the idx box, no
+  `sentry-validated` dir wired into the deploy `load.sh` cadence.
+- **Restart = full re-bootstrap + re-apply** (in-memory offset; `SnapshotUtxoScan` rebuilds the LSM).
+  Durable resume = reopen the persisted LSM (`LsmUtxoStore.open`) + a persisted block offset.
+- **Verdict load is still batch.** Events got the real-time `ClickHouseSink`; `tx_validation_result`
+  / `block_validation_result` still go JSONL → `load.sh`. A direct verdict→ClickHouse sink closes the
+  lag.
+
+## 6 — Signal quality: transient vs genuine rejects
+
+Each captured tx is validated **once** (`CapturedTxFeed` marks it processed). A reject because the
+UTxO is merely *behind* the tx ("input not found" during catch-up) is indistinguishable in the row
+from a genuinely-invalid tx — yet only the latter is the marquee finding. Fix: re-validate recent
+rejects as the tip advances, or defer validation until the tip passes the tx's expected inclusion
+slot.
+
+## 7 — Tech-debt: snapshot bootstrap+evolve exists three ways
+
+node-app (`SnapshotUtxo`/`RawUtxoBootstrap`), bean-index (`SnapshotBootstrap`), and the new
+`SnapshotUtxoScan`/`LiveLedgerState` each re-implement "scan a snapshot into an off-heap store +
+evolve by blocks." ADR-0024 accepted this (no clean lower home today); a shared
+`ledger-snapshot`/L2-handle module (master's new ADR-0023 L2 versioned-handle work may be the
+substrate) could consolidate them.
+
+---
+
+**Bottom line.** The validator is correct and gated on a clean chain. The remaining work is
+fork-correctness (§1), running the real accept soak (§2), and production hardening (§3–§7); §1 and §2
+are the trust-gating items.
