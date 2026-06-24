@@ -35,6 +35,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -168,6 +169,40 @@ final class LiveLedgerRollbackTest {
       state.rollbackTo(new LedgerPoint(1, filled(32, 0x77))); // unknown — below the window
       assertTrue(state.resolve(created).isPresent(), "an out-of-window rollback changes nothing");
       assertEquals(p1.slot(), state.tip().orElseThrow().slot(), "the tip is unchanged");
+    }
+  }
+
+  @Test
+  void checkpointAndReopenResumeWithoutRescan(@TempDir Path dir) throws Exception {
+    byte[] raw = block();
+    Path lsm = dir.resolve("utxo");
+    Path checkpoint = dir.resolve("resume.checkpoint");
+    long slot = BlockView.decode(raw).header().slot();
+    Transaction.Input created = survivingOutput(raw);
+
+    // maxHistory=0 + flushEvery=1 → the applied block immediately settles + flushes + checkpoints.
+    try (LiveLedgerState s =
+        new LiveLedgerState(
+                LsmUtxoStore.create(lsm, BloomFilter.DEFAULT_BITS_PER_KEY),
+                PP,
+                PP_RAW,
+                new LedgerPoint(1, filled(32, 0)),
+                0,
+                1)
+            .checkpointTo(checkpoint)) {
+      s.applyBlock(new LedgerPoint(slot, BlockView.decode(raw).headerHash()), raw);
+      assertTrue(s.resolve(created).isPresent(), "the output exists after apply");
+    }
+
+    Optional<LedgerPoint> resume = LiveLedgerState.readCheckpoint(checkpoint);
+    assertTrue(resume.isPresent(), "the durable resume point was checkpointed");
+    assertEquals(slot, resume.get().slot());
+
+    // Reopen the persisted LSM at the checkpoint — no snapshot re-scan; the flushed output
+    // survives.
+    try (LiveLedgerState reopened = LiveLedgerState.reopen(lsm, PP, PP_RAW, resume.get())) {
+      assertTrue(reopened.resolve(created).isPresent(), "the flushed output survives a reopen");
+      assertEquals(slot, reopened.tip().orElseThrow().slot(), "the tip resumes at the checkpoint");
     }
   }
 

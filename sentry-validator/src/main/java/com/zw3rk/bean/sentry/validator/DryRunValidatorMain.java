@@ -72,10 +72,11 @@ public final class DryRunValidatorMain {
             + " interval=%dms%n",
         network, networkId, snapshotDir, lsmDir, outDir, interval);
 
-    try (LiveLedgerState state = LiveLedgerState.bootstrap(snapshotDir, networkId, lsmDir)) {
-      state
-          .tip()
-          .ifPresent(t -> System.err.printf("bootstrapped UTxO at snapshot slot %d%n", t.slot()));
+    Path checkpointFile = lsmDir.resolve("resume.checkpoint");
+    try (LiveLedgerState state =
+        openOrBootstrap(snapshotDir, networkId, lsmDir, checkpointFile)
+            .checkpointTo(checkpointFile)) {
+      state.tip().ifPresent(t -> System.err.printf("UTxO current at slot %d%n", t.slot()));
       BlockEvolveFeed evolve = new BlockEvolveFeed(dataDir, fetcher, state, network);
       CapturedTxFeed txFeed = new CapturedTxFeed(dataDir, outDir, fetcher);
       DryRunValidator validator = new DryRunValidator(networkId);
@@ -138,6 +139,33 @@ public final class DryRunValidatorMain {
     } catch (IOException | RuntimeException e) {
       System.err.println("pparams refresh failed (keeping current): " + e.getMessage());
     }
+  }
+
+  /**
+   * Durable resume (§5b): if a prior run left a checkpoint, reopen the persisted LSM at it (no
+   * snapshot re-scan — the feed re-applies only the chain after it); otherwise bootstrap from the
+   * snapshot. A reopen failure (missing/corrupt LSM) falls back to a clean bootstrap.
+   */
+  private static LiveLedgerState openOrBootstrap(
+      Path snapshotDir, int networkId, Path lsmDir, Path checkpointFile) throws IOException {
+    var resume = LiveLedgerState.readCheckpoint(checkpointFile);
+    if (resume.isPresent()) {
+      try {
+        byte[] stateBytes = Files.readAllBytes(snapshotDir.resolve("state"));
+        LiveLedgerState s =
+            LiveLedgerState.reopen(
+                lsmDir,
+                SnapshotLoader.loadProtocolParams(stateBytes),
+                SnapshotLoader.rawProtocolParams(stateBytes),
+                resume.get());
+        System.err.printf(
+            "resumed from checkpoint at slot %d (no snapshot re-scan)%n", resume.get().slot());
+        return s;
+      } catch (IOException | RuntimeException reopenFailed) {
+        System.err.println("reopen failed, bootstrapping fresh: " + reopenFailed.getMessage());
+      }
+    }
+    return LiveLedgerState.bootstrap(snapshotDir, networkId, lsmDir);
   }
 
   /** Load the {@code .properties} file (if present) then layer {@code -Dsentry.<key>} overrides. */

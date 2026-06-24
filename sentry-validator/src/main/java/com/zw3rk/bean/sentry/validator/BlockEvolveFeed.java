@@ -106,6 +106,12 @@ public final class BlockEvolveFeed {
     int done = 0;
     for (int i = applied.size(); i < canonical.size(); i++) {
       BlockDag.Node node = canonical.get(i);
+      // Already in the UTxO (a durable reopen resumed the tip past it, §5b) — record it as applied
+      // without re-fetching the body (applyBlock would no-op it anyway, idempotent per point).
+      if (node.slot() <= state.tip().map(LedgerPoint::slot).orElse(Long.MIN_VALUE)) {
+        applied.add(node.hash());
+        continue;
+      }
       String key = bodyKey.get(node.hash());
       if (key == null) {
         break; // header seen but body not captured yet — preserve order, retry next pass

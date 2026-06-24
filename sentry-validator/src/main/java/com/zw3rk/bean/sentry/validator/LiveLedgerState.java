@@ -25,13 +25,16 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -89,6 +92,7 @@ public final class LiveLedgerState implements AutoCloseable {
   private final Deque<BlockDiff> history = new ArrayDeque<>();
   private LedgerPoint pendingSettled; // oldest block that fell out of the window — safe to flush
   private int sinceFlush;
+  private Path checkpointFile; // §5b: persists the durable (flushed) resume point; null = no resume
 
   /** One block's overlay diff — the inverse ops a rollback replays (mirrors SnapshotUtxoLsm). */
   private static final class BlockDiff {
@@ -167,6 +171,47 @@ public final class LiveLedgerState implements AutoCloseable {
     long baseSlot = point != null ? point.slot() : 0;
     LsmUtxoStore utxo = SnapshotUtxoScan.bootstrap(tables, networkId, lsmDir, baseSlot);
     return new LiveLedgerState(utxo, pparams, pparamsRaw, point);
+  }
+
+  /**
+   * Reopen a previously-persisted UTxO at its durable resume point (§5b) — no snapshot re-scan. The
+   * LSM at {@code lsmDir} holds everything flushed up to {@code resumePoint} (the last checkpoint);
+   * the caller re-applies the chain after it. pparams come from the snapshot {@code state} as
+   * usual.
+   */
+  public static LiveLedgerState reopen(
+      Path lsmDir, ProtocolParams pparams, byte[] pparamsRaw, LedgerPoint resumePoint)
+      throws IOException {
+    LsmUtxoStore utxo = LsmUtxoStore.open(lsmDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+    return new LiveLedgerState(utxo, pparams, pparamsRaw, resumePoint);
+  }
+
+  /**
+   * The durable resume point a prior run persisted to {@code checkpointFile}, if readable (§5b).
+   */
+  public static Optional<LedgerPoint> readCheckpoint(Path checkpointFile) {
+    if (checkpointFile == null || !Files.isRegularFile(checkpointFile)) {
+      return Optional.empty();
+    }
+    try {
+      String[] parts = Files.readString(checkpointFile, StandardCharsets.UTF_8).trim().split(" ");
+      if (parts.length != 2) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          new LedgerPoint(Long.parseLong(parts[0]), HexFormat.of().parseHex(parts[1])));
+    } catch (IOException | RuntimeException corrupt) {
+      return Optional.empty(); // unreadable → fall back to a full bootstrap (correct, just slower)
+    }
+  }
+
+  /**
+   * Persist the durable resume point to {@code file} on each flush, so a restart can {@link
+   * #reopen}.
+   */
+  public LiveLedgerState checkpointTo(Path file) {
+    this.checkpointFile = file;
+    return this;
   }
 
   /**
@@ -282,6 +327,7 @@ public final class LiveLedgerState implements AutoCloseable {
     tip = point;
     if (++sinceFlush >= flushEvery && pendingSettled != null) {
       flushSettled(pendingSettled.slot());
+      writeCheckpoint(pendingSettled); // §5b: the durable resume point (everything ≤ it is on disk)
       sinceFlush = 0;
     }
   }
@@ -406,6 +452,25 @@ public final class LiveLedgerState implements AutoCloseable {
       utxo.compactOnce();
     } catch (IOException e) {
       throw new UncheckedIOException("flushing the dry-run UTxO failed", e);
+    }
+  }
+
+  /**
+   * Atomically persist the durable resume point (§5b). Best-effort — a miss just means a colder
+   * resume.
+   */
+  private void writeCheckpoint(LedgerPoint point) {
+    if (checkpointFile == null) {
+      return;
+    }
+    try {
+      Path tmp = checkpointFile.resolveSibling(checkpointFile.getFileName() + ".tmp");
+      Files.writeString(
+          tmp, point.slot() + " " + HexFormat.of().formatHex(point.hash()), StandardCharsets.UTF_8);
+      Files.move(
+          tmp, checkpointFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException best) {
+      // a missed checkpoint just means the next restart falls back to a full snapshot re-scan
     }
   }
 
