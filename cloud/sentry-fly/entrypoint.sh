@@ -54,17 +54,21 @@ fi
 # Native-RSS fix (RCA 2026-06-24): MALLOC_ARENA_MAX=1 stops glibc spinning up per-thread malloc arenas
 # that inflate native RSS on this 256 MB box — free + safe, the classic glibc-in-a-small-container fix.
 export MALLOC_ARENA_MAX=1
-# Heap: an EXPLICIT -Xmx, NOT a percentage. RCA (2026-06-24, iad exit 137 oom_killed, verified on the
-# VM with -XX:+PrintFlagsFinal): a "256mb" fly machine is a Firecracker microVM that exposes only
-# ~207 MiB to the guest (kernel + Firecracker eat ~49; /proc/meminfo MemTotal=207). On a VM that small
-# the JVM applies -XX:MinRAMPercentage (default 50%), NOT MaxRAMPercentage — so -XX:MaxRAMPercentage=30
-# was SILENTLY IGNORED and MaxHeapSize stayed ~104 MiB (50% of 207). Both #83's 40→30% and a MaxRAM
-# pin were no-ops for the same reason. Pin the heap directly: observed peak heap use is ~67 MiB, so
-# 80 MiB keeps headroom while reclaiming ~24 MiB toward the native ceiling that the kernel OOM-kills
-# against. -XX:+ExitOnOutOfMemoryError + fly restart is the backstop if a spike exceeds it (visible in
-# logs). (Paired with MemoryWatch's MemTotal fallback, which now arms the RSS-pressure NMT dump on a
-# microVM — we were blind before the wall.)
-JVM="-XX:+UseContainerSupport -Xmx80m -XX:+UseSerialGC \
+# Heap: an EXPLICIT -Xmx + aggressive free-ratios. RCA (2026-06-24), proven with a live NMT + full-GC
+# histogram via jattach on a warmed sensor:
+#   * "256mb" fly = Firecracker microVM exposing only ~207 MiB (MemTotal); the kernel OOM-kills the JVM
+#     at java anon-rss ~150 (page cache + fly init + 3 raw-TCP proxies eat the rest).
+#   * NO object leak: the full-GC LIVE set is ~10 MiB of mundane JDK objects (byte[]/String/Class/http).
+#   * The "growth over time" is COMMITTED HEAP: SerialGC ratchets the heap up toward -Xmx as transient
+#     block/tx byte arrays churn and never returns it (default MaxHeapFreeRatio=70 never shrinks) — so
+#     ~77 MiB committed for ~10 MiB live, the bulk of the climb from ~110 (cold) to ~150 (OOM).
+# Fix is config, not code: cap the heap at 64 MiB (6.4× the 10 MiB live set; > the garbage-inflated
+# ~54 MiB peak-used) so java-rss ≤ 64 + ~56 native = ~120 (a 30 MiB margin under the ~150 ceiling), and
+# make SerialGC give empty heap BACK (Min/MaxHeapFreeRatio) so committed tracks live in steady state.
+# ExitOnOutOfMemoryError + fly restart is the backstop. (MemoryWatch's MemTotal fallback + 65% trip arm
+# the RSS-pressure NMT dump before the wall.)
+JVM="-XX:+UseContainerSupport -Xmx64m -XX:+UseSerialGC \
+ -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=20 \
  -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
