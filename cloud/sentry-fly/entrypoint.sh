@@ -54,20 +54,17 @@ fi
 # Native-RSS fix (RCA 2026-06-24): MALLOC_ARENA_MAX=1 stops glibc spinning up per-thread malloc arenas
 # that inflate native RSS on this 256 MB box — free + safe, the classic glibc-in-a-small-container fix.
 export MALLOC_ARENA_MAX=1
-# Root cause (RCA 2026-06-24, iad exit 137 oom_killed): fly runs us in a Firecracker **microVM** with
-# NO cgroup memory limit, so -XX:+UseContainerSupport can't see the RAM cap and sizes the heap (and
-# every %-based ergonomic) off a mis-detected number — heap came out ~100 MiB on a 256 MB box, so
-# heap+metaspace+code+direct+threads+native oversubscribed the VM and the kernel OOM-killed us with NO
-# warning. Pin MaxRAM to the VM's REAL RAM (/proc/meminfo MemTotal) so MaxRAMPercentage is taken
-# against the true ceiling; self-sizes across 256↔512 MB. (Paired with MemoryWatch's MemTotal
-# fallback, which now arms the RSS-pressure NMT dump on a microVM too — we were blind before.)
-MEM_KB=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null || true)
-MAXRAM=""
-[ -n "$MEM_KB" ] && MAXRAM="-XX:MaxRAM=${MEM_KB}k"
-
-# Right-size to fit the VM with headroom: heap 30% of the (now correct) MaxRAM, and cap direct buffers
-# (was uncapped → ~heap default). Metaspace/code stay 96/32 until an NMT dump sizes a cut.
-JVM="-XX:+UseContainerSupport ${MAXRAM} -XX:+UseSerialGC -XX:MaxRAMPercentage=30.0 \
+# Heap: an EXPLICIT -Xmx, NOT a percentage. RCA (2026-06-24, iad exit 137 oom_killed, verified on the
+# VM with -XX:+PrintFlagsFinal): a "256mb" fly machine is a Firecracker microVM that exposes only
+# ~207 MiB to the guest (kernel + Firecracker eat ~49; /proc/meminfo MemTotal=207). On a VM that small
+# the JVM applies -XX:MinRAMPercentage (default 50%), NOT MaxRAMPercentage — so -XX:MaxRAMPercentage=30
+# was SILENTLY IGNORED and MaxHeapSize stayed ~104 MiB (50% of 207). Both #83's 40→30% and a MaxRAM
+# pin were no-ops for the same reason. Pin the heap directly: observed peak heap use is ~67 MiB, so
+# 80 MiB keeps headroom while reclaiming ~24 MiB toward the native ceiling that the kernel OOM-kills
+# against. -XX:+ExitOnOutOfMemoryError + fly restart is the backstop if a spike exceeds it (visible in
+# logs). (Paired with MemoryWatch's MemTotal fallback, which now arms the RSS-pressure NMT dump on a
+# microVM — we were blind before the wall.)
+JVM="-XX:+UseContainerSupport -Xmx80m -XX:+UseSerialGC \
  -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
  -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
