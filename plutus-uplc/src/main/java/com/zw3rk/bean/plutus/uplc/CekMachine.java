@@ -288,6 +288,27 @@ public final class CekMachine {
    * @throws CekException on evaluation error
    */
   public static EvalResult evaluateWithinBudget(UplcAst.Term term, ExBudget limit) {
+    // Default cost model: variant-E in restricting mode bounded by `limit`.
+    return evaluateWithinBudget(term, new CostModel(limit));
+  }
+
+  /**
+   * As {@link #evaluateWithinBudget(UplcAst.Term, ExBudget)}, but against a caller-supplied {@link
+   * CostModel} — the A4 consensus-correct path, so phase-2 can charge against the chain's
+   * <em>deployed</em>, per-protocol-version cost model rather than the static variant-E default.
+   *
+   * <p>{@code cost} MUST be a fresh restricting-mode model (zero budget, with the redeemer's
+   * declared {@code exUnits} as its ceiling). The machine still runs on the depth-safe worker stack
+   * and the ceiling still aborts with {@link CostModel.BudgetExhausted} on overrun — the only
+   * difference from the two-arg form is <em>which</em> cost numbers are charged.
+   *
+   * @param term the UPLC term to evaluate (in de Bruijn form)
+   * @param cost a fresh restricting-mode cost model carrying the declared {@code exUnits} ceiling
+   * @return an {@link EvalResult} with the value and the actual spend
+   * @throws CostModel.BudgetExhausted if the spend exceeds the model's ceiling
+   * @throws CekException on evaluation error
+   */
+  public static EvalResult evaluateWithinBudget(UplcAst.Term term, CostModel cost) {
     // Run on a large fixed stack (DeepStack): the CEK loop is iterative, but several Data builtins
     // (serialiseData/equalsData via canonicalizeData/dataStructEquals) recurse over the Data tree,
     // whose depth is attacker-influenced (a ~16 KiB redeemer can encode a ~8 000-deep Data, which
@@ -298,7 +319,6 @@ public final class CekMachine {
     return DeepStack.run(
         "uplc-eval",
         () -> {
-          CostModel cost = new CostModel(limit);
           cost.chargeStartup(); // one-time CEK startup cost (may already exceed a tiny limit)
           CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
           return new EvalResult(val, cost.total());

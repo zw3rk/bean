@@ -27,9 +27,14 @@ import java.util.Map;
  *
  * <p>The budget is the sum of: a one-time CEK machine startup cost; a per-step machine cost for
  * every term node computed; and, for each saturated builtin, its CPU and memory cost functions
- * evaluated on the argument sizes. The numbers come from the vendored variant-E cost model (the
- * conformance budget oracle — see {@code resources/cost-model/README.md}); {@link CekMachineCosts}
- * holds the machine step costs and {@link BuiltinCostModel} the per-builtin functions.
+ * evaluated on the argument sizes. {@link CekMachineCosts} holds the machine step costs and {@link
+ * BuiltinCostModel} the per-builtin functions. By default these come from the vendored variant-E
+ * cost model (the conformance budget oracle — see {@code resources/cost-model/README.md}). For
+ * consensus-correct phase-2 the model is instead the chain's <em>deployed,
+ * per-protocol-version</em> cost model: {@link #CostModel(CostModelFromFlat.CostModelParts,
+ * ExBudget)} installs the machine / builtin halves reconstructed from the on-chain {@code
+ * cost_models} vector (A4). Variant-E <em>is</em> the PV11 PlutusV3 shape, so the deployed path is
+ * byte-identical to the default on the current protocol version — conformance is unaffected.
  *
  * <p>This mirrors Plutus's CEK <em>counting</em> mode (the default, {@code new CostModel()}): the
  * budget accumulates with no ceiling (the conformance goldens record total spend). On-chain
@@ -66,6 +71,20 @@ public final class CostModel {
   private final ExBudget ceiling;
 
   /**
+   * The CEK machine step costs this instance charges — defaults to the static variant-E {@link
+   * #MACHINE} (so the no-arg / ceiling-only constructors are byte-identical to before A4), but can
+   * be overridden with the deployed per-protocol-version model via {@link
+   * #CostModel(CostModelFromFlat.CostModelParts, ExBudget)}.
+   */
+  private final CekMachineCosts machine;
+
+  /**
+   * The per-builtin CPU/memory cost functions this instance charges — defaults to the static
+   * variant-E {@link #BUILTINS}; overridden alongside {@link #machine} for the deployed model.
+   */
+  private final BuiltinCostModel builtins;
+
+  /**
    * Per-category budget tally (machine-step kind / builtin / startup), or {@code null} when
    * disabled. Enabled with {@code -Dcardano.bean.cek.tally=true} for cost-divergence diagnosis — it
    * mirrors the reference CEK's {@code TallyingSt} so a per-category diff against the canonical
@@ -74,14 +93,41 @@ public final class CostModel {
   private final java.util.Map<String, ExBudget> tally =
       Boolean.getBoolean("cardano.bean.cek.tally") ? new java.util.LinkedHashMap<>() : null;
 
-  /** Counting mode: accumulate with no ceiling. */
+  /** Counting mode with the default variant-E model: accumulate with no ceiling. */
   public CostModel() {
-    this.ceiling = null;
+    this(null, MACHINE, BUILTINS);
   }
 
-  /** Restricting mode: abort with {@link BudgetExhausted} once {@code ceiling} is exceeded. */
+  /**
+   * Restricting mode with the default variant-E model: abort with {@link BudgetExhausted} once
+   * {@code ceiling} is exceeded.
+   */
   public CostModel(ExBudget ceiling) {
+    this(ceiling, MACHINE, BUILTINS);
+  }
+
+  /**
+   * Restricting mode against a <em>deployed</em>, per-protocol-version cost model (A4) — the
+   * consensus-correct path. The CEK machine costs + per-builtin functions come from {@code parts}
+   * (reconstructed from the on-chain {@code cost_models} vector via {@link #fromFlatList}) instead
+   * of the static variant-E defaults; the budget is bounded by {@code ceiling} exactly as the
+   * default restricting constructor. When the active protocol parameters carry no cost model the
+   * caller falls back to {@link #CostModel(ExBudget)} — byte-identical to today's behaviour and to
+   * the conformance oracle (variant-E <em>is</em> the PV11 PlutusV3 shape).
+   *
+   * @param parts the reconstructed CEK machine costs + per-builtin cost functions
+   * @param ceiling the restricting ceiling (the redeemer's declared {@code exUnits}), or {@code
+   *     null} for counting mode
+   */
+  public CostModel(CostModelFromFlat.CostModelParts parts, ExBudget ceiling) {
+    this(ceiling, parts.machine(), parts.builtins());
+  }
+
+  /** The shared delegating constructor: install the (possibly deployed) model halves + ceiling. */
+  private CostModel(ExBudget ceiling, CekMachineCosts machine, BuiltinCostModel builtins) {
     this.ceiling = ceiling;
+    this.machine = machine;
+    this.builtins = builtins;
   }
 
   /**
@@ -118,7 +164,7 @@ public final class CostModel {
 
   /** Charge the one-time machine startup cost. Called once before evaluation. */
   public void chargeStartup() {
-    ExBudget delta = MACHINE.startup();
+    ExBudget delta = machine.startup();
     tally("BStartup", delta);
     charge(delta);
   }
@@ -128,7 +174,7 @@ public final class CostModel {
    * machine throws without charging (it is not a reducible step).
    */
   public void addTermCost(UplcAst.Term term) {
-    ExBudget delta = MACHINE.stepCost(term);
+    ExBudget delta = machine.stepCost(term);
     if (tally != null) {
       tally("BStep " + stepCategory(term), delta);
     }
@@ -137,7 +183,7 @@ public final class CostModel {
 
   /** Add the cost of a saturated builtin application from its argument sizes. */
   public void addBuiltinCost(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
-    ExBudget delta = BUILTINS.cost(builtin, args);
+    ExBudget delta = builtins.cost(builtin, args);
     if (tally != null) {
       tally("BBuiltinApp " + builtin, delta);
     }

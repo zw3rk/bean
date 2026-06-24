@@ -18,6 +18,9 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
+import com.zw3rk.bean.plutus.uplc.CostModel;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
@@ -28,6 +31,7 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Bridge between the ledger and the UPLC evaluator for phase-2 script validation.
@@ -126,7 +130,12 @@ public final class Phase2Validator {
         // error within budget — the ledger does NOT inspect the result value (real validators
         // return unit, not Bool). exUnitsSteps is the CPU dimension, exUnitsMem the memory.
         ExBudget declared = new ExBudget(redeemer.exUnitsSteps(), redeemer.exUnitsMem());
-        CekMachine.EvalResult result = CekMachine.evaluateWithinBudget(applied, declared);
+        // Charge against the chain's DEPLOYED per-protocol-version cost model for this script's
+        // language when the active pparams carry one; else fall back to the default variant-E model
+        // (today's behaviour). The cost model → execution budget is consensus-critical, so a script
+        // must be costed with exactly the model the deployed protocol version dictates (A4).
+        CostModel cost = costModelFor(script.language(), pparams, declared);
+        CekMachine.EvalResult result = CekMachine.evaluateWithinBudget(applied, cost);
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
       } catch (Exception e) {
@@ -146,6 +155,49 @@ public final class Phase2Validator {
     }
 
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
+  }
+
+  /**
+   * Build the restricting-mode {@link CostModel} a script of {@code language} must be costed with,
+   * bounded by the redeemer's declared {@code limit}.
+   *
+   * <p>If the active protocol parameters carry a deployed cost model for the script's Plutus
+   * language (the on-chain {@code cost_models} vector), the model is reconstructed from it (A3's
+   * {@link CostModel#fromFlatList}) — the consensus-correct path. If absent or empty — {@code
+   * pparams} is {@code null} (the public {@code evaluateScripts} overloads accept a null pparams),
+   * pre-Conway snapshots, or pparams that never carried cost models — it falls back to the default
+   * variant-E model, byte-identical to bean's behaviour before A4. Variant-E <em>is</em> the PV11
+   * PlutusV3 shape, so on the current protocol version both paths charge identically.
+   */
+  static CostModel costModelFor(
+      WitnessSet.PlutusScript.Language language, ProtocolParams pparams, ExBudget limit) {
+    int langId = costModelLanguageId(language);
+    // A null pparams (or no deployed cost models) keeps the pre-A4 variant-E default — the eval
+    // path used pparams only for the cost model, and several callers pass null.
+    Optional<long[]> deployed =
+        pparams == null ? Optional.empty() : pparams.costModels().forLanguage(langId);
+    if (deployed.isEmpty()) {
+      return new CostModel(limit); // no deployed model → today's variant-E default
+    }
+    CostModelParamOrder.PlutusLanguage order =
+        CostModelParamOrder.PlutusLanguage.forId(langId)
+            .orElseThrow(
+                () -> new IllegalStateException("no param order for language id " + langId));
+    CostModelFromFlat.CostModelParts parts = CostModel.fromFlatList(order, deployed.get());
+    return new CostModel(parts, limit);
+  }
+
+  /**
+   * Map a witness-set Plutus language to its on-chain {@code cost_models} language id ({@code
+   * V1=0}, {@code V2=1}, {@code V3=2}) — the same ids as {@link CostModels#PLUTUS_V1} … and {@link
+   * CostModelParamOrder.PlutusLanguage}.
+   */
+  private static int costModelLanguageId(WitnessSet.PlutusScript.Language language) {
+    return switch (language) {
+      case V1 -> CostModels.PLUTUS_V1;
+      case V2 -> CostModels.PLUTUS_V2;
+      case V3 -> CostModels.PLUTUS_V3;
+    };
   }
 
   /**
