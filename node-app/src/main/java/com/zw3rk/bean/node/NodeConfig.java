@@ -146,12 +146,12 @@ public record NodeConfig(
     // null ⇒ default 512MB byte budget that also breaks at the epoch boundary (epoch-aligned
     // chunks).
     String immutableChunk = null;
-    // --lsm-utxo (ADR-0022): use the off-heap LSM live-UTxO engine — its memtable is flushed to
-    // disk
-    // so the JVM heap stays bounded to the volatile window — instead of the proven on-heap
-    // created/spent overlay. Default OFF (the gated cutover); --lsm-utxo or BEAN_LSM_UTXO=1
-    // selects.
-    boolean lsmUtxo = isEnvTrue(System.getenv("BEAN_LSM_UTXO"));
+    // --lsm-utxo (ADR-0022): the off-heap LSM live-UTxO engine — its memtable is flushed to disk so
+    // the JVM heap stays bounded to the volatile window. DEFAULT since it passed the >=1-epoch
+    // byte-exact + bounded-RSS soak vs a stock cardano-node oracle (2026-06-24, Preview epoch
+    // 1337->1338, zero tip/pparams/utxo/validation divergence). --heap-utxo (BEAN_HEAP_UTXO=1) opts
+    // back to the proven on-heap created/spent overlay; --lsm-utxo is still accepted (the default).
+    boolean lsmUtxo = !isEnvTrue(System.getenv("BEAN_HEAP_UTXO"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -183,6 +183,7 @@ public record NodeConfig(
         case "--history-retention" -> historyRetention = args[++i];
         case "--immutable-chunk" -> immutableChunk = args[++i];
         case "--lsm-utxo" -> lsmUtxo = true;
+        case "--heap-utxo" -> lsmUtxo = false;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }

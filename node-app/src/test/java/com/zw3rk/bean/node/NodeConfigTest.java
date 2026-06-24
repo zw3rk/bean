@@ -68,9 +68,15 @@ final class NodeConfigTest {
   }
 
   @Test
-  void lsmUtxoDefaultsOffAndParses() {
-    assertFalse(NodeConfig.parse(new String[] {}).lsmUtxo(), "off by default (gated cutover)");
-    assertTrue(NodeConfig.parse(new String[] {"--lsm-utxo"}).lsmUtxo(), "--lsm-utxo selects it");
+  void lsmUtxoDefaultsOnWithHeapOptOut() {
+    assertTrue(
+        NodeConfig.parse(new String[] {}).lsmUtxo(), "off-heap LSM is the default (soak passed)");
+    assertFalse(
+        NodeConfig.parse(new String[] {"--heap-utxo"}).lsmUtxo(),
+        "--heap-utxo opts back to the overlay");
+    assertTrue(
+        NodeConfig.parse(new String[] {"--lsm-utxo"}).lsmUtxo(),
+        "--lsm-utxo still accepted (default)");
   }
 
   @Test
