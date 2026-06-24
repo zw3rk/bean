@@ -38,6 +38,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -127,6 +128,67 @@ final class UtxoViewConformanceTest {
       proven.rollbackTo(basePoint);
       lsm.rollbackTo(basePoint);
       assertSameViews(proven, lsm, txInQ, addrQ0, addrQc, "after rollback");
+    }
+  }
+
+  @Test
+  void longDifferentialExercisesFlushAndCompaction(@TempDir Path dir) throws Exception {
+    // The broader-confidence gate (the synthetic soak for retiring the heap fallback): drive both
+    // paths through 300 blocks with a small LSM flush cadence so flush + compaction fire ~18 times
+    // —
+    // the machinery the single-block guard never exercises — and assert all four query/validation
+    // surfaces stay byte-identical throughout (incl. the full forEachLiveOutput enumeration).
+    Path tables = writeTables(dir);
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), 0);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), 0);
+    byte[] tag0Addr = MemPackTxOut.addressOf(MemorySegment.ofArray(TAG0), 0);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(
+                        new RawUtxoStore.Entry(txid(0xAA), 0, tag0Conway),
+                        new RawUtxoStore.Entry(txid(0xBB), 1, tag2Conway))
+                    .iterator());
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+      SnapshotUtxo proven = new SnapshotUtxo(tables, 0, dir.resolve("ov-proven"), basePoint);
+      proven.attachBaseStore(base);
+      SnapshotUtxoLsm lsm =
+          new SnapshotUtxoLsm(tables, 0, base, overlay, basePoint, 2160, 16, null);
+
+      List<Transaction.Input> live =
+          new ArrayList<>(
+              List.of(new Transaction.Input(txid(0xAA), 0), new Transaction.Input(txid(0xBB), 1)));
+      Random rnd = new Random(123);
+      for (int b = 1; b <= 300; b++) {
+        Transaction.Input spend = live.remove(rnd.nextInt(live.size()));
+        int n = 1 + rnd.nextInt(2);
+        List<byte[]> outs = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+          outs.add(conwayTxOut(enterpriseAddr(rnd.nextInt(50)), 1_000L + rnd.nextInt(9_000)));
+        }
+        ConwayBlockBody blk = block(spend, outs);
+        byte[] tid = ConwayTx.txId(blk.transactions().get(0).bodyBytes());
+        LedgerPoint pt = new LedgerPoint(100L + b, new byte[] {(byte) b, (byte) (b >>> 8)});
+        proven.apply(pt, blk);
+        lsm.apply(pt, blk);
+        for (int i = 0; i < n; i++) {
+          live.add(new Transaction.Input(tid, i));
+        }
+        if (b % 20 == 0) {
+          List<Transaction.Input> sample =
+              new ArrayList<>(live.subList(0, Math.min(8, live.size())));
+          sample.add(spend); // include the just-spent input (must read absent on both paths)
+          assertSameViews(
+              proven,
+              lsm,
+              txInSetOf(sample),
+              addrSet(enterpriseAddr(rnd.nextInt(50))),
+              addrSet(tag0Addr),
+              "block " + b);
+        }
+      }
     }
   }
 
@@ -226,6 +288,38 @@ final class UtxoViewConformanceTest {
         new Transaction(new byte[0], List.of(new Transaction.Input(spendTxid, 0)), List.of(), 0);
     return new ConwayBlockBody(
         List.of(new ConwayBlockBody.BlockTransaction(tx, body, null, null, null, true)));
+  }
+
+  /**
+   * A block with one tx that spends {@code spend} and creates {@code outs} (generalised builder).
+   */
+  private static ConwayBlockBody block(Transaction.Input spend, List<byte[]> outs) {
+    CborWriter w =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(spend.txId())
+            .writeUInt(spend.index())
+            .writeUInt(1)
+            .writeArrayHeader(outs.size());
+    for (byte[] o : outs) {
+      w.writeEncoded(o);
+    }
+    byte[] body = w.toByteArray();
+    Transaction tx = new Transaction(new byte[0], List.of(spend), List.of(), 0);
+    return new ConwayBlockBody(
+        List.of(new ConwayBlockBody.BlockTransaction(tx, body, null, null, null, true)));
+  }
+
+  /** A {@code Set TxIn} of the given inputs (for sampling the query surface in the long run). */
+  private static byte[] txInSetOf(List<Transaction.Input> ins) {
+    CborWriter w = new CborWriter().writeTag(258).writeArrayHeader(ins.size());
+    for (Transaction.Input in : ins) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+    return w.toByteArray();
   }
 
   private static byte[] txInSet(Object... pairs) {
