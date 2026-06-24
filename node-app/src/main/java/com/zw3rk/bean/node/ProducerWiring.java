@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.node.forge.ForgeServeMain;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
@@ -43,6 +44,17 @@ import java.util.Optional;
  */
 final class ProducerWiring {
   private ProducerWiring() {}
+
+  /**
+   * The producer-spine hard-fork refuse decision (T1.2 / #48): whether bean must <b>refuse</b> to
+   * forge because the <em>enacted</em> protocol {@code major} has moved into an era bean cannot
+   * produce blocks for. Era-aware and derived from the registry — bean forges every era up to and
+   * including the highest {@link Era#forgeImplemented} one (today Dijkstra, major 12), so a
+   * Dijkstra major is a forge era, not a refuse era. Only a major beyond that ceiling refuses.
+   */
+  static boolean refuseForgeForEnactedMajor(long enactedMajor) {
+    return enactedMajor > Era.highestForgeableProtocolMajor();
+  }
 
   /**
    * #68 liveness window: a peer announcement (the running-max network tip) counts as "fresh" —
@@ -263,20 +275,23 @@ final class ProducerWiring {
               return false;
             }
           }
-          // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major exceeds
-          // the version bean implements. A new-era fork (e.g. Conway→Dijkstra) changes the block
-          // format/rules, so bean cannot produce a valid block for it — it must refuse, not stamp a
-          // version it can't honour. Reads the LIVE served pparams (governance-enacted, now
-          // signalling-clean — see ProtocolVersionEnactor), never a header's signalled major.
+          // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major moves
+          // into an era bean cannot PRODUCE blocks for. The ceiling is era-aware and derived from
+          // the Era registry (Era.highestForgeableProtocolMajor) — NOT a hard-coded constant — so a
+          // Conway→Dijkstra fork is a FORGE era (bean forges the arm-8 Leios ranking block, see
+          // ForgeLoop), not a refuse era. Only a major beyond every forgeable era (e.g. the era
+          // after Dijkstra) is a genuine "bean too old to forge". Reads the LIVE served pparams
+          // (governance-enacted, signalling-clean — see ProtocolVersionEnactor), never a header's
+          // signalled major.
           if (servedPParams != null) {
             long enactedMajor = Enact.protocolVersionOf(servedPParams.get()).major();
-            if (enactedMajor > HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR) {
+            if (refuseForgeForEnactedMajor(enactedMajor)) {
               if (warnedTooOld.compareAndSet(false, true)) {
                 System.err.printf(
-                    "⚒️  not forging: enacted protocol major %d exceeds bean's supported %d — bean"
+                    "⚒️  not forging: enacted protocol major %d exceeds bean's forgeable %d — bean"
                         + " is too old for this era; upgrade bean (refusing rather than forging"
                         + " invalid blocks)%n",
-                    enactedMajor, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR);
+                    enactedMajor, Era.highestForgeableProtocolMajor());
               }
               return false;
             }
