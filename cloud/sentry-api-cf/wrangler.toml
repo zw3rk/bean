@@ -22,6 +22,18 @@ directory = "./public"
 [triggers]
 crons = ["*/5 * * * *"]
 
+# Durable Object — the per-network live-chain streaming hub (ADR-0026). One DO id per network holds
+# the recent chain window in memory, runs the server-side ChainModel, and fans out SSE to all clients
+# (GET /v1/stream?network=). It reaches ClickHouse via the same sentry_ro path, so the box stays off
+# the public net. Modelled on the coordinator's BloomDO.
+[[durable_objects.bindings]]
+name = "CHAIN_HUB_DO"
+class_name = "ChainHubDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChainHubDO"]
+
 # Read-only analytics API over the sentry ClickHouse (via caddy on intel.kalxas.com/clickhouse, as the
 # sentry_ro user). CLICKHOUSE_PASSWORD is a secret: `wrangler secret put CLICKHOUSE_PASSWORD`.
 [vars]

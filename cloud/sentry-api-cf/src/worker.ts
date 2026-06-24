@@ -23,11 +23,17 @@
 
 import { chainBlocksSql, chainForksSql, clampMinutes, settleDepthSql, validateNetwork } from "./chain-sql.ts";
 import type { ChainBlockRow, ChainResponse, ForkBranchRow } from "./chain-types.ts";
+import { query } from "./clickhouse.ts";
+
+// The Durable Object class must be exported from the Worker entrypoint for its binding (ADR-0026 —
+// the per-network live-chain streaming hub).
+export { ChainHubDO } from "./chain-hub-do.ts";
 
 export interface Env {
   CLICKHOUSE_URL: string;
   CLICKHOUSE_USER: string;
   CLICKHOUSE_PASSWORD: string;
+  CHAIN_HUB_DO: DurableObjectNamespace; // per-network live-chain SSE hub (one DO id per network)
   // Optional reject-alerting (ADR-0025 #89): when both are set, the cron posts new deep-validator
   // rejects to Telegram. Set via `wrangler secret put TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
   TELEGRAM_BOT_TOKEN?: string;
@@ -45,6 +51,18 @@ export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
+    // The SSE stream is long-lived and per-network-stateful — never edge-cached; route it straight to
+    // the per-network ChainHubDO (ADR-0026). Validate the network before it becomes a DO id.
+    if (new URL(req.url).pathname === "/v1/stream") {
+      let network: string;
+      try {
+        network = validateNetwork(new URL(req.url).searchParams.get("network") ?? "preview");
+      } catch {
+        return json({ error: "bad network" }, 400);
+      }
+      const stub = env.CHAIN_HUB_DO.get(env.CHAIN_HUB_DO.idFromName(network));
+      return stub.fetch(req);
+    }
     // Edge-cache each endpoint briefly so the observatory's live polling doesn't hit ClickHouse on
     // every viewer × every tick (5 s TTL — fresh enough for a per-block feed, cheap under load).
     const cache = caches.default;
@@ -311,24 +329,6 @@ async function handle(req: Request, env: Env): Promise<Response> {
   } catch (e) {
     return json({ error: String((e as Error).message ?? e) }, 502);
   }
-}
-
-/** Run a read-only SQL query against ClickHouse over HTTP (sentry_ro); returns the row array. */
-async function query(env: Env, sql: string): Promise<unknown> {
-  const base = env.CLICKHOUSE_URL.endsWith("/") ? env.CLICKHOUSE_URL : env.CLICKHOUSE_URL + "/";
-  const resp = await fetch(base + "?default_format=JSON", {
-    method: "POST",
-    headers: {
-      "X-ClickHouse-User": env.CLICKHOUSE_USER,
-      "X-ClickHouse-Key": env.CLICKHOUSE_PASSWORD,
-    },
-    body: sql,
-  });
-  if (!resp.ok) {
-    throw new Error(`clickhouse ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
-  }
-  const payload = (await resp.json()) as { data?: unknown };
-  return payload.data ?? payload;
 }
 
 function json(o: unknown, status = 200): Response {
