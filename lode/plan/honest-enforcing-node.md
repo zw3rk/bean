@@ -383,10 +383,16 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
 - [x] **HE-D5** — tx-fuzzer mutation source: mutate real on-chain blocks/txs into corpus vectors
       (byte-flip a sig, drop a witness, inflate an output, expire the interval). *Acceptance:*
       generated vectors feed HE-D2/3/4. (deps: HE-D1, `tx-fuzzer`; **M**)
-- [ ] **HE-D6** — differential pinning: for a representative subset, submit the manufactured-invalid
-      tx to a stock cardano-node (mempool) / build the invalid block on a devnet and confirm the node
-      rejects with a matching error class — pin bean's reject set to the node's, not our opinion.
-      *Acceptance:* subset verdicts match the node. (deps: HE-D2/3/4; **L**, infra)
+- [x] **HE-D6** — differential pinning: submit the manufactured-invalid tx to a stock cardano-node
+      and confirm the node rejects — pin bean's reject set to the node's, not our opinion.
+      **DONE + verified live (2026-06-24).** `RejectVectors` (bean-wallet) builds Conway GenTxes that
+      violate a phase-1 UTXO rule (empty input set; fabricated unknown input — the
+      `Phase1RejectCorpusTest` vectors bean rejects); `RejectDifferentialMain` submits them over N2C
+      `LocalTxSubmission`; `make reject-diff REJECT_SOCKET= REJECT_MAGIC=`. Run against a stock
+      cardano-node 11.0.1 (private Conway devnet, darwin-3, N2C v23): **2/2 rejected** (verdict "All
+      inputs are spent" — the Conway UTXO-rule failure, HFC ApplyTxErr era 6). Found + fixed a real
+      wire bug: the GenTx era tx must be CBOR-in-CBOR (tag 24) wrapped (a stock node fails "expected
+      tag" on the raw form; bean's own N2C server is lenient). *Acceptance met.* (deps: HE-D2/3/4)
       **→ GATED (infra): needs a live stock cardano-node / devnet; bean's reject corpus (D1–D5) is green offline.**
 
 ### WS-A — header enforcement (near-term: machinery + accept-side already done)

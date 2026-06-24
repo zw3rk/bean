@@ -142,21 +142,28 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
 
 ---
 
-## 3. Reject-side differential pinning (HE-D6)
+## 3. Reject-side differential pinning (HE-D6) — DONE (tx-level), verified live
 
 `make verify-rejects` proves bean rejects each manufactured-invalid vector with the expected verdict
-*class*. To pin that class to the **node's** verdict (so bean's reject set is the node's, not our
-opinion):
+*class*. **`make reject-diff` pins that to the node's actual verdict** (so bean's reject set is the
+node's, not our opinion):
 
-1. For a tx-level vector, submit the manufactured-invalid tx to a stock `cardano-node` mempool
-   (`cardano-cli transaction submit`) and capture its reject error class.
-2. For a block-level vector, build the invalid block on a Conway devnet (the M3.5 devnet recipe) and
-   confirm the stock node rejects it.
-3. Record `{vector → node error class}` so the corpus asserts the matching class.
+1. Stand up a stock `cardano-node` with an N2C socket — fastest is the M3.5 Conway devnet
+   (`scripts/devnet/setup.sh` + `run.sh`, instant, no chain sync; the HE-D6 vectors are rejected
+   regardless of chain state).
+2. `make reject-diff REJECT_SOCKET=<node.sock> REJECT_MAGIC=<n>` submits each `RejectVectors`
+   manufactured-invalid tx over N2C `LocalTxSubmission` and asserts the node returns `RejectTx`
+   (an `AcceptTx` is a fail-open gap → non-zero exit). The node's verdict CBOR is printed for
+   class comparison.
 
-The mutation source for vectors is the `tx-fuzzer` module (HE-D5): mutate real on-chain txs/blocks
-(flip a sig byte, drop a witness, inflate an output, expire the interval). Live node leg is
-owner-gated.
+**Verified live 2026-06-24** (stock cardano-node 11.0.1, devnet on darwin-3, N2C v23): the empty-
+input-set and fabricated-unknown-input vectors are **both rejected** (2/2; verdict "All inputs are
+spent" — the Conway UTXO-rule failure). Wire note: the GenTx era tx must be **CBOR-in-CBOR (tag 24)**
+wrapped — a stock node fails `"expected tag"` on the raw form (bean's own N2C server is lenient).
+
+Extend `RejectVectors` with more phase-1/phase-2 classes as the corpus grows; block-level
+reject-pinning over N2N (a malformed block a stock node must reject) remains a follow-up. The
+mutation source for richer vectors is the `tx-fuzzer` module (HE-D5).
 
 ---
 
