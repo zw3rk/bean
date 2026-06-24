@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -28,6 +29,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.function.Function;
 
@@ -99,6 +101,27 @@ public final class RawUtxoBootstrap {
           };
       return RawUtxoStore.build(dir, entries);
     }
+  }
+
+  /**
+   * Build a store at {@code dir} from a Shelley-genesis {@code initialFunds} UTxO seed — the
+   * snapshot-less bootstrap for a fresh {@code create-testnet-data} net (e.g. the magic-164 Leios
+   * testnet, which has no Mithril snapshot to load tables from). Each {@link
+   * GenesisUtxo.ShelleyEntry} contributes its {@code (txId, ix)} key and its Conway TxOut CBOR
+   * ({@link GenesisUtxo.ShelleyEntry#conwayTxOut} — the same {@code {0: address, 1: coin}} bytes
+   * {@code query utxo} returns). {@link RawUtxoStore#build} streams the values to {@code utxo.dat}
+   * and sorts the index, so this stays off-heap exactly like {@link #fromTables}: the heap holds
+   * only the small fixed index records, never the genesis UTxO set itself. The off-heap-LSM
+   * successor to the retired heap {@code SnapshotUtxo.fromGenesis} (ADR-0022 — LSM is the sole UTxO
+   * path).
+   */
+  public static RawUtxoStore fromGenesis(List<GenesisUtxo.ShelleyEntry> genesis, Path dir)
+      throws IOException {
+    Iterator<RawUtxoStore.Entry> entries =
+        genesis.stream()
+            .map(e -> new RawUtxoStore.Entry(e.txId(), e.outputIndex(), e.conwayTxOut()))
+            .iterator();
+    return RawUtxoStore.build(dir, entries);
   }
 
   // A MemPack TxIn key is the 32-byte tx id followed by the big-endian TxIx. Mirrors the parsing in
