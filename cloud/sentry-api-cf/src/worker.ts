@@ -153,6 +153,18 @@ async function telegram(env: Env, text: string): Promise<void> {
 async function handle(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const p = url.pathname;
+  // Optional `?network=` scoping for the aggregate panels: read + validate ONCE, up-front, so a bad
+  // tag is a clean 400 (not the generic 502 the outer catch would turn an injection-guard throw into).
+  // Absent ⇒ `net` stays undefined and every builder is its old global aggregate (behaviour-identical).
+  let net: string | undefined;
+  const rawNet = url.searchParams.get("network");
+  if (rawNet) {
+    try {
+      net = validateNetwork(rawNet);
+    } catch {
+      return json({ error: "bad network" }, 400);
+    }
+  }
   try {
       if (p === "/v1/health") return json({ status: "ok" });
 
@@ -161,24 +173,24 @@ async function handle(req: Request, env: Env): Promise<Response> {
       // behaviour-identical — same SQL, same JSON shape.
       if (p === "/v1/networks") return json(await query(env, networksSql()));
 
-      if (p === "/v1/sensors") return json(await query(env, sensorsSql()));
+      if (p === "/v1/sensors") return json(await query(env, sensorsSql(net)));
 
-      if (p === "/v1/pools") return json(await query(env, poolsSql()));
+      if (p === "/v1/pools") return json(await query(env, poolsSql(net)));
 
-      if (p === "/v1/validation") return json(await query(env, validationSql()));
+      if (p === "/v1/validation") return json(await query(env, validationSql(net)));
 
       // The DEEP dry-run validator (ADR-0025): per-network accept/reject summary + the recent
       // rejects (a would-be-invalid tx a peer pushed — the marquee adversarial finding). FINAL
       // dedupes the ReplacingMergeTree by (network, tx_id, tip_hash); a reject is "at this tip".
       if (p === "/v1/tx-validation") {
         const [summary, rejects] = await Promise.all([
-          query(env, txValidationSummarySql()),
-          query(env, txValidationRejectsSql()),
+          query(env, txValidationSummarySql(net)),
+          query(env, txValidationRejectsSql(net)),
         ]);
         return json({ summary, rejects });
       }
 
-      if (p === "/v1/fork-tree") return json(await query(env, forkTreeSql()));
+      if (p === "/v1/fork-tree") return json(await query(env, forkTreeSql(net)));
 
       // The live chain view's data source (lode/plan/bean-sentry-live-chain-view.md §3): the
       // windowed prev-hash DAG (one row per block, across all sensors) + the current fork verdicts +
@@ -208,7 +220,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
         // The most recent multi-sensor block → each sensor's first-seen offset (ms) from the
         // earliest sighting. The observatory renders this as a waterfall (the block racing the globe).
         // The two SQL halves live in panels.ts; the block_hash/t0 guard between them stays here.
-        const recent = (await query(env, propagationRecentSql())) as Array<{
+        const recent = (await query(env, propagationRecentSql(net))) as Array<{
           block_hash: string;
           network: string;
           t0: string;
@@ -217,15 +229,17 @@ async function handle(req: Request, env: Env): Promise<Response> {
         if (!r || !/^[0-9a-f]{64}$/.test(r.block_hash) || !/^\d+$/.test(r.t0)) {
           return json({ block_hash: null, network: null, sensors: [] });
         }
-        const sensors = await query(env, propagationSensorsSql(r.block_hash, r.t0));
-        return json({ block_hash: r.block_hash, network: r.network, sensors });
+        const sensors = await query(env, propagationSensorsSql(r.block_hash, r.t0, net));
+        // Scoped queries drop `any(network)` (see propagationRecentSql), so the head row may carry no
+        // `network` — fall back to the request's `net` (mirrors fetchPanels' `r.network ?? network`).
+        return json({ block_hash: r.block_hash, network: r.network ?? net ?? null, sensors });
       }
 
-      if (p === "/v1/double-spends") return json(await query(env, doubleSpendsSql()));
+      if (p === "/v1/double-spends") return json(await query(env, doubleSpendsSql(net)));
 
-      if (p === "/v1/forks") return json(await query(env, forksSql()));
+      if (p === "/v1/forks") return json(await query(env, forksSql(net)));
 
-      if (p === "/v1/diffusion") return json(await query(env, diffusionSql()));
+      if (p === "/v1/diffusion") return json(await query(env, diffusionSql(net)));
 
       const block = p.match(/^\/v1\/blocks\/([0-9a-f]{64})$/);
       if (block) {
