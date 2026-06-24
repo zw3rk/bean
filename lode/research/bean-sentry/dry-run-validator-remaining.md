@@ -59,16 +59,21 @@ This is the synthesize-soaks deliverable.
 > It prints `validated=/rejected=` and fails with the first offenders if any settled tx rejects —
 > each is a validator bug to RCA. **Record the result here when run.**
 
-## 3 — Protocol-parameter currency (two holes)
+## 3 — Protocol-parameter currency (one hole; the cost-model one is not dry-run-specific)
 
-- **Cost models dropped at bootstrap.** `SnapshotLoader.loadProtocolParams` skips field 15 (`//
-  skipValue // 15 costModels`) and `ProtocolParams` has no cost-model field, so phase-2 (#75)
-  evaluates under bean's built-in cost model, not the live on-chain one. The pass/fail verdict is
-  usually cost-model-independent, but the **budget-overrun boundary** can diverge from the node. Fix:
-  load the snapshot's cost models into the phase-2 context.
-- **No HF / governance tracking.** Pparams are pinned at the snapshot; an enacted `ParameterChange`
-  or a hard fork is not reflected → stale-param verdicts after a change. Fix: track enacted governance
-  (bean-index's `LedgerProjection` already folds it) and re-pin at the boundary.
+- **Cost models — NOT a dry-run gap (investigated, §3a closed).** `CekMachine.evaluateWithinBudget`
+  uses a built-in `new CostModel()` (vendored variant E), and `ProtocolParams` carries no cost-model
+  field — but the **node's** `Phase2Validator` uses the exact same default. So the dry-run's phase-2
+  budget accounting **matches the node by construction** (both variant E; validated by the 999/999
+  UPLC conformance), which is what the #76 oracle requires. `SnapshotLoader.loadProtocolParams`
+  skipping field 15 is therefore harmless here. Making phase-2 cost-model-driven *from pparams* is a
+  **project-wide** change (it would alter the node's phase-2 + the conformance baseline) needed only
+  when an on-chain cost-model update diverges from variant E — out of scope for the dry-run, and it
+  would flow into the dry-run for free via §3b's pparams re-pin once bean parameterizes phase-2.
+- **No HF / governance tracking (the real §3 hole).** Pparams are pinned at the snapshot; an enacted
+  `ParameterChange` or a hard fork is not reflected → stale-param verdicts after a change. Fix: track
+  enacted governance (bean-index's `LedgerProjection` already folds it) and re-pin at the boundary.
+  (A future on-chain cost-model change rides this same re-pin once phase-2 is pparams-driven.)
 
 ## 4 — Phase-1 is UTXO + UTXOW + value + fee + network (no DELEG/GOV)
 
