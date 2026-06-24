@@ -20,7 +20,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -41,6 +43,11 @@ class RawUtxoStoreTest {
 
   private static RawUtxoStore.Entry entry(int n, long ix, byte... value) {
     return new RawUtxoStore.Entry(txId(n), ix, value);
+  }
+
+  /** A stable string key for a (txId, ix) pair, for de-duplicating the visited set. */
+  private static String keyHex(byte[] txId, long ix) {
+    return java.util.HexFormat.of().formatHex(txId) + ":" + ix;
   }
 
   @Test
@@ -101,6 +108,46 @@ class RawUtxoStoreTest {
         assertArrayEquals(e.value(), store.get(e.txId(), e.ix()).orElseThrow());
       }
       assertTrue(store.get(txId(n + 1), 0).isEmpty());
+    }
+  }
+
+  @Test
+  void forEachVisitsEveryLiveEntry(@TempDir Path dir) throws Exception {
+    // The whole-store scan that backs by-address / whole-utxo queries on a genesis (snapshot-less)
+    // net: forEach must yield every entry exactly once with the correct (txId, ix, value).
+    int n = 500;
+    Map<String, byte[]> expected = new HashMap<>();
+    List<RawUtxoStore.Entry> entries = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      byte[] v = new byte[1 + (i % 23)];
+      for (int j = 0; j < v.length; j++) {
+        v[j] = (byte) (i * 7 + j);
+      }
+      long ix = i % 5;
+      entries.add(new RawUtxoStore.Entry(txId(i), ix, v));
+      expected.put(keyHex(txId(i), ix), v);
+    }
+    try (var store = RawUtxoStore.build(dir, entries.iterator())) {
+      Map<String, byte[]> seen = new HashMap<>();
+      store.forEach(
+          (txId, ix, value) -> {
+            assertEquals(32, txId.length, "txId is 32 bytes");
+            assertTrue(ix >= 0, "ix is non-negative");
+            assertNull(seen.put(keyHex(txId, ix), value), "each (txId, ix) visited at most once");
+          });
+      assertEquals(n, seen.size(), "every entry was visited exactly once");
+      for (var e : expected.entrySet()) {
+        assertArrayEquals(e.getValue(), seen.get(e.getKey()), "value for " + e.getKey());
+      }
+    }
+  }
+
+  @Test
+  void forEachOnAnEmptyStoreVisitsNothing(@TempDir Path dir) throws Exception {
+    try (var store = RawUtxoStore.build(dir, List.<RawUtxoStore.Entry>of().iterator())) {
+      int[] count = {0};
+      store.forEach((txId, ix, value) -> count[0]++);
+      assertEquals(0, count[0]);
     }
   }
 

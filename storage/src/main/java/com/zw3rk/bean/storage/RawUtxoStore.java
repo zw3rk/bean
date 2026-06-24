@@ -222,6 +222,52 @@ public final class RawUtxoStore implements AutoCloseable {
     return find(key(txId, ix)) >= 0;
   }
 
+  /**
+   * Visits every entry once, in sorted {@code (txId, ix)} order. Backs the whole-store scans
+   * (by-address / whole-utxo) that the by-txin {@link #get} path does not need — notably on a
+   * snapshot-less "genesis" net where the genesis funds live in this base rather than a snapshot
+   * table. The {@code txId} and {@code value} handed to the visitor are fresh copies (the visitor
+   * may keep them), so this allocates per entry; it is a startup/query scan, not a hot path.
+   */
+  public void forEach(EntryVisitor visitor) {
+    long dataSize = data.byteSize();
+    for (long rec = 0; rec < count; rec++) {
+      long recBase = HEADER_BYTES + rec * RECORD_BYTES;
+      byte[] txId = new byte[32];
+      MemorySegment.copy(index, ValueLayout.JAVA_BYTE, recBase, txId, 0, 32);
+      long ix = index.get(LONG_BE, recBase + 32); // big-endian ix == numeric ix (ix >= 0)
+      long offset = index.get(LONG_BE, recBase + KEY_BYTES);
+      int len = index.get(INT_BE, recBase + KEY_BYTES + 8);
+      // Same overflow-safe bounds check as get(): a corrupt-but-size-valid index must not drive a
+      // huge/negative allocation or an out-of-bounds copy mid-scan.
+      if (len < 0 || offset < 0 || offset > dataSize || len > dataSize - offset) {
+        throw new StorageException(
+            "corrupt UTxO index record "
+                + rec
+                + " (offset "
+                + offset
+                + ", len "
+                + len
+                + ", data "
+                + dataSize
+                + ")");
+      }
+      byte[] value = new byte[len];
+      MemorySegment.copy(data, ValueLayout.JAVA_BYTE, offset, value, 0, len);
+      visitor.visit(txId, ix, value);
+    }
+  }
+
+  /** A visitor over {@link RawUtxoStore} entries: the key {@code (txId, ix)} and verbatim value. */
+  @FunctionalInterface
+  public interface EntryVisitor {
+    /**
+     * Called once per live entry. {@code txId} (32 bytes) and {@code value} (the raw Conway TxOut
+     * CBOR) are fresh per-call copies the visitor may retain.
+     */
+    void visit(byte[] txId, long ix, byte[] value);
+  }
+
   /** The number of entries. */
   public long size() {
     return count;
