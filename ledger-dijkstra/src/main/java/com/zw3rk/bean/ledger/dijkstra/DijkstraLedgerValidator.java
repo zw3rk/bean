@@ -16,12 +16,15 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.ValueConservation;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -29,13 +32,11 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Phase-1 validator for <em>Conway-shaped</em> Dijkstra transactions (Increment 1b). The Dijkstra
- * transaction body keys 0-22 are byte-identical to Conway (see {@link DijkstraTx}), so this
- * validator <em>reuses</em> ledger-conway's {@link LedgerValidator} rather than re-implementing the
- * checks: it resolves the transaction's inputs through a read-only {@link UtxoView}, materialises a
- * throwaway {@code TxIn -> UtxoEntry} map of just those entries, and delegates the embedded Conway
- * {@link Transaction} to {@link LedgerValidator#applyTransaction}. That run enforces, byte-for-byte
- * with Conway:
+ * Phase-1 validator for Dijkstra transactions. The Dijkstra transaction body keys 0-22 are
+ * byte-identical to Conway (see {@link DijkstraTx}), so this validator <em>reuses</em>
+ * ledger-conway's {@link LedgerValidator} rather than re-implementing the checks. It resolves
+ * inputs through a read-only {@link UtxoView} into a throwaway {@code TxIn -> UtxoEntry} map and
+ * enforces, byte-for-byte with Conway:
  *
  * <ul>
  *   <li><b>UTXO</b> — inputs-exist (every input is resolved in the view);
@@ -54,6 +55,9 @@ import java.util.Optional;
  * phase-1 failure and returns normally on success); applying the resulting UTxO change to a real
  * store (the D1 {@code TxApplier<LedgerHandle>} binding) is the next, cross-module increment.
  *
+ * <p>A transaction with <b>no sub-transactions</b> takes the full single-level Conway path ({@link
+ * LedgerValidator#applyTransaction}) unchanged.
+ *
  * <h2>Guards (body key 14) — validated (increment 2)</h2>
  *
  * The Dijkstra {@code guards} are the new witness source that replaces Conway's {@code
@@ -64,21 +68,33 @@ import java.util.Optional;
  * present-and-satisfied native script (Plutus/reference deferred) for the latter. This mirrors
  * cardano-ledger Dijkstra {@code getDijkstraScriptsNeeded = getConwayScriptsNeeded ∪ guarding}.
  *
+ * <h2>Sub-transactions (body key 23) — validated WITH aggregation (increment 3)</h2>
+ *
+ * A parent carrying {@code sub_transactions} is validated with the Dijkstra cross-level
+ * <b>aggregation</b> (cardano-ledger {@code Dijkstra/UTxO.hs} + {@code Rules/Utxo.hs}): each level
+ * (parent + every sub-transaction) is phase-1-checked <em>per level</em> for UTXO + UTXOW (its
+ * inputs exist in the same view, its witnesses sign its own body id, its guards/scripts are
+ * satisfied), no input is spent by two levels (the no-double-spend invariant of {@code
+ * SubUtxo.hs}), and value conservation is the <b>aggregate</b> {@code consumed == produced} across
+ * all levels with the <em>single</em> parent fee (a sub-transaction carries no fee — {@code
+ * dijkstraSubTxProducedValue} has no fee term). See {@link #validateWithSubTransactions}.
+ *
  * <h2>Deferred Dijkstra-only features — assert-absent</h2>
  *
- * Three body keys Conway has no notion of remain out of scope: 23 {@code sub_transactions}, 25
- * {@code direct_deposits}, 26 {@code account_balance_intervals}. Each carries extra conservation /
- * aggregation semantics this increment does not yet implement. Rather than silently skip those
- * checks — which would risk <em>accepting</em> a transaction the Dijkstra network rejects (e.g. a
- * {@code direct_deposits} term unaccounted in conservation) — the validator <b>asserts they are
- * absent</b>: a transaction carrying any of them is rejected as out-of-scope. The decoder ({@link
- * DijkstraTx}) already preserves these keys raw, so a later increment can lift the restriction.
+ * Two body keys Conway has no notion of remain out of scope, at the top level <em>and inside every
+ * sub-transaction body</em>: 25 {@code direct_deposits} and 26 {@code account_balance_intervals}.
+ * Each carries extra conservation semantics this increment does not yet implement. Rather than
+ * silently skip those checks — which would risk <em>accepting</em> a transaction the Dijkstra
+ * network rejects (e.g. a {@code direct_deposits} term unaccounted in conservation) — the validator
+ * <b>asserts they are absent</b>: a transaction (or sub-tx) carrying either is rejected as
+ * out-of-scope. The decoder ({@link DijkstraTx}) preserves these keys raw, so a later increment can
+ * lift the restriction.
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or a Plutus V4 script — makes the typed Conway witness decode {@link
- * Optional#empty()}; this increment requires the typed witness set to be present (a Conway-typed
- * witness set, optionally carrying a {@code script_require_guard} native arm), so such a
- * transaction is deferred (full Plutus guard evaluation is phase-2). CDDL pinned: {@link
+ * Optional#empty()}; this increment requires each level's typed witness set to be present (a
+ * Conway-typed witness set, optionally carrying a {@code script_require_guard} native arm), so such
+ * a transaction is deferred (full Plutus guard evaluation is phase-2). CDDL pinned: {@link
  * PinnedCddl#COMMIT}.
  */
 public final class DijkstraLedgerValidator {
@@ -136,14 +152,235 @@ public final class DijkstraLedgerValidator {
     // we also restore the authoritative Dijkstra txId here — the vkey witnesses sign over THAT id.
     Transaction conway = withGuards(body);
 
-    // Resolve the spending inputs (and reference inputs, which the min-fee ref-script surcharge and
-    // the reference-script witness deferral read) into a private map the Conway delegate may
-    // mutate.
-    // The mutation stays on this copy; the caller's view is read-only and never written.
-    Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
+    // No sub-transactions: the aggregate is just this single transaction, so reuse the full Conway
+    // single-level path unchanged (conservation + min-UTxO + network + governance + apply). This
+    // keeps every existing Conway-shaped-Dijkstra behaviour (and the increment-2 guards path)
+    // exact.
+    if (body.subTransactions().isEmpty()) {
+      Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
+      new LedgerValidator(resolved, pparams, networkId).applyTransaction(conway, witnessSet);
+      return;
+    }
 
-    LedgerValidator delegate = new LedgerValidator(resolved, pparams, networkId);
-    delegate.applyTransaction(conway, witnessSet);
+    validateWithSubTransactions(decoded, conway, witnessSet);
+  }
+
+  /**
+   * Validate a parent transaction carrying {@code sub_transactions} (body key 23) with the Dijkstra
+   * cross-level <b>aggregation</b> (cardano-ledger {@code Dijkstra/UTxO.hs}):
+   *
+   * <ul>
+   *   <li><b>per-level UTXO + UTXOW</b> — the parent and <em>each</em> sub-transaction is itself
+   *       phase-1-checked (its inputs exist in the same UTxO view, every vkey witness valid over
+   *       <em>that level's own</em> body id, every key-locked input / guard witnessed, every native
+   *       script satisfied). Reused verbatim from Conway via {@link
+   *       LedgerValidator#requireInputsAndWitnesses} — the witnessing rule is per level ({@code
+   *       getDijkstraScriptsNeeded} unions per body; bean checks each body's needs against its own
+   *       witness set);
+   *   <li><b>aggregate value conservation</b> — {@code consumed == produced} where consumed sums
+   *       every level's resolved inputs + withdrawals + refunds ({@code getConsumedDijkstraValue =
+   *       txBodyConsumedValue ⊕ Σ sub_tx consumed}) and produced sums every level's outputs +
+   *       deposits + donation + governance deposits <em>plus the single parent fee</em> ({@code
+   *       dijkstraProducedValue = conwayProducedValue ⊕ Σ dijkstraSubTxProducedValue}, the latter
+   *       fee-free). Native-asset conservation is the aggregate {@code Σ out − Σ in == Σ mint}.
+   * </ul>
+   *
+   * <p>A sub-transaction's witnesses sign its own {@code sub_transaction_body} id, so each level is
+   * validated against its own id (its guards are folded the same way as the parent's). The view is
+   * read-only throughout — this validator only decides; applying the aggregate UTxO change is the
+   * cross-module D-series increment.
+   */
+  private void validateWithSubTransactions(
+      DijkstraTx.DecodedTransaction decoded, Transaction parentConway, WitnessSet parentWits) {
+    DijkstraTransaction parent = decoded.body();
+    List<SubTransaction> subs = parent.subTransactionsDecoded().orElseThrow();
+
+    // Per-level UTXO + UTXOW for the parent (without single-tx conservation — that is aggregated).
+    // Reference inputs are resolved too (the witness deferral reads them); collateral is absent in
+    // Dijkstra sub-tx hierarchies but the parent may carry it, so resolve it as Conway does.
+    Map<Transaction.Input, UtxoEntry> parentResolved = resolveInputs(parentConway);
+    new LedgerValidator(parentResolved, pparams, networkId)
+        .requireInputsAndWitnesses(parentConway, parentWits);
+
+    // Per-level UTXO + UTXOW for each sub-transaction, against the SAME read-only view. Each sub-tx
+    // is folded with its own guards and validated against its own body id; a sub-tx witness novelty
+    // Conway cannot type (guarding redeemer / Plutus V4) is deferred with an explicit reason.
+    List<Transaction> subConways = new ArrayList<>(subs.size());
+    for (SubTransaction sub : subs) {
+      requireNoDeferredFeatures(sub.body()); // a sub-tx body's 25/26 are still deferred per level
+      WitnessSet subWits = requireTypedSubWitnessSet(sub);
+      Transaction subConway = withGuards(sub.body());
+      Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
+      new LedgerValidator(subResolved, pparams, networkId)
+          .requireInputsAndWitnesses(subConway, subWits);
+      subConways.add(subConway);
+    }
+
+    // No input may be spent by more than one level (cardano-ledger SubUtxo.hs:253 + Utxo.hs:369-370
+    // `validateBadInputsUTxO (utxosUtxo utxos) inputs` — each level's spends are checked against
+    // the
+    // WORKING state after earlier levels were applied, which removes a doubly-spent input). bean
+    // resolves every level against the same original view (matching the inputs-exist check), so it
+    // must reject a cross-level double-spend explicitly here, else it would
+    // accept-what-node-rejects.
+    requireNoCrossLevelDoubleSpend(parentConway, subConways);
+
+    // Aggregate value conservation across the parent and every sub-transaction.
+    requireAggregateConservation(parentConway, subConways);
+  }
+
+  /**
+   * Reject a transaction that spends the same UTxO input in two levels of the hierarchy (parent +
+   * sub or sub + sub). In cardano-ledger the sub-transactions are applied sequentially to a working
+   * UTxO state and each level's spend set is checked against that state ({@code SubUtxo.hs}:253,
+   * {@code Utxo.hs}:369-370 — "prevents double-spend with subtxs"), so an input spent by one level
+   * is gone before the next is checked. bean resolves every level against the same read-only view,
+   * so it captures the same invariant directly: a spend input that appears in more than one level's
+   * spend set is a double-spend. Reference inputs and collateral are not spends and do not count.
+   */
+  private static void requireNoCrossLevelDoubleSpend(Transaction parent, List<Transaction> subs) {
+    java.util.Set<Transaction.Input> seen = new java.util.HashSet<>();
+    for (Transaction level : allLevels(parent, subs)) {
+      for (Transaction.Input input : level.inputs()) {
+        if (!seen.add(input)) {
+          throw new ValidationException(
+              "input "
+                  + input
+                  + " is spent by more than one level of the sub-transaction"
+                  + " hierarchy (double-spend) in tx "
+                  + idHex(parent.txId()));
+        }
+      }
+    }
+  }
+
+  /**
+   * The aggregate ADA + native-asset conservation across the parent and all its sub-transactions.
+   * Mirrors cardano-ledger {@code getConsumedDijkstraValue} / {@code dijkstraProducedValue}: every
+   * level contributes its consumed (inputs + withdrawals + refunds) and produced (outputs +
+   * deposits + donation + governance deposits) value; only the parent contributes a fee. Sums are
+   * overflow-safe unsigned-64 BigIntegers (reusing {@link ValueConservation#consumedBig}/{@link
+   * ValueConservation#producedBig}) so an adversarial coin total that wraps int64 cannot fabricate
+   * a false balance.
+   *
+   * <p>The key/pool-deposit handling matches Conway's single-level path: key deposits are accounted
+   * only when protocol parameters are available ({@code keyDeposit}); a level carrying a pool
+   * registration retains Conway's carve-out (its pool deposit depends on registered-pool state this
+   * validator does not track), so the ADA equality is skipped for the whole aggregate if any level
+   * registers a pool — native-asset conservation still holds.
+   */
+  private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
+    requireAggregateAssetConservation(parent, subs);
+
+    long keyDeposit = pparams == null ? -1 : pparams.keyDeposit();
+    boolean anyPoolRegistration = parent.certificates().poolRegistration();
+    for (Transaction sub : subs) {
+      anyPoolRegistration |= sub.certificates().poolRegistration();
+    }
+    if (anyPoolRegistration) {
+      // CARVE-OUT (mirrors LedgerValidator): a pool deposit is charged only on a FIRST
+      // registration,
+      // which depends on the registered-pool set this validator does not see. Skip the ADA equality
+      // (asset conservation above still holds) rather than risk a false-reject of a legitimate
+      // first-time registration.
+      return;
+    }
+
+    BigInteger consumed = BigInteger.ZERO;
+    BigInteger produced = BigInteger.ZERO;
+    for (Transaction level : allLevels(parent, subs)) {
+      BigInteger resolvedInputCoin = BigInteger.ZERO;
+      for (Transaction.Input input : level.inputs()) {
+        resolvedInputCoin = resolvedInputCoin.add(ValueConservation.u64(coinOf(input)));
+      }
+      consumed = consumed.add(ValueConservation.consumedBig(resolvedInputCoin, level, keyDeposit));
+      produced = produced.add(ValueConservation.producedBig(level, keyDeposit));
+    }
+    if (!consumed.equals(produced)) {
+      throw new ValidationException(
+          "aggregate value not conserved (consumed "
+              + consumed
+              + " != produced "
+              + produced
+              + ") in tx "
+              + idHex(parentLevelId(parent)));
+    }
+  }
+
+  /**
+   * Aggregate native-asset conservation: across every level, {@code Σ output quantity − Σ input
+   * quantity == Σ mint quantity}, computed as a single net map that must be all-zero. Mirrors
+   * Conway's per-tx {@code requireAssetConservation}, summed over the parent and all sub-txs.
+   */
+  private void requireAggregateAssetConservation(Transaction parent, List<Transaction> subs) {
+    Map<AssetId, BigInteger> net = new HashMap<>();
+    for (Transaction level : allLevels(parent, subs)) {
+      for (Transaction.Output output : level.outputs()) {
+        output.value().multiAsset().addInto(net, +1); // produced
+      }
+      for (Transaction.Input input : level.inputs()) {
+        assetsOf(input).addInto(net, -1); // consumed
+      }
+      level.mint().addInto(net, -1); // produced - consumed must equal mint
+    }
+    for (Map.Entry<AssetId, BigInteger> entry : net.entrySet()) {
+      if (entry.getValue().signum() != 0) {
+        throw new ValidationException(
+            "aggregate multi-asset not conserved for "
+                + entry.getKey()
+                + " (net "
+                + entry.getValue()
+                + ")");
+      }
+    }
+  }
+
+  private static List<Transaction> allLevels(Transaction parent, List<Transaction> subs) {
+    List<Transaction> all = new ArrayList<>(subs.size() + 1);
+    all.add(parent);
+    all.addAll(subs);
+    return all;
+  }
+
+  /** The resolved coin of a spending input (every input resolved by the per-level UTXO check). */
+  private long coinOf(Transaction.Input input) {
+    return view.resolve(input).map(UtxoEntry::coin).orElse(0L);
+  }
+
+  /** The resolved native assets of a spending input (empty when unresolved). */
+  private com.zw3rk.bean.ledger.conway.MultiAsset assetsOf(Transaction.Input input) {
+    return view.resolve(input)
+        .map(UtxoEntry::assets)
+        .orElse(com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY);
+  }
+
+  private static byte[] parentLevelId(Transaction parent) {
+    return parent.txId();
+  }
+
+  /**
+   * Type a sub-transaction's witness set through the reused Conway decoder. A Dijkstra witness-set
+   * novelty Conway cannot type (a guarding redeemer / Plutus V4 script) makes the typed decode
+   * empty; such a sub-tx is deferred with an explicit reason (mirrors the top-level {@link
+   * #requireTypedWitnessSet}).
+   */
+  private static WitnessSet requireTypedSubWitnessSet(SubTransaction sub) {
+    Optional<WitnessSet> typed = sub.witnessSet();
+    if (typed.isPresent()) {
+      return typed.get();
+    }
+    String reason =
+        switch (DijkstraWitnessSet.recognise(sub.rawWitnessSet())) {
+          case SCRIPT_REQUIRE_GUARD ->
+              "script_require_guard native arm (guard-script satisfaction is deferred)";
+          case GUARDING_REDEEMER -> "guarding redeemer (Plutus guard — phase-2/M5)";
+          case NONE -> "unsupported witness-set construct";
+        };
+    throw new ValidationException(
+        "Dijkstra sub_transaction witness-set novelty not yet validated (deferred): "
+            + reason
+            + " in sub-tx "
+            + idHex(sub.body().txId()));
   }
 
   /**
@@ -212,19 +449,19 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Reject a transaction carrying any Dijkstra-only body key this increment does not yet account:
-   * 23 {@code sub_transactions}, 25 {@code direct_deposits}, 26 {@code account_balance_intervals}.
-   * Their extra conservation / aggregation semantics are later increments; asserting them absent
-   * (rather than skipping) ensures the validator never accepts a transaction whose Dijkstra-only
-   * terms it cannot yet account. <b>Guards (key 14) are no longer here</b> — increment 2 validates
-   * them as witness obligations (see {@link #withGuards}).
+   * Reject a transaction carrying a Dijkstra-only body key this increment does not yet account: 25
+   * {@code direct_deposits}, 26 {@code account_balance_intervals}. Their extra conservation
+   * semantics are later increments; asserting them absent (rather than skipping) ensures the
+   * validator never accepts a transaction whose Dijkstra-only terms it cannot yet account.
+   *
+   * <p><b>Lifted:</b> guards (key 14, increment 2 — see {@link #withGuards}) and {@code
+   * sub_transactions} (key 23, increment 3 — validated WITH aggregation, see {@link
+   * #validateWithSubTransactions}) are no longer asserted absent. The {@code direct_deposits} /
+   * {@code account_balance_intervals} carried <em>inside</em> a sub-transaction body are likewise
+   * rejected: each sub-tx body is decoded via the same path and re-checked here per level (see
+   * {@link #validateWithSubTransactions}).
    */
   private static void requireNoDeferredFeatures(DijkstraTransaction body) {
-    if (body.subTransactions().isPresent()) {
-      throw new ValidationException(
-          "Dijkstra sub_transactions (body key 23) not yet validated (deferred) in tx "
-              + idHex(body));
-    }
     if (body.directDeposits().isPresent()) {
       throw new ValidationException(
           "Dijkstra direct_deposits (body key 25) not yet validated (deferred) in tx "
@@ -294,6 +531,10 @@ public final class DijkstraLedgerValidator {
   }
 
   private static String idHex(DijkstraTransaction body) {
-    return java.util.HexFormat.of().formatHex(body.txId());
+    return idHex(body.txId());
+  }
+
+  private static String idHex(byte[] txId) {
+    return java.util.HexFormat.of().formatHex(txId);
   }
 }

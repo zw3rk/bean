@@ -29,6 +29,8 @@ import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -419,6 +421,256 @@ final class DijkstraLedgerValidatorTest {
     assertTrue(
         e.getMessage().contains("native script not satisfied"),
         "expected a UTXOW unsatisfied-native-script rejection, was: " + e.getMessage());
+  }
+
+  // ---- sub_transactions (body key 23) — Dijkstra increment 3 ----------------
+
+  /**
+   * A {@code sub_transaction_body} — the strict subset map the CDDL allows (no fee key 2, no
+   * collateral 13/16/17, no nested 23). Here the minimal {0: set[input], 1: [output]} form: a
+   * sub-tx carries inputs + outputs but never a fee (the fee is the parent's, accounted at the
+   * aggregate). Keys stay in ascending order as the wire requires.
+   */
+  private static byte[] subTransactionBody(
+      byte[] inputTxId, long index, byte[] address, long coin) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0) // inputs
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(1)
+        .writeMapHeader(2) // post-alonzo output {0: addr, 1: value}
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .toByteArray();
+  }
+
+  /** Wrap a sub_transaction_body + witness set + nil aux into a {@code sub_transaction}. */
+  private static byte[] subTransaction(byte[] subBody, byte[] subWits) {
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeEncoded(subBody)
+        .writeEncoded(subWits)
+        .writeNull()
+        .toByteArray();
+  }
+
+  /**
+   * A parent body {0: inputs, 1: outputs, 2: fee, 23: sub_transactions} where key 23 is the
+   * non-empty ordered set carrying the one given (already-encoded) {@code sub_transaction}.
+   */
+  private static byte[] bodyWithSubTransaction(
+      byte[] inputTxId, long index, byte[] address, long coin, long fee, byte[] subTx) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0) // inputs
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2) // fee (the SINGLE fee — covers the whole hierarchy)
+        .writeUInt(fee)
+        .writeUInt(23) // sub_transactions = nonempty_oset<sub_transaction>
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeEncoded(subTx)
+        .toByteArray();
+  }
+
+  @Test
+  void appliesTransactionWithOneSubTransactionWhenAggregateConserves() {
+    // (+) Parent spends in0 (1_000_000) -> out 800_000 + fee 200_000. A sub-tx spends in1
+    // (500_000) -> out 500_000 (no sub-tx fee). The AGGREGATE conserves:
+    //   consumed = 1_000_000 + 500_000 = 1_500_000
+    //   produced = 800_000 + 500_000 (outputs) + 200_000 (the single parent fee) = 1_500_000
+    // Each level is key-locked by the same witness key and self-witnessed over its own body id.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] address = filled(29, 0x00);
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2);
+
+    byte[] subBody = subTransactionBody(subIn, 0, address, 500_000);
+    byte[] subBodyId = Blake2b.hash256(subBody);
+    byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId));
+
+    byte[] rawBody = bodyWithSubTransaction(parentIn, 0, address, 800_000, 200_000, subTx);
+    byte[] parentId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        new Transaction.Input(parentIn, 0), new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY));
+    utxo.put(new Transaction.Input(subIn, 0), new UtxoEntry(500_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void rejectsWhenAggregateDoesNotConserve() {
+    // (-) Same as above but the sub-tx OVER-produces (out 600_000 from a 500_000 input):
+    //   consumed = 1_000_000 + 500_000 = 1_500_000
+    //   produced = 800_000 + 600_000 + 200_000 = 1_600_000 -> not conserved at the aggregate.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] address = filled(29, 0x00);
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2);
+
+    byte[] subBody = subTransactionBody(subIn, 0, address, 600_000); // 100_000 too much
+    byte[] subBodyId = Blake2b.hash256(subBody);
+    byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId));
+
+    byte[] rawBody = bodyWithSubTransaction(parentIn, 0, address, 800_000, 200_000, subTx);
+    byte[] parentId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        new Transaction.Input(parentIn, 0), new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY));
+    utxo.put(new Transaction.Input(subIn, 0), new UtxoEntry(500_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        e.getMessage().contains("not conserved"),
+        "expected an aggregate value-conservation rejection, was: " + e.getMessage());
+  }
+
+  @Test
+  void rejectsWhenSubTransactionInputIsMissing() {
+    // (-) The sub-tx spends an input that is NOT in the view -> the sub-tx's own UTXO check
+    // (BadInputsUTxO) fails. The parent input is present and conserves on its own, so the only
+    // reason for rejection is the sub-tx's missing input.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] address = filled(29, 0x00);
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2); // never added to the view
+
+    byte[] subBody = subTransactionBody(subIn, 0, address, 500_000);
+    byte[] subBodyId = Blake2b.hash256(subBody);
+    byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId));
+
+    byte[] rawBody = bodyWithSubTransaction(parentIn, 0, address, 800_000, 200_000, subTx);
+    byte[] parentId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
+
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(
+            new Transaction.Input(parentIn, 0),
+            new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY)); // only the parent input
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertThrows(
+        ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  /** Load a binary test resource from the classpath. */
+  private static byte[] resource(String path) {
+    try (var in = DijkstraLedgerValidatorTest.class.getResourceAsStream(path)) {
+      if (in == null) {
+        throw new IllegalStateException("missing test resource " + path);
+      }
+      return in.readAllBytes();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  @Test
+  void goldenSubTransactionsAreNoLongerTheDeferralReason() {
+    // The upstream golden carries sub_transactions (key 23). Before increment 3 the validator
+    // rejected it for the sub_transactions assert-absent; now sub_transactions is validated (with
+    // aggregation), so the golden is no longer deferred FOR THAT REASON. The golden's witness set
+    // still carries a Dijkstra guarding redeemer (a phase-2 novelty) AND its sub-tx body carries
+    // direct_deposits/account_balance_intervals (keys 25/26, still deferred) — so the golden is
+    // deferred for one of THOSE, never for sub_transactions. This pins that the lift is real.
+    byte[] tx = resource("/golden/dijkstra-tx.cbor");
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(new HashMap<>()));
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        !e.getMessage().contains("sub_transactions (body key 23)"),
+        "sub_transactions must no longer be the deferral reason, was: " + e.getMessage());
+  }
+
+  @Test
+  void rejectsWhenSubTransactionInputIsUnwitnessed() {
+    // (-) The sub-tx's input is key-locked by a DIFFERENT key than the one that witnesses the
+    // sub-tx, so the sub-tx's own UTXOW completeness check fails (missing required vkey witness).
+    // The parent is fully valid; the sub-tx's witnessing is the sole reason for rejection.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    Credential otherKey = Credential.keyHash(filled(28, 0x55)); // sub-tx input locked by this
+    byte[] address = filled(29, 0x00);
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2);
+
+    byte[] subBody = subTransactionBody(subIn, 0, address, 500_000);
+    byte[] subBodyId = Blake2b.hash256(subBody);
+    byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId)); // signs, wrong key
+
+    byte[] rawBody = bodyWithSubTransaction(parentIn, 0, address, 800_000, 200_000, subTx);
+    byte[] parentId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        new Transaction.Input(parentIn, 0), new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY));
+    utxo.put(new Transaction.Input(subIn, 0), new UtxoEntry(500_000, otherKey, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertThrows(
+        ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void rejectsCrossLevelDoubleSpend() {
+    // (-) The sub-tx spends the SAME input as the parent. cardano-ledger applies sub-txs to a
+    // working UTxO first, so the parent's later spend of an already-spent input fails
+    // (SubUtxo.hs:253 / Utxo.hs:369-370 — "prevents double-spend with subtxs"). Both inputs resolve
+    // in the view, so the only reason for rejection is the cross-level double-spend.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] address = filled(29, 0x00);
+    byte[] shared = filled(32, 0xA1); // spent by BOTH the parent and the sub-tx
+
+    byte[] subBody = subTransactionBody(shared, 0, address, 500_000);
+    byte[] subBodyId = Blake2b.hash256(subBody);
+    byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId));
+
+    byte[] rawBody = bodyWithSubTransaction(shared, 0, address, 800_000, 200_000, subTx);
+    byte[] parentId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
+
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(
+            new Transaction.Input(shared, 0), new UtxoEntry(1_300_000, payCred, MultiAsset.EMPTY));
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        e.getMessage().contains("double-spend"),
+        "expected a cross-level double-spend rejection, was: " + e.getMessage());
   }
 
   // ---- deferred Dijkstra-only features (assert-absent) ----------------------
