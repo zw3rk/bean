@@ -165,4 +165,68 @@ final class LedgerHandleTest {
       assertEquals(2000, h.depth());
     }
   }
+
+  /**
+   * The live view over keys 0..n (ix 0) as hex (or "absent") — content-comparable across handles.
+   */
+  private static Map<UtxoKey, String> snapshot(LedgerHandle h, int n) {
+    Map<UtxoKey, String> m = new HashMap<>();
+    for (int id = 0; id <= n; id++) {
+      m.put(
+          key(id, 0),
+          h.get(txId(id), 0).map(b -> java.util.HexFormat.of().formatHex(b)).orElse("absent"));
+    }
+    return m;
+  }
+
+  @Test
+  void foldThroughSettlesLayersIntoTheStoreAndKeepsReads(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      LedgerHandle h =
+          LedgerHandle.base(s)
+              .apply(
+                  Map.of(
+                      key(3, 0), new UtxoLookup.Present(val(300)), key(1, 0), UtxoLookup.TOMBSTONE),
+                  10)
+              .apply(Map.of(key(4, 0), new UtxoLookup.Present(val(400))), 11)
+              .apply(Map.of(key(5, 0), new UtxoLookup.Present(val(500))), 12)
+              .apply(Map.of(key(6, 0), new UtxoLookup.Present(val(600))), 13);
+      assertEquals(4, h.depth());
+      Map<UtxoKey, String> before = snapshot(h, 7);
+
+      LedgerHandle folded = h.foldThrough(11); // settle slots 10 + 11
+      assertEquals(2, folded.depth(), "only the slot-12/13 layers survive as volatile");
+      assertEquals(before, snapshot(folded, 7), "reads are unchanged after folding settled layers");
+      // the folded changes are now directly in the settled store
+      assertArrayEquals(val(300), s.get(txId(3), 0).orElseThrow());
+      assertTrue(s.get(txId(1), 0).isEmpty(), "the spent settled output is gone from the store");
+    }
+  }
+
+  @Test
+  void periodicFoldingBoundsTheVolatileChain(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      LedgerHandle h = LedgerHandle.base(s);
+      int window = 100; // keep ~k volatile layers
+      for (int slot = 1; slot <= 1000; slot++) {
+        h = h.apply(Map.of(key(slot % 500 + 10, 0), new UtxoLookup.Present(val(slot))), slot);
+        if (slot % 50 == 0) {
+          h = h.foldThrough(slot - window);
+        }
+        assertTrue(
+            h.depth() <= window + 50,
+            "chain bounded at slot " + slot + " (depth " + h.depth() + ")");
+      }
+    }
+  }
+
+  @Test
+  void foldThroughBelowAllLayersIsIdentity(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      LedgerHandle h =
+          LedgerHandle.base(s).apply(Map.of(key(3, 0), new UtxoLookup.Present(val(300))), 10);
+      org.junit.jupiter.api.Assertions.assertSame(
+          h, h.foldThrough(5), "nothing at or below slot 5 to settle → the same handle");
+    }
+  }
 }

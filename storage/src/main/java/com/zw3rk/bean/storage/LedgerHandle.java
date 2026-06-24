@@ -16,6 +16,11 @@
  */
 package com.zw3rk.bean.storage;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -78,6 +83,55 @@ public final class LedgerHandle {
     return lookup(txId, ix) instanceof UtxoLookup.Present p
         ? Optional.of(p.value())
         : Optional.empty();
+  }
+
+  /**
+   * Fold every volatile layer at or below {@code settledSlot} into the shared settled backing
+   * (advancing the anchor) and return a re-anchored handle holding only the layers above it
+   * (ADR-0023 L2.2). The caller guarantees {@code settledSlot} is ≥k deep — so the folded data is
+   * settled (never rolled back) and every fork agrees on it. The dropped layers become unreferenced
+   * (GC-reclaimed), so periodic folding keeps the volatile chain bounded over a long run. A layer
+   * still above {@code settledSlot} that re-touches a folded key keeps shadowing it (same value),
+   * so reads are unchanged. O(folded diffs + surviving layers).
+   */
+  public LedgerHandle foldThrough(long settledSlot) {
+    List<OverlayLayer> survivors = new ArrayList<>(); // newest→oldest
+    Map<UtxoKey, UtxoLookup> folded = new HashMap<>(); // newest-wins (first seen walking down)
+    boolean anySettled = false;
+    for (OverlayLayer l = head; l != null; l = l.parent()) {
+      if (l.slot() > settledSlot) {
+        survivors.add(l);
+      } else {
+        anySettled = true;
+        for (Map.Entry<UtxoKey, UtxoLookup> e : l.diffs().entrySet()) {
+          folded.putIfAbsent(e.getKey(), e.getValue());
+        }
+      }
+    }
+    if (!anySettled) {
+      return this; // nothing is settled yet — unchanged
+    }
+    // Apply the merged settled diffs to the backing, then settle them into a run.
+    folded.forEach(
+        (k, v) -> {
+          if (v instanceof UtxoLookup.Present p) {
+            settled.put(k.txId(), k.ix(), p.value(), settledSlot);
+          } else { // Tombstone
+            settled.delete(k.txId(), k.ix(), settledSlot);
+          }
+        });
+    try {
+      settled.flush(settledSlot);
+    } catch (IOException e) {
+      throw new UncheckedIOException("folding settled UTxO layers failed", e);
+    }
+    // Rebuild the surviving (volatile) layers oldest→newest, re-anchored (the bottom's parent
+    // null).
+    OverlayLayer rebuilt = null;
+    for (int i = survivors.size() - 1; i >= 0; i--) {
+      rebuilt = new OverlayLayer(rebuilt, survivors.get(i).slot(), survivors.get(i).diffs());
+    }
+    return new LedgerHandle(rebuilt, settled);
   }
 
   /** The number of volatile layers above the settled backing (the fork-window depth). */
