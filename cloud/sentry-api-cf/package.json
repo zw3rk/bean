@@ -1,0 +1,13 @@
+{
+  "name": "bean-sentry-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "bean-sentry public read-only API + observatory on Cloudflare Workers",
+  "//": "node + wrangler come from nix (nix develop ../..#coordinator-cf — the devShell ships generic node + wrangler). No npm runtime deps, so deploy needs no `npm install`. @cloudflare/workers-types is optional, only for editor/tsc typechecking. Tests are plain node:test over the pure modules (chain-model, chain-sql) — no workers runtime needed.",
+  "scripts": {
+    "test": "node --test --experimental-transform-types test/*.test.ts",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}
