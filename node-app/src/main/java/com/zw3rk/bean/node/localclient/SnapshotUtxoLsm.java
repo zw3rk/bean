@@ -25,9 +25,13 @@ import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
+import com.zw3rk.bean.storage.SettledStore;
+import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
+import com.zw3rk.bean.storage.UtxoRun;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
@@ -40,33 +44,30 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.AbstractMap;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 /**
  * The node's UTxO seen over N2C: the snapshot's UTxO kept current by the blocks the node follows.
- * The immutable snapshot is the off-heap {@link RawUtxoStore} <b>base</b>; post-snapshot activity
- * (creates and spends) lives in an {@link LsmUtxoStore} <b>overlay</b> — a log-structured store
- * whose in-memory memtable is periodically flushed to disk, so the overlay's heap stays bounded to
- * the volatile window however long the node runs (ADR-0022 Stage 4; this is the fix for the
- * previously-unbounded on-heap {@code created}/{@code spent}). {@code GetUTxOByTxIn}/{@code
- * GetUTxOByAddress} return the {@code UTxO} a {@code cardano-cli} expects: a CBOR map {@code {
- * [txid, ix] => txOut }}.
+ * The immutable snapshot is the off-heap {@link RawUtxoStore} <b>base</b>; the settled (≥k-deep)
+ * post-snapshot creates and spends live in an {@link LsmUtxoStore} <b>overlay</b> whose memtable is
+ * periodically flushed to disk, so the overlay's heap stays bounded (ADR-0022). The <b>volatile</b>
+ * (&lt;k) window is held as an immutable {@link LedgerHandle} chain of per-block diff layers over a
+ * {@link SettledStore} fall-through (overlay → base) — the L2.3 cutover (ADR-0023): a rollback
+ * drops layers (no value-undo) and the settled prefix folds into the overlay runs at the flush
+ * cadence.
  *
- * <p>A lookup is overlay-first: a {@link UtxoLookup.Present} overlay value (a post-snapshot output)
- * wins, a {@link UtxoLookup.Tombstone} means the key was spent (skip it), and {@link
- * UtxoLookup.Absent} falls through to the base. The overlay holds raw Conway TxOut bytes straight
- * from the block — byte-identical to what the base re-encodes — so query results are byte-exact
- * with a stock node. A bounded undo log reverses the overlay on a rollback (reorg). The follow loop
- * is the sole writer (apply/rollback are serialized); N2C query threads read concurrently.
+ * <p>A lookup walks the volatile layers newest→oldest, then the overlay (a {@link
+ * UtxoLookup.Present} post-snapshot output wins, a {@link UtxoLookup.Tombstone} means spent), then
+ * the base. The overlay holds raw Conway TxOut bytes straight from the block — byte-identical to
+ * what the base re-encodes — so query results are byte-exact with a stock node. The follow loop is
+ * the sole writer (apply/rollback are serialized); N2C query threads read the {@code volatile head}
+ * concurrently (each handle is immutable, so a reader sees a consistent snapshot).
  */
 public final class SnapshotUtxoLsm implements LiveUtxo {
 
@@ -80,33 +81,30 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       tables; // the snapshot UTxO-HD table, scanned by-address; null without a snapshot
   private final int networkId;
   private final RawUtxoStore base; // immutable snapshot base (off-heap); null in base-less tests
-  private final LsmUtxoStore overlay; // post-snapshot creates + base-spend tombstones, heap-bounded
+  private final LsmUtxoStore overlay; // settled post-snapshot creates + base-spend tombstones
   private final LedgerPoint basePoint; // the snapshot point this overlay extends (null if none)
   private final Path pointFile; // checkpoint of the durable (flushed) resume point; null disables
   private final int maxHistory;
-  private final int flushEvery; // applied blocks between settled-prefix flushes
+  private final int flushEvery; // applied blocks between settled-prefix folds
+
+  /** The settled backing (overlay over base/tables) the volatile {@link #head} falls through to. */
+  private final SettledStore settled;
 
   /**
-   * Per-block overlay diffs, newest last, bounded to ~k so settled blocks fall off into the runs.
+   * The volatile (&lt;k) window: an immutable chain of per-block diff layers over {@link #settled}.
    */
-  private final Deque<BlockDiff> history = new ArrayDeque<>();
+  private volatile LedgerHandle head;
+
+  /** The points of the volatile blocks, oldest→newest, kept 1:1 with {@link #head}'s layers. */
+  private final Deque<LedgerPoint> volatilePoints = new ArrayDeque<>();
 
   /** The chain point the live overlay is current at. */
   private volatile LedgerPoint currentPoint;
 
-  /**
-   * The highest block whose changes are durably flushed into the overlay's runs (the resume point).
-   */
+  /** The highest block whose changes are durably flushed into the overlay's runs (resume point). */
   private volatile LedgerPoint settledPoint;
 
-  private LedgerPoint pendingSettled; // the most-recently-settled block, flushed on the next flush
   private int sinceFlush;
-
-  private record BlockDiff(
-      LedgerPoint point,
-      List<Transaction.Input> addedCreated,
-      Map<Transaction.Input, byte[]> removedCreated,
-      List<Transaction.Input> addedSpent) {}
 
   /** Full construction: an off-heap base + overlay, resuming from {@code pointFile} if present. */
   public SnapshotUtxoLsm(
@@ -132,6 +130,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (base != null) {
       overlay.setBaseFloor((txId, ix) -> base.get(txId, ix).isPresent());
     }
+    this.settled = new SnapshotSettled();
+    this.head = LedgerHandle.base(settled);
     this.settledPoint = basePoint;
     this.currentPoint = basePoint;
     if (pointFile != null && Files.isRegularFile(pointFile)) {
@@ -167,6 +167,59 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     this(tables, networkId, base, overlay, null, SECURITY_PARAM_K, FLUSH_EVERY, null);
   }
 
+  /**
+   * The settled UTxO beneath the volatile {@link LedgerHandle}: the overlay's settled runs over the
+   * immutable snapshot ({@code base}, or a direct {@code tables} scan when no base was built).
+   * Reads are overlay-first; writes (the folds {@link LedgerHandle#foldThrough} settles) go to the
+   * overlay — the snapshot is immutable.
+   */
+  private final class SnapshotSettled implements SettledStore {
+    @Override
+    public UtxoLookup lookup(byte[] txId, long ix) {
+      UtxoLookup over = overlay.lookup(txId, ix);
+      if (!(over instanceof UtxoLookup.Absent)) {
+        return over; // a settled create (Present) or settled spend (Tombstone) is authoritative
+      }
+      if (base != null) {
+        return base.get(txId, ix)
+            .<UtxoLookup>map(UtxoLookup.Present::new)
+            .orElse(UtxoLookup.ABSENT);
+      }
+      if (tables != null) {
+        byte[][] found = {null};
+        Transaction.Input want = new Transaction.Input(txId, ix);
+        scanTable(
+            (input, value) -> {
+              if (found[0] == null && input.equals(want)) {
+                found[0] = MemPackTxOut.toConwayTxOut(value, networkId);
+              }
+            });
+        return found[0] != null ? new UtxoLookup.Present(found[0]) : UtxoLookup.ABSENT;
+      }
+      return UtxoLookup.ABSENT;
+    }
+
+    @Override
+    public void put(byte[] txId, long ix, byte[] value, long slot) {
+      overlay.put(txId, ix, value, slot);
+    }
+
+    @Override
+    public void delete(byte[] txId, long ix, long slot) {
+      overlay.delete(txId, ix, slot);
+    }
+
+    @Override
+    public UtxoRun flush(long slot) throws IOException {
+      return overlay.flush(slot);
+    }
+
+    @Override
+    public long highestFlushedSlot() {
+      return overlay.highestFlushedSlot();
+    }
+  }
+
   // ------------------------------------------------------------------ serving
 
   /**
@@ -178,23 +231,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
     }
+    LedgerHandle h = head; // a consistent immutable snapshot for the whole query
     Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
     for (Transaction.Input w : wanted) {
-      switch (overlay.lookup(w.txId(), w.index())) {
-        case UtxoLookup.Present p -> result.put(w, p.value()); // a post-snapshot output
-        case UtxoLookup.Tombstone t -> {} // spent since the snapshot — omit
-        case UtxoLookup.Absent a -> {
-          if (base != null) {
-            base.get(w.txId(), w.index()).ifPresent(txOut -> result.put(w, txOut));
-          } else if (tables != null) {
-            scanTable(
-                (input, value) -> {
-                  if (input.equals(w)) {
-                    result.put(w, MemPackTxOut.toConwayTxOut(value, networkId));
-                  }
-                });
-          }
-        }
+      if (h.lookup(w.txId(), w.index()) instanceof UtxoLookup.Present p) {
+        result.put(w, p.value());
       }
     }
     return encodeUtxoMap(result);
@@ -203,31 +244,53 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /**
    * {@code GetUTxOByAddress}: the outputs paying any of the queried addresses ({@code Set Addr}).
    *
-   * <p><b>Performance:</b> an O(n) scan of the snapshot base table plus the overlay's live entries
-   * — there is no by-address index yet (a future {@code bean-index} projection, ADR-0011/0013 L3).
+   * <p><b>Performance:</b> an O(n) scan of the snapshot base table plus the overlay's settled live
+   * entries plus the volatile layers — there is no by-address index yet (a future {@code
+   * bean-index} projection, ADR-0011/0022 L3).
    */
   public byte[] byAddress(byte[] addressSetCbor) {
     Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
     }
+    Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
     Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
-    // Base snapshot outputs paying these addresses, excluding any spent (tombstoned) since.
+    // Base snapshot outputs paying these addresses, excluding any spent — by a settled overlay
+    // tombstone or a volatile-layer tombstone.
     if (tables != null) {
       scanTable(
           (input, value) -> {
-            if (!(overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone)
-                && wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
+            if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            if (net.get(new UtxoKey(input.txId(), input.index())) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            if (wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
               result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
             }
           });
     }
-    // Post-snapshot live outputs paying these addresses.
+    // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer spend.
     overlay.scanLive(
         (key, txOut) -> {
+          if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
+              instanceof UtxoLookup.Tombstone) {
+            return;
+          }
           byte[] address = addressOfConway(txOut);
           if (address != null && wanted.contains(new AddrKey(address))) {
             result.put(inputOfKey(key), txOut);
+          }
+        });
+    // Volatile (un-settled) creates paying these addresses.
+    net.forEach(
+        (k, v) -> {
+          if (v instanceof UtxoLookup.Present p) {
+            byte[] address = addressOfConway(p.value());
+            if (address != null && wanted.contains(new AddrKey(address))) {
+              result.put(new Transaction.Input(k.txId(), k.ix()), p.value());
+            }
           }
         });
     return encodeUtxoMap(result);
@@ -245,7 +308,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
-   * Apply a decoded block to the overlay (spend inputs, create outputs), recording an undo diff.
+   * Apply a decoded block as a new volatile layer; settle the prefix that has fallen ≥k deep into
+   * the overlay runs on the flush cadence (which keeps {@link #head}/{@link #volatilePoints}
+   * bounded to the rollback window).
    */
   synchronized void apply(LedgerPoint point, ConwayBlockBody body) {
     // Idempotent per point: ignore a block at or before the point we've already applied.
@@ -253,63 +318,38 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (at != null && point.slot() <= at.slot()) {
       return;
     }
-    long slot = point.slot();
-    List<Transaction.Input> addedCreated = new ArrayList<>();
-    Map<Transaction.Input, byte[]> removedCreated = new HashMap<>();
-    List<Transaction.Input> addedSpent = new ArrayList<>();
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      byte[] txId = ConwayTx.txId(bt.bodyBytes());
-      if (bt.valid()) {
-        for (Transaction.Input in : bt.tx().inputs()) {
-          consume(in, slot, removedCreated, addedSpent);
-        }
-        List<byte[]> outs = ConwayTx.rawOutputs(bt.bodyBytes());
-        for (int i = 0; i < outs.size(); i++) {
-          create(new Transaction.Input(txId, i), outs.get(i), slot, addedCreated);
-        }
-      } else {
-        // A phase-2-invalid transaction consumes its collateral and (if present) produces the
-        // collateral-return output at index = the number of regular outputs (Babbage rule).
-        Transaction.Collateral col = bt.tx().collateral();
-        if (col != null && !col.isEmpty()) {
-          for (Transaction.Input in : col.inputs()) {
-            consume(in, slot, removedCreated, addedSpent);
-          }
-          byte[] ret = ConwayTx.rawCollateralReturn(bt.bodyBytes());
-          if (ret != null) {
-            create(new Transaction.Input(txId, bt.tx().outputs().size()), ret, slot, addedCreated);
-          }
-        }
-      }
-    }
-    history.addLast(new BlockDiff(point, addedCreated, removedCreated, addedSpent));
-    while (history.size() > maxHistory) {
-      pendingSettled = history.removeFirst().point(); // now ≥ k deep — settled, safe to flush
-    }
+    head = head.apply(UtxoBlockDiff.of(body), point.slot());
+    volatilePoints.addLast(point);
     currentPoint = point;
-    if (++sinceFlush >= flushEvery && pendingSettled != null) {
-      flushSettled();
+    if (++sinceFlush >= flushEvery && volatilePoints.size() > maxHistory) {
+      LedgerPoint settleUpTo = null;
+      for (int i = volatilePoints.size() - maxHistory; i > 0; i--) {
+        settleUpTo = volatilePoints.removeFirst(); // now ≥ k deep — settled, fold it into the runs
+      }
+      head = head.foldThrough(settleUpTo.slot());
+      settledPoint = settleUpTo;
+      try {
+        overlay.compactOnce(); // bounded; a background compactor is a later refinement
+      } catch (IOException e) {
+        throw new UncheckedIOException("compacting the UTxO overlay failed", e);
+      }
+      checkpoint(settledPoint);
+      sinceFlush = 0;
     }
   }
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
     boolean known =
-        (basePoint != null && point.equals(basePoint))
-            || history.stream().anyMatch(d -> d.point().equals(point));
+        (settledPoint != null && point.equals(settledPoint))
+            || (basePoint != null && point.equals(basePoint))
+            || volatilePoints.stream().anyMatch(p -> p.equals(point));
     if (!known) {
       return; // a reorg deeper than our window (never in honest Praos) — the ChainDb is authority
     }
-    while (!history.isEmpty() && !history.peekLast().point().equals(point)) {
-      BlockDiff d = history.removeLast();
-      for (Transaction.Input k : d.addedCreated()) {
-        overlay.removeUnflushed(k.txId(), k.index()); // undo a create
-      }
-      d.removedCreated()
-          .forEach((k, v) -> overlay.put(k.txId(), k.index(), v, d.point().slot())); // restore
-      for (Transaction.Input k : d.addedSpent()) {
-        overlay.removeUnflushed(k.txId(), k.index()); // undo a base spend (remove the tombstone)
-      }
+    head = head.truncateTo(point.slot()); // drop the layers above the target — no value-undo
+    while (!volatilePoints.isEmpty() && !volatilePoints.peekLast().equals(point)) {
+      volatilePoints.removeLast();
     }
     currentPoint = point;
   }
@@ -327,6 +367,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /** Checkpoint the durable resume point now and flush the whole overlay (call on shutdown). */
   public synchronized void persist() {
     if (currentPoint != null) {
+      head = head.foldThrough(currentPoint.slot()); // fold the whole volatile window into the runs
+      volatilePoints.clear();
       try {
         overlay.flush(currentPoint.slot()); // flush all — resume from the live tip next start
         overlay.compactOnce();
@@ -341,9 +383,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   // ---------------------------------------------------------- LiveUtxo contract
 
   /**
-   * A lookup-only {@code TxIn -> TxOut} view for submit/block validation, resolving overlay-over-
-   * base exactly as {@link #byTxIn} does for a single input — so the submit view never diverges
-   * from the query view. {@code get}/{@code containsKey} only; enumeration is unsupported.
+   * A lookup-only {@code TxIn -> TxOut} view for submit/block validation, resolving the volatile
+   * layers over the settled backing exactly as {@link #byTxIn} does for a single input — so the
+   * submit view never diverges from the query view. {@code get}/{@code containsKey} only;
+   * enumeration is unsupported.
    */
   @Override
   public Map<Transaction.Input, UtxoEntry> liveView() {
@@ -374,52 +417,57 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     };
   }
 
-  /** The raw Conway TxOut bytes for one input over the live view (overlay-first), or empty. */
+  /**
+   * The raw Conway TxOut bytes for one input over the live view (layers over settled), or empty.
+   */
   private Optional<byte[]> rawConwayTxOut(Transaction.Input in) {
-    return switch (overlay.lookup(in.txId(), in.index())) {
-      case UtxoLookup.Present p -> Optional.of(p.value());
-      case UtxoLookup.Tombstone t -> Optional.empty();
-      case UtxoLookup.Absent a -> {
-        if (base != null) {
-          yield base.get(in.txId(), in.index());
-        }
-        if (tables != null) {
-          byte[][] found = {null};
-          scanTable(
-              (input, value) -> {
-                if (found[0] == null && input.equals(in)) {
-                  found[0] = MemPackTxOut.toConwayTxOut(value, networkId);
-                }
-              });
-          yield Optional.ofNullable(found[0]);
-        }
-        yield Optional.empty();
-      }
-    };
+    return head.lookup(in.txId(), in.index()) instanceof UtxoLookup.Present p
+        ? Optional.of(p.value())
+        : Optional.empty();
   }
 
   /**
    * Iterate every currently-unspent output — the snapshot base minus post-snapshot spends, plus the
-   * overlay's live creates — yielding its input, raw address bytes and ada coin. A one-time startup
-   * seed of a derived aggregate (e.g. the incremental stake), not a hot path.
+   * overlay's settled creates, plus the volatile layers' creates — yielding its input, raw address
+   * bytes and ada coin. A one-time startup seed of a derived aggregate (e.g. the incremental
+   * stake), not a hot path.
    */
   @Override
   public synchronized void forEachLiveOutput(LiveUtxo.LiveOutputVisitor visitor) {
+    Map<UtxoKey, UtxoLookup> net = head.volatileNet();
     if (tables != null) {
       scanTable(
           (input, value) -> {
-            if (!(overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone)) {
-              byte[] address = MemPackTxOut.addressOf(value, networkId);
-              long coin =
-                  ConwayTx.decodeTxOutEntry(MemPackTxOut.toConwayTxOut(value, networkId)).coin();
-              visitor.visit(input, address, coin);
+            if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
+              return;
             }
+            if (net.get(new UtxoKey(input.txId(), input.index())) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            byte[] address = MemPackTxOut.addressOf(value, networkId);
+            long coin =
+                ConwayTx.decodeTxOutEntry(MemPackTxOut.toConwayTxOut(value, networkId)).coin();
+            visitor.visit(input, address, coin);
           });
     }
     overlay.scanLive(
-        (key, txOut) ->
+        (key, txOut) -> {
+          if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
+              instanceof UtxoLookup.Tombstone) {
+            return;
+          }
+          visitor.visit(
+              inputOfKey(key), addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin());
+        });
+    net.forEach(
+        (k, v) -> {
+          if (v instanceof UtxoLookup.Present p) {
             visitor.visit(
-                inputOfKey(key), addressOfConway(txOut), ConwayTx.decodeTxOutEntry(txOut).coin()));
+                new Transaction.Input(k.txId(), k.ix()),
+                addressOfConway(p.value()),
+                ConwayTx.decodeTxOutEntry(p.value()).coin());
+          }
+        });
   }
 
   /** The point this overlay has applied up to — drives a mid-catch-up reconnect resume. */
@@ -433,7 +481,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   public void attachBaseStore(RawUtxoStore baseAlreadyInjected) {}
 
   /**
-   * Hard reset: discard the whole overlay (runs + memtable) and the rollback window, returning the
+   * Hard reset: discard the whole overlay (runs + memtable) and the volatile window, returning the
    * live view to the snapshot {@code base}. Used when a resumed overlay's point cannot be aligned
    * to the chain, so the node rebuilds forward from the snapshot.
    */
@@ -444,45 +492,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     } catch (IOException e) {
       throw new UncheckedIOException("resetting the UTxO overlay failed", e);
     }
-    history.clear();
-    pendingSettled = null;
+    head = LedgerHandle.base(settled);
+    volatilePoints.clear();
     sinceFlush = 0;
     this.settledPoint = base;
     this.currentPoint = base;
     checkpoint(base);
-  }
-
-  private void flushSettled() {
-    try {
-      overlay.flush(pendingSettled.slot());
-      overlay.compactOnce(); // bounded; a background compactor is a later refinement
-    } catch (IOException e) {
-      throw new UncheckedIOException("flushing the UTxO overlay failed", e);
-    }
-    settledPoint = pendingSettled;
-    checkpoint(settledPoint);
-    sinceFlush = 0;
-  }
-
-  /** Spend an input: drop an unflushed post-snapshot output if it was one, else tombstone it. */
-  private void consume(
-      Transaction.Input in,
-      long slot,
-      Map<Transaction.Input, byte[]> removedCreated,
-      List<Transaction.Input> addedSpent) {
-    if (overlay.memtableGet(in.txId(), in.index()) instanceof UtxoLookup.Present p) {
-      overlay.removeUnflushed(in.txId(), in.index()); // an unflushed create cancels out
-      removedCreated.put(in, p.value());
-    } else {
-      overlay.delete(in.txId(), in.index(), slot); // tombstone a base / flushed-overlay value
-      addedSpent.add(in);
-    }
-  }
-
-  private void create(
-      Transaction.Input key, byte[] txOutCbor, long slot, List<Transaction.Input> addedCreated) {
-    overlay.put(key.txId(), key.index(), txOutCbor, slot);
-    addedCreated.add(key);
   }
 
   // --------------------------------------------------------- persistence
