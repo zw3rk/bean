@@ -832,6 +832,28 @@ public final class LedgerValidator {
     spendAndProduce(tx);
   }
 
+  /**
+   * Run only the per-transaction UTXO + UTXOW rules — inputs-exist ({@code BadInputsUTxO}), every
+   * vkey witness valid over the tx id, every key-locked input / required signer witnessed, every
+   * native script satisfied, and the TX-10 missing/extraneous script-witness checks —
+   * <b>without</b> value conservation, the size/min-UTxO/network admission rules, or any UTxO
+   * mutation. The transaction is left unapplied (no spend/produce).
+   *
+   * <p>This is the seam a <em>hierarchical</em> caller needs: the Dijkstra era nests {@code
+   * sub_transaction}s under a parent, and value conservation is the <em>aggregate</em> of the
+   * parent and all its sub-transactions (a sub-tx carries no fee), while the inputs-exist and
+   * witnessing rules are <em>per level</em> (cardano-ledger {@code Dijkstra/UTxO.hs}). The Dijkstra
+   * validator runs this per level and then computes the aggregate balance itself. It does not
+   * change the single-level Conway path ({@link #applyTransaction}), which still bundles
+   * conservation + apply.
+   */
+  public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
+    requireInputs(tx);
+    requireWitnesses(tx, witnessSet, tx.inputs());
+    requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
+    requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+  }
+
   public boolean contains(Transaction.Input input) {
     return utxo.containsKey(input);
   }

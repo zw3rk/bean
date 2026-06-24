@@ -112,4 +112,67 @@ public final class ValueConservation {
       return false;
     }
   }
+
+  private static final java.math.BigInteger TWO_POW_64 = java.math.BigInteger.ONE.shiftLeft(64);
+
+  /**
+   * A coin/deposit field as its exact <em>unsigned</em> 64-bit magnitude. Coins are uint64 on the
+   * wire but held as a signed {@code long}, so a value ≥ 2^63 reads negative; reconstruct the true
+   * magnitude so conservation sums match cardano-ledger's unbounded {@code Coin}. (The same {@code
+   * u64} {@link LedgerValidator} uses; exposed here for the era-aggregate callers.)
+   */
+  public static java.math.BigInteger u64(long coin) {
+    return coin >= 0
+        ? java.math.BigInteger.valueOf(coin)
+        : java.math.BigInteger.valueOf(coin).add(TWO_POW_64);
+  }
+
+  /**
+   * The <em>consumed</em> ADA of a single transaction level as an overflow-safe unsigned-64
+   * BigInteger: {@code Σ resolved-input coin + withdrawals + key-deregistration refunds (× the
+   * protocol keyDeposit) + explicit refunds}. {@code keyDeposit < 0} skips the key-deposit term
+   * (the relaxed/test path without protocol parameters), matching {@link LedgerValidator}'s
+   * conservation. This is the per-level building block the Dijkstra era sums across the parent and
+   * all its sub-transactions (cardano-ledger {@code getConsumedDijkstraValue}).
+   */
+  public static java.math.BigInteger consumedBig(
+      java.math.BigInteger resolvedInputCoin, Transaction tx, long keyDeposit) {
+    Certificates c = tx.certificates();
+    java.math.BigInteger consumed =
+        resolvedInputCoin.add(u64(tx.withdrawals())).add(u64(c.explicitRefunds()));
+    if (keyDeposit >= 0 && c.keyDeregistrations() != 0) {
+      consumed =
+          consumed.add(
+              u64(keyDeposit).multiply(java.math.BigInteger.valueOf(c.keyDeregistrations())));
+    }
+    return consumed;
+  }
+
+  /**
+   * The <em>produced</em> ADA of a single transaction level as an overflow-safe unsigned-64
+   * BigInteger: {@code fee + donation + Σ output coin + explicit cert deposits + key-registration
+   * deposits (× keyDeposit) + governance proposal deposits}. {@code keyDeposit < 0} skips the
+   * key-deposit term. Pool-registration deposits are <b>not</b> accounted here — they depend on the
+   * registered-pool set the pure function does not see (see the class doc); the caller must apply
+   * the pool-registration carve-out per level. A sub-transaction body carries no fee (key 2 absent
+   * → {@code tx.fee() == 0}), so summing this across levels naturally charges the single parent fee
+   * only (cardano-ledger {@code dijkstraSubTxProducedValue} has no fee term).
+   */
+  public static java.math.BigInteger producedBig(Transaction tx, long keyDeposit) {
+    Certificates c = tx.certificates();
+    java.math.BigInteger produced =
+        u64(tx.fee()).add(u64(tx.donation())).add(u64(c.explicitDeposits()));
+    if (keyDeposit >= 0 && c.keyRegistrations() != 0) {
+      produced =
+          produced.add(
+              u64(keyDeposit).multiply(java.math.BigInteger.valueOf(c.keyRegistrations())));
+    }
+    for (Transaction.Output o : tx.outputs()) {
+      produced = produced.add(u64(o.value().coin()));
+    }
+    for (Governance.ProposalProcedure p : tx.governanceProposals()) {
+      produced = produced.add(u64(p.deposit()));
+    }
+    return produced;
+  }
 }
