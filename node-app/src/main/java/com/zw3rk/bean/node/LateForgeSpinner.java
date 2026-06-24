@@ -1,0 +1,101 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.node.ForgeSyncGate.ForgeAction;
+import java.util.function.LongSupplier;
+
+/**
+ * #137 (T5): the event-driven bounded late-spin. At a leader slot whose adopted tip is momentarily
+ * <em>stale</em> (the follow froze), rather than forge a guaranteed orphan or hard-skip, wait up to
+ * {@code W} for the follow to deliver a fresh tip — woken the instant it lands via {@link
+ * TipEvents} (no polling) — and forge on it (the block is still stamped the leader slot, a small
+ * propagation handicap beats a certain orphan). See event-driven-forge-veto.md.
+ *
+ * <p><b>Authoritative tip from chainDb, wake from the bus.</b> The tip the decision reads comes
+ * from {@code tipSlot}/{@code tipBlockNo} suppliers (bean's {@code ChainDb} tip — which always
+ * exists, even the snapshot tip before any adoption); the bus is used only to <em>wake</em> the
+ * spin when an adoption advances that tip. Capturing the bus generation before each {@link
+ * ForgeSyncGate#forgeAction} closes the publish⇄await race.
+ */
+final class LateForgeSpinner {
+
+  private LateForgeSpinner() {}
+
+  /** The outcome of one leader slot's late-spin. */
+  record Result(boolean shouldForge, long waitedMillis) {}
+
+  /**
+   * Decide whether to forge {@code leaderSlot} now, after a brief event-driven wait, or not at all.
+   *
+   * @param leaderSlot the slot bean was elected to lead (the block will be stamped this)
+   * @param maxSlotsBehind {@code K} — beyond this many slots behind wall-clock the tip is too stale
+   * @param windowMillis {@code W} — how long past the slot to wait for a fresh tip before skipping
+   * @param wallClockSlot current wall-clock slot
+   * @param nowMillis current wall-clock millis (e.g. {@code System::currentTimeMillis})
+   * @param tipSlot bean's adopted ChainDb tip slot (authoritative)
+   * @param tipBlockNo bean's adopted ChainDb tip block number (authoritative)
+   * @param bestCandidateBlockNo the highest validated cross-peer candidate, or {@code MIN_VALUE}
+   * @param followingNetwork false ⇒ sole producer / devnet ⇒ the wall-clock veto is disabled
+   * @param tipEvents the bus the follow publishes adoptions on (the wake signal)
+   * @return {@code shouldForge} plus how long the spin waited (for the forge-latency metric)
+   */
+  static Result awaitForgeableTip(
+      long leaderSlot,
+      long maxSlotsBehind,
+      long windowMillis,
+      LongSupplier wallClockSlot,
+      LongSupplier nowMillis,
+      LongSupplier tipSlot,
+      LongSupplier tipBlockNo,
+      LongSupplier bestCandidateBlockNo,
+      boolean followingNetwork,
+      TipEvents tipEvents) {
+    long start = nowMillis.getAsLong();
+    long deadline = start + windowMillis;
+    while (true) {
+      long generation =
+          tipEvents.generation(); // capture BEFORE inspecting the tip (no lost wakeup)
+      ForgeAction action =
+          ForgeSyncGate.forgeAction(
+              tipSlot.getAsLong(),
+              tipBlockNo.getAsLong(),
+              leaderSlot,
+              wallClockSlot.getAsLong(),
+              nowMillis.getAsLong(),
+              deadline,
+              maxSlotsBehind,
+              bestCandidateBlockNo.getAsLong(),
+              followingNetwork);
+      switch (action) {
+        case FORGE -> {
+          return new Result(true, nowMillis.getAsLong() - start);
+        }
+        case SKIP -> {
+          return new Result(false, nowMillis.getAsLong() - start);
+        }
+        case WAIT -> {
+          long remaining = deadline - nowMillis.getAsLong();
+          if (remaining <= 0) {
+            return new Result(false, nowMillis.getAsLong() - start); // window expired
+          }
+          tipEvents.awaitNext(generation, remaining); // woken on a fresh adoption or the deadline
+        }
+      }
+    }
+  }
+}
