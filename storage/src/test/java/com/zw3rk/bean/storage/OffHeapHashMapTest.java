@@ -192,4 +192,20 @@ final class OffHeapHashMapTest {
       }
     }
   }
+
+  @Test
+  void randomAdviseIsTransparentToReadsAndWrites(@TempDir Path dir) throws IOException {
+    // #147: every mapping is madvise(MADV_RANDOM)'d (in map(), including on grow) to kill readahead
+    // amplification on the random-access index. The advice must be transparent — reads/writes work
+    // whether or not the kernel honours it. (The perf effect is measured on the live fold, not
+    // here.)
+    try (OffHeapHashMap m = OffHeapHashMap.create(dir, 1024, 1 << 20)) {
+      for (int i = 0; i < 4000; i++) {
+        m.put(b("k" + i), b("v" + i));
+      }
+      for (int i = 3999; i >= 0; i--) { // read back in reverse (non-sequential) order
+        assertArrayEquals(b("v" + i), m.get(b("k" + i)).orElseThrow(), "k" + i);
+      }
+    }
+  }
 }

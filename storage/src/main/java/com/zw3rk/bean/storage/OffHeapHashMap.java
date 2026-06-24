@@ -18,8 +18,11 @@ package com.zw3rk.bean.storage;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -53,11 +56,11 @@ import java.util.Optional;
  *       them; {@link #put} replaces (chain length 1).
  * </ul>
  *
- * Both files start small and <b>grow on demand</b> (ADR-0024): the {@code .tbl} doubles + rehashes at
- * 0.75 load; the append-only {@code .dat} remaps larger when an append overflows it (records never
- * move, so no rehash). So the {@link #create} sizes are seeds, not caps — the map self-sizes from
- * nothing. Files are sparse (only touched pages use disk). Not thread-safe — a single folding thread
- * owns it (a grow swaps the live mapping).
+ * Both files start small and <b>grow on demand</b> (ADR-0024): the {@code .tbl} doubles + rehashes
+ * at 0.75 load; the append-only {@code .dat} remaps larger when an append overflows it (records
+ * never move, so no rehash). So the {@link #create} sizes are seeds, not caps — the map self-sizes
+ * from nothing. Files are sparse (only touched pages use disk). Not thread-safe — a single folding
+ * thread owns it (a grow swaps the live mapping).
  */
 public final class OffHeapHashMap implements AutoCloseable {
 
@@ -76,6 +79,29 @@ public final class OffHeapHashMap implements AutoCloseable {
   private static final String DAT = "map.dat";
 
   private static final double GROW_LOAD = 0.75; // double the table once it is this full
+
+  // madvise(MADV_RANDOM) on every mapping: the table is probed at random and the record arena's
+  // head
+  // records are scattered, so the kernel's default readahead amplifies each page fault ~20×
+  // (measured
+  // ~80 KB read per ~4 KB needed) and saturates the SSD. MADV_RANDOM disables readahead. #147.
+  private static final int MADV_RANDOM = 1; // POSIX: Linux + macOS both use 1
+  private static final MethodHandle MADVISE = madviseHandle();
+
+  private static MethodHandle madviseHandle() {
+    try {
+      Linker linker = Linker.nativeLinker();
+      return linker.downcallHandle(
+          linker.defaultLookup().find("madvise").orElseThrow(),
+          FunctionDescriptor.of(
+              ValueLayout.JAVA_INT,
+              ValueLayout.ADDRESS,
+              ValueLayout.JAVA_LONG,
+              ValueLayout.JAVA_INT));
+    } catch (Throwable t) {
+      return null; // madvise unavailable on this platform — the advice is best-effort
+    }
+  }
 
   private final Path dir;
   private Arena datArena; // holds the .dat mapping — replaced on grow (records are NOT moved)
@@ -108,10 +134,10 @@ public final class OffHeapHashMap implements AutoCloseable {
   }
 
   /**
-   * Create a map at {@code dir} seeded with {@code capacity} slots (rounded up to a power of two) and
-   * {@code dataBytes} of record storage. Both are <b>initial</b> sizes — the table grows + rehashes
-   * and the data arena remaps larger on demand (ADR-0024), so these are seeds, not caps. Mapped
-   * sparse, so only touched pages use disk.
+   * Create a map at {@code dir} seeded with {@code capacity} slots (rounded up to a power of two)
+   * and {@code dataBytes} of record storage. Both are <b>initial</b> sizes — the table grows +
+   * rehashes and the data arena remaps larger on demand (ADR-0024), so these are seeds, not caps.
+   * Mapped sparse, so only touched pages use disk.
    */
   public static OffHeapHashMap create(Path dir, long capacity, long dataBytes) throws IOException {
     Files.createDirectories(dir);
@@ -134,7 +160,25 @@ public final class OffHeapHashMap implements AutoCloseable {
     try (FileChannel ch =
         FileChannel.open(
             file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
-      return ch.map(FileChannel.MapMode.READ_WRITE, 0, size, arena);
+      MemorySegment seg = ch.map(FileChannel.MapMode.READ_WRITE, 0, size, arena);
+      adviseRandom(seg);
+      return seg;
+    }
+  }
+
+  /**
+   * Tell the kernel this mapping is random-access ({@code madvise(MADV_RANDOM)}), disabling
+   * readahead (#147). Best-effort — a no-op if {@code madvise} is unavailable; the map works
+   * regardless.
+   */
+  private static void adviseRandom(MemorySegment seg) {
+    if (MADVISE == null || seg.byteSize() == 0) {
+      return;
+    }
+    try {
+      MADVISE.invoke(seg, seg.byteSize(), MADV_RANDOM); // return code ignorable — it is only a hint
+    } catch (Throwable ignored) {
+      // madvise failed (unlikely) — best-effort
     }
   }
 
