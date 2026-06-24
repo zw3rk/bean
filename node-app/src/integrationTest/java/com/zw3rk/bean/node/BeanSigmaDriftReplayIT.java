@@ -169,7 +169,8 @@ final class BeanSigmaDriftReplayIT {
       SnapshotUtxoLsm utxo =
           new SnapshotUtxoLsm(tablesFile, TESTNET, rawUtxo, overlay, basePoint, null);
       LedgerStateTracker tracker =
-          FullNodeMain.buildLedgerStateTracker(state, utxo, "preview", PREVIEW_MAGIC);
+          FullNodeMain.buildLedgerStateTracker(
+              state, utxo, "preview", PREVIEW_MAGIC, java.util.Optional.empty(), null);
       assertNotNull(tracker, "tracker must seed from the snapshot");
 
       // Seed-vs-follow: which BEAN pools are in the snapshot's nesPd (so seedPoolVrf registers

@@ -41,6 +41,8 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
+import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -276,6 +278,17 @@ public final class FullNodeMain {
     Path socket = cfg.socket();
     Path snapshotState = cfg.snapshotState();
     Path shelleyGenesisFile = cfg.shelleyGenesis();
+    // T1.5 (#51): parse the shelley-genesis once when given, so the producer can seed its consensus
+    // state from it on a snapshot-less net (system-start, epoch schedule, and the per-pool σ from
+    // staking) — the four blockers that previously disabled production on the magic-164 devnet. The
+    // raw JSON is kept too: the staking block (pools/stake) is dropped by ShelleyGenesis (a clock/
+    // consensus record), and GenesisStakeDistribution re-parses it from the JSON to derive σ.
+    String shelleyGenesisJson =
+        shelleyGenesisFile == null ? null : Files.readString(shelleyGenesisFile);
+    Optional<ShelleyGenesis> shelleyGenesis =
+        shelleyGenesisJson == null
+            ? Optional.empty()
+            : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();
     List<String> peers = cfg.peers();
@@ -831,7 +844,13 @@ public final class FullNodeMain {
       // scans the snapshot UTxO once (O(n)); gated to Preview/Preprod (linear epoch schedule, f =
       // 1/20). Defensive: any seeding failure disables the tracker, never the node.
       LedgerStateTracker ledgerStateTracker =
-          buildLedgerStateTracker(snapshotStateBytes, snapshotUtxo, network, target.magic());
+          buildLedgerStateTracker(
+              snapshotStateBytes,
+              snapshotUtxo,
+              network,
+              target.magic(),
+              shelleyGenesis,
+              shelleyGenesisJson);
 
       // Wire the live staking ledger into the N2C query state so GetStakePools /
       // Delegations+Rewards
@@ -1375,6 +1394,7 @@ public final class FullNodeMain {
             // skips — see startBlockProducer's mayForge) and feed η via liveEpochNonce instead.
             peers.isEmpty() ? headerMonitor : null,
             snapshotStateBytes,
+            shelleyGenesis, // T1.5 (#51): from-genesis consensus seed on a snapshot-less devnet
             snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
             mempool,
             enforceValidation,
@@ -1965,6 +1985,18 @@ public final class FullNodeMain {
   }
 
   /**
+   * As {@link #networkSystemStart(long)} but preferring a loaded {@code shelley-genesis.json}'s
+   * {@code systemStart} when present — so a snapshot-less {@code create-testnet-data} net (e.g. the
+   * magic-164 Leios devnet) gets its slot-0 wall-clock from the genesis rather than the magic
+   * table, which knows only Preprod/Preview (T1.5 #51 — blocker 1). Such a net runs 1-second slots
+   * from genesis (no Byron prefix), so the linear {@link SlotClock} mapping is exact. Falls back to
+   * the magic table when no genesis is loaded, so the existing named-network paths are unchanged.
+   */
+  static Optional<Instant> networkSystemStart(long magic, Optional<ShelleyGenesis> genesis) {
+    return genesis.map(ShelleyGenesis::systemStartInstant).or(() -> networkSystemStart(magic));
+  }
+
+  /**
    * The decoded snapshot governance seed + the network epoch schedule, assembled once at bootstrap
    * for {@link GovernanceEnactor}. {@code null} if the snapshot's governance state cannot be
    * decoded or the epoch schedule does not match the snapshot (in which case enactment is disabled
@@ -1993,7 +2025,39 @@ public final class FullNodeMain {
   }
 
   static LedgerStateTracker buildLedgerStateTracker(
-      byte[] snapshotStateBytes, LiveUtxo snapshotUtxo, String network, long magic) {
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      long magic,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      String shelleyGenesisJson) {
+    // T1.5 (#51) blocker 3: with NO snapshot but a shelley-genesis, build the initial per-pool
+    // stake distribution (σ) from staking.pools/staking.stake/initialFunds, so a snapshot-less
+    // producer leads its registered pools' slots (was: null tracker ⇒ σ=0 ⇒ leads nothing). The
+    // genesis epoch schedule is slot/epochLength (no Byron prefix); the live freeze/rotation path
+    // (the σ-drift-sensitive evolution) takes over unchanged from the first boundary the follow
+    // crosses — this is one-time init only.
+    if (snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null) {
+      try {
+        EpochSchedule epochs = EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
+        LedgerState ls = new LedgerState();
+        // The staking block (pools/stake/initialFunds) was dropped by ShelleyGenesis.parse (a
+        // clock/consensus record), so seed σ directly from the genesis JSON we already read.
+        GenesisStakeDistribution.seedInto(ls, shelleyGenesisJson);
+        System.out.printf(
+            "📊 live ledger-state tracker seeded from shelley-genesis at epoch 0 "
+                + "(%d pool(s) with σ>0)%n",
+            ls.poolDistributionForEpoch(0L).map(pd -> pd.pools().size()).orElse(0));
+        // No reward constants on the genesis path (maxSupply 0 ⇒ no-reward rotation), so the
+        // boundary tick rotates snapshots only — the genesis devnet bring-up does not need the
+        // reward update, and seeding the genesis pots/params is a later refinement (matches the
+        // GenesisStakingReplay non-reward default).
+        return new LedgerStateTracker(ls, epochs);
+      } catch (RuntimeException e) {
+        System.err.println("from-genesis ledger-state tracker disabled: " + e);
+        return null;
+      }
+    }
     if (snapshotStateBytes == null || snapshotUtxo == null || networkSystemStart(magic).isEmpty()) {
       return null;
     }
