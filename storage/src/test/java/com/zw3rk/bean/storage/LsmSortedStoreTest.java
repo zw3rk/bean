@@ -1,0 +1,170 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.storage;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+import java.util.function.BinaryOperator;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The LSM-backed map engine ({@link LsmSortedStore}) — flush, read-across-runs, compact, reopen.
+ */
+final class LsmSortedStoreTest {
+
+  private static byte[] b(String s) {
+    return s.getBytes(UTF_8);
+  }
+
+  private static String s(byte[] x) {
+    return new String(x, UTF_8);
+  }
+
+  private static byte[] enc(long v) {
+    byte[] x = new byte[8];
+    for (int i = 0; i < 8; i++) {
+      x[7 - i] = (byte) (v >>> (8 * i));
+    }
+    return x;
+  }
+
+  private static long dec(byte[] x) {
+    long v = 0;
+    for (byte z : x) {
+      v = (v << 8) | (z & 0xFF);
+    }
+    return v;
+  }
+
+  private static final BinaryOperator<byte[]> SUM = (a, c) -> enc(dec(a) + dec(c));
+  private static final BinaryOperator<byte[]> MIN = (a, c) -> dec(a) <= dec(c) ? a : c;
+
+  private static byte[] key(int i) {
+    return ("key-" + i).getBytes(UTF_8);
+  }
+
+  private static Set<String> set(List<byte[]> vs) {
+    return vs.stream().map(LsmSortedStoreTest::s).collect(Collectors.toSet());
+  }
+
+  @Test
+  void putGetAcrossManyFlushes(@TempDir Path dir) throws IOException {
+    // A tiny flush budget forces many runs; get must find a key wherever it landed.
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "matches", new MergePolicy.KeepFirst(), 64, 10)) {
+      for (int i = 0; i < 200; i++) {
+        m.put(key(i), b("v" + i));
+      }
+      assertTrue(m.runCount() > 1, "the tiny budget forced flushes: " + m.runCount() + " runs");
+      for (int i = 0; i < 200; i += 7) {
+        assertArrayEquals(b("v" + i), m.get(key(i)).orElseThrow(), "i=" + i);
+      }
+      assertTrue(m.get(key(999)).isEmpty());
+    }
+  }
+
+  @Test
+  void addGetAllGathersValuesAcrossRuns(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "byAddr", new MergePolicy.KeepAll(), 1 << 20, 10)) {
+      m.add(b("addr"), b("ref1"));
+      m.flush();
+      m.add(b("addr"), b("ref2"));
+      m.flush();
+      m.add(b("addr"), b("ref3")); // still in the memtable
+      assertEquals(Set.of("ref1", "ref2", "ref3"), set(m.getAll(b("addr"))), "2 runs + memtable");
+      assertEquals(List.of(), m.getAll(b("missing")));
+    }
+  }
+
+  @Test
+  void accumulatorGetSumsPartialsAcrossRuns(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "supply", new MergePolicy.Accumulate(SUM), 1 << 20, 10)) {
+      m.merge(b("asset"), enc(5));
+      m.flush(); // run: asset=5
+      m.merge(b("asset"), enc(3));
+      m.flush(); // run: asset=3
+      m.merge(b("asset"), enc(2)); // memtable: asset=2
+      assertEquals(10, dec(m.get(b("asset")).orElseThrow()), "5 + 3 + 2 across 2 runs + memtable");
+    }
+  }
+
+  @Test
+  void accumulatorMinAcrossRuns(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "firstMint", new MergePolicy.Accumulate(MIN), 1 << 20, 10)) {
+      m.merge(b("asset"), enc(100));
+      m.flush();
+      m.merge(b("asset"), enc(40));
+      m.flush();
+      m.merge(b("asset"), enc(70));
+      assertEquals(40, dec(m.get(b("asset")).orElseThrow()), "min across runs + memtable");
+    }
+  }
+
+  @Test
+  void compactCollapsesRunsToOneKeepingEveryQuery(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "matches", new MergePolicy.KeepFirst(), 64, 10)) {
+      for (int i = 0; i < 200; i++) {
+        m.put(key(i), b("v" + i));
+      }
+      assertTrue(m.runCount() > 1);
+      m.compact();
+      assertEquals(1, m.runCount(), "compaction collapses to a single run");
+      for (int i = 0; i < 200; i += 7) {
+        assertArrayEquals(b("v" + i), m.get(key(i)).orElseThrow(), "i=" + i + " after compaction");
+      }
+    }
+  }
+
+  @Test
+  void reopenAfterCloseServesTheBuiltIndex(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "matches", new MergePolicy.KeepFirst(), 64, 10)) {
+      for (int i = 0; i < 100; i++) {
+        m.put(key(i), b("v" + i));
+      }
+      m.compact();
+    } // close persists the manifest
+    try (LsmSortedStore m = LsmSortedStore.open(dir, "matches", new MergePolicy.KeepFirst(), 10)) {
+      for (int i = 0; i < 100; i += 11) {
+        assertArrayEquals(b("v" + i), m.get(key(i)).orElseThrow(), "reopened i=" + i);
+      }
+      assertTrue(m.get(key(500)).isEmpty());
+    }
+  }
+
+  @Test
+  void mergeOnANonAccumulateStoreFailsLoudly(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "byAddr", new MergePolicy.KeepAll(), 1 << 20, 10)) {
+      assertThrows(StorageException.class, () -> m.merge(b("k"), b("v")));
+    }
+  }
+}
