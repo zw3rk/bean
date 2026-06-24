@@ -112,10 +112,12 @@ class SnapshotUtxoLsmTest {
 
   @Test
   void appliesADijkstraRankingBlockRatherThanSkippingIt(@TempDir Path dir) throws Exception {
-    // Regression (leios-m8→master rebase port): applyBlock was Conway-only — `if (!block.isConway())
+    // Regression (leios-m8→master rebase port): applyBlock was Conway-only — `if
+    // (!block.isConway())
     // return` — so on a Dijkstra net (e.g. magic-164) the LSM overlay never advanced and `query
     // utxo` served nothing. A Dijkstra arm-8 ranking block must be applied: its first four
-    // segregated-witness segments are the Conway-shaped body. Even an empty-body RB must advance the
+    // segregated-witness segments are the Conway-shaped body. Even an empty-body RB must advance
+    // the
     // applied point (proving it was recognised, not skipped).
     byte[] rb;
     try (java.io.InputStream in =
@@ -244,6 +246,90 @@ class SnapshotUtxoLsmTest {
       assertEquals(
           1, mapSize(resumed.byTxIn(txInQuery(newTxId, 0))), "created output durable after reopen");
       reopened.close();
+    }
+  }
+
+  @Test
+  void genesisBaseOutputsAreServedByAddressAndEnumerated(@TempDir Path dir) throws Exception {
+    // On a snapshot-less "genesis" net (e.g. magic-164) there is no `tables` map — the genesis
+    // funds
+    // are seeded straight into the off-heap `base` (RawUtxoStore). by-address / whole-utxo queries
+    // must scan that base; previously only by-txin did, so a pool's initial (unspent) funds were
+    // invisible by address. (+) regression that base outputs are reachable without a snapshot
+    // table.
+    byte[] addrA = enterpriseAddr(0xAA);
+    byte[] addrB = enterpriseAddr(0xBB);
+    byte[] txidA = txId(0xAA);
+    byte[] txidB = txId(0xBB);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(
+                        new RawUtxoStore.Entry(txidA, 0, conwayTxOut(addrA, 5_000_000)),
+                        new RawUtxoStore.Entry(txidB, 1, conwayTxOut(addrB, 7_000_000)))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      // tables == null: the genesis (snapshot-less) case.
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, new LedgerPoint(0, new byte[32]), 2160, null);
+
+      // by-address finds the base output (it did not before this fix).
+      var byAddr = utxo.byAddress(addrQuery(addrA));
+      assertEquals(1, mapSize(byAddr), "genesis base output reachable by address");
+      // and the (-) case: an address with neither base nor overlay output yields nothing.
+      assertEquals(
+          0,
+          mapSize(utxo.byAddress(addrQuery(enterpriseAddr(0xEE)))),
+          "an address with no output is empty");
+
+      // forEachLiveOutput enumerates both base outputs.
+      var seen = new java.util.HashMap<Transaction.Input, Long>();
+      utxo.forEachLiveOutput((in, addr, coin) -> seen.put(in, coin));
+      assertEquals(2, seen.size(), "both genesis base outputs enumerated");
+      assertEquals(5_000_000L, seen.get(new Transaction.Input(txidA, 0)));
+      assertEquals(7_000_000L, seen.get(new Transaction.Input(txidB, 1)));
+    }
+  }
+
+  @Test
+  void spendingAGenesisBaseOutputExcludesItFromAddressAndEnumeration(@TempDir Path dir)
+      throws Exception {
+    // (+/-) once the overlay tombstones a base output (a post-genesis block spends it), by-address
+    // and forEachLiveOutput must drop it — exactly as the `tables` path excludes overlay-tombstoned
+    // base entries. And a brand-new overlay-created output is still returned (the overlay scan path
+    // must keep working alongside the new base scan).
+    byte[] addrA = enterpriseAddr(0xAA);
+    byte[] addrCC = enterpriseAddr(0xCC);
+    byte[] txidA = txId(0xAA);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(new RawUtxoStore.Entry(txidA, 0, conwayTxOut(addrA, 5_000_000)))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      LedgerPoint basePoint = new LedgerPoint(0, new byte[32]);
+      SnapshotUtxoLsm utxo = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, null);
+
+      assertEquals(
+          1, mapSize(utxo.byAddress(addrQuery(addrA))), "base output present before spend");
+
+      // A post-genesis block spends the base output and creates a new one at addrCC.
+      byte[] newTxOut = conwayTxOut(addrCC, 1_000_000);
+      ConwayBlockBody block = spendAndCreate(txidA, newTxOut);
+      byte[] newTxId = bodyTxId(block);
+      utxo.apply(new LedgerPoint(100, new byte[] {1}), block);
+
+      // The spent base output is gone from by-address and enumeration (tombstone-excluded).
+      assertEquals(0, mapSize(utxo.byAddress(addrQuery(addrA))), "spent base output excluded");
+      // The overlay-created output is returned (the overlay scan still works).
+      assertEquals(1, mapSize(utxo.byAddress(addrQuery(addrCC))), "post-genesis create by address");
+
+      var seen = new java.util.HashMap<Transaction.Input, Long>();
+      utxo.forEachLiveOutput((in, addr, coin) -> seen.put(in, coin));
+      assertEquals(1, seen.size(), "only the new output is live");
+      assertFalse(
+          seen.containsKey(new Transaction.Input(txidA, 0)), "spent base output not enumerated");
+      assertEquals(1_000_000L, seen.get(new Transaction.Input(newTxId, 0)));
     }
   }
 
