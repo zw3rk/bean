@@ -78,8 +78,9 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   /**
    * Create an off-heap index under {@code dir}, sized for roughly {@code expectedMatches} outputs.
-   * The map files are sparse, so the size is a ceiling, not an allocation; overflowing it throws a
-   * clear error to re-create larger.
+   * The map files are sparse and the hash tables grow on demand (#145), so {@code expectedMatches}
+   * is a sizing hint, not a hard cap — each map starts sized to its own cardinality and doubles if a
+   * workload exceeds it.
    */
   public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
     long m = Math.max(1024, expectedMatches);
