@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.storage;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -134,6 +137,14 @@ public final class MultiForkUtxo {
    * the min-common settled point — ≥k deep below every live fork's tip — so all forks share that
    * prefix; settling it once and shedding it from the rest keeps the volatile chains bounded
    * without double-applying the diffs to the backing.
+   *
+   * <p><b>Precondition (unchecked here).</b> {@code settledSlot} must not exceed {@link
+   * #minCommonSettledSlot()} — i.e. it must lie within the prefix every live fork shares with the
+   * selected fork. Folding a slot a fork has diverged at would settle the selected fork's diffs and
+   * then drop that fork's <i>different</i> sub-slot layers, silently corrupting its reads. Callers
+   * that take a slot from outside this class should use {@link #settleTo} (D4), which clamps to the
+   * safe anchor; {@code foldThrough} keeps the raw, precondition-trusting contract for the internal
+   * follow path that already guarantees the slot is common.
    */
   public void foldThrough(long settledSlot) {
     forks.put(
@@ -143,5 +154,81 @@ public final class MultiForkUtxo {
         e.setValue(e.getValue().dropSettledPrefix(settledSlot)); // re-anchor, no re-settle
       }
     }
+  }
+
+  /**
+   * <b>D4 — the safe settle anchor.</b> The deepest slot every live fork still shares with the
+   * selected fork, so the highest slot it is safe to {@link #foldThrough}. Because a {@link #fork}
+   * shares its parent's immutable {@link OverlayLayer} chain by reference and {@link #apply} only
+   * <i>prepends</i> a new head, two forks always share a <b>suffix</b> of layers (the oldest,
+   * common ones) by object identity; above their divergence point each carries its own layers. The
+   * anchor is the highest slot of a layer that lies in that common-shared suffix of <i>every</i>
+   * fork.
+   *
+   * <p>Settling at or below this slot only ever folds layers all forks agree on, so re-anchoring
+   * the divergent forks ({@link LedgerHandle#dropSettledPrefix}) drops exactly the prefix they too
+   * no longer need — never a divergent layer. If the forks do not even share their oldest layer (a
+   * fork is anchored above another's bottom, e.g. it was already re-anchored), nothing new is safe
+   * and this returns the current settled tip ({@link SettledStore#highestFlushedSlot()}), i.e.
+   * "settle nothing." With a single live fork the whole chain is trivially common, so the anchor is
+   * that fork's tip.
+   */
+  public long minCommonSettledSlot() {
+    LedgerHandle sel = forks.get(selectedId);
+    // The selected fork's layers, newest→oldest (the spine the others share a suffix of).
+    List<OverlayLayer> spine = new ArrayList<>();
+    for (OverlayLayer l = sel.head(); l != null; l = l.parent()) {
+      spine.add(l);
+    }
+    long settledTip = settled.highestFlushedSlot();
+    if (spine.isEmpty()) {
+      return settledTip; // the selected fork is the bare base — nothing volatile to settle
+    }
+    // Intersect every other fork's layer identities; the common-shared suffix is the spine's tail
+    // contained in all of them. Walk the spine oldest→newest and stop at the first non-shared
+    // layer.
+    List<Set<OverlayLayer>> others = new ArrayList<>();
+    for (Map.Entry<Object, LedgerHandle> e : forks.entrySet()) {
+      if (e.getKey().equals(selectedId)) {
+        continue;
+      }
+      Set<OverlayLayer> ids = new HashSet<>();
+      for (OverlayLayer l = e.getValue().head(); l != null; l = l.parent()) {
+        ids.add(l);
+      }
+      others.add(ids);
+    }
+    long anchor = settledTip; // nothing shared yet
+    for (int i = spine.size() - 1; i >= 0; i--) { // oldest → newest
+      OverlayLayer layer = spine.get(i);
+      boolean sharedByAll = true;
+      for (Set<OverlayLayer> ids : others) {
+        if (!ids.contains(layer)) {
+          sharedByAll = false;
+          break;
+        }
+      }
+      if (!sharedByAll) {
+        break; // divergence reached — no layer at or above this slot is safe
+      }
+      anchor = layer.slot();
+    }
+    return anchor;
+  }
+
+  /**
+   * <b>D4 — settle as far as is safe, clamped to {@link #minCommonSettledSlot()}.</b> Settles the
+   * common prefix at or below {@code min(requestedSlot, minCommonSettledSlot())} into the backing
+   * (via {@link #foldThrough}) and returns the slot actually settled. A request past a live fork's
+   * divergence is clamped down rather than corrupting that fork — the public, precondition-free
+   * entry point for bounding speculative-handle memory. If the clamped slot is at or below the
+   * current settled tip there is nothing new to fold and the backing is left untouched.
+   */
+  public long settleTo(long requestedSlot) {
+    long safe = Math.min(requestedSlot, minCommonSettledSlot());
+    if (safe > settled.highestFlushedSlot()) {
+      foldThrough(safe);
+    }
+    return safe;
   }
 }
