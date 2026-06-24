@@ -4,11 +4,11 @@
   SPDX-License-Identifier: Apache-2.0
 
   bean-sentry observatory — a static, edge-served single page over the public read-only API
-  (sentry-api.kalxas.com). Live, auto-streaming: per-network capture, block-propagation percentiles
-  across the global sensor fleet, pool block-production, the quarantined validator's UTXO-rule
-  verdicts, the capture fleet, and the recent fork feed. The WHOLE page now runs off ONE EventSource
-  (the per-network ChainHubDO, ADR-0026): the chain panel animates each `update`, and every other
-  panel is painted from the coarse `panels` snapshot the DO emits every ~15 s. No polling.
+  (sentry-api.kalxas.com). The LIVE CHAIN is the hero: the recent per-network spine ·──·──· with new
+  blocks arriving on the right and forks as strands above/below. A network selector picks ONE network
+  (preview/preprod/mainnet/…) — the chain AND every panel below are scoped to it (no all-network mush).
+  Everything streams off ONE connection to the per-network ChainHubDO (ADR-0026); the client
+  reconnect-refreshes (~10 s) and diff-animates each fresh snapshot. No fixed polling.
 -->
 <html lang="en">
   <head>
@@ -20,13 +20,34 @@
       * { box-sizing: border-box; }
       body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
       #bar { position:fixed; top:0; left:0; height:2px; background:var(--accent); width:0; z-index:10; box-shadow:0 0 6px var(--accent); }
-      header { padding:20px 24px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+      header { padding:18px 24px 14px; display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
       header h1 { margin:0; font-size:18px; letter-spacing:.5px; }
       header .sub { color:var(--dim); }
       header .status { margin-left:auto; color:var(--dim); display:flex; align-items:center; gap:7px; }
       .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); animation:pulse 1.6s infinite; }
       .dot.err { background:var(--bad); animation:none; }
       @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.25} }
+
+      /* ── the hero: the live chain ─────────────────────────────────────────────────────────────── */
+      #hero { padding:6px 24px 26px; border-bottom:1px solid var(--line);
+              background:radial-gradient(120% 100% at 50% -20%, #131e28, var(--bg)); }
+      #hero .herobar { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:12px; }
+      #hero h2 { margin:0; font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--fg); }
+      #hero h2 .hint { color:var(--dim); text-transform:none; letter-spacing:0; font-size:12px; margin-left:8px; }
+      #netsel { display:flex; gap:6px; flex-wrap:wrap; }
+      .chip { font:inherit; font-size:12px; cursor:pointer; color:var(--dim); background:var(--panel);
+              border:1px solid var(--line); border-radius:999px; padding:3px 12px; transition:all .18s; }
+      .chip:hover { color:var(--fg); border-color:var(--accent); }
+      .chip.on { color:var(--bg); background:var(--accent); border-color:var(--accent); font-weight:600; }
+      .chip .c { opacity:.65; font-variant-numeric:tabular-nums; margin-left:5px; }
+      #hero .chain-status { margin-left:auto; color:var(--dim); font-size:12px; }
+      #hero .chain-status.err { color:var(--bad); }
+      #chain { overflow-x:auto; min-height:330px; display:flex; align-items:center; }
+      #chain svg { width:100%; height:auto; min-height:300px; display:block; }
+      #chain .l { color:var(--dim); }
+      #chain g[data-hash] { will-change:transform,opacity; }
+
+      /* ── the secondary panel grid ─────────────────────────────────────────────────────────────── */
       main { padding:24px; display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; max-width:1480px; }
       .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; transition:background .5s; }
       .panel.flash { background:#18222e; }
@@ -38,6 +59,7 @@
       td.num { text-align:right; font-variant-numeric:tabular-nums; }
       .hash { color:var(--dim); }
       .tk { color:var(--accent); }
+      .l { color:var(--dim); }
       .big { display:flex; gap:28px; flex-wrap:wrap; }
       .big .v { font-size:30px; color:var(--accent); font-variant-numeric:tabular-nums; }
       .big .l { color:var(--dim); font-size:12px; }
@@ -62,16 +84,15 @@
       #forktree .blk { height:12px; min-width:4px; background:var(--accent); border-radius:2px; }
       #forktree .loser .blk, #forktree .undecided .blk { background:var(--warn); }
       #forktree .tip { font-size:11px; color:var(--dim); }
-      #map { position:relative; height:300px; background:#0e1620 radial-gradient(circle at 50% 40%, #14202c, #0b0f14); border-radius:8px; overflow:hidden; border:1px solid var(--line); }
+
+      /* ── the world map (an equirectangular continents outline behind the sensor dots) ─────────── */
+      #map { position:relative; height:300px; background:#0e1620; border-radius:8px; overflow:hidden; border:1px solid var(--line); }
+      #map svg.worldmap { position:absolute; inset:0; width:100%; height:100%; }
+      #map svg.worldmap path { fill:var(--line); opacity:.5; }
+      #map svg.worldmap .grat { stroke:var(--line); stroke-width:.5; fill:none; opacity:.45; }
+      #map #mapdots { position:absolute; inset:0; }
       #map .dot { position:absolute; border-radius:50%; background:var(--accent); transform:translate(-50%,-50%); box-shadow:0 0 10px var(--accent); }
-      #map .lbl { position:absolute; font-size:10px; color:var(--fg); transform:translate(-50%,10px); white-space:nowrap; }
-      #chainview svg { width:100%; height:auto; }
-      #chainview #chain { overflow-x:auto; }
-      /* FLIP animation hooks (chain-stream.js seeds inverted transforms, then transitions to zero).
-         px translate on an SVG <g> is already in user-space units, so no transform-box override. */
-      #chainview g[data-hash] { will-change:transform,opacity; }
-      #chainview .chain-status { color:var(--dim); font-size:12px; margin-bottom:8px; }
-      #chainview .chain-status.err { color:var(--bad); }
+      #map .lbl { position:absolute; font-size:10px; color:var(--fg); transform:translate(-50%,10px); white-space:nowrap; text-shadow:0 0 4px var(--bg); }
     </style>
   </head>
   <body>
@@ -81,6 +102,18 @@
       <span class="sub">global Cardano network observatory</span>
       <span class="status"><span class="dot" id="dot"></span><span id="status">connecting…</span></span>
     </header>
+
+    <!-- HERO: the live chain — the central feature. Network selector + status sit in its bar. -->
+    <section id="hero">
+      <div class="herobar">
+        <h2>live chain<span class="hint">spine ·──·──· · forks ↑↓ · newest →</span></h2>
+        <div id="netsel"></div>
+        <span class="chain-status" id="chain-status">connecting…</span>
+      </div>
+      <div id="chain"><span class="l">connecting…</span></div>
+    </section>
+
+    <!-- Everything below is scoped to the SELECTED network (the per-network DO supplies it). -->
     <main>
       <section class="panel wide">
         <h2>block propagation — header first-seen spread across the sensor fleet</h2>
@@ -96,13 +129,31 @@
       <section class="panel"><h2>pools — block production</h2><table id="pools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>capture fleet (sensors)</h2><table id="sensors"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>recent forks — competing tips · rollbacks · resolutions</h2><table id="forks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
-      <section class="panel wide" id="chainview"><h2>live chain — spine + forks (newest →)</h2><div class="chain-status" id="chain-status">connecting…</div><div id="chain"></div></section>
       <section class="panel wide"><h2>fork-tree — competing branches (winner ✓ vs orphaned ✗, bar = blocks)</h2><div id="forktree"><span class="l">loading…</span></div></section>
-      <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2><div id="map"><span class="l" style="padding:12px;display:inline-block">loading…</span></div></section>
+      <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>
+        <div id="map">
+          <!-- equirectangular continents (viewBox = lon+180 × 90-lat, stretched to fill); dots overlay. -->
+          <svg class="worldmap" viewBox="0 0 360 180" preserveAspectRatio="none" aria-hidden="true">
+            <g class="grat">
+              <line x1="60" y1="0" x2="60" y2="180" /><line x1="120" y1="0" x2="120" y2="180" />
+              <line x1="180" y1="0" x2="180" y2="180" /><line x1="240" y1="0" x2="240" y2="180" />
+              <line x1="300" y1="0" x2="300" y2="180" />
+              <line x1="0" y1="45" x2="360" y2="45" /><line x1="0" y1="90" x2="360" y2="90" /><line x1="0" y1="135" x2="360" y2="135" />
+            </g>
+            <path d="M20,28 L95,22 L120,42 L98,66 L72,72 L48,56 L32,40 Z" />
+            <path d="M100,80 L130,82 L148,110 L134,148 L116,150 L106,118 Z" />
+            <path d="M168,24 L216,24 L222,44 L196,54 L172,46 Z" />
+            <path d="M165,58 L232,56 L240,88 L218,128 L198,128 L184,92 L168,72 Z" />
+            <path d="M210,18 L358,14 L358,68 L300,82 L252,78 L224,54 L214,34 Z" />
+            <path d="M294,102 L336,104 L340,126 L312,130 L298,118 Z" />
+          </svg>
+          <div id="mapdots"><span class="l" style="padding:12px;display:inline-block">loading…</span></div>
+        </div>
+      </section>
     </main>
     <footer>
       data: <a href="https://sentry-api.kalxas.com/v1/networks">sentry-api.kalxas.com</a> (read-only, over the sentry ClickHouse) ·
-      raw bodies on <a href="https://coordinator.kalxas.com">coordinator.kalxas.com</a> · auto-streaming
+      raw bodies on <a href="https://coordinator.kalxas.com">coordinator.kalxas.com</a> · live
     </footer>
 
     <script>
@@ -114,6 +165,7 @@
         den:[39.7,-104.9], atl:[33.6,-84.4], ewr:[40.7,-74.2], mad:[40.4,-3.7], phx:[33.4,-112] };
       const short = (h) => (h && h.length > 16 ? h.slice(0, 8) + "…" + h.slice(-6) : h || "");
       const num = (n) => Number(n).toLocaleString();
+      window.num = num; // the module script (selector) reuses it
 
       function rows(el, headers, data, cells) {
         const head = "<thead><tr>" + headers.map((h) => `<th>${h}</th>`).join("") + "</tr></thead>";
@@ -125,8 +177,7 @@
         setTimeout(() => panel.classList.remove("flash"), 500);
       }
 
-      // A brief pulse of the top bar on each `panels` snapshot — a visual "fresh data landed" cue (it
-      // used to count down to the next poll; now it just sweeps once per stream snapshot).
+      // A brief pulse of the top bar on each `panels` snapshot — a "fresh data landed" cue.
       function pulseBar() {
         const bar = document.getElementById("bar");
         bar.style.transition = "none";
@@ -137,11 +188,10 @@
         });
       }
 
-      // Render EVERY aggregate panel from one stream bundle. PURE (DOM-writing only, no fetching): the
-      // body is the old refresh() with its fetch/Promise.all removed — the data now arrives over the
-      // single EventSource as a coarse `panels` snapshot (see the module script below). The bundle
-      // keys mirror the server (panels.ts fetchPanels): {networks, diffusion, validation, pools,
-      // sensors, forks, propagation, doubleSpends, forkTree, txValidation:{summary,rejects}}.
+      // Render EVERY aggregate panel from one stream bundle (DOM-writing only, no fetching). The bundle
+      // is the SELECTED network's (the per-network DO scopes it) except `networks`, which is the global
+      // overview that drives the selector. Keys: {networks, diffusion, validation, pools, sensors,
+      // forks, propagation, doubleSpends, forkTree, txValidation:{summary,rejects}}.
       function renderPanels(data) {
         if (!data) return;
         pulseBar();
@@ -174,8 +224,6 @@
         rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
           (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
 
-        // deep validator (ADR-0025): per-network accept/reject summary + the recent rejects (a
-        // would-be-invalid tx a peer pushed — the marquee adversarial finding).
         const tvSummary = (txval && txval.summary) || [];
         const tvRejects = (txval && txval.rejects) || [];
         const sumHtml = tvSummary.length
@@ -192,7 +240,6 @@
         rows("forks", ["network", "kind", "anchor", "slot"], forks.slice(0, 16),
           (f) => [`<td>${f.network}</td>`, `<td><span class="kind ${f.kind}">${f.kind}</span></td>`, `<td class="hash">${short(f.anchor_hash)}</td>`, `<td class="num">${num(f.slot_no)}</td>`]);
 
-        // fork-tree DAG: group branches by their fork anchor.
         const byFork = {};
         (ft || []).forEach((b) => { (byFork[b.fork_anchor] = byFork[b.fork_anchor] || []).push(b); });
         const maxLen = Math.max(1, ...(ft || []).map((b) => Number(b.length_blocks)));
@@ -205,9 +252,9 @@
           }).join("") + `</div>`).join("");
         document.getElementById("forktree").innerHTML = ftHtml || `<span class="l">no recent forks</span>`;
 
-        // sensor world-map: dots positioned by region lat/lon, sized by activity.
+        // sensor world-map: dots over the continents (same equirectangular projection as the SVG).
         const maxEv = Math.max(1, ...sensors.map((s) => Number(s.events)));
-        document.getElementById("map").innerHTML = sensors.map((s) => {
+        document.getElementById("mapdots").innerHTML = sensors.map((s) => {
           const r = REGIONS[s.sensor_id];
           if (!r) return "";
           const x = ((r[1] + 180) / 360) * 100, y = ((90 - r[0]) / 180) * 100;
@@ -219,33 +266,53 @@
         document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
       }
 
-      // Exposed so the module script (which holds the EventSource) can drive the panels from the stream.
       window.renderPanels = renderPanels;
     </script>
 
     <!--
-      The observatory's SINGLE stream (lode/plan/bean-sentry-live-chain-view.md §6, ADR-0026). One
-      EventSource against the per-network ChainHubDO carries BOTH the chain view AND the aggregate
-      panels: connectChainStream renders/animates each chain `init`/`update`, and its `onPanels`
-      callback hands the coarse `panels` snapshot to renderPanels above — so the whole page streams and
-      NOTHING polls. (The chain panel's per-block FLIP animator is in chain-stream.js, untouched.)
+      The single stream + the network selector (lode/plan/bean-sentry-live-chain-view.md, ADR-0026).
+      One connection per SELECTED network to its ChainHubDO carries the chain + the panels; the client
+      reconnect-refreshes (~10 s) and diff-animates each fresh snapshot. The selector switches networks
+      by closing the current stream and reconnecting to the chosen one — the per-network DO re-scopes
+      both the chain AND every panel automatically.
     -->
     <script type="module">
       import { connectChainStream } from "./chain-stream.js";
 
-      // Same API base the page was built against (sentry-api.kalxas.com over the sentry ClickHouse).
       const API = "https://sentry-api.kalxas.com";
+      const netselEl = document.getElementById("netsel");
       const statusEl = document.getElementById("chain-status");
-      connectChainStream(API, "preview", document.getElementById("chain"), {
-        onStatus(s, err) {
-          statusEl.textContent = s;
-          statusEl.classList.toggle("err", !!err);
-        },
-        // The coarse aggregate-panel snapshot the DO emits every ~15 s → paint every other panel.
-        onPanels(bundle) {
-          window.renderPanels(bundle);
-        },
-      });
+      const chainEl = document.getElementById("chain");
+      let net = "preview"; // default; corrected to a live network once the first `networks` arrives
+      let handle = null;
+
+      /** Render the selector chips from the global `networks` overview; highlight the active one. */
+      function renderNetsel(networks) {
+        const list = networks || [];
+        if (list.length && !list.some((n) => n.network === net)) net = list[0].network; // pick a live one
+        netselEl.innerHTML = list
+          .map((n) => `<button class="chip${n.network === net ? " on" : ""}" data-net="${n.network}">${n.network}<span class="c">${window.num(n.events)}</span></button>`)
+          .join("");
+        netselEl.querySelectorAll(".chip").forEach((b) => { b.onclick = () => switchNetwork(b.dataset.net); });
+      }
+
+      function switchNetwork(n) {
+        if (!n || n === net) return;
+        net = n;
+        netselEl.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.net === net));
+        chainEl.innerHTML = `<span class="l">switching to ${net}…</span>`;
+        if (handle) handle.close();
+        connect();
+      }
+
+      function connect() {
+        handle = connectChainStream(API, net, chainEl, {
+          onStatus(s, err) { statusEl.textContent = net + " · " + s; statusEl.classList.toggle("err", !!err); },
+          onPanels(bundle) { renderNetsel(bundle.networks); window.renderPanels(bundle); },
+        });
+      }
+
+      connect();
     </script>
   </body>
 </html>
