@@ -142,7 +142,16 @@ export class ChainHubDO {
   constructor(
     private readonly state: DurableObjectState,
     private readonly env: ChainHubEnv,
-  ) {}
+  ) {
+    // CRITICAL: `network` is set per-connect from the request URL, but the ALARM runs with NO request —
+    // and CF reconstructs the DO (this.network = "") after it evicts an idle-but-WS-connected hub. An
+    // alarm with an empty network calls chainBlocksSql("") → validateNetwork throws → every poll is
+    // swallowed and the push loop silently dies (the bug behind "it feels like polling"). So persist the
+    // network on connect and restore it here, before any handler runs, so the alarm can poll post-eviction.
+    this.state.blockConcurrencyWhile(async () => {
+      this.network = (await this.state.storage.get<string>("network")) ?? "";
+    });
+  }
 
   /**
    * The DO's single entrypoint. Three shapes share it:
@@ -154,7 +163,10 @@ export class ChainHubDO {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const net = url.searchParams.get("network");
-    if (net) this.network = net;
+    if (net && net !== this.network) {
+      this.network = net;
+      await this.state.storage.put("network", net); // so the alarm can poll after an eviction (see ctor)
+    }
 
     // (#20) The ingest push: a freshly-seen block header POSTed straight to the hub. The Worker has
     // already bearer-checked it; we fold + rebroadcast. Detected by method + path (never the body).

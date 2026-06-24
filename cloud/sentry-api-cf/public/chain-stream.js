@@ -10,7 +10,7 @@
 //     it computes, per block hash, where it moves FROM and TO (FLIP: First-Last-Invert-Play). New
 //     hashes get enter:true (fromX/fromY = null); removed hashes come back as exit entries. The
 //     output is deterministic (sorted by hash) so the reorg/tip-extend geometry can be unit-tested.
-//   - connectChainStream(...)            — the IMPURE driver. Opens an EventSource against the
+//   - connectChainStream(...)            — the IMPURE driver. Opens a WebSocket against the
 //     ChainHubDO, renders `init`, and on each `update` plays the FLIP: it renders the NEXT layout
 //     into the DOM, then for each surviving block seeds an INVERTED transform (the old→new delta) and
 //     transitions it to zero, so the block visibly slides from its old position to its new one. The
@@ -161,84 +161,108 @@ const ANIM = Object.freeze({
  *                play them to zero (slide), fade `enter` blocks in, and stroke-flash the blocks named
  *                in diff.demoted/diff.promoted so the track-switch reads.
  *   - `reset`  → clear the mount and forget the layout; the server follows with a fresh `init`.
- *   - EventSource auto-reconnect is tolerated: the server replays missed frames via Last-Event-ID, so
- *     no explicit reconnect handling is needed beyond keeping the last layout.
+ *   - The WebSocket reconnects on drop (and a watchdog forces one if the link goes quiet); the next
+ *     `init` diff-animates against the retained last layout, so a reconnect is seamless.
  *
  * @param {string} apiBase e.g. "https://sentry-api.kalxas.com" (no trailing slash needed).
  * @param {string} network e.g. "preview".
  * @param {HTMLElement} mountEl the container the SVG is rendered into.
  * @param {{ onStatus?: (s:string, err?:boolean)=>void, onPanels?: (bundle:object)=>void }} [opts]
  *   `onPanels` receives the parsed aggregate-panel bundle from the DO's coarse `panels` event — so
- *   this ONE EventSource carries both the chain stream and the rest of the observatory (the SPA can
+ *   this ONE WebSocket carries both the chain stream and the rest of the observatory (the SPA can
  *   stop polling). It is optional; omit it and the stream behaves exactly as before.
  * @returns {{ close: ()=>void }} a handle; `.close()` stops the stream.
  */
 export function connectChainStream(apiBase, network, mountEl, opts = {}) {
   const onStatus = typeof opts.onStatus === "function" ? opts.onStatus : () => {};
   const onPanels = typeof opts.onPanels === "function" ? opts.onPanels : null;
-  const url = apiBase + "/v1/stream?network=" + encodeURIComponent(network);
+  const tickerOf = typeof opts.tickerOf === "function" ? opts.tickerOf : null; // pool → ticker (above blocks)
+  // WebSocket (Hibernation) so the server can PUSH in real time: a WS survives DO eviction (it lives in
+  // getWebSockets()), unlike an SSE writer — so the 2 s alarm poll's `update` reaches us as the block
+  // lands, with NO client-side polling. (The DO persists its network so the alarm can poll post-eviction.)
+  const wsUrl = apiBase.replace(/^http/, "ws") + "/v1/stream?network=" + encodeURIComponent(network);
 
   /** @type {ChainLayout|null} the last layout we rendered — the FLIP's `prev`. */
   let lastLayout = null;
   let firstRender = true;
-  /** @type {EventSource|null} */
-  let es = null;
+  /** @type {WebSocket|null} */
+  let ws = null;
+  let pingTimer = null;
+  let watchdog = null;
+  let reconnectTimer = null;
+  let closed = false;
 
   /** Keep the newest block (rightmost) in view — the chain renders at natural width and scrolls. */
   function scrollToNewest() {
-    // After a layout swap the new width isn't laid out yet; defer a frame so scrollWidth is current.
     requestAnimationFrame(() => { mountEl.scrollLeft = mountEl.scrollWidth; });
   }
 
   /** Apply a layout: first one renders fresh; later ones diff-animate against what's on screen. */
   function applyLayout(layout, diff) {
     if (firstRender || !lastLayout) {
-      mountEl.innerHTML = renderChainSvg(layout);
+      mountEl.innerHTML = renderChainSvg(layout, { tickerOf });
       firstRender = false;
     } else if (layout.tip !== lastLayout.tip || layout.blocks.length !== lastLayout.blocks.length) {
-      // Something changed → smooth FLIP. (Skip a no-op refresh so the panel doesn't flicker.)
-      animateUpdate(mountEl, lastLayout, layout, diff || clientDiff(lastLayout, layout));
+      // Something changed → smooth FLIP. (Skip a no-op so the panel doesn't flicker.)
+      animateUpdate(mountEl, lastLayout, layout, diff || clientDiff(lastLayout, layout), tickerOf);
     }
     lastLayout = layout;
     scrollToNewest();
     onStatus("live");
   }
 
+  // The link is healthy while SOMETHING arrives (update / panels / pong) within the window; if it goes
+  // quiet (a dropped socket the `close` event missed), force a reconnect so we never silently freeze.
+  function kick() {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => { try { if (ws) ws.close(); } catch { /* gone */ } }, 35_000);
+  }
+
   function connect() {
-    es = new EventSource(url);
-    es.addEventListener("open", () => onStatus("live"));
-    es.addEventListener("error", () => onStatus("reconnecting…", true));
-    // A fresh CONNECT always delivers a current `init` + `panels` (the DO can't reliably server-push —
-    // CF evicts it between alarm ticks — but a connect is rock-solid). We diff-animate each fresh init.
-    es.addEventListener("init", (ev) => {
-      try { applyLayout(JSON.parse(ev.data).layout, null); } catch { /* keep last good render */ }
+    ws = new WebSocket(wsUrl);
+    ws.addEventListener("open", () => {
+      onStatus("live");
+      kick();
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => { try { ws.send("ping"); } catch { /* gone */ } }, 20_000);
     });
-    // If the alarm DOES push an `update` (when the DO happens to stay warm), animate it too — additive.
-    es.addEventListener("update", (ev) => {
-      try { const { layout, diff } = JSON.parse(ev.data); applyLayout(layout, diff || emptyDiff()); }
-      catch { /* keep last good render */ }
+    ws.addEventListener("message", (e) => {
+      kick();
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; } // ignore "pong" / any non-JSON
+      if (!m || !m.event) return;
+      if (m.event === "init") applyLayout(m.data.layout, null);
+      else if (m.event === "update") applyLayout(m.data.layout, m.data.diff || null);
+      else if (m.event === "panels" && onPanels) onPanels(m.data);
+      else if (m.event === "reset") { lastLayout = null; firstRender = true; }
     });
-    es.addEventListener("reset", () => { lastLayout = null; firstRender = true; });
-    if (onPanels) {
-      es.addEventListener("panels", (ev) => {
-        try { onPanels(JSON.parse(ev.data)); } catch { /* malformed frame must not kill the stream */ }
-      });
-    }
+    ws.addEventListener("close", () => {
+      clearInterval(pingTimer);
+      clearTimeout(watchdog);
+      if (closed) return;
+      onStatus("reconnecting…", true);
+      reconnectTimer = setTimeout(connect, 1500); // reconnect on drop; diff-animates against lastLayout
+    });
+    ws.addEventListener("error", () => { try { if (ws) ws.close(); } catch { /* gone */ } });
   }
 
   connect();
-  // Periodic refresh: reconnect on a timer so the page stays live (each reconnect re-fetches the chain
-  // + every panel server-side and re-delivers them) even though the DO alarm can't push between ticks.
-  const REFRESH_MS = 10_000;
-  const timer = setInterval(() => {
-    try { if (es) es.close(); } catch { /* already closed */ }
-    connect();
-  }, REFRESH_MS);
 
   return {
     close() {
-      clearInterval(timer);
-      try { if (es) es.close(); } catch { /* already closed */ }
+      closed = true;
+      clearInterval(pingTimer);
+      clearTimeout(watchdog);
+      clearTimeout(reconnectTimer);
+      try { if (ws) ws.close(); } catch { /* already closed */ }
+    },
+    /** Re-render the current layout (no animation) — used when the ticker map first arrives so the pool
+     *  tickers appear immediately rather than waiting for the next pushed block. */
+    rerender() {
+      if (lastLayout) {
+        mountEl.innerHTML = renderChainSvg(lastLayout, { tickerOf });
+        scrollToNewest();
+      }
     },
   };
 }
@@ -256,10 +280,6 @@ function clientDiff(prev, next) {
   };
 }
 
-/** An empty diff (used when an `update` arrives without one). */
-function emptyDiff() {
-  return { added: [], demoted: [], promoted: [], settled: [] };
-}
 
 /**
  * Render `next` into the DOM and play the FLIP from `prev`. Splitting this out keeps connectChainStream
@@ -270,13 +290,13 @@ function emptyDiff() {
  * @param {ChainLayout} next
  * @param {ChainDiff} diff
  */
-function animateUpdate(mountEl, prev, next, diff) {
+function animateUpdate(mountEl, prev, next, diff, tickerOf) {
   // 1. Plan the moves against a shared baseline (so unmoved blocks don't appear to jump).
   const geom = baselineGeom(prev, next);
   const moves = planTransitions(prev, next, geom);
 
   // 2. Render the NEXT (authoritative) layout. The DOM now shows every block at its TARGET position.
-  mountEl.innerHTML = renderChainSvg(next);
+  mountEl.innerHTML = renderChainSvg(next, { tickerOf });
 
   // 3. Index the freshly-rendered <g data-hash> nodes for direct addressing.
   /** @type {Map<string, SVGGElement>} */
