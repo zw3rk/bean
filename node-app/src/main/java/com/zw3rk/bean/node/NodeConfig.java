@@ -64,7 +64,9 @@ public record NodeConfig(
     // relay-auth secret + cold-signed cert minted offline by RelayAuthKeygen.
     List<String> relays,
     Path relayAuthSkey,
-    Path relayAuthCert) {
+    Path relayAuthCert,
+    // Co-located instances (T1.3 #49): the root dir for this node's db/ + snapshots (--db-dir).
+    Path dbDir) {
 
   /**
    * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
@@ -307,6 +309,13 @@ public record NodeConfig(
     List<String> relays = List.of();
     Path relayAuthSkey = null;
     Path relayAuthCert = null;
+    // --db-dir <path> (T1.3 #49): the per-node state directory under which EVERYTHING this instance
+    // owns lives — ChainDb (immutable/volatile), the off-heap UTxO base, the LSM overlay + its
+    // point
+    // file, the derived N2C socket, dumps. Lets N co-located bean instances share a host without
+    // colliding. null ⇒ FullNodeMain falls back to its historical `db/<network>` default, so an
+    // existing deployment that omits the flag is byte-identical.
+    Path dbDir = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -358,6 +367,7 @@ public record NodeConfig(
         case "--dns-resolver-threads" -> System.setProperty("bean.dns.resolver.threads", args[++i]);
         case "--dns-timeout-ms" -> System.setProperty("bean.dns.lookup.timeout.ms", args[++i]);
         case "--dns-nonblocking" -> System.setProperty("bean.dns.nonblocking", "true");
+        case "--db-dir" -> dbDir = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -394,7 +404,8 @@ public record NodeConfig(
         inboundForwarded,
         relays,
         relayAuthSkey,
-        relayAuthCert);
+        relayAuthCert,
+        dbDir);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
