@@ -72,6 +72,22 @@ final class ForgeSyncGate {
    */
   static final long MAX_SLOTS_BEHIND_WALLCLOCK = 90;
 
+  /**
+   * #137 default {@code K}: a tip more than this many slots behind wall-clock is too stale to forge
+   * — a guaranteed orphan on an active chain. Configurable via {@code --forge-max-slots-behind}.
+   * ~45 separates the live forge-on-fork orphans (62–87 behind) from the landings (3–17). See
+   * event-driven-forge-veto.md §Tuning.
+   */
+  static final long FORGE_MAX_SLOTS_BEHIND_WALLCLOCK = 45;
+
+  /**
+   * #137 default {@code W}: the late-spin window (millis) — how long past the leader slot bean
+   * waits for the follow to deliver a fresh tip before skipping. Configurable via {@code
+   * --forge-late-spin-ms}. ~2 s is the timing sweet spot, capped well under the Δ=5 s VRF-tiebreak
+   * window (a later block is a propagation handicap).
+   */
+  static final long FORGE_LATE_SPIN_WINDOW_MILLIS = 2_000;
+
   private ForgeSyncGate() {}
 
   /**
@@ -100,6 +116,78 @@ final class ForgeSyncGate {
       return true; // no validated peer candidate known ⇒ fail-open (sole producer / single-peer)
     }
     return ourBlockNo >= bestCandidateBlockNo;
+  }
+
+  /**
+   * #137: the producer's wall-clock floor — a tip more than {@code maxSlotsBehind} slots behind
+   * wall-clock is provably NOT the real chain tip on an active network (the honest tip trails
+   * wall-clock by ~1 block interval), so forging on it is a guaranteed orphan. Unlike {@link
+   * #caughtUp}'s backstop this is <b>unconditional</b> — it never trusts a peer-announced "fresh"
+   * signal, because peers announcing a stale tip is exactly the freeze failure mode
+   * (forge-fragility-rca.md). <b>Fail-open</b> when {@code !followingNetwork}: a sole producer /
+   * devnet IS the chain, so its own tip is the tip — never veto (protects M3.5 liveness).
+   */
+  static boolean tipTooStaleToForge(
+      long beanTipSlot, long wallClockSlot, long maxSlotsBehind, boolean followingNetwork) {
+    if (!followingNetwork) {
+      return false; // no real network ⇒ our tip is the tip ⇒ never too stale
+    }
+    if (beanTipSlot < 0) {
+      return true; // no adopted tip but the network advanced ⇒ too stale (also avoids overflow)
+    }
+    return wallClockSlot - beanTipSlot > maxSlotsBehind; // both ≥ 0 ⇒ no overflow
+  }
+
+  /**
+   * #137: the late-spin decision for one leader slot — forge now, wait for a fresh tip, or skip.
+   */
+  enum ForgeAction {
+    /** The current tip is a fresh, best, valid parent — forge {@code S} on it now. */
+    FORGE,
+    /**
+     * Not forgeable yet but within the late-spin window — await the next tip event and re-decide.
+     */
+    WAIT,
+    /** The window expired (or the slot is already taken) — skip rather than forge a born-orphan. */
+    SKIP
+  }
+
+  /**
+   * #137: decide whether to forge leader slot {@code leaderSlot} on the current adopted tip, wait
+   * briefly for a fresher one, or skip. Leadership for {@code leaderSlot} is already established by
+   * the caller (VRF); this is the pure decision the event-driven {@code LateForgeSpinner} loops
+   * over. See event-driven-forge-veto.md.
+   *
+   * <ul>
+   *   <li><b>SKIP</b> if {@code tipSlot >= leaderSlot} — the chain already reached our slot, so we
+   *       cannot build a valid parent (a parent must strictly precede the block) and the slot is
+   *       gone.
+   *   <li><b>FORGE</b> if the tip is a fresh, best, valid parent: not {@link #tipTooStaleToForge}
+   *       AND {@link #onBestValidatedChain}.
+   *   <li>otherwise <b>WAIT</b> while {@code nowMillis < deadlineMillis} (the late-spin window),
+   *       else <b>SKIP</b>.
+   * </ul>
+   */
+  static ForgeAction forgeAction(
+      long tipSlot,
+      long tipBlockNo,
+      long leaderSlot,
+      long wallClockSlot,
+      long nowMillis,
+      long deadlineMillis,
+      long maxSlotsBehind,
+      long bestCandidateBlockNo,
+      boolean followingNetwork) {
+    if (tipSlot >= leaderSlot) {
+      return ForgeAction.SKIP; // can't forge slot S on a parent at/after S — the slot is taken
+    }
+    boolean forgeable =
+        !tipTooStaleToForge(tipSlot, wallClockSlot, maxSlotsBehind, followingNetwork)
+            && onBestValidatedChain(tipBlockNo, bestCandidateBlockNo);
+    if (forgeable) {
+      return ForgeAction.FORGE;
+    }
+    return nowMillis < deadlineMillis ? ForgeAction.WAIT : ForgeAction.SKIP;
   }
 
   /**
