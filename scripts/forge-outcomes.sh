@@ -25,6 +25,10 @@ koios="${3:-https://preview.koios.rest/api/v1}"
 # Δ=5 is the Shelley config value (RestrictedVRFTiebreaker 5). See
 # lode/research/consensus/chain-order-tiebreak.md.
 DELTA="${DELTA:-5}"
+# Throttle: pause this long after each row that actually hits Koios, so a from-scratch run over a
+# long forge history doesn't burst the free-tier endpoint (the cache below means a steady-state run
+# only queries the 1–2 new/unsettled forges, which never trips a limit). Cached rows never sleep.
+THROTTLE="${KOIOS_SLEEP:-0.25}"
 
 [ -f "$in" ] || { echo "forge-outcomes: no such file: $in" >&2; exit 2; }
 
@@ -56,8 +60,9 @@ while IFS=, read -r _iso slot blk _rest; do
   slot_gap="${prior_gap[$blk]:-}"
   loss_kind="${prior_kind[$blk]:-}"
   if [[ "$outcome" =~ ^(landed|slot_battle|height_battle)$ && -n "$loss_kind" ]]; then
-    : # already settled with the new fields — reuse, no Koios call
+    queried=0 # already settled with the new fields — reuse cache, no Koios call
   else
+    queried=1
     slot_gap=""
     loss_kind=""
     landed=$(curl -s --max-time 15 -X POST "$koios/block_info" \
@@ -100,6 +105,7 @@ while IFS=, read -r _iso slot blk _rest; do
   tally[$outcome]=$(( ${tally[$outcome]:-0} + 1 ))
   [ -n "$loss_kind" ] && lossTally[$loss_kind]=$(( ${lossTally[$loss_kind]:-0} + 1 ))
   n=$((n + 1))
+  [ "${queried:-0}" = 1 ] && sleep "$THROTTLE" # only the rows that hit Koios pace themselves
 done < "$in"
 
 printf 'forge-outcomes: %d forge(s) →' "$n" >&2

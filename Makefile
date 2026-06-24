@@ -311,6 +311,11 @@ forge-graph: ## 📈 Plot the forge-metrics CSV (ggplot2 via nix R) → PDF+PNG;
 	 test -f "$$C" || { printf "$(C_B)forge-graph: no CSV at %s$(C_RST) — pass CSV=<file> (scp ~/bean/forge-metrics.csv from the producer)\n" "$$C"; exit 2; }; \
 	 mkdir -p "$$(dirname "$$O")"; \
 	 printf "$(C_B)📈 plotting %s → %s$(C_RST)\n" "$$C" "$$O"; \
+	 if [ "$${OUTCOMES:-1}" = 1 ] && command -v jq >/dev/null 2>&1; then \
+	   OUTC=$$(printf '%s' "$$C" | sed 's/forge-metrics/forge-outcomes/'); \
+	   printf "$(C_B)⛓  classifying on-chain outcomes (incremental Koios; cache %s)$(C_RST)\n" "$$OUTC"; \
+	   bash ./scripts/forge-outcomes.sh "$$C" "$$OUTC" || printf "  outcomes step skipped (Koios/jq) — plotting from existing cache\n"; \
+	 fi; \
 	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/forge-metrics.R "$$C" "$$O"
 
