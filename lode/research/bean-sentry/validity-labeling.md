@@ -46,18 +46,23 @@ Fork-aware double-spend (deepening #1) shipped as **#73**. What remains (#74/#75
 *ledger-state* validator: judge a captured tx/block with the **full** Conway rules against a **real,
 live UTxO + protocol params**, not the self-built window. Scoped here into ordered work items.
 
+> **The architecture is decided in [ADR-0023](../../decisions/0023-sentry-dry-run-validator.md)**
+> (2026-06-24). Summary below; the ADR is authoritative for the host/source/quarantine choices.
+
 ### Architecture
 
-- **Host: bean-index (Box B).** It is already a validating chain-follower with a Conway ledger state;
-  it has the UTxO + pparams the dry-run needs. The sentry (Box A) has the captured txs; the coordinator
-  (R2) has their bodies. So: the **`DryRunValidator`** is a bean-index component that pulls captured
-  txs and validates them against bean-index's tip state. (Alternative — a standalone component reusing
-  `SnapshotUtxo`'s bootstrap+evolve — is the fallback if coupling to bean-index proves awkward; the ADR
-  decides.)
+- **Host: a standalone, quarantined process — a new `sentry-validator` module** (`DryRunValidatorMain`),
+  *not* bean-index and *not* the live node. Quarantine is structural (separate process, read-only
+  ledger view, no path to mempool/wire/forging). The decisive force: phase-1/phase-2 need
+  `resolve(TxIn) → UtxoEntry` + `ProtocolParams`, a shape bean-index's *Match index* does not have;
+  node-app's `SnapshotUtxo` has the shape but is N2C-coupled inside `node-app`. So we reuse the
+  **primitives** both are built from, not either wrapper. (Full rationale + rejected alternatives:
+  ADR-0023.)
 - **Live UTxO + pparams (the foundation).** Bootstrap from a Mithril Conway snapshot
-  (`SnapshotLoader`/`SnapshotUtxo`), evolve by the followed **winning-chain** blocks (`BlockSink`), and
-  expose `resolve(TxIn) → TxOut` + current `ProtocolParams`. Heap-bounded / off-heap (reuse the
-  `LsmUtxoStore`/`SnapshotUtxo` work — [[utxo-lsm-engine-status]]).
+  (`SnapshotLoader.forEachUtxo`, ledger-conway), evolve by the **winning-chain** blocks (consensus
+  order from the forktracker; bodies from R2), and expose `resolve(TxIn) → UtxoEntry` + current
+  `ProtocolParams`. Heap-bounded / off-heap via the `LsmUtxoStore` (storage; ADR-0022) — mirroring
+  `SnapshotUtxo`'s bootstrap+evolve *pattern* without depending on `node-app` ([[utxo-lsm-engine-status]]).
 - **Captured-tx feed.** Consume the sentry's `tx_body_seen` stream (now that **#71** captures the
   mempool), fetch each body from the coordinator `GET /v1/bodies/<net>/tx/<txid>`, decode with
   `ConwayTx.decodeTransaction`. Idempotent, ordered.

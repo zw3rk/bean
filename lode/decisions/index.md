@@ -30,3 +30,5 @@ title: "decisions/ index"
 - [ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`](0019-adopt-okf-for-lode.md)
 - [ADR-0020: Configurable history truncation (chunked block store + pruning)](0020-history-truncation.md)
 - [ADR-0021 — Indexer memory: RCA and the path to a lean index](0021-indexer-memory-rca.md)
+- [ADR-0022: Layered (LSM) UTxO storage engine — off-heap by default](0022-layered-utxo-storage-engine.md)
+- [ADR-0023: bean-sentry deep dry-run validator — host, live-UTxO source, feed, quarantine](0023-sentry-dry-run-validator.md)
