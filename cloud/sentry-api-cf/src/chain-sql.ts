@@ -58,14 +58,18 @@ export function chainBlocksSql(network: string, minutes: number): string {
 }
 
 /**
- * The current fork-branch roles for the network (the winner/loser/undecided verdicts + each
- * branch's block set). Bounded to the 200 most recent branches by tip slot. Columns alias onto
- * ForkBranchRow. `network` is guarded by validateNetwork.
+ * The current fork-branch roles for the network (winner/loser/undecided), the 200 most recent by tip
+ * slot. PERF: selecting the large `block_hashes` arrays read them for ALL of a network's rows during
+ * the sort — ~18 s on mainnet → it timed out (the array column dominates; the row count is fine). The
+ * chain only needs `branch_tip` + `role` here: the winner-tip tie-break and that a strand exists.
+ * (Precise per-block role colouring would need `block_hashes`, but that is the heavy column; the
+ * separate fork-tree PANEL carries the winner/loser detail, so off-spine blocks just default to
+ * 'undecided' on the spine.) Dropping `block_hashes` → ~9 ms. `network` is guarded by validateNetwork.
  */
 export function chainForksSql(network: string): string {
   const net = validateNetwork(network);
   return (
-    `SELECT fork_anchor, branch_tip, role, block_hashes ` +
+    `SELECT fork_anchor, branch_tip, role ` +
     `FROM sentry.fork_branch WHERE network = '${net}' ` +
     `ORDER BY tip_slot DESC LIMIT 200`
   );

@@ -29,7 +29,8 @@ export interface ForkBranchRow {
   fork_anchor: string;
   branch_tip: string;
   role: BranchRole;
-  block_hashes: string[]; // every block on the branch (the orphaned set for a loser)
+  block_hashes?: string[]; // the branch's blocks (orphaned set for a loser); OMITTED by the chain's
+  //                          fork query for performance (the heavy column) — then no per-block role.
 }
 
 export type BranchRole = "winner" | "loser" | "undecided";

@@ -19,7 +19,7 @@ export interface ClickhouseEnv {
  * updates ever emit). The CLIENT-side AbortSignal makes such a query REJECT so the alarm catches it and
  * keeps running. (We do NOT pass `max_execution_time` as a URL setting — `sentry_ro` is a READONLY user
  * and ClickHouse rejects any setting change in readonly mode, which would 500 every query.) */
-const QUERY_TIMEOUT_MS = 8000;
+const QUERY_TIMEOUT_MS = 12000;
 
 /** Run a read-only SQL query against ClickHouse over HTTP (sentry_ro); returns the JSON row array.
  * Always bounded by QUERY_TIMEOUT_MS — a query that exceeds it aborts and throws (never hangs). */

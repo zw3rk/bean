@@ -153,11 +153,14 @@ function betterTip(a: ChainBlockRow, b: ChainBlockRow, winnerTips: Set<string>):
   return a.block_hash < b.block_hash;
 }
 
-/** Map block hash → its fork_branch role (winner/loser/undecided). Earlier fork rows win on overlap. */
+/** Map block hash → its fork_branch role (winner/loser/undecided). Earlier fork rows win on overlap.
+ * `block_hashes` is optional: the chain's fork query drops it for performance (it's the heavy column —
+ * see chainForksSql), in which case there is no per-block role index and off-spine blocks stay
+ * 'undecided'; callers that DO provide it (or fixtures) still get precise colouring. */
 function buildRoleIndex(forks: ForkBranchRow[]): Map<string, PlacedRole> {
   const m = new Map<string, PlacedRole>();
   for (const f of forks) {
-    for (const h of f.block_hashes) {
+    for (const h of f.block_hashes ?? []) {
       if (!m.has(h)) m.set(h, f.role);
     }
   }

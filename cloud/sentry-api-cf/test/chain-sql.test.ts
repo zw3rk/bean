@@ -38,6 +38,17 @@ test("chainForksSql reads fork_branch roles for the network, bounded", () => {
   assert.match(sql, /ORDER BY tip_slot DESC LIMIT 200/);
 });
 
+test("chainForksSql does not read block_hashes (perf regression — that column 18s-timed out mainnet)", () => {
+  // The `block_hashes` Array(String) column dominated the read — selecting it while sorting all of a
+  // network's fork_branch rows was ~18 s on mainnet → the chain 502'd. Dropping it → ~9 ms. The chain
+  // only needs branch_tip + role (winner tie-break + strand existence); the fork-tree panel carries
+  // the per-block winner/loser detail.
+  const sql = chainForksSql("mainnet");
+  assert.ok(!sql.includes("block_hashes"), "block_hashes (the heavy column) must not be selected");
+  assert.match(sql, /SELECT fork_anchor, branch_tip, role/);
+  assert.match(sql, /ORDER BY tip_slot DESC LIMIT 200/);
+});
+
 test("settleDepthSql reads the settle_depth value from fork_events", () => {
   const sql = settleDepthSql("mainnet");
   assert.match(sql, /FROM sentry\.fork_events/);
