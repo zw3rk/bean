@@ -26,5 +26,10 @@ validator.node.id=preview-dryrun
 # Poll cadence in ms (0 = a single one-shot backfill pass, then exit).
 validator.interval.millis=30000
 
-# Load the verdicts into ClickHouse (per network dir):
+# Verdict sink (§5c). By default verdicts are written as tx_validation_result.jsonl and batch-loaded:
 #   config/sentry-clickhouse/load.sh '' '' '' /var/lib/bean-sentry/validated/preview
+# Set validator.clickhouse.url to instead STREAM verdicts straight into ClickHouse (near-real-time,
+# retiring the batch load for tx_validation_result):
+#validator.clickhouse.url=https://intel.kalxas.com/clickhouse
+#validator.clickhouse.user=sentry_writer
+#validator.clickhouse.password=…   # prefer -Dsentry.validator.clickhouse.password / a secret file

@@ -36,7 +36,7 @@ import java.nio.file.StandardOpenOption;
  * ReplacingMergeTree(validated_at)} keyed by {@code (network, tx_id, tip_hash)}, so re-appending
  * the same verdict on a restart dedupes.
  */
-public final class VerdictWriter {
+public final class VerdictWriter implements VerdictSink {
 
   private final Path file;
   private final String validatorNodeId;

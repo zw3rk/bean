@@ -80,40 +80,60 @@ public final class DryRunValidatorMain {
       BlockEvolveFeed evolve = new BlockEvolveFeed(dataDir, fetcher, state, network);
       CapturedTxFeed txFeed = new CapturedTxFeed(dataDir, outDir, fetcher);
       DryRunValidator validator = new DryRunValidator(networkId);
-      VerdictWriter writer =
-          new VerdictWriter(outDir.resolve("tx_validation_result.jsonl"), nodeId);
 
-      CapturedTxFeed.Sink sink = captured -> writer.write(validator.validate(captured, state));
+      // §5c: stream verdicts straight to ClickHouse when validator.clickhouse.url is set (retires
+      // the
+      // batch load); otherwise write tx_validation_result.jsonl for load.sh.
+      try (VerdictSink verdicts = verdictSink(props, outDir, nodeId)) {
+        CapturedTxFeed.Sink sink = captured -> verdicts.write(validator.validate(captured, state));
 
-      if (interval <= 0) {
-        int blocks = evolve.evolveOnce();
-        int txs = txFeed.drainOnce(sink);
-        System.err.printf(
-            "one-shot: applied %d block(s), validated %d tx(s); exiting%n", blocks, txs);
-        return;
-      }
-
-      AtomicBoolean running = new AtomicBoolean(true);
-      Runtime.getRuntime().addShutdownHook(new Thread(() -> running.set(false)));
-      int sincePparamsRefresh = 0;
-      while (running.get()) {
-        int blocks = evolve.evolveOnce(); // advance the UTxO/tip first…
-        int txs = txFeed.drainOnce(sink); // …then judge captured txs against the new tip
-        if (blocks > 0 || txs > 0) {
+        if (interval <= 0) {
+          int blocks = evolve.evolveOnce();
+          int txs = txFeed.drainOnce(sink);
+          verdicts.flush();
           System.err.printf(
-              "applied %d block(s) (tip %d), validated %d tx(s)%n",
-              blocks, state.tip().map(t -> t.slot()).orElse(0L), txs);
+              "one-shot: applied %d block(s), validated %d tx(s); exiting%n", blocks, txs);
+          return;
         }
-        // §3b: re-pin pparams from the node-refreshed snapshot so an enacted governance
-        // ParameterChange (which the snapshot's state already reflects) is picked up — we do not
-        // re-run Conway ratification here.
-        if (++sincePparamsRefresh >= PPARAMS_REFRESH_PASSES) {
-          refreshPparams(state, snapshotDir);
-          sincePparamsRefresh = 0;
+
+        AtomicBoolean running = new AtomicBoolean(true);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> running.set(false)));
+        int sincePparamsRefresh = 0;
+        while (running.get()) {
+          int blocks = evolve.evolveOnce(); // advance the UTxO/tip first…
+          int txs = txFeed.drainOnce(sink); // …then judge captured txs against the new tip
+          verdicts.flush(); // make this pass's verdicts durable
+          if (blocks > 0 || txs > 0) {
+            System.err.printf(
+                "applied %d block(s) (tip %d), validated %d tx(s)%n",
+                blocks, state.tip().map(t -> t.slot()).orElse(0L), txs);
+          }
+          // §3b: re-pin pparams from the node-refreshed snapshot so an enacted governance
+          // ParameterChange (which the snapshot's state already reflects) is picked up — we do not
+          // re-run Conway ratification here.
+          if (++sincePparamsRefresh >= PPARAMS_REFRESH_PASSES) {
+            refreshPparams(state, snapshotDir);
+            sincePparamsRefresh = 0;
+          }
+          Thread.sleep(interval);
         }
-        Thread.sleep(interval);
       }
     }
+  }
+
+  /** ClickHouse verdict sink (§5c) when validator.clickhouse.url is set; else the JSONL writer. */
+  private static VerdictSink verdictSink(Properties props, Path outDir, String nodeId) {
+    String chUrl = props.getProperty("validator.clickhouse.url", "").trim();
+    if (chUrl.isEmpty()) {
+      return new VerdictWriter(outDir.resolve("tx_validation_result.jsonl"), nodeId);
+    }
+    return new ClickHouseVerdictSink(
+        chUrl,
+        props.getProperty("validator.clickhouse.database", "sentry"),
+        props.getProperty("validator.clickhouse.table", "tx_validation_result"),
+        props.getProperty("validator.clickhouse.user", ""),
+        props.getProperty("validator.clickhouse.password", ""),
+        nodeId);
   }
 
   /**
