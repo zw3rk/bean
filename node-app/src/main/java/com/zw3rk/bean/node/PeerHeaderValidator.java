@@ -91,6 +91,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    */
   private static final boolean DIAG = Boolean.getBoolean("cardano.bean.header.diag");
 
+  /**
+   * #156 interim kill-switch: {@code -Dcardano.bean.peer.leadership.off=true} disables the
+   * leader-stake threshold in the multi-peer follow (the ocert/KES/VRF chain still runs). The σ
+   * pipeline currently computes a wrong, non-deterministic stake total (the #156 self-frozen-mark
+   * drift), so the threshold only false-rejects canonical blocks and wedges the follow — it
+   * protects nothing on a broken σ. Lets the producer catch up + forge while #156 is fixed;
+   * re-enable once the σ total matches the canonical active stake. Default ON (enforce).
+   */
+  private static final boolean ENFORCE_LEADERSHIP =
+      !Boolean.getBoolean("cardano.bean.peer.leadership.off");
+
   private final long snapshotEpoch;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
   private final EpochSchedule epochs;
@@ -247,7 +258,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // frontier has proven immutable. See PoolDistributionSource#leadershipSettledEpoch.
     long settledFrontier =
         liveDistribution.map(PoolDistributionSource::leadershipSettledEpoch).orElse(Long.MAX_VALUE);
-    boolean checkLeadership = stake != null && currentEpoch <= settledFrontier;
+    boolean checkLeadership =
+        ENFORCE_LEADERSHIP && stake != null && currentEpoch <= settledFrontier;
     Ratio sigma =
         stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
     boolean cryptoOk =

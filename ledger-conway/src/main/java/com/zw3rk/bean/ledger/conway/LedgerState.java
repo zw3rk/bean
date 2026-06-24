@@ -410,9 +410,9 @@ public final class LedgerState {
    * A staking credential's frozen active stake (UTxO coin + reward balance) from the {@code set}
    * snapshot — the per-epoch distribution governance ratification weights DRep/SPO votes by (the
    * same {@code set} snapshot {@link #poolDistributionForEpoch} aggregates for the SPO side). Using
-   * this rather than the <em>live</em> incremental stake keeps the DRep distribution consistent with
-   * the SPO one and with the chain (the ~2-epoch-delayed activated stake). 0 before the snapshots
-   * are seeded or for an absent credential.
+   * this rather than the <em>live</em> incremental stake keeps the DRep distribution consistent
+   * with the SPO one and with the chain (the ~2-epoch-delayed activated stake). 0 before the
+   * snapshots are seeded or for an absent credential.
    */
   public long setSnapshotStakeOf(Credential stakeCredential) {
     return snapshots == null ? 0L : snapshots.set().stake().getOrDefault(stakeCredential, 0L);
@@ -783,13 +783,33 @@ public final class LedgerState {
    * pool and its current <b>active</b> stake — UTxO-controlled lovelace plus its reward balance
    * (the two halves the bootstrap snapshot's stake folds together).
    */
+  /**
+   * #156 diagnostic: break down each self-frozen mark's total into its components. Off by default.
+   */
+  private static final boolean FREEZE_DIAG = Boolean.getBoolean("cardano.bean.header.diag");
+
   private StakeSnapshot freezeLiveSnapshot() {
     Map<Credential, Long> frozenStake = new HashMap<>(delegations.size());
     Map<Credential, byte[]> frozenDelegations = new HashMap<>(delegations.size());
+    long sumUtxo = 0;
+    long sumReward = 0; // #156: localise which component of the σ total drifts (10× across folds)
     for (Map.Entry<Credential, byte[]> d : delegations.entrySet()) {
       Credential c = d.getKey();
-      frozenStake.put(c, stake.stakeOf(c) + rewardBalances.getOrDefault(c, 0L));
+      long u = stake.stakeOf(c);
+      long r = rewardBalances.getOrDefault(c, 0L);
+      frozenStake.put(c, u + r);
       frozenDelegations.put(c, d.getValue());
+      sumUtxo += u;
+      sumReward += r;
+    }
+    if (FREEZE_DIAG) {
+      System.err.printf(
+          "[freeze-diag] mark for epoch %d: delegations=%d ΣutxoStake=%d Σrewards=%d total=%d%n",
+          (snapshots == null ? -1 : snapshots.currentEpoch() + 1),
+          delegations.size(),
+          sumUtxo,
+          sumReward,
+          sumUtxo + sumReward);
     }
     return new StakeSnapshot(frozenStake, frozenDelegations);
   }
