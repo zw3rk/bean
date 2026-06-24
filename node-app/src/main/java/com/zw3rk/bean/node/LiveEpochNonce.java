@@ -60,13 +60,14 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
 
   // Wall-clock millis of the most recent observeNetworkTip — the caught-up gate's liveness signal
   // (#68). A stalled follow stops calling observeNetworkTip, so a frozen running-max tip (which on
-  // the announced-tip axis looks identical to "caught up") can be told apart from a live one by this
+  // the announced-tip axis looks identical to "caught up") can be told apart from a live one by
+  // this
   // stamp's age. Long.MIN_VALUE until the first observation. Multi-writer (one thread per peer).
   private final AtomicLong networkTipObservedAtMillis = new AtomicLong(Long.MIN_VALUE);
 
   /**
-   * Observe a peer's announced ChainSync tip slot; keeps the running max across peers and stamps the
-   * observation time. Even a lagging announcement (a slot below the current max) refreshes the
+   * Observe a peer's announced ChainSync tip slot; keeps the running max across peers and stamps
+   * the observation time. Even a lagging announcement (a slot below the current max) refreshes the
    * timestamp — the follow is still delivering RollForwards, i.e. it is live (#68).
    */
   public void observeNetworkTip(long slot) {
@@ -97,6 +98,34 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
     this.nonce = nonce.clone();
     this.nextNonce = nextNonce.clone();
     this.epoch = epoch; // publish last: a reader seeing this epoch sees the nonces written above
+  }
+
+  /**
+   * Bootstrap seed: publish a <em>statically-known</em> epoch η when nothing has been published yet
+   * (i.e. before any chain adoption). Returns {@code true} iff it seeded.
+   *
+   * <p>Why this exists — the genesis chicken-and-egg. On a snapshot-less, multi-producer
+   * from-genesis devnet, {@code liveEpochNonce} is normally fed only by {@code MultiPeerFollower}'s
+   * η publish on a chain <em>adoption</em>. At genesis no peer has forged a block yet, so there is
+   * no adoption, so {@link #forEpoch} returns {@code null} for every epoch, so the producer skips
+   * every slot and never forges — a permanent deadlock where each bean waits for the others to
+   * forge first. But the genesis epoch's η is not a discovered value: it is the neutral nonce
+   * (proto-devnet extra-entropy NeutralNonce), the same on every bean. Seeding it here breaks the
+   * deadlock: the producer forges its genesis-epoch slots with the canonical neutral η, the first
+   * forged block is adopted, and from then on the real per-adoption {@link #set} publishes take
+   * over.
+   *
+   * <p>Idempotent and safe against a live feed: it only writes while {@code epoch ==
+   * Long.MIN_VALUE} (nothing published), so it never clobbers a real adoption's η, and re-seeding
+   * (or seeding after the chain has moved on) is a no-op. {@code nonce}/{@code nextNonce} are
+   * defensively copied.
+   */
+  public synchronized boolean seedIfUnset(long epoch, byte[] nonce, byte[] nextNonce) {
+    if (this.epoch != Long.MIN_VALUE) {
+      return false; // a real (or earlier) publish already governs; never clobber it
+    }
+    set(epoch, nonce, nextNonce);
+    return true;
   }
 
   /**

@@ -455,6 +455,27 @@ final class ProducerWiring {
           "⚒️  --producer: from-genesis consensus seed (epoch 0, neutral η, epochLength %d,"
               + " f %s, stabilityWindow %d) — no snapshot%n",
           shelleyGenesis.get().epochLength(), forgeActiveSlotCoeff, forgeStabilityWindow);
+      // Genesis bootstrap (multi-bean devnet): break the η chicken-and-egg. On the multi-peer path
+      // the producer forges with overrideEpochNonce (the LiveEpochNonce), which MultiPeerFollower
+      // fills only on a chain ADOPTION — but at genesis no peer has forged yet, so there is no
+      // adoption, so forEpoch(0) returns null, so EVERY bean skips EVERY slot waiting for the
+      // others
+      // and the chain never starts (the live 2-bean magic-42 devnet's "no block forged" deadlock).
+      // The genesis epoch η is not discovered — it is the canonical neutral nonce on every bean —
+      // so
+      // seed it now. seedIfUnset only writes while nothing has been published, so the first real
+      // adoption's η is never clobbered. (The single-peer path uses the HeaderMonitor, which the
+      // sole-producer follow likewise self-seeds from genesis, so this is the multi-peer analogue.)
+      if (overrideEpochNonce instanceof LiveEpochNonce live) {
+        boolean seeded =
+            live.seedIfUnset(seedEpoch, seedNonces.epoch().value(), seedNonces.epoch().value());
+        if (seeded) {
+          System.out.printf(
+              "⚒️  --producer: seeded genesis epoch %d η (neutral) into the multi-peer η feed —"
+                  + " breaks the no-block bootstrap deadlock%n",
+              seedEpoch);
+        }
+      }
     }
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
