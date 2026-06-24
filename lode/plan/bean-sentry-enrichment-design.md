@@ -73,7 +73,9 @@ Milestone III, expanded).
 >
 > **Still infra-gated / separately-scoped:** the actual cross-box **deploy** (bean-index on Box B →
 > Box A's ClickHouse + an R2 `BlobStore`, per [bean-sentry-indexer-box.md](../runbooks/bean-sentry-indexer-box.md));
-> seeding the `LedgerProjection` / `HandleIndex` from the snapshot's pre-snapshot pool/DRep/gov state;
+> seeding the `LedgerProjection` / `HandleIndex` from the snapshot's pre-snapshot pool/DRep/gov state
+> (a **Mithril-fallback-only** concern — the default genesis sync, [ADR-0018](../decisions/0018-genesis-sync-full-historical-validation.md),
+> captures pool/DRep/gov state from its first on-chain appearance, so no seeding is needed);
 > the production MaxMind `.mmdb` resolver for **B**; the **D** live capture loop (N2C tip/pparams fetch
 > + a synced real UTxO snapshot + the continuous capture→validate→spool); the **A** per-epoch
 > `PoolDimFeed`→ClickHouse dump scheduling + the nightly SMASH/koios ticker backfill; and the **C**

@@ -5,8 +5,21 @@ title: "bean-sentry — intelligence platform (from capture to a queryable inter
 
 # bean-sentry — intelligence platform
 
-Status: **proposed** (2026-06-21). Capstone plan that sequences the *already-built* sentry
-stack into a deployed intelligence pipeline + a public interface. Companion to
+Status: **partially superseded** (2026-06-21; reconciled 2026-06-24). Capstone plan that sequences the
+*already-built* sentry stack into a deployed intelligence pipeline + a public interface.
+
+> **⚠️ Stale-status note (2026-06-24).** The "Where we are" snapshot below predates the live deploy.
+> The authoritative current state is [bean-sentry-deploy.md](bean-sentry-deploy.md) (the two-box
+> reality). In particular, since this was written: the keystone wire is **lit** (events → ClickHouse,
+> Milestone I done); the **API + website (Milestones IV/V) are LIVE** — `cloud/sentry-api-cf` serves
+> the observatory SPA at **`sentry.kalxas.com`** + a read-only ClickHouse API
+> (`/v1/networks`,`/v1/sensors`,`/v1/pools`,`/v1/forks`,`/v1/fork-tree`,`/v1/diffusion`,`/v1/propagation`,
+> `/v1/tx-validation`,`/v1/double-spends`,`/v1/blocks/<h>`,`/v1/tx/<id>`), with a 5-min reject-alert
+> cron; and the **deep-enrichment workstreams A–F are code-complete** (deploy-gated), not "designed
+> only" ([bean-sentry-enrichment-design.md](bean-sentry-enrichment-design.md)). **Pool attribution is
+> the Box B indexer's job**, not a new Box A node (§4 / Milestone III below is corrected accordingly).
+
+Companion to
 [bean-sentry-design.md](bean-sentry-design.md) (the edge agent),
 [bean-sentry-infrastructure.md](bean-sentry-infrastructure.md) (the central pipeline),
 [bean-sentry-coordinator.md](bean-sentry-coordinator.md) (body dedup),
@@ -35,8 +48,8 @@ running, and ClickHouse — though stood up — is not being fed.
 | **Analytics store** — ClickHouse (schema + queries + loader) | ✅ schema written | 🟡 up, **not fed** | `config/sentry-clickhouse/{schema.sql,queries.sql,load.sh}` |
 | **Structural enrichment** — `sentry-enricher` (block→tx-ids) | ✅ (shallow) | ❌ not running | `sentry-enricher/` |
 | **Fork tracking** — `sentry-forktracker` (prev-hash DAG, rollbacks) | ✅ | ❌ not running | `sentry-forktracker/` → `fork_events.jsonl` |
-| **Deep enrichment** — pool attribution, geo/ASN, fork winner/loser, validity | ❌ designed only | ❌ | this plan §4 + companion doc |
-| **Serving API + website** | ❌ designed only | ❌ | — |
+| **Deep enrichment** — pool attribution, geo/ASN, fork winner/loser, validity | ✅ code-complete (A–F) | 🟡 deploy-gated (wire Box B → ClickHouse) | companion doc; pool attribution = Box B indexer's `PoolDimFeed`→`pool_dim` |
+| **Serving API + website** | ✅ | ✅ **live** `sentry.kalxas.com` | `cloud/sentry-api-cf/` (observatory SPA + read-only ClickHouse API + reject-alert cron) |
 
 The NixOS module for the central box already exists (`nix/bean-sentry-module.nix`) and the
 bring-up procedure is written (`lode/runbooks/bean-sentry-central-deploy.md`).
@@ -168,26 +181,34 @@ Get events into ClickHouse and prove forks/diffusion on live data.
 Defer the detail to [bean-sentry-enrichment-design.md](bean-sentry-enrichment-design.md).
 Priority order of the four workstreams:
 
-1. **Pool attribution** via the co-located bean node → `vkey_hash → pool` dimension table
-   (highest payoff: pool-level fork/propagation leaderboards).
+1. **Pool attribution** via the **Box B indexer** (its `LedgerProjection` already tracks the registered
+   pool set + metadata anchors → `PoolDimFeed` → `sentry.pool_dim`) → `vkey_hash → pool` join
+   (highest payoff: pool-level fork/propagation leaderboards). `/v1/pools` already serves this join;
+   the remaining work is wiring the indexer's per-epoch `pool_dim` dump into Box A's ClickHouse — **not**
+   a separate bean node on Box A.
 2. **Geo/ASN** coarse, privacy-preserving capture-side label → topology + world-map.
 3. **Fork winner/loser + lost-tx fate** (forktracker extension).
 4. **Validity labeling** via quarantined validator — heaviest lift; last.
 
-### Milestone IV — Serving API
+### Milestone IV — Serving API — ✅ LIVE
 
-Read-only over ClickHouse (+ R2 for body fetch). Endpoints:
-`/networks`, `/forks`, `/blocks/:hash` (propagation spread + tx-ids), `/tx/:id` (diffusion
-curve + inclusion block), `/diffusion`, `/sensors`, `/mempool`. This is the contract the
-website consumes (see §7 for where it runs).
+Read-only over ClickHouse (+ R2 for body fetch), shipped as the **`cloud/sentry-api-cf` Cloudflare
+Worker** querying ClickHouse as the `sentry_ro` user via caddy on `intel.kalxas.com/clickhouse`.
+Live endpoints: `/v1/networks`, `/v1/sensors`, `/v1/pools`, `/v1/forks`, `/v1/fork-tree`,
+`/v1/diffusion`, `/v1/propagation`, `/v1/validation`, `/v1/tx-validation`, `/v1/double-spends`,
+`/v1/blocks/:hash` (propagation spread + tx-ids), `/v1/tx/:id`, `/v1/health`. (Raw block/tx **bodies**
+are *not* served here — the coordinator's public `GET /v1/bodies` serves those, content-addressed.)
+This is the contract the website consumes (see §7 for where it runs).
 
-### Milestone V — The website
+### Milestone V — The website — ✅ observatory LIVE
 
-- **Fast path (now):** **Grafana** on the box over ClickHouse — diffusion/fork/sensor
-  dashboards in hours; validates the queries; the ops surface.
-- **Product path (later):** a static SPA (Cloudflare Pages) with purpose-built visuals —
-  **fork-tree DAG**, **propagation waterfall**, **live sensor world-map with propagation
-  wavefronts**, **tx diffusion explorer**, **live mempool**.
+- **Product path (LIVE):** the static observatory SPA is served at **`sentry.kalxas.com`** from the
+  `cloud/sentry-api-cf` Worker's `[assets]` (same origin as the API, no CORS) — purpose-built visuals
+  over the live endpoints (fork-tree, propagation waterfall, diffusion, pools, tx-validation). Iterate
+  the visuals here.
+- **Ops path (optional):** **Grafana** co-located on Box A over ClickHouse — for internal
+  diffusion/fork/sensor dashboards + query validation, if/when an ops surface beyond the public
+  observatory is wanted.
 
 ### What you get at each milestone
 

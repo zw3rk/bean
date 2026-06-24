@@ -25,6 +25,15 @@ ClickHouse, structural enrich, slot-collision fork detection) run entirely on **
 
 - **One bean-index instance per network** (a process speaks exactly one N2N network). Start
   **Preview/Preprod**; bring up **mainnet only once proven** and you have heap headroom (see §3, §6).
+- **Sync from genesis — full historical coverage is the whole point.** The platform's value is a
+  *durable, complete* record (pool history, fork history, metadata-anchor first-sightings, asset mint
+  history), so each indexer **syncs from genesis** and folds the whole multi-era chain
+  ([ADR-0018](../decisions/0018-genesis-sync-full-historical-validation.md)). The **Conway (Mithril)
+  snapshot is a fast-bootstrap *fallback* only** — to stand a box up quickly or recover, never the
+  steady-state default: a snapshot-forward index has **no pre-snapshot history** (pools, forks,
+  anchors, and mint/first-seen all start blank at the anchor and only accrue *forward*). From-genesis
+  is measured-feasible (Preview genesis→serving ≈ ~11 min; mainnet node sync ≈ ~55 min on this class
+  of host — [performance/from-genesis-sync-timing.md](../research/performance/from-genesis-sync-timing.md)).
 - **RAID1 the two SSDs** (mdadm, ~480 GB usable) — they hold the OS **and** the mmap'd index, which
   is *not* trivially rebuildable in minutes, so it gets redundancy.
 - **The 6 TB HDD is a single disk — no redundancy.** It holds **only rebuildable data** (the settled
@@ -33,10 +42,12 @@ ClickHouse, structural enrich, slot-collision fork detection) run entirely on **
   redundancy, but on rebuildable data *detect-and-resync* is the whole model — §7).
 - **Bind every service to loopback**; expose cross-box/public surfaces through caddy (TLS/mTLS).
   If Box A is also FSN1, join both to a **Hetzner private vSwitch** and keep the A↔B traffic internal.
-- **`~300 GB` is the *full* Byron→tip archive — Box B does not carry it.** bean-index bootstraps from
-  a **Conway (Mithril) snapshot and skips legacy eras** (CLAUDE.md), so its block store is
-  *snapshot-forward* and its index is **pattern-scoped** (§2) — both bounded by config, not by the
-  whole chain.
+- **The block store carries the *full* `~300 GB` Byron→tip archive — by design.** Because the indexer
+  syncs from genesis (above), its settled block store is the **whole chain**, not a snapshot-forward
+  tail; the **6 TB HDD accommodates it comfortably** for years per network. The **index** stays
+  **pattern-scoped** (§2) — bounded by config, independent of the block-store size. (Only the
+  Mithril-snapshot *fallback* yields a snapshot-forward, partial-history store; the from-genesis
+  default does not skip legacy eras.)
 
 ---
 
@@ -134,8 +145,10 @@ the chain-selection oracle) must be produced *for* it. Two options:
   for a pure pool/anchor/oracle role where block bytes aren't served.
 
 **Recommendation:** Option 1, sized to Preview/Preprod first; treat mainnet as gated on the
-persist-only-follow answer or M6a. Either way the **block store lives on the HDD**, the **index on the
-SSD**.
+persist-only-follow answer or M6a. **Sync the follower from genesis**
+([ADR-0018](../decisions/0018-genesis-sync-full-historical-validation.md)) so the `ImmutableDb` is the
+full Byron→tip archive — the Mithril snapshot is only the fast-bootstrap fallback (snapshot-forward,
+partial history; §0). Either way the **block store lives on the HDD**, the **index on the SSD**.
 
 ---
 
@@ -168,8 +181,11 @@ From `BeanIndexMain.java` (`:53-116`, ports `:81-85`, follow `:140-171`, submit 
 > content-addressed blob, and a `sentry.metadata_anchor` row (OK/MISMATCH/UNFETCHABLE). Point
 > `--anchor-archive-clickhouse` at **Box A's ClickHouse over the private vSwitch**; for production swap
 > the local `FsBlobStore` (`--anchor-blob-dir`) for an R2-backed store. The historical `$handle` index
-> is always on (served at `/handle/{name}?at_slot=`). Anchors in blocks *before* the snapshot point are
-> not seen (the projection starts empty) — seeding it from the snapshot is a follow-up.
+> is always on (served at `/handle/{name}?at_slot=`). **Syncing from genesis (the default, §0) captures
+> every anchor from its first on-chain appearance** — full historical coverage. *Only* in the
+> Mithril-snapshot fallback are pre-snapshot anchors invisible (the projection starts empty at the
+> anchor); there, seeding the `LedgerProjection` from the snapshot's pre-snapshot pool/DRep/gov state is
+> the follow-up that recovers them.
 
 Run via the Makefile (inside the nix dev shell, since native access + crypto libs are needed):
 
@@ -354,8 +370,12 @@ spanning SSD+HDD (mixes random/sequential tiers and forces ARC on the index path
    (index on `/`, immutabledb on `tank/<net>`).
 3. **Runtime:** install nix (Option 1) **or** drop the self-contained bundle (Option 2, §5). Confirm
    the launcher passes `--enable-native-access=ALL-UNNAMED` and finds the crypto libs.
-4. **Seed the block store:** `make snapshot NETWORK=preview` (Mithril) → point the chain-follower at
-   it so it writes `tank/preview/immutabledb` (snapshot-forward, **not** a 300 GB replay). [§3 Option 1]
+4. **Build the block store from genesis (default):** run the chain-follower from genesis so it writes
+   the **full** `tank/preview/immutabledb`
+   ([ADR-0018](../decisions/0018-genesis-sync-full-historical-validation.md); Preview ≈ ~11 min,
+   mainnet node sync ≈ ~55 min). *Fast-bootstrap fallback only:* `make snapshot NETWORK=preview`
+   (Mithril) → a snapshot-forward store with **no pre-snapshot history** (pools/forks/anchors/mint
+   start blank at the anchor) — use it solely to stand a box up quickly or recover. [§3 Option 1]
 5. **Start bean-index (preview)** as a systemd unit (§5) → `--immutabledb=/srv/bean-index/preview/immutabledb`
    + live-follow. Watch the backfill log (`[bean-index] backfilled N blocks; tip=…`).
 6. **Verify** with `make index-soak IMMUTABLE=… OUT=…` (the oracle UTxO cross-check, `Makefile:339`).

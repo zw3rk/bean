@@ -16,6 +16,12 @@ node and ClickHouse**, so partition deliberately. The lean architecture is
 
 - **Start on Preview/Preprod, not mainnet.** The on-heap UTxO is small and catch-up is quick on
   4 cores; move to mainnet only once the box is proven and you have heap headroom.
+- **Snapshot bootstrap is acceptable *here* — this validator only labels validity at the tip.** The
+  project default is **sync from genesis** ([ADR-0018](../decisions/0018-genesis-sync-full-historical-validation.md));
+  the Mithril Conway snapshot is a fast-bootstrap **fallback**, not the steady-state default. Box A's
+  bean node is a *tip-following validity oracle* (accept/reject-at-tip, chain-selection) that needs
+  only **current** ledger state, so the snapshot fast-path is fine for it. The **full historical
+  record lives on the Box B indexer, which syncs from genesis** ([bean-sentry-indexer-box.md §0](bean-sentry-indexer-box.md)).
 - **RAID1** the two SSDs (mirror, ~512 GB usable) — a data-collection box must survive a disk
   failure. Capacity is ample because **raw CBOR is archived to R2** (free egress), so the box
   keeps only the chain DB + ClickHouse hot data + the small JSONL/event logs locally.

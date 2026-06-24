@@ -8,7 +8,9 @@ title: "bean-sentry — full deploy to-do (light the intelligence pipeline)"
 Status: **Phase 1 (Milestone I) LANDED — 2026-06-23.** The keystone is lit: the 12-region edge fleet
 ships its observation events to a central `sentry-ingest` on the `intelligence` box (caddy auto-TLS at
 `intel.kalxas.com`), which a 2-min timer incrementally loads into ClickHouse — verified live (11k+
-events, 12 sensors, multi-vantage block diffusion). Phases 2–5 below remain. The executable to-do list
+events, 12 sensors, multi-vantage block diffusion). **Phases 4–5 (serving API + observatory) are also
+LIVE** at `sentry.kalxas.com` (`cloud/sentry-api-cf`); **Phases 2–3** (deploy the enricher/forktracker
+units + wire the Box B indexer's `pool_dim`/`metadata_anchor` into ClickHouse) remain. The executable to-do list
 that turns the *already-built* sentry stack + the *already-provisioned* boxes into a live intelligence
 pipeline. Reconciles the (stale) capstone
 [bean-sentry-intelligence-platform.md](bean-sentry-intelligence-platform.md) and the (stale, one-box)
@@ -125,9 +127,14 @@ clean prev-hash-linked fork feed.
 
 Detail in [bean-sentry-enrichment-design.md](bean-sentry-enrichment-design.md). Priority order:
 
-1. [ ] 👤/🤖 **Pool attribution** (highest payoff). Add the **bean MAINNET node** on Box A (the
-   `x86_64-intelligence.nix` "TO BE ADDED" slot) → a `vkey_hash → pool_id → ticker` dimension feeding
-   `sentry.pool_dim`. Pool-level fork/propagation leaderboards.
+1. [ ] 👤/🤖 **Pool attribution** (highest payoff). **No new Box A node needed** — the **Box B indexer**
+   already tracks the registered pool set + metadata anchors (`LedgerProjection` → `cnt/PoolDimFeed`),
+   and `/v1/pools` already LEFT JOINs `sentry.pool_dim`. The work is **wiring**: schedule the indexer's
+   per-epoch `PoolDimFeed` → `sentry.pool_dim` dump (+ `metadata_anchor` via `--anchor-archive-clickhouse`)
+   into Box A's ClickHouse over the private link, per
+   [bean-sentry-indexer-box.md §1](../runbooks/bean-sentry-indexer-box.md), plus a nightly SMASH/koios
+   ticker backfill. (A Box A bean node is only needed for **D** validity labelling — the quarantined
+   dry-run validator — not for A/C/E, which the Box B indexer serves.)
 2. [ ] 🤖 **Geo/ASN** — the capture-side coarse ASN/country label already exists (Workstream B in the
    `CaptureConnectionManager` geo path); confirm it lands in `sentry.peer_dim` and surfaces in queries.
 3. [ ] 🤖 **Fork winner/loser + lost-tx fate** — extend the forktracker (`tx_lost_fate` table exists).
@@ -136,19 +143,23 @@ Detail in [bean-sentry-enrichment-design.md](bean-sentry-enrichment-design.md). 
 
 ---
 
-## Phase 4 — Serving API (Milestone IV)
+## Phase 4 — Serving API (Milestone IV) — ✅ DONE (live)
 
-- [ ] 🤖 A **read-only API** over ClickHouse (+ R2 for body fetch). Hosting decision (locked
-  2026-06-21): a **Cloudflare Worker** querying ClickHouse over its HTTP interface as the
-  `clickhouse-readonly` user (fronted by caddy/allowlist on Box A), keeping the box off the public net.
-  Endpoints: `/networks`, `/forks`, `/blocks/:hash`, `/tx/:id`, `/diffusion`, `/sensors`, `/mempool`.
+- [x] 🤖 A **read-only API** over ClickHouse (+ R2 for body fetch), shipped as
+  **`cloud/sentry-api-cf`**: a **Cloudflare Worker** querying ClickHouse over its HTTP interface as the
+  `sentry_ro` user (fronted by caddy on `intel.kalxas.com/clickhouse`), keeping the box off the public
+  net. Live endpoints: `/v1/networks`, `/v1/sensors`, `/v1/pools`, `/v1/forks`, `/v1/fork-tree`,
+  `/v1/diffusion`, `/v1/propagation`, `/v1/validation`, `/v1/tx-validation`, `/v1/double-spends`,
+  `/v1/blocks/:hash`, `/v1/tx/:id`, `/v1/health`. (Raw bodies are served by the **coordinator**'s
+  `GET /v1/bodies`, not this API.)
 
-## Phase 5 — Website (Milestone V)
+## Phase 5 — Website (Milestone V) — ✅ observatory live
 
-- [ ] ⚙ **Fast path:** Grafana co-located on Box A over ClickHouse (diffusion/fork/sensor dashboards
-  in hours; the ops surface + query validation).
-- [ ] 🤖 **Product path:** a static SPA on Cloudflare Pages — fork-tree DAG, propagation waterfall,
-  live sensor world-map with wavefronts, tx-diffusion explorer, live mempool.
+- [x] 🤖 **Product path (live):** the static observatory SPA at **`sentry.kalxas.com`**, served from
+  the `cloud/sentry-api-cf` Worker's `[assets]` (same origin as the API) — fork-tree, propagation
+  waterfall, diffusion, pools, tx-validation over the live endpoints. Iterate the visuals here.
+- [ ] ⚙ **Ops path (optional):** Grafana co-located on Box A over ClickHouse, only if an internal
+  ops surface beyond the public observatory is wanted.
 
 ---
 
