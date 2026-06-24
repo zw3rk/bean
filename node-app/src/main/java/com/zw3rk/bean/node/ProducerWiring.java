@@ -59,6 +59,57 @@ final class ProducerWiring {
     return enactedMajor > Era.highestForgeableProtocolMajor();
   }
 
+  /** How often (in slots) the throttled "catching up / on a fork" forge-skip warning may repeat. */
+  private static final long SYNC_WARN_EVERY_SLOTS = 30;
+
+  /**
+   * Whether the throttled forge-skip warning is due: the FIRST time ({@code lastWarnSlot ==
+   * Long.MIN_VALUE}, the unset {@code lastSyncWarnSlot} sentinel) and then at most once per {@link
+   * #SYNC_WARN_EVERY_SLOTS}. Computed overflow-safe: the previous inline {@code wallClockSlot -
+   * lastWarnSlot >= 30} with the {@code Long.MIN_VALUE} sentinel UNDERFLOWED to a negative
+   * difference, so the condition was never true and the warning NEVER fired — silently hiding the
+   * from-genesis caught-up deadlock that {@link ForgeSyncGate#caughtUp} now fixes (no warning ⇒ the
+   * sole producer looked merely idle, not vetoed). Short-circuiting the sentinel keeps it honest.
+   */
+  static boolean dueForSyncWarn(long lastWarnSlot, long wallClockSlot) {
+    return lastWarnSlot == Long.MIN_VALUE || wallClockSlot - lastWarnSlot >= SYNC_WARN_EVERY_SLOTS;
+  }
+
+  /**
+   * The producer's epoch-nonce (η) source, by follow topology. The three cases — and why a
+   * snapshot-less devnet MUST self-maintain:
+   *
+   * <ul>
+   *   <li><b>multi-peer</b> ({@code override != null}, a {@link LiveEpochNonce}): the network η of
+   *       the selected chain, published from the winning per-peer validator on each adoption (the
+   *       shared HeaderMonitor is not fed under multi-peer). Seeded from genesis by {@code
+   *       LiveEpochNonce.seedIfUnset} so the first slot is not skipped — see below.
+   *   <li><b>from-genesis single-peer</b> ({@code fromGenesis}, override null): there is no follow η
+   *       yet — the HeaderMonitor is empty until a block is followed, and on an all-bean devnet bean
+   *       IS the η source. Return {@code null} so {@link BlockProducer} self-maintains η from the
+   *       seeded neutral nonce (it folds its own forged blocks; exact within the genesis epoch).
+   *       <b>WITHOUT this</b> the single-peer producer would read the empty HeaderMonitor →
+   *       {@code forEpoch(0)} is null every slot → it never forges: the genesis bootstrap deadlock
+   *       (no η ⇒ no forge ⇒ no followed block ⇒ no η). This is the single-peer twin of the
+   *       multi-peer {@code seedIfUnset} fix — both break the same chicken-and-egg from genesis.
+   *   <li><b>snapshot single-peer</b> (override null, monitor present, not from-genesis): the
+   *       HeaderMonitor maintains the network-matching η (G1a-verified) from every followed block;
+   *       return it only when the follow has reached the slot's epoch (it lags the tip by seconds at
+   *       a boundary), else null ⇒ the producer skips that slot rather than forge a stale-η block.
+   * </ul>
+   */
+  static BlockProducer.FollowEpochNonce resolveFollowEpochNonce(
+      BlockProducer.FollowEpochNonce override, HeaderMonitor headerMonitor, boolean fromGenesis) {
+    if (override != null) {
+      return override;
+    }
+    if (fromGenesis || headerMonitor == null) {
+      return null;
+    }
+    return epoch ->
+        headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+  }
+
   /**
    * #68 liveness window: a peer announcement (the running-max network tip) counts as "fresh" —
    * proof the follow is live — only if observed within this many millis. ~4–5 Preview block
@@ -188,21 +239,11 @@ final class ProducerWiring {
                 }
               }
             });
-    // Shared across all pools: the FOLLOW's live, network-matching η (G1a-verified), not a
-    // self-evolved one — correct across epoch boundaries on a multi-producer chain. On the
-    // single-peer path the HeaderMonitor maintains η from every followed block; return it only when
-    // the follow is at the slot's epoch (it lags the tip by seconds at a boundary), else null ⇒ the
-    // producer skips that slot. The MULTI-PEER path supplies overrideEpochNonce instead — the same
-    // network η, published from the selected chain's winning validator (the monitor is not fed
-    // there; see LiveEpochNonce). A null override + null monitor ⇒ self-maintained η (sole-producer
-    // devnet only — it folds just our own blocks, so it forks on a multi-producer chain).
+    // The producer's η source, by follow topology — see resolveFollowEpochNonce. fromGenesis is the
+    // snapshot-less devnet seed condition (reused for the consensus seed block further below).
+    boolean fromGenesis = snapshotStateBytes == null && shelleyGenesis.isPresent();
     BlockProducer.FollowEpochNonce followEpochNonce =
-        overrideEpochNonce != null
-            ? overrideEpochNonce
-            : (headerMonitor == null
-                ? null
-                : epoch ->
-                    headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null);
+        resolveFollowEpochNonce(overrideEpochNonce, headerMonitor, fromGenesis);
     // G3 enforce-prep: gate forging on the current tip being one bean's header validation accepted.
     // Shared across pools (it depends only on the tip + the monitor). Logs once per divergent tip
     // (throttled by hash). In enforce mode it returns false ⇒ the producer skips the slot rather
@@ -249,7 +290,7 @@ final class ProducerWiring {
                 ForgeSyncGate.MAX_SLOTS_BEHIND,
                 ForgeSyncGate.MAX_SLOTS_BEHIND_WALLCLOCK)) {
               long w = lastSyncWarnSlot.get();
-              if (wallClockSlot - w >= 30 && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+              if (dueForSyncWarn(w, wallClockSlot) && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
                 System.err.printf(
                     "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
                         + " (net signal %s) — catching up before forging%n",
@@ -276,7 +317,7 @@ final class ProducerWiring {
             long bestCand = bestCandidateBlockNo.getAsLong();
             if (!ForgeSyncGate.onBestValidatedChain(ourBlockNo, bestCand)) {
               long w = lastSyncWarnSlot.get();
-              if (wallClockSlot - w >= 30 && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+              if (dueForSyncWarn(w, wallClockSlot) && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
                 System.err.printf(
                     "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain"
                         + " (block %d) — on a fork, skipping rather than forging a born-orphan%n",
@@ -426,8 +467,8 @@ final class ProducerWiring {
     //  - η/epoch: the genesis epoch nonce is the NEUTRAL nonce (proto-devnet extraEntropy
     //    NeutralNonce) and the epoch is 0 — blocker 4 (SnapshotLoader.loadNonces/loadEpoch throw on
     //    a null snapshot). The producer self-maintains η from here (followEpochNonce null on the
-    //    sole/all-bean devnet path), folding only its own blocks — exact for an all-bean chain.
-    boolean fromGenesis = snapshotStateBytes == null && shelleyGenesis.isPresent();
+    //    sole/all-bean devnet path — set above by resolveFollowEpochNonce), folding only its own
+    //    blocks — exact for an all-bean chain.
     EpochSchedule forgeEpochs =
         fromGenesis
             ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
