@@ -844,6 +844,13 @@ public final class LedgerState {
    */
   private static final boolean FREEZE_DIAG = Boolean.getBoolean("cardano.bean.header.diag");
 
+  /**
+   * #162: dump each registered pool's frozen σ at every mark, for the reward-exactness oracle
+   * cross-check (vs cardano-node {@code query stake-snapshot} / Koios per-pool active_stake). Off
+   * by default + separate from {@link #FREEZE_DIAG} (verbose: one line per pool per boundary).
+   */
+  private static final boolean PERPOOL_DIAG = Boolean.getBoolean("cardano.bean.freeze.perpool");
+
   private StakeSnapshot freezeLiveSnapshot() {
     Map<Credential, Long> frozenStake = new HashMap<>(delegations.size());
     Map<Credential, byte[]> frozenDelegations = new HashMap<>(delegations.size());
@@ -866,6 +873,26 @@ public final class LedgerState {
           sumUtxo,
           sumReward,
           sumUtxo + sumReward);
+    }
+    // #162: per-pool σ dump for the reward-exactness oracle cross-check — diff each registered
+    // pool's frozen σ against Koios pool_history.active_stake / cardano-node `query stake-snapshot`
+    // to localise the reward drift to specific pools. Separate flag (off by default; verbose). Only
+    // registered pools, matching StakeSnapshots.distributionOf's filter.
+    if (PERPOOL_DIAG) {
+      Map<String, Long> perPool = new HashMap<>();
+      for (Map.Entry<Credential, byte[]> d : frozenDelegations.entrySet()) {
+        String poolId = HEX.formatHex(d.getValue());
+        if (registeredPools.containsKey(poolId)) {
+          perPool.merge(poolId, frozenStake.get(d.getKey()), Long::sum);
+        }
+      }
+      long epoch = snapshots == null ? -1 : snapshots.currentEpoch() + 1;
+      perPool.entrySet().stream()
+          .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+          .forEach(
+              e ->
+                  System.err.printf(
+                      "[freeze-perpool] epoch %d pool %s σ=%d%n", epoch, e.getKey(), e.getValue()));
     }
     return new StakeSnapshot(frozenStake, frozenDelegations);
   }
