@@ -187,6 +187,133 @@ final class MultiForkUtxoTest {
     }
   }
 
+  // ---- D4: bound the speculative-handle memory --------------------------------
+
+  /**
+   * D4 — the safe-anchor computation. {@link MultiForkUtxo#minCommonSettledSlot} is the deepest
+   * slot every live fork still shares with the selected fork (by layer identity), i.e. the highest
+   * slot it is safe to settle. Below it, all forks agree; at/above it, at least one fork diverges
+   * and must keep its own layers. Here root + A share the slot-10/11 prefix and diverge only at
+   * slot 12, so the safe anchor is 11 regardless of how high the selected fork has since grown.
+   */
+  @Test
+  void minCommonSettledSlotIsTheDeepestSharedPrefix(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      MultiForkUtxo m = new MultiForkUtxo(s, "root");
+      m.apply("root", Map.of(key(3, 0), new UtxoLookup.Present(val(300))), 10);
+      m.apply("root", Map.of(key(4, 0), new UtxoLookup.Present(val(400))), 11);
+      m.fork("root", "A"); // both share the slot-10/11 prefix
+      m.apply("root", Map.of(key(5, 0), new UtxoLookup.Present(val(500))), 12);
+      m.apply("root", Map.of(key(7, 0), new UtxoLookup.Present(val(700))), 13);
+      m.apply("A", Map.of(key(6, 0), new UtxoLookup.Present(val(600))), 12); // A diverges at 12
+      m.adopt("root");
+
+      // The forks share layers <=11 by identity; 12+ are per-fork. So 11 is the deepest safe
+      // anchor.
+      assertEquals(11, m.minCommonSettledSlot(), "deepest slot shared by every live fork");
+    }
+  }
+
+  /**
+   * D4 (-) — settling past a live fork's anchor is clamped, never applied. {@link
+   * MultiForkUtxo#settleTo} settles only as far as {@link MultiForkUtxo#minCommonSettledSlot}
+   * permits and returns the slot actually settled, so a too-ambitious request (slot 12, which A has
+   * NOT settled — it diverged there) silently clamps to 11. The divergent fork keeps its own
+   * slot-12 layer and every fork's reads are preserved.
+   */
+  @Test
+  void settleToClampsToTheSafeAnchorAndNeverCutsALiveForksDivergentLayers(@TempDir Path dir)
+      throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      MultiForkUtxo m = new MultiForkUtxo(s, "root");
+      m.apply("root", Map.of(key(3, 0), new UtxoLookup.Present(val(300))), 10);
+      m.apply("root", Map.of(key(4, 0), new UtxoLookup.Present(val(400))), 11);
+      m.fork("root", "A");
+      m.apply("root", Map.of(key(5, 0), new UtxoLookup.Present(val(500))), 12); // root's slot 12
+      m.apply(
+          "A", Map.of(key(6, 0), new UtxoLookup.Present(val(600))), 12); // A's DIFFERENT slot 12
+      m.adopt("root");
+
+      // Request a settle through slot 12 — but A still needs its own slot-12 layer; clamp to 11.
+      long settled = m.settleTo(12);
+      assertEquals(11, settled, "clamped to the safe anchor — A's divergent slot 12 is not cut");
+
+      // Both forks read correctly: the <=11 prefix now resolves through the backing; the per-fork
+      // slot-12 layers are intact and independent.
+      assertArrayEquals(val(300), m.handle("root").get(txId(3), 0).orElseThrow());
+      assertArrayEquals(val(400), m.handle("root").get(txId(4), 0).orElseThrow());
+      assertArrayEquals(val(500), m.handle("root").get(txId(5), 0).orElseThrow(), "root's slot 12");
+      assertArrayEquals(val(600), m.handle("A").get(txId(6), 0).orElseThrow(), "A's slot 12");
+      assertTrue(m.handle("A").get(txId(5), 0).isEmpty(), "root's slot 12 is not on A");
+      assertEquals(1, m.handle("root").depth(), "only the slot-12 layer survives on root");
+      assertEquals(1, m.handle("A").depth(), "only the slot-12 layer survives on A");
+    }
+  }
+
+  /**
+   * D4 — the heap/layer bound at high throughput. Stream MANY forks each with MANY applied layers
+   * (here 20 forks x 60 layers = 1200 tx-applies, &gt;=1000 TPS), advancing a common prefix, then
+   * settle through the safe anchor on a cadence. The retained layer count must stay bounded by the
+   * volatile window (the divergence past the last settle), NOT grow with total throughput — proving
+   * {@code foldThrough} actually drops settled layers rather than leaking them.
+   */
+  @Test
+  void retainedLayersAreBoundedByTheVolatileWindowNotByThroughput(@TempDir Path dir)
+      throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      MultiForkUtxo m = new MultiForkUtxo(s, "main");
+      int forks = 20;
+      int layersPerFork = 60; // 20 * 60 = 1200 applies — a >=1000-tx burst across forks
+      long slot = 10;
+      int totalApplies = 0;
+      int maxDepthEverSeen = 0;
+
+      for (int f = 0; f < forks; f++) {
+        // Advance the shared "main" line by a few common blocks, then settle the agreed prefix.
+        for (int c = 0; c < 3; c++) {
+          m.apply(
+              "main",
+              Map.of(key(1, totalApplies % 50), new UtxoLookup.Present(val((int) slot))),
+              slot);
+          slot++;
+          totalApplies++;
+        }
+        long commonTip = slot - 1; // the newest fully-common slot on main
+
+        // A fresh speculative fork diverges off main and applies its own burst of layers.
+        Object spec = "spec-" + f;
+        m.fork("main", spec);
+        for (int i = 0; i < layersPerFork; i++) {
+          m.apply(spec, Map.of(key(2, i % 50), new UtxoLookup.Present(val((int) slot))), slot);
+          slot++;
+          totalApplies++;
+        }
+
+        // The speculative fork loses: drop it (abandoned-line reclamation), then settle main's
+        // agreed prefix. minCommonSettledSlot now equals main's tip (the only live fork is main).
+        m.prune(spec);
+        long settled = m.settleTo(m.minCommonSettledSlot());
+        assertTrue(settled >= commonTip, "settled at least through the common prefix");
+
+        maxDepthEverSeen = Math.max(maxDepthEverSeen, m.selected().depth());
+        // The fork set is back to baseline (just "main") after each abandon+settle.
+        assertEquals(1, m.forkCount(), "abandoned speculative fork reclaimed every round");
+      }
+
+      assertTrue(totalApplies >= 1000, "drove >=1000 tx-applies across forks: " + totalApplies);
+      // The KEY bound: the retained volatile depth never approached total throughput. After each
+      // settle the selected line collapses to (near) zero volatile layers — bounded by the window,
+      // independent of the ~1200 applies streamed through it.
+      assertTrue(
+          m.selected().depth() <= 3,
+          "retained layers bounded by the volatile window, not throughput; depth="
+              + m.selected().depth());
+      assertTrue(
+          maxDepthEverSeen <= layersPerFork + 3,
+          "selected-line depth never exceeded one fork's divergence window: " + maxDepthEverSeen);
+    }
+  }
+
   private static void assertReads(LedgerHandle h, Map<UtxoKey, byte[]> ref, int pool, String when) {
     for (int id = 0; id < pool; id++) {
       for (int ix = 0; ix < 2; ix++) {
