@@ -16,6 +16,12 @@ routes = [
 [assets]
 directory = "./public"
 
+# Reject-alerting cron (ADR-0023 #89): every 5 min the scheduled handler posts new deep-validator
+# rejects to Telegram (when TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID secrets are set; no-op otherwise).
+# The scan window (ALERT_WINDOW_MINUTES, default 6) slightly exceeds this interval so none are missed.
+[triggers]
+crons = ["*/5 * * * *"]
+
 # Read-only analytics API over the sentry ClickHouse (via caddy on intel.kalxas.com/clickhouse, as the
 # sentry_ro user). CLICKHOUSE_PASSWORD is a secret: `wrangler secret put CLICKHOUSE_PASSWORD`.
 [vars]

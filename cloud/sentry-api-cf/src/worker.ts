@@ -15,11 +15,21 @@
 //   GET /v1/diffusion              → block propagation spread across sensors (p50/p90/p99 ms)
 //   GET /v1/blocks/<blockHash>     → a block's contents (tx-ids) + how many sensors saw it
 //   GET /v1/tx/<txId>              → which captured block(s) a tx landed in
+//   GET /v1/tx-validation          → deep dry-run validator: per-network accept/reject + recent rejects
+//
+// A cron trigger (scheduled) posts each new deep-validator REJECT to Telegram when
+// TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are configured (ADR-0023 #89 reject alerting).
 
 export interface Env {
   CLICKHOUSE_URL: string;
   CLICKHOUSE_USER: string;
   CLICKHOUSE_PASSWORD: string;
+  // Optional reject-alerting (ADR-0023 #89): when both are set, the cron posts new deep-validator
+  // rejects to Telegram. Set via `wrangler secret put TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_CHAT_ID?: string;
+  // The cron window (minutes) to scan for new rejects; should be ≥ the cron interval. Default 6.
+  ALERT_WINDOW_MINUTES?: string;
 }
 
 const CORS: Record<string, string> = {
@@ -40,7 +50,43 @@ export default {
     if (resp.status === 200) ctx.waitUntil(cache.put(req, resp.clone()));
     return resp;
   },
+
+  // Reject alerting (ADR-0023 #89): on each cron tick, post the deep-validator rejects from the last
+  // window to Telegram. A reject is a would-be-invalid tx a peer pushed — the marquee finding. The
+  // window slightly exceeds the cron interval so nothing is missed; a rare duplicate is acceptable
+  // for an alert (a content-addressed dedupe would need KV state — deferred).
+  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return; // alerting not configured
+    const mins = Number(env.ALERT_WINDOW_MINUTES ?? "6") || 6;
+    const rows = (await query(
+      env,
+      `SELECT network, tx_id, tip_slot, reject_reason
+       FROM sentry.tx_validation_result FINAL
+       WHERE result = 'reject' AND validated_at > now() - INTERVAL ${mins} MINUTE
+       ORDER BY validated_at DESC LIMIT 20`,
+    )) as Array<{ network: string; tx_id: string; tip_slot: number; reject_reason: string }>;
+    for (const r of rows) {
+      const tx = r.tx_id.length > 16 ? r.tx_id.slice(0, 16) + "…" : r.tx_id;
+      await telegram(
+        env,
+        `🛑 bean-sentry deep-validator REJECT\n${r.network} · tx ${tx}\n@tip slot ${r.tip_slot}\n${r.reject_reason}`,
+      );
+    }
+  },
 };
+
+/** Post a message to the configured Telegram chat (best-effort; errors are swallowed). */
+async function telegram(env: Env, text: string): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text, disable_web_page_preview: true }),
+    });
+  } catch {
+    /* alerting is best-effort — never let a Telegram hiccup fail the cron */
+  }
+}
 
 async function handle(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
@@ -93,6 +139,27 @@ async function handle(req: Request, env: Env): Promise<Response> {
              FROM sentry.block_validation_result GROUP BY network ORDER BY blocks DESC`,
           ),
         );
+
+      // The DEEP dry-run validator (ADR-0023): per-network accept/reject summary + the recent
+      // rejects (a would-be-invalid tx a peer pushed — the marquee adversarial finding). FINAL
+      // dedupes the ReplacingMergeTree by (network, tx_id, tip_hash); a reject is "at this tip".
+      if (p === "/v1/tx-validation") {
+        const [summary, rejects] = await Promise.all([
+          query(
+            env,
+            `SELECT network, count() AS total,
+                    countIf(result = 'accept') AS accepts, countIf(result = 'reject') AS rejects
+             FROM sentry.tx_validation_result FINAL GROUP BY network ORDER BY total DESC`,
+          ),
+          query(
+            env,
+            `SELECT network, tx_id, tip_slot, reject_reason
+             FROM sentry.tx_validation_result FINAL
+             WHERE result = 'reject' ORDER BY validated_at DESC LIMIT 25`,
+          ),
+        ]);
+        return json({ summary, rejects });
+      }
 
       if (p === "/v1/fork-tree")
         return json(

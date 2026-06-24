@@ -84,6 +84,7 @@
       </section>
       <section class="panel"><h2>networks</h2><table id="networks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
       <section class="panel"><h2>pools — block production</h2><table id="pools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel"><h2>capture fleet (sensors)</h2><table id="sensors"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>recent forks — competing tips · rollbacks · resolutions</h2><table id="forks"><tbody><tr><td>loading…</td></tr></tbody></table></section>
@@ -131,10 +132,11 @@
       async function refresh() {
         countdown();
         try {
-          const [nets, diff, val, pools, sensors, forks, prop, ds, ft] = await Promise.all([
+          const [nets, diff, val, pools, sensors, forks, prop, ds, ft, txval] = await Promise.all([
             get("/v1/networks"), get("/v1/diffusion"), get("/v1/validation"),
             get("/v1/pools"), get("/v1/sensors"), get("/v1/forks"),
             get("/v1/propagation"), get("/v1/double-spends"), get("/v1/fork-tree"),
+            get("/v1/tx-validation"),
           ]);
           const d = (diff && diff[0]) || {};
           const adv = (ds || []).reduce((a, x) => a + Number(x.adversarial || 0), 0);
@@ -159,6 +161,19 @@
             (n) => [`<td>${n.network}</td>`, `<td class="num">${num(n.events)}</td>`, `<td class="num">${n.sensors}</td>`, `<td class="hash">${(n.latest || "").slice(11, 19)}</td>`]);
           rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
             (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
+
+          // deep validator (ADR-0023): per-network accept/reject summary + the recent rejects (a
+          // would-be-invalid tx a peer pushed — the marquee adversarial finding).
+          const tvSummary = (txval && txval.summary) || [];
+          const tvRejects = (txval && txval.rejects) || [];
+          const totalRej = tvSummary.reduce((a, x) => a + Number(x.rejects || 0), 0);
+          const sumHtml = tvSummary.length
+            ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> accept · <span style="${Number(s.rejects) > 0 ? "color:var(--bad)" : "color:var(--dim)"}">${num(s.rejects)}</span> reject`).join(" &nbsp;·&nbsp; ") + `</div>`
+            : `<span class="l">no tx verdicts yet (deep validator warming up)</span>`;
+          const rejHtml = tvRejects.length
+            ? `<table><tbody>` + tvRejects.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
+            : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects — every captured tx a correct node would accept at the tip</div>` : "");
+          document.getElementById("txvalidation").innerHTML = sumHtml + rejHtml;
           rows("pools", ["pool", "net", "blocks"], pools.slice(0, 12),
             (p) => [`<td>${p.ticker ? `<span class="tk">${p.ticker}</span>` : `<span class="hash">${short(p.pool_id)}</span>`}</td>`, `<td>${p.network}</td>`, `<td class="num">${num(p.blocks)}</td>`]);
           rows("sensors", ["sensor", "events", "nets"], sensors.slice(0, 12),

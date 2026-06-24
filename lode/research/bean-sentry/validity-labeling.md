@@ -49,6 +49,20 @@ live UTxO + protocol params**, not the self-built window. Scoped here into order
 > **The architecture is decided in [ADR-0023](../../decisions/0023-sentry-dry-run-validator.md)**
 > (2026-06-24). Summary below; the ADR is authoritative for the host/source/quarantine choices.
 
+> **Status (2026-06-24): the `sentry-validator` module + surface are BUILT + tested.**
+> - `LiveLedgerState` (#86) — off-heap LSM UTxO + pparams at the tip; resolve/applyBlock/applyTx.
+> - `SnapshotUtxoScan` (#86) — Mithril-snapshot bootstrap of the off-heap UTxO (MemPack→Conway).
+> - `CapturedTxFeed` (#87) — `tx_body_seen` → coordinator fetch → `decodeTransaction`.
+> - `DryRunValidator` (#74 + #75) — phase-1 (`LedgerValidator`) + phase-2 (`Phase2Validator`) → at-tip verdict.
+> - `VerdictWriter` (#88) — `tx_validation_result.jsonl` + `load.sh` ClickHouse load.
+> - `OracleReplay` (#76) — settled-replay accept-side regression gate (validate-then-apply).
+> - Surface (#89) — `GET /v1/tx-validation` (sentry-api-cf) + observatory panel + a cron that posts
+>   each new reject to Telegram.
+>
+> **Remaining: the runnable service** — `DryRunValidatorMain` assembling these per network (bootstrap
+> + winning-chain follow to evolve the UTxO + feed→validate→write) and its deploy wiring. Tracked
+> separately; the components above are library-complete and unit-tested.
+
 ### Architecture
 
 - **Host: a standalone, quarantined process — a new `sentry-validator` module** (`DryRunValidatorMain`),
