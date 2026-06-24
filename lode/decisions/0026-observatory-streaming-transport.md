@@ -14,12 +14,18 @@ title: "ADR-0026: Observatory streaming transport — SSE over a Durable Object 
 > per-network `ChainHubDO` is **evicted between alarm ticks**, so an SSE-backed DO cannot reliably
 > server-push: verified live that the alarm *fires* but does no work (only ~15 ClickHouse queries/min =
 > exactly **one** connect-time round per viewer; no 2 s poll, no `block`/`reorg`/`panel` pushes). The
-> **deployed model** is therefore: the **client reconnects on a ~10 s timer**; each connect re-fetches
-> fresh chain + panels server-side (stale-windowed, `REFRESH_WINDOW_MS ≈ 8 s`, so concurrent viewers
-> still share **one** fetch per network) and the client **diff-animates** each fresh `init` — staying
-> live + smoothly animated without depending on the alarm. **WebSocket + Hibernation** remains the open
-> path to true server-push (`getWebSockets()` survives eviction), but in testing it ALSO delivered only
-> the connect-time frames — **to be revisited.** Panels are now **per-network** (scoped to the connected
+> deployed model was therefore an interim **client reconnect on a ~10 s timer** (diff-animating each
+> fresh `init`) — which works but *feels like polling*.
+>
+> **RESOLVED (2026-06-25) — true server-push now works over WebSocket+Hibernation.** Root cause of the
+> dead alarm: the DO sets `network` only per-request, but CF **reconstructs the DO** (`network = ""`)
+> after evicting an idle-but-WS-connected hub, so the alarm ran `chainBlocksSql("")` → `validateNetwork`
+> threw → every poll was swallowed and the loop silently died. Fix: **persist the network** in
+> `state.storage` and restore it via `blockConcurrencyWhile` in the constructor, so the alarm polls
+> post-eviction. The client switched from EventSource/10 s-reconnect to a **WebSocket** (Hibernation
+> survives eviction via `getWebSockets()`) with reconnect-on-drop + a quiet-watchdog + ping keepalive.
+> Verified live: the 2 s alarm poll's `update` reaches the WS as the block lands — the tip advances with
+> **no reconnect**. The reconnect-refresh fallback is retired. Panels are now **per-network** (scoped to the connected
 > DO's network), an un-conflation (the observatory shows one network at a time) *and* a load fix (the
 > prior global all-history/all-network scans were too heavy; diffusion is now windowed to the last hour).
 > Two ClickHouse query gotchas found + fixed: (1) `sentry_ro` is a **readonly** user, so passing
