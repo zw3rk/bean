@@ -1,6 +1,6 @@
 ---
 type: Report
-title: "HE-C5 windowed phase-2 is_valid differential — run, the A4 cost-model bug it caught, and the residual (2026-06-24)"
+title: "HE-C5 windowed phase-2 is_valid differential — the A4 cost-model bug + the bench raw-slot validRange bug it caught; phase-2 byte-exact on A6 via the production path (2026-06-24)"
 ---
 
 # HE-C5 — windowed phase-2 is_valid differential (A6)
@@ -36,23 +36,60 @@ for byte-exact V1/V2 is the documented follow-up.
   rejected. The critical enforce-safety property holds.
 - **0 `cpu=MAX`** — the A4 maxBound regression is gone.
 - **1394 divergence blocks, all safe-direction** (`INVALID but is_valid=true`, bean too strict):
-  - **budget-exhausted (2235 redeemers)** — the **memory-over-by-exactly-99** pattern (`spent
-    mem=257357 > limit 257258`, CPU *under*): the "Pattern A" ScriptContext structural diff (bean's
-    reconstructed context is a constant 99 mem-units larger than the node's) and/or the V1/V2
-    cost-model memory precision under the variant-E fallback.
-  - **error-term (848 redeemers)** — a ScriptContext field still off for some scripts.
+  - **budget-exhausted (2235 redeemers)** — `spent mem=257357 > limit 257258` (+99, CPU *under*).
+  - **error-term (848 redeemers)**.
 
-## Verdict: the HE-C5 gate is NOT passed → phase-2 enforce stays OPT-IN (A7)
+## The SECOND bug it caught: the bench's raw-slot validRange (the +99 + error-term were a HARNESS artifact)
 
-phase-2 is **safe** (never dangerous) but **not byte-exact** on contiguous traffic: 1394/4246
-blocks false-reject. Flipping block-path phase-2 enforce default-on would halt the node on every
-such block (exactly the catch-up halt observed). So **A7 keeps `-Dcardano.bean.phase2.enforce`
-default-OFF**; the mempool enforces phase-2 (the safe layer — a mempool reject can't fork).
+`ctxdump showdata` of a captured V2 ScriptContext (the production cardano-ledger tool
+re-deserialising bean's context) showed `txInfoValidRange` carried **raw slot numbers** (`Finite
+115440865`), not POSIX milliseconds. Root cause: **`ReplayBenchmarkMain.oneRun` never called
+`setSlotTime`**. The production follow path (`FullNodeMain`) does
+(`blockValidator.setSlotTime(SlotTime.forNetwork(network))`), but the bench's `BlockValidator` was
+left at `slotTime=null` — the legacy raw-slot path. Every DEX validator that checks a deadline then
+compared a raw slot (~1.15·10⁸) against a POSIX datum (~1.78·10¹²): the comparison flips, so the
+script takes a costlier branch (**+99 mem** → budget exhausted) or hits an **error term**. The
+"constant +99 mem" was **never** a ScriptContext structural diff, and the error-terms were **never**
+a V3 field bug — both were the script *computing on the wrong time domain*.
 
-**Gate to default-on (the residual frontier):** drive the safe-direction divergences to ~0 — the
-B-stage ScriptContext byte-exactness (pin the mem-99 + error-term fields against the node's context,
-the `TranslationGoldenTest`/ctxdump path) + vendoring the byte-exact V1/V2 cost model. This is the
-phase-2 long pole; it needs the node's ScriptContext as an oracle and is a multi-session grind.
+(Two leads the forensic ruled out along the way: bean's mint is already correct — `justZeroAda` for
+V1/V2, bare multiasset for V3, matching cardano-ledger `transMintValue`/`transMultiAsset`; and slot
+vs POSIX integers are the same Plutus `ExMemory` word, confirming the +99 was the *branch*, not the
+encoding.)
+
+**Fix:** `ReplayBenchmarkMain.oneRun` now wires `validator.setSlotTime(SlotTime.forNetwork(net))`
+(via `slotTimeForNetwork`, guarded for synthetic corpora) — the bench replays the production
+phase-2 path. Regression `Regression_bench_replay_slottime` (node-app) locks the resolution; the
+slot→POSIX contract is locked by `Regression_phase2_validrange_slottime_wiring` (ledger-conway).
+
+## The re-run (POSIX validRange, the production path)
+
+Identical window, identical snapshot `115440709`, the `setSlotTime` fix:
+
+| | first run (null slotTime → raw slots) | re-run (POSIX slotTime) |
+|---|---|---|
+| ⚠ phase-2 divergence blocks | 1394 | **0** |
+| budget-exhausted redeemers | 2235 | **0** |
+| error-term redeemers | 848 | **0** |
+
+`correct:true`, 4246 blocks. **bean's phase-2 is byte-exact on the entire A6 window via the
+production path** (`/tmp/bench-A6-slottime.log`).
+
+## Verdict: HE-C5 is byte-exact on the A6 window via the production path
+
+phase-2 is **safe** (0 dangerous, every run) AND **byte-exact** on the A6 window once the bench
+replays the production path (POSIX validRange): **0/4246 divergences**. The earlier "1394
+false-rejects" was a **measurement artifact** of the bench's raw-slot gap — the production follow
+path (`FullNodeMain`) always wired POSIX, so it was always correct. The B-stage ScriptContext
+forensic the prior verdict scoped (ctxdump field-diff for the +99 / error-term) is therefore
+**moot**: there is no residual ScriptContext field bug on this window.
+
+**A7 / the enforce flip:** the evidentiary basis for keeping `-Dcardano.bean.phase2.enforce`
+default-off (the 1394 divergences) is gone for this window. The flip is now well-supported, but on
+**one** Preview, V2-DEX-heavy, 4246-block window — broaden before flipping: a V3-heavy window + a
+Preprod window + longer spans, then owner sign-off (the flip is owner-gated per
+`lode/runbooks/enforcement-flips.md`). Until then it stays opt-in; the mempool enforces phase-2 (the
+safe layer — a mempool reject can't fork).
 
 ## Harness (reusable, this session)
 

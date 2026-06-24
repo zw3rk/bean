@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
@@ -50,6 +51,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 
 /**
@@ -327,6 +329,22 @@ public final class ReplayBenchmarkMain {
     }
   }
 
+  /**
+   * The network {@link SlotTime} for a corpus's network name, or {@link Optional#empty()} for a
+   * synthetic / unrecognized network (which keeps the legacy raw-slot path). The bench MUST apply
+   * this to its validating {@code BlockValidator} so the phase-2 {@code txInfoValidRange} is built
+   * in POSIX time — mirroring the production follow path ({@code FullNodeMain}). Without it, the
+   * differential measures a non-production configuration: time-locked validators read raw slots and
+   * spuriously diverge (the HE-C5 raw-slot artifact, see {@code Regression_bench_replay_slottime}).
+   */
+  static Optional<SlotTime> slotTimeForNetwork(String net) {
+    try {
+      return Optional.of(SlotTime.forNetwork(net));
+    } catch (IllegalArgumentException unknownNetwork) {
+      return Optional.empty();
+    }
+  }
+
   /** One fresh-state replay pass: new chain store, new snapshot overlay, new mempool/validator. */
   private static ReplayResult oneRun(
       BlockCorpus corpus,
@@ -353,6 +371,16 @@ public final class ReplayBenchmarkMain {
               ? null
               : new BlockValidator(
                   utxo.liveView(), pparams, networkId, validate == Validate.ENFORCE);
+
+      // Phase-2: wire the network SlotTime so the ScriptContext validity interval is built in POSIX
+      // time (the ledger's unit) — mirroring the production follow path (FullNodeMain). Without it,
+      // the validator emits RAW SLOTS, and every time-locked validator (DEX deadline checks) reads a
+      // ~10^8 slot where the node sees a ~10^12 POSIX ms, diverging the script's branch and budget.
+      // CLAUDE.md: replay the PRODUCTION code path. Unknown-network (synthetic) corpora keep the
+      // legacy raw-slot path.
+      if (validator != null) {
+        slotTimeForNetwork(net).ifPresent(validator::setSlotTime);
+      }
 
       // GOV: when validating, track the live gov-state (seeded from the snapshot, folded as blocks
       // replay) and wire it into the monitor so DisallowedVoters resolves each voted action. The
