@@ -36,13 +36,31 @@ final class RejectVectorsTest {
   @Test
   void buildsTheRepresentativeRejectSubset() {
     List<RejectVectors.Vector> vectors = RejectVectors.all();
-    assertEquals(2, vectors.size(), "the representative phase-1 subset");
-    assertTrue(
-        vectors.stream().anyMatch(v -> v.name().equals("phase1/InputSetEmptyUTxO")),
-        "empty-input-set vector present");
-    assertTrue(
-        vectors.stream().anyMatch(v -> v.name().equals("phase1/BadInputsUTxO")),
-        "unknown-input vector present");
+    assertEquals(6, vectors.size(), "the representative reject subset");
+    // Each rule class the corpus is built to violate is present (the verdict the devnet node
+    // actually emits may coalesce to a UTXO-rule reject — see RejectVectors.all() — but the vector
+    // name is the stable identifier of the rule it targets).
+    for (String name :
+        List.of(
+            "phase1/InputSetEmptyUTxO",
+            "phase1/BadInputsUTxO",
+            "phase1/FeeTooSmallUTxO",
+            "phase1/MissingVKeyWitnessesUTXOW",
+            "phase1/ValueNotConservedUTxO",
+            "malformed/OversizedTx")) {
+      assertTrue(
+          vectors.stream().anyMatch(v -> v.name().equals(name)), name + " vector present");
+    }
+  }
+
+  @Test
+  void everyVectorHasAStableNameAndExpectedVerdict() {
+    for (RejectVectors.Vector v : RejectVectors.all()) {
+      assertTrue(v.name() != null && !v.name().isBlank(), "vector has a name");
+      assertTrue(
+          v.expectedNodeVerdict() != null && !v.expectedNodeVerdict().isBlank(),
+          v.name() + ": vector has an expected-verdict label");
+    }
   }
 
   @Test
