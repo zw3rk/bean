@@ -17,6 +17,7 @@ title: "plan/ index"
 - [bean-sentry — deep enrichment (Milestone III)](bean-sentry-enrichment-design.md)
 - [bean-sentry — central collection & infrastructure](bean-sentry-infrastructure.md)
 - [bean-sentry — intelligence platform](bean-sentry-intelligence-platform.md)
+- [bean-sentry — live chain view](bean-sentry-live-chain-view.md)
 - [bean-sentry — multi-network awareness (one process, many networks)](bean-sentry-multi-network.md)
 - [bean-wallet — Implementation Plan](bean-wallet.md)
 - [Block-producer readiness — what's missing, and the plan to get there](block-producer-readiness.md)

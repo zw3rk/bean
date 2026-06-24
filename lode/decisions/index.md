@@ -34,3 +34,4 @@ title: "decisions/ index"
 - [ADR-0023 — L2: versioned ledger handles (CoW diff layers over shared settled runs)](0023-l2-versioned-ledger-handles.md)
 - [ADR-0024 — Growable off-heap maps (self-sizing tables + record arenas)](0024-growable-off-heap-maps.md)
 - [ADR-0025: bean-sentry deep dry-run validator — host, live-UTxO source, feed, quarantine](0025-sentry-dry-run-validator.md)
+- [ADR-0026: Observatory streaming transport — SSE over a Durable Object hub](0026-observatory-streaming-transport.md)
