@@ -190,35 +190,51 @@ public final class LiveLedgerState implements AutoCloseable {
     if (tip != null && point.slot() <= tip.slot()) {
       return; // already applied this (or a later) point — idempotent
     }
-    long slot = point.slot();
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      byte[] txId = ConwayTx.txId(bt.bodyBytes());
-      if (bt.valid()) {
-        for (Transaction.Input in : bt.tx().inputs()) {
+      applyTx(bt.bodyBytes(), bt.valid(), point.slot());
+    }
+    tip = point;
+  }
+
+  /**
+   * Evolve the UTxO by a single transaction's raw body (spend inputs, create outputs; a
+   * phase-2-invalid tx consumes its collateral and emits its collateral return at index = the
+   * number of regular outputs — the Babbage rule, identical to the node's {@code SnapshotUtxo}).
+   * Does <em>not</em> move the tip — the caller advances it ({@link #advanceTip}) after a block's
+   * txs. Enables per-tx validate-then-apply replay (the #76 oracle), where a later tx in a block
+   * can spend an earlier one's output.
+   */
+  public synchronized void applyTx(byte[] rawBody, boolean valid, long slot) {
+    byte[] txId = ConwayTx.txId(rawBody);
+    Transaction tx = ConwayTx.decodeBody(rawBody);
+    if (valid) {
+      for (Transaction.Input in : tx.inputs()) {
+        utxo.delete(in.txId(), in.index(), slot);
+      }
+      List<byte[]> outs = ConwayTx.rawOutputs(rawBody);
+      for (int i = 0; i < outs.size(); i++) {
+        utxo.put(txId, i, outs.get(i), slot);
+      }
+    } else {
+      Transaction.Collateral col = tx.collateral();
+      if (col != null && !col.isEmpty()) {
+        for (Transaction.Input in : col.inputs()) {
           utxo.delete(in.txId(), in.index(), slot);
         }
-        List<byte[]> outs = ConwayTx.rawOutputs(bt.bodyBytes());
-        for (int i = 0; i < outs.size(); i++) {
-          utxo.put(txId, i, outs.get(i), slot);
-        }
-      } else {
-        // A phase-2-invalid tx consumes its collateral and (if present) produces the
-        // collateral-return output at index = the number of regular outputs (Babbage rule) —
-        // identical to the node's SnapshotUtxo, so the evolved set stays node-correct.
-        Transaction.Collateral col = bt.tx().collateral();
-        if (col != null && !col.isEmpty()) {
-          for (Transaction.Input in : col.inputs()) {
-            utxo.delete(in.txId(), in.index(), slot);
-          }
-          byte[] ret = ConwayTx.rawCollateralReturn(bt.bodyBytes());
-          if (ret != null) {
-            utxo.put(txId, bt.tx().outputs().size(), ret, slot);
-          }
+        byte[] ret = ConwayTx.rawCollateralReturn(rawBody);
+        if (ret != null) {
+          utxo.put(txId, tx.outputs().size(), ret, slot);
         }
       }
     }
-    tip = point;
+  }
+
+  /** Advance the tip forward to {@code point} (a no-op if it is not strictly ahead). */
+  public synchronized void advanceTip(LedgerPoint point) {
+    if (tip == null || point.slot() > tip.slot()) {
+      tip = point;
+    }
   }
 
   @Override
