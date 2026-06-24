@@ -8,9 +8,14 @@ title: "bean-sentry — full deploy to-do (light the intelligence pipeline)"
 Status: **Phase 1 (Milestone I) LANDED — 2026-06-23.** The keystone is lit: the 12-region edge fleet
 ships its observation events to a central `sentry-ingest` on the `intelligence` box (caddy auto-TLS at
 `intel.kalxas.com`), which a 2-min timer incrementally loads into ClickHouse — verified live (11k+
-events, 12 sensors, multi-vantage block diffusion). **Phases 4–5 (serving API + observatory) are also
-LIVE** at `sentry.kalxas.com` (`cloud/sentry-api-cf`); **Phases 2–3** (deploy the enricher/forktracker
-units + wire the Box B indexer's `pool_dim`/`metadata_anchor` into ClickHouse) remain. The executable to-do list
+events, 12 sensors, multi-vantage block diffusion). **Phases 2–5 are now LIVE** (verified 2026-06-24):
+the serving API + streaming observatory at `sentry.kalxas.com` (`cloud/sentry-api-cf` — SSE/WS chain
+view, ADR-0026), and on Box A the `sentry-ingest.nix` module runs the **forktracker + enricher +
+quarantined validator**, the ingest streams events **real-time** via its `ClickHouseSink` (~2 s, the
+2-min `ch-load` timer is now a backstop), and `pool_dim` tickers refresh from Koios — so the fork /
+enrichment / validation / double-spend tables fill. **Remaining:** the Box B indexer's authoritative
+`pool_dim`/`metadata_anchor` wiring (Koios is the interim ticker source) and the optional B-v3
+ingest→hub push. The executable to-do list
 that turns the *already-built* sentry stack + the *already-provisioned* boxes into a live intelligence
 pipeline. Reconciles the (stale) capstone
 [bean-sentry-intelligence-platform.md](bean-sentry-intelligence-platform.md) and the (stale, one-box)
@@ -22,17 +27,17 @@ it in-repo (code/config/docs) · ⚙ = shared (I prep, operator runs).
 
 ---
 
-## State of the world (verified 2026-06-23)
+## State of the world (verified 2026-06-24)
 
 | Piece | Where | State |
 |---|---|---|
 | Edge capture | fly `bean-sentry-preview`, **12 regions** | ✅ live + hardened (resets/upload fixes) |
 | Coordinator + R2 bodies | CF `coordinator.kalxas.com` | ✅ live, archive filling |
 | **idx** box (Box B) | `159.69.57.53` | ✅ `bean-index` ×3 nets (Kupo/Ogmios/utxorpc) at `{net}.idx.kalxas.com` |
-| **intelligence** box (Box A) | `88.99.31.83` | ✅ **ClickHouse + `sentry-ingest`** (caddy TLS @ intel.kalxas.com) + 2-min CH load timer; bean node + enricher still to wire |
+| **intelligence** box (Box A) | `88.99.31.83` | ✅ **ClickHouse + `sentry-ingest`** (caddy TLS @ intel.kalxas.com); ingest streams **real-time** via `ClickHouseSink` (~2 s) + 2-min `ch-load` backstop; **forktracker + enricher + validator + pool-dim + alerts** all `active`; bean node still to wire |
 | Edge → ingest wire | `SENTRY_COLLECTOR_URL` | ✅ set (https://intel.kalxas.com/ + bearer token) → events reach ClickHouse |
 | ClickHouse schema | `config/sentry-clickhouse/schema.sql` | ✅ complete (incl. `fork_events`/`fork_branch`/`tx_*` — the old "gap" is closed) |
-| `sentry-ingest` / `enricher` / `forktracker` | built in-repo | ✅ built + tested, ❌ not deployed |
+| `sentry-ingest` / `enricher` / `forktracker` / `validator` | Box A systemd (`sentry-ingest.nix`) | ✅ **deployed + running** (2026-06-24): `fork_branch` 148,898 rows, `/v1/chain` shows 200 forks; ingest `clickhouse=on` |
 | DNS `intel.kalxas.com` | → `ingest.kalxas.com` → `88.99.31.83` | ✅ done (2026-06-23) |
 
 **Verified wiring facts (so the steps below are exact):**
@@ -105,27 +110,28 @@ One bug surfaced + fixed in flight: the ingest's events JSON had a stray leading
 
 ---
 
-## Phase 2 — Deploy the existing enricher + fork tracker (Milestone II)
+## Phase 2 — Deploy the existing enricher + fork tracker (Milestone II) — ✅ DONE (2026-06-24)
 
-Unlocks block↔tx joins ("which captured txs landed in which block, how long after first-seen") and a
-clean prev-hash-linked fork feed.
+Unlocks block↔tx joins and a clean prev-hash-linked fork feed. **Landed in `sentry-ingest.nix`**: the
+forktracker, enricher, and quarantined validator run as systemd services (all `active/enabled`), and
+`ch-load` loads `fork_events`/`fork_branch`/`block_contents`/`tx_identity`/`block_validation_result`
+into ClickHouse every 2 min (incremental). Verified: `fork_branch` 148,898 rows, `/v1/chain` surfaces
+200 forks.
 
-1. [ ] 🤖 **Extend `sentry-ingest.nix`** (or a sibling `sentry-enrich.nix`) with two more services:
-   - `sentry-enricher` — `…/sentry-enricher/bin/sentry-enricher` with
-     `-Dsentry.enricher.data.dir=<R2-or-ingest bodies>` `-Dsentry.enricher.out.dir=/var/lib/sentry-enriched`
-     `-Dsentry.enricher.interval.millis=…` (a periodic decode: block bytes → tx-ids, tx bytes → txid).
-   - `sentry-forktracker` — `…/sentry-forktracker/bin/sentry-forktracker` with
-     `…data.dir` (the `events.cbor.log`) `…out.dir=/var/lib/sentry-forks` → `fork_events.jsonl` + `fork_branch.jsonl`.
-2. [ ] ⚙ **Point `load.sh` at all three dirs:**
-   `load.sh /var/lib/sentry-ingest /var/lib/sentry-enriched /var/lib/sentry-forks` (the FORKS args are
-   already wired). The `sentry.fork_events`/`fork_branch`/`block_contents`/`tx_identity` tables exist.
-3. [ ] 👤 `colmena apply --on intelligence`; verify the enriched + fork tables fill.
+1. [x] **`sentry-forktracker` + `sentry-enricher` (+ `sentry-validator`)** services — running on Box A.
+2. [x] **`ch-load` loads all dirs** (events / enriched / forks / validated), incremental, 2 min.
+3. [x] **`colmena apply --on intelligence`** applied; the enriched + fork tables fill.
 
 ---
 
 ## Phase 3 — Deepen enrichment (Milestone III, the real intelligence)
 
 Detail in [bean-sentry-enrichment-design.md](bean-sentry-enrichment-design.md). Priority order:
+
+> **Partially live (2026-06-24):** the quarantined **validator** runs on Box A (so `/v1/validation` +
+> `/v1/tx-validation` + `/v1/double-spends` populate), and `pool_dim` **tickers** refresh from **Koios**
+> every 6 h (`sentry-pool-dim`; mainnet/preprod — Koios has no preview). Remaining: the *authoritative*
+> Box B indexer `pool_dim`/`metadata_anchor` wiring (item 1), geo/ASN, and fork winner/loser.
 
 1. [ ] 👤/🤖 **Pool attribution** (highest payoff). **No new Box A node needed** — the **Box B indexer**
    already tracks the registered pool set + metadata anchors (`LedgerProjection` → `cnt/PoolDimFeed`),
