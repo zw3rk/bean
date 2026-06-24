@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
@@ -32,6 +33,7 @@ import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -114,9 +116,15 @@ final class ForgeLoopTest {
   }
 
   /**
-   * A fresh loop over an empty ChainDB, with deterministic pool keys (opcert from KES period 0).
+   * A fresh loop over an empty ChainDB, with deterministic pool keys (opcert from KES period 0),
+   * forging at the Conway protocol major 10.
    */
   private static ForgeLoop freshLoop(Path dir) throws IOException {
+    return freshLoop(dir, 10);
+  }
+
+  /** As {@link #freshLoop(Path)} but at the given protocol major (selects the forged era). */
+  private static ForgeLoop freshLoop(Path dir, int protocolMajor) throws IOException {
     Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
@@ -124,7 +132,24 @@ final class ForgeLoopTest {
     SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
-    return new ForgeLoop(chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, 10, 0);
+    return new ForgeLoop(
+        chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, protocolMajor, 0);
+  }
+
+  /**
+   * The era-union arm of a {@code cardanoBlock} ({@code [arm, era_block]}) — Conway 7, Dijkstra 8.
+   */
+  private static int blockUnionArm(byte[] cardanoBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cardanoBlock));
+    r.readArrayHeader();
+    return (int) r.readUInt();
+  }
+
+  /** The era telescope index of an ns8 ChainSync header ({@code [index, #6.24(header)]}). */
+  private static int ns8EraIndex(byte[] ns8Header) {
+    CborReader r = new CborReader(MemorySegment.ofArray(ns8Header));
+    r.readArrayHeader();
+    return (int) r.readUInt();
   }
 
   /** The header_body prev_hash field of a raw {@code [header_body, kes_signature]}, or null. */
@@ -398,5 +423,79 @@ final class ForgeLoopTest {
         "a null cache forges via a fresh prove, exactly as before");
     BlockForge.VrfCert fresh = BlockForge.evaluateVrf(100, nonce, freshLoopVrfSecretKey());
     assertArrayEquals(fresh.output(), vrfCertOf(forged.header())[0], "recompute output unchanged");
+  }
+  @Test
+  void forgesADijkstraRankingBlockAtTheDijkstraMajor(@TempDir Path dir) throws IOException {
+    // T1.1 (#47): the enacted protocol major resolves (via the Era registry, not a hard-coded
+    // branch) to Dijkstra (major 12), so the forge produces an arm-8 6-segment Leios ranking block
+    // — NOT a Conway arm-7 block. The body hash commits over the four Conway segments + the two
+    // (null) leios/peras cert segments, and the resulting bytes decode through DijkstraBlock with a
+    // valid body-hash binding.
+    ForgeLoop loop = freshLoop(dir, Era.DIJKSTRA.protocolMajorLow()); // 12
+    byte[] nonce = bytes(4, 32);
+    Ratio one = Ratio.of(1, 1);
+
+    long slot = 12_345L;
+    ForgeLoop.Forged forged = loop.forgeSlot(slot, nonce, one, one).orElseThrow();
+    assertEquals(0, forged.blockNo(), "first block is number 0");
+    assertEquals(slot, forged.slot(), "slot round-trips");
+
+    // The cardanoBlock the relay re-serves is the Dijkstra union arm 8, and it decodes as a
+    // Dijkstra ranking block whose recomputed body hash binds to the forged header.
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(Era.DIJKSTRA.blockArm(), blockUnionArm(cardanoBlock), "cardanoBlock arm 8");
+    DijkstraBlock rb = DijkstraBlock.decode(cardanoBlock);
+    assertEquals(forged.blockNo(), rb.header().blockNo(), "block_no round-trips via decode");
+    assertEquals(slot, rb.header().slot(), "slot round-trips via decode");
+    assertEquals(0, rb.transactionCount(), "an empty Dijkstra block");
+    assertFalse(rb.carriesLeiosCert(), "no Leios cert (StrictMaybe null)");
+    assertFalse(rb.carriesPerasCert(), "no Peras cert (StrictMaybe null)");
+    assertTrue(rb.bodyHashValid(), "the forged Dijkstra block's body hash binds to its header");
+
+    // The ChainSync ns8 header is wrapped at the Dijkstra telescope index 7 (not Conway's 6).
+    assertEquals(
+        Era.DIJKSTRA.telescopeIndex(),
+        ns8EraIndex(loop.chainDb().tip().orElseThrow().header()),
+        "the ns8 ChainSync header is tagged with the Dijkstra telescope index");
+  }
+
+  @Test
+  void forgesADijkstraBlockCarryingTransactions(@TempDir Path dir) throws IOException {
+    // T1.1 (#47): a non-empty Dijkstra block — the four Conway body segments carry the txs and the
+    // body-hash binding still holds over all six segments.
+    ForgeLoop loop = freshLoop(dir, Era.DIJKSTRA.protocolMajorLow());
+    byte[] nonce = bytes(4, 32);
+    Ratio one = Ratio.of(1, 1);
+
+    byte[] b0 = new CborWriter().writeUInt(111).toByteArray();
+    byte[] w0 = new CborWriter().writeMapHeader(0).toByteArray();
+    List<RawTx> txs = List.of(new RawTx(b0, w0, null, true));
+    ForgeLoop.Forged forged = loop.forgeSlot(777, nonce, one, one, txs).orElseThrow();
+
+    DijkstraBlock rb = DijkstraBlock.decode(loop.chainDb().tip().orElseThrow().body());
+    assertEquals(1, rb.transactionCount(), "the Dijkstra block carries its one transaction");
+    assertArrayEquals(b0, rb.transactionBodies().get(0), "tx body spliced verbatim into the RB");
+    assertTrue(rb.bodyHashValid(), "the non-empty Dijkstra block's body hash binds");
+    assertEquals(777, forged.slot());
+  }
+
+  @Test
+  void keepsForgingConwayBlocksAtAConwayMajor(@TempDir Path dir) throws IOException {
+    // T1.1 (#47): at a Conway-window major the forge path is UNCHANGED — an arm-7 conway_block, the
+    // ns8 header at Conway's telescope index 6, and a header that passes Conway header validation.
+    ForgeLoop loop = freshLoop(dir, Era.CONWAY.protocolMajorHigh()); // 11
+    byte[] nonce = bytes(4, 32);
+    Ratio one = Ratio.of(1, 1);
+
+    ForgeLoop.Forged forged = loop.forgeSlot(100, nonce, one, one).orElseThrow();
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(Era.CONWAY.blockArm(), blockUnionArm(cardanoBlock), "Conway cardanoBlock arm 7");
+    assertEquals(
+        Era.CONWAY.telescopeIndex(),
+        ns8EraIndex(loop.chainDb().tip().orElseThrow().header()),
+        "the ns8 ChainSync header carries the Conway telescope index");
+    assertTrue(
+        HeaderValidator.verify(forged.header(), nonce, one, one, SLOTS_PER_KES_PERIOD),
+        "the forged Conway header still verifies");
   }
 }
