@@ -75,9 +75,14 @@ that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.ski
   tail, even though the SSD is what makes it finish *at all* (the HDD never would). The fix is still
   right; RAM is just the next wall. A box with more free RAM — or fewer co-resident production
   indexers competing for page cache — would build far faster. **Serving is unaffected** (point queries
-  touch hot, cached pages; it's the *build* that sweeps the whole index). The index lands ~285–320 GB;
-  the root is shared with production's `~/db`, so the monitor enforces a 20 GB abort floor. (An
-  operational finding — no code regression test applies; the lessons are the two deployment rules.)
+  touch hot, cached pages; it's the *build* that sweeps the whole index). The root is shared with
+  production's `~/db`, so the monitor enforces a 20 GB abort floor. (An operational finding — no code
+  regression test applies; the lessons are the two deployment rules.)
+  **Since refined by dense-grow (#145) + growable maps (#146,
+  [ADR-0024](../../decisions/0024-growable-off-heap-maps.md)):** growing the tables dense-from-small
+  moved the RAM wall from ~11 % to ~44 % and cut the index ~10× (now ~100–150 GB, not ~285–320 GB).
+  The current model + per-network build-time estimates are in
+  [index-build-performance](index-build-performance.md).
 - **Two-phase** (used for the mainnet build — the disk is plentiful): Phase 1 `fromGenesisSync` →
   `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2 `bean-index --from-genesis
   --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the all-history off-heap index.
