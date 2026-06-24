@@ -39,7 +39,8 @@ public record ProtocolParams(
     long maxCollateralInputs,
     long maxTxExUnitsMem,
     long maxTxExUnitsSteps,
-    long govActionDeposit) {
+    long govActionDeposit,
+    CostModels costModels) {
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */
   public static final long MIN_UTXO_OVERHEAD = 160;
@@ -160,6 +161,42 @@ public record ProtocolParams(
         maxTxExUnitsMem,
         maxTxExUnitsSteps,
         0);
+  }
+
+  /**
+   * The 13-field form without the deployed cost models — defaults them to {@link CostModels#EMPTY}
+   * (Plutus eval falls back to the vendored variant-E model). The full snapshot load uses the
+   * 14-arg canonical constructor so phase-2 evaluates against the chain's per-PV cost model.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        CostModels.EMPTY);
   }
 
   /** Minimum fee for a transaction of {@code txSizeBytes} with no reference scripts. */

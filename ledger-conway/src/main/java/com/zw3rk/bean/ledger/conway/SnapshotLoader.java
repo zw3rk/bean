@@ -231,8 +231,9 @@ public final class SnapshotLoader {
     long maxTxExUnitsSteps = 0;
     long govActionDeposit = 0;
     Ratio refScriptCostPerByte = Ratio.ZERO;
+    CostModels costModels = CostModels.EMPTY;
     if (fieldCount > 30) {
-      r.skipValue(); // 15 costModels
+      costModels = CostModels.decode(r); // 15 costModels (deployed per-PV Plutus cost models)
       r.skipValue(); // 16 prices (execution unit prices)
       r.readArrayHeader(); // 17 maxTxExUnits = [mem, steps]
       maxTxExUnitsMem = r.readUInt();
@@ -262,7 +263,8 @@ public final class SnapshotLoader {
         maxCollateralInputs,
         maxTxExUnitsMem,
         maxTxExUnitsSteps,
-        govActionDeposit);
+        govActionDeposit,
+        costModels);
   }
 
   /**
