@@ -174,12 +174,22 @@ public final class HeaderValidator {
     if (!checkLeadership) {
       return true;
     }
-    boolean led =
-        LeaderElection.isLeader(LeaderElection.leaderValue(d.vrfOutput()), sigma, activeSlotCoeff);
+    java.math.BigInteger leaderValue = LeaderElection.leaderValue(d.vrfOutput());
+    boolean led = LeaderElection.isLeader(leaderValue, sigma, activeSlotCoeff);
     if (DIAG && !led) {
+      // #158: print the exact leadership inputs so a marginal false-reject can be localised offline
+      // —
+      // the vrfOutput fully determines leaderValue (bytesToNatural(Blake2b256("L"‖vrfOutput))), and
+      // (σ, f) the threshold 1−(1−f)^σ. Recomputing both at high precision separates a leader-value
+      // bug from a NonIntegral/taylorExpCmp boundary-band precision flip.
       System.err.printf(
-          "[hdr-diag] REJECT slot %d LEADERSHIP (leader value not below the σ threshold; σ=%s)%n",
-          d.slot(), sigma);
+          "[hdr-diag] REJECT slot %d LEADERSHIP (leader value not below the σ threshold; σ=%s f=%s"
+              + " leaderValue=%s vrfOutput=%s)%n",
+          d.slot(),
+          sigma,
+          activeSlotCoeff,
+          leaderValue.toString(16),
+          HexFormat.of().formatHex(d.vrfOutput()));
     }
     return led;
   }
