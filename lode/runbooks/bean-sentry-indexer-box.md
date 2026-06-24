@@ -209,6 +209,27 @@ nix develop -c make index-serve \
 > Point `--relay-host` at **public relays or a co-located node**, *not* at the bean-sentry agents —
 > the sentries are capture-only and do not serve a relay.
 
+### Retiring the external Koios dependency (authoritative pool tickers)
+
+Pool **tickers/names** are off-chain (CIP-6/SMASH) — historically `config/sentry-clickhouse/pool-dim.mjs`
+pulled them from **Koios** (mainnet/preprod only, a 3rd-party API). We don't need it: bean-index's
+anchor archive (above) IS the authoritative source — it seeds **every** pool from the snapshot PState
+and fetches + fail-closed-verifies each pool's CIP-6 doc into `sentry.metadata_anchor`, for **all**
+networks. To retire Koios:
+
+1. **Enable `--anchor-archive-clickhouse` on ALL three** bean-index instances (not just preview), so
+   `metadata_anchor` gains full mainnet/preprod coverage (the snapshot seed backfills pre-snapshot pools;
+   the live follow keeps it current). Verify: `SELECT network, count() FROM sentry.metadata_anchor
+   WHERE anchor_kind='pool' AND hash_verified='OK' GROUP BY network` ≈ the registered-pool counts.
+2. `pool-dim.mjs` already **prefers `metadata_anchor` over Koios** (anchor-first); Koios is now only a
+   transitional fallback. Its stderr prints `onchain=N koios=M` — **when `koios` reaches ~0**, the
+   anchor coverage is complete.
+3. **Drop Koios:** run `pool-dim.mjs` with `NO_KOIOS=1` (skips the external API entirely). At that point
+   the pipeline is fully self-contained — no external pool-metadata dependency.
+
+(End state: bean-index's `cnt/PoolDimFeed` could write `pool_dim` directly per-epoch, making the
+`pool-dim.mjs` step itself optional — a further consolidation, not required to drop Koios.)
+
 ---
 
 ## 5. Packaging & deploy

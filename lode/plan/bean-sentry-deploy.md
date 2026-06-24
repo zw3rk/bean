@@ -12,10 +12,14 @@ events, 12 sensors, multi-vantage block diffusion). **Phases 2–5 are now LIVE*
 the serving API + streaming observatory at `sentry.kalxas.com` (`cloud/sentry-api-cf` — SSE/WS chain
 view, ADR-0026), and on Box A the `sentry-ingest.nix` module runs the **forktracker + enricher +
 quarantined validator**, the ingest streams events **real-time** via its `ClickHouseSink` (~2 s, the
-2-min `ch-load` timer is now a backstop), and `pool_dim` tickers refresh from Koios — so the fork /
-enrichment / validation / double-spend tables fill. **Remaining:** the Box B indexer's authoritative
-`pool_dim`/`metadata_anchor` wiring (Koios is the interim ticker source) and the optional B-v3
-ingest→hub push. The executable to-do list
+2-min `ch-load` timer is now a backstop) — so the fork / enrichment / validation / double-spend tables
+fill. **Remaining:** retire the external Koios pool-ticker dependency in favour of the authoritative
+`metadata_anchor` — the code is complete (bean-index's anchor archive seeds every pool from the
+snapshot + fail-closed-verifies each CIP-6 doc), and `pool-dim.mjs` is now **anchor-first** with Koios
+demoted to a transitional fallback (`NO_KOIOS=1` drops it); the operational step is enabling
+`--anchor-archive-clickhouse` on **all three** idx instances + confirming coverage (runbook
+[bean-sentry-indexer-box.md](../runbooks/bean-sentry-indexer-box.md) §"Retiring the external Koios
+dependency"). Also remaining: the optional B-v3 ingest→hub push. The executable to-do list
 that turns the *already-built* sentry stack + the *already-provisioned* boxes into a live intelligence
 pipeline. Reconciles the (stale) capstone
 [bean-sentry-intelligence-platform.md](bean-sentry-intelligence-platform.md) and the (stale, one-box)
