@@ -13,7 +13,7 @@ against cardano-node's own on-disk ledger snapshot.
 Code:
 [`UtxoProjection`](../../../node-app/src/main/java/com/zw3rk/bean/node/replay/UtxoProjection.java)
 (replay), [`GenesisUtxo`](../../../node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisUtxo.java)
-(initial UTxO), [`SnapshotUtxo`](../../../node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotUtxo.java)
+(initial UTxO), [`SnapshotUtxoLsm`](../../../node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotUtxoLsm.java)
 (`forEachLiveOutput` enumerates the snapshot's UTxO).
 
 ## Method
@@ -25,7 +25,7 @@ Code:
    arm ≥ 6).
 3. Enumerate cardano-node's snapshot UTxO (`db/preview/db/ledger/<S>/tables`, the
    `utxohd-mem` backend — `tables` is the **complete** UTxO at `S`) via
-   `SnapshotUtxo.forEachLiveOutput`.
+   `SnapshotUtxoLsm.forEachLiveOutput`.
 4. Compare the two TxIn domains.
 
 Snapshot chosen: `S = 114399982` (immutable tip is slot 114426952 > S, so S is fully
