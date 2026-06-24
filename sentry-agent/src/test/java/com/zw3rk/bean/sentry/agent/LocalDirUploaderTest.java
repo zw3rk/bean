@@ -62,7 +62,7 @@ final class LocalDirUploaderTest {
     try (SpoolingEventSink sink = openSink(spool)) {
       sink.publish(new SentryPayload.TxIdSeen(b(0xAA, 32), 100, "n2n_tx_submission", true), peer);
       sink.publish(
-          new SentryPayload.BlockHeaderSeen(b(1, 32), b(2, 32), 42, 7, b(3, 32), b(4, 28)), peer);
+          new SentryPayload.BlockHeaderSeen(b(1, 32), b(2, 32), 42, 7, b(3, 32), b(4, 28), 1234L), peer);
       RawObject raw = new RawObject(RawObject.Kind.TX, b(0x55, 32), b(0x66, 80));
       sink.publishRawObject(raw);
       sink.flush();

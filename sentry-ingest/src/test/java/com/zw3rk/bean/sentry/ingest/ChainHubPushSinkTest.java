@@ -102,7 +102,7 @@ final class ChainHubPushSinkTest {
     byte[] bodyHash = bytes(0xEF, 32);
     byte[] issuer = bytes(0x42, 28); // a 28-byte (Blake2b-224) pool/vkey hash
     SentryPayload payload =
-        new SentryPayload.BlockHeaderSeen(blockHash, prevHash, 999L, blockNo, bodyHash, issuer);
+        new SentryPayload.BlockHeaderSeen(blockHash, prevHash, 999L, blockNo, bodyHash, issuer, 16427L);
     return event(network, firstSeenNs, payload);
   }
 
@@ -160,6 +160,7 @@ final class ChainHubPushSinkTest {
           body.contains("\"pool_id\":\"" + HexFormat.of().formatHex(bytes(0x42, 28)) + "\""),
           "pool_id is the issuer_vkey_hash (hex)");
       assertTrue(body.contains("\"sensors\":1"), "one sensor's first sighting");
+      assertTrue(body.contains("\"body_size\":16427"), "block_body_size carried to the hub (→ fullness)");
       assertTrue(
           body.contains("\"first_seen_ns\":\"" + firstSeenNs + "\""),
           "first_seen_ns is the event's observe time, as a string");

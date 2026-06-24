@@ -47,6 +47,7 @@ SELECT
 FROM sentry.events
 WHERE event_kind = 'tx_id_seen';
 
+-- Re-apply with CREATE OR REPLACE VIEW to pick up new extracted columns (e.g. block_body_size).
 CREATE VIEW IF NOT EXISTS sentry.block_header_seen AS
 SELECT
     observed_at, observed_at_unix_nanos, clock_error_bound_micros,
@@ -55,7 +56,8 @@ SELECT
     JSONExtractString(payload, 'prev_hash')        AS prev_hash,
     JSONExtractUInt(payload, 'slot_no')            AS slot_no,
     JSONExtractUInt(payload, 'block_no')           AS block_no,
-    JSONExtractString(payload, 'issuer_vkey_hash') AS issuer_vkey_hash  -- the pool id (Blake2b-224 cold-key hash); join sentry.pool_dim
+    JSONExtractString(payload, 'issuer_vkey_hash') AS issuer_vkey_hash, -- the pool id (Blake2b-224 cold-key hash); join sentry.pool_dim
+    JSONExtractUInt(payload, 'block_body_size')    AS block_body_size   -- header-declared body bytes → fullness; 0 for events predating capture
 FROM sentry.events
 WHERE event_kind = 'block_header_seen';
 

@@ -66,13 +66,13 @@ final class ForkTrackerTest {
   }
 
   private static SentryEvent header(byte[] hash, byte[] prev, long slot, long blockNo) {
-    return envelope(new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, h(0xEE), h(0xDD)));
+    return envelope(new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, h(0xEE), h(0xDD), 0L));
   }
 
   private static SentryEvent header(
       String network, long magic, byte[] hash, byte[] prev, long slot) {
     return envelope(
-        network, magic, new SentryPayload.BlockHeaderSeen(hash, prev, slot, 10, h(0xEE), h(0xDD)));
+        network, magic, new SentryPayload.BlockHeaderSeen(hash, prev, slot, 10, h(0xEE), h(0xDD), 0L));
   }
 
   @Test

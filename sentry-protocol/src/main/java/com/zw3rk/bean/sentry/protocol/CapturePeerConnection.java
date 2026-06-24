@@ -284,7 +284,8 @@ final class CapturePeerConnection implements PeerConnection {
             header.slot(),
             header.blockNo(),
             header.bodyHash(),
-            header.issuerVkeyHash()),
+            header.issuerVkeyHash(),
+            header.bodySize()),
         ctx);
   }
 

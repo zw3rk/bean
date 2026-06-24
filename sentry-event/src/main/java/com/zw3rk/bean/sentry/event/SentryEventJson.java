@@ -76,6 +76,7 @@ public final class SentryEventJson {
         num(b, "block_no", h.blockNo());
         hex(b, "body_hash", h.bodyHash());
         hex(b, "issuer_vkey_hash", h.issuerVkeyHash());
+        num(b, "block_body_size", h.bodySize()); // → fullness; 0 for sensors that predate the field
       }
       case SentryPayload.BlockBodySeen h -> {
         firstHex(b, "block_hash", h.blockHash());

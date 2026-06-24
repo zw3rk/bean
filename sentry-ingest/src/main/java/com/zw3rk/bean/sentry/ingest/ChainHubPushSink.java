@@ -128,6 +128,7 @@ public final class ChainHubPushSink implements MetadataSink {
     // range, so the hub keeps it lossless as a decimal string.
     b.append(",\"first_seen_ns\":").append(quote(Long.toString(firstSeenNanos)));
     b.append(",\"sensors\":").append(1);
+    b.append(",\"body_size\":").append(h.bodySize()); // → fullness (0 from a sensor predating the field)
     b.append('}');
     return b.toString();
   }

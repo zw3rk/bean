@@ -88,7 +88,7 @@ final class SentryEventCodecTest {
     assertRoundTrips(
         env(
             new SentryPayload.BlockHeaderSeen(
-                hash(1, 32), hash(2, 32), 123456789L, 9876543L, hash(3, 32), hash(4, 28))));
+                hash(1, 32), hash(2, 32), 123456789L, 9876543L, hash(3, 32), hash(4, 28), 54321L)));
   }
 
   @Test

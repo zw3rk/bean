@@ -127,7 +127,9 @@ public final class SentryEventCodec {
         w.writeText(t.decodeStatus());
       }
       case SentryPayload.BlockHeaderSeen b -> {
-        w.writeArrayHeader(7);
+        // Append-only (no SCHEMA_VERSION bump): historical arity 7 → 8 with block_body_size last, so a
+        // strict old reader is the only one that can't read it — hence ingest-before-edges on rollout.
+        w.writeArrayHeader(8);
         w.writeUInt(b.kind());
         w.writeBytes(b.blockHash());
         w.writeBytes(b.prevHash());
@@ -135,6 +137,7 @@ public final class SentryEventCodec {
         w.writeUInt(b.blockNo());
         w.writeBytes(b.bodyHash());
         w.writeBytes(b.issuerVkeyHash());
+        w.writeUInt(b.bodySize());
       }
       case SentryPayload.BlockBodySeen b -> {
         w.writeArrayHeader(8);
@@ -209,9 +212,18 @@ public final class SentryEventCodec {
             r.readTextString());
       }
       case 2 -> {
-        requireArity(arity, 7, "block_header_seen");
+        // Append-only (version-tolerant): historical arity 7; block_body_size appended → 8. Read it
+        // only when present, so an old arity-7 event decodes with bodySize defaulted to 0.
+        requireMinArity(arity, 7, "block_header_seen");
+        byte[] blockHash = bytes(r);
+        byte[] prevHash = bytes(r);
+        long slotNo = r.readUInt();
+        long blockNo = r.readUInt();
+        byte[] bodyHash = bytes(r);
+        byte[] issuerVkeyHash = bytes(r);
+        long bodySize = arity >= 8 ? r.readUInt() : 0L;
         yield new SentryPayload.BlockHeaderSeen(
-            bytes(r), bytes(r), r.readUInt(), r.readUInt(), bytes(r), bytes(r));
+            blockHash, prevHash, slotNo, blockNo, bodyHash, issuerVkeyHash, bodySize);
       }
       case 3 -> {
         requireArity(arity, 8, "block_body_seen");

@@ -110,14 +110,19 @@ public sealed interface SentryPayload
 
   // ── chain plane ─────────────────────────────────────────────────────────────
 
-  /** A peer rolled forward to a header (chain-sync). */
+  /**
+   * A peer rolled forward to a header (chain-sync). {@code bodySize} is the header's declared
+   * {@code block_body_size} (bytes) — surfaced as block fullness in the observatory. It is appended
+   * (the codec/JSON treat it as an append-only field), so a sensor that predates it reports 0.
+   */
   record BlockHeaderSeen(
       byte[] blockHash,
       byte[] prevHash,
       long slotNo,
       long blockNo,
       byte[] bodyHash,
-      byte[] issuerVkeyHash)
+      byte[] issuerVkeyHash,
+      long bodySize)
       implements SentryPayload {
     public BlockHeaderSeen {
       blockHash = blockHash.clone();

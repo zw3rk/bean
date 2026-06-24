@@ -97,4 +97,17 @@ final class SentryEventJsonTest {
     assertFalse(json.contains("\"host\""), json);
     assertFalse(json.contains("\"ip\""), json);
   }
+
+  @Test
+  void blockHeaderSeenRendersBlockBodySize() {
+    // block_body_size feeds the observatory's per-block fullness; the snake_case key must match the
+    // sentry.block_header_seen view's JSONExtract.
+    String json =
+        SentryEventJson.toJson(
+            env(
+                new SentryPayload.BlockHeaderSeen(
+                    new byte[32], new byte[32], 115_652_992L, 4_413_248L, new byte[32], new byte[28], 16427L)));
+    assertTrue(json.contains("\"block_body_size\":16427"), json);
+    assertTrue(json.contains("\"slot_no\":115652992"), json);
+  }
 }
