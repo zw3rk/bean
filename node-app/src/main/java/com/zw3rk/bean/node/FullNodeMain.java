@@ -49,6 +49,7 @@ import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
+import com.zw3rk.bean.node.mithril.MithrilJson;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -57,6 +58,7 @@ import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayAuthCert;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
 import com.zw3rk.bean.node.relay.RelayUpstreamClient;
+import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -72,6 +74,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -108,6 +111,9 @@ public final class FullNodeMain {
 
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
+
+  /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
+  private static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
 
   /**
    * A sentry observer for {@link AdmissionMode#LENIENT}: log every non-accepted submission (the raw
@@ -233,6 +239,23 @@ public final class FullNodeMain {
    * The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
    * the UTxO-HD tables path. All null when no {@code --snapshot} was given.
    */
+  /**
+   * Read a {@code shelley-genesis.json}'s {@code initialFunds} (hex address → coin) and derive the
+   * genesis UTxO seed via {@link GenesisUtxo#fromShelleyInitialFunds} — the snapshot-less
+   * (create-testnet-data) bootstrap fed to {@link RawUtxoBootstrap#fromGenesis}.
+   */
+  private static List<GenesisUtxo.ShelleyEntry> readShelleyGenesisSeed(Path shelleyGenesisFile)
+      throws java.io.IOException {
+    Object root = MithrilJson.parse(Files.readString(shelleyGenesisFile));
+    Map<String, Long> initialFunds = new LinkedHashMap<>();
+    if (root instanceof Map<?, ?> m && m.get("initialFunds") instanceof Map<?, ?> funds) {
+      for (Map.Entry<?, ?> e : funds.entrySet()) {
+        initialFunds.put(String.valueOf(e.getKey()), ((Number) e.getValue()).longValue());
+      }
+    }
+    return GenesisUtxo.fromShelleyInitialFunds(initialFunds);
+  }
+
   public static void main(String[] args) throws Exception {
     // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
     // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
@@ -252,6 +275,7 @@ public final class FullNodeMain {
     String network = cfg.network();
     Path socket = cfg.socket();
     Path snapshotState = cfg.snapshotState();
+    Path shelleyGenesisFile = cfg.shelleyGenesis();
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();
     List<String> peers = cfg.peers();
@@ -338,8 +362,8 @@ public final class FullNodeMain {
     // materialising the millions-strong UTxO on the heap — the M6a footprint differentiator. Cached
     // under db/<net>/utxo; rebuilt only when the snapshot's tables file is newer than the index.
     final RawUtxoStore rawUtxo;
+    Path utxoDir = dbDir.resolve("utxo");
     if (tablesFile != null) {
-      Path utxoDir = dbDir.resolve("utxo");
       Path idxFile = utxoDir.resolve("utxo.idx");
       boolean fresh =
           Files.isRegularFile(idxFile)
@@ -352,6 +376,15 @@ public final class FullNodeMain {
       System.out.printf(
           "%s off-heap UTxO: %d entries (%s)%n",
           fresh ? "opened" : "built", rawUtxo.size(), utxoDir);
+    } else if (shelleyGenesisFile != null) {
+      // Snapshot-less net (create-testnet-data, e.g. the magic-164 Leios testnet): seed the off-heap
+      // UTxO from the shelley-genesis initialFunds rather than a Mithril snapshot. The off-heap-LSM
+      // successor (ADR-0022) to the retired heap SnapshotUtxo.fromGenesis. Rebuilt each boot — the
+      // genesis set is small and the follow loop re-advances the overlay from genesis.
+      rawUtxo = RawUtxoBootstrap.fromGenesis(readShelleyGenesisSeed(shelleyGenesisFile), utxoDir);
+      System.out.printf(
+          "🌱 seeded off-heap UTxO from shelley-genesis: %d initialFunds output(s)%n",
+          rawUtxo.size());
     } else {
       rawUtxo = null;
     }
@@ -361,7 +394,7 @@ public final class FullNodeMain {
     // re-following from the snapshot. Serve query tip from the followed chain; with a snapshot, its
     // real pparams + (kept-current) UTxO.
     final LiveUtxo snapshotUtxo;
-    if (tablesFile == null) {
+    if (rawUtxo == null) {
       snapshotUtxo = null;
     } else {
       // Off-heap live UTxO (ADR-0022) — the sole path since the heap fallback was retired: post-
@@ -374,9 +407,14 @@ public final class FullNodeMain {
           Files.isRegularFile(lsmPointFile)
               ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
               : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+      // The LSM base point is the snapshot's base, or genesis (origin) for a snapshot-less net so
+      // the overlay tracks from slot 0. (basePoint stays null without a snapshot — the snapshot-only
+      // resume/rebuild branches below are guarded on basePoint != null and correctly skip genesis.)
+      LedgerPoint lsmBase = tablesFile != null ? basePoint : GENESIS_POINT;
       snapshotUtxo =
-          new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, basePoint, lsmPointFile);
-      System.out.println("live UTxO: off-heap LSM (ADR-0022)");
+          new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
+      System.out.println(
+          "live UTxO: off-heap LSM (ADR-0022)" + (tablesFile == null ? " from genesis" : ""));
     }
     if (snapshotUtxo != null && rawUtxo != null) {
       // Serve query utxo's by-txin lookups from the off-heap index (O(log n)) instead of a scan.
