@@ -182,16 +182,32 @@ public final class CorpusExportMain {
    * point is not in the store (the snapshot was taken on a different store/chain).
    */
   static long fromBlockForSnapshot(ImmutableDb db, byte[] snapshotPointHash) {
-    ImmutableDb.StoredBlock at =
-        db.get(snapshotPointHash)
-            .orElseThrow(
-                () ->
-                    new IllegalArgumentException(
-                        "snapshot chain point "
-                            + HexFormat.of().formatHex(snapshotPointHash)
-                            + " is not in the ImmutableDb — export from the store the snapshot was"
-                            + " taken on"));
-    return at.blockNo() + 1;
+    // Common case: the snapshot point IS a stored block (corpus starts at its successor).
+    Optional<ImmutableDb.StoredBlock> at = db.get(snapshotPointHash);
+    if (at.isPresent()) {
+      return at.get().blockNo() + 1;
+    }
+    // Aligned-bootstrap case: a node that BOOTSTRAPPED from this snapshot and then followed has an
+    // immutable whose first block is the snapshot point's SUCCESSOR — the snapshot block itself was
+    // never stored (it came from the snapshot, not the chain). The store's first block then has
+    // prevHash == the snapshot point; the corpus starts AT that first block (its predecessor is the
+    // snapshot). This is exactly the windowed phase-2 differential scenario (HE-C5).
+    Optional<ImmutableDb.StoredBlock> first = db.next(null);
+    if (first.isPresent()) {
+      try {
+        byte[] prev = BlockView.decode(first.get().body()).header().prevHash();
+        if (java.util.Arrays.equals(prev, snapshotPointHash)) {
+          return first.get().blockNo();
+        }
+      } catch (RuntimeException notDecodable) {
+        // A non-block body (e.g. a synthetic test fixture) — fall through to the clear error.
+      }
+    }
+    throw new IllegalArgumentException(
+        "snapshot chain point "
+            + HexFormat.of().formatHex(snapshotPointHash)
+            + " is neither in the ImmutableDb nor its first block's predecessor — export from the"
+            + " store the snapshot was taken on");
   }
 
   /** Best-effort short git commit for provenance; {@code "unknown"} if git is unavailable. */
