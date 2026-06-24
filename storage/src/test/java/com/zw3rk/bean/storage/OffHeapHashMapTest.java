@@ -19,11 +19,9 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -209,24 +207,5 @@ final class OffHeapHashMapTest {
         assertArrayEquals(b("v" + i), m.get(b("k" + i)).orElseThrow(), "k" + i);
       }
     }
-  }
-
-  @Test
-  void detectsAVersionMismatchRatherThanMisreadingAnOldFile(@TempDir Path dir) throws IOException {
-    // #148: the .tbl header stamps a format VERSION; opening a file with our magic but a DIFFERENT
-    // version must fail loudly, not silently misread an older/newer on-disk layout. Simulate a
-    // stale
-    // file by stamping an older version, then assert create() rejects it.
-    Path mapDir = dir.resolve("m");
-    try (OffHeapHashMap m = OffHeapHashMap.create(mapDir, 64, 1 << 16)) {
-      m.put(b("k"), b("v"));
-    }
-    try (RandomAccessFile raf = new RandomAccessFile(mapDir.resolve("map.tbl").toFile(), "rw")) {
-      raf.seek(4); // the version field (the magic is the first 4 bytes)
-      raf.writeInt(1); // stamp an older format version
-    }
-    StorageException e =
-        assertThrows(StorageException.class, () -> OffHeapHashMap.create(mapDir, 64, 1 << 16));
-    assertTrue(e.getMessage().contains("format v1"), e.getMessage());
   }
 }

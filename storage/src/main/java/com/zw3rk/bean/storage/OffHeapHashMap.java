@@ -44,19 +44,16 @@ import java.util.Optional;
  *
  * <ul>
  *   <li><b>{@code .tbl}</b> — a 32-byte header ({@code magic ‖ version ‖ capacity ‖ count ‖
- *       dataEnd}) then {@code capacity} 32-byte slots {@code fpHi(u64) ‖ fpLo(u64) ‖ headPtr(u64) ‖
- *       chainHeadPtr(u64)} (v2, #148). {@code headPtr == 0} marks an empty slot; otherwise
- *       headPtr/chainHeadPtr are {@code recordOffset + 1} into {@code .dat} (0 == none). A matching
- *       128-bit fingerprint identifies the key with no {@code .dat} comparison. Capacity is a power
- *       of two; linear probing resolves collisions. The table GROWS (doubles + rehashes) at 0.75
- *       load, so capacity is an initial size, not a cap.
+ *       dataEnd}) then {@code capacity} 16-byte slots {@code fingerprint(u64) ‖ recPtr(u64)}.
+ *       {@code recPtr == 0} marks an empty slot; otherwise it is {@code recordOffset + 1} into
+ *       {@code .dat}. Capacity is a power of two; linear probing resolves collisions. The table
+ *       GROWS (doubles + rehashes) at 0.75 load, so capacity is an initial size, not a cap.
  *   <li><b>{@code .dat}</b> — append-only records. A <em>head</em> record {@code keyLen(u32) ‖ key
  *       ‖ valLen(u32) ‖ value ‖ nextPtr(u64)} carries a key with its first value ({@link #put}
  *       writes one; {@link #add} writes one for a key's first value). For a multimap, every
- *       <em>further</em> value is a key-less {@code valLen ‖ value ‖ nextPtr} record. The chain
- *       head lives in the <b>slot</b> ({@code chainHeadPtr}), not the head record — so an {@link
- *       #add} never reads {@code .dat} (#148). The key is stored <b>once</b>, not per value (#136);
- *       {@link #put} replaces (empty chain).
+ *       <em>further</em> value is a key-less {@code valLen ‖ value ‖ nextPtr} record chained off
+ *       the head — so the key is stored <b>once</b>, not per value (#136). {@code nextPtr} chains
+ *       them; {@link #put} replaces (chain length 1).
  * </ul>
  *
  * Both files start small and <b>grow on demand</b> (ADR-0024): the {@code .tbl} doubles + rehashes
@@ -68,18 +65,9 @@ import java.util.Optional;
 public final class OffHeapHashMap implements AutoCloseable {
 
   private static final int MAGIC = 0x4F484850; // "OHHP"
-  private static final int VERSION = 2; // v2 (#148): 128-bit fingerprint + in-slot chain head
+  private static final int VERSION = 1;
   private static final int HEADER_BYTES = 32; // magic ‖ version ‖ capacity ‖ count ‖ dataEnd
-  // A 32-byte slot: fpHi ‖ fpLo ‖ headPtr ‖ chainHeadPtr. The 128-bit fingerprint replaces a key
-  // comparison (collisions ~0 at 400M keys), and the chain head lives in the slot — so a multimap
-  // add never reads the .dat head record, making the fold's writes page-fault-free (#148). headPtr
-  // ==
-  // 0 marks an empty slot; otherwise headPtr/chainHeadPtr are recordOffset+1 into .dat (0 == none).
-  private static final int SLOT_BYTES = 32;
-  private static final int S_FPHI = 0;
-  private static final int S_FPLO = 8;
-  private static final int S_HEAD = 16; // head record (key + first value)
-  private static final int S_CHAIN = 24; // most-recent value-only record, or 0
+  private static final int SLOT_BYTES = 16; // fingerprint(u64) ‖ recPtr(u64)
   private static final long DATA_BASE = 8; // .dat byte 0..7 reserved so a record offset is never 0
 
   private static final ValueLayout.OfLong LONG_BE =
@@ -157,25 +145,8 @@ public final class OffHeapHashMap implements AutoCloseable {
     long tblBytes = HEADER_BYTES + cap * SLOT_BYTES;
     // Separate arenas: the .tbl is re-mapped (and the old mapping freed) on grow; the .dat is not.
     Arena tblArena = Arena.ofShared();
-    MemorySegment tbl = map(tblArena, dir.resolve(TBL), tblBytes);
-    // Version stamping (#148): the header carries MAGIC ‖ VERSION. If a file already exists with
-    // our
-    // magic but a different version, fail loudly rather than silently misreading an older/newer
-    // on-disk format. (A fresh/zeroed file has magic 0 and is initialised clean below.)
-    int priorMagic = tbl.get(INT_BE, 0);
-    int priorVersion = tbl.get(INT_BE, 4);
-    if (priorMagic == MAGIC && priorVersion != VERSION) {
-      tblArena.close();
-      throw new StorageException(
-          "off-heap map "
-              + dir
-              + " is format v"
-              + priorVersion
-              + " but this build writes v"
-              + VERSION
-              + " — delete and rebuild the index");
-    }
     Arena datArena = Arena.ofShared();
+    MemorySegment tbl = map(tblArena, dir.resolve(TBL), tblBytes);
     MemorySegment dat = map(datArena, dir.resolve(DAT), Math.max(DATA_BASE + 1, dataBytes));
     tbl.set(INT_BE, 0, MAGIC);
     tbl.set(INT_BE, 4, VERSION);
@@ -230,18 +201,14 @@ public final class OffHeapHashMap implements AutoCloseable {
    */
   public void put(byte[] key, byte[] value) {
     maybeGrow();
-    long fpHi = fpHi(key);
-    long fpLo = fpLo(key);
-    long slot = findSlot(fpHi, fpLo);
-    long o = slotOff(slot);
-    if (tbl.get(LONG_BE, o + S_HEAD) == 0) {
+    long slot = findSlot(key);
+    long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+    long rec = append(key, value, 0L); // a fresh single-element chain
+    if (recPtr == 0) {
       count++;
     }
-    long rec = append(key, value, 0L);
-    tbl.set(LONG_BE, o + S_FPHI, fpHi);
-    tbl.set(LONG_BE, o + S_FPLO, fpLo);
-    tbl.set(LONG_BE, o + S_HEAD, rec + 1);
-    tbl.set(LONG_BE, o + S_CHAIN, 0L); // put replaces all values → one head, empty chain
+    tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
+    tbl.set(LONG_BE, slotOff(slot) + 8, rec + 1);
     // The header (count/dataEnd) is NOT written per op (#130) — that was a redundant write to the
     // same header page on every put/add. It is persisted on {@link #close} (and {@link #flush});
     // the
@@ -261,25 +228,19 @@ public final class OffHeapHashMap implements AutoCloseable {
    */
   public void add(byte[] key, byte[] value) {
     maybeGrow();
-    long fpHi = fpHi(key);
-    long fpLo = fpLo(key);
-    long slot = findSlot(fpHi, fpLo);
-    long o = slotOff(slot);
-    if (tbl.get(LONG_BE, o + S_HEAD) == 0) {
-      long head = append(key, value, 0L); // a head record: key + first value
-      tbl.set(LONG_BE, o + S_FPHI, fpHi);
-      tbl.set(LONG_BE, o + S_FPLO, fpLo);
-      tbl.set(LONG_BE, o + S_HEAD, head + 1);
-      tbl.set(LONG_BE, o + S_CHAIN, 0L);
+    long slot = findSlot(key);
+    long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+    if (recPtr == 0) {
+      long head = append(key, value, 0L); // a head record: key + first value, no chain yet
+      tbl.set(LONG_BE, slotOff(slot), fingerprint(key));
+      tbl.set(LONG_BE, slotOff(slot) + 8, head + 1);
       count++;
     } else {
-      // Existing key: prepend a value-only record whose next is the current chain head — which
-      // lives
-      // in the SLOT, so this never reads the .dat head record. The fold's adds are page-fault-free
-      // (#148): no key comparison (the 128-bit fingerprint already matched) and no head-record
-      // read.
-      long vrec = appendValueOnly(value, tbl.get(LONG_BE, o + S_CHAIN));
-      tbl.set(LONG_BE, o + S_CHAIN, vrec + 1);
+      // Existing key: prepend a value-only record to the head's chain (O(1); the key is not
+      // restored).
+      long head = recPtr - 1;
+      long vrec = appendValueOnly(value, readNext(head));
+      setNext(head, vrec + 1);
     }
   }
 
@@ -296,7 +257,8 @@ public final class OffHeapHashMap implements AutoCloseable {
     if (slot < 0) {
       return Optional.empty();
     }
-    return Optional.of(readValue(tbl.get(LONG_BE, slotOff(slot) + S_HEAD) - 1));
+    long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+    return Optional.of(readValue(recPtr - 1));
   }
 
   public boolean containsKey(byte[] key) {
@@ -310,9 +272,9 @@ public final class OffHeapHashMap implements AutoCloseable {
       return List.of();
     }
     List<byte[]> out = new ArrayList<>();
-    long o = slotOff(slot);
-    out.add(readValue(tbl.get(LONG_BE, o + S_HEAD) - 1)); // the head record's first value
-    long next = tbl.get(LONG_BE, o + S_CHAIN); // then the in-slot value-only chain (#148)
+    long head = tbl.get(LONG_BE, slotOff(slot) + 8) - 1;
+    out.add(readValue(head)); // the head record (key + first value)
+    long next = readNext(head); // then the value-only chain (#136)
     while (next != 0) {
       long voff = next - 1;
       out.add(readValueOnly(voff));
@@ -349,9 +311,9 @@ public final class OffHeapHashMap implements AutoCloseable {
    */
   public void forEachLive(EntryConsumer consumer) {
     for (long slot = 0; slot < capacity; slot++) {
-      long head = tbl.get(LONG_BE, slotOff(slot) + S_HEAD);
-      if (head != 0) {
-        long recOffset = head - 1;
+      long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+      if (recPtr != 0) {
+        long recOffset = recPtr - 1;
         int keyLen = dat.get(INT_BE, recOffset);
         byte[] key = new byte[keyLen];
         MemorySegment.copy(dat, ValueLayout.JAVA_BYTE, recOffset + 4, key, 0, keyLen);
@@ -432,21 +394,17 @@ public final class OffHeapHashMap implements AutoCloseable {
     datArena = newArena;
   }
 
-  /**
-   * Find the slot for a key's 128-bit fingerprint (existing or the empty slot to insert into);
-   * never negative. A matching fingerprint <em>is</em> the key — at a 128-bit width the collision
-   * rate is ~0 even at hundreds of millions of keys — so there is no {@code .dat} key comparison
-   * and thus no page fault on the insert path (#148).
-   */
-  private long findSlot(long fpHi, long fpLo) {
-    long slot = fpLo & capMask;
+  /** Find the slot for {@code key} (existing or the empty slot to insert into); never negative. */
+  private long findSlot(byte[] key) {
+    long fp = fingerprint(key);
+    long slot = fp & capMask;
     for (long probes = 0; probes < capacity; probes++) {
-      long o = slotOff(slot);
-      if (tbl.get(LONG_BE, o + S_HEAD) == 0) {
+      long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+      if (recPtr == 0) {
         return slot; // empty — insert here
       }
-      if (tbl.get(LONG_BE, o + S_FPHI) == fpHi && tbl.get(LONG_BE, o + S_FPLO) == fpLo) {
-        return slot; // matching 128-bit fingerprint = the key
+      if (tbl.get(LONG_BE, slotOff(slot)) == fp && keyEquals(recPtr - 1, key)) {
+        return slot; // existing key
       }
       slot = (slot + 1) & capMask;
     }
@@ -455,20 +413,32 @@ public final class OffHeapHashMap implements AutoCloseable {
 
   /** Locate {@code key}'s slot, or -1 if absent (read path — no insertion). */
   private long probe(byte[] key) {
-    long fpHi = fpHi(key);
-    long fpLo = fpLo(key);
-    long slot = fpLo & capMask;
+    long fp = fingerprint(key);
+    long slot = fp & capMask;
     for (long probes = 0; probes < capacity; probes++) {
-      long o = slotOff(slot);
-      if (tbl.get(LONG_BE, o + S_HEAD) == 0) {
+      long recPtr = tbl.get(LONG_BE, slotOff(slot) + 8);
+      if (recPtr == 0) {
         return -1;
       }
-      if (tbl.get(LONG_BE, o + S_FPHI) == fpHi && tbl.get(LONG_BE, o + S_FPLO) == fpLo) {
+      if (tbl.get(LONG_BE, slotOff(slot)) == fp && keyEquals(recPtr - 1, key)) {
         return slot;
       }
       slot = (slot + 1) & capMask;
     }
     return -1;
+  }
+
+  private boolean keyEquals(long recOffset, byte[] key) {
+    int keyLen = dat.get(INT_BE, recOffset);
+    if (keyLen != key.length) {
+      return false;
+    }
+    for (int i = 0; i < keyLen; i++) {
+      if (dat.get(ValueLayout.JAVA_BYTE, recOffset + 4 + i) != key[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private byte[] readValue(long recOffset) {
@@ -478,6 +448,13 @@ public final class OffHeapHashMap implements AutoCloseable {
     byte[] val = new byte[valLen];
     MemorySegment.copy(dat, ValueLayout.JAVA_BYTE, vOff + 4, val, 0, valLen);
     return val;
+  }
+
+  private long readNext(long recOffset) {
+    int keyLen = dat.get(INT_BE, recOffset);
+    long vOff = recOffset + 4 + keyLen;
+    int valLen = dat.get(INT_BE, vOff);
+    return dat.get(LONG_BE, vOff + 4 + valLen);
   }
 
   /** Read the value of a value-only chain record {@code valLen ‖ value ‖ nextPtr} (#136). */
@@ -494,6 +471,16 @@ public final class OffHeapHashMap implements AutoCloseable {
     return dat.get(LONG_BE, recOffset + 4 + valLen);
   }
 
+  /**
+   * Overwrite the {@code nextPtr} of a head record (key+value layout), to prepend a chain value.
+   */
+  private void setNext(long recOffset, long nextPtr) {
+    int keyLen = dat.get(INT_BE, recOffset);
+    long vOff = recOffset + 4 + keyLen;
+    int valLen = dat.get(INT_BE, vOff);
+    dat.set(LONG_BE, vOff + 4 + valLen, nextPtr);
+  }
+
   private long slotOff(long slot) {
     return HEADER_BYTES + slot * SLOT_BYTES;
   }
@@ -503,26 +490,14 @@ public final class OffHeapHashMap implements AutoCloseable {
     tbl.set(LONG_BE, 24, dataEnd);
   }
 
-  /** Low 64 bits of the key's 128-bit fingerprint (FNV-1a) — also the slot index. */
-  private static long fpLo(byte[] key) {
+  /** A 64-bit FNV-1a fingerprint of the key (never 0, so it doubles as an occupied marker). */
+  private static long fingerprint(byte[] key) {
     long h = 0xcbf29ce484222325L;
     for (byte b : key) {
       h ^= (b & 0xFF);
       h *= 0x100000001b3L;
     }
-    return h;
-  }
-
-  /**
-   * High 64 bits — an independent polynomial hash, so the 128-bit pair has ~full entropy and a
-   * matching pair reliably identifies the key with no {@code .dat} comparison (#148).
-   */
-  private static long fpHi(byte[] key) {
-    long h = 1125899906842597L;
-    for (byte b : key) {
-      h = 31 * h + (b & 0xFF);
-    }
-    return h;
+    return h == 0 ? 1 : h;
   }
 
   @Override
@@ -566,22 +541,18 @@ public final class OffHeapHashMap implements AutoCloseable {
     long newMask = newCap - 1;
     for (long s = 0; s < capacity; s++) {
       long base = slotOff(s);
-      long head = tbl.get(LONG_BE, base + S_HEAD);
-      if (head == 0) {
+      long recPtr = tbl.get(LONG_BE, base + 8);
+      if (recPtr == 0) {
         continue;
       }
-      long fpHi = tbl.get(LONG_BE, base + S_FPHI);
-      long fpLo = tbl.get(LONG_BE, base + S_FPLO);
-      long chain = tbl.get(LONG_BE, base + S_CHAIN);
-      long ns = fpLo & newMask;
-      while (newTbl.get(LONG_BE, HEADER_BYTES + ns * SLOT_BYTES + S_HEAD) != 0) {
+      long fp = tbl.get(LONG_BE, base);
+      long ns = fp & newMask;
+      while (newTbl.get(LONG_BE, HEADER_BYTES + ns * SLOT_BYTES + 8) != 0) {
         ns = (ns + 1) & newMask;
       }
       long nbase = HEADER_BYTES + ns * SLOT_BYTES;
-      newTbl.set(LONG_BE, nbase + S_FPHI, fpHi);
-      newTbl.set(LONG_BE, nbase + S_FPLO, fpLo);
-      newTbl.set(LONG_BE, nbase + S_HEAD, head);
-      newTbl.set(LONG_BE, nbase + S_CHAIN, chain);
+      newTbl.set(LONG_BE, nbase, fp);
+      newTbl.set(LONG_BE, nbase + 8, recPtr);
     }
     tblArena.close(); // free the old table; the .dat (datArena) is untouched
     try {
