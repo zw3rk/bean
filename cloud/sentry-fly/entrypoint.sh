@@ -51,8 +51,14 @@ fi
 # heartbeat + an on-pressure class histogram + NMT), which log to stderr → `fly logs` (persistent).
 # NativeMemoryTracking=summary lets MemoryWatch print the off-heap breakdown on RSS pressure — the
 # only way to see a kernel-OOM (RSS > cgroup) that the heap histogram is blind to.
-JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -XX:MaxRAMPercentage=40.0 -XX:MaxMetaspaceSize=96m \
- -XX:ReservedCodeCacheSize=32m -Xss512k -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
+# Native-RSS fix (RCA 2026-06-24): MALLOC_ARENA_MAX=1 stops glibc spinning up per-thread malloc arenas
+# that inflate native RSS on this 256 MB box — free + safe, the classic glibc-in-a-small-container fix.
+export MALLOC_ARENA_MAX=1
+# Right-size to fit 256 with headroom: heap 40→30% (peak heap ~63/100 MiB, so plenty), and cap direct
+# buffers (was uncapped → ~heap default). Metaspace/code stay 96/32 until an NMT dump sizes a cut.
+JVM="-XX:+UseContainerSupport -XX:+UseSerialGC -XX:MaxRAMPercentage=30.0 -XX:MaxMetaspaceSize=96m \
+ -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=32m -Xss512k \
+ -XX:NativeMemoryTracking=summary -XX:+ExitOnOutOfMemoryError"
 
 export SENTRY_AGENT_OPTS="$JVM \
  -Dsentry.sensor.id=${SENTRY_SENSOR_ID} \
