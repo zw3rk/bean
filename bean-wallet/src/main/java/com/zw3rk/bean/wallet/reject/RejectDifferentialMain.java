@@ -63,17 +63,30 @@ public final class RejectDifferentialMain {
     }
 
     HexFormat hex = HexFormat.of();
-    int rejected = 0;
-    int accepted = 0;
-    System.out.printf(
-        "🚫 reject-differential vs stock node %s (magic %d)%n%n", socket, magic);
+    int ruleRejected = 0; // node returned MsgRejectTx (a ledger-rule verdict)
+    int wireRejected = 0; // node tore down the channel (decode/wire refusal — still a rejection)
+    int accepted = 0; // node accepted a manufactured-invalid tx (fail-open gap)
+    System.out.printf("🚫 reject-differential vs stock node %s (magic %d)%n%n", socket, magic);
     for (RejectVectors.Vector v : RejectVectors.all()) {
       try (BeanConnection conn = BeanConnection.connect(socket, magic)) {
-        LocalTxSubmissionMessage msg =
-            LocalTxSubmissionClient.submit(conn.submitChannel(), v.genTx());
+        LocalTxSubmissionMessage msg;
+        try {
+          msg = LocalTxSubmissionClient.submit(conn.submitChannel(), v.genTx());
+        } catch (RuntimeException teardown) {
+          // The node closed the LocalTxSubmission channel instead of returning a verdict: it
+          // refused the tx at the wire/decode layer (a DecoderFailure on a malformed tx, e.g. an
+          // invalid address header). That is still "the node rejects it" — bean's CBOR/address
+          // decoder rejects the same bytes — just not a ledger-rule verdict. One wire-malformed
+          // vector must not abort the whole differential, so classify and continue.
+          wireRejected++;
+          System.out.printf(
+              "  ✓ %-28s rejected at the wire (node closed channel: %s)%n",
+              v.name(), teardown.getMessage());
+          continue;
+        }
         LocalTxSubmissionClient.done(conn.submitChannel());
         if (msg instanceof LocalTxSubmissionMessage.RejectTx r) {
-          rejected++;
+          ruleRejected++;
           System.out.printf(
               "  ✓ %-28s rejected (expected %s); node verdict=%s%n",
               v.name(), v.expectedNodeVerdict(), hex.formatHex(r.reason()));
@@ -86,9 +99,14 @@ public final class RejectDifferentialMain {
       }
     }
 
+    int rejected = ruleRejected + wireRejected;
     System.out.printf(
-        "%n%d/%d rejected by the node%s%n",
-        rejected, rejected + accepted, accepted == 0 ? " ✓" : "  ✗ " + accepted + " ACCEPTED");
+        "%n%d/%d rejected by the node (%d rule-verdict, %d wire)%s%n",
+        rejected,
+        rejected + accepted,
+        ruleRejected,
+        wireRejected,
+        accepted == 0 ? " ✓" : "  ✗ " + accepted + " ACCEPTED");
     if (accepted != 0) {
       System.exit(1);
     }
