@@ -6,6 +6,34 @@ SPDX-License-Identifier: Apache-2.0
 
 # Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)
 
+## UPDATE 2026-06-24 — corrected RCA (Koios-proven); supersedes the "catch-up mark race" below
+
+A live diagnostic + Koios cross-check overturned the original hypothesis (and a wrong "σ total" premise):
+
+1. **bean's σ aggregation is CORRECT.** A controlled **fresh fold** (db/preview cleared, `freeze-diag`)
+   reproduces Preview's real ~46% active-stake drop at epoch 1337 byte-for-byte:
+   bean `mark-1336 = 1,669,149,916,092,820` = Koios `active_stake(1337) = 1,669,339,628,385,152`
+   (~0.01%); per-pool likewise (pool1397kpa7 = 11.187 M ADA vs Koios 11.183 M, 0.04%). The earlier
+   "σ wrong vs canonical 1.669 B" was a misread — **1.669 B *is* the correct post-drop total**.
+2. **Wedge cause #1 — RESUME σ desync (#157).** A *resume* (kept db/preview) seeds the ledger
+   delegation/reward state from the snapshot (epoch 1332, pre-drop) while the UTxO overlay resumes at
+   the tip, so the mid-history stake change (during epoch 1334) is never applied → σ stuck at the
+   pre-drop 3.09 B (2× high) → leadership false-rejects a canonical block (BEAN3 @ 115524522) → wedge.
+   A fresh fold is immune.
+3. **Wedge cause #2 — per-pool marginal leader-value (#158).** Even a fresh fold with the *correct* σ
+   still false-rejects two consecutive canonical epoch-1337 blocks (4411743 pool1mzgwayk @ 115598696;
+   4411744 pool1397kpa7 @ 115598723) on "leader value not below the σ threshold." Since the per-pool
+   σ *and* threshold are correct (Koios-verified), the error is in the **leader value** or the
+   **NonIntegral threshold precision** (`1−(1−f)^σ`), biting only *marginal wins*. NOT a σ/delegation bug.
+
+The σ-settled frontier (below) is correct and still wanted, but is **orthogonal** to both — it does not
+fix the resume desync or the marginal leader-value reject. Interim to keep the producer up:
+`-Dcardano.bean.peer.leadership.off` (skips the per-header leadership threshold; from-genesis omits it
+anyway) on a **fresh fold** (correct σ ⇒ the producer's own forge is correct). Full enforcement returns
+once #157 + #158 land.
+
+---
+
 ## Symptom
 
 A producer re-folding Preview from a ~5-day-old snapshot **wedged** during catch-up: the tip
