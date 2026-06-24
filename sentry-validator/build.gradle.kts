@@ -18,4 +18,6 @@ dependencies {
     implementation(project(":network-protocols")) // BlockView (era-aware block decode)
     implementation(project(":ledger-conway")) // ConwayTx / SnapshotLoader / MemPackTxOut / validators
     implementation(project(":storage")) // LsmUtxoStore / UtxoRun (off-heap, bounded UTxO)
+    implementation(project(":sentry-event")) // CborEventLog / SentryPayload (the captured feed)
+    implementation(project(":sentry-enricher")) // CoordinatorEnricher.BodyFetcher (coordinator/R2 fetch)
 }
