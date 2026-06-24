@@ -129,4 +129,29 @@ public record DijkstraTransaction(
   public Optional<List<SubTransaction>> subTransactionsDecoded() {
     return subTransactions.map(SubTransaction::decodeOrderedSet);
   }
+
+  /**
+   * The typed {@code direct_deposits} (body key 25), decoded from the preserved raw CBOR — {@link
+   * Optional#empty()} when the body carries none. A non-empty map from a 29-byte {@code
+   * reward_account} to a {@code coin}. The validator enforces the reward-account network-id check
+   * ({@code WrongNetworkInDirectDeposit}); {@code direct_deposits} is <em>not</em> a
+   * value-conservation term (confirmed against Dijkstra {@code UTxO.hs} — see {@link
+   * DirectDeposits}). Decoded on demand (the body's id is over the raw bytes, never this).
+   */
+  public Optional<DirectDeposits> directDepositsDecoded() {
+    return directDeposits.map(DirectDeposits::decode);
+  }
+
+  /**
+   * The typed {@code account_balance_intervals} (body key 26), decoded from the preserved raw CBOR
+   * — {@link Optional#empty()} when the body carries none. A non-empty map from a {@code
+   * credential} to a per-account balance bound {@code [lower, upper)}. bean enforces the interval's
+   * structural validity at decode (a well-formed 2-element interval, both bounds not nil); the
+   * balance-bound check itself is state-dependent and currently unenforced even by the reference
+   * ledger, so it is deferred (see {@link AccountBalanceIntervals} + {@link
+   * DijkstraLedgerValidator}). Decoded on demand (the body's id is over the raw bytes, never this).
+   */
+  public Optional<AccountBalanceIntervals> accountBalanceIntervalsDecoded() {
+    return accountBalanceIntervals.map(AccountBalanceIntervals::decode);
+  }
 }

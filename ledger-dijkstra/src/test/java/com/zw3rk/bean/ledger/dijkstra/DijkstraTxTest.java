@@ -320,6 +320,122 @@ final class DijkstraTxTest {
   }
 
   @Test
+  void decodesDirectDepositsTyped() {
+    // direct_deposits = {+ reward_account => coin}. The typed view exposes each entry's 29-byte
+    // reward account and coin, in wire order, and surfaces the reward-account network (low nibble
+    // of
+    // the header byte) for the Dijkstra WrongNetworkInDirectDeposit check.
+    byte[] account0 = filled(29, 0xE0); // header byte 0xE0 -> network nibble 0
+    byte[] account1 = filled(29, 0xE1); // header byte 0xE1 -> network nibble 1
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(25) // direct_deposits = { reward_account => coin }
+            .writeMapHeader(2)
+            .writeBytes(account0)
+            .writeUInt(2_000_000)
+            .writeBytes(account1)
+            .writeUInt(3_000_000)
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    assertTrue(body.directDepositsDecoded().isPresent());
+    DirectDeposits dd = body.directDepositsDecoded().get();
+    assertEquals(2, dd.entries().size());
+    assertArrayEquals(account0, dd.entries().get(0).rewardAccount());
+    assertEquals(2_000_000, dd.entries().get(0).coin());
+    assertEquals(0, dd.entries().get(0).networkId(), "header low nibble is the network");
+    assertArrayEquals(account1, dd.entries().get(1).rewardAccount());
+    assertEquals(3_000_000, dd.entries().get(1).coin());
+    assertEquals(1, dd.entries().get(1).networkId());
+    // network filter: against expected network 0, only account1 is wrong.
+    assertEquals(1, dd.wrongNetworkAccounts(0).size());
+    assertEquals(
+        0, dd.wrongNetworkAccounts(-1).size(), "network check disabled (-1) -> no offenders");
+  }
+
+  @Test
+  void decodesAccountBalanceIntervalsTyped() {
+    // account_balance_intervals = {+ credential => [lower/nil, upper/nil]}. Three interval shapes:
+    // both bounds, lower-only, upper-only. The typed view exposes each credential and its bounds.
+    byte[] credBoth = filled(28, 0x1A);
+    byte[] credLower = filled(28, 0x1B);
+    byte[] credUpper = filled(28, 0x1C);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(26) // account_balance_intervals
+            .writeMapHeader(3)
+            // [0, credBoth] -> [1_000_000, 5_000_000)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(credBoth)
+            .writeArrayHeader(2)
+            .writeUInt(1_000_000)
+            .writeUInt(5_000_000)
+            // [1, credLower] -> [2_000_000, +inf)   (upper nil)
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeBytes(credLower)
+            .writeArrayHeader(2)
+            .writeUInt(2_000_000)
+            .writeNull()
+            // [0, credUpper] -> (-inf, 9_000_000)   (lower nil)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(credUpper)
+            .writeArrayHeader(2)
+            .writeNull()
+            .writeUInt(9_000_000)
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    assertTrue(body.accountBalanceIntervalsDecoded().isPresent());
+    AccountBalanceIntervals abi = body.accountBalanceIntervalsDecoded().get();
+    assertEquals(3, abi.entries().size());
+
+    var both = abi.entries().get(0).interval();
+    assertEquals(1_000_000, both.inclusiveLowerBound().getAsLong());
+    assertEquals(5_000_000, both.exclusiveUpperBound().getAsLong());
+    assertTrue(both.contains(1_000_000), "lower bound is inclusive");
+    assertTrue(!both.contains(5_000_000), "upper bound is exclusive");
+
+    var lowerOnly = abi.entries().get(1).interval();
+    assertTrue(lowerOnly.inclusiveLowerBound().isPresent());
+    assertTrue(lowerOnly.exclusiveUpperBound().isEmpty());
+
+    var upperOnly = abi.entries().get(2).interval();
+    assertTrue(upperOnly.inclusiveLowerBound().isEmpty());
+    assertTrue(upperOnly.exclusiveUpperBound().isPresent());
+  }
+
+  @Test
+  void rejectsAccountBalanceIntervalWithBothBoundsNil() {
+    // account_balance_interval = [lower/nil, upper/nil] with the upstream invariant "Both interval
+    // bounds cannot be nil." (Dijkstra Scripts.hs DecCBOR). A [nil, nil] interval is malformed.
+    byte[] cred = filled(28, 0x1A);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(26)
+            .writeMapHeader(1)
+            .writeArrayHeader(2) // credential
+            .writeUInt(0)
+            .writeBytes(cred)
+            .writeArrayHeader(2) // [nil, nil] — FORBIDDEN
+            .writeNull()
+            .writeNull()
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    // preserved raw fine; the typed decode is where the both-nil invariant is enforced.
+    assertThrows(IllegalStateException.class, body::accountBalanceIntervalsDecoded);
+  }
+
+  @Test
   void rejectsCertificateTagZero() {
     // Dijkstra removed the deposit-free stake_registration (tag 0). Conway ACCEPTS it; the Dijkstra
     // decode must reject it (the era delta) so bean never admits a tx the Dijkstra network rejects.
