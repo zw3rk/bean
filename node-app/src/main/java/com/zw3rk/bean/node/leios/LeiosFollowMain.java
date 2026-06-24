@@ -275,10 +275,10 @@ public final class LeiosFollowMain {
           try {
             DijkstraBlock rb = DijkstraBlock.decode(raw);
             System.out.printf(
-                "      ⊢ body: %d tx(s), announcesEb=%s certifiesEb=%s bodyHash=%s%n",
+                "      ⊢ body: %d tx(s), leiosCert=%s perasCert=%s bodyHash=%s%n",
                 rb.transactionCount(),
-                rb.announcesEb(),
-                rb.carriesCertificate(),
+                rb.carriesLeiosCert(),
+                rb.carriesPerasCert(),
                 rb.bodyHashValid() ? "ok" : "MISMATCH");
           } catch (RuntimeException badBody) {
             System.out.println("      ⚠ RB body decode failed: " + badBody.getMessage());
