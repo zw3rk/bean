@@ -141,6 +141,33 @@ final class EraTest {
   }
 
   @Test
+  void beanCanForgeConwayAndDijkstra() {
+    // T1.2 (#48): the producer can forge BOTH Conway (arm 7) and Dijkstra (arm 8, the Leios ranking
+    // block) — distinct from codecsImplemented, which (decode/validate) is still Conway-only. Every
+    // other modelled era is not forgeable.
+    for (Era e : Era.values()) {
+      assertEquals(e == Era.CONWAY || e == Era.DIJKSTRA, e.forgeImplemented(), e.displayName());
+    }
+  }
+
+  @Test
+  void highestForgeableProtocolMajorIsDijkstrasTop() {
+    // The producer-spine refuse guard derives its supported-forge ceiling from the registry, not a
+    // hard-coded constant: the highest major of any forge-implemented era — Dijkstra's 12 (NOT
+    // Conway's 11). So a Dijkstra major is a FORGE era, not a refuse era.
+    assertEquals(Era.DIJKSTRA.protocolMajorHigh(), Era.highestForgeableProtocolMajor());
+    assertEquals(12, Era.highestForgeableProtocolMajor());
+  }
+
+  @Test
+  void aDijkstraMajorIsNotARefuseMajorForForging() {
+    // The forge-vs-refuse predicate: at major 12 (Dijkstra) the producer must NOT refuse; beyond it
+    // (an era bean does not implement) it must.
+    assertTrue(12 <= Era.highestForgeableProtocolMajor(), "Dijkstra major 12 is forgeable");
+    assertFalse(13 <= Era.highestForgeableProtocolMajor(), "a post-Dijkstra major is a refuse era");
+  }
+
+  @Test
   void resolvesByTelescopeIndex() {
     assertEquals(Optional.of(Era.BYRON), Era.forTelescopeIndex(0));
     assertEquals(Optional.of(Era.SHELLEY), Era.forTelescopeIndex(1));

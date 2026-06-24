@@ -61,43 +61,47 @@ public enum Era {
    * is the {@code cardanoBlock} arm <b>0</b> with no arm 1 — the one era where {@link #blockArm}
    * equals {@link #telescopeIndex} rather than index + 1.
    */
-  BYRON("Byron", 0, 0, 0, 1, false),
+  BYRON("Byron", 0, 0, 0, 1, false, false),
 
   /**
    * Shelley — first Praos-family era (TPraos, protocol major 2). Recognised; codecs + TPraos
    * consensus deferred (M8.7).
    */
-  SHELLEY("Shelley", 1, 2, 2, 2, false),
+  SHELLEY("Shelley", 1, 2, 2, 2, false, false),
 
   /**
    * Allegra — Shelley + timelock scripts (TPraos, protocol major 3). Recognised; deferred (M8.6).
    */
-  ALLEGRA("Allegra", 2, 3, 3, 3, false),
+  ALLEGRA("Allegra", 2, 3, 3, 3, false, false),
 
   /** Mary — Allegra + multi-asset (TPraos, protocol major 4). Recognised; deferred (M8.5). */
-  MARY("Mary", 3, 4, 4, 4, false),
+  MARY("Mary", 3, 4, 4, 4, false, false),
 
   /**
    * Alonzo — Mary + Plutus V1 (still TPraos, protocol major 5–6). Recognised; codecs + Plutus V1
    * deferred (M8.4).
    */
-  ALONZO("Alonzo", 4, 5, 5, 6, false),
+  ALONZO("Alonzo", 4, 5, 5, 6, false, false),
 
   /**
    * Babbage — Alonzo + Plutus V2, and the TPraos→Praos consensus switch (protocol major 7–8).
    * Recognised; codecs + Plutus V2 deferred (M8.3). Its Praos header reuses bean's existing
    * validator.
    */
-  BABBAGE("Babbage", 5, 6, 7, 8, false),
+  BABBAGE("Babbage", 5, 6, 7, 8, false, false),
 
-  /** Conway — the current mainnet era; fully implemented. */
-  CONWAY("Conway", 6, 7, 9, 11, true),
+  /** Conway — the current mainnet era; fully implemented (decode/validate <em>and</em> forge). */
+  CONWAY("Conway", 6, 7, 9, 11, true, true),
 
   /**
-   * Dijkstra — the next era (protocol major 12). Wire identity is known and frozen; block/tx codecs
-   * are pending the ledger CDDL freeze, so {@link #codecsImplemented} is {@code false}.
+   * Dijkstra — the next era (protocol major 12). Wire identity is known and frozen; full block/tx
+   * <em>decode</em> codecs are pending the ledger CDDL freeze, so {@link #codecsImplemented} is
+   * {@code false}. The producer can nevertheless <b>forge</b> the arm-8 Leios ranking block (a
+   * Praos header + the four Conway body segments + two {@code StrictMaybe}-null leios/peras cert
+   * segments), so {@link #forgeImplemented} is {@code true} — this is what lets the block-producer
+   * keep forging across the Conway→Dijkstra hard fork rather than refusing (T1.1/T1.2).
    */
-  DIJKSTRA("Dijkstra", 7, 8, 12, 12, false);
+  DIJKSTRA("Dijkstra", 7, 8, 12, 12, false, true);
 
   private final String displayName;
   private final int telescopeIndex;
@@ -105,6 +109,7 @@ public enum Era {
   private final int protocolMajorLow;
   private final int protocolMajorHigh;
   private final boolean codecsImplemented;
+  private final boolean forgeImplemented;
 
   Era(
       String displayName,
@@ -112,13 +117,15 @@ public enum Era {
       int blockArm,
       int protocolMajorLow,
       int protocolMajorHigh,
-      boolean codecsImplemented) {
+      boolean codecsImplemented,
+      boolean forgeImplemented) {
     this.displayName = displayName;
     this.telescopeIndex = telescopeIndex;
     this.blockArm = blockArm;
     this.protocolMajorLow = protocolMajorLow;
     this.protocolMajorHigh = protocolMajorHigh;
     this.codecsImplemented = codecsImplemented;
+    this.forgeImplemented = forgeImplemented;
   }
 
   /** Human-readable era name (e.g. for log/error messages and the N2C era surface). */
@@ -152,6 +159,34 @@ public enum Era {
   /** Whether this node implements this era's codecs + validation (Conway yes; Dijkstra not yet). */
   public boolean codecsImplemented() {
     return codecsImplemented;
+  }
+
+  /**
+   * Whether the block producer can <b>forge</b> a valid block for this era. This is a separate
+   * capability from {@link #codecsImplemented} (decode/validate): bean forges both Conway (arm 7)
+   * and the Dijkstra arm-8 Leios ranking block, while full Dijkstra <em>decode</em> awaits the CDDL
+   * freeze. The producer-spine hard-fork refuse gate uses this (via {@link
+   * #highestForgeableProtocolMajor}) to keep forging across the Conway→Dijkstra fork instead of
+   * treating a Dijkstra major as "bean too old".
+   */
+  public boolean forgeImplemented() {
+    return forgeImplemented;
+  }
+
+  /**
+   * The highest protocol major any forge-implemented era serves — the producer-spine refuse
+   * ceiling. Derived from the registry ({@link #forgeImplemented}), so it tracks new forgeable eras
+   * automatically: today Dijkstra's {@link #protocolMajorHigh} (12). An enacted major above this is
+   * a genuine "bean too old to forge" condition; at or below it, the era is forgeable.
+   */
+  public static int highestForgeableProtocolMajor() {
+    int max = -1;
+    for (Era e : values()) {
+      if (e.forgeImplemented && e.protocolMajorHigh > max) {
+        max = e.protocolMajorHigh;
+      }
+    }
+    return max;
   }
 
   /** The era enacted at the given protocol major version, if any era's window covers it. */
