@@ -67,6 +67,16 @@ public final class IngestMain {
               props.getProperty("clickhouse.user", ""),
               props.getProperty("clickhouse.password", "")));
     }
+    // When chainhub.url (+chainhub.token) is set, a ChainHubPushSink best-effort PUSHES each
+    // block_header_seen sighting into the live-chain streaming hub (ADR-0026 §B-v3) — the
+    // sub-second latency path. It is fire-and-forget and swallows all errors, so it never blocks or
+    // disturbs ingestion; the hub's periodic ClickHouse poll reconciles the true aggregate.
+    String chainhubUrl = props.getProperty("chainhub.url", "").trim();
+    String chainhubToken = props.getProperty("chainhub.token", "").trim();
+    boolean chainhubOn = !chainhubUrl.isEmpty() && !chainhubToken.isEmpty();
+    if (chainhubOn) {
+      sinks.add(new ChainHubPushSink(chainhubUrl, chainhubToken));
+    }
     MetadataSink metadata = new CompositeMetadataSink(sinks.toArray(new MetadataSink[0]));
     IngestServer server =
         new IngestServer(config, new LocalFsObjectStore(config.objectRoot()), metadata);
@@ -80,12 +90,13 @@ public final class IngestMain {
                 }));
     server.start();
     System.err.printf(
-        "📥 bean-sentry-ingest up on %s:%d (data=%s, auth=%s, clickhouse=%s)%n",
+        "📥 bean-sentry-ingest up on %s:%d (data=%s, auth=%s, clickhouse=%s, chainhub=%s)%n",
         config.host(),
         server.port(),
         config.dataDir(),
         config.authToken().isEmpty() ? "open" : "bearer-token",
-        clickhouseUrl.isEmpty() ? "off" : "on");
+        clickhouseUrl.isEmpty() ? "off" : "on",
+        chainhubOn ? "on" : "off");
     shutdown.await();
   }
 
