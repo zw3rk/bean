@@ -258,6 +258,68 @@ final class DijkstraTxTest {
   }
 
   @Test
+  void decodesGuardsAsKeyHashSet() {
+    // guards = nonempty_set<addr_keyhash>: a set of bare 28-byte key-hashes. Each is a KEY-HASH
+    // credential (a required vkey witness, per Dijkstra reqSignerHashesTxBodyG). The typed view
+    // (DijkstraGuards) normalises it to a list of key-hash Credentials in wire order.
+    byte[] kh1 = filled(28, 0x11);
+    byte[] kh2 = filled(28, 0x22);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(14) // guards = nonempty_set<addr_keyhash>
+            .writeTag(258)
+            .writeArrayHeader(2)
+            .writeBytes(kh1)
+            .writeBytes(kh2)
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    assertTrue(body.guardsDecoded().isPresent());
+    DijkstraGuards guards = body.guardsDecoded().get();
+    assertEquals(2, guards.keyHashes().size(), "two key-hash guards");
+    assertEquals(0, guards.scriptHashes().size(), "no script-hash guards in the keyhash-set form");
+    assertArrayEquals(kh1, guards.keyHashes().get(0));
+    assertArrayEquals(kh2, guards.keyHashes().get(1));
+  }
+
+  @Test
+  void decodesGuardsAsCredentialOrderedSet() {
+    // guards = nonempty_oset<credential>: [type, hash] pairs, mixing key-hash (type 0) and
+    // script-hash (type 1) credentials. A key-hash guard is a required vkey witness; a script-hash
+    // guard is a guarding-script need. The typed view partitions them.
+    byte[] keyCred = filled(28, 0x33);
+    byte[] scriptCred = filled(28, 0x44);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(2)
+            .writeUInt(170_000) // fee
+            .writeUInt(14) // guards = nonempty_oset<credential>
+            .writeTag(258)
+            .writeArrayHeader(2)
+            .writeArrayHeader(2) // [0, addr_keyhash]
+            .writeUInt(0)
+            .writeBytes(keyCred)
+            .writeArrayHeader(2) // [1, script_hash]
+            .writeUInt(1)
+            .writeBytes(scriptCred)
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    assertTrue(body.guardsDecoded().isPresent());
+    DijkstraGuards guards = body.guardsDecoded().get();
+    assertEquals(1, guards.keyHashes().size(), "one key-hash guard");
+    assertEquals(1, guards.scriptHashes().size(), "one script-hash guard");
+    assertArrayEquals(keyCred, guards.keyHashes().get(0));
+    assertArrayEquals(scriptCred, guards.scriptHashes().get(0));
+  }
+
+  @Test
   void rejectsCertificateTagZero() {
     // Dijkstra removed the deposit-free stake_registration (tag 0). Conway ACCEPTS it; the Dijkstra
     // decode must reject it (the era delta) so bean never admits a tx the Dijkstra network rejects.

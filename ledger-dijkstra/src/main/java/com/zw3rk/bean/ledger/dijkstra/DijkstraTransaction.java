@@ -95,4 +95,15 @@ public record DijkstraTransaction(
   public long withdrawals() {
     return conway.withdrawals();
   }
+
+  /**
+   * The typed {@code guards} (body key 14), decoded from the preserved raw CBOR — {@link
+   * Optional#empty()} when the body carries no guards. The raw form ({@link #guards()}) is retained
+   * verbatim for re-emission and hashing; this is the structured view the validator consumes to map
+   * each guard credential to its witness obligation (key-hash → vkey witness, script-hash →
+   * guarding-script need). Decoded on demand (the body's id is over the raw bytes, never this).
+   */
+  public Optional<DijkstraGuards> guardsDecoded() {
+    return guards.map(DijkstraGuards::decode);
+  }
 }

@@ -24,6 +24,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -227,6 +228,176 @@ final class DijkstraLedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(inputTxId, 0);
     Map<Transaction.Input, UtxoEntry> utxo =
         utxoWith(spent, new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY)); // 170_000 short
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertThrows(
+        ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  // ---- guards (body key 14) — Dijkstra increment 2 --------------------------
+
+  /**
+   * A Conway-shaped body {0: set[input], 1: [output], 2: fee} plus a key-14 {@code guards} value
+   * (the verbatim guards CBOR, e.g. a {@code nonempty_set<addr_keyhash>} or {@code
+   * nonempty_oset<credential>}). Keys stay in ascending order (0,1,2,14) as the wire requires.
+   */
+  private static byte[] bodyWithGuards(
+      byte[] inputTxId, long index, byte[] address, long coin, long fee, byte[] guardsValueCbor) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0) // inputs
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2) // fee
+        .writeUInt(fee)
+        .writeUInt(14) // guards
+        .writeEncoded(guardsValueCbor)
+        .toByteArray();
+  }
+
+  /** A guards value = nonempty_set<addr_keyhash> with the one given key-hash. */
+  private static byte[] keyHashGuards(byte[] keyHash) {
+    return new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(keyHash).toByteArray();
+  }
+
+  /** A guards value = nonempty_oset<credential> with the one given script-hash credential. */
+  private static byte[] scriptCredGuards(byte[] scriptHash) {
+    return new CborWriter()
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2) // credential = [1, script_hash]
+        .writeUInt(1)
+        .writeBytes(scriptHash)
+        .toByteArray();
+  }
+
+  /** A witness set carrying one vkey witness AND one native_script {0: [...], 1: [...]}. */
+  private static byte[] vkeyAndNativeScriptWitnessSet(
+      byte[] vkey, byte[] bodyId, byte[] nativeScriptCbor) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0) // vkey witnesses
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(vkey)
+        .writeBytes(Ed25519.sign(SEED, bodyId))
+        .writeUInt(1) // native_scripts
+        .writeArrayHeader(1)
+        .writeEncoded(nativeScriptCbor)
+        .toByteArray();
+  }
+
+  /** native_script script_pubkey = [0, addr_keyhash]. */
+  private static byte[] scriptPubkey(byte[] keyHash) {
+    return new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(keyHash).toByteArray();
+  }
+
+  @Test
+  void appliesGuardWhenKeyHashGuardVkeyWitnessIsPresent() {
+    // (+) A Dijkstra tx with a KEY-HASH guard (body key 14) validates when the guard's vkey witness
+    // is present — exactly like a Conway required_signer. The input is key-locked by the witness's
+    // own key hash AND the same key is declared as a guard; both obligations are met by the one
+    // witness.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] keyHash = Blake2b.hash224(vkey);
+    Credential payCred = Credential.keyHash(keyHash);
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] rawBody =
+        bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, keyHashGuards(keyHash));
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void rejectsKeyHashGuardWhenItsRequiredSignatureIsMissing() {
+    // (-) A KEY-HASH guard declares a DIFFERENT key than the one that witnesses the tx. The input is
+    // key-locked by the witness key (so the input obligation is met), but the guard's own required
+    // signature is absent -> UTXOW completeness fails (missing required vkey witness).
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] otherGuardKeyHash = filled(28, 0x77); // a guard whose key never signs
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] rawBody =
+        bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, keyHashGuards(otherGuardKeyHash));
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertThrows(
+        ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void appliesScriptHashGuardSatisfiedByNativeScriptInWitnessSet() {
+    // (+) A SCRIPT-HASH guard names a native script's hash. The native script (a script_pubkey over
+    // the witness key) is provided in the witness set and is satisfied by the present signer, so the
+    // guarding-script obligation is met (cardano-ledger GuardingPurpose). The spent input is
+    // key-locked by the same witness key (so the input obligation is independently met).
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] keyHash = Blake2b.hash224(vkey);
+    Credential payCred = Credential.keyHash(keyHash);
+    byte[] nativeScript = scriptPubkey(keyHash); // satisfied iff this key signs
+    byte[] scriptHash = NativeScript.hashOf(nativeScript);
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] rawBody =
+        bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, scriptCredGuards(scriptHash));
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyAndNativeScriptWitnessSet(vkey, bodyId, nativeScript));
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void rejectsScriptHashGuardWhenNativeScriptUnsatisfied() {
+    // (-) A SCRIPT-HASH guard names a native script (script_pubkey over a key that is NOT the
+    // witness key). The script is provided but cannot be satisfied — its required signer never signs
+    // -> the guarding native script is unsatisfied (UTXOW). The spent input is key-locked by the
+    // witness key so the input obligation alone is met; the guard is the sole reason for rejection.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] keyHash = Blake2b.hash224(vkey);
+    Credential payCred = Credential.keyHash(keyHash);
+    byte[] unsignedKeyHash = filled(28, 0x66); // the script needs THIS key, which never signs
+    byte[] nativeScript = scriptPubkey(unsignedKeyHash);
+    byte[] scriptHash = NativeScript.hashOf(nativeScript);
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] rawBody =
+        bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, scriptCredGuards(scriptHash));
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyAndNativeScriptWitnessSet(vkey, bodyId, nativeScript));
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
 
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
     assertThrows(
