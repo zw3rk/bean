@@ -602,6 +602,61 @@ public final class FullNodeMain {
       LedgerStateTracker ledgerStateTracker =
           buildLedgerStateTracker(snapshotStateBytes, snapshotUtxo, network, target.magic());
 
+      // #159 σ-exactness diagnostic (-Dcardano.bean.stake.check=true): every 60s, diff the live
+      // incremental per-credential UTxO stake against a fresh UTxO re-scan and log any divergence —
+      // the σ residual that false-rejects razor-thin marginal leadership blocks (#158). Read-only
+      // (a defensive copy under the fold monitor), off by default, never touches the forge path.
+      if (ledgerStateTracker != null
+          && snapshotUtxo != null
+          && Boolean.getBoolean("cardano.bean.stake.check")) {
+        final LedgerStateTracker lstForCheck = ledgerStateTracker;
+        final LiveUtxo utxoForCheck = snapshotUtxo;
+        Thread.ofVirtual()
+            .name("stake-consistency-check")
+            .start(
+                () -> {
+                  while (!Thread.currentThread().isInterrupted()) {
+                    try {
+                      Thread.sleep(java.time.Duration.ofSeconds(60));
+                      var result =
+                          StakeConsistencyCheck.check(
+                              utxoForCheck, lstForCheck.incrementalStakeByCredential());
+                      long epoch = lstForCheck.currentEpoch();
+                      if (result.exact()) {
+                        System.out.printf(
+                            "[stake-check] epoch %d: σ UTxO-stake EXACT (incremental == UTxO"
+                                + " re-scan)%n",
+                            epoch);
+                      } else {
+                        String top =
+                            result.divergences().stream()
+                                .sorted(
+                                    (a, b) ->
+                                        Long.compare(Math.abs(b.delta()), Math.abs(a.delta())))
+                                .limit(8)
+                                .map(d -> d.credential() + " Δ=" + d.delta())
+                                .collect(java.util.stream.Collectors.joining(", "));
+                        System.out.printf(
+                            "[stake-check] epoch %d: σ UTxO-stake DRIFT netDelta=%d absDelta=%d"
+                                + " over %d credential(s); top: %s%n",
+                            epoch,
+                            result.netDelta(),
+                            result.absDelta(),
+                            result.divergences().size(),
+                            top);
+                      }
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    } catch (RuntimeException e) {
+                      System.err.println("[stake-check] error: " + e);
+                    }
+                  }
+                });
+        System.out.println(
+            "🔬 σ-exactness check armed (-Dcardano.bean.stake.check): incremental stake vs UTxO"
+                + " re-scan every 60s");
+      }
+
       // P2P (--ledger-peers): curate the multi-peer follow set from the governor's sources — the
       // --peers roots plus stake-weighted, DNS-resolved ledger-pool relays. The governor selects;
       // the multi-peer follower connects. The selection is wrapped in a supplier so the follow

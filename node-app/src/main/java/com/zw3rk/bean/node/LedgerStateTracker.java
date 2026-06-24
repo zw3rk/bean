@@ -210,6 +210,17 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   }
 
   /**
+   * #159 — a consistent snapshot of the live incremental per-credential UTxO stake (a defensive
+   * copy taken under the fold monitor, so a concurrent {@code applyBlock} cannot mutate it
+   * mid-read). {@code StakeConsistencyCheck} diffs it against a fresh UTxO re-scan to find
+   * σ-maintenance drift.
+   */
+  public synchronized java.util.Map<com.zw3rk.bean.ledger.conway.Credential, Long>
+      incrementalStakeByCredential() {
+    return new java.util.HashMap<>(ledgerState.incrementalStakeByCredential());
+  }
+
+  /**
    * #149 data-flow frontier: the highest epoch whose leadership σ is settled + immutable.
    *
    * <p>{@code poolDistributionForEpoch} serves the {@code set} for {@code current} and the {@code
