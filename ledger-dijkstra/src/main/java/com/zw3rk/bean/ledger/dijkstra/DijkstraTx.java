@@ -48,11 +48,15 @@ public final class DijkstraTx {
   private DijkstraTx() {}
 
   // Dijkstra-specific transaction_body keys (absent from / re-purposed vs Conway). Conway's strict
-  // body decoder rejects 23/25/26 as unknown and reads 14 as `required_signers`; this decoder owns
-  // them and hands Conway only the keys it shares (0-22 minus 14).
+  // body decoder rejects 23/24/25/26 as unknown and reads 14 as `required_signers`; this decoder
+  // owns them and hands Conway only the keys it shares (0-22 minus 14). Key 24
+  // (required_top_level_guards) appears only in a sub_transaction_body; it is preserved here so the
+  // same decode serves both the top-level body and a sub-tx body.
   private static final int KEY_GUARDS =
       14; // nonempty_set<addr_keyhash> / nonempty_oset<credential>
   private static final int KEY_SUB_TRANSACTIONS = 23; // nonempty_oset<sub_transaction>
+  private static final int KEY_REQUIRED_TOP_LEVEL_GUARDS =
+      24; // { + credential => plutus_data/nil } — sub_transaction_body only
   private static final int KEY_DIRECT_DEPOSITS = 25; // { + reward_account => coin }
   private static final int KEY_ACCOUNT_BALANCE_INTERVALS = 26; // { + credential => interval }
   private static final int KEY_CERTIFICATES = 4; // certificates — tags 0/1 removed in Dijkstra
@@ -148,6 +152,7 @@ public final class DijkstraTx {
     CborWriter conwayBody = new CborWriter();
     Optional<byte[]> guards = Optional.empty();
     Optional<byte[]> subTransactions = Optional.empty();
+    Optional<byte[]> requiredTopLevelGuards = Optional.empty();
     Optional<byte[]> directDeposits = Optional.empty();
     Optional<byte[]> accountBalanceIntervals = Optional.empty();
 
@@ -164,6 +169,8 @@ public final class DijkstraTx {
       switch (key) {
         case KEY_GUARDS -> guards = Optional.of(bytes(r.readRawItem()));
         case KEY_SUB_TRANSACTIONS -> subTransactions = Optional.of(bytes(r.readRawItem()));
+        case KEY_REQUIRED_TOP_LEVEL_GUARDS ->
+            requiredTopLevelGuards = Optional.of(bytes(r.readRawItem()));
         case KEY_DIRECT_DEPOSITS -> directDeposits = Optional.of(bytes(r.readRawItem()));
         case KEY_ACCOUNT_BALANCE_INTERVALS ->
             accountBalanceIntervals = Optional.of(bytes(r.readRawItem()));
@@ -190,7 +197,13 @@ public final class DijkstraTx {
     Transaction conway = ConwayTx.decodeBody(conwayBody.toByteArray());
 
     return new DijkstraTransaction(
-        txId, conway, guards, subTransactions, directDeposits, accountBalanceIntervals);
+        txId,
+        conway,
+        guards,
+        subTransactions,
+        requiredTopLevelGuards,
+        directDeposits,
+        accountBalanceIntervals);
   }
 
   /**
