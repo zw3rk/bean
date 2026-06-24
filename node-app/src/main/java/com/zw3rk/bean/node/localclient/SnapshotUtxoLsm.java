@@ -301,10 +301,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     BlockView block = BlockView.decode(rawBlock);
-    if (!block.isConway()) {
-      return; // we follow only the Conway tip; nothing to apply
+    if (block.isConway()) {
+      apply(point, ConwayBlockBody.decode(block.bodySegments()));
+    } else if (block.isDijkstra()) {
+      // Dijkstra arm-8 ranking block: the first four segregated-witness segments are the
+      // Conway-shaped body (tx_bodies, tx_witness_sets, auxiliary_data, invalid_transactions);
+      // segments 4/5 are the leios_cert/peras_cert and carry no UTxO. Applying only Conway here
+      // (the prior behaviour) left the overlay empty on a Dijkstra net (e.g. magic-164), so query
+      // utxo served nothing — mirror CardanoBlockDecode and fold the Conway-shaped prefix.
+      apply(point, ConwayBlockBody.decode(block.bodySegments().subList(0, 4)));
     }
-    apply(point, ConwayBlockBody.decode(block.bodySegments()));
+    // else: pre-Conway / unknown era — nothing to apply.
   }
 
   /**
