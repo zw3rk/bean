@@ -89,6 +89,25 @@ settled ImmutableDB + injected duplicates) covers HE-A4's accept-side gate offli
 the enforce-flip runbook makes the synthetic soak the first-class gate
 ([lode/runbooks/enforcement-flips.md](lode/runbooks/enforcement-flips.md) §0.1).
 
+## Synthetic ground truth — don't default to an external oracle
+
+The same instinct applies to **correctness tests**, not just soaks: before standing up an
+external oracle (a stock **cardano-node**, a Koios query, a live cross-check) to validate
+a computation, ask whether a **synthetic scenario where we already know the answer** is
+good enough. Construct controlled inputs whose expected output is **hand-computable** (or
+trivially derivable), drive them through the **production** code path, and assert equality.
+It is deterministic, CI-able, has no network/infra dependency, isolates the unit under test,
+and lets you **inject the exact edge cases** a real-chain divergence would come from — so a
+bug surfaces as a local assertion failure, not a 0.01% delta against an oracle you then have
+to bisect. Reserve the external oracle for the genuinely non-synthesizable residue (real
+byte formats, real consensus history, a whole-system equivalence gate). Example:
+`SyntheticSigmaExactnessTest` (ledger-conway) defines each credential's UTxO stake, reward
+and delegation, so the per-pool σ is known by construction, drives bean's real σ pipeline
+(`applyTransaction`/`applyStakeCerts`/`seedRewards`/`tickEpoch` → `poolDistributionForEpoch`),
+and pinned a live σ residual to the reward half **without** a cardano-node — where the live
+Koios/oracle comparison only gave an ambiguous aggregate delta. Prefer this; cite the oracle
+only when the synthetic ground truth genuinely cannot capture the behaviour.
+
 ## Crypto policy (rule 10) — LOCKED
 
 We **never** implement a cryptographic primitive. Allowed sources only:
