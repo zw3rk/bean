@@ -52,10 +52,9 @@ import java.util.function.Supplier;
  * responders.
  *
  * <p>Runs the per-slot loop on a dedicated platform thread (#65, for precise slot-boundary wakeups)
- * until {@code running} turns false. The forge writes
- * to the same {@code ChainDb} the follow loop appends to ({@link ForgeLoop#forgeSlot} is
- * synchronized + {@code ChainDb.addBlock} links on the tip); on a sole-producer devnet the follow
- * adds nothing concurrently, so there is no contention.
+ * until {@code running} turns false. The forge writes to the same {@code ChainDb} the follow loop
+ * appends to ({@link ForgeLoop#forgeSlot} is synchronized + {@code ChainDb.addBlock} links on the
+ * tip); on a sole-producer devnet the follow adds nothing concurrently, so there is no contention.
  */
 public final class ProducerService {
 
@@ -174,6 +173,7 @@ public final class ProducerService {
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
       BooleanSupplier mayForge,
+      java.util.function.LongPredicate forgeableGate,
       boolean spinToBoundary,
       long spinPreBoundaryMillis,
       com.zw3rk.bean.node.LatencyStats latency,
@@ -190,6 +190,12 @@ public final class ProducerService {
             maxKesEvolutions,
             protocolMajor,
             BlockForge.BEAN_PROTOCOL_MINOR);
+    // #137: install the leader-only forgeable gate (the event-driven late-spin) on this pool's
+    // loop. Consulted inside forgeSlot AFTER leadership, so it runs only on slots bean leads — the
+    // one point with that knowledge. null ⇒ veto OFF ⇒ the loop's default always-true gate.
+    if (forgeableGate != null) {
+      loop.setForgeableGate(forgeableGate);
+    }
     ForgeService service = new ForgeService(loop, slotClock, pendingTxs);
     // σ-lookup telemetry (perf D9): wrap the caller's sigmaForEpoch to record its own duration, so
     // the producer can attribute the upstream (pre-forgeSlot) part of produce() — the σ lookup
@@ -219,8 +225,10 @@ public final class ProducerService {
     String poolId = HexFormat.of().formatHex(keys.coldVerificationKey());
     // #73: warm the KES key OFF the forge path. A fresh key is generated at the opcert's period on
     // every start; the first forge would otherwise evolve it forward to the current period — the
-    // one-time ~30 ms `kes` catch-up seen on a just-restarted node. Pre-pay it on a background thread
-    // (warmKesKey is synchronized with forgeSlot, so a concurrent leadership check just waits it out).
+    // one-time ~30 ms `kes` catch-up seen on a just-restarted node. Pre-pay it on a background
+    // thread
+    // (warmKesKey is synchronized with forgeSlot, so a concurrent leadership check just waits it
+    // out).
     Thread.ofVirtual()
         .name("kes-warmup-" + poolId.substring(0, Math.min(8, poolId.length())))
         .start(
@@ -365,8 +373,7 @@ public final class ProducerService {
                           }
                         }
                       } else {
-                        long sleepMs =
-                            Math.max(1, Duration.between(now, nextBoundary).toMillis());
+                        long sleepMs = Math.max(1, Duration.between(now, nextBoundary).toMillis());
                         Thread.sleep(sleepMs);
                       }
                     } catch (InterruptedException e) {

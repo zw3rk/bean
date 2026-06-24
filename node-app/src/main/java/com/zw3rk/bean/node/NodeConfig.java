@@ -47,7 +47,36 @@ public record NodeConfig(
     boolean forgeSpinToBoundary,
     long forgeSpinPreBoundaryMillis,
     String historyRetention,
-    String immutableChunk) {
+    String immutableChunk,
+    ForgeVetoMode forgeVetoMode,
+    long forgeMaxSlotsBehind,
+    long forgeLateSpinMillis) {
+
+  /**
+   * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
+   * stale-tip gate (default, no behaviour change); MONITOR = the event-driven gate computes + logs
+   * its FORGE/SKIP decision each led slot but forges anyway (the de-risk, data-gathering deploy —
+   * never blocks); ENFORCE = the gate decides (wait briefly for a fresh tip, then forge late, else
+   * skip the born-orphan). See lode/research/consensus/event-driven-forge-veto.md.
+   */
+  public enum ForgeVetoMode {
+    OFF,
+    MONITOR,
+    ENFORCE;
+
+    static ForgeVetoMode parse(String s) {
+      if (s == null || s.isBlank()) {
+        return OFF;
+      }
+      return switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
+        case "off" -> OFF;
+        case "monitor" -> MONITOR;
+        case "enforce" -> ENFORCE;
+        default ->
+            throw new IllegalArgumentException("--forge-veto: off|monitor|enforce, got: " + s);
+      };
+    }
+  }
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
   public static NodeConfig parse(String[] args) {
@@ -146,6 +175,14 @@ public record NodeConfig(
     // null ⇒ default 512MB byte budget that also breaks at the epoch boundary (epoch-aligned
     // chunks).
     String immutableChunk = null;
+    // --forge-veto <off|monitor|enforce> + --forge-max-slots-behind <K> + --forge-late-spin-ms <W>
+    // (#137): the event-driven forge veto. K = slots behind wall-clock past which the adopted tip
+    // is a guaranteed-orphan parent; W = millis past the leader slot to wait (woken by a fresh tip)
+    // before skipping. Defaults: OFF (no behaviour change), K=45 (separates the live orphans, 62-87
+    // behind, from landings, 3-17), W=2000 (< the Δ=5s VRF-tiebreak window). See ForgeSyncGate.
+    ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO"));
+    long forgeMaxSlotsBehind = parseIntEnv(System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
+    long forgeLateSpinMillis = parseIntEnv(System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -176,6 +213,9 @@ public record NodeConfig(
             forgeSpinPreBoundaryMillis = Long.parseLong(args[++i]);
         case "--history-retention" -> historyRetention = args[++i];
         case "--immutable-chunk" -> immutableChunk = args[++i];
+        case "--forge-veto" -> forgeVetoMode = ForgeVetoMode.parse(args[++i]);
+        case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
+        case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -199,7 +239,10 @@ public record NodeConfig(
         forgeSpinToBoundary,
         forgeSpinPreBoundaryMillis,
         historyRetention,
-        immutableChunk);
+        immutableChunk,
+        forgeVetoMode,
+        forgeMaxSlotsBehind,
+        forgeLateSpinMillis);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

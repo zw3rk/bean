@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Assumptions;
@@ -107,5 +108,51 @@ final class NodeConfigTest {
     assertFalse(NodeConfig.isEnvFalse("1"));
     assertFalse(NodeConfig.isEnvFalse("true"));
     assertFalse(NodeConfig.isEnvFalse(null));
+  }
+
+  // --- #137 event-driven forge veto flags ---
+
+  @Test
+  void forgeVetoDefaultsOffWithK45AndW2000() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertEquals(
+        NodeConfig.ForgeVetoMode.OFF,
+        c.forgeVetoMode(),
+        "veto OFF by default ⇒ the legacy caughtUp/onBest gate, no behaviour change");
+    assertEquals(
+        45, c.forgeMaxSlotsBehind(), "default K separates live orphans (62-87) from lands");
+    assertEquals(2_000, c.forgeLateSpinMillis(), "default W < the Δ=5s VRF-tiebreak window");
+  }
+
+  @Test
+  void parsesTheForgeVetoFlags() {
+    NodeConfig c =
+        NodeConfig.parse(
+            new String[] {
+              "--forge-veto", "enforce",
+              "--forge-max-slots-behind", "30",
+              "--forge-late-spin-ms", "1500"
+            });
+    assertEquals(NodeConfig.ForgeVetoMode.ENFORCE, c.forgeVetoMode());
+    assertEquals(30, c.forgeMaxSlotsBehind());
+    assertEquals(1_500, c.forgeLateSpinMillis());
+  }
+
+  @Test
+  void forgeVetoModeParsesAllThreeCaseInsensitively() {
+    assertEquals(
+        NodeConfig.ForgeVetoMode.MONITOR,
+        NodeConfig.parse(new String[] {"--forge-veto", "Monitor"}).forgeVetoMode());
+    assertEquals(
+        NodeConfig.ForgeVetoMode.OFF,
+        NodeConfig.parse(new String[] {"--forge-veto", "OFF"}).forgeVetoMode());
+  }
+
+  @Test
+  void forgeVetoRejectsAnUnknownMode() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--forge-veto", "loud"}),
+        "an unknown mode fails fast rather than silently defaulting");
   }
 }

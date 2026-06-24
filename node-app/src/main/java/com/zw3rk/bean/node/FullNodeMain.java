@@ -781,6 +781,11 @@ public final class FullNodeMain {
       // from the winning per-peer validator, published here on each adoption (the single-peer path
       // instead feeds the HeaderMonitor and uses its liveEpochNonce). null ⇒ single-peer.
       LiveEpochNonce liveEpochNonce = peers.isEmpty() ? null : new LiveEpochNonce();
+      // #137 event-driven forge veto: the shared tip-event bus — the multi-peer follow publishes
+      // each adoption (T4), the producer's late-spin awaits a fresh tip on it (T5/T6). Created in
+      // main so it reaches both the producer wiring below and followMultiPeer; harmless on the
+      // pure-relay path (it publishes with no awaiter).
+      TipEvents tipEvents = new TipEvents();
       LatencyStats latency =
           new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
       if (producerMode) {
@@ -825,6 +830,11 @@ public final class FullNodeMain {
               MultiPeerFollower f = followerRef.get();
               return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
             },
+            // #137 event-driven forge veto: the shared tip bus + rollout mode + tunables K/W.
+            tipEvents,
+            cfg.forgeVetoMode(),
+            cfg.forgeMaxSlotsBehind(),
+            cfg.forgeLateSpinMillis(),
             running::get);
       }
 
@@ -1034,6 +1044,7 @@ public final class FullNodeMain {
             snapshotPoint,
             mempool, // Stage 1: diffuse our chain + mempool over every peer connection
             liveEpochNonce, // multi-peer producer η feed (null when not producing)
+            tipEvents, // #137: the follow publishes adoptions here for the producer's late-spin
             running::get,
             dynamicPeers, // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
             followerRef, // #76: holder the sticky wrapper reads servedAtMillis through
@@ -1076,6 +1087,7 @@ public final class FullNodeMain {
       Point snapshotPoint,
       Mempool mempool,
       LiveEpochNonce liveEpochNonce,
+      TipEvents tipEvents,
       java.util.function.BooleanSupplier running,
       java.util.function.Supplier<List<String>> dynamicPeers,
       java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef,
@@ -1134,6 +1146,10 @@ public final class FullNodeMain {
     if (followerRef != null) {
       followerRef.set(follower);
     }
+    // #137: publish adopted tips so the producer's event-driven late-spin (LateForgeSpinner) is
+    // woken the instant the follow recovers — and can forge late on a fresh tip rather than skip.
+    // Harmless when not producing (no awaiter). The bus is shared with ProducerWiring via main.
+    follower.setTipEvents(tipEvents);
     // Producer η feed: publish the selected chain's η to the producer after each adoption (the
     // multi-peer equivalent of NodeFollower feeding the HeaderMonitor). No-op when not producing.
     if (liveEpochNonce != null) {
