@@ -135,6 +135,40 @@ public final class LedgerHandle {
     return new LedgerHandle(rebuilt, settled);
   }
 
+  /**
+   * A handle truncated to {@code slot} (a rollback, ADR-0023 L2.3 B2): its head is the deepest
+   * volatile layer with {@code layer.slot() <= slot}, so every layer newer than {@code slot} is
+   * dropped. If {@code slot} is at or above the current head this returns {@code this} (nothing to
+   * drop); if it is below every volatile layer the result is the base handle (reads go straight to
+   * the settled backing). O(dropped layers); the dropped layers become unreferenced (GC-reclaimed).
+   * Rolling back is thus a chain walk, never a value-undo.
+   */
+  public LedgerHandle truncateTo(long slot) {
+    OverlayLayer h = head;
+    while (h != null && h.slot() > slot) {
+      h = h.parent();
+    }
+    return h == head ? this : new LedgerHandle(h, settled);
+  }
+
+  /**
+   * The net effect of all volatile layers as one map (newest-wins): every key changed in the
+   * volatile window mapped to its current {@link UtxoLookup.Present} (a live create) or {@link
+   * UtxoLookup.Tombstone} (a spend). A settled-backing enumeration overlays the volatile window
+   * with this — add the {@code Present} entries, hide the keys whose net is a {@code Tombstone}.
+   * Agrees with {@link #lookup}: {@code volatileNet().get(k)} equals walking the chain for {@code
+   * k}. O(total layer entries).
+   */
+  public Map<UtxoKey, UtxoLookup> volatileNet() {
+    Map<UtxoKey, UtxoLookup> net = new HashMap<>();
+    for (OverlayLayer l = head; l != null; l = l.parent()) {
+      for (Map.Entry<UtxoKey, UtxoLookup> e : l.diffs().entrySet()) {
+        net.putIfAbsent(e.getKey(), e.getValue()); // newest (first seen walking down) wins
+      }
+    }
+    return net;
+  }
+
   /** The number of volatile layers above the settled backing (the fork-window depth). */
   public int depth() {
     int d = 0;

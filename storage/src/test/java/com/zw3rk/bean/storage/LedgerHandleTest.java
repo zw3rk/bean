@@ -229,4 +229,55 @@ final class LedgerHandleTest {
           h, h.foldThrough(5), "nothing at or below slot 5 to settle → the same handle");
     }
   }
+
+  @Test
+  void truncateToDropsNewerLayers(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      LedgerHandle h =
+          LedgerHandle.base(s)
+              .apply(Map.of(key(3, 0), new UtxoLookup.Present(val(300))), 10)
+              .apply(Map.of(key(4, 0), new UtxoLookup.Present(val(400))), 11)
+              .apply(Map.of(key(5, 0), new UtxoLookup.Present(val(500))), 12)
+              .apply(Map.of(key(6, 0), new UtxoLookup.Present(val(600))), 13);
+
+      LedgerHandle rolled = h.truncateTo(11); // drop slots 12, 13
+      assertEquals(2, rolled.depth());
+      assertArrayEquals(val(300), rolled.get(txId(3), 0).orElseThrow());
+      assertArrayEquals(val(400), rolled.get(txId(4), 0).orElseThrow());
+      assertTrue(rolled.get(txId(5), 0).isEmpty(), "the slot-12 create is dropped");
+      assertTrue(rolled.get(txId(6), 0).isEmpty(), "the slot-13 create is dropped");
+
+      // h itself is immutable — unchanged by the rollback.
+      assertArrayEquals(val(500), h.get(txId(5), 0).orElseThrow());
+      // below every volatile layer → the base handle (reads go straight to settled).
+      assertEquals(0, h.truncateTo(5).depth());
+      assertTrue(h.truncateTo(5).get(txId(3), 0).isEmpty());
+      // at/above the head → the same handle (nothing to drop).
+      org.junit.jupiter.api.Assertions.assertSame(h, h.truncateTo(13));
+      org.junit.jupiter.api.Assertions.assertSame(h, h.truncateTo(100));
+    }
+  }
+
+  @Test
+  void volatileNetIsTheNewestWinsMergeOfAllLayers(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      LedgerHandle h =
+          LedgerHandle.base(s)
+              .apply(
+                  Map.of(
+                      key(3, 0), new UtxoLookup.Present(val(300)), key(1, 0), UtxoLookup.TOMBSTONE),
+                  10)
+              .apply(Map.of(key(4, 0), new UtxoLookup.Present(val(400))), 11)
+              .apply(Map.of(key(3, 0), UtxoLookup.TOMBSTONE), 12); // spend the slot-10 create
+
+      Map<UtxoKey, UtxoLookup> net = h.volatileNet();
+      assertEquals(UtxoLookup.TOMBSTONE, net.get(key(3, 0)), "create-then-spend nets to Tombstone");
+      assertEquals(UtxoLookup.TOMBSTONE, net.get(key(1, 0)), "the settled spend");
+      assertArrayEquals(val(400), ((UtxoLookup.Present) net.get(key(4, 0))).value());
+      assertTrue(!net.containsKey(key(9, 0)), "an untouched key is absent from the net");
+      // the net agrees with per-key lookup.
+      assertTrue(h.get(txId(3), 0).isEmpty());
+      assertArrayEquals(val(400), h.get(txId(4), 0).orElseThrow());
+    }
+  }
 }
