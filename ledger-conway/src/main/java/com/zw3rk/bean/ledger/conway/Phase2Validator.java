@@ -176,8 +176,17 @@ public final class Phase2Validator {
     // path used pparams only for the cost model, and several callers pass null.
     Optional<long[]> deployed =
         pparams == null ? Optional.empty() : pparams.costModels().forLanguage(langId);
-    if (deployed.isEmpty()) {
-      return new CostModel(limit); // no deployed model → today's variant-E default
+    // Use the DEPLOYED cost model ONLY for PlutusV3. variant-E is the PV11/V3 cost-function shape,
+    // and CostModel.fromFlatList uses it as the template — a byte-exact bijection for V3 (350↔350),
+    // but for V1/V2 it lacks the 10 legacy integer-division leaves (divide/mod/quotient/remainder),
+    // which fromFlatList then pads with maxBound. A V1/V2 script using one of those builtins would
+    // spend cpu=Long.MAX_VALUE → a FALSE "budget exhausted" → a false phase-2 reject of a valid tx,
+    // and (via the collateral path) a false phase-1 reject that HALTS an enforce follower — observed
+    // live at Preview slot 115548977 on real V2 SPEND txs. Until the V1/V2 legacy-division shape is
+    // vendored, fall back to variant-E for V1/V2 (the safe pre-A4 behaviour: not byte-exact, but
+    // finite — no maxBound). Regression: Regression_v2_costmodel_maxbound_false_exhaust.
+    if (deployed.isEmpty() || langId != CostModels.PLUTUS_V3) {
+      return new CostModel(limit); // variant-E default (V1/V2, or no deployed model)
     }
     CostModelParamOrder.PlutusLanguage order =
         CostModelParamOrder.PlutusLanguage.forId(langId)
