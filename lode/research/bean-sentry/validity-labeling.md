@@ -38,7 +38,65 @@ multi-sensor dedup regression.
    rung.
 3. **Plutus phase-2** (`Phase2Validator`) once phase-1-with-state lands.
 
-Below is the original design that this build realizes the first stage of.
+---
+
+## Detailed implementation plan — the deep dry-run validator (#74 / #75 / #76)
+
+Fork-aware double-spend (deepening #1) shipped as **#73**. What remains (#74/#75/#76) is the
+*ledger-state* validator: judge a captured tx/block with the **full** Conway rules against a **real,
+live UTxO + protocol params**, not the self-built window. Scoped here into ordered work items.
+
+### Architecture
+
+- **Host: bean-index (Box B).** It is already a validating chain-follower with a Conway ledger state;
+  it has the UTxO + pparams the dry-run needs. The sentry (Box A) has the captured txs; the coordinator
+  (R2) has their bodies. So: the **`DryRunValidator`** is a bean-index component that pulls captured
+  txs and validates them against bean-index's tip state. (Alternative — a standalone component reusing
+  `SnapshotUtxo`'s bootstrap+evolve — is the fallback if coupling to bean-index proves awkward; the ADR
+  decides.)
+- **Live UTxO + pparams (the foundation).** Bootstrap from a Mithril Conway snapshot
+  (`SnapshotLoader`/`SnapshotUtxo`), evolve by the followed **winning-chain** blocks (`BlockSink`), and
+  expose `resolve(TxIn) → TxOut` + current `ProtocolParams`. Heap-bounded / off-heap (reuse the
+  `LsmUtxoStore`/`SnapshotUtxo` work — [[utxo-lsm-engine-status]]).
+- **Captured-tx feed.** Consume the sentry's `tx_body_seen` stream (now that **#71** captures the
+  mempool), fetch each body from the coordinator `GET /v1/bodies/<net>/tx/<txid>`, decode with
+  `ConwayTx.decodeTransaction`. Idempotent, ordered.
+- **Quarantine (hard invariant).** The captured tx is validated against a **read-only** view of the
+  UTxO and **never** admitted to a mempool, provider, or the wire. A `reject` is a *signal*, never a
+  gate. Every row carries `(tip_hash, tip_slot)` because **reject means "at this tip"**, not "invalid
+  everywhere" — the same tx may accept once the UTxO catches up.
+
+### Phased work items (→ the todo list)
+
+1. **ADR + design** (host decision, live-UTxO source, feed, quarantine, at-tip semantics). [#85]
+2. **Live UTxO + pparams at the tip** — bootstrap + evolve + `resolve(TxIn)`/pparams, bounded. [#86]
+3. **Captured-tx ingestion** — `tx_body_seen` → coordinator fetch → `decodeTransaction`. [#87]
+4. **Phase-1 dry-run (UTXOW + value conservation)** — reuse `LedgerValidator`/`ValueConservation`
+   (witnesses via Ed25519, value conservation, fees, min-ada, ttl/validity-interval, required signers,
+   network id) → `accept`/`reject(reason)`. [#74]
+5. **`tx_validation_result` feed + load** — write the verdict rows (the table already exists), load to
+   ClickHouse. [#88]
+6. **Phase-2 (Plutus) dry-run** — script context + `Phase2Validator`/CEK + cost models from pparams →
+   `accept`/`reject`; over-budget = reject. [#75]
+7. **Node cross-check oracle** — regression gate: on the **settled** chain (blocks bean-index adopted =
+   valid by consensus), the dry-run must `accept` every tx; any reject on an adopted block is a
+   validator bug. Mirrors the node's from-genesis replay. [#76]
+8. **Surface** — `/v1/tx-validation` (accept/reject breakdown), an observatory panel ("captured txs a
+   correct node would reject at the tip"), and extend the #81 alerting to fire on a rejected captured
+   tx (a would-be-invalid tx a peer tried to push — the marquee adversarial finding). [#89]
+
+### Risks / open questions (for the ADR)
+
+- **Coupling to bean-index** vs a standalone validator (deployment, restart isolation, the quarantine
+  guarantee). bean-index restarts must not be gated on the dry-run, and vice-versa.
+- **Per-network state** (mainnet/preprod/preview) — three live UTxOs; memory budget on the idx box.
+- **Throughput** — validating every captured tx against the full UTxO; the UTxO resolve must be O(1)-ish
+  (LSM/mmap), not a scan.
+- **Phase-2 cost-model currency** — the cost models must track the live pparams (they change at HFs).
+
+---
+
+Below is the original design that the UTXO-rule stage realizes the first rung of.
 
 ---
 
