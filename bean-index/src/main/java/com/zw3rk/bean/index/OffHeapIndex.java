@@ -83,25 +83,40 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
    */
   public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
     long m = Math.max(1024, expectedMatches);
-    // Per-record .dat budgets are sparse ceilings (only touched pages use disk). The spend-side map
-    // (#130) keeps the create record immutable — a spend goes to {@code spentAt}, never rewriting
-    // matches — so matches is sized for create-only records (no dead-space) and spentAt for one
-    // record per spend. (Secondary multimaps still repeat their KEY per chained ref, hence 256x.)
-    this.matches = open(dir, "matches", m, m * 512);
-    this.spentAt = open(dir, "spentAt", m, m * 160);
-    this.byAddress = open(dir, "byAddress", m, m * 256);
-    this.byPaymentCred = open(dir, "byPaymentCred", m, m * 256);
-    this.byStakeCred = open(dir, "byStakeCred", m, m * 256);
-    this.byAsset = open(dir, "byAsset", m, m * 256);
-    this.byPolicy = open(dir, "byPolicy", m, m * 256);
-    this.byCreatingTx = open(dir, "byCreatingTx", m, m * 256);
-    this.bySpendingTx = open(dir, "bySpendingTx", m, m * 256);
-    this.txById = open(dir, "txById", m, m * 128);
-    this.datumByHash = open(dir, "datumByHash", m, m * 256);
-    this.scriptByHash = open(dir, "scriptByHash", m, m * 256);
-    this.metadataBySlot = open(dir, "metadataBySlot", m, m * 256);
-    this.assetSupply = open(dir, "assetSupply", m, m * 48);
-    this.assetFirstMint = open(dir, "assetFirstMint", m, m * 48);
+    // Each map's HASH TABLE is sized to ITS OWN cardinality, not the global output count `m`. The
+    // maps hold wildly different key counts — outputs (matches/spentAt) ≫ txs ≫ addresses ≫ payment
+    // creds ≫ assets ≫ stake creds / policies ≫ scripts. Sizing every table for `m` bloated the
+    // index
+    // to ~140 GB of mostly-empty, scattered table pages (only ~20 GB was real data), and since the
+    // tables are randomly probed, the from-genesis fold page-faulted on every insert (#145). The
+    // divisors below are conservative cardinality ratios — chosen so load factors stay well under 1
+    // even on mainnet's full history (under-sizing would overflow mid-fold, so headroom >
+    // tightness).
+    // Per-record .dat budgets are unchanged: sparse ceilings, only touched pages use disk. The
+    // spend-side map (#130) keeps the create record immutable — a spend goes to {@code spentAt},
+    // never rewriting matches.
+    this.matches = open(dir, "matches", slots(m, 1), m * 512); // ~every output
+    this.spentAt = open(dir, "spentAt", slots(m, 1), m * 160); // ~every output is eventually spent
+    this.byAddress = open(dir, "byAddress", slots(m, 4), m * 256); // distinct addresses
+    this.byPaymentCred = open(dir, "byPaymentCred", slots(m, 8), m * 256);
+    this.byStakeCred = open(dir, "byStakeCred", slots(m, 16), m * 256);
+    this.byAsset = open(dir, "byAsset", slots(m, 4), m * 256); // distinct native assets (NFT-heavy)
+    this.byPolicy = open(dir, "byPolicy", slots(m, 16), m * 256);
+    this.byCreatingTx = open(dir, "byCreatingTx", slots(m, 4), m * 256); // distinct txs
+    this.bySpendingTx = open(dir, "bySpendingTx", slots(m, 4), m * 256);
+    this.txById = open(dir, "txById", slots(m, 4), m * 128);
+    this.datumByHash = open(dir, "datumByHash", slots(m, 8), m * 256);
+    this.scriptByHash = open(dir, "scriptByHash", slots(m, 64), m * 256);
+    this.metadataBySlot = open(dir, "metadataBySlot", slots(m, 8), m * 256);
+    this.assetSupply = open(dir, "assetSupply", slots(m, 4), m * 48);
+    this.assetFirstMint = open(dir, "assetFirstMint", slots(m, 4), m * 48);
+  }
+
+  /**
+   * Per-map table capacity: a fraction of the global output estimate, floored so tests stay valid.
+   */
+  private static long slots(long m, long divisor) {
+    return Math.max(1024, m / divisor);
   }
 
   private OffHeapHashMap open(Path dir, String name, long cap, long data) throws IOException {

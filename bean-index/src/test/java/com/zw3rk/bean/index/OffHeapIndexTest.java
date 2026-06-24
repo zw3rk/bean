@@ -139,6 +139,50 @@ final class OffHeapIndexTest {
     }
   }
 
+  @Test
+  void mapTablesAreSizedToTheirOwnCardinalityNotTheGlobalOutputCount(@TempDir Path dir)
+      throws IOException {
+    // Regression (#145): every map used to get the global output-count capacity, so the secondary
+    // maps (a handful of keys) carried matches-sized hash tables — ~140 GB of mostly-empty,
+    // scattered
+    // table that made the from-genesis fold page-fault-bound. Each table must now scale to ITS OWN
+    // cardinality: matches/spentAt large, the secondaries proportionally far smaller.
+    long m = 1_000_000;
+    try (OffHeapIndex off = new OffHeapIndex(dir, m)) {
+      long matchesTbl = tableSize(dir, "matches");
+      assertEquals(matchesTbl, tableSize(dir, "spentAt"), "matches & spentAt both ~every output");
+      assertTrue(tableSize(dir, "byAsset") < matchesTbl / 2, "byAsset (m/4) far below matches");
+      assertTrue(tableSize(dir, "byPolicy") < matchesTbl / 8, "byPolicy (m/16) far below matches");
+      assertTrue(tableSize(dir, "scriptByHash") < matchesTbl / 32, "scriptByHash (m/64) tiny");
+      long total = 0;
+      for (String n :
+          List.of(
+              "matches",
+              "spentAt",
+              "byAddress",
+              "byPaymentCred",
+              "byStakeCred",
+              "byAsset",
+              "byPolicy",
+              "byCreatingTx",
+              "bySpendingTx",
+              "txById",
+              "datumByHash",
+              "scriptByHash",
+              "metadataBySlot",
+              "assetSupply",
+              "assetFirstMint")) {
+        total += tableSize(dir, n);
+      }
+      // The 15 tables together are now a fraction of the old uniform 15x-matches footprint.
+      assertTrue(total < 6L * matchesTbl, "total table footprint < 6x matches (was 15x): " + total);
+    }
+  }
+
+  private static long tableSize(Path dir, String map) throws IOException {
+    return java.nio.file.Files.size(dir.resolve(map).resolve("map.tbl"));
+  }
+
   // -------------------------------------------------------------------- helpers
 
   private static void apply(
