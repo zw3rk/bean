@@ -261,6 +261,55 @@ final class MultiPeerFollowerTest {
     assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
   }
 
+  /** #137 (T4): an adopted run publishes the new tip on the {@link TipEvents} bus. */
+  @Test
+  @Timeout(10)
+  void adoptionPublishesTheNewTipEvent(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir);
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+    MultiPeerFollower f = follower(db, true, peer);
+    TipEvents bus = new TipEvents();
+    f.setTipEvents(bus);
+
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    TipEvent e = bus.latest();
+    assertNotNull(e, "the adoption published a tip event");
+    assertEquals(5, e.blockNo(), "the event carries the adopted tip's block number");
+    assertEquals(500, e.slot(), "the event carries the adopted tip's slot");
+  }
+
+  /** #137 (T4): a follow that adopts nothing publishes no tip event (no spurious wakeups). */
+  @Test
+  @Timeout(10)
+  void noAdoptionPublishesNothing(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir);
+    byte[] tip = db.tip().orElseThrow().hash();
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of( // peer offers nothing past our tip ⇒ no switch ⇒ no publish
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+    MultiPeerFollower f = follower(db, true, peer);
+    TipEvents bus = new TipEvents();
+    f.setTipEvents(bus);
+
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    assertNull(bus.latest(), "no adoption ⇒ no tip event");
+  }
+
   /**
    * #88 fast peer-quality eviction wiring: a peer that falls sustainedly behind the others is
    * retired (its wanted flag cleared) by {@link MultiPeerFollower#healthTick}, while the peers

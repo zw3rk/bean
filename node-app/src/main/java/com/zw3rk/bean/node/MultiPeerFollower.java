@@ -368,6 +368,9 @@ public final class MultiPeerFollower {
   // the
   // selection monitor never races a peer thread mutating its validator.
   private volatile LiveEpochNonce liveEpochNonce; // nullable ⇒ no producer ⇒ no feed
+  // #137: the event-driven forge seam — publish each adopted tip so the producer's late-spin is
+  // woken the instant a fresh tip lands (event-driven-forge-veto.md). Nullable ⇒ no consumer.
+  private volatile TipEvents tipEvents;
   private final Map<String, EpochNonceSnapshot> nonceByPeer = new ConcurrentHashMap<>();
 
   // #76 delivery-recency: wall-clock millis of the last adopted run fetched via each peer — the
@@ -395,6 +398,16 @@ public final class MultiPeerFollower {
    */
   public void setLiveEpochNonce(LiveEpochNonce holder) {
     this.liveEpochNonce = holder;
+  }
+
+  /**
+   * #137: wire the tip-event bus. After each adopted run the new tip is published so the producer's
+   * event-driven late-spin ({@code LateForgeSpinner}) is woken the instant a fresh tip lands —
+   * letting a leader slot whose tip was momentarily stale still forge on the recovered tip rather
+   * than poll. No-op when never set (a non-producing follow). See event-driven-forge-veto.md.
+   */
+  void setTipEvents(TipEvents bus) {
+    this.tipEvents = bus;
   }
 
   /**
@@ -1080,14 +1093,22 @@ public final class MultiPeerFollower {
             liveEpochNonce.set(snap.epoch(), snap.nonce(), snap.nextNonce());
           }
         }
-        // One line per adopted run (each is a batch of up to BATCH_HEADERS blocks, seconds apart).
+        // One line per adopted run (each is a batch of up to BATCH_HEADERS blocks, seconds apart),
+        // and (#137) publish the new tip so the producer's event-driven late-spin wakes at once.
+        long adoptedRun = adopted;
         chainDb
             .tip()
             .ifPresent(
-                t ->
-                    System.out.printf(
-                        "[multipeer] adopted run via %s → tip block %d at slot %d (run #%d)%n",
-                        peer, t.blockNo(), t.slotNo(), adopted));
+                t -> {
+                  System.out.printf(
+                      "[multipeer] adopted run via %s → tip block %d at slot %d (run #%d)%n",
+                      peer, t.blockNo(), t.slotNo(), adoptedRun);
+                  if (tipEvents != null) {
+                    tipEvents.publish(
+                        new TipEvent(
+                            t.slotNo(), t.blockNo(), t.hash(), System.currentTimeMillis()));
+                  }
+                });
       }
     }
   }
