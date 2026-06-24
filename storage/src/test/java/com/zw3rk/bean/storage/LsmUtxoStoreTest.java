@@ -39,6 +39,76 @@ class LsmUtxoStoreTest {
     return id;
   }
 
+  /**
+   * An 8-byte big-endian value carrying the entry's coin (so a scan can verify value, not just
+   * key).
+   */
+  private static byte[] coinValue(long coin) {
+    byte[] v = new byte[8];
+    for (int i = 7; i >= 0; i--) {
+      v[i] = (byte) coin;
+      coin >>>= 8;
+    }
+    return v;
+  }
+
+  private static long decodeCoin(byte[] v) {
+    long c = 0;
+    for (byte b : v) {
+      c = (c << 8) | (b & 0xFF);
+    }
+    return c;
+  }
+
+  /**
+   * #156 regression: the FULL {@link LsmUtxoStore#scanLive} (which seeds the σ stake at bootstrap
+   * via {@code forEachLiveOutput}) must equal the logical live set after arbitrary
+   * put/delete/flush/ compaction — the equivalence the get()-based gate never exercised. A
+   * premature tombstone drop or a merge bug resurrects spent UTxOs (or drops live ones), so the
+   * bootstrap stake seed over/under- counts non-deterministically with the run/compaction state
+   * (the wedge: σ wrong → leadership false-rejects canonical blocks). Driven hard enough (60
+   * rounds, fanout-4) to build multiple compaction levels with tombstones at non-oldest levels —
+   * exactly where a resurrection would hide.
+   */
+  @Test
+  void scanLiveEqualsTheLiveSetAcrossFlushesAndCompactions(@TempDir Path dir) throws Exception {
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      java.util.Map<Integer, Long> ref = new java.util.HashMap<>(); // id -> coin (the live set)
+      java.util.Random rnd = new java.util.Random(42);
+      long slot = 0;
+      int created = 0;
+      for (int round = 0; round < 60; round++) {
+        for (int k = 0; k < 25; k++) {
+          int id = ++created;
+          long coin = 1_000_000L + id;
+          store.put(txId(id), 0, coinValue(coin), ++slot);
+          ref.put(id, coin);
+        }
+        java.util.List<Integer> live = new java.util.ArrayList<>(ref.keySet());
+        for (int d = 0; d < 8 && !live.isEmpty(); d++) {
+          int victim = live.remove(rnd.nextInt(live.size()));
+          store.delete(txId(victim), 0, ++slot);
+          ref.remove(victim);
+        }
+        store.flush(slot); // all entries settled (slot ≤ watermark) ⇒ a fresh run each round
+        store.compactFully();
+
+        java.util.Map<Integer, Long> scanned = new java.util.HashMap<>();
+        store.scanLive(
+            (key, value) -> {
+              long coin = decodeCoin(value);
+              int id = (int) (coin - 1_000_000L); // the value carries the id, layout-independent
+              assertNull(
+                  scanned.put(id, coin), "scanLive emitted id " + id + " twice (resurrected?)");
+            });
+        assertEquals(
+            ref,
+            scanned,
+            "round " + round + ": scanLive must equal the live set (no resurrected/dropped UTxOs)");
+      }
+    }
+  }
+
   @Test
   void mergeMemtableOverRuns(@TempDir Path dir) throws Exception {
     try (var store = LsmUtxoStore.create(dir, BPK)) {
