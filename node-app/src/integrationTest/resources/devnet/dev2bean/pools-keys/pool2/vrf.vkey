@@ -1,0 +1,5 @@
+{
+    "type": "VrfVerificationKey_PraosVRF",
+    "description": "VRF Verification Key",
+    "cborHex": "58203435c6a6ac2db371f8b4119f934f7d490be4aa790e030be15acc4cc69bac8006"
+}

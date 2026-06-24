@@ -1,0 +1,97 @@
+{
+  "activeSlotsCoeff": 0.05,
+  "epochLength": 432000,
+  "genDelegs": {
+    "77014be5e9880ba68d937cf6fa43ceb96f35eaa575243730baf8fce5": {
+      "delegate": "58a2df4778aa05c1dc9cecc690b8ffed640c68411d874969f9114202",
+      "vrf": "4b3e7178dd0b300058b4fc95149d4b29bb1cc5d30ea416f52f87c458bb67a079"
+    },
+    "7c7aa1005f567b1c82eca1d6a08fe64b4cacf42e4a8d0fd9445b2ee6": {
+      "delegate": "d68a31791598b9681c5cefc33286c4f43056977a3855b1015a36bf7c",
+      "vrf": "0c8333ae726f73a0e70610a95c6435f602ba19acb73547e7ca561ea89d13edfe"
+    },
+    "acc94a297776aec17f39875e48c9cfcda74ca85a50fea197c1889d31": {
+      "delegate": "a411aa3a38d54bf9912680932cf44e821a17309641cf7aaa939455ea",
+      "vrf": "51279ffb254afaf2b0df09b109dd432aa5861ee42edf9e122098880521f443c7"
+    }
+  },
+  "initialFunds": {
+    "00ef1f18947650137820c91f482ec7a83dfdc7cf8bdd0bb0473e2bf75da5c819cc6915b42cd2b15ccc49218552c2fb4427eaef8ca9c97833b6": 810000000000,
+    "00fa7d4456ce3a6717cf9a0c60f698a04f25d6a1e3c47b14817f001a28817f6bb07c5f87513a1d92393b0b75044999609d04fb1fb5190da72b": 810000000000,
+    "603954163513b78008862bc8ba54db72405286435f4f8d646c310f1313": 90000000000,
+    "60cc5606630cc95210f79d0cc89c14fc46b754370612bb333d06cd56dc": 90000000000
+  },
+  "maxKESEvolutions": 60,
+  "maxLovelaceSupply": 2000000000000,
+  "networkId": "Testnet",
+  "networkMagic": 42,
+  "protocolParams": {
+    "a0": 0,
+    "decentralisationParam": 0,
+    "eMax": 18,
+    "extraEntropy": {
+      "tag": "NeutralNonce"
+    },
+    "keyDeposit": 400000,
+    "maxBlockBodySize": 65536,
+    "maxBlockHeaderSize": 1100,
+    "maxTxSize": 16384,
+    "minFeeA": 1,
+    "minFeeB": 0,
+    "minPoolCost": 0,
+    "minUTxOValue": 0,
+    "nOpt": 100,
+    "poolDeposit": 0,
+    "protocolVersion": {
+      "major": 2,
+      "minor": 0
+    },
+    "rho": 0.1,
+    "tau": 0.1
+  },
+  "securityParam": 2160,
+  "slotLength": 1,
+  "slotsPerKESPeriod": 129600,
+  "staking": {
+    "pools": {
+      "201eccf9db2603bd7b0a25338e80ba7f033133f497498875dfe54b0e": {
+        "accountAddress": {
+          "credential": {
+            "keyHash": "243d05eefa32fa516c8932e47368b61943f02667141168c7f66e42a3"
+          },
+          "network": "Testnet"
+        },
+        "cost": 0,
+        "margin": 0,
+        "metadata": null,
+        "owners": [],
+        "pledge": 0,
+        "poolId": "201eccf9db2603bd7b0a25338e80ba7f033133f497498875dfe54b0e",
+        "relays": [],
+        "vrf": "65c100a2c4884a043083f7f224718143b4dbc63d327752998534e11562563857"
+      },
+      "df7ed1593862866f2356303c3d9b95a3ab2b187988f3f9b93253e3f0": {
+        "accountAddress": {
+          "credential": {
+            "keyHash": "33383e72c01cd47a4113c431e00718ac8e952d39217af64c41e93efd"
+          },
+          "network": "Testnet"
+        },
+        "cost": 0,
+        "margin": 0,
+        "metadata": null,
+        "owners": [],
+        "pledge": 0,
+        "poolId": "df7ed1593862866f2356303c3d9b95a3ab2b187988f3f9b93253e3f0",
+        "relays": [],
+        "vrf": "819f4bd20f5e477a70c414753cd48a143f258d6b504b6260ab384ba0b44ba73b"
+      }
+    },
+    "stake": {
+      "817f6bb07c5f87513a1d92393b0b75044999609d04fb1fb5190da72b": "df7ed1593862866f2356303c3d9b95a3ab2b187988f3f9b93253e3f0",
+      "a5c819cc6915b42cd2b15ccc49218552c2fb4427eaef8ca9c97833b6": "201eccf9db2603bd7b0a25338e80ba7f033133f497498875dfe54b0e"
+    }
+  },
+  "systemStart": "2026-06-24T10:01:20Z",
+  "updateQuorum": 5
+}
