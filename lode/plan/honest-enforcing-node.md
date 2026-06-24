@@ -464,19 +464,25 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       the memory-budget false-exhaust = serialiseData / context shape (`onchain-diff` budgetMismatch=0
       + `Regression_serialiseData_canonical_cbor`). *Acceptance met:* onchain-diff +
       TranslationGoldenTest + Phase2RejectCorpusTest all green on master. (deps: HE-C1, HE-C2, HE-C3)
-- [ ] **HE-C5** — the contiguous-traffic `is_valid` aggregate — **the live residue.** Two
-      synthesizable forms, both disqualified on current local data: **from-genesis is a false oracle**
-      (bean hardcodes the PV11 cost model; older-PV budget scripts falsely diverge — needs per-PV
-      cost-model loading or error-term-only restriction); **windowed** (fresh snapshot + settled
-      forward window, single current-PV model) is clean, and the reproducible harness exists
-      (`corpus-export --from-snapshot` → `bench-replay BENCH_VALIDATE=monitor`), but **no local
-      snapshot/immutable pair aligns** (bean's snapshots sit at the follow tip, ahead of any settled
-      window). *Acceptance:* 0 mismatches both directions over an aligned window. (deps: HE-C4; **XL**, infra)
-      **→ GATED: needs an aligned fresh-snapshot + settled-forward-window from a live bean follow (the residue), OR per-PV cost-model loading. Harness ready — `make corpus-export FROM_SNAPSHOT=…` then `make bench-replay … BENCH_VALIDATE=monitor`.**
-- [x] **HE-C6** — add the block-path phase-2 enforce (recompute → **reject on `is_valid`
-      mismatch**); remove the trust at `BlockValidator.java:202,220` + the `LedgerValidator`
-      apply-as-invalid decision; default-off until HE-C1..C5 green; mempool stays enforcing.
-      *Acceptance:* trust-point register (§6) loses its phase-2 entries. (deps: HE-C5, HE-D4; **M**)
+- [x] **HE-C5** — the contiguous-traffic `is_valid` aggregate — **RAN (2026-06-24, A6).** Aligned
+      window via a deep-bootstrap catch-up (bean from snapshot 115440709 > k behind tip → settles its
+      own immutable fast) → `corpus-export --from-snapshot` (aligned-bootstrap-aware) → `bench-replay
+      --validate monitor` over a **4246-block** Preview window (`correct:true`). Caught + fixed a
+      critical A4 regression first (V1/V2 maxBound cost → false budget-exhaust → enforce halt;
+      `1558d0da` + regression). Result: **0 dangerous divergences** (`VALID but is_valid=false` = 0 —
+      bean never accepts an invalid tx) + **1394 safe-direction divergence blocks** (`INVALID but
+      is_valid=true`): budget-exhausted (the mem-over-by-99 ScriptContext structural diff / V1-V2
+      cost-model precision) + error-term. *Acceptance (0 mismatches) NOT met* — the residual is the
+      B-stage ScriptContext byte-exactness + V1/V2-cost-model frontier (multi-session, needs the
+      node's ScriptContext oracle). Report: lode/reports/2026-06-24-hec5-windowed-phase2-differential.md. (deps: HE-C4)
+      **→ The gate is SAFE (0 dangerous) but OPEN (1394 safe-direction false-rejects); it gates HE-C6 default-on.**
+- [x] **HE-C6** — block-path phase-2 enforce mechanism landed (`-Dcardano.bean.phase2.enforce`,
+      recompute → reject on `is_valid` mismatch; `FullNodeMain` → `BlockValidator.setPhase2Enforce`).
+      **Decision (A6-quantified, 2026-06-24): stays DEFAULT-OFF / opt-in.** The HE-C5 windowed
+      differential shows 1394/4246 Preview blocks safe-direction-diverge (0 dangerous), so default-on
+      would halt the node on every such block. The **mempool enforces phase-2** (the safe layer — a
+      mempool reject can't fork). Gate to default-on: drive the HE-C5 residual (B-stage ScriptContext
+      byte-exactness + byte-exact V1/V2 cost model) to ~0. (deps: HE-C5, HE-D4; **M**)
 
 ### WS-E — cross-cutting (do alongside; some gate the flips)
 - [x] **HE-E1** — structured reject telemetry (verdict class, slot, txid/header-hash, peer) + a

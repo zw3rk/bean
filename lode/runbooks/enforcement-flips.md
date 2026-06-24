@@ -127,12 +127,16 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
     a from-genesis replay traverses falsely diverge. Use it ONLY restricted to error-term
     classes, or first add per-PV cost-model loading.
   - **Windowed** (a fresh snapshot + a settled forward window; single current-PV cost model) is
-    the clean form. Harness: `make corpus-export FROM_SNAPSHOT=<dir> IMMUTABLE=<store> COUNT=N
-    OUT=<corpus>` then `make bench-replay SNAPSHOT_DIR=<dir> CORPUS=<corpus> BENCH_VALIDATE=monitor`
-    and grep `⚠ block phase-2 divergence`. **Requires an aligned snapshot+immutable**
-    (`--from-snapshot` fails loudly otherwise); bean's own snapshots sit at the follow tip ahead
-    of any settled window, so an aligned pair comes only from a live bean follow that settles past
-    its snapshot — reserve that live run.
+    the clean form. Harness: `corpus-export --from-snapshot <bean-snapshot>` (aligned-bootstrap-aware)
+    then `bench-replay --validate monitor` + grep `⚠ block phase-2 divergence`. The aligned
+    snapshot+immutable comes from a **deep-bootstrap catch-up**: bootstrap a bean from a snapshot
+    `> k` behind the tip, let the catch-up settle blocks into its own immutable, then export + replay.
+  - **RAN 2026-06-24 (A6):** 4246-block Preview window, `correct:true`. **0 dangerous**
+    (`VALID but is_valid=false` = 0) but **1394 safe-direction** (`INVALID but is_valid=true`)
+    divergence blocks — budget-exhausted (mem-over-by-99 ScriptContext diff / V1-V2 cost-model
+    precision) + error-term. The gate is **SAFE but OPEN**. It first caught + fixed a critical A4
+    bug (V1/V2 maxBound cost → false exhaust → enforce halt; `1558d0da`). Report:
+    `lode/reports/2026-06-24-hec5-windowed-phase2-differential.md`.
 - **Block-path enforce (HE-C6) — OPT-IN, gated on C5.** `-Dcardano.bean.phase2.enforce`
   (default-off; `FullNodeMain` → `BlockValidator.setPhase2Enforce`) makes a recompute-vs-`is_valid`
   disagreement reject the block. It stays **default-off** — unlike header/phase-1 (default-on,
