@@ -595,21 +595,30 @@ final class DijkstraLedgerValidatorTest {
   }
 
   @Test
-  void goldenSubTransactionsAreNoLongerTheDeferralReason() {
-    // The upstream golden carries sub_transactions (key 23). Before increment 3 the validator
-    // rejected it for the sub_transactions assert-absent; now sub_transactions is validated (with
-    // aggregation), so the golden is no longer deferred FOR THAT REASON. The golden's witness set
-    // still carries a Dijkstra guarding redeemer (a phase-2 novelty) AND its sub-tx body carries
-    // direct_deposits/account_balance_intervals (keys 25/26, still deferred) — so the golden is
-    // deferred for one of THOSE, never for sub_transactions. This pins that the lift is real.
+  void goldenSubTransactionsAndDepositsAreNoLongerTheDeferralReason() {
+    // The upstream golden carries sub_transactions (key 23), direct_deposits (key 25) and
+    // account_balance_intervals (key 26, at both the top level and inside its sub-tx). Increment 3
+    // lifted the sub_transactions assert-absent; increment 4 lifts the 25/26 ones (decoded + the
+    // enforceable checks applied). So NONE of 23/25/26 is the deferral reason any more. The
+    // golden's
+    // witness set still carries a Dijkstra guarding redeemer (redeemer_tag 6) — a phase-2/M5
+    // witness
+    // novelty the reused Conway decoder cannot type — so the golden is deferred for THAT, never for
+    // 23/25/26. This pins that the increment-4 lift is real.
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(new HashMap<>()));
     ValidationException e =
         assertThrows(
             ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
     assertTrue(
-        !e.getMessage().contains("sub_transactions (body key 23)"),
-        "sub_transactions must no longer be the deferral reason, was: " + e.getMessage());
+        !e.getMessage().contains("sub_transactions (body key 23)")
+            && !e.getMessage().contains("direct_deposits (body key 25)")
+            && !e.getMessage().contains("account_balance_intervals (body key 26)"),
+        "23/25/26 must no longer be the deferral reason, was: " + e.getMessage());
+    assertTrue(
+        e.getMessage().contains("guarding redeemer"),
+        "the golden's residual deferral is the guarding-redeemer witness novelty, was: "
+            + e.getMessage());
   }
 
   @Test
@@ -673,48 +682,210 @@ final class DijkstraLedgerValidatorTest {
         "expected a cross-level double-spend rejection, was: " + e.getMessage());
   }
 
-  // ---- deferred Dijkstra-only features (assert-absent) ----------------------
+  // ---- direct_deposits (body key 25) — Dijkstra increment 4 -----------------
+
+  /**
+   * A Conway-shaped body {0: inputs, 1: outputs, 2: fee} plus a key-25 {@code direct_deposits}
+   * value (a {@code {+ reward_account => coin}} map). Keys stay in ascending wire order (0,1,2,25).
+   */
+  private static byte[] bodyWithDirectDeposits(
+      byte[] inputTxId,
+      long index,
+      byte[] address,
+      long coin,
+      long fee,
+      byte[] depositAccount,
+      long depositCoin) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0) // inputs
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2) // fee
+        .writeUInt(fee)
+        .writeUInt(25) // direct_deposits = { reward_account => coin }
+        .writeMapHeader(1)
+        .writeBytes(depositAccount)
+        .writeUInt(depositCoin)
+        .toByteArray();
+  }
+
+  /** A 29-byte reward account whose header byte's low nibble carries the given network id. */
+  private static byte[] rewardAccount(int networkId, int fillTail) {
+    byte[] a = filled(29, fillTail);
+    a[0] = (byte) (0xE0 | (networkId & 0x0F)); // stake key-hash header (type 0xE) ‖ network nibble
+    return a;
+  }
 
   @Test
-  void rejectsTransactionCarryingDeferredDijkstraFeature() {
-    // Increment 1b validates only the Conway-shaped subset. A tx carrying a Dijkstra-only body key
-    // (here direct_deposits, key 25 — a new conservation term we do not yet account) is rejected as
-    // out-of-scope (assert-absent), never silently mis-validated. The conservation here would even
-    // "balance" if the deposit were ignored, which is exactly the false-accept we must avoid.
+  void appliesTransactionWithDirectDepositsWhenConwayShapeConservesAndNetworkMatches() {
+    // (+) direct_deposits (key 25) is NOT a value-conservation term in Dijkstra (confirmed against
+    // UTxO.hs: getConsumedDijkstraValue / dijkstraProducedValue never reference it). So a tx that
+    // conserves on its Conway shape (1_170_000 in = 1_000_000 out + 170_000 fee) and whose deposit
+    // reward account is on the expected network PASSES — the deposit coin is applied to account
+    // state by the post-UTXO update, not balanced against the tx value. With no network configured
+    // (bare path), the network check is skipped, so this passes regardless.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
     byte[] address = filled(29, 0x00);
-    byte[] depositAccount = filled(29, 0xE0);
+    byte[] depositAccount = rewardAccount(0, 0xE0);
+    byte[] rawBody =
+        bodyWithDirectDeposits(
+            inputTxId, 0, address, 1_000_000, 170_000, depositAccount, 2_000_000);
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void rejectsDirectDepositRewardAccountOnWrongNetwork() {
+    // (-) The only phase-1 UTXO-rule check Dijkstra adds for direct_deposits is the reward-account
+    // network-id check (validateWrongNetworkInDirectDeposit / WrongNetworkInDirectDeposit). With
+    // the
+    // expected network set to 0 (testnet) and the deposit reward account on network 1 (mainnet),
+    // the
+    // tx is rejected for THAT reason — not the old deferral.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00); // header byte 0x00 -> network 0, matches expected
+    byte[] depositAccount = rewardAccount(1, 0xE1); // network 1 -> WRONG vs expected 0
+    byte[] rawBody =
+        bodyWithDirectDeposits(
+            inputTxId, 0, address, 1_000_000, 170_000, depositAccount, 2_000_000);
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+
+    // networkId = 0 enables the reward-account network check.
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo), null, 0);
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        e.getMessage().contains("direct deposit") && e.getMessage().contains("wrong network"),
+        "expected a WrongNetworkInDirectDeposit rejection, was: " + e.getMessage());
+  }
+
+  // ---- account_balance_intervals (body key 26) — Dijkstra increment 4 -------
+
+  @Test
+  void appliesTransactionWithWellFormedAccountBalanceInterval() {
+    // (+) account_balance_intervals (key 26): the balance-bound check is state-dependent AND NOT
+    // yet
+    // enforced even by the reference ledger (no UTXO/SubUtxo/Utxos TransitionRule reads it at the
+    // pinned commit — only a PlutusV1-V3 context guard does). bean enforces only the interval's
+    // STRUCTURAL validity (well-formed 2-element interval, both bounds not nil) and defers the
+    // balance-bound check. So a Conway-shape-conserving tx carrying a WELL-FORMED interval PASSES.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] intervalCred = filled(28, 0x1A);
     byte[] rawBody =
         new CborWriter()
             .writeMapHeader(4)
-            .writeUInt(0) // inputs
+            .writeUInt(0)
             .writeTag(258)
             .writeArrayHeader(1)
             .writeArrayHeader(2)
             .writeBytes(inputTxId)
             .writeUInt(0)
-            .writeUInt(1) // outputs
+            .writeUInt(1)
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
             .writeBytes(address)
             .writeUInt(1)
             .writeUInt(1_000_000)
-            .writeUInt(2) // fee
+            .writeUInt(2)
             .writeUInt(170_000)
-            .writeUInt(25) // direct_deposits = { reward_account => coin } — DEFERRED
+            .writeUInt(26) // account_balance_intervals = { credential => [lower, upper) }
             .writeMapHeader(1)
-            .writeBytes(depositAccount)
-            .writeUInt(2_000_000)
+            .writeArrayHeader(2) // credential = [0, key-hash]
+            .writeUInt(0)
+            .writeBytes(intervalCred)
+            .writeArrayHeader(2) // [1_000_000, nil] — lower-bound-only, well-formed
+            .writeUInt(1_000_000)
+            .writeNull()
             .toByteArray();
-    byte[] tx = standaloneTx(rawBody, emptyWitnessSet());
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
 
     Transaction.Input spent = new Transaction.Input(inputTxId, 0);
     Map<Transaction.Input, UtxoEntry> utxo =
-        utxoWith(spent, new UtxoEntry(1_170_000, null, MultiAsset.EMPTY));
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void rejectsMalformedAccountBalanceInterval() {
+    // (-) A structurally MALFORMED interval — both bounds nil — is the one part of key 26 bean can
+    // enforce without account state (the upstream "Both interval bounds cannot be nil." invariant).
+    // The validator decodes the typed intervals and rejects the malformed one (not a deferral).
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] intervalCred = filled(28, 0x1A);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputTxId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(address)
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .writeUInt(2)
+            .writeUInt(170_000)
+            .writeUInt(26)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(intervalCred)
+            .writeArrayHeader(2) // [nil, nil] — FORBIDDEN
+            .writeNull()
+            .writeNull()
+            .toByteArray();
+    byte[] bodyId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
 
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
     assertThrows(
-        ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+        RuntimeException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
   }
 }

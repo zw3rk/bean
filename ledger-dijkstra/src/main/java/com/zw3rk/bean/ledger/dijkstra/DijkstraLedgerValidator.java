@@ -79,16 +79,26 @@ import java.util.Optional;
  * all levels with the <em>single</em> parent fee (a sub-transaction carries no fee — {@code
  * dijkstraSubTxProducedValue} has no fee term). See {@link #validateWithSubTransactions}.
  *
- * <h2>Deferred Dijkstra-only features — assert-absent</h2>
+ * <h2>direct_deposits (key 25) + account_balance_intervals (key 26) — validated (increment 4)</h2>
  *
- * Two body keys Conway has no notion of remain out of scope, at the top level <em>and inside every
- * sub-transaction body</em>: 25 {@code direct_deposits} and 26 {@code account_balance_intervals}.
- * Each carries extra conservation semantics this increment does not yet implement. Rather than
- * silently skip those checks — which would risk <em>accepting</em> a transaction the Dijkstra
- * network rejects (e.g. a {@code direct_deposits} term unaccounted in conservation) — the validator
- * <b>asserts they are absent</b>: a transaction (or sub-tx) carrying either is rejected as
- * out-of-scope. The decoder ({@link DijkstraTx}) preserves these keys raw, so a later increment can
- * lift the restriction.
+ * Both keys (at the top level <em>and inside every sub-transaction body</em>) are now decoded and
+ * checked for every phase-1 rule bean can enforce — see {@link
+ * #validateDirectDepositsAndIntervals}. In short: {@code direct_deposits} gets the reward-account
+ * <b>network-id check</b> ({@code WrongNetworkInDirectDeposit}) and is correctly <em>excluded</em>
+ * from value conservation (it is not a conservation term in Dijkstra — verified against {@code
+ * UTxO.hs}); its account-state debit is deferred (bean does not track account state). {@code
+ * account_balance_intervals} gets its <b>structural</b> check (well-formed interval, both bounds
+ * not nil) while the state-dependent balance-bound — which is not even wired in the reference
+ * ledger at the pinned commit — is deferred. Neither is a false-reject risk: bean accepts exactly
+ * what the reference UTXO rule does.
+ *
+ * <h2>Deferred Dijkstra-only features</h2>
+ *
+ * Plutus V4 evaluation (phase-2 / M5), guarding-redeemer (Plutus guard) evaluation, ref-script
+ * fee-tier protocol parameters (34-37), and the state-dependent {@code direct_deposits}
+ * account-state debit + {@code account_balance_intervals} balance-bound remain out of scope. A
+ * Dijkstra witness-set novelty the reused Conway decoder cannot type defers the whole transaction
+ * (below).
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or a Plutus V4 script — makes the typed Conway witness decode {@link
@@ -143,7 +153,7 @@ public final class DijkstraLedgerValidator {
    */
   public void validate(DijkstraTx.DecodedTransaction decoded) {
     DijkstraTransaction body = decoded.body();
-    requireNoDeferredFeatures(body);
+    validateDirectDepositsAndIntervals(body);
     WitnessSet witnessSet = requireTypedWitnessSet(decoded);
 
     // Fold the Dijkstra guards (body key 14) into the embedded Conway transaction as witness
@@ -207,7 +217,9 @@ public final class DijkstraLedgerValidator {
     // Conway cannot type (guarding redeemer / Plutus V4) is deferred with an explicit reason.
     List<Transaction> subConways = new ArrayList<>(subs.size());
     for (SubTransaction sub : subs) {
-      requireNoDeferredFeatures(sub.body()); // a sub-tx body's 25/26 are still deferred per level
+      // a sub-tx body's 25/26 are validated per level (network check + structural interval),
+      // exactly like the top-level body (cardano-ledger applies these rules to every level)
+      validateDirectDepositsAndIntervals(sub.body());
       WitnessSet subWits = requireTypedSubWitnessSet(sub);
       Transaction subConway = withGuards(sub.body());
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
@@ -449,29 +461,66 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Reject a transaction carrying a Dijkstra-only body key this increment does not yet account: 25
-   * {@code direct_deposits}, 26 {@code account_balance_intervals}. Their extra conservation
-   * semantics are later increments; asserting them absent (rather than skipping) ensures the
-   * validator never accepts a transaction whose Dijkstra-only terms it cannot yet account.
+   * Validate the two Dijkstra-only body keys this increment lifts — 25 {@code direct_deposits} and
+   * 26 {@code account_balance_intervals} — applying every phase-1 check bean can enforce and
+   * gracefully deferring the parts that are state-dependent (or not yet wired even in the reference
+   * ledger). Called per level (top-level body AND each sub-transaction body), mirroring
+   * cardano-ledger, which applies these rules at every level.
    *
-   * <p><b>Lifted:</b> guards (key 14, increment 2 — see {@link #withGuards}) and {@code
-   * sub_transactions} (key 23, increment 3 — validated WITH aggregation, see {@link
-   * #validateWithSubTransactions}) are no longer asserted absent. The {@code direct_deposits} /
-   * {@code account_balance_intervals} carried <em>inside</em> a sub-transaction body are likewise
-   * rejected: each sub-tx body is decoded via the same path and re-checked here per level (see
-   * {@link #validateWithSubTransactions}).
+   * <h2>direct_deposits (key 25) — network-id check enforced; conservation N/A</h2>
+   *
+   * The <b>only</b> phase-1 UTXO-rule check Dijkstra adds for {@code direct_deposits} is the
+   * reward-account network-id check ({@code validateWrongNetworkInDirectDeposit} / {@code
+   * WrongNetworkInDirectDeposit}, Dijkstra {@code Rules/Utxo.hs}): every reward-account key must be
+   * on the configured network ({@code aaNetworkId a /= netId}). bean enforces it here when a
+   * network is configured ({@code networkId >= 0}), exactly as Conway checks withdrawal / proposal
+   * reward accounts ({@code account[0] & 0x0F}).
+   *
+   * <p>{@code direct_deposits} is deliberately <b>NOT</b> folded into value conservation: it is not
+   * a conservation term in Dijkstra (verified against {@code UTxO.hs} — none of {@code
+   * getConsumedDijkstraValue} / {@code dijkstraProducedValue} / {@code dijkstraSubTxProducedValue}
+   * / {@code getProducedDijkstraValue} reference {@code directDepositsTxBodyL}, and {@code
+   * dijkstraTotalDepositsTxBody} sums only certificate + proposal deposits). The deposited coin is
+   * applied to <em>account state</em> by the post-UTXO state update; bean's validator does not
+   * track account/reward state, so that application is the cross-module D-series increment,
+   * deferred here exactly as Conway defers the pool-deposit carve-out — it would be a false-reject
+   * to balance it against the tx value.
+   *
+   * <h2>account_balance_intervals (key 26) — structural check enforced; balance-bound deferred</h2>
+   *
+   * The interval's <b>structural</b> validity is enforced by decoding it ({@link
+   * AccountBalanceIntervals#decode}): each interval is a well-formed 2-element {@code [lower/nil,
+   * upper/nil]} with at least one bound present (the upstream {@code "Both interval bounds cannot
+   * be nil."} invariant, {@code Dijkstra/Scripts.hs}). The <b>balance-bound</b> check itself
+   * ({@code lower <= resultingBalance < upper}) is <em>state-dependent</em> (it needs the account's
+   * resulting balance, which bean does not track) AND is <em>not yet wired even in the reference
+   * ledger</em> at the pinned commit — {@code account_balance_intervals} appears in no UTXO /
+   * SubUtxo / Utxos {@code TransitionRule}; its only consumer is {@code
+   * guardDijkstraFeaturesForPlutusV1toV3} ({@code Dijkstra/TxInfo.hs}), which merely forbids it
+   * under a PlutusV1-V3 script context. bean therefore decodes + structurally-validates it and
+   * defers the bound check (graceful skip, not a false-reject), to be wired when account state
+   * lands.
    */
-  private static void requireNoDeferredFeatures(DijkstraTransaction body) {
-    if (body.directDeposits().isPresent()) {
-      throw new ValidationException(
-          "Dijkstra direct_deposits (body key 25) not yet validated (deferred) in tx "
-              + idHex(body));
-    }
-    if (body.accountBalanceIntervals().isPresent()) {
-      throw new ValidationException(
-          "Dijkstra account_balance_intervals (body key 26) not yet validated (deferred) in tx "
-              + idHex(body));
-    }
+  private void validateDirectDepositsAndIntervals(DijkstraTransaction body) {
+    body.directDepositsDecoded()
+        .ifPresent(
+            deposits -> {
+              List<byte[]> wrong = deposits.wrongNetworkAccounts(networkId);
+              if (!wrong.isEmpty()) {
+                throw new ValidationException(
+                    "direct deposit reward account on wrong network (expected "
+                        + networkId
+                        + ", "
+                        + wrong.size()
+                        + " offending account(s)) in tx "
+                        + idHex(body));
+              }
+            });
+    // Decoding the intervals enforces the structural invariant (well-formed 2-element interval,
+    // both
+    // bounds not both nil); the balance-bound check itself is state-dependent and deferred (see the
+    // Javadoc). We decode here so a malformed interval is rejected as part of phase-1.
+    body.accountBalanceIntervalsDecoded();
   }
 
   /**
