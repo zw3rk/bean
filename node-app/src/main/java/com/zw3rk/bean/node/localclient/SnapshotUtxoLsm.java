@@ -270,6 +270,24 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
               result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
             }
           });
+    } else if (base != null) {
+      // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap base,
+      // not a `tables` map. Scan it under the same tombstone-exclusion + address-match filter as
+      // the
+      // tables path above — the base stores raw Conway TxOut bytes (no MemPack re-encoding).
+      base.forEach(
+          (txId, ix, value) -> {
+            if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            byte[] address = addressOfConway(value);
+            if (address != null && wanted.contains(new AddrKey(address))) {
+              result.put(new Transaction.Input(txId, ix), value);
+            }
+          });
     }
     // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer spend.
     overlay.scanLive(
@@ -475,6 +493,23 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             long coin =
                 ConwayTx.decodeTxOutEntry(MemPackTxOut.toConwayTxOut(value, networkId)).coin();
             visitor.visit(input, address, coin);
+          });
+    } else if (base != null) {
+      // Genesis (snapshot-less) net: enumerate the off-heap base too — else its genesis-seeded
+      // outputs are missed (only by-txin checked the base). Same tombstone-exclusion as above; the
+      // base holds raw Conway TxOut bytes already.
+      base.forEach(
+          (txId, ix, value) -> {
+            if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            visitor.visit(
+                new Transaction.Input(txId, ix),
+                addressOfConway(value),
+                ConwayTx.decodeTxOutEntry(value).coin());
           });
     }
     overlay.scanLive(
