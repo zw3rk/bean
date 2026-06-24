@@ -78,7 +78,7 @@ C_CY  := \033[36m
         genesis-replay genesis-ratify genesis-ratify-compare ed25519-batch-lib forge-graph forge-graph-watch \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
-        sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy \
+        sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy sentry-api-cf-smoke \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status
 
 help: ## ✦ Show this help (default target)
@@ -235,6 +235,9 @@ sentry-api-cf-dev: ## 🌩  Run the observatory Worker locally (miniflare; SSE s
 
 sentry-api-cf-deploy: ## 🚀 Publish the observatory Worker (needs wrangler login + secrets)
 	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && wrangler deploy'
+
+sentry-api-cf-smoke: ## 🌩  Live smoke of the streaming hub (wrangler dev: SSE init + push→update + WS)
+	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && bash test/stream-smoke.sh'
 
 sentry-fly-deploy: ## ✈  Build the sentry image + deploy ONE agent to fly.io (256MB; cloud/sentry-fly)
 	@grep -q YOUR-SUBDOMAIN cloud/sentry-fly/fly.toml && { printf "$(C_B)✗ cloud/sentry-fly/fly.toml SENTRY_COORDINATOR_URL still has YOUR-SUBDOMAIN$(C_RST) — set your Worker URL.\n"; exit 1; } || true
