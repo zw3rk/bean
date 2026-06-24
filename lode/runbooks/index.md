@@ -14,6 +14,7 @@ title: "runbooks/ index"
 - [Enforce-flip runbook](enforcement-flips.md)
 - [Fork-choice differential (Stage F2)](fork-choice-differential.md)
 - [Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced](genesis-sync-fixtures.md)
+- [Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak](lsm-utxo-soak.md)
 - [Runbook — M6 zero-divergence soak (`make soak`)](m6-soak-crosscheck.md)
 - [Observatory streaming deploy](observatory-streaming-deploy.md)
 - [Runbook — block-propagation parity (bean vs cardano-node + locli)](perf-diff-parity.md)

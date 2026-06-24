@@ -10,6 +10,7 @@ title: "research/ledger/ index"
 
 - [Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)](genesis-replay-snapshot-crosscheck.md)
 - [`poolRelays` stale: not updated from followed pool re-registration certs (#38)](poolrelays-followed-certs.md)
+- [The decentralization parameter in the epoch reward η](reward-decentralization.md)
 - [Conway epoch rewards (verified bit-exact)](rewards.md)
 - [Conway ledger snapshot — format, acquisition, decode (M2)](snapshot-format.md)
 - [van Rossem cross-fork soak — RESULT (2026-06-12): PASSED](vanrossem-soak-result.md)

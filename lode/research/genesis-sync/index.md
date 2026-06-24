@@ -9,4 +9,6 @@ title: "research/genesis-sync/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [RCA — from-genesis disconnect churn](disconnect-rca.md)
+- [From-genesis off-heap index — build performance & time estimates](index-build-performance.md)
 - [Genesis sync — what it would take, and what it buys](README.md)
+- [From-genesis: sync paths and fold paths](sync-and-fold-paths.md)

@@ -11,5 +11,7 @@ title: "research/bean-sentry/ index"
 - [Sentry stack — critical code review](code-review.md)
 - [RCA — sentry outbound connection resets](connection-reset-rca.md)
 - [Coordinator known-bodies bloom — rebuild cost & scaling](coordinator-bloom-cost.md)
+- [Deep dry-run validator — remaining work](dry-run-validator-remaining.md)
+- [Sentry mainnet peer discovery (seed expansion + IPv6 egress)](mainnet-peer-discovery.md)
 - [RCA — sentry occasional OOM](memory-oom-rca.md)
 - [bean-sentry validity labeling (Phase 3.4 / #64)](validity-labeling.md)

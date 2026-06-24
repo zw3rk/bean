@@ -10,4 +10,7 @@ title: "reports/ index"
 
 - [Oracle-match validation — phase-1, phase-2, and G1 cross-boundary](2026-06-16-oracle-match-validation.md)
 - [Principles & architecture review — SOLID/CLEAN + the 4 core principles](2026-06-18-principles-architecture-review.md)
-- [HE-A4 header-enforce catch-up — from-genesis VRF + nonce-chain over preprod](2026-06-23-header-enforce-genesis-vrf-catchup.md)
+- [HE-A4 header-enforce catch-up (from-genesis VRF + nonce chain)](2026-06-23-header-enforce-genesis-vrf-catchup.md)
+- [HE-C5 — windowed phase-2 is_valid differential (A6)](2026-06-24-hec5-windowed-phase2-differential.md)
+- [HE-D6 reject-side differential — live result](2026-06-24-hed6-reject-differential-live.md)
+- [Phase-2 finish (HE-C4/C5/C6) — what was provable offline, what is the live residue](2026-06-24-phase2-finish-offline-oracles.md)

@@ -9,6 +9,7 @@ title: "research/plutus/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)](builtin-flat-tags.md)
+- [On-chain `cost_models` flat list ↔ named cost-model params](cost-model-param-order.md)
 - [Plutus UPLC cost model (execution budget)](cost-model.md)
 - [On-chain script differential (real Plutus validators)](onchain-differential.md)
 - [Oracle divergences — bean vs PluC vs canonical Haskell `uplc`](oracle-divergences.md)

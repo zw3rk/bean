@@ -9,3 +9,5 @@ title: "research/storage/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [ChainDB + relay (M2.7)](chaindb-and-relay.md)
+- [Off-heap LSM UTxO — live verification (2026-06-23)](lsm-utxo-live-verification.md)
+- [UTxO offloading across Cardano nodes — why LSM, and what it means for bean](utxo-offloading.md)

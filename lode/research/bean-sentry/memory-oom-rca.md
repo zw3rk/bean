@@ -5,8 +5,10 @@ title: "RCA — sentry occasional OOM (constant-memory analysis)"
 
 # RCA — sentry occasional OOM
 
-- **Status:** **RESOLVED** (2026-06-23). The recurring leak is identified + fixed + regression-tested;
-  the residual rare OOM is characterised and instrumented to be caught.
+- **Status:** **RESOLVED** — the residual rare OOM (below) was root-caused + fixed 2026-06-24; see
+  **§Update 2026-06-24** at the end, which is the definitive account and **corrects** the "Residual"
+  section's assumptions (the JVM was NOT sizing the heap at `MaxRAMPercentage`, and the RSS watcher was
+  not arming). The 2026-06-23 cool-off-map fix below still stands.
 - **Subject:** the 256 MB fly sentries OOM-restart occasionally. "Conceptually they should not OOM
   unless we leak something."
 - **Scope:** `sentry-agent/.../MemoryWatch.java`, `cloud/sentry-fly/entrypoint.sh`,
@@ -60,3 +62,47 @@ composition just before the wall, turning a silent kernel kill into a named caus
 Constant memory confirmed live (above). Soak ongoing — confirm zero `ExitOnOutOfMemoryError` /
 OOMKilled restarts over a multi-hour window; if a spike does recur, the RSS+NMT dump names the off-heap
 grower for a targeted ceiling/buffer fix.
+
+---
+
+## Update 2026-06-24 — the residual kernel-OOM, root-caused with a live NMT (definitive)
+
+The residual RSS-spike OOM **did** recur (e.g. `iad`/`ord` `exit_code=137, oom_killed=true`). Pulling
+a **live NMT summary + full-GC class histogram** off a warmed sensor via `jattach` (the image is
+`temurin:25-jre`, no `jcmd` — see [mainnet-peer-discovery.md](mainnet-peer-discovery.md) §tooling for
+the `sftp jattach` trick) settled it. Four corrections/findings:
+
+1. **It is a Firecracker microVM with no in-guest cgroup limit, and only ~207 MiB usable.** A "256mb"
+   fly machine exposes `/proc/meminfo` **MemTotal ≈ 207 MiB** (kernel + Firecracker eat ~49). There is
+   **no cgroup memory limit** inside the guest (`/sys/fs/cgroup/memory.max = max`), so:
+   - the JVM's `-XX:+UseContainerSupport` can't detect a limit, and
+   - `MemoryWatch`'s RSS-pressure watcher (gated on `cgroupMemoryLimitBytes() > 0`) **never armed** —
+     which is why no NMT/histogram dump preceded the kills. Fixed: `effectiveMemoryLimitBytes()` falls
+     back to `/proc/meminfo` MemTotal.
+2. **`-XX:MaxRAMPercentage` was SILENTLY IGNORED** (so the "Residual" section's "~100 MiB heap" was
+   right by accident, wrong by mechanism). On a VM this small the JVM applies **`MinRAMPercentage`
+   (default 50 %)**, not `MaxRAMPercentage` → `MaxHeapSize ≈ 104 MiB` (verified on the VM with
+   `-XX:+PrintFlagsFinal`, identical with/without a `-XX:MaxRAM` pin). So #83's "40→30 %" never took
+   effect. **Use an explicit `-Xmx`.**
+3. **The kernel kills at java anon-rss ≈ 150, not ~207** (page cache + the fly init + the 3 raw-TCP
+   inbound proxies take the rest). So the 90 %-of-MemTotal trip (186) sat *above* the real ceiling →
+   dropped to **65 %**, with a 10 s poll.
+4. **There is NO object leak (the operator's original hypothesis is disproved for this build).** The
+   full-GC **live set is ~10 MiB** of mundane JDK objects (`byte[]`, `String`, `Class`, `java.net.http`
+   hpack); no `MuxChannel`/peer/connection pile-up; virtual-thread stacks negligible (257 `StackChunk`,
+   0.4 MiB). The "grows over time" is **committed-but-empty heap**: SerialGC ratchets the heap toward
+   `-Xmx` on transient block/tx byte-array churn and **never returns it** (default
+   `MaxHeapFreeRatio=70` never shrinks) → **77 MiB committed for 10 MiB live**, the bulk of the climb
+   from ~110 (cold) to ~150 (OOM). NMT total ≈ 133 ≈ RSS (MALLOC_ARENA_MAX=1 already killed glibc
+   waste); the native side is modest + stable: code 17 + metaspace 13 + CDS 13 + symbol/other/thread
+   ~13 ≈ 56 MiB.
+
+**Fix (config only, no app code — `cloud/sentry-fly/entrypoint.sh` + `MemoryWatch`):**
+`-Xmx64m` (6.4× the 10 MiB live set; > the garbage-inflated ~54 MiB peak-used) caps java-rss at
+~64 + 56 = **~120, a 30 MiB margin under the ~150 ceiling**; `-XX:MinHeapFreeRatio=5
+-XX:MaxHeapFreeRatio=20` make SerialGC give empty heap back so committed tracks live; plus the
+`MemoryWatch` MemTotal fallback + 65 % trip so the early-warning NMT dump actually arms.
+
+**Verified live across all 12:** RSS **150 → ~100–129**, heap cap `/61`, no OOM, capture unaffected
+(`spool-dropped=0`). The structural win: heap can no longer ratchet toward 150 (hard-capped at 64), so
+the runaway is eliminated, not merely nudged.

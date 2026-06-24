@@ -74,6 +74,11 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0019-adopt-okf-for-lode.md](decisions/0019-adopt-okf-for-lode.md) — ADR-0019 — Adopt the Open Knowledge Format (OKF) for `lode/`
 - [decisions/0020-history-truncation.md](decisions/0020-history-truncation.md) — ADR-0020: Configurable history truncation (chunked block store + pruning)
 - [decisions/0021-indexer-memory-rca.md](decisions/0021-indexer-memory-rca.md) — ADR-0021 — Indexer memory: RCA and the path to a lean index
+- [decisions/0022-layered-utxo-storage-engine.md](decisions/0022-layered-utxo-storage-engine.md) — ADR-0022 — Layered UTxO/ledger storage engine (a minimal LSM over MemorySegment)
+- [decisions/0023-l2-versioned-ledger-handles.md](decisions/0023-l2-versioned-ledger-handles.md) — ADR-0023 — L2: versioned ledger handles (CoW over shared runs)
+- [decisions/0024-growable-off-heap-maps.md](decisions/0024-growable-off-heap-maps.md) — ADR-0024 — Growable off-heap maps (self-sizing tables + record arenas)
+- [decisions/0025-sentry-dry-run-validator.md](decisions/0025-sentry-dry-run-validator.md) — ADR-0025: bean-sentry deep dry-run validator
+- [decisions/0026-observatory-streaming-transport.md](decisions/0026-observatory-streaming-transport.md) — ADR-0026: Observatory streaming transport — SSE over a Durable Object hub
 - [glossary.md](glossary.md) — Glossary
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
@@ -84,6 +89,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/bean-sentry-enrichment-design.md](plan/bean-sentry-enrichment-design.md) — bean-sentry — deep enrichment (Milestone III)
 - [plan/bean-sentry-infrastructure.md](plan/bean-sentry-infrastructure.md) — bean-sentry — central collection & infrastructure
 - [plan/bean-sentry-intelligence-platform.md](plan/bean-sentry-intelligence-platform.md) — bean-sentry — intelligence platform
+- [plan/bean-sentry-live-chain-view.md](plan/bean-sentry-live-chain-view.md) — bean-sentry — live chain view
 - [plan/bean-sentry-multi-network.md](plan/bean-sentry-multi-network.md) — bean-sentry — multi-network awareness (one process, many networks)
 - [plan/bean-wallet.md](plan/bean-wallet.md) — bean-wallet — Implementation Plan
 - [plan/block-producer-readiness.md](plan/block-producer-readiness.md) — Block-producer readiness — what's missing, and the plan to get there
@@ -100,25 +106,35 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
+- [plan/multi-fork-leios-handoff.md](plan/multi-fork-leios-handoff.md) — Handoff: multi-fork ledger (C1–C2) + Leios speculative handles (D0–D5)
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
 - [plan/ogmios-conformance.md](plan/ogmios-conformance.md) — Ogmios conformance remediation
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
 - [plan/peer-fast-eviction.md](plan/peer-fast-eviction.md) — Fast peer-quality eviction + scoring (where #76 left off)
+- [plan/peer-generational-curation.md](plan/peer-generational-curation.md) — Generational peer curation (#135)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
 - [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework
+- [plan/staking-ledger-from-genesis.md](plan/staking-ledger-from-genesis.md) — Staking ledger from genesis — to certify recurring RATIFY
 - [plan/sync-from-genesis.md](plan/sync-from-genesis.md) — Sync from genesis — full historical validation (M8)
 - [plan/sync-measurement-harness.md](plan/sync-measurement-harness.md) — Sync measurement harness — reliable, precise, comparable numbers for chain validation & block adoption
 - [plan/turbo-p2p-sync.md](plan/turbo-p2p-sync.md) — Turbo sync over P2P — design
+- [plan/utxo-lsm-engine.md](plan/utxo-lsm-engine.md) — UTxO LSM storage engine — implementation plan
 - [plan/vanrossum-uplc-support.md](plan/vanrossum-uplc-support.md) — VanRossum (PV11) UPLC support — implementation plan
 - [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design
 - [postmortem/2026-06-12-node-restart-overlay-gap.md](postmortem/2026-06-12-node-restart-overlay-gap.md) — Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
 - [rca-tools/permit-ledger-wedge-diagnostics.md](rca-tools/permit-ledger-wedge-diagnostics.md) — RCA tool — permit-ledger diagnostics
 - [reports/2026-06-16-oracle-match-validation.md](reports/2026-06-16-oracle-match-validation.md) — Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 - [reports/2026-06-18-principles-architecture-review.md](reports/2026-06-18-principles-architecture-review.md) — Principles & architecture review — SOLID/CLEAN + the 4 core principles
+- [reports/2026-06-23-header-enforce-genesis-vrf-catchup.md](reports/2026-06-23-header-enforce-genesis-vrf-catchup.md) — HE-A4 header-enforce catch-up (from-genesis VRF + nonce chain)
+- [reports/2026-06-24-hec5-windowed-phase2-differential.md](reports/2026-06-24-hec5-windowed-phase2-differential.md) — HE-C5 — windowed phase-2 is_valid differential (A6)
+- [reports/2026-06-24-hed6-reject-differential-live.md](reports/2026-06-24-hed6-reject-differential-live.md) — HE-D6 reject-side differential — live result
+- [reports/2026-06-24-phase2-finish-offline-oracles.md](reports/2026-06-24-phase2-finish-offline-oracles.md) — Phase-2 finish (HE-C4/C5/C6) — what was provable offline, what is the live residue
 - [research/bean-sentry/code-review.md](research/bean-sentry/code-review.md) — Sentry stack — critical code review
 - [research/bean-sentry/connection-reset-rca.md](research/bean-sentry/connection-reset-rca.md) — RCA — sentry outbound connection resets
 - [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
+- [research/bean-sentry/dry-run-validator-remaining.md](research/bean-sentry/dry-run-validator-remaining.md) — Deep dry-run validator — remaining work
+- [research/bean-sentry/mainnet-peer-discovery.md](research/bean-sentry/mainnet-peer-discovery.md) — Sentry mainnet peer discovery (seed expansion + IPv6 egress)
 - [research/bean-sentry/memory-oom-rca.md](research/bean-sentry/memory-oom-rca.md) — RCA — sentry occasional OOM
 - [research/bean-sentry/validity-labeling.md](research/bean-sentry/validity-labeling.md) — bean-sentry validity labeling (Phase 3.4 / #64)
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
@@ -127,6 +143,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
 - [research/consensus/chain-order-tiebreak.md](research/consensus/chain-order-tiebreak.md) — Praos chain-order tiebreak — slot vs height battle
 - [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
+- [research/consensus/chainsync-stall-rca.md](research/consensus/chainsync-stall-rca.md) — The recurring 150s keepalive-masked ChainSync stall (#136)
+- [research/consensus/event-driven-forge-veto.md](research/consensus/event-driven-forge-veto.md) — Event-driven forge — wall-clock veto + bounded late-spin
+- [research/consensus/forge-fragility-rca.md](research/consensus/forge-fragility-rca.md) — Why bean keeps losing blocks (forge + peer fragility)
 - [research/consensus/forge-missed-slots.md](research/consensus/forge-missed-slots.md) — Silently missed leader slots — the #101 adopt-before-forge regression (#104)
 - [research/consensus/forge-on-fork-stall.md](research/consensus/forge-on-fork-stall.md) — Forge-on-fork orphans + deep reorgs — the fetch-under-lock stall (#125)
 - [research/consensus/g1-nonce-soak-2026-06-15.md](research/consensus/g1-nonce-soak-2026-06-15.md) — G1/G3 soak result — header validation across the epoch boundary (2026-06-15)
@@ -143,12 +162,15 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer
 - [research/genesis-sync/disconnect-rca.md](research/genesis-sync/disconnect-rca.md) — RCA — from-genesis disconnect churn
+- [research/genesis-sync/index-build-performance.md](research/genesis-sync/index-build-performance.md) — From-genesis off-heap index — build performance & time estimates
 - [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
+- [research/genesis-sync/sync-and-fold-paths.md](research/genesis-sync/sync-and-fold-paths.md) — From-genesis: sync paths and fold paths
 - [research/indexer/adapter-dsl.md](research/indexer/adapter-dsl.md) — DEX/NFT adapters — can they be data-driven?
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
 - [research/indexer/ogmios-conformance.md](research/indexer/ogmios-conformance.md) — Ogmios endpoint conformance review
 - [research/ledger/genesis-replay-snapshot-crosscheck.md](research/ledger/genesis-replay-snapshot-crosscheck.md) — Genesis replay vs cardano-node ledger snapshot (UTxO domain cross-check)
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
+- [research/ledger/reward-decentralization.md](research/ledger/reward-decentralization.md) — The decentralization parameter in the epoch reward η
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
@@ -178,6 +200,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?
 - [research/plutus/builtin-flat-tags.md](research/plutus/builtin-flat-tags.md) — Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
+- [research/plutus/cost-model-param-order.md](research/plutus/cost-model-param-order.md) — On-chain `cost_models` flat list ↔ named cost-model params
 - [research/plutus/cost-model.md](research/plutus/cost-model.md) — Plutus UPLC cost model (execution budget)
 - [research/plutus/onchain-differential.md](research/plutus/onchain-differential.md) — On-chain script differential (real Plutus validators)
 - [research/plutus/oracle-divergences.md](research/plutus/oracle-divergences.md) — Oracle divergences — bean vs PluC vs canonical Haskell `uplc`
@@ -195,6 +218,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/specs/cardano-blueprint.md](research/specs/cardano-blueprint.md) — Cardano Blueprint — spec digest
 - [research/specs/REVIEW.md](research/specs/REVIEW.md) — Review — external specs research (rule 11)
 - [research/storage/chaindb-and-relay.md](research/storage/chaindb-and-relay.md) — ChainDB + relay (M2.7)
+- [research/storage/lsm-utxo-live-verification.md](research/storage/lsm-utxo-live-verification.md) — Off-heap LSM UTxO — live verification (2026-06-23)
+- [research/storage/utxo-offloading.md](research/storage/utxo-offloading.md) — UTxO offloading across Cardano nodes — why LSM, and what it means for bean
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
 - [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
 - [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
@@ -211,7 +236,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
 - [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
+- [runbooks/lsm-utxo-soak.md](runbooks/lsm-utxo-soak.md) — Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)
+- [runbooks/observatory-streaming-deploy.md](runbooks/observatory-streaming-deploy.md) — Observatory streaming deploy
 - [runbooks/perf-diff-parity.md](runbooks/perf-diff-parity.md) — Runbook — block-propagation parity (bean vs cardano-node + locli)
 - [runbooks/phase2-divergence-forensics.md](runbooks/phase2-divergence-forensics.md) — Runbook — diagnosing a phase-2 (Plutus) divergence
 - [runbooks/preprod-vanrossem-fork-soak.md](runbooks/preprod-vanrossem-fork-soak.md) — Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
