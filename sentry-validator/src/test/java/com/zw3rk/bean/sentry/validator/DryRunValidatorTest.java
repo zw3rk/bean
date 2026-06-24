@@ -101,11 +101,70 @@ final class DryRunValidatorTest {
       DryRunValidator.Verdict v = new DryRunValidator(0).validate(captured, state);
       assertEquals(DryRunValidator.Result.REJECT, v.result(), "no inputs resolve ⇒ reject at tip");
       assertFalse(v.rejectReason().isBlank(), "a reject must carry a reason");
+      assertEquals(
+          DryRunValidator.REJECT_UNRESOLVED_INPUT,
+          v.rejectClass(),
+          "an unresolved input is a transient (UTxO-lag) class, not genuine (§6)");
       assertEquals("preview", v.network());
       assertEquals(captured.txId(), v.txId());
       assertEquals(PP.minFeeA(), state.protocolParams().minFeeA());
       assertEquals(state.protocolParamsHash(), v.protocolParamsHash());
     }
+  }
+
+  @Test
+  void rejectClassIsGenuineWhenAllInputsResolveButARuleFails(@TempDir Path dir) throws Exception {
+    // Seed the input so it resolves, then spend it with output > input (value-conservation fails).
+    // All inputs resolved + a rule violation ⇒ genuine reject (the real adversarial finding, §6).
+    byte[] bootstrapAddr = new byte[29];
+    java.util.Arrays.fill(bootstrapAddr, (byte) 0x80);
+    byte[] inTxId = new byte[32];
+    inTxId[0] = (byte) 0x55;
+    byte[] seedOut =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(bootstrapAddr)
+            .writeUInt(1_000_000)
+            .toByteArray();
+    com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
+    w.writeMapHeader(3);
+    w.writeUInt(0).writeArrayHeader(1).writeArrayHeader(2).writeBytes(inTxId).writeUInt(0);
+    w.writeUInt(1)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(bootstrapAddr)
+        .writeUInt(2_000_000);
+    w.writeUInt(2).writeUInt(0);
+    byte[] body = w.toByteArray();
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(standalone(body));
+    var captured =
+        new CapturedTxFeed.CapturedTx(
+            "preview", HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody())), decoded);
+
+    LsmUtxoStore store = freshStore(dir);
+    store.put(inTxId, 0, seedOut, 0);
+    try (LiveLedgerState state =
+        new LiveLedgerState(store, PP, PP_RAW, new LedgerPoint(10, new byte[32]))) {
+      DryRunValidator.Verdict v = new DryRunValidator(0).validate(captured, state);
+      assertEquals(DryRunValidator.Result.REJECT, v.result(), "1M in, 2M out ⇒ conservation fails");
+      assertEquals(
+          DryRunValidator.REJECT_GENUINE,
+          v.rejectClass(),
+          "all inputs resolved + rule fail ⇒ genuine");
+    }
+  }
+
+  /**
+   * Wrap a tx body in the standalone {@code [body, wits, valid, aux]} envelope (empty witnesses).
+   */
+  private static byte[] standalone(byte[] body) {
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0) // empty witness_set (a Conway witness set is a map)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
   }
 
   @Test

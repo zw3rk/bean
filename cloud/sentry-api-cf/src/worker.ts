@@ -60,11 +60,13 @@ export default {
     const mins = Number(env.ALERT_WINDOW_MINUTES ?? "6") || 6;
     const rows = (await query(
       env,
-      // Only CONFIRMED (settled=1, reorg-proof) rejects — never alert on a volatile verdict a reorg
-      // may flip (ADR-0025 §1d); §6 re-validates volatile verdicts as the chain settles.
+      // Only CONFIRMED, GENUINE rejects: settled=1 (reorg-proof, ADR-0025 §1d) AND reject_class=
+      // 'genuine' (all inputs resolved + a rule failed, §6) — never page on a volatile verdict a
+      // reorg may flip, nor on an 'unresolved_input' reject that is just UTxO-lag during catch-up.
       `SELECT network, tx_id, tip_slot, reject_reason
        FROM sentry.tx_validation_result FINAL
-       WHERE result = 'reject' AND settled = 1 AND validated_at > now() - INTERVAL ${mins} MINUTE
+       WHERE result = 'reject' AND settled = 1 AND reject_class = 'genuine'
+         AND validated_at > now() - INTERVAL ${mins} MINUTE
        ORDER BY validated_at DESC LIMIT 20`,
     )) as Array<{ network: string; tx_id: string; tip_slot: number; reject_reason: string }>;
     for (const r of rows) {

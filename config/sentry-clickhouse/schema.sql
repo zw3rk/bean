@@ -304,6 +304,7 @@ CREATE TABLE IF NOT EXISTS sentry.tx_validation_result
     result               LowCardinality(String),   -- 'accept' | 'reject'
     reject_reason        String,                   -- '' on accept; the phase-1 failure text on reject
     settled              UInt8 DEFAULT 0,          -- 1 = tip is reorg-proof (final); 0 = volatile (may flip)
+    reject_class         LowCardinality(String) DEFAULT '', -- '' | 'unresolved_input' (UTxO-lag) | 'genuine' (§6)
     validated_at         DateTime DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(validated_at)

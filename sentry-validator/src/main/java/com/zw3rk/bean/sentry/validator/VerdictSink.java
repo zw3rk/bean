@@ -19,11 +19,11 @@ package com.zw3rk.bean.sentry.validator;
 import com.zw3rk.bean.sentry.validator.DryRunValidator.Verdict;
 
 /**
- * A destination for dry-run {@link Verdict}s — the two interchangeable shapes the orchestrator picks
- * between: {@link VerdictWriter} (JSONL → ClickHouse via the batch {@code load.sh}) and {@link
- * ClickHouseVerdictSink} (straight to ClickHouse, near-real-time, §5c). {@link #write} records a
- * verdict; {@link #flush} makes any buffered verdicts durable (a no-op for the line writer, which
- * appends immediately).
+ * A destination for dry-run {@link Verdict}s — the two interchangeable shapes the orchestrator
+ * picks between: {@link VerdictWriter} (JSONL → ClickHouse via the batch {@code load.sh}) and
+ * {@link ClickHouseVerdictSink} (straight to ClickHouse, near-real-time, §5c). {@link #write}
+ * records a verdict; {@link #flush} makes any buffered verdicts durable (a no-op for the line
+ * writer, which appends immediately).
  */
 public interface VerdictSink extends AutoCloseable {
 

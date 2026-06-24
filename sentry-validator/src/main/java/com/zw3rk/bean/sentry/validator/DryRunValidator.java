@@ -59,6 +59,18 @@ public final class DryRunValidator {
    * orchestrator adds the constant {@code validation_mode='dryrun'} + the configured {@code
    * validator_node_id} when it writes the row).
    */
+  /** No reject (an accept). */
+  public static final String REJECT_NONE = "";
+
+  /** A reject because an input did not resolve — a transient candidate (the UTxO may be behind). */
+  public static final String REJECT_UNRESOLVED_INPUT = "unresolved_input";
+
+  /**
+   * A reject with all inputs resolved — a genuine rule violation (won't change as the tip
+   * advances).
+   */
+  public static final String REJECT_GENUINE = "genuine";
+
   public record Verdict(
       String network,
       String txId,
@@ -67,7 +79,8 @@ public final class DryRunValidator {
       String protocolParamsHash,
       Result result,
       String rejectReason,
-      boolean settled) {}
+      boolean settled,
+      String rejectClass) {}
 
   private final int networkId;
   private final SlotTime slotTime; // null ⇒ raw-slot phase-2 context (phase-1 unaffected)
@@ -102,6 +115,10 @@ public final class DryRunValidator {
     // (a redeemer's validator may be a *reference* script in the UTxO) — into ONE read-only map.
     // This is never the live store, so validation can never mutate it (the quarantine invariant).
     Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>(state.resolveInputs(tx.inputs()));
+    // Whether every spent input resolved — if not, a reject is the "unresolved_input" class (the
+    // UTxO may merely be behind, §6), distinct from a genuine rule violation with all inputs
+    // present.
+    boolean inputsResolved = resolved.keySet().containsAll(tx.inputs());
     Transaction.Collateral collateral = tx.collateral();
     if (collateral != null) {
       resolveInto(resolved, collateral.inputs(), state);
@@ -130,12 +147,14 @@ public final class DryRunValidator {
             Phase2Validator.evaluateScripts(
                 tx, witnessSet, state.protocolParams(), resolved, slotTime);
         if (!p2.valid()) {
+          // Phase-1 already passed (all inputs resolved), so a phase-2 failure is a genuine reject.
           return reject(
               captured,
               tipHash,
               tipSlot,
               state,
               settled,
+              REJECT_GENUINE,
               "phase-2 script failure: "
                   + (p2.errors().isEmpty()
                       ? "redeemer(s) " + p2.failedRedeemers()
@@ -150,7 +169,8 @@ public final class DryRunValidator {
           state.protocolParamsHash(),
           Result.ACCEPT,
           "",
-          settled);
+          settled,
+          REJECT_NONE);
     } catch (RuntimeException reject) {
       String reason = reject.getMessage();
       return reject(
@@ -159,6 +179,7 @@ public final class DryRunValidator {
           tipSlot,
           state,
           settled,
+          inputsResolved ? REJECT_GENUINE : REJECT_UNRESOLVED_INPUT,
           reason != null ? reason : reject.getClass().getSimpleName());
     }
   }
@@ -181,6 +202,7 @@ public final class DryRunValidator {
       long tipSlot,
       LiveLedgerState state,
       boolean settled,
+      String rejectClass,
       String reason) {
     return new Verdict(
         captured.network(),
@@ -190,7 +212,8 @@ public final class DryRunValidator {
         state.protocolParamsHash(),
         Result.REJECT,
         reason,
-        settled);
+        settled,
+        rejectClass);
   }
 
   private static String hex(byte[] b) {

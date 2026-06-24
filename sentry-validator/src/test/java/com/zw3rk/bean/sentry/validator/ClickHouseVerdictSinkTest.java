@@ -56,7 +56,8 @@ final class ClickHouseVerdictSinkTest {
           bodies.add(new String(body, StandardCharsets.UTF_8));
           int code = status.get();
           ex.sendResponseHeaders(code, code == 200 ? 2 : 5);
-          ex.getResponseBody().write((code == 200 ? "ok" : "error").getBytes(StandardCharsets.UTF_8));
+          ex.getResponseBody()
+              .write((code == 200 ? "ok" : "error").getBytes(StandardCharsets.UTF_8));
           ex.close();
         });
     server.start();
@@ -80,7 +81,16 @@ final class ClickHouseVerdictSinkTest {
   }
 
   private static Verdict v(String txId, Result result) {
-    return new Verdict("preview", txId, "tip", 7, "pph", result, result == Result.REJECT ? "bad" : "", true);
+    return new Verdict(
+        "preview",
+        txId,
+        "tip",
+        7,
+        "pph",
+        result,
+        result == Result.REJECT ? "bad" : "",
+        true,
+        result == Result.REJECT ? DryRunValidator.REJECT_GENUINE : DryRunValidator.REJECT_NONE);
   }
 
   @Test

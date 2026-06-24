@@ -29,16 +29,16 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * A {@link VerdictSink} that streams verdicts straight into ClickHouse over its HTTP interface — one
- * {@code INSERT … FORMAT JSONEachRow} per {@link #flush} (i.e. per validated batch) — the
+ * A {@link VerdictSink} that streams verdicts straight into ClickHouse over its HTTP interface —
+ * one {@code INSERT … FORMAT JSONEachRow} per {@link #flush} (i.e. per validated batch) — the
  * near-real-time path that retires the re-load-the-whole-file {@code load.sh} cron for
  * tx_validation_result (ADR-0025 §5c). Rows render with {@link VerdictWriter#toJson} (column names
  * match the {@code sentry.tx_validation_result} schema).
  *
  * <p><b>Durability (mirrors sentry-ingest's {@code ClickHouseSink}).</b> {@link #flush} returns
- * normally only once ClickHouse 2xx's the batch; a non-2xx or I/O error throws and <b>retains</b> the
- * buffer so the next pass re-sends. Re-sends are harmless — {@code sentry.tx_validation_result} is a
- * {@code ReplacingMergeTree} keyed on {@code (network, tx_id, tip_hash)}.
+ * normally only once ClickHouse 2xx's the batch; a non-2xx or I/O error throws and <b>retains</b>
+ * the buffer so the next pass re-sends. Re-sends are harmless — {@code sentry.tx_validation_result}
+ * is a {@code ReplacingMergeTree} keyed on {@code (network, tx_id, tip_hash)}.
  *
  * <p>Thread-safe: many threads {@link #write} concurrently under one lock; a flush sends everything
  * accepted so far.

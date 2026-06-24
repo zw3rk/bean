@@ -82,7 +82,10 @@ public final class VerdictWriter implements VerdictSink {
     field(b, "result", v.result() == DryRunValidator.Result.ACCEPT ? "accept" : "reject")
         .append(',');
     field(b, "reject_reason", v.rejectReason()).append(',');
-    b.append("\"settled\":").append(v.settled() ? 1 : 0); // 1 = reorg-proof tip; 0 = volatile
+    b.append("\"settled\":")
+        .append(v.settled() ? 1 : 0)
+        .append(','); // 1 = reorg-proof; 0 = volatile
+    field(b, "reject_class", v.rejectClass()); // '' | unresolved_input | genuine (§6)
     return b.append('}').toString();
   }
 

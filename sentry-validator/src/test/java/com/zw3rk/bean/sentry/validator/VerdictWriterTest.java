@@ -37,7 +37,17 @@ final class VerdictWriterTest {
 
   @Test
   void acceptVerdictMapsToTheTableColumns() {
-    Verdict v = new Verdict("preview", "abcd", "ff00", 42, "pph", Result.ACCEPT, "", true);
+    Verdict v =
+        new Verdict(
+            "preview",
+            "abcd",
+            "ff00",
+            42,
+            "pph",
+            Result.ACCEPT,
+            "",
+            true,
+            DryRunValidator.REJECT_NONE);
     String json = VerdictWriter.toJson(v, "node-1");
     assertTrue(json.contains("\"network\":\"preview\""), json);
     assertTrue(json.contains("\"tx_id\":\"abcd\""), json);
@@ -49,12 +59,25 @@ final class VerdictWriterTest {
     assertTrue(json.contains("\"result\":\"accept\""), json);
     assertTrue(json.contains("\"reject_reason\":\"\""), json);
     assertTrue(json.contains("\"settled\":1"), "settled is an unquoted 0/1: " + json);
+    assertTrue(json.contains("\"reject_class\":\"\""), json);
   }
 
   @Test
-  void volatileVerdictSerializesSettledZero() {
-    Verdict v = new Verdict("preview", "abcd", "ff00", 42, "pph", Result.REJECT, "x", false);
-    assertTrue(VerdictWriter.toJson(v, "n").contains("\"settled\":0"));
+  void genuineRejectSerializesItsClass() {
+    Verdict v =
+        new Verdict(
+            "preview",
+            "abcd",
+            "ff00",
+            42,
+            "pph",
+            Result.REJECT,
+            "x",
+            false,
+            DryRunValidator.REJECT_GENUINE);
+    String json = VerdictWriter.toJson(v, "n");
+    assertTrue(json.contains("\"settled\":0"), json);
+    assertTrue(json.contains("\"reject_class\":\"genuine\""), json);
   }
 
   @Test
@@ -71,7 +94,8 @@ final class VerdictWriterTest {
             "h",
             Result.REJECT,
             "input not found: \"x\"\nslot\t9",
-            true);
+            true,
+            DryRunValidator.REJECT_UNRESOLVED_INPUT);
     w.write(v);
 
     List<String> lines = Files.readAllLines(out);
@@ -86,8 +110,20 @@ final class VerdictWriterTest {
   void appendsOneLinePerVerdict(@TempDir Path dir) throws Exception {
     Path out = dir.resolve("tx_validation_result.jsonl");
     VerdictWriter w = new VerdictWriter(out, "n");
-    w.write(new Verdict("preview", "a", "t", 1, "p", Result.ACCEPT, "", true));
-    w.write(new Verdict("preview", "b", "t", 1, "p", Result.REJECT, "bad", false));
+    w.write(
+        new Verdict(
+            "preview", "a", "t", 1, "p", Result.ACCEPT, "", true, DryRunValidator.REJECT_NONE));
+    w.write(
+        new Verdict(
+            "preview",
+            "b",
+            "t",
+            1,
+            "p",
+            Result.REJECT,
+            "bad",
+            false,
+            DryRunValidator.REJECT_GENUINE));
     assertEquals(2, Files.readAllLines(out).size());
   }
 }
