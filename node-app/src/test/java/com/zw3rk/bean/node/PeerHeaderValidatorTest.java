@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.util.ArrayList;
@@ -198,6 +199,91 @@ final class PeerHeaderValidatorTest {
         "leadership checked past the snapshot epoch via the live distribution (G1b)");
   }
 
+  /** A live source serving {@code pd} for every epoch, with a fixed σ-settled frontier (#149). */
+  private static PoolDistributionSource source(PoolDistribution pd, long settledFrontier) {
+    return new PoolDistributionSource() {
+      @Override
+      public Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
+        return Optional.of(pd);
+      }
+
+      @Override
+      public long currentEpoch() {
+        return settledFrontier;
+      }
+
+      @Override
+      public long leadershipSettledEpoch() {
+        return settledFrontier;
+      }
+    };
+  }
+
+  @Test
+  void skipsLeadershipForAnEpochBeyondTheSettledFrontier() {
+    // #149: the header-first follow reaches an epoch whose σ is NOT yet settled (frontier = 0 < the
+    // header's epoch 1). The leader-stake threshold must be SKIPPED (crypto verified with
+    // checkLeadership=false) — asserting it on the not-yet-settled `mark` is what false-rejected a
+    // canonical block and wedged the follow.
+    StubCrypto crypto = new StubCrypto();
+    PeerHeaderValidator v = validator(crypto, 0L, Map.of());
+    PoolDistribution livePd =
+        new PoolDistribution(
+            List.of(new PoolDistribution.PoolStake(ISSUER_A, new byte[32], 1, 100, 1)), 100);
+    v.setLiveDistribution(source(livePd, /* settledFrontier */ 0L));
+    v.verify(header(15, ISSUER_A, 0, 0x20, 1)); // slot 15 → epoch 1 > frontier 0
+    assertEquals(
+        List.of(false),
+        crypto.leadershipSeen,
+        "leadership skipped for an epoch beyond the settled frontier (no catch-up false-reject)");
+  }
+
+  @Test
+  void assertsLeadershipForAnEpochWithinTheSettledFrontier() {
+    // At/near the live tip the frontier covers the header's epoch ⇒ σ is immutable ⇒ leadership IS
+    // asserted (the security check is preserved exactly where it matters).
+    StubCrypto crypto = new StubCrypto();
+    PeerHeaderValidator v = validator(crypto, 0L, Map.of());
+    PoolDistribution livePd =
+        new PoolDistribution(
+            List.of(new PoolDistribution.PoolStake(ISSUER_A, new byte[32], 1, 100, 1)), 100);
+    v.setLiveDistribution(source(livePd, /* settledFrontier */ 1L));
+    v.verify(header(15, ISSUER_A, 0, 0x20, 1)); // slot 15 → epoch 1 <= frontier 1
+    assertEquals(
+        List.of(true), crypto.leadershipSeen, "leadership asserted within the settled frontier");
+  }
+
+  @Test
+  void regression149_canonicalBlockNotFalseRejectedWhileItsEpochIsUnsettled() {
+    // The #149 wedge: during catch-up the per-peer validator reaches an epoch whose σ (the fresh
+    // `mark`) under-counts the issuer, so the leader-stake threshold FAILS for a CANONICAL block →
+    // every peer banned → hard wedge. A crypto that fails iff leadership is asserted reproduces it.
+    // With the settled-frontier gate the block is admitted on its ocert/KES/VRF chain while the
+    // epoch is unsettled (no false-reject); once settled, leadership is enforced again.
+    PeerHeaderValidator.HeaderCrypto leadershipFails =
+        (raw, nonce, sigma, checkLeadership) -> !checkLeadership;
+    PoolDistribution livePd =
+        new PoolDistribution(
+            List.of(new PoolDistribution.PoolStake(ISSUER_A, new byte[32], 1, 100, 1)), 100);
+
+    PeerHeaderValidator unsettled =
+        new PeerHeaderValidator(
+            seed(), 0L, new HashMap<>(), 0L, Map.of(), TEN_SLOT_EPOCHS, 2L, leadershipFails, 100);
+    unsettled.setLiveDistribution(source(livePd, /* frontier */ 0L)); // epoch 1 unsettled
+    assertTrue(
+        unsettled.verify(header(15, ISSUER_A, 0, 0x20, 1)),
+        "a canonical block is admitted while its epoch is unsettled — no false-reject, no wedge");
+
+    PeerHeaderValidator settled =
+        new PeerHeaderValidator(
+            seed(), 0L, new HashMap<>(), 0L, Map.of(), TEN_SLOT_EPOCHS, 2L, leadershipFails, 100);
+    settled.setLiveDistribution(source(livePd, /* frontier */ 1L)); // epoch 1 settled
+    assertFalse(
+        settled.verify(header(15, ISSUER_A, 0, 0x20, 1)),
+        "leadership is still enforced once the epoch is settled (a genuinely non-leading header"
+            + " is rejected)");
+  }
+
   @Test
   void passesTheEvolvedEpochNonceToTheCryptoChain() {
     StubCrypto crypto = new StubCrypto();
@@ -228,23 +314,28 @@ final class PeerHeaderValidatorTest {
     // Two self-computed boundaries (0→1→2) so the lab recorded in epoch 0 reaches the epoch nonce.
     List<BlockHeader> chain = new ArrayList<>();
     byte[] prev = filled(32, 0x66); // a non-empty prev for the first block (distinct from own hash)
-    int[][] plan = {{5, 0x20}, {7, 0x21}, {8, 0x22}, {15, 0x23}, {17, 0x24}, {18, 0x25}, {25, 0x26}};
+    int[][] plan = {
+      {5, 0x20}, {7, 0x21}, {8, 0x22}, {15, 0x23}, {17, 0x24}, {18, 0x25}, {25, 0x26}
+    };
     for (int[] p : plan) {
       BlockHeader h = headerWithPrev(p[0], ISSUER_A, 0, p[1], p[0], prev);
       chain.add(h);
       prev = h.headerHash(); // link: the next block's prev-hash is this block's own hash
     }
     for (BlockHeader h : chain) {
-      assertTrue(v.verify(h), "the stub crypto accepts; we are exercising the nonce evolution only");
+      assertTrue(
+          v.verify(h), "the stub crypto accepts; we are exercising the nonce evolution only");
     }
-    byte[] etaAtSecondBoundary = crypto.noncesSeen.get(crypto.noncesSeen.size() - 1); // η at slot 25
+    byte[] etaAtSecondBoundary =
+        crypto.noncesSeen.get(crypto.noncesSeen.size() - 1); // η at slot 25
 
     byte[] correct = referenceEtaAt(chain, 25L, true); // evolved with the PREV-hash lab (reference)
     byte[] buggy = referenceEtaAt(chain, 25L, false); // evolved with the OWN-hash lab (the old bug)
     assertArrayEquals(
         correct,
         etaAtSecondBoundary,
-        "η at the second self-computed boundary must use the prev-hash lab (reupdateChainDepState)");
+        "η at the second self-computed boundary must use the prev-hash lab"
+            + " (reupdateChainDepState)");
     assertFalse(
         Arrays.equals(buggy, etaAtSecondBoundary),
         "and must differ from the own-hash value the bug produced (else the test can't catch it)");
@@ -287,7 +378,9 @@ final class PeerHeaderValidatorTest {
       }
       byte[] lab = usePrevHash ? h.prevHash() : h.headerHash();
       Nonce labNonce = (lab == null || lab.length == 0) ? Nonce.NEUTRAL : new Nonce(lab);
-      n = n.applyBlock(h.vrfOutput(), labNonce, h.slot(), TEN_SLOT_EPOCHS.firstSlotOf(epoch + 1), 2L);
+      n =
+          n.applyBlock(
+              h.vrfOutput(), labNonce, h.slot(), TEN_SLOT_EPOCHS.firstSlotOf(epoch + 1), 2L);
     }
     throw new IllegalStateException("targetSlot not in chain");
   }

@@ -190,4 +190,24 @@ final class LedgerStateTrackerTest {
     t.advanceEpochTo(5 * 86_400L);
     assertEquals(-1L, t.ledgerState().currentEpoch());
   }
+
+  @Test
+  void settledFrontierAdvancesToNextEpochOnceTheMarkIsStabilityWindowDeep() {
+    // #149 data-flow frontier (pure). Preview epoch = 86400 slots ⇒ the 3k/f window = 25920.
+    long epoch = 1337, first = 5_000_000L, len = 86_400L;
+    // Unseeded ⇒ nothing settled (the consumer then skips leadership).
+    assertEquals(Long.MIN_VALUE, LedgerStateTracker.settledEpoch(-1, first + 50_000, first, len));
+    // No fold position / before the epoch start ⇒ only the always-deep `set` (== current).
+    assertEquals(epoch, LedgerStateTracker.settledEpoch(epoch, first - 1, first, len));
+    assertEquals(epoch, LedgerStateTracker.settledEpoch(epoch, first, first, len)); // depth 0
+    // Just below the window ⇒ still `current` (the `mark` for current+1 is not yet immutable).
+    assertEquals(epoch, LedgerStateTracker.settledEpoch(epoch, first + 25_919, first, len));
+    // At/past the window ⇒ advance to current+1 (the `mark` is now beyond the rollback horizon).
+    assertEquals(epoch + 1, LedgerStateTracker.settledEpoch(epoch, first + 25_920, first, len));
+    // Deep into the epoch (the live tip) ⇒ current+1 ⇒ epoch-boundary headers ARE
+    // leadership-checked.
+    assertEquals(epoch + 1, LedgerStateTracker.settledEpoch(epoch, first + 86_399, first, len));
+    // No epoch length ⇒ degrade to `current` (only the `set` is assertable).
+    assertEquals(epoch, LedgerStateTracker.settledEpoch(epoch, first + 50_000, first, 0));
+  }
 }

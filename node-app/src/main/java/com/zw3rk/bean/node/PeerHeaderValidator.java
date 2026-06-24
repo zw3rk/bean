@@ -236,17 +236,36 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     } else if (currentEpoch == snapshotEpoch) {
       stake = stakeByPoolId.get(issuerHex);
     }
+    // #149: assert the leader-stake threshold only when this epoch's σ is SETTLED + immutable. The
+    // header-first follow can reach an epoch's headers before the ledger settles that epoch's stake
+    // snapshot (a fresh `mark` a reorg could re-freeze — the #35 "self-frozen mark drops
+    // delegations" class); asserting leadership on it false-rejects canonical blocks and wedges the
+    // follow (lode/research/consensus). Beyond the source's settled frontier we verify only the
+    // σ-independent ocert/KES/VRF chain — leadership is re-asserted at the live tip, where the
+    // frontier always covers the current epoch. Static/snapshot sources default to MAX_VALUE (no
+    // fold race ⇒ always assert). The read is race-free: leadership is judged only against a σ the
+    // frontier has proven immutable. See PoolDistributionSource#leadershipSettledEpoch.
+    long settledFrontier =
+        liveDistribution.map(PoolDistributionSource::leadershipSettledEpoch).orElse(Long.MAX_VALUE);
+    boolean checkLeadership = stake != null && currentEpoch <= settledFrontier;
     Ratio sigma =
         stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
     boolean cryptoOk =
-        crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, stake != null);
+        crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, checkLeadership);
 
     if (!opcertOk || !cryptoOk) {
       if (DIAG) {
         byte[] eta = nonces.epoch().value();
+        long srcEpoch =
+            liveDistribution.map(PoolDistributionSource::currentEpoch).orElse(Long.MIN_VALUE);
+        String snap =
+            srcEpoch == Long.MIN_VALUE
+                ? "?"
+                : currentEpoch == srcEpoch ? "set" : currentEpoch == srcEpoch + 1 ? "mark" : "none";
         System.err.printf(
             "[hdr-diag] peer-validator REJECT slot %d issuer %s… counter %d (recorded m=%s):"
-                + " opcertOk=%b cryptoOk=%b | σ=%s leadershipChecked=%b epoch=%d η=%s…%n",
+                + " opcertOk=%b cryptoOk=%b | σ=%s leadershipChecked=%b (snap=%s headerEpoch=%d"
+                + " ledgerEpoch=%d settledFrontier=%d) η=%s…%n",
             slot,
             issuerHex.substring(0, Math.min(12, issuerHex.length())),
             counter,
@@ -254,8 +273,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             opcertOk,
             cryptoOk,
             sigma,
-            stake != null,
+            checkLeadership,
+            snap,
             currentEpoch,
+            srcEpoch,
+            settledFrontier,
             HEX.formatHex(eta, 0, Math.min(8, eta.length)));
       }
       nonces = prevNonces; // a rejected header must not advance the nonce

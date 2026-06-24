@@ -19,8 +19,8 @@ package com.zw3rk.bean.ledger.conway;
 import java.util.Optional;
 
 /**
- * The hand-off contract from the live ledger-state subsystem (plan 1b/1c,
- * {@code lode/plan/block-producer-readiness.md}) to the consumers that need a per-epoch stake-pool
+ * The hand-off contract from the live ledger-state subsystem (plan 1b/1c, {@code
+ * lode/plan/block-producer-readiness.md}) to the consumers that need a per-epoch stake-pool
  * distribution: the Praos header validator's leader-VRF threshold check (plan phase 2, CONS-1) and
  * — once unified — the block producer's leader schedule (phase 6).
  *
@@ -45,4 +45,32 @@ public interface PoolDistributionSource {
    * epoch}, or {@link Optional#empty()} if this source cannot yet derive it for that epoch.
    */
   Optional<PoolDistribution> poolDistributionForEpoch(long epoch);
+
+  /**
+   * The source's current epoch (its ledger-fold position), or {@link Long#MIN_VALUE} if it does not
+   * track one. Lets a consumer attribute which snapshot supplies σ — the {@code set} ({@code epoch
+   * == current}) or the {@code mark} ({@code epoch == current + 1}). Diagnostic / non-behavioural.
+   */
+  default long currentEpoch() {
+    return Long.MIN_VALUE;
+  }
+
+  /**
+   * #149: the highest epoch whose leadership σ is <b>settled and immutable</b> — its snapshot's
+   * freeze point is beyond the rollback horizon, so no reorg can change it. This is the data-flow
+   * frontier a consumer gates a leadership <em>reject</em> on: assert the leader-stake threshold
+   * only for {@code headerEpoch <= leadershipSettledEpoch()}, and skip it (verify the σ-independent
+   * ocert/KES/VRF chain only) beyond — otherwise a header-first follow that outruns the ledger's σ
+   * settling during catch-up reads a not-yet-settled {@code mark} and false-rejects a canonical
+   * block (banning every peer → wedge; see lode/research/consensus). The read is race-free: the
+   * threshold is only ever evaluated against a σ this frontier has proven immutable.
+   *
+   * <p>Default {@link Long#MAX_VALUE} ⇒ "always settled": a static/snapshot source with no fold
+   * race keeps today's always-assert behaviour. The live tracker returns {@code current} (the
+   * always-deep {@code set}) advancing to {@code current + 1} once the {@code mark}'s freeze point
+   * is stability-window deep.
+   */
+  default long leadershipSettledEpoch() {
+    return Long.MAX_VALUE;
+  }
 }

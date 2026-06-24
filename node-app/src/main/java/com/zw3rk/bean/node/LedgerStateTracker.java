@@ -204,6 +204,58 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     return ledgerState.poolDistributionForEpoch(epoch);
   }
 
+  @Override
+  public synchronized long currentEpoch() {
+    return ledgerState.currentEpoch();
+  }
+
+  /**
+   * #149 data-flow frontier: the highest epoch whose leadership σ is settled + immutable.
+   *
+   * <p>{@code poolDistributionForEpoch} serves the {@code set} for {@code current} and the {@code
+   * mark} for {@code current + 1}. The {@code set} (frozen at the start of {@code current - 1}) is
+   * always ≥ one full epoch deep ⇒ immutable. The {@code mark} (frozen at the start of {@code
+   * current}) is immutable only once the start of {@code current} is beyond the rollback horizon —
+   * {@code k} blocks ≈ {@code k/f} slots; we use {@code 3k/f = 0.3·epochLength} (since {@code epoch
+   * = 10k/f}) for margin. Until then a reorg could re-freeze the {@code mark} (the #35 "self-frozen
+   * mark drops delegations" class), so a leadership reject must NOT be based on it. Hence the
+   * frontier is {@code current}, advancing to {@code current + 1} once the fold is that deep into
+   * the current epoch.
+   */
+  @Override
+  public synchronized long leadershipSettledEpoch() {
+    long c = ledgerState.currentEpoch();
+    if (c < 0 || epochs == null || currentPoint == null || epochLength <= 0) {
+      return settledEpoch(c, -1, 0, 0); // not seeded / no fold position
+    }
+    return settledEpoch(c, currentPoint.slot(), epochs.firstSlotOf(c), epochLength);
+  }
+
+  /**
+   * #149 data-flow frontier (pure). The {@code set} (σ for the current epoch, frozen at the start
+   * of {@code current-1}) is always ≥ a full epoch deep ⇒ immutable, so the frontier is at least
+   * {@code currentEpoch}. The {@code mark} (σ for {@code current+1}, frozen at the start of the
+   * current epoch) is immutable only once the start of the current epoch is beyond the rollback
+   * horizon — {@code k} blocks ≈ {@code k/f} slots; we use {@code 3k/f = 0.3·epochLength} (since
+   * {@code epoch = 10k/f}) for margin. So the frontier advances to {@code currentEpoch + 1} once
+   * the fold is that deep into the current epoch. {@code currentEpoch < 0} (unseeded) ⇒ {@link
+   * Long#MIN_VALUE} (the consumer skips leadership); {@code epochLength <= 0} or no fold position ⇒
+   * just {@code currentEpoch}.
+   */
+  static long settledEpoch(
+      long currentEpoch, long foldedSlot, long firstSlotOfCurrent, long epochLength) {
+    if (currentEpoch < 0) {
+      return Long.MIN_VALUE;
+    }
+    if (epochLength <= 0 || foldedSlot < firstSlotOfCurrent) {
+      return currentEpoch;
+    }
+    long stabilityWindowSlots = 3 * epochLength / 10; // 3k/f
+    return (foldedSlot - firstSlotOfCurrent) >= stabilityWindowSlots
+        ? currentEpoch + 1
+        : currentEpoch;
+  }
+
   /** The live cert/stake/pool state as of the last applied block. */
   public synchronized LedgerState ledgerState() {
     return ledgerState;
