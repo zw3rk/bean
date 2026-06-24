@@ -42,18 +42,23 @@ import {
 // The Durable Object class must be exported from the Worker entrypoint for its binding (ADR-0026 —
 // the per-network live-chain streaming hub).
 export { ChainHubDO } from "./chain-hub-do.ts";
+import { authMatches } from "./chain-hub-do.ts";
 
 export interface Env {
   CLICKHOUSE_URL: string;
   CLICKHOUSE_USER: string;
   CLICKHOUSE_PASSWORD: string;
-  CHAIN_HUB_DO: DurableObjectNamespace; // per-network live-chain SSE hub (one DO id per network)
+  CHAIN_HUB_DO: DurableObjectNamespace; // per-network live-chain SSE/WS hub (one DO id per network)
   // Optional reject-alerting (ADR-0025 #89): when both are set, the cron posts new deep-validator
   // rejects to Telegram. Set via `wrangler secret put TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
   // The cron window (minutes) to scan for new rejects; should be ≥ the cron interval. Default 6.
   ALERT_WINDOW_MINUTES?: string;
+  // The ingest→hub PUSH bearer (ADR-0026 §B-v3, #20): the fleet secret `sentry-ingest` presents on
+  // `POST /v1/stream/ingest`. UNSET ⇒ the push endpoint is closed (every push → 401). A secret, set
+  // via `wrangler secret put STREAM_INGEST_TOKEN` — never a [vars] entry.
+  STREAM_INGEST_TOKEN?: string;
 }
 
 const CORS: Record<string, string> = {
@@ -64,6 +69,23 @@ const CORS: Record<string, string> = {
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+    // The ingest→hub PUSH (ADR-0026 §B-v3, #20): `sentry-ingest` POSTs a freshly-seen block header
+    // here in parallel with its ClickHouse write, giving the hub sub-second, poll-free liveness. This
+    // is the ONLY write path on the public API — bearer-gated (constant-time; closed when the secret
+    // is unset) and routed to the per-network ChainHubDO. Handled BEFORE the GET-only gate below.
+    if (req.method === "POST" && new URL(req.url).pathname === "/v1/stream/ingest") {
+      if (!authMatches(req.headers.get("Authorization"), env.STREAM_INGEST_TOKEN)) {
+        return json({ error: "unauthorized" }, 401);
+      }
+      let network: string;
+      try {
+        network = validateNetwork(new URL(req.url).searchParams.get("network") ?? "preview");
+      } catch {
+        return json({ error: "bad network" }, 400);
+      }
+      const stub = env.CHAIN_HUB_DO.get(env.CHAIN_HUB_DO.idFromName(network));
+      return stub.fetch(req);
+    }
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
     // The SSE stream is long-lived and per-network-stateful — never edge-cached; route it straight to
     // the per-network ChainHubDO (ADR-0026). Validate the network before it becomes a DO id.

@@ -4,13 +4,17 @@
 //
 // ChainHubDO — the per-network live-chain streaming hub (ADR-0026). One Durable Object per network
 // holds the recent chain window in memory, computes the spine + reorg diff ONCE server-side (the
-// shared ChainModel), and fans out Server-Sent Events to every connected observatory client — so all
-// clients agree and a late joiner gets a consistent snapshot.
+// shared ChainModel), and fans out updates to every connected observatory client — so all clients
+// agree and a late joiner gets a consistent snapshot. Two transports ride the same broadcast seam:
+// Server-Sent Events (the v1 path, what `EventSource` clients use) and WebSockets via the Hibernation
+// API (the documented scale path, ADR-0026 §B-v3 / the transport-choice table) — both fed by one
+// transport-agnostic `emit()`.
 //
-// This file is the SKELETON (task #13): SSE connect → an `init` snapshot (the server-side layout) →
-// a heartbeat, with an in-memory client registry and an alarm loop that lapses when nobody is
-// watching (zero cost unwatched). The incremental poll → diff → `block`/`reorg`/`settle` broadcast
-// (B-v1, task #14) and the Last-Event-ID resume ring (task #15) layer onto the seams left here.
+// Beyond the alarm poll (B-v1) it also accepts an ingest PUSH (B-v3, #20): `sentry-ingest` POSTs a
+// freshly-seen block header to `POST /v1/stream/ingest`, which the hub folds into the in-memory window
+// incrementally and rebroadcasts within milliseconds — sub-second liveness with no poll. To fold one
+// block the hub retains the RAW window (rawByHash + forks + settleDepth) and rebuilds the layout from
+// it; the alarm poll reconciles/bounds that same raw window so the two paths converge on one state.
 
 import { buildLayout, diffLayout } from "./chain-model.ts";
 import { chainBlocksSql, chainForksSql, settleDepthSql } from "./chain-sql.ts";
@@ -24,6 +28,7 @@ const PANELS_MS = 15_000; // coarse cadence for the aggregate-panel snapshot (no
 const WINDOW_MINUTES = 30; // the recent window the hub holds (~90 blocks at ~20 s/block)
 const DEFAULT_SETTLE_DEPTH = 12; // K fallback when the network has no settle_depth event yet
 const RING_MAX = 512; // recent `update` frames retained for Last-Event-ID replay (bounded memory)
+const RAW_WINDOW_MAX = 600; // cap on raw blocks retained for push-folding; lowest-blockNo evicted past it
 
 /** The env the hub needs — ClickHouse creds only (a structural subset of the Worker Env). */
 export type ChainHubEnv = ClickhouseEnv;
@@ -80,6 +85,38 @@ export function planResume(
   return { reset: true, replay: [], init: true };
 }
 
+/**
+ * Serialize one event for the WebSocket transport (the Hibernation scale path): a single-line JSON
+ * object `{event, data[, id]}` — the WS analogue of `sseFrame`. The optional `id` is the same
+ * monotonic sequence the SSE frame carries; when absent the field is OMITTED (not null), so a client
+ * can distinguish a sequenced `update` from an unsequenced `init`/`panels`. Pure string assembly,
+ * kept exported so the wire format is unit-testable without the workers runtime.
+ */
+export function wsMessage(event: string, data: unknown, id?: number): string {
+  return id === undefined
+    ? JSON.stringify({ event, data })
+    : JSON.stringify({ event, data, id });
+}
+
+/**
+ * Constant-time-ish bearer check for the ingest push (#20): does `header` equal `Bearer <token>`?
+ * FALSE when the token is unset/empty (the push endpoint is then closed — fail safe, never open by
+ * default) or the header is missing. The compare folds over the FULL expected length so a mismatch
+ * does not short-circuit on the first differing byte (no early-exit timing oracle on the token). Pure
+ * and exported so the auth gate is testable without the workers runtime.
+ */
+export function authMatches(header: string | null, token: string | undefined): boolean {
+  if (!token) return false; // no token configured ⇒ the ingest endpoint is closed
+  if (header === null) return false;
+  const expected = `Bearer ${token}`;
+  // Equal-length, full-scan XOR accumulation (length difference forced into `diff` so it can't pass).
+  let diff = header.length ^ expected.length;
+  for (let i = 0; i < expected.length; i++) {
+    diff |= (header.charCodeAt(i) || 0) ^ expected.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 // ── the Durable Object ───────────────────────────────────────────────────────────────────────────
 
 export class ChainHubDO {
@@ -92,6 +129,11 @@ export class ChainHubDO {
   private readonly ring: Array<{ id: number; frame: string }> = []; // recent `update` frames (resume)
   private readonly clients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private readonly enc = new TextEncoder();
+  // The RAW window the layout is built from — retained so an ingest PUSH (#20) can fold one block and
+  // `rebuild()` without re-querying ClickHouse. The alarm poll RECONCILES this (replaces it from the
+  // fresh query) so the push and poll paths converge on one bounded state. Keyed by block_hash.
+  private readonly rawByHash = new Map<string, ChainBlockRow>();
+  private forks: ForkBranchRow[] = []; // the current fork-branch verdicts (also from the poll)
 
   constructor(
     private readonly state: DurableObjectState,
@@ -99,14 +141,28 @@ export class ChainHubDO {
   ) {}
 
   /**
-   * A client opening the SSE stream. Register it, then RESUME (replay the `update` frames it missed,
-   * if it echoed a Last-Event-ID still covered by the ring) or COLD-START (`init`; a `reset` precedes
-   * it when the client resumed past the ring). Ensure the poll/heartbeat alarm is running.
+   * The DO's single entrypoint. Three shapes share it:
+   *   - `POST …/v1/stream/ingest`  → the ingest PUSH (#20): fold one block, rebuild, rebroadcast.
+   *   - `Upgrade: websocket`       → the WebSocket transport (#21, Hibernation): accept + `init`.
+   *   - everything else            → the SSE stream (unchanged v1 path; `EventSource` clients).
+   * The Worker has already validated the network + bearer before routing here.
    */
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const net = url.searchParams.get("network");
     if (net) this.network = net;
+
+    // (#20) The ingest push: a freshly-seen block header POSTed straight to the hub. The Worker has
+    // already bearer-checked it; we fold + rebroadcast. Detected by method + path (never the body).
+    if (req.method === "POST" && url.pathname.endsWith("/v1/stream/ingest")) {
+      return this.handlePush(req);
+    }
+
+    // (#21) The WebSocket transport (Hibernation scale path). An idle WS is PARKED by the runtime so it
+    // does not hold the DO loaded; it survives in `state.getWebSockets()`, the broadcast roster.
+    if (req.headers.get("Upgrade") === "websocket") {
+      return this.handleWebSocket();
+    }
 
     // The SSE pipe: the readable goes to the client; we keep the writer to push frames.
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -145,7 +201,9 @@ export class ChainHubDO {
    * unwatched). A ClickHouse blip is swallowed at each stage: keep the last state and retry next tick.
    */
   async alarm(): Promise<void> {
-    if (this.clients.size === 0) return; // nobody watching → let the alarm lapse
+    // Nobody watching on EITHER transport → let the alarm lapse (zero cost unwatched). A hibernating
+    // WebSocket still counts as watching — it lives in `getWebSockets()`, the broadcast roster.
+    if (this.clients.size === 0 && this.state.getWebSockets().length === 0) return;
     try {
       const { layout: next, settleDepth } = await this.fetchLayout();
       const diff = diffLayout(this.layout, next, settleDepth);
@@ -162,13 +220,15 @@ export class ChainHubDO {
       this.lastPanels = now; // advance even on failure so one slow query can't pin the cadence
       try {
         const bundle = await fetchPanels(this.env);
-        await this.broadcast(sseFrame("panels", bundle));
+        await this.emit("panels", bundle); // both transports (SSE frame + WS message)
       } catch {
         /* ClickHouse hiccup — skip this panels snapshot; the next tick retries */
       }
     }
     if (now - this.lastHeartbeat >= HEARTBEAT_MS) {
-      await this.broadcast(sseComment("hb"));
+      // SSE clients need an application-level keepalive (a comment); the WS layer pings itself, so WS
+      // gets no heartbeat here (see §dual-transport in emit()).
+      await this.broadcastSse(sseComment("hb"));
       this.lastHeartbeat = now;
     }
     await this.scheduleAlarm();
@@ -199,7 +259,14 @@ export class ChainHubDO {
     );
   }
 
-  /** Query the recent window and run the server-side ChainModel — pure (no field mutation). */
+  /**
+   * Query the recent window, RECONCILE the in-memory raw window (rawByHash + forks + settleDepth) from
+   * it, then run the server-side ChainModel. Reconciling here is what lets the alarm poll BOUND the
+   * window the ingest push folds into: the fresh ClickHouse query is the authority for membership (it
+   * already drops blocks past the WINDOW_MINUTES horizon), so we replace rawByHash wholesale with it.
+   * No field other than the raw window is mutated; the layout is returned, not assigned (the caller
+   * diffs against the previous layout before adopting it).
+   */
   private async fetchLayout(): Promise<{ layout: ChainLayout; settleDepth: number }> {
     const [blocks, forks, depthRows] = await Promise.all([
       query(this.env, chainBlocksSql(this.network, WINDOW_MINUTES)) as Promise<ChainBlockRow[]>,
@@ -207,27 +274,81 @@ export class ChainHubDO {
       query(this.env, settleDepthSql(this.network)) as Promise<Array<{ settle_depth: number }>>,
     ]);
     const settleDepth = Number(depthRows[0]?.settle_depth) || DEFAULT_SETTLE_DEPTH;
-    const resp: ChainResponse = { network: this.network, settle_depth: settleDepth, blocks, forks };
-    return { layout: buildLayout(resp), settleDepth };
+    // Replace the raw window from the fresh query (the poll is the membership authority + the bound).
+    this.rawByHash.clear();
+    for (const b of blocks) if (!this.rawByHash.has(b.block_hash)) this.rawByHash.set(b.block_hash, b);
+    this.forks = forks;
+    this.settleDepth = settleDepth;
+    return { layout: this.rebuild(), settleDepth };
   }
 
-  /** Emit (and retain for replay) one `update` frame with a fresh sequence id, to every client. */
+  /** Rebuild the layout from the current raw window (rawByHash + forks + settleDepth). Pure read. */
+  private rebuild(): ChainLayout {
+    const resp: ChainResponse = {
+      network: this.network,
+      settle_depth: this.settleDepth,
+      blocks: [...this.rawByHash.values()],
+      forks: this.forks,
+    };
+    return buildLayout(resp);
+  }
+
+  /**
+   * Bound the raw window: if it holds more than RAW_WINDOW_MAX blocks (a push could have grown it past
+   * the cap between polls), evict the lowest-blockNo entries until it fits. The poll's wholesale
+   * replace already keeps the window bounded; this guards the push-only path against unbounded growth.
+   */
+  private evictOverCap(): void {
+    if (this.rawByHash.size <= RAW_WINDOW_MAX) return;
+    const byBlockNoAsc = [...this.rawByHash.values()].sort((a, b) => a.block_no - b.block_no);
+    const dropCount = this.rawByHash.size - RAW_WINDOW_MAX;
+    for (let i = 0; i < dropCount; i++) this.rawByHash.delete(byBlockNoAsc[i].block_hash);
+  }
+
+  /**
+   * Emit (and retain for replay) one `update` event with a fresh sequence id, to BOTH transports. The
+   * SSE wire frame is what goes in the resume ring (that is the bytes an `EventSource` replays on
+   * reconnect via Last-Event-ID); the WS side serializes the same event independently inside `emit`.
+   */
   private async emitUpdate(diff: ChainDiff, layout: ChainLayout): Promise<void> {
     const id = ++this.seq;
-    const frame = sseFrame(
-      "update",
-      { network: this.network, settleDepth: this.settleDepth, diff, layout },
-      id,
-    );
-    this.ring.push({ id, frame });
+    const data = { network: this.network, settleDepth: this.settleDepth, diff, layout };
+    this.ring.push({ id, frame: sseFrame("update", data, id) });
     if (this.ring.length > RING_MAX) this.ring.shift();
-    await this.broadcast(frame);
+    await this.emit("update", data, id);
   }
 
-  /** Broadcast a frame to every connected client; a write failure drops that client. */
-  private async broadcast(frame: string): Promise<void> {
+  // ── transport-agnostic emit / broadcast (the seam ADR-0026 keeps SSE and WS behind) ───────────────
+
+  /**
+   * Emit one event to EVERY connected client, serialized per transport: SSE writers get an `sseFrame`
+   * (`event:`/`id:`/`data:`), WebSockets get a `wsMessage` (one-line JSON `{event,data[,id]}`). This is
+   * the single fan-out seam ADR-0026 keeps both transports behind — adding WS did not touch the SSE
+   * wire format. Used for `update`/`panels`; the SSE-only heartbeat (a comment) goes via `broadcastSse`.
+   */
+  private async emit(event: string, data: unknown, id?: number): Promise<void> {
+    await Promise.all([this.broadcastSse(sseFrame(event, data, id)), this.broadcastWs(wsMessage(event, data, id))]);
+  }
+
+  /** Fan one already-formed SSE frame out to every SSE writer; a write failure drops that client. */
+  private async broadcastSse(frame: string): Promise<void> {
     const bytes = this.enc.encode(frame);
     await Promise.all([...this.clients].map((w) => this.writeBytes(w, bytes)));
+  }
+
+  /**
+   * Fan one already-serialized WS message out to every WebSocket. `getWebSockets()` is the roster that
+   * survives hibernation; a `send` on a dead socket throws — swallowed (the runtime drops it and fires
+   * `webSocketClose`, so the roster self-heals; no registry of our own to prune).
+   */
+  private broadcastWs(message: string): void {
+    for (const ws of this.state.getWebSockets()) {
+      try {
+        ws.send(message);
+      } catch {
+        /* socket gone — getWebSockets() drops it; nothing to clean up here */
+      }
+    }
   }
 
   private async writeTo(w: WritableStreamDefaultWriter<Uint8Array>, frame: string): Promise<void> {
@@ -242,10 +363,93 @@ export class ChainHubDO {
     }
   }
 
-  /** Forget a client (on disconnect or a failed write); best-effort close. */
+  /** Forget an SSE client (on disconnect or a failed write); best-effort close. */
   private drop(w: WritableStreamDefaultWriter<Uint8Array>): void {
     if (!this.clients.delete(w)) return;
     void w.close().catch(() => {});
+  }
+
+  // ── ingest push (#20) ─────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Handle an ingest PUSH: parse the body as one `ChainBlockRow` (bare, or wrapped `{block}`), fold it
+   * into the raw window, rebuild the layout, diff against the current one, and — only if something
+   * changed — emit the `update` to both transports. Sub-second, poll-free. The Worker has already
+   * bearer-checked the request; a malformed body is a 400 (never a throw — one bad push must not wedge
+   * the hub). Folding also ensures the alarm is running so the window keeps getting reconciled/bounded.
+   */
+  private async handlePush(req: Request): Promise<Response> {
+    let block: ChainBlockRow;
+    try {
+      const body = (await req.json()) as { block?: ChainBlockRow } | ChainBlockRow;
+      const candidate = (body as { block?: ChainBlockRow }).block ?? (body as ChainBlockRow);
+      if (!isChainBlockRow(candidate)) return jsonResponse({ error: "bad block" }, 400);
+      block = candidate;
+    } catch {
+      return jsonResponse({ error: "bad body" }, 400); // unparseable JSON — never throw
+    }
+
+    // Fold the block (last write wins on a re-push of the same hash), bound the window, rebuild + diff.
+    this.rawByHash.set(block.block_hash, block);
+    this.evictOverCap();
+    const next = this.rebuild();
+    const diff = diffLayout(this.layout, next, this.settleDepth);
+    this.layout = next;
+    if (changed(diff)) await this.emitUpdate(diff, next);
+    void this.ensureAlarm(); // keep the poll alive so the window stays reconciled + bounded
+    return jsonResponse({ ok: true }, 200);
+  }
+
+  // ── WebSocket transport (#21, Hibernation API) ────────────────────────────────────────────────
+
+  /**
+   * Accept a WebSocket via the Hibernation API: `acceptWebSocket(server)` registers it with the runtime
+   * so an idle socket is PARKED (the DO can be evicted) yet survives in `getWebSockets()` for broadcast.
+   * We send the `init` snapshot immediately (the layout + settle depth, tagged with seq, mirroring SSE)
+   * and ensure the alarm so the poll keeps the window fresh while ≥1 WS is connected.
+   */
+  private async handleWebSocket(): Promise<Response> {
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.state.acceptWebSocket(server); // Hibernation: the runtime owns the socket's lifecycle
+
+    if (!this.layout) {
+      try {
+        await this.fetchLayout(); // seed the window/layout (also reconciles rawByHash)
+      } catch {
+        this.layout = emptyLayout(this.network); // ClickHouse unreachable → empty init, stream still works
+        this.settleDepth = DEFAULT_SETTLE_DEPTH;
+      }
+    }
+    server.send(
+      wsMessage("init", { network: this.network, settleDepth: this.settleDepth, layout: this.layout }, this.seq),
+    );
+    void this.ensureAlarm();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Hibernation message handler. We do not consume client→server data for the live feed; the one
+   * courtesy is replying `"pong"` to a `"ping"` so a client can liveness-probe without its own timer.
+   * Anything else is ignored.
+   */
+  async webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): Promise<void> {
+    if (message === "ping") ws.send("pong");
+  }
+
+  /** Hibernation close handler — nothing to do: `getWebSockets()` drops the socket from the roster. */
+  async webSocketClose(_ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    /* no registry of our own to prune */
+  }
+
+  /** Hibernation error handler — same as close: the runtime drops it; best-effort close. */
+  async webSocketError(ws: WebSocket, _err: unknown): Promise<void> {
+    try {
+      ws.close(1011, "error");
+    } catch {
+      /* already gone */
+    }
   }
 
   private async ensureAlarm(): Promise<void> {
@@ -255,4 +459,27 @@ export class ChainHubDO {
   private async scheduleAlarm(): Promise<void> {
     await this.state.storage.setAlarm(Date.now() + ALARM_MS);
   }
+}
+
+/** Minimal structural guard for a pushed `ChainBlockRow` — the fields buildLayout/diffLayout read. */
+function isChainBlockRow(v: unknown): v is ChainBlockRow {
+  if (typeof v !== "object" || v === null) return false;
+  const b = v as Record<string, unknown>;
+  return (
+    typeof b.block_hash === "string" &&
+    typeof b.prev_hash === "string" &&
+    typeof b.slot_no === "number" &&
+    typeof b.block_no === "number" &&
+    typeof b.pool_id === "string" &&
+    typeof b.first_seen_ns === "string" &&
+    typeof b.sensors === "number"
+  );
+}
+
+/** A small JSON response helper for the push endpoint (CORS-open, no caching — it is a control call). */
+function jsonResponse(o: unknown, status: number): Response {
+  return new Response(JSON.stringify(o), {
+    status,
+    headers: { "content-type": "application/json", "access-control-allow-origin": "*" },
+  });
 }

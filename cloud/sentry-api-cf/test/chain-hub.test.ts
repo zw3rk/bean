@@ -8,8 +8,17 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sseFrame, sseComment, emptyLayout, changed, planResume } from "../src/chain-hub-do.ts";
-import type { ChainDiff } from "../src/chain-types.ts";
+import {
+  sseFrame,
+  sseComment,
+  emptyLayout,
+  changed,
+  planResume,
+  wsMessage,
+  authMatches,
+} from "../src/chain-hub-do.ts";
+import { buildLayout } from "../src/chain-model.ts";
+import type { ChainDiff, ChainBlockRow, ChainResponse } from "../src/chain-types.ts";
 
 const noDiff: ChainDiff = { added: [], demoted: [], promoted: [], settled: [] };
 
@@ -79,4 +88,77 @@ test("planResume: a client past the ring (gap) gets reset + init", () => {
 test("planResume: empty ring — current client ok; behind client must rebuild", () => {
   assert.deepEqual(planResume([], 3, 3), { reset: false, replay: [], init: false });
   assert.deepEqual(planResume([], 2, 3), { reset: true, replay: [], init: true });
+});
+
+// ── wsMessage() — the WebSocket wire format (#21, the Hibernation transport) ──────────────────────
+
+test("wsMessage: event + data + id as a single-line JSON object", () => {
+  assert.equal(wsMessage("init", { a: 1 }, 3), `{"event":"init","data":{"a":1},"id":3}`);
+});
+
+test("wsMessage: omits the id field when no id is given (unsequenced event)", () => {
+  assert.equal(wsMessage("panels", { x: true }), `{"event":"panels","data":{"x":true}}`);
+});
+
+test("wsMessage: id 0 is emitted (not treated as absent)", () => {
+  assert.equal(wsMessage("init", { x: true }, 0), `{"event":"init","data":{"x":true},"id":0}`);
+});
+
+// ── authMatches() — the ingest-push bearer gate (#20); closed by default ──────────────────────────
+
+test("authMatches: an unset token closes the endpoint (every header → false)", () => {
+  assert.equal(authMatches("Bearer s3cret", undefined), false);
+  assert.equal(authMatches("Bearer s3cret", ""), false);
+});
+
+test("authMatches: a missing header → false", () => {
+  assert.equal(authMatches(null, "s3cret"), false);
+});
+
+test("authMatches: a mismatched bearer → false", () => {
+  assert.equal(authMatches("Bearer wrong", "s3cret"), false);
+  assert.equal(authMatches("s3cret", "s3cret"), false); // missing the `Bearer ` scheme
+  assert.equal(authMatches("Bearer s3cre", "s3cret"), false); // shorter (length-diff folded in)
+  assert.equal(authMatches("Bearer s3cretX", "s3cret"), false); // longer
+});
+
+test("authMatches: the exact `Bearer <token>` → true", () => {
+  assert.equal(authMatches("Bearer s3cret", "s3cret"), true);
+});
+
+// ── push-fold smoke (#20) — at the PURE level: a new block appears after a rebuild ────────────────
+//
+// The DO folds an ingest push by setting rawByHash[hash]=block and rebuilding via buildLayout over the
+// raw set. The runtime glue needs the workers runtime, but its CORE — "the pushed block is in the new
+// layout" — is buildLayout over a grown block set. We assert exactly that pre/post the fold.
+
+const blk = (block_no: number, block_hash: string, prev_hash: string): ChainBlockRow => ({
+  block_hash,
+  prev_hash,
+  slot_no: block_no * 20,
+  block_no,
+  pool_id: "pool",
+  first_seen_ns: String(block_no),
+  sensors: 1,
+});
+
+test("push-fold: a block added to the raw set appears (as the tip) in the rebuilt layout", () => {
+  const before: ChainBlockRow[] = [blk(10, "h10", "h09"), blk(11, "h11", "h10")];
+  const resp = (blocks: ChainBlockRow[]): ChainResponse => ({
+    network: "preview",
+    settle_depth: 12,
+    blocks,
+    forks: [],
+  });
+
+  const layout0 = buildLayout(resp(before));
+  assert.equal(layout0.tip, "h11");
+  assert.equal(layout0.blocks.some((b) => b.hash === "h12"), false);
+
+  // Fold one freshly-pushed block extending the tip, then rebuild from the grown raw set.
+  const after = [...before, blk(12, "h12", "h11")];
+  const layout1 = buildLayout(resp(after));
+  assert.equal(layout1.blocks.some((b) => b.hash === "h12"), true); // the pushed block is present
+  assert.equal(layout1.tip, "h12"); // and it is the new tip (spine extended)
+  assert.deepEqual(layout1.spine, ["h10", "h11", "h12"]);
 });

@@ -23,19 +23,28 @@ directory = "./public"
 crons = ["*/5 * * * *"]
 
 # Durable Object — the per-network live-chain streaming hub (ADR-0026). One DO id per network holds
-# the recent chain window in memory, runs the server-side ChainModel, and fans out SSE to all clients
-# (GET /v1/stream?network=). It reaches ClickHouse via the same sentry_ro path, so the box stays off
-# the public net. Modelled on the coordinator's BloomDO.
+# the recent chain window in memory, runs the server-side ChainModel, and fans out updates to all
+# clients over TWO transports: Server-Sent Events (GET /v1/stream?network=, the v1 path) AND
+# WebSockets via the Hibernation API (Upgrade: websocket on the same route, the scale path). It also
+# accepts an ingest PUSH (POST /v1/stream/ingest, bearer-gated) for sub-second, poll-free liveness. It
+# reaches ClickHouse via the same sentry_ro path, so the box stays off the public net. Modelled on the
+# coordinator's BloomDO.
 [[durable_objects.bindings]]
 name = "CHAIN_HUB_DO"
 class_name = "ChainHubDO"
 
+# `new_sqlite_classes` makes ChainHubDO a SQLite-backed Durable Object — the class of DO that supports
+# the WebSocket Hibernation API (acceptWebSocket / getWebSockets), so idle WS connections do not keep
+# the DO loaded. No migration change is needed for the WS transport; this binding already suffices.
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ChainHubDO"]
 
 # Read-only analytics API over the sentry ClickHouse (via caddy on intel.kalxas.com/clickhouse, as the
 # sentry_ro user). CLICKHOUSE_PASSWORD is a secret: `wrangler secret put CLICKHOUSE_PASSWORD`.
+# STREAM_INGEST_TOKEN is ALSO a secret — the bearer `sentry-ingest` presents on POST /v1/stream/ingest
+# (ADR-0026 §B-v3, #20). NOT a [vars] entry (it is a credential). When unset the push endpoint is
+# closed (every push → 401). Set it with: `wrangler secret put STREAM_INGEST_TOKEN`.
 [vars]
 CLICKHOUSE_URL = "https://intel.kalxas.com/clickhouse"
 CLICKHOUSE_USER = "sentry_ro"
