@@ -141,6 +141,55 @@ to tune `K`/`W`.
   `…_sole_producer_forges_when_behind` (devnet liveness).
 - **Gate**: full node-app + consensus + propertyTest; `make verify-rules`; `make format`.
 
+## As-built (#142 / #144 — landed on master, default OFF)
+
+The mechanism is wired and integrated; the live monitor→enforce rollout is the remaining (operational)
+step. What shipped:
+
+- **Seam** — `consensus`'s `ForgeLoop` carries a set-once `LongPredicate forgeableAtSlot` (default
+  always-true), consulted inside `forgeSlot` *after* the VRF leadership + KES checks and *before* the
+  tip is read to build. So the gate runs **only on slots bean actually leads** (the one place that
+  knows), and `consensus` takes **no** upward dependency on the node-app spinner (a JDK
+  `LongPredicate`) — `dep-direction-check` stays green.
+- **Gate** — `ProducerWiring` builds the predicate and installs it via
+  `ProducerService.start → loop.setForgeableGate`. The legacy `caughtUp`/`onBestValidatedChain`
+  stale-tip vetoes stay in `mayForge` **only when veto = OFF**; when MONITOR/ENFORCE they move into
+  the leader-only gate so `forgeSlot` is *reached* on a stale tip and can forge-late. `mayForge`
+  keeps the always-on guards (hard-fork refuse, header divergence).
+- **Bus** — one `TipEvents` is created in `FullNodeMain`, threaded to `ProducerWiring` and to
+  `followMultiPeer` (`follower.setTipEvents`); the multi-peer follow publishes a `TipEvent` on every
+  adoption, waking the spin. The spinner reads the **authoritative** tip from the `ChainDb`
+  suppliers; the bus is only the wake signal (capture-generation-before-check closes the
+  publish⇄await race).
+
+### Flags (configurable; sensible defaults)
+
+| Flag | Env | Default | Meaning |
+|---|---|---|---|
+| `--forge-veto off\|monitor\|enforce` | `BEAN_FORGE_VETO` | `off` | rollout mode (OFF = legacy gate, no behaviour change) |
+| `--forge-max-slots-behind <K>` | `BEAN_FORGE_MAX_SLOTS_BEHIND` | `45` | tip > K slots behind wall-clock ⇒ guaranteed-orphan parent |
+| `--forge-late-spin-ms <W>` | `BEAN_FORGE_LATE_SPIN_MS` | `2000` | wait up to W past the leader slot for a fresh tip (woken by `TipEvents`) before skipping |
+
+`MONITOR` computes + **logs** the FORGE/SKIP decision (`⚒️ [forge-veto monitor] leader slot … would …`)
+but forges anyway and **never blocks** (the de-risk deploy — the #136-wedge lesson). `ENFORCE` runs
+the bounded spin (`LateForgeSpinner.awaitForgeableTip`, ≤ W) and obeys its verdict (`forged late after
+…ms` / `skipped after …ms`).
+
+### Rollout commands
+
+```
+# T7 monitor (de-risk, ≥1 epoch): forge unchanged, log the would-decide; compare vs on-chain outcome
+--producer … --forge-veto monitor
+# T11 enforce (owner-gated): the veto decides — forge late on recovery, else skip the born-orphan
+--producer … --forge-veto enforce            # K/W default 45/2000; tune via the two flags
+```
+
+### Regression
+`Regression_137_forge_on_fork_stale_tip` pins the exact incident (block 4410509 on an 87-behind
+frozen tip): wall-clock alone SKIPs it **with every peer signal failed-open**, WAITs (never FORGE)
+with a window open, lands the fresh crest (~10 behind), the K=45 boundary, and sole-producer
+fail-open.
+
 ## Cross-refs
 - [forge-fragility-rca.md](forge-fragility-rca.md) (the root), [chainsync-stall-rca.md](chainsync-stall-rca.md)
   (#136 the stall this exploits). `ForgeSyncGate`, `ProducerWiring.mayForge`, `MultiPeerFollower`.
