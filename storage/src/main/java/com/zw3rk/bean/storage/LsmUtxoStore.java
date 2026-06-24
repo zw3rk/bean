@@ -60,7 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * manifest atomically before the superseded run files are deleted, so a crash always leaves a
  * consistent run set (orphan files are discarded on {@link #open}).
  */
-public final class LsmUtxoStore implements AutoCloseable {
+public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** Default compaction fanout: a level is merged once it holds this many runs. */
   public static final int DEFAULT_FANOUT = 4;
@@ -167,6 +167,7 @@ public final class LsmUtxoStore implements AutoCloseable {
   // -------------------------------------------------------------------- write
 
   /** Record the present value at {@code (txId, ix)} produced at {@code slot}. Single writer. */
+  @Override
   public void put(byte[] txId, long ix, byte[] value, long slot) {
     memtable.put(txId, ix, value, slot);
   }
@@ -190,6 +191,7 @@ public final class LsmUtxoStore implements AutoCloseable {
   }
 
   /** Spend {@code (txId, ix)} at {@code slot}. Single writer. */
+  @Override
   public void delete(byte[] txId, long ix, long slot) {
     if (memtable.get(txId, ix) instanceof UtxoLookup.Present) {
       memtable.remove(txId, ix); // an unflushed create cancels out — no tombstone needed
@@ -215,6 +217,7 @@ public final class LsmUtxoStore implements AutoCloseable {
    * UtxoLookup.Absent} (not in this store — a caller layering over a separate base must consult
    * that base). Concurrent; retries if a run is reclaimed by compaction.
    */
+  @Override
   public UtxoLookup lookup(byte[] txId, long ix) {
     UtxoLookup m = memtable.get(txId, ix);
     if (!(m instanceof UtxoLookup.Absent)) {
@@ -382,6 +385,7 @@ public final class LsmUtxoStore implements AutoCloseable {
    * Flush every memtable entry written at or before {@code settledSlot} into a new run and drop
    * them from the heap. Returns the new run, or {@code null} if nothing was settled. Single writer.
    */
+  @Override
   public synchronized UtxoRun flush(long settledSlot) throws IOException {
     List<UtxoRun.Entry> settled = memtable.collectSettled(settledSlot);
     if (settled.isEmpty()) {
@@ -583,6 +587,7 @@ public final class LsmUtxoStore implements AutoCloseable {
   /**
    * The highest settled slot folded into the runs — the slot from which to replay the block log.
    */
+  @Override
   public long highestFlushedSlot() {
     return highestFlushedSlot;
   }

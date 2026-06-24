@@ -26,8 +26,9 @@ import java.util.Optional;
 
 /**
  * An L2 versioned ledger handle (ADR-0023): an immutable chain of {@link OverlayLayer} diffs over
- * the shared, settled {@link LsmUtxoStore} backing. A read walks the volatile layers newest→oldest,
- * then falls through to the settled runs.
+ * the shared, settled {@link SettledStore} backing. A read walks the volatile layers newest→oldest,
+ * then falls through to the settled backing — a bare {@link LsmUtxoStore} or, in the real node, a
+ * {@link CompositeSettled} (the immutable snapshot base under the LSM overlay's settled runs).
  *
  * <p>The handle is <b>immutable</b>: {@link #apply} yields a new successor that shares the parent
  * chain, so a "duplicate" (a fork) is simply <b>retaining the reference</b> — O(1), no copy — and
@@ -41,15 +42,15 @@ public final class LedgerHandle {
 
   private final OverlayLayer
       head; // null ⇒ no volatile layers; reads go straight to the settled runs
-  private final LsmUtxoStore settled;
+  private final SettledStore settled;
 
-  private LedgerHandle(OverlayLayer head, LsmUtxoStore settled) {
+  private LedgerHandle(OverlayLayer head, SettledStore settled) {
     this.head = head;
     this.settled = settled;
   }
 
   /** The base handle: no volatile layers, reading straight from the settled backing. */
-  public static LedgerHandle base(LsmUtxoStore settled) {
+  public static LedgerHandle base(SettledStore settled) {
     return new LedgerHandle(null, settled);
   }
 
@@ -154,7 +155,7 @@ public final class LedgerHandle {
   }
 
   /** The shared settled backing. */
-  LsmUtxoStore settled() {
+  SettledStore settled() {
     return settled;
   }
 }
