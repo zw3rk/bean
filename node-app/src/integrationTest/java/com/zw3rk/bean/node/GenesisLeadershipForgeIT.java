@@ -42,7 +42,8 @@ import org.junit.jupiter.api.Test;
  * Regression for the 2-bean from-genesis devnet (magic 42) that forged <b>no</b> block: every slot,
  * for both pools, {@link BlockForge#isLeader} returned false even though σ was seeded and the forge
  * vetoes all passed. With σ = 0.5 and f = 0.05 the per-slot lead probability is ≈ 2.53 %, so over
- * 20 000 slots a sole producer should win hundreds of slots; zero leads is a real bug, not variance.
+ * 20 000 slots a sole producer should win hundreds of slots; zero leads is a real bug, not
+ * variance.
  *
  * <p>This drives the EXACT genesis leadership path the live node uses — {@link
  * FullNodeMain#buildLedgerStateTracker} (genesis branch), {@link ProducerWiring}'s σ lookup, the
@@ -83,8 +84,7 @@ final class GenesisLeadershipForgeIT {
   @Test
   void bothPoolsLeadSlotsFromGenesisSeed() throws IOException {
     Path root = fixtures();
-    Assumptions.assumeTrue(
-        Files.isDirectory(root), "magic-42 devnet fixtures absent — " + root);
+    Assumptions.assumeTrue(Files.isDirectory(root), "magic-42 devnet fixtures absent — " + root);
 
     String genesisJson = Files.readString(root.resolve("shelley-genesis.json"));
     ShelleyGenesis genesis = ShelleyGenesis.parse(genesisJson);
@@ -107,7 +107,8 @@ final class GenesisLeadershipForgeIT {
     // zero-fill), so this is the empty byte[] — the exact bytes BlockProducer.produce passes.
     byte[] neutralNonce = Nonce.NEUTRAL.value();
     System.out.printf(
-        "neutral epoch nonce: length=%d bytes=%s%n", neutralNonce.length, HEX.formatHex(neutralNonce));
+        "neutral epoch nonce: length=%d bytes=%s%n",
+        neutralNonce.length, HEX.formatHex(neutralNonce));
 
     // The active-slot coefficient f, read from the genesis exactly as ProducerWiring does.
     Ratio f = Ratio.fromDouble(genesis.activeSlotsCoeff());
