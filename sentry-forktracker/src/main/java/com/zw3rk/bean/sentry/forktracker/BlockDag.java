@@ -213,6 +213,44 @@ public final class BlockDag {
   }
 
   /**
+   * The canonical winning chain — the observed blocks from the earliest ancestor down to the
+   * furthest-ahead tip, in chain order (oldest first). "Winning" is the same passive depth
+   * heuristic as {@link #resolveForks}: the best tip is the <em>non-rolled-back</em> block with the
+   * greatest {@code block_no} (tie-break: earliest slot, then hash, for determinism); the chain is
+   * the walk back from it via {@code prevHash} to the earliest observed ancestor. Used to evolve a
+   * UTxO along the winner branch (skipping losers) and to detect a reorg (the chain no longer
+   * extends a previously-applied block). Empty if no headers have been observed. A passive vantage
+   * heuristic, not a consensus verdict (see the class note).
+   */
+  public List<Node> canonicalChain() {
+    // Order so the BEST tip sorts first: live (not rolled back) before rolled-back, then higher
+    // block_no, then earlier slot, then hash. The max-block_no node is necessarily a tip (any node
+    // with children has a deeper descendant), so scanning all nodes finds the best tip.
+    Comparator<Node> betterTip =
+        Comparator.comparing((Node n) -> rolledBackTips.contains(n.hash()))
+            .thenComparing(Comparator.comparingLong(Node::blockNo).reversed())
+            .thenComparingLong(Node::slot)
+            .thenComparing(Node::hash);
+    Node best = null;
+    for (Node n : byHash.values()) {
+      if (best == null || betterTip.compare(n, best) < 0) {
+        best = n;
+      }
+    }
+    if (best == null) {
+      return List.of();
+    }
+    Deque<Node> chain = new ArrayDeque<>();
+    Set<String> seen = new HashSet<>(); // guard against a malformed cycle in observed headers
+    Node cur = best;
+    while (cur != null && seen.add(cur.hash())) {
+      chain.addFirst(cur);
+      cur = byHash.get(cur.prevHash());
+    }
+    return new ArrayList<>(chain);
+  }
+
+  /**
    * Follow the longest chain of descendants from {@code start} down the DAG. On a (rare) sub-fork
    * the deeper sub-branch is taken; this is a passive depth heuristic over observed headers, not a
    * consensus walk. The {@code reachMemo} (shared across the {@link #resolveForks} pass) makes each

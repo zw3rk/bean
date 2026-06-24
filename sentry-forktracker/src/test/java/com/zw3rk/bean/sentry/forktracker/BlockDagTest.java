@@ -162,4 +162,45 @@ final class BlockDagTest {
     Branch winner = fr.winner().orElseThrow();
     assertEquals(List.of(hex(0x0A), hex(0x1A), hex(0x2A)), winner.blockHashes());
   }
+
+  @Test
+  void canonicalChainFollowsTheLongerBranchAndOmitsTheLoser() {
+    BlockDag dag = new BlockDag("preview");
+    // root 01 → 02 ; fork at 02: loser 09 (block_no 3) vs winner 03 → 04 (block_no 4).
+    dag.addHeader(h(0x01), h(0x00), 1, 1); // prevHash 00 is unobserved ⇒ 01 is the root
+    dag.addHeader(h(0x02), h(0x01), 2, 2);
+    dag.addHeader(h(0x09), h(0x02), 3, 3); // loser tip
+    dag.addHeader(h(0x03), h(0x02), 3, 3); // winner branch start
+    dag.addHeader(h(0x04), h(0x03), 4, 4); // winner tip (furthest ahead)
+
+    List<String> chain = dag.canonicalChain().stream().map(BlockDag.Node::hash).toList();
+    assertEquals(List.of(hex(0x01), hex(0x02), hex(0x03), hex(0x04)), chain);
+    assertFalse(
+        chain.contains(hex(0x09)), "the shorter (loser) branch is not on the canonical chain");
+  }
+
+  @Test
+  void rolledBackTipIsExcludedFromTheCanonicalChain() {
+    // Two competing branches both reach block_no 4: A (…→04) and B (…→06). 04 sorts first by hash,
+    // so WITHOUT a rollback the canonical tip is 04. A peer rewinds off 04 ⇒ it lost ⇒ the live tip
+    // 06 wins instead, demonstrating the rolled-back tip is excluded.
+    BlockDag dag = new BlockDag("preview");
+    dag.addHeader(h(0x01), h(0x00), 1, 1);
+    dag.addHeader(h(0x02), h(0x01), 2, 2);
+    dag.addHeader(h(0x03), h(0x02), 3, 3); // branch A
+    dag.addHeader(h(0x04), h(0x03), 4, 4); // branch A tip (block_no 4)
+    dag.addHeader(h(0x05), h(0x02), 3, 3); // branch B
+    dag.addHeader(h(0x06), h(0x05), 4, 4); // branch B tip (block_no 4)
+    dag.recordRollback(hex(0x04)); // a peer rewound off A's tip ⇒ A lost
+
+    List<String> chain = dag.canonicalChain().stream().map(BlockDag.Node::hash).toList();
+    assertEquals(hex(0x06), chain.get(chain.size() - 1), "the live (non-rolled-back) tip wins");
+    assertEquals(List.of(hex(0x01), hex(0x02), hex(0x05), hex(0x06)), chain);
+    assertFalse(chain.contains(hex(0x04)), "the rolled-back tip is excluded");
+  }
+
+  @Test
+  void canonicalChainIsEmptyWithNoHeaders() {
+    assertTrue(new BlockDag("preview").canonicalChain().isEmpty());
+  }
 }
