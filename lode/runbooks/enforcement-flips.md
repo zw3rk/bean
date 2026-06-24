@@ -131,12 +131,14 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
     then `bench-replay --validate monitor` + grep `⚠ block phase-2 divergence`. The aligned
     snapshot+immutable comes from a **deep-bootstrap catch-up**: bootstrap a bean from a snapshot
     `> k` behind the tip, let the catch-up settle blocks into its own immutable, then export + replay.
-  - **RAN 2026-06-24 (A6):** 4246-block Preview window, `correct:true`. **0 dangerous**
-    (`VALID but is_valid=false` = 0) but **1394 safe-direction** (`INVALID but is_valid=true`)
-    divergence blocks — budget-exhausted (mem-over-by-99 ScriptContext diff / V1-V2 cost-model
-    precision) + error-term. The gate is **SAFE but OPEN**. It first caught + fixed a critical A4
-    bug (V1/V2 maxBound cost → false exhaust → enforce halt; `1558d0da`). Report:
-    `lode/reports/2026-06-24-hec5-windowed-phase2-differential.md`.
+  - **RAN 2026-06-24 (A6):** 4246-block Preview window, `correct:true`. First run: 0 dangerous +
+    1394 safe-direction divergence blocks — root-caused (ctxdump showdata) to a **harness** bug:
+    `ReplayBenchmarkMain` never wired `setSlotTime`, so it built `txInfoValidRange` from RAW SLOTS
+    (production wires POSIX), flipping every DEX deadline check (+99 mem / error term). **Fixed
+    (`8b228174`) + re-ran: 0 divergences (1394→0).** phase-2 is byte-exact on the window via the
+    production path; the 1394 was a measurement artifact. It also first caught + fixed a critical A4
+    bug (V1/V2 maxBound cost → false exhaust → enforce halt; `1558d0da`). The gate is **SAFE and
+    byte-exact on A6**. Report: `lode/reports/2026-06-24-hec5-windowed-phase2-differential.md`.
 - **Block-path enforce (HE-C6) — OPT-IN, gated on C5.** `-Dcardano.bean.phase2.enforce`
   (default-off; `FullNodeMain` → `BlockValidator.setPhase2Enforce`) makes a recompute-vs-`is_valid`
   disagreement reject the block. It stays **default-off** — unlike header/phase-1 (default-on,

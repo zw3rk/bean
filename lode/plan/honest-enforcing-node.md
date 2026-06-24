@@ -469,20 +469,25 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       own immutable fast) → `corpus-export --from-snapshot` (aligned-bootstrap-aware) → `bench-replay
       --validate monitor` over a **4246-block** Preview window (`correct:true`). Caught + fixed a
       critical A4 regression first (V1/V2 maxBound cost → false budget-exhaust → enforce halt;
-      `1558d0da` + regression). Result: **0 dangerous divergences** (`VALID but is_valid=false` = 0 —
-      bean never accepts an invalid tx) + **1394 safe-direction divergence blocks** (`INVALID but
-      is_valid=true`): budget-exhausted (the mem-over-by-99 ScriptContext structural diff / V1-V2
-      cost-model precision) + error-term. *Acceptance (0 mismatches) NOT met* — the residual is the
-      B-stage ScriptContext byte-exactness + V1/V2-cost-model frontier (multi-session, needs the
-      node's ScriptContext oracle). Report: lode/reports/2026-06-24-hec5-windowed-phase2-differential.md. (deps: HE-C4)
-      **→ The gate is SAFE (0 dangerous) but OPEN (1394 safe-direction false-rejects); it gates HE-C6 default-on.**
+      `1558d0da` + regression). FIRST run: 0 dangerous + 1394 safe-direction divergence blocks.
+      Root-caused (ctxdump showdata of a captured V2 context = raw slot `Finite 115440865`) to a
+      SECOND, **harness** bug: `ReplayBenchmarkMain` never wired `setSlotTime`, so the bench built
+      `txInfoValidRange` from RAW SLOTS (production `FullNodeMain` wires POSIX) → every DEX deadline
+      check compared a raw slot (~1.15e8) to a POSIX datum (~1.78e12) → wrong branch (+99 mem) or
+      error term. **Fix (`8b228174`): wire `setSlotTime` in the bench** + regression
+      `Regression_bench_replay_slottime`. RE-RUN: **0 divergences** (1394→0), `correct:true`. The
+      "+99 mem" / error-term were NOT ScriptContext field bugs — a measurement artifact; production
+      was always correct. **bean's phase-2 is byte-exact on the A6 window via the production path.**
+      Report: lode/reports/2026-06-24-hec5-windowed-phase2-differential.md. (deps: HE-C4)
+      **→ The gate is SAFE (0 dangerous) AND byte-exact (0 divergences) on the A6 window.**
 - [x] **HE-C6** — block-path phase-2 enforce mechanism landed (`-Dcardano.bean.phase2.enforce`,
       recompute → reject on `is_valid` mismatch; `FullNodeMain` → `BlockValidator.setPhase2Enforce`).
-      **Decision (A6-quantified, 2026-06-24): stays DEFAULT-OFF / opt-in.** The HE-C5 windowed
-      differential shows 1394/4246 Preview blocks safe-direction-diverge (0 dangerous), so default-on
-      would halt the node on every such block. The **mempool enforces phase-2** (the safe layer — a
-      mempool reject can't fork). Gate to default-on: drive the HE-C5 residual (B-stage ScriptContext
-      byte-exactness + byte-exact V1/V2 cost model) to ~0. (deps: HE-C5, HE-D4; **M**)
+      **Decision (A6 re-run, 2026-06-24): stays DEFAULT-OFF / opt-in — for now.** With the bench
+      slotTime fix the HE-C5 window is **0/4246 divergences** (the 1394 was a harness artifact), so
+      the prior basis for opt-in is gone. The flip is now well-supported but rests on ONE Preview,
+      V2-DEX-heavy window — broaden first (a V3-heavy window + a Preprod window + longer spans), then
+      owner sign-off. The **mempool enforces phase-2** throughout (the safe layer — a mempool reject
+      can't fork). (deps: HE-C5, HE-D4; **M**)
 
 ### WS-E — cross-cutting (do alongside; some gate the flips)
 - [x] **HE-E1** — structured reject telemetry (verdict class, slot, txid/header-hash, peer) + a
