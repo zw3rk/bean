@@ -16,13 +16,24 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
 /**
- * A primitive open-addressing UTxO map: {@code (txId, index) -> coin}, backed by a single {@code
- * long[]} (genesis-sync goal #5, throughput). It replaces the from-genesis replay's {@code
- * HashMap<Ref(ByteBuffer),Long>}, whose {@code ByteBuffer.hashCode} was 8.7% of CPU on its own
- * (JFR) and whose per-entry {@code Ref}/{@code ByteBuffer}/boxed-{@code Long}/{@code Node}
- * allocations drove GC across the ~11M-entry tip UTxO
+ * A primitive open-addressing UTxO map: {@code (txId, index) -> coin}, backed by a single
+ * <b>off-heap</b> {@link MemorySegment} of {@code long}s (genesis-sync goal #5). It replaces the
+ * from-genesis replay's {@code HashMap<Ref(ByteBuffer),Long>}, whose {@code ByteBuffer.hashCode}
+ * was 8.7% of CPU on its own (JFR) and whose per-entry {@code Ref}/{@code ByteBuffer}/boxed-{@code
+ * Long}/{@code Node} allocations drove GC across the ~11M-entry tip UTxO
  * (lode/research/performance/genesis-sync-profile.md).
+ *
+ * <p><b>Off-heap (ADR-0022 / ADR-0010 Stage 5).</b> The live-coin set is ~hundreds of MB to a GB at
+ * mainnet scale (≈12M entries × 48 B/slot); holding it off the JVM heap is what lets a from-genesis
+ * sync reach tip with the heap bounded by the volatile working set, not the UTxO size. The backing
+ * segment is {@link Arena#ofAuto auto}-managed — a table superseded by a resize becomes unreachable
+ * and is freed by the GC (the fold churns heap from block decode, so GC runs); the live table is
+ * freed when the map itself is collected. No explicit close, so callers are unchanged.
  *
  * <p>Each slot is {@value #LONGS_PER_SLOT} longs: the 32-byte tx id as four big-endian longs, the
  * output index, and the coin. The full key is stored (not a hash) so a hash collision can never
@@ -32,7 +43,7 @@ package com.zw3rk.bean.node.replay;
  *
  * <p>An empty slot is marked by {@link #EMPTY} in the coin field — a sentinel no real coin takes
  * (coins are non-negative and far below {@code Long.MIN_VALUE}). Not thread-safe: a replay is a
- * single sequential fold.
+ * single sequential fold (one shard per thread for {@link ShardedCoinUtxoMap}).
  */
 public final class CoinUtxoMap {
 
@@ -41,8 +52,9 @@ public final class CoinUtxoMap {
 
   private static final int LONGS_PER_SLOT = 6; // txid[0..3], index, coin
   private static final long EMPTY = Long.MIN_VALUE; // coin-field sentinel for an empty slot
+  private static final ValueLayout.OfLong L = ValueLayout.JAVA_LONG;
 
-  private long[] slots; // capacity * LONGS_PER_SLOT
+  private MemorySegment slots; // capacity * LONGS_PER_SLOT longs, off-heap
   private int mask; // capacity - 1 (capacity is a power of two)
   private int size;
   private int growAt; // resize when size reaches this
@@ -63,12 +75,13 @@ public final class CoinUtxoMap {
   }
 
   private void allocate(int capacity) {
-    this.slots = new long[capacity * LONGS_PER_SLOT];
+    // Off-heap, GC-freed when superseded/unreachable (see class doc). Native allocation is zeroed;
+    // we only need to stamp the coin field of each slot with the EMPTY sentinel.
+    this.slots = Arena.ofAuto().allocate((long) capacity * LONGS_PER_SLOT * Long.BYTES);
     this.mask = capacity - 1;
     this.growAt = (int) (capacity * 0.6);
-    // mark every slot empty
-    for (int i = 0; i < capacity; i++) {
-      slots[i * LONGS_PER_SLOT + 5] = EMPTY;
+    for (long i = 0; i < capacity; i++) {
+      slots.setAtIndex(L, i * LONGS_PER_SLOT + 5, EMPTY);
     }
     this.size = 0;
   }
@@ -84,23 +97,23 @@ public final class CoinUtxoMap {
   private void insert(long k0, long k1, long k2, long k3, long index, long coin) {
     int slot = hash(k0, index) & mask;
     while (true) {
-      int b = slot * LONGS_PER_SLOT;
-      if (slots[b + 5] == EMPTY) {
-        slots[b] = k0;
-        slots[b + 1] = k1;
-        slots[b + 2] = k2;
-        slots[b + 3] = k3;
-        slots[b + 4] = index;
-        slots[b + 5] = coin;
+      long b = (long) slot * LONGS_PER_SLOT;
+      if (slots.getAtIndex(L, b + 5) == EMPTY) {
+        slots.setAtIndex(L, b, k0);
+        slots.setAtIndex(L, b + 1, k1);
+        slots.setAtIndex(L, b + 2, k2);
+        slots.setAtIndex(L, b + 3, k3);
+        slots.setAtIndex(L, b + 4, index);
+        slots.setAtIndex(L, b + 5, coin);
         size++;
         return;
       }
-      if (slots[b] == k0
-          && slots[b + 1] == k1
-          && slots[b + 2] == k2
-          && slots[b + 3] == k3
-          && slots[b + 4] == index) {
-        slots[b + 5] = coin; // update
+      if (slots.getAtIndex(L, b) == k0
+          && slots.getAtIndex(L, b + 1) == k1
+          && slots.getAtIndex(L, b + 2) == k2
+          && slots.getAtIndex(L, b + 3) == k3
+          && slots.getAtIndex(L, b + 4) == index) {
+        slots.setAtIndex(L, b + 5, coin); // update
         return;
       }
       slot = (slot + 1) & mask;
@@ -112,16 +125,16 @@ public final class CoinUtxoMap {
     long k0 = k(txId, 0), k1 = k(txId, 8), k2 = k(txId, 16), k3 = k(txId, 24);
     int slot = hash(k0, index) & mask;
     while (true) {
-      int b = slot * LONGS_PER_SLOT;
-      if (slots[b + 5] == EMPTY) {
+      long b = (long) slot * LONGS_PER_SLOT;
+      if (slots.getAtIndex(L, b + 5) == EMPTY) {
         return NOT_FOUND;
       }
-      if (slots[b] == k0
-          && slots[b + 1] == k1
-          && slots[b + 2] == k2
-          && slots[b + 3] == k3
-          && slots[b + 4] == index) {
-        long coin = slots[b + 5];
+      if (slots.getAtIndex(L, b) == k0
+          && slots.getAtIndex(L, b + 1) == k1
+          && slots.getAtIndex(L, b + 2) == k2
+          && slots.getAtIndex(L, b + 3) == k3
+          && slots.getAtIndex(L, b + 4) == index) {
+        long coin = slots.getAtIndex(L, b + 5);
         backshift(slot);
         size--;
         return coin;
@@ -135,38 +148,51 @@ public final class CoinUtxoMap {
     int j = hole;
     while (true) {
       j = (j + 1) & mask;
-      int bj = j * LONGS_PER_SLOT;
-      if (slots[bj + 5] == EMPTY) {
+      long bj = (long) j * LONGS_PER_SLOT;
+      if (slots.getAtIndex(L, bj + 5) == EMPTY) {
         break;
       }
-      int ideal = hash(slots[bj], slots[bj + 4]) & mask;
+      int ideal = hash(slots.getAtIndex(L, bj), slots.getAtIndex(L, bj + 4)) & mask;
       // The element at j may move into `hole` iff its ideal slot is NOT cyclically within (hole,
       // j].
       boolean inBracket = (hole <= j) ? (hole < ideal && ideal <= j) : (hole < ideal || ideal <= j);
       if (inBracket) {
         continue; // already well-placed relative to the hole; leave it
       }
-      int bh = hole * LONGS_PER_SLOT;
-      System.arraycopy(slots, bj, slots, bh, LONGS_PER_SLOT);
+      long bh = (long) hole * LONGS_PER_SLOT;
+      // Distinct slots ⇒ the 6-long (48 B) regions are disjoint; a straight copy is safe.
+      MemorySegment.copy(
+          slots, bj * Long.BYTES, slots, bh * Long.BYTES, (long) LONGS_PER_SLOT * Long.BYTES);
       hole = j;
     }
-    slots[hole * LONGS_PER_SLOT + 5] = EMPTY;
+    slots.setAtIndex(L, (long) hole * LONGS_PER_SLOT + 5, EMPTY);
   }
 
   private void resize() {
-    long[] old = slots;
+    MemorySegment old = slots;
     int oldCap = mask + 1;
     allocate(oldCap << 1);
-    for (int i = 0; i < oldCap; i++) {
-      int b = i * LONGS_PER_SLOT;
-      if (old[b + 5] != EMPTY) {
-        insert(old[b], old[b + 1], old[b + 2], old[b + 3], old[b + 4], old[b + 5]);
+    for (long i = 0; i < oldCap; i++) {
+      long b = i * LONGS_PER_SLOT;
+      if (old.getAtIndex(L, b + 5) != EMPTY) {
+        insert(
+            old.getAtIndex(L, b),
+            old.getAtIndex(L, b + 1),
+            old.getAtIndex(L, b + 2),
+            old.getAtIndex(L, b + 3),
+            old.getAtIndex(L, b + 4),
+            old.getAtIndex(L, b + 5));
       }
     }
   }
 
   public int size() {
     return size;
+  }
+
+  /** The off-heap footprint of the backing table in bytes (capacity × 48). */
+  public long offHeapBytes() {
+    return slots.byteSize();
   }
 
   /** A live UTxO entry — for {@link #forEach} (dumps / cross-checks). */
@@ -185,15 +211,16 @@ public final class CoinUtxoMap {
    */
   public void forEach(EntryConsumer consumer) {
     byte[] txId = new byte[32];
-    for (int b = 0; b < slots.length; b += LONGS_PER_SLOT) {
-      if (slots[b + 5] == EMPTY) {
+    long elems = (long) (mask + 1) * LONGS_PER_SLOT;
+    for (long b = 0; b < elems; b += LONGS_PER_SLOT) {
+      if (slots.getAtIndex(L, b + 5) == EMPTY) {
         continue;
       }
-      unpack(slots[b], txId, 0);
-      unpack(slots[b + 1], txId, 8);
-      unpack(slots[b + 2], txId, 16);
-      unpack(slots[b + 3], txId, 24);
-      consumer.accept(txId, slots[b + 4], slots[b + 5]);
+      unpack(slots.getAtIndex(L, b), txId, 0);
+      unpack(slots.getAtIndex(L, b + 1), txId, 8);
+      unpack(slots.getAtIndex(L, b + 2), txId, 16);
+      unpack(slots.getAtIndex(L, b + 3), txId, 24);
+      consumer.accept(txId, slots.getAtIndex(L, b + 4), slots.getAtIndex(L, b + 5));
     }
   }
 

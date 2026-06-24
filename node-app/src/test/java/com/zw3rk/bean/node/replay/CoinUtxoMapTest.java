@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -46,6 +47,20 @@ final class CoinUtxoMapTest {
     assertEquals(1000, m.remove(a, 0));
     assertEquals(0, m.size());
     assertEquals(CoinUtxoMap.NOT_FOUND, m.remove(txid(99), 0), "unknown key absent");
+  }
+
+  @Test
+  void backingIsOffHeapAndGrowsOffHeapOnResize() {
+    // ADR-0022 / Stage 5: the live-coin table lives off the JVM heap, so a from-genesis sync can
+    // reach tip with bounded heap. Assert the table is a non-empty off-heap segment that grows
+    // (resizes) off-heap as entries are added — not on the heap.
+    CoinUtxoMap m = new CoinUtxoMap(8);
+    long initial = m.offHeapBytes();
+    assertTrue(initial > 0, "table is backed by an off-heap segment");
+    for (int i = 0; i < 5000; i++) {
+      m.put(txid(i), 0, i + 1L);
+    }
+    assertTrue(m.offHeapBytes() > initial, "off-heap table resized off-heap as it filled");
   }
 
   @Test
