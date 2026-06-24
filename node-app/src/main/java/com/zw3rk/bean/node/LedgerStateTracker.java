@@ -130,6 +130,12 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (bt.valid()) {
         applyTxBody(bt.bodyBytes());
+      } else {
+        // #159: a phase-2-INVALID tx still mutates the UTxO via its collateral (the off-heap UTxO
+        // sink consumes the collateral inputs + produces the collateral-return output). The
+        // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
+        // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
+        applyInvalidCollateral(bt.bodyBytes());
       }
     }
     ledgerState.commitBlock();
@@ -158,6 +164,21 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       }
     } catch (RuntimeException e) {
       System.err.println("ledger-state: skipping tx whose body failed to decode: " + e);
+    }
+  }
+
+  /**
+   * #159: fold a phase-2-invalid tx's collateral into the incremental stake (the off-heap UTxO sink
+   * applies it; σ must mirror it). Only the collateral moves — no regular outputs, no certificates.
+   * Defensive (best-effort, like {@link #applyTxBody}): a decode failure must never stall the
+   * follow.
+   */
+  synchronized void applyInvalidCollateral(byte[] bodyBytes) {
+    try {
+      ledgerState.applyInvalidTransactionCollateral(ConwayTx.decodeBody(bodyBytes));
+    } catch (RuntimeException e) {
+      System.err.println(
+          "ledger-state: skipping invalid-tx collateral that failed to decode: " + e);
     }
   }
 

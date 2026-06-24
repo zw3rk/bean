@@ -52,10 +52,12 @@ import java.util.Set;
  *       compute-then-tick at each boundary (with the network reward constants) and seeding the
  *       bootstrap state from the snapshot, then confirming cross-epoch bit-exactness against the
  *       node (the live cross-check, §4.3). (1c.)
- *   <li><b>is_valid=false collateral</b> — a phase-2-failed transaction consumes its collateral
- *       (not its inputs) and produces its collateral-return output; {@link #applyTransaction} folds
- *       only the valid-transaction input/output flow today. A small, documented stake gap until
- *       phase-2 (M5), caught by the live distribution cross-check.
+ *   <li><b>is_valid=false collateral</b> — resolved (#159). A phase-2-failed transaction consumes
+ *       its collateral (not its inputs) and produces its collateral-return output; {@link
+ *       #applyTransaction} folds the valid-transaction flow and {@link
+ *       #applyInvalidTransactionCollateral} folds the invalid-transaction collateral, so the
+ *       incremental stake mirrors the off-heap UTxO exactly (closing the σ-exactness drift the
+ *       StakeConsistencyCheck caught).
  * </ul>
  *
  * <p><b>Mutable state behind a synchronization contract.</b> Unlike the small immutable governance
@@ -388,6 +390,34 @@ public final class LedgerState {
     for (int i = 0; i < outs.size(); i++) {
       Transaction.Output o = outs.get(i);
       recordedProduce(new Transaction.Input(tx.txId(), i), o.address(), o.value().coin());
+    }
+  }
+
+  /**
+   * Fold a phase-2-<b>invalid</b> transaction's collateral into the incremental stake — the half
+   * {@link #applyTransaction} (valid-only) skips. A failed-script tx still mutates the UTxO: its
+   * collateral inputs are consumed and (Babbage rule) a collateral-return output is produced at
+   * index = the number of regular outputs. The off-heap UTxO sink does exactly this ({@code
+   * SnapshotUtxoLsm.apply}); the incremental stake (σ's UTxO half) MUST mirror it or σ drifts from
+   * the UTxO — collateral inputs are usually enterprise (no stake, a no-op {@link
+   * #recordedConsume}) while the return lands at a stake-bearing base address, so omitting it
+   * <em>under</em>-counts σ and false-rejects marginal leadership blocks (#159/#158). Recorded for
+   * reorg undo via {@link #recordedConsume}/{@link #recordedProduce}, so a rollback restores it.
+   */
+  public void applyInvalidTransactionCollateral(Transaction tx) {
+    Transaction.Collateral col = tx.collateral();
+    if (col == null || col.isEmpty()) {
+      return;
+    }
+    for (Transaction.Input in : col.inputs()) {
+      recordedConsume(in);
+    }
+    Transaction.Output ret = col.returnOutput();
+    if (ret != null) {
+      // The collateral-return output's ref is (txId, #regular-outputs) — the index the UTxO sink
+      // assigns it — so a later spend of the return resolves the same index entry.
+      recordedProduce(
+          new Transaction.Input(tx.txId(), tx.outputs().size()), ret.address(), ret.value().coin());
     }
   }
 
