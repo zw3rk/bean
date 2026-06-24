@@ -40,9 +40,24 @@ The current feed is correct on a clean chain (the common case) and gated by §2'
 
 `OracleReplay` is built and CI-tests its mechanics (real accept via bootstrap txs, reject-detection,
 intra-block interleaving). The actual gate — replay a **real snapshot + a real settled-block range**
-and assert `rejected == 0` — needs a snapshot + ImmutableDB on a box and has not executed. Until it
-runs, the accept side is **unproven on real Conway txs** (real witnesses, real value/asset
-conservation, real scripts). This is the synthesize-soaks deliverable.
+and assert `rejected == 0` — needs a snapshot + ImmutableDB on a box. Until it runs, the accept side
+is **unproven on real Conway txs** (real witnesses, real value/asset conservation, real scripts).
+This is the synthesize-soaks deliverable.
+
+> **Status: §2a DONE — the runnable gate is built (`OracleReplayIT`); §2b is an operator run.**
+> Execute on a box with a co-located bean snapshot + a dumped settled-block range:
+>
+> ```
+> nix develop -c gradle :sentry-validator:test \
+>   --tests "com.zw3rk.bean.sentry.validator.OracleReplayIT" \
+>   -Dsentry.validator.oracle.snapshot=/path/to/snapshot \
+>   -Dsentry.validator.oracle.blocks=/path/to/blocks-dir \
+>   -Dsentry.validator.oracle.networkId=0
+> ```
+>
+> (blocks dir = one raw block `.cbor` per file, zero-padded names so a lexical sort is chain order.)
+> It prints `validated=/rejected=` and fails with the first offenders if any settled tx rejects —
+> each is a validator bug to RCA. **Record the result here when run.**
 
 ## 3 — Protocol-parameter currency (two holes)
 
