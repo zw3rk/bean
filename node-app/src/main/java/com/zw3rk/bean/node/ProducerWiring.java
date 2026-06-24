@@ -20,6 +20,8 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -28,6 +30,7 @@ import com.zw3rk.bean.node.forge.ForgeServeMain;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.storage.ChainDb;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -74,6 +77,10 @@ final class ProducerWiring {
       LedgerStateTracker tracker,
       HeaderMonitor headerMonitor,
       byte[] snapshotStateBytes,
+      // T1.5 (#51): the loaded shelley-genesis (empty on a snapshot net). On a snapshot-less devnet
+      // it supplies the system-start, epoch schedule, stability window, active-slot coeff and the
+      // genesis (neutral) η/epoch — the consensus seed the snapshot would otherwise carry.
+      Optional<ShelleyGenesis> shelleyGenesis,
       java.util.function.Supplier<byte[]> servedPParams,
       Mempool mempool,
       boolean enforce,
@@ -134,7 +141,10 @@ final class ProducerWiring {
     } else {
       protocolMajor = ForgeServeMain.forgeProtocolMajor();
     }
-    Optional<Instant> systemStart = FullNodeMain.networkSystemStart(target.magic());
+    // T1.5 (#51) blocker 1: prefer the shelley-genesis system-start (the magic table knows only
+    // Preprod/Preview, so magic 164 was empty here ⇒ "producer disabled: no system start"). With a
+    // genesis loaded a snapshot-less devnet gets its slot-0 wall-clock from it.
+    Optional<Instant> systemStart = FullNodeMain.networkSystemStart(target.magic(), shelleyGenesis);
     if (systemStart.isEmpty()) {
       System.err.println("--producer disabled: no system start configured for " + network);
       return;
@@ -406,6 +416,46 @@ final class ProducerWiring {
     java.util.List<byte[]> scheduleVrfSecretKeys = new java.util.ArrayList<>();
     java.util.List<java.util.function.LongFunction<Ratio>> scheduleSigmas =
         new java.util.ArrayList<>();
+    // T1.5 (#51) blockers 2 + 4: the consensus seed the snapshot would otherwise carry. On the
+    // snapshot path these come from the loaded snapshot + the per-magic tables; on a snapshot-less
+    // genesis devnet they are derived from the shelley-genesis instead:
+    //  - epoch schedule = slot/epochLength (no Byron prefix) — blocker 2 (EpochSchedule.forNetwork
+    //    only knows the named networks);
+    //  - active-slot coeff f, security param k, and the randomness-stabilisation window ⌈4k/f⌉ from
+    //    the genesis — blocker 2 (the per-magic HeaderMonitor tables only know Preview/Preprod);
+    //  - η/epoch: the genesis epoch nonce is the NEUTRAL nonce (proto-devnet extraEntropy
+    //    NeutralNonce) and the epoch is 0 — blocker 4 (SnapshotLoader.loadNonces/loadEpoch throw on
+    //    a null snapshot). The producer self-maintains η from here (followEpochNonce null on the
+    //    sole/all-bean devnet path), folding only its own blocks — exact for an all-bean chain.
+    boolean fromGenesis = snapshotStateBytes == null && shelleyGenesis.isPresent();
+    EpochSchedule forgeEpochs =
+        fromGenesis
+            ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
+            : EpochSchedule.forNetwork(network);
+    Ratio forgeActiveSlotCoeff =
+        fromGenesis
+            ? Ratio.fromDouble(shelleyGenesis.get().activeSlotsCoeff())
+            : HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF;
+    long forgeStabilityWindow =
+        fromGenesis
+            // ⌈4k/f⌉ = 4·k·(1/f) — generalises HeaderMonitor's 80·k (which assumes f = 1/20) to the
+            // genesis k + f. Proto-devnet (k=2160, f=1/20) → 172800, the same as 80·k.
+            ? 4 * shelleyGenesis.get().securityParam() * shelleyGenesis.get().slotCoeffInverse()
+            : HeaderMonitor.randomnessStabilisationWindow(
+                HeaderMonitor.securityParam(target.magic()));
+    // η/epoch seed: the genesis neutral nonce at epoch 0 (blocker 4) vs the snapshot's PraosState.
+    PraosNonces seedNonces =
+        fromGenesis
+            ? new PraosNonces(
+                Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL)
+            : SnapshotLoader.loadNonces(snapshotStateBytes);
+    long seedEpoch = fromGenesis ? 0L : SnapshotLoader.loadEpoch(snapshotStateBytes);
+    if (fromGenesis) {
+      System.out.printf(
+          "⚒️  --producer: from-genesis consensus seed (epoch 0, neutral η, epochLength %d,"
+              + " f %s, stabilityWindow %d) — no snapshot%n",
+          shelleyGenesis.get().epochLength(), forgeActiveSlotCoeff, forgeStabilityWindow);
+    }
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
@@ -469,20 +519,24 @@ final class ProducerWiring {
                     "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
               }
             };
+        // #104 consolidated driver with the T1.5 (#51) from-genesis-aware consensus seed: on the
+        // snapshot path forgeEpochs/seedNonces/seedEpoch/forgeStabilityWindow/forgeActiveSlotCoeff
+        // equal the snapshot-derived values master hard-coded here (byte-identical); on a
+        // snapshot-less genesis devnet they are the shelley-genesis-derived seed (see the block
+        // above). Either way the pool is driven by the ONE shared ProducerService.runConsolidated.
         poolProducers.add(
             ProducerService.buildPoolProducer(
                 chainDb,
                 keys,
-                EpochSchedule.forNetwork(network),
+                forgeEpochs,
                 forgeSlotClock,
                 HeaderMonitor.SLOTS_PER_KES_PERIOD,
                 HeaderMonitor.MAX_KES_EVOLUTIONS,
                 protocolMajor,
-                SnapshotLoader.loadNonces(snapshotStateBytes),
-                SnapshotLoader.loadEpoch(snapshotStateBytes),
-                HeaderMonitor.randomnessStabilisationWindow(
-                    HeaderMonitor.securityParam(target.magic())),
-                HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                seedNonces,
+                seedEpoch,
+                forgeStabilityWindow,
+                forgeActiveSlotCoeff,
                 pendingTxs,
                 onForged,
                 sigmaForEpoch,
