@@ -1,0 +1,16 @@
+plugins {
+    id("cardano-bean.java-conventions")
+}
+
+dependencies {
+    // Dijkstra transaction decoding (phase-1). Reuses Conway byte-exact: the body keys 0-22 are
+    // identical, so the shared decode (ConwayTx/Transaction) is depended on, not copied.
+    api(project(":cbor"))
+    api(project(":ledger-conway"))
+    implementation(project(":crypto"))
+    // M5: Plutus phase-2 (Plutus V4 decode/skip is a later increment; the dependency mirrors
+    // ledger-conway so the validator increment can reuse the UPLC CEK machine without a build change).
+    implementation(project(":plutus-uplc"))
+    // Shared test support (CddlSupport, fixtures).
+    testImplementation(project(":testkit"))
+}

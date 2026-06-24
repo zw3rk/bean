@@ -11,6 +11,9 @@ include(
     "ledger-api",
     "ledger-byron",
     "ledger-conway",
+    // Dijkstra-era transaction codec + (later) phase-1 validator. Depends downward on ledger-conway
+    // (body keys 0-22 are identical; reuse, do not copy). See lode/plan/ledger-dijkstra-plan.md.
+    "ledger-dijkstra",
     "consensus",
     "storage",
     "node-app",
