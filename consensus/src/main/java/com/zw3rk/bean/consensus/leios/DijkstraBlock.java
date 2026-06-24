@@ -17,7 +17,9 @@
 package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -110,6 +112,54 @@ public record DijkstraBlock(
     Optional<byte[]> perasCert = strictMaybe(segs.get(5));
     boolean valid = Arrays.equals(sb.computedBodyHash(), header.bodyHash());
     return new DijkstraBlock(header, txBodies, leiosCert, perasCert, valid);
+  }
+
+  /**
+   * The Dijkstra block body hash — {@code Blake2b256( ‖ Blake2b256(segmentᵢ) )} over the body
+   * segments in order, the same construction {@link SegwitBlock#computedBodyHash} verifies. For a
+   * Dijkstra ranking block the six segments are, in order: {@code tx_bodies}, {@code
+   * tx_witness_sets}, {@code auxiliary_data_set}, {@code invalid_transactions}, {@code leios_cert},
+   * {@code peras_cert}. This is the value the forged header's {@code block_body_hash} must commit to.
+   */
+  public static byte[] bodyHash(List<byte[]> segments) {
+    byte[] concat = new byte[segments.size() * 32];
+    int offset = 0;
+    for (byte[] segment : segments) {
+      System.arraycopy(Blake2b.hash256(segment), 0, concat, offset, 32);
+      offset += 32;
+    }
+    return Blake2b.hash256(concat);
+  }
+
+  /**
+   * Assemble a Dijkstra ranking block — the bare (non-tag-24) form {@code [8, [praos_header,
+   * tx_bodies, tx_witness_sets, auxiliary_data_set, invalid_transactions, leios_cert, peras_cert]]}
+   * at block arm {@link #BLOCK_ARM}. The inverse of {@link #decode}: each segment is spliced in
+   * verbatim (no re-encoding), so the caller's {@code praos_header} must already commit to {@link
+   * #bodyHash} over the six segments. {@code leiosCert}/{@code perasCert} are raw {@code StrictMaybe}
+   * bytes — a single {@code 0xf6} (CBOR {@code null}) when the block carries no Leios/Peras
+   * certificate (the common case). BlockFetch/disk wrap this in {@code #6.24(bstr)} separately.
+   */
+  public static byte[] encode(
+      byte[] header,
+      byte[] txBodies,
+      byte[] txWitnessSets,
+      byte[] auxiliaryData,
+      byte[] invalidTransactions,
+      byte[] leiosCert,
+      byte[] perasCert) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BLOCK_ARM)
+        .writeArrayHeader(1 + LEIOS_SEGMENTS)
+        .writeEncoded(header)
+        .writeEncoded(txBodies)
+        .writeEncoded(txWitnessSets)
+        .writeEncoded(auxiliaryData)
+        .writeEncoded(invalidTransactions)
+        .writeEncoded(leiosCert)
+        .writeEncoded(perasCert)
+        .toByteArray();
   }
 
   /** A {@code StrictMaybe} body segment: CBOR {@code null} ⇒ absent; otherwise the raw segment. */
