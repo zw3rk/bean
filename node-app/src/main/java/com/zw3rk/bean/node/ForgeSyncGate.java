@@ -215,7 +215,14 @@ public final class ForgeSyncGate {
       return true; // nothing known at all ⇒ no evidence we are behind (fail-open)
     }
     if (beanTipSlot < 0) {
-      return false; // we have no adopted tip but the world has advanced ⇒ behind
+      // No adopted tip yet. We are "behind" only if a network tip is actually KNOWN (a chain exists
+      // to catch up to) — then wait. With NO known network tip (networkTipSlot < 0: the sole-producer
+      // / from-genesis bootstrap), bean IS the genesis producer; there is nothing to catch up to, so
+      // forge (fail-open). The old unconditional `false` deadlocked a snapshot-less devnet whose
+      // systemStart is in the past (wall-clock > 0, so the all-unknown fail-open above does not fire):
+      // no tip ⇒ "behind" ⇒ never forge ⇒ no tip. Once bean forges, beanTipSlot ≥ 0 and this branch
+      // no longer applies (the running-max/stale-tip backstops below take over).
+      return networkTipSlot < 0;
     }
     if (networkTipSlot >= 0 && networkTipSlot - beanTipSlot > maxSlotsBehind) {
       return false; // behind the best announced network tip (both ≥ 0: no overflow)

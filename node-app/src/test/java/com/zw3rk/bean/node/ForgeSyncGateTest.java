@@ -70,6 +70,26 @@ final class ForgeSyncGateTest {
     assertFalse(caughtUp(Long.MIN_VALUE, 100L, 100L, true), "no tip vs a live network ⇒ behind");
   }
 
+  @Test
+  void soleGenesisProducerWithNoTipAndNoNetworkLeads() {
+    // T1.6 from-genesis bootstrap: a snapshot-less devnet's only producer has NO adopted tip
+    // (beanTip = MIN_VALUE) and NO known network tip (netTip = MIN_VALUE — the sole-producer
+    // supplier), but its systemStart is in the past so wall-clock has advanced (e.g. slot 4180).
+    // It IS the genesis producer — nothing to catch up to — so it must lead, else the deadlock:
+    // no tip ⇒ "behind" ⇒ never forge ⇒ no tip. (Regression: this returned false before the fix.)
+    assertTrue(
+        caughtUp(Long.MIN_VALUE, Long.MIN_VALUE, 4180L, true),
+        "no tip + no known network (sole genesis producer) ⇒ lead, even with wall-clock advanced");
+    assertTrue(
+        caughtUp(Long.MIN_VALUE, Long.MIN_VALUE, 4180L, false),
+        "stale signal does not change the sole-producer verdict (no network to be behind of)");
+    // Guard the boundary with the known-network case (noLocalTipButKnownNetworkIsBehind): the
+    // moment a peer tip IS known, no-tip-bean is genuinely behind and must wait.
+    assertFalse(
+        caughtUp(Long.MIN_VALUE, 0L, 4180L, true),
+        "no tip but a network tip IS known (even slot 0) ⇒ behind, must catch up");
+  }
+
   // ---- #68: wall-clock liveness backstop (the BEAN6 4400466 frozen-running-max wedge) -----------
 
   @Test
