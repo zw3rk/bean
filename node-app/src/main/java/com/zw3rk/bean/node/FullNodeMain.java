@@ -313,7 +313,11 @@ public final class FullNodeMain {
 
     NetworkTarget target =
         targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
-    Path dbDir = Path.of("db", network);
+    // The per-node state directory. --db-dir overrides it (T1.3 #49 — N co-located instances on one
+    // host); absent ⇒ the historical `db/<network>` default, so an unflagged deployment is
+    // byte-identical. EVERYTHING this instance owns flows from here: ChainDb, the off-heap UTxO
+    // base, the LSM overlay + its point file, the derived N2C socket, dumps.
+    Path dbDir = cfg.dbDir() != null ? cfg.dbDir() : Path.of("db", network);
     Files.createDirectories(dbDir);
     if (socket == null) {
       socket = dbDir.resolve("node.socket");
@@ -377,7 +381,8 @@ public final class FullNodeMain {
           "%s off-heap UTxO: %d entries (%s)%n",
           fresh ? "opened" : "built", rawUtxo.size(), utxoDir);
     } else if (shelleyGenesisFile != null) {
-      // Snapshot-less net (create-testnet-data, e.g. the magic-164 Leios testnet): seed the off-heap
+      // Snapshot-less net (create-testnet-data, e.g. the magic-164 Leios testnet): seed the
+      // off-heap
       // UTxO from the shelley-genesis initialFunds rather than a Mithril snapshot. The off-heap-LSM
       // successor (ADR-0022) to the retired heap SnapshotUtxo.fromGenesis. Rebuilt each boot — the
       // genesis set is small and the follow loop re-advances the overlay from genesis.
@@ -408,7 +413,8 @@ public final class FullNodeMain {
               ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
               : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
       // The LSM base point is the snapshot's base, or genesis (origin) for a snapshot-less net so
-      // the overlay tracks from slot 0. (basePoint stays null without a snapshot — the snapshot-only
+      // the overlay tracks from slot 0. (basePoint stays null without a snapshot — the
+      // snapshot-only
       // resume/rebuild branches below are guarded on basePoint != null and correctly skip genesis.)
       LedgerPoint lsmBase = tablesFile != null ? basePoint : GENESIS_POINT;
       snapshotUtxo =

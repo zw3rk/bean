@@ -18,9 +18,11 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -387,5 +389,31 @@ final class NodeConfigTest {
     } else {
       System.setProperty(key, saved);
     }
+  }
+
+  // --- T1.3 (#49) --db-dir: per-node state directory for co-located instances ---
+
+  @Test
+  void dbDirDefaultsToNull() {
+    // Absent ⇒ null, the signal for FullNodeMain to fall back to its `db/<network>` default — so
+    // existing deployments (no --db-dir) keep writing to the same place, byte-identically.
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertNull(c.dbDir(), "omitted ⇒ null ⇒ FullNodeMain uses db/<network>");
+  }
+
+  @Test
+  void parsesTheDbDirFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--db-dir", "/tmp/foo"});
+    assertEquals(Path.of("/tmp/foo"), c.dbDir(), "--db-dir sets the per-node state directory");
+  }
+
+  @Test
+  void dbDirWithNoValueErrorsCleanly() {
+    // A value-taking flag at the end of args has no following token; parsing fails fast with an
+    // index error rather than silently ignoring the flag (consistent with every other value flag).
+    assertThrows(
+        IndexOutOfBoundsException.class,
+        () -> NodeConfig.parse(new String[] {"--db-dir"}),
+        "--db-dir without a path argument fails fast");
   }
 }
