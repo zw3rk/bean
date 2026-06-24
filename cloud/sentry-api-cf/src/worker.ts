@@ -43,6 +43,10 @@ import {
 // the per-network live-chain streaming hub).
 export { ChainHubDO } from "./chain-hub-do.ts";
 import { authMatches } from "./chain-hub-do.ts";
+import { decodeBlockContents } from "./block-contents.ts";
+
+/** Where raw block/tx bodies live (R2-backed, public + immutable): GET /v1/bodies/<net>/block/<hash>. */
+const COORDINATOR_URL = "https://coordinator.kalxas.com";
 
 export interface Env {
   CLICKHOUSE_URL: string;
@@ -240,6 +244,40 @@ async function handle(req: Request, env: Env): Promise<Response> {
       if (p === "/v1/forks") return json(await query(env, forksSql(net)));
 
       if (p === "/v1/diffusion") return json(await query(env, diffusionSql(net)));
+
+      // Look INSIDE a block: fetch its raw CBOR body from the coordinator (R2) and decode the era,
+      // block_body_size (→ fullness), tx count, and per-tx in/out/fee. Block contents are immutable, so
+      // the decoded JSON is cached hard at the edge. A body the fleet never captured → {available:false}.
+      if (p === "/v1/block-contents") {
+        let network: string;
+        try {
+          network = validateNetwork(url.searchParams.get("network") ?? "");
+        } catch {
+          return json({ error: "bad network" }, 400);
+        }
+        const hash = (url.searchParams.get("hash") ?? "").toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(hash)) return json({ error: "bad hash" }, 400);
+        const body = await fetch(`${COORDINATOR_URL}/v1/bodies/${network}/block/${hash}`);
+        if (body.status === 404) return json({ available: false });
+        if (!body.ok) return json({ error: `coordinator ${body.status}` }, 502);
+        const bytes = new Uint8Array(await body.arrayBuffer());
+        try {
+          const contents = decodeBlockContents(bytes);
+          return new Response(
+            JSON.stringify({ available: true, decoded: true, sizeBytes: bytes.length, ...contents }),
+            {
+              headers: {
+                "content-type": "application/json",
+                "access-control-allow-origin": "*",
+                "cache-control": "public, max-age=86400, immutable",
+              },
+            },
+          );
+        } catch {
+          // Stored but a shape we can't walk (a non-Conway era, say) — still report it exists + its size.
+          return json({ available: true, decoded: false, sizeBytes: bytes.length });
+        }
+      }
 
       const block = p.match(/^\/v1\/blocks\/([0-9a-f]{64})$/);
       if (block) {

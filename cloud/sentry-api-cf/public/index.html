@@ -66,6 +66,15 @@
       #blockdetail .grid .k { color:var(--dim); }
       #blockdetail .grid .v { font-variant-numeric:tabular-nums; word-break:break-all; }
       #blockdetail .grid .v.tk { color:var(--accent); }
+      #blockdetail .bd-contents { margin-top:11px; border-top:1px solid var(--line); padding-top:10px; }
+      #blockdetail .bd-full .lbl { font-size:12px; color:var(--dim); margin-bottom:5px; }
+      #blockdetail .bd-full .bar { height:9px; background:var(--line); border-radius:5px; overflow:hidden; }
+      #blockdetail .bd-full .bar span { display:block; height:100%; background:var(--accent); transition:width .4s; }
+      #blockdetail .bd-txs { margin-top:9px; display:flex; flex-direction:column; gap:1px; max-height:190px; overflow-y:auto; }
+      #blockdetail .bd-tx { display:flex; gap:12px; font-size:12px; padding:3px 0; border-bottom:1px solid var(--line); }
+      #blockdetail .bd-tx .i { color:var(--dim); width:46px; }
+      #blockdetail .bd-tx .io { flex:1; }
+      #blockdetail .bd-tx .fee { color:var(--dim); font-variant-numeric:tabular-nums; }
 
       /* ── the secondary panel grid ─────────────────────────────────────────────────────────────── */
       main { padding:24px; display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; max-width:1480px; }
@@ -313,14 +322,43 @@
           `<span class="k">hash</span><span class="v">${d.hash}</span>` +
           `<span class="k">prev hash</span><span class="v">${d.prev || "—"}</span>` +
           `</div>` +
-          `<div class="l" style="margin-top:8px;font-size:12px">Sensors capture block headers — tx contents live in the raw body on the coordinator.</div>`;
+          `<div id="bd-contents" class="bd-contents"><span class="l">loading contents…</span></div>`;
         detailEl.hidden = false;
         detailEl.querySelector(".bd-close").onclick = () => { detailEl.hidden = true; };
+        loadContents(d.hash); // fetch the body from the coordinator + show fullness + the tx list
       }
       chainEl.addEventListener("click", (e) => {
         const g = e.target.closest("g[data-hash]");
         if (g) showBlock(g);
       });
+
+      // Look INSIDE the block: ask the API to fetch + decode the raw body (coordinator/R2). Shows the
+      // fullness (body size ÷ max block size) and the tx list (in → out + fee). Header-only sensors mean
+      // a body may not have been captured → say so gracefully.
+      const MAX_BLOCK_BODY = 90112; // protocol maxBlockBodySize (~88 KB)
+      async function loadContents(hash) {
+        const el = document.getElementById("bd-contents");
+        if (!el) return;
+        el.innerHTML = `<span class="l">loading contents…</span>`;
+        try {
+          const r = await fetch(API + "/v1/block-contents?network=" + encodeURIComponent(net) + "&hash=" + hash);
+          const j = await r.json();
+          if (!j || j.available === false) { el.innerHTML = `<span class="l">block body not captured by the sentry fleet</span>`; return; }
+          if (!j.decoded) { el.innerHTML = `<span class="l">body stored (${(j.sizeBytes / 1024).toFixed(1)} KB) but not decodable</span>`; return; }
+          const full = Math.min(100, Math.round((j.bodySize / MAX_BLOCK_BODY) * 100));
+          const totalFee = (j.txs || []).reduce((a, t) => a + Number(t.fee || 0), 0);
+          const head =
+            `<div class="bd-full"><div class="lbl">${j.txCount} tx · ${(j.bodySize / 1024).toFixed(1)} / ${(MAX_BLOCK_BODY / 1024).toFixed(0)} KB · ${full}% full · ${(totalFee / 1e6).toFixed(2)} ₳ fees</div>` +
+            `<div class="bar"><span style="width:${full}%"></span></div></div>`;
+          const txs = (j.txs || []).length
+            ? `<div class="bd-txs">` + j.txs.map((t, i) =>
+                `<div class="bd-tx"><span class="i">tx ${i}</span><span class="io">${t.inputs} in → ${t.outputs} out</span><span class="fee">${(t.fee / 1e6).toFixed(2)} ₳</span></div>`).join("") + `</div>`
+            : `<div class="l" style="margin-top:8px">empty block — 0 transactions</div>`;
+          el.innerHTML = head + txs;
+        } catch {
+          el.innerHTML = `<span class="l">contents unavailable</span>`;
+        }
+      }
 
       connect();
     </script>
