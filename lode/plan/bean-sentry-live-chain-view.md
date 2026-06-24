@@ -134,6 +134,15 @@ edge (or to an unseen block) renders the spine **entering from the left** — ne
 
 ## 6. Animations — driven by the ADR-0026 deltas
 
+> **Live reality (2026-06-24).** Server-push did not survive Cloudflare DO eviction (ADR-0026 status
+> note), so the **deployed** model is **client reconnect-refresh, not server `update` pushes**: the
+> client reconnects on a **~10 s timer** and **diff-animates each fresh `init`** (chain + panels
+> re-fetched server-side per connect, stale-windowed `REFRESH_WINDOW_MS ≈ 8 s` so concurrent viewers
+> share one fetch per network). The §6 transitions below still apply — they are now driven by `diff(prev
+> init, next init)` on the client, not by `block`/`reorg` deltas off the wire. Panels are
+> **per-network** (scoped to the connected DO's network; diffusion windowed to the last hour), never
+> global/all-network. (True server-push via WebSocket + Hibernation stays the open path.)
+
 The renderer holds the last `ChainModel` and reacts to stream events (`requestAnimationFrame` / CSS
 transforms). Each SSE delta maps to one transition:
 

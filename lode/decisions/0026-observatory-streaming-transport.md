@@ -9,6 +9,25 @@ title: "ADR-0026: Observatory streaming transport — SSE over a Durable Object 
   (`cloud/sentry-api-cf`); the read-only `/v1/*` REST endpoints stay (contract + debug + the hub's own
   data source).
 - **Date:** 2026-06-24
+
+> **Live reality (2026-06-24) — the SSE server-push assumption did NOT hold.** On Cloudflare the
+> per-network `ChainHubDO` is **evicted between alarm ticks**, so an SSE-backed DO cannot reliably
+> server-push: verified live that the alarm *fires* but does no work (only ~15 ClickHouse queries/min =
+> exactly **one** connect-time round per viewer; no 2 s poll, no `block`/`reorg`/`panel` pushes). The
+> **deployed model** is therefore: the **client reconnects on a ~10 s timer**; each connect re-fetches
+> fresh chain + panels server-side (stale-windowed, `REFRESH_WINDOW_MS ≈ 8 s`, so concurrent viewers
+> still share **one** fetch per network) and the client **diff-animates** each fresh `init` — staying
+> live + smoothly animated without depending on the alarm. **WebSocket + Hibernation** remains the open
+> path to true server-push (`getWebSockets()` survives eviction), but in testing it ALSO delivered only
+> the connect-time frames — **to be revisited.** Panels are now **per-network** (scoped to the connected
+> DO's network), an un-conflation (the observatory shows one network at a time) *and* a load fix (the
+> prior global all-history/all-network scans were too heavy; diffusion is now windowed to the last hour).
+> Two ClickHouse query gotchas found + fixed: (1) `sentry_ro` is a **readonly** user, so passing
+> `max_execution_time` as a URL setting → `Code 164` (cannot modify setting in readonly mode) and 500'd
+> every query — use a client-side `AbortSignal` timeout instead; (2) a per-network `any(network) AS
+> network` SELECT alias collides with an `AND network = '<net>'` WHERE filter → `Code 184
+> ILLEGAL_AGGREGATION` — drop the alias when scoped. See the live-chain-view plan
+> ([bean-sentry-live-chain-view.md](../plan/bean-sentry-live-chain-view.md) §6) for the client side.
 - **Motivating feature:** the **live chain view** (spine + fork strands + reorg animation) —
   [lode/plan/bean-sentry-live-chain-view.md](../plan/bean-sentry-live-chain-view.md). That view is the
   reason streaming is worth the DO; the rest of the site rides the same connection.
