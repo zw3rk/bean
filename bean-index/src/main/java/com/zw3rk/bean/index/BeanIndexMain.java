@@ -351,6 +351,11 @@ public final class BeanIndexMain {
     System.out.println(
         "[bean-index] off-heap from-genesis fold → " + dir + " (capacity " + capacity + ")");
     long applied = ImmutableDbBackfill.run(db, index::apply, MultiEraBlockDecoder.allEras(), null);
+    System.out.println("[bean-index] backfill done (" + applied + " blocks); compacting LSM runs…");
+    long compactStart = System.nanoTime();
+    index.compact(); // collapse each map's runs to one sorted run for fast serving (ADR-0025)
+    System.out.printf(
+        "[bean-index] compaction done in %.1f min%n", (System.nanoTime() - compactStart) / 60e9);
     System.out.println(
         "[bean-index] folded "
             + applied

@@ -5,8 +5,10 @@ title: "ADR-0025 — Analytics-index LSM (sequential, HDD-capable, CPU-bound bui
 
 # ADR-0025 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
 
-- **Status:** Accepted — to be implemented incrementally. Supersedes
-  [ADR-0024](0024-growable-off-heap-maps.md) alternative 6 ("an LSM index… out of scope").
+- **Status:** Accepted — **implemented** (#149 `SortedRun` · #150 `SortedMemtable` · #151
+  merge/compaction + operators · #152 `LsmSortedStore` engine · #153 `OffHeapIndex` swap, gated by
+  the `OffHeapIndex == InMemoryIndex` differential test). Mainnet build on the HDD pending (#154).
+  Supersedes [ADR-0024](0024-growable-off-heap-maps.md) alternative 6 ("an LSM index… out of scope").
 - **Date:** 2026-06-25
 - **Related:** [ADR-0024](0024-growable-off-heap-maps.md) (the hash index this replaces for the
   from-genesis build), [ADR-0022](0022-layered-utxo-storage-engine.md) (the existing **UTxO** LSM —
