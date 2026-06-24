@@ -26,10 +26,8 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.consensus.BlockForge;
-import com.zw3rk.bean.consensus.HeaderValidator;
+import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
@@ -138,8 +136,7 @@ final class ForgeLoopTest {
     byte[] w0 = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] b1 = new CborWriter().writeUInt(222).toByteArray();
     byte[] w1 = new CborWriter().writeMapHeader(0).toByteArray();
-    List<RawTx> txs =
-        List.of(new RawTx(b0, w0, null, true), new RawTx(b1, w1, null, true));
+    List<RawTx> txs = List.of(new RawTx(b0, w0, null, true), new RawTx(b1, w1, null, true));
 
     ForgeLoop.Forged forged = loop.forgeSlot(100, nonce, sigma, f, txs).orElseThrow();
 
@@ -193,7 +190,8 @@ final class ForgeLoopTest {
     // The opcert window is [0, 64); warming to period 64 (or beyond) must be a no-op — that key
     // cannot sign there (KESAfterEndOCERT), and over-evolving would burn the remaining periods.
     ForgeLoop loop = freshLoop(dir);
-    assertEquals(0, loop.warmKesKey(64 * SLOTS_PER_KES_PERIOD), "no evolution to/ past the window end");
+    assertEquals(
+        0, loop.warmKesKey(64 * SLOTS_PER_KES_PERIOD), "no evolution to/ past the window end");
   }
 
   @Test
@@ -205,5 +203,30 @@ final class ForgeLoopTest {
         loop.forgeSlot(slot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).isPresent(),
         "a slot beyond the KES window is not forged even when the pool leads");
     assertTrue(loop.chainDb().tip().isEmpty(), "the chain stays empty");
+  }
+
+  @Test
+  void aFalseForgeableGateSkipsTheSlotEvenWhenLeadingAndKesAble(@TempDir Path dir)
+      throws IOException {
+    // #137: the producer installs its event-driven late-spin as this gate; when it decides "skip"
+    // (the tip stayed stale past the window) forgeSlot must not forge, even with f=σ=1 (always
+    // leads)
+    // and inside the KES window. The gate is consulted after leadership + KES, before building.
+    ForgeLoop loop = freshLoop(dir);
+    loop.setForgeableGate(s -> false);
+    assertFalse(
+        loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).isPresent(),
+        "a false forgeable gate skips the slot even though the pool leads and can KES-sign it");
+    assertTrue(loop.chainDb().tip().isEmpty(), "no block appended");
+  }
+
+  @Test
+  void theDefaultForgeableGateForgesAsBefore(@TempDir Path dir) throws IOException {
+    // The default gate is always-true, so the existing forge path is unchanged (no producer
+    // wiring).
+    ForgeLoop loop = freshLoop(dir);
+    assertTrue(
+        loop.forgeSlot(100, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).isPresent(),
+        "the default (always-true) forgeable gate forges as before");
   }
 }

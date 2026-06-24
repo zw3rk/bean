@@ -98,6 +98,13 @@ public final class ForgeLoop {
   private volatile Sum6Kes.SignKey kesKey;
   private volatile int kesKeyPeriod;
 
+  // #137: the leader-only forgeable gate — set once at producer wiring (default always-true). After
+  // leadership + the KES check, forgeSlot consults it: it carries the producer's event-driven
+  // late-spin (wait briefly for a fresh tip via TipEvents, then forge on it, else skip). Kept HERE
+  // because forgeSlot is the only point that knows bean leads this slot; a JDK LongPredicate, so
+  // consensus takes no upward dependency on the node-app spinner. See event-driven-forge-veto.md.
+  private volatile java.util.function.LongPredicate forgeableAtSlot = s -> true;
+
   /**
    * @param initialKesKey the hot KES key at its first period (internal period 0, i.e. absolute
    *     {@code opcert.kesPeriod()}), as freshly generated for {@code opcert}.
@@ -166,6 +173,17 @@ public final class ForgeLoop {
   }
 
   /**
+   * #137: install the leader-only forgeable gate (default always-true). It is consulted inside
+   * {@link #forgeSlot} <em>after</em> the leadership + KES checks and <em>before</em> the tip is
+   * read to build, so a gate that blocks (the producer's event-driven late-spin) waits for a fresh
+   * tip and the forge then builds on it. Set once at wiring; never per slot. See
+   * event-driven-forge-veto.md.
+   */
+  public void setForgeableGate(java.util.function.LongPredicate gate) {
+    this.forgeableAtSlot = gate;
+  }
+
+  /**
    * Forge for {@code slot} if the pool leads it and the KES key can sign that slot's period,
    * including {@code bodyTxs} (e.g. {@code mempool.bodyTxs()}; empty ⇒ an empty block). On success
    * the block is appended to the ChainDB (chained onto the current tip) and returned; otherwise the
@@ -192,6 +210,20 @@ public final class ForgeLoop {
       return Optional.empty();
     }
     evolveTo((int) keyPeriod);
+
+    // 2b. #137 forgeable gate (leader-only — we are past the leadership + KES checks). The producer
+    //     installs its event-driven late-spin here: if the adopted tip is momentarily stale it
+    // waits
+    //     briefly for the follow to deliver a fresh one (woken via TipEvents) and then forges on
+    // it;
+    //     if it stays stale past the window it returns false ⇒ skip rather than forge a
+    // born-orphan.
+    //     Run AFTER KES (no point waiting for a fresh tip if we cannot sign) and BEFORE the tip
+    // read
+    //     below, so the (possibly fresher) tip is the one we build on. Default always-true.
+    if (!forgeableAtSlot.test(slot)) {
+      return Optional.empty();
+    }
 
     // 3. Chain position from the current tip: next block number, and the parent's hash as the
     //    header's prev_hash (null at genesis, when the ChainDB is empty).
@@ -284,10 +316,10 @@ public final class ForgeLoop {
   /**
    * #73: pre-evolve the KES key to {@code slot}'s period <em>off the forge path</em>, so the FIRST
    * forge after startup does not pay the one-time catch-up. A fresh key is generated at internal
-   * period 0 (= the opcert's issue period) on every producer start; the next {@code forgeSlot} would
-   * otherwise call {@link #evolveTo} for every period elapsed since the opcert was issued — the
-   * ~30 ms that dominated the {@code kes} stage on a just-restarted node. Warming does exactly that
-   * evolution, earlier and not on the critical path.
+   * period 0 (= the opcert's issue period) on every producer start; the next {@code forgeSlot}
+   * would otherwise call {@link #evolveTo} for every period elapsed since the opcert was issued —
+   * the ~30 ms that dominated the {@code kes} stage on a just-restarted node. Warming does exactly
+   * that evolution, earlier and not on the critical path.
    *
    * <p>{@code synchronized} on the same monitor as {@link #forgeSlot}, so a concurrent leadership
    * check just waits out the warm-up — never a torn key. Pure forward evolution and a no-op outside
