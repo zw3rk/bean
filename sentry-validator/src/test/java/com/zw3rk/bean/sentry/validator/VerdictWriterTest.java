@@ -37,7 +37,7 @@ final class VerdictWriterTest {
 
   @Test
   void acceptVerdictMapsToTheTableColumns() {
-    Verdict v = new Verdict("preview", "abcd", "ff00", 42, "pph", Result.ACCEPT, "");
+    Verdict v = new Verdict("preview", "abcd", "ff00", 42, "pph", Result.ACCEPT, "", true);
     String json = VerdictWriter.toJson(v, "node-1");
     assertTrue(json.contains("\"network\":\"preview\""), json);
     assertTrue(json.contains("\"tx_id\":\"abcd\""), json);
@@ -48,6 +48,13 @@ final class VerdictWriterTest {
     assertTrue(json.contains("\"protocol_params_hash\":\"pph\""), json);
     assertTrue(json.contains("\"result\":\"accept\""), json);
     assertTrue(json.contains("\"reject_reason\":\"\""), json);
+    assertTrue(json.contains("\"settled\":1"), "settled is an unquoted 0/1: " + json);
+  }
+
+  @Test
+  void volatileVerdictSerializesSettledZero() {
+    Verdict v = new Verdict("preview", "abcd", "ff00", 42, "pph", Result.REJECT, "x", false);
+    assertTrue(VerdictWriter.toJson(v, "n").contains("\"settled\":0"));
   }
 
   @Test
@@ -57,7 +64,14 @@ final class VerdictWriterTest {
     // A reject reason with a quote, newline and tab — must not break the JSONL line.
     Verdict v =
         new Verdict(
-            "mainnet", "dead", "beef", 7, "h", Result.REJECT, "input not found: \"x\"\nslot\t9");
+            "mainnet",
+            "dead",
+            "beef",
+            7,
+            "h",
+            Result.REJECT,
+            "input not found: \"x\"\nslot\t9",
+            true);
     w.write(v);
 
     List<String> lines = Files.readAllLines(out);
@@ -72,8 +86,8 @@ final class VerdictWriterTest {
   void appendsOneLinePerVerdict(@TempDir Path dir) throws Exception {
     Path out = dir.resolve("tx_validation_result.jsonl");
     VerdictWriter w = new VerdictWriter(out, "n");
-    w.write(new Verdict("preview", "a", "t", 1, "p", Result.ACCEPT, ""));
-    w.write(new Verdict("preview", "b", "t", 1, "p", Result.REJECT, "bad"));
+    w.write(new Verdict("preview", "a", "t", 1, "p", Result.ACCEPT, "", true));
+    w.write(new Verdict("preview", "b", "t", 1, "p", Result.REJECT, "bad", false));
     assertEquals(2, Files.readAllLines(out).size());
   }
 }

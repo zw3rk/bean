@@ -233,6 +233,15 @@ public final class LiveLedgerState implements AutoCloseable {
     return Optional.ofNullable(basePoint);
   }
 
+  /**
+   * The deepest <em>settled</em> (reorg-proof) point: the most recent block evicted from the k-deep
+   * undo window, or the snapshot base if none has fallen out yet. A verdict made against a tip at
+   * or below this point cannot flip on a rollback (no in-window reorg can reach it).
+   */
+  public Optional<LedgerPoint> settledTip() {
+    return Optional.ofNullable(pendingSettled != null ? pendingSettled : basePoint);
+  }
+
   // ------------------------------------------------------- block application
 
   /**

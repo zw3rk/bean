@@ -60,9 +60,11 @@ export default {
     const mins = Number(env.ALERT_WINDOW_MINUTES ?? "6") || 6;
     const rows = (await query(
       env,
+      // Only CONFIRMED (settled=1, reorg-proof) rejects — never alert on a volatile verdict a reorg
+      // may flip (ADR-0024 §1d); §6 re-validates volatile verdicts as the chain settles.
       `SELECT network, tx_id, tip_slot, reject_reason
        FROM sentry.tx_validation_result FINAL
-       WHERE result = 'reject' AND validated_at > now() - INTERVAL ${mins} MINUTE
+       WHERE result = 'reject' AND settled = 1 AND validated_at > now() - INTERVAL ${mins} MINUTE
        ORDER BY validated_at DESC LIMIT 20`,
     )) as Array<{ network: string; tx_id: string; tip_slot: number; reject_reason: string }>;
     for (const r of rows) {

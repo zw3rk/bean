@@ -66,7 +66,8 @@ public final class DryRunValidator {
       long tipSlot,
       String protocolParamsHash,
       Result result,
-      String rejectReason) {}
+      String rejectReason,
+      boolean settled) {}
 
   private final int networkId;
   private final SlotTime slotTime; // null ⇒ raw-slot phase-2 context (phase-1 unaffected)
@@ -91,6 +92,11 @@ public final class DryRunValidator {
     WitnessSet witnessSet = captured.decoded().witnessSet();
     String tipHash = state.tip().map(p -> hex(p.hash())).orElse("");
     long tipSlot = state.tip().map(p -> p.slot()).orElse(0L);
+    // A verdict is "settled" (reorg-proof) iff its tip is at or below the deepest settled point —
+    // i.e. no in-window reorg can change it. During live catch-up the tip is volatile (settled =
+    // false); §6 re-validates those as the chain advances/reorgs.
+    boolean settled =
+        state.settledTip().map(s -> tipSlot <= s.slot()).orElse(state.tip().isEmpty());
 
     // Resolve the inputs phase-1 AND phase-2 read — spent inputs, collateral, and reference inputs
     // (a redeemer's validator may be a *reference* script in the UTxO) — into ONE read-only map.
@@ -129,6 +135,7 @@ public final class DryRunValidator {
               tipHash,
               tipSlot,
               state,
+              settled,
               "phase-2 script failure: "
                   + (p2.errors().isEmpty()
                       ? "redeemer(s) " + p2.failedRedeemers()
@@ -142,7 +149,8 @@ public final class DryRunValidator {
           tipSlot,
           state.protocolParamsHash(),
           Result.ACCEPT,
-          "");
+          "",
+          settled);
     } catch (RuntimeException reject) {
       String reason = reject.getMessage();
       return reject(
@@ -150,6 +158,7 @@ public final class DryRunValidator {
           tipHash,
           tipSlot,
           state,
+          settled,
           reason != null ? reason : reject.getClass().getSimpleName());
     }
   }
@@ -167,7 +176,12 @@ public final class DryRunValidator {
   }
 
   private static Verdict reject(
-      CapturedTx captured, String tipHash, long tipSlot, LiveLedgerState state, String reason) {
+      CapturedTx captured,
+      String tipHash,
+      long tipSlot,
+      LiveLedgerState state,
+      boolean settled,
+      String reason) {
     return new Verdict(
         captured.network(),
         captured.txId(),
@@ -175,7 +189,8 @@ public final class DryRunValidator {
         tipSlot,
         state.protocolParamsHash(),
         Result.REJECT,
-        reason);
+        reason,
+        settled);
   }
 
   private static String hex(byte[] b) {

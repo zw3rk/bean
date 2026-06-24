@@ -81,7 +81,8 @@ public final class VerdictWriter {
     field(b, "protocol_params_hash", v.protocolParamsHash()).append(',');
     field(b, "result", v.result() == DryRunValidator.Result.ACCEPT ? "accept" : "reject")
         .append(',');
-    field(b, "reject_reason", v.rejectReason());
+    field(b, "reject_reason", v.rejectReason()).append(',');
+    b.append("\"settled\":").append(v.settled() ? 1 : 0); // 1 = reorg-proof tip; 0 = volatile
     return b.append('}').toString();
   }
 

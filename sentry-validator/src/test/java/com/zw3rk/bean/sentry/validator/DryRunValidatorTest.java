@@ -68,8 +68,30 @@ final class DryRunValidatorTest {
     return new CapturedTxFeed.CapturedTx("preview", txId, decoded);
   }
 
+  private static byte[] block() throws IOException {
+    try (var in =
+        DryRunValidatorTest.class.getResourceAsStream("/block/preview-conway-block-txs.cbor")) {
+      return in.readAllBytes();
+    }
+  }
+
   private static LsmUtxoStore freshStore(Path dir) throws IOException {
     return LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY);
+  }
+
+  @Test
+  void settledFlagIsTrueAtBaseAndFalseAtAVolatileTip(@TempDir Path dir) throws Exception {
+    CapturedTxFeed.CapturedTx captured = capturedTx();
+    LedgerPoint base = new LedgerPoint(5, new byte[32]);
+    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, base)) {
+      assertTrue(
+          new DryRunValidator(0).validate(captured, state).settled(),
+          "at the snapshot base the tip is settled (reorg-proof)");
+      state.applyBlock(block()); // advance the tip past base → volatile
+      assertFalse(
+          new DryRunValidator(0).validate(captured, state).settled(),
+          "a verdict at a volatile (within-k) tip is not settled");
+    }
   }
 
   @Test
