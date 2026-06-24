@@ -68,6 +68,13 @@ import java.util.Optional;
  * "one fork per in-flight IB/EB" is realised EB-only; an IB would register identically were the
  * model to add one.
  *
+ * <p><b>D4 — bounded speculative memory.</b> Pipelining without bound would leak layers: every
+ * streamed EB/RB prepends volatile layers. {@link #settleThrough} (clamped) / {@link #settle}
+ * collapse the shared settled prefix across all live forks into the backing on the follow loop's
+ * cadence, so the resident layer count is bounded by the rollback window (~k), independent of total
+ * throughput. The clamp ({@link MultiForkUtxo#minCommonSettledSlot}) guarantees a settle never cuts
+ * a still-in-flight EB fork's divergent layers.
+ *
  * <p><b>Threading.</b> This mirrors {@link MultiForkUtxo}'s single-writer contract: the
  * follow/selection loop owns both the fork set and this EB registry, mutating them under its own
  * monitor. The registry holds only a small {@code EB id → fork id} map and never the (immutable)
@@ -233,5 +240,37 @@ public final class LeiosDualLedgerState {
    */
   public boolean hasEb(byte[] ebHash) {
     return ebForkByHash.containsKey(HexFormat.of().formatHex(ebHash));
+  }
+
+  /**
+   * <b>D4 — bound speculative-handle memory.</b> Settle the shared settled prefix into the backing,
+   * collapsing the volatile layers every live line (the selected RB plus the in-flight EB forks)
+   * agrees on, so the resident layer count stays bounded by the rollback window (~k) regardless of
+   * how many EBs/RBs have streamed through. Delegates to {@link MultiForkUtxo#settleTo}, which
+   * <b>clamps</b> {@code throughSlot} down to {@link MultiForkUtxo#minCommonSettledSlot()} — so a
+   * request to settle a slot a still-in-flight EB has diverged at is reduced to the deepest slot
+   * all forks still share, never cutting an in-flight fork's divergent layers.
+   *
+   * <p>This is the smallest clean settle API: one method on the dual state, driven by the follow
+   * loop on its existing cadence (e.g. after each certification, when the settled tip advances).
+   *
+   * @param throughSlot the slot to settle through (the new ≥k-deep settled point of the chain); it
+   *     is clamped to the safe anchor.
+   * @return the slot actually settled (≤ {@code throughSlot})
+   */
+  public long settleThrough(long throughSlot) {
+    return forks.settleTo(throughSlot);
+  }
+
+  /**
+   * <b>D4 — settle as far as is currently safe.</b> The no-argument cadence convenience: settle the
+   * entire shared prefix across all live forks (the selected RB line and every in-flight EB),
+   * collapsing it into the backing. Equivalent to {@code settleThrough(}{@link
+   * MultiForkUtxo#minCommonSettledSlot()}{@code )}.
+   *
+   * @return the slot actually settled
+   */
+  public long settle() {
+    return forks.settleTo(forks.minCommonSettledSlot());
   }
 }

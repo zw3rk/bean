@@ -284,6 +284,119 @@ final class LeiosPipelineTest {
     }
   }
 
+  // ---- D4: bound the speculative-handle memory -------------------------------
+
+  /**
+   * D4 — abandoned-line reclamation is complete. Repeatedly register a burst of EBs off the RB
+   * line, certify one (which adopts it and prunes the rest), advance the RB, abandon a stray, and
+   * settle the agreed prefix on a cadence. The {@link MultiForkUtxo} fork count and the selected
+   * line's volatile depth must both stay bounded by the small live window — never growing with the
+   * total number of EBs streamed — proving D3's prune + D4's settle reclaim the underlying handle
+   * layers, not just the registry entries.
+   */
+  @Test
+  void manyEbBurstsThenCertifyAndSettleKeepForksAndLayersBounded(@TempDir Path dir)
+      throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      MultiForkUtxo forks = new MultiForkUtxo(s, "rb-0");
+      LeiosDualLedgerState dual = new LeiosDualLedgerState(forks);
+
+      int rounds = 40;
+      int ebsPerRound = 8; // 40 * 8 = 320 EB forks streamed
+      int layersPerEb = 4; // each EB applies its own speculative layers
+      long slot = 10;
+      int totalApplies = 0;
+      int maxForkCount = 0;
+      int maxDepth = 0;
+      Object rb = "rb-0"; // the current RB (predecessor) line; each round's winner becomes the next
+
+      for (int r = 0; r < rounds; r++) {
+        // Advance the RB line by a common block (every EB shares it once forked off rb).
+        forks.apply(rb, Map.of(key(1, r % 50), new UtxoLookup.Present(val((int) slot))), slot);
+        slot++;
+        totalApplies++;
+
+        // A burst of in-flight EBs off the RB, each applying its own layers (speculative work).
+        for (int e = 0; e < ebsPerRound; e++) {
+          Object ebFork = dual.registerEb(ebHash(r * 100 + e), rb);
+          for (int i = 0; i < layersPerEb; i++) {
+            forks.apply(ebFork, Map.of(key(2, i), new UtxoLookup.Present(val((int) slot))), slot);
+            slot++;
+            totalApplies++;
+          }
+        }
+        assertEquals(ebsPerRound, dual.inFlightCount(), "all EBs in flight this round");
+        maxForkCount = Math.max(maxForkCount, forks.forkCount());
+
+        // Certify one EB: adopt it (it becomes the next RB base), prune the abandoned siblings.
+        int winner = r % ebsPerRound;
+        Object winnerFork = dual.certify(ebHash(r * 100 + winner));
+        assertEquals(0, dual.inFlightCount(), "no EBs in flight after certification");
+        // Resident now: the old rb predecessor + the certified winner (selected). Drop the old rb.
+        if (!rb.equals(winnerFork)) {
+          forks.prune(rb); // reclaim the superseded predecessor line (not selected -> allowed)
+        }
+        rb = winnerFork; // the certified line is the predecessor for the next round
+        assertEquals(1, forks.forkCount(), "only the certified line survives the round");
+
+        // The PEAK volatile depth this round (before settling) — must stay bounded by one round's
+        // divergence (the common block + one EB's layers), not accumulate across rounds.
+        maxDepth = Math.max(maxDepth, forks.selected().depth());
+
+        // Settle the agreed prefix: the winner is the only live fork, so its whole chain is common
+        // -> the volatile window collapses into the backing (D4's foldThrough drops the layers).
+        long anchor = forks.minCommonSettledSlot();
+        long settled = dual.settleThrough(anchor);
+        assertTrue(settled <= anchor, "settle never exceeds the safe anchor");
+        assertEquals(
+            0, forks.selected().depth(), "the whole common chain settled -> 0 volatile layers");
+      }
+
+      assertTrue(totalApplies >= 1000, "drove >=1000 tx-applies across EB forks: " + totalApplies);
+      // The bound: despite 320 EB forks and >1000 applies, the resident fork set never grew past
+      // the small live window, and the selected volatile depth stayed bounded — abandoned lines and
+      // settled prefixes are reclaimed, not leaked.
+      assertEquals(1, forks.forkCount(), "resident forks back to baseline after each round");
+      assertTrue(
+          maxForkCount <= 1 + ebsPerRound, "peak forks = rb + one EB burst: " + maxForkCount);
+      assertTrue(
+          maxDepth <= 1 + layersPerEb,
+          "peak selected depth bounded by one round's divergence, not throughput: " + maxDepth);
+    }
+  }
+
+  /**
+   * D4 (-) — {@link LeiosDualLedgerState#settleThrough} clamps to the safe anchor: a request to
+   * settle a slot a still-in-flight EB has diverged at is clamped down to the deepest slot every
+   * live fork still shares, so the in-flight fork's divergent layers are never cut.
+   */
+  @Test
+  void settleThroughClampsToTheSafeAnchorOfInFlightEbs(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      MultiForkUtxo forks = new MultiForkUtxo(s, "rb");
+      LeiosDualLedgerState dual = new LeiosDualLedgerState(forks);
+
+      forks.apply("rb", Map.of(key(3, 0), new UtxoLookup.Present(val(300))), 10);
+      forks.apply("rb", Map.of(key(4, 0), new UtxoLookup.Present(val(400))), 11);
+      // An in-flight EB diverges at slot 12 — its line must not be settled away.
+      Object eb = dual.registerEb(ebHash(1), "rb");
+      forks.apply(eb, Map.of(key(5, 0), new UtxoLookup.Present(val(500))), 12);
+      forks.adopt("rb"); // rb is the selected line; the EB is in flight
+
+      // Ask to settle through slot 12, which the EB has diverged at -> clamp to the shared anchor
+      // 11.
+      long settled = dual.settleThrough(12);
+      assertEquals(11, settled, "clamped to the deepest slot the in-flight EB still shares");
+
+      // The in-flight EB's divergent slot-12 layer is intact; reads on both lines are preserved.
+      assertArrayEquals(val(500), forks.handle(eb).get(txId(5), 0).orElseThrow(), "EB's slot 12");
+      assertArrayEquals(val(300), forks.handle(eb).get(txId(3), 0).orElseThrow(), "EB's prefix");
+      assertArrayEquals(val(400), forks.selected().get(txId(4), 0).orElseThrow(), "rb's prefix");
+      assertEquals(0, forks.selected().depth(), "rb's <=11 prefix all settled");
+      assertEquals(1, forks.handle(eb).depth(), "EB keeps only its divergent slot-12 layer");
+    }
+  }
+
   // ---- wire builders (mirrored from LedgerHandleTxApplierTest) ----------------
 
   private static final byte[] SEED = filled(32, 0x42);
