@@ -14,7 +14,15 @@ export interface ClickhouseEnv {
   CLICKHOUSE_PASSWORD: string;
 }
 
-/** Run a read-only SQL query against ClickHouse over HTTP (sentry_ro); returns the JSON row array. */
+/** Hard ceiling on any single ClickHouse query. CRITICAL: without it a slow/hung query (e.g. ClickHouse
+ * under load) freezes the ChainHubDO alarm loop — and with it the whole stream (no panels / heartbeat /
+ * updates ever emit). The CLIENT-side AbortSignal makes such a query REJECT so the alarm catches it and
+ * keeps running. (We do NOT pass `max_execution_time` as a URL setting — `sentry_ro` is a READONLY user
+ * and ClickHouse rejects any setting change in readonly mode, which would 500 every query.) */
+const QUERY_TIMEOUT_MS = 8000;
+
+/** Run a read-only SQL query against ClickHouse over HTTP (sentry_ro); returns the JSON row array.
+ * Always bounded by QUERY_TIMEOUT_MS — a query that exceeds it aborts and throws (never hangs). */
 export async function query(env: ClickhouseEnv, sql: string): Promise<unknown> {
   const base = env.CLICKHOUSE_URL.endsWith("/") ? env.CLICKHOUSE_URL : env.CLICKHOUSE_URL + "/";
   const resp = await fetch(base + "?default_format=JSON", {
@@ -24,6 +32,7 @@ export async function query(env: ClickhouseEnv, sql: string): Promise<unknown> {
       "X-ClickHouse-Key": env.CLICKHOUSE_PASSWORD,
     },
     body: sql,
+    signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
   });
   if (!resp.ok) {
     throw new Error(`clickhouse ${resp.status}: ${(await resp.text()).slice(0, 200)}`);

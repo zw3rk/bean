@@ -35,9 +35,10 @@ test("networksSql aggregates per-network event/sensor counts from sentry.events"
   for (const col of ["events", "sensors", "latest"]) assert.ok(sql.includes(`AS ${col}`));
 });
 
-test("diffusionSql computes p50/p90/p99 spread quantiles over multi-sensor blocks", () => {
+test("diffusionSql computes p50/p90/p99 spread quantiles over multi-sensor blocks (last hour)", () => {
   const sql = diffusionSql();
-  assert.match(sql, /FROM sentry\.events WHERE event_kind = 'block_header_seen'/);
+  assert.match(sql, /FROM sentry\.events\s+WHERE event_kind = 'block_header_seen'/);
+  assert.match(sql, /INTERVAL 60 MINUTE/); // windowed — no longer an unbounded all-history scan
   assert.match(sql, /quantile\(0\.5\)\(spread_ms\)/);
   assert.match(sql, /quantile\(0\.99\)\(spread_ms\)/);
   assert.match(sql, /HAVING uniqExact\(sensor_id\) > 1/);
@@ -101,6 +102,41 @@ test("propagationRecentSql finds the latest >=4-sensor block; propagationSensors
   const sensors = propagationSensorsSql(hash, "123456");
   assert.ok(sensors.includes(`'${hash}'`), "block hash literal interpolated");
   assert.ok(sensors.includes("- 123456)"), "t0 interpolated into the offset math");
+});
+
+// ── PER-NETWORK scoping + injection guard (the conflation fix + the panels-too-heavy fix) ─────────
+
+test("a network arg scopes every panel to that network", () => {
+  assert.match(diffusionSql("preview"), /network = 'preview'/);
+  assert.match(validationSql("preview"), /WHERE network = 'preview'/);
+  assert.match(poolsSql("preview"), /AND network = 'preview'/);
+  assert.match(sensorsSql("preview"), /WHERE network = 'preview'/);
+  assert.match(forksSql("preview"), /WHERE network = 'preview'/);
+  assert.match(forkTreeSql("preview"), /network = 'preview'/);
+  assert.match(doubleSpendsSql("preview"), /network = 'preview'/);
+  assert.match(txValidationSummarySql("preview"), /WHERE network = 'preview'/);
+  assert.match(txValidationRejectsSql("preview"), /AND network = 'preview'/);
+  assert.match(propagationRecentSql("preview"), /AND network = 'preview'/);
+});
+
+test("no network arg → the global aggregate (no network filter)", () => {
+  assert.ok(!validationSql().includes("network = '"), "validation stays global");
+  assert.ok(!forksSql().includes("WHERE"), "forks stays global (no WHERE)");
+});
+
+test("propagationRecentSql avoids the any(network)/WHERE-network collision when scoped (regression)", () => {
+  // BUG: `any(network) AS network` + `AND network = '<net>'` → ClickHouse resolves `network` in WHERE
+  // to the aggregate alias → Code 184 ILLEGAL_AGGREGATION, which rejected the whole panels bundle.
+  const scoped = propagationRecentSql("preview");
+  assert.ok(!scoped.includes("any(network)"), "scoped drops any(network) (no alias collision)");
+  assert.match(scoped, /AND network = 'preview'/);
+  assert.match(propagationRecentSql(), /any\(network\) AS network/); // global still emits it
+});
+
+test("a malicious network is rejected (injection guard via validateNetwork)", () => {
+  assert.throws(() => diffusionSql("preview'; DROP TABLE x;--"));
+  assert.throws(() => forkTreeSql("a".repeat(33)));
+  assert.throws(() => doubleSpendsSql("'"));
 });
 
 // ── fetchPanels: bundle shape + the propagation no-data fallback (stubbed query) ──────────────────

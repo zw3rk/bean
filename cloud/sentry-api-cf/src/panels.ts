@@ -2,23 +2,32 @@
 // Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
 // SPDX-License-Identifier: Apache-2.0
 //
-// Pure SQL builders for the observatory's AGGREGATE panels — the global (per-network rolled-up)
-// counters/feeds the SPA paints: networks, diffusion, validation, pools, sensors, forks,
-// propagation, double-spends, the fork-tree, and the deep-validator's tx-validation summary. Mirrors
-// the `chain-sql.ts` pattern (no Cloudflare imports — just string assembly) so the SQL is the single
-// source of truth shared by BOTH the REST routes (worker.ts) and the streaming hub (chain-hub-do.ts).
+// Pure SQL builders for the observatory's AGGREGATE panels — diffusion, validation, pools, sensors,
+// forks, propagation, double-spends, the fork-tree, and the deep-validator's tx-validation summary —
+// plus the global `networks` overview. Mirrors `chain-sql.ts` (no Cloudflare imports — just string
+// assembly) so the SQL is the single source of truth shared by BOTH the REST routes (worker.ts) and
+// the streaming hub (chain-hub-do.ts).
 //
-// These panels are GLOBAL aggregates — they carry no per-request `network` argument (today's REST
-// endpoints don't take one), so there is nothing to validate/interpolate from the request and no
-// injection surface; the SQL is fully constant. `fetchPanels` runs them all in parallel and returns
-// one bundle keyed by panel name, so the DO can emit a coarse `panels` snapshot and the SPA can paint
-// from the stream instead of polling ten endpoints.
+// PER-NETWORK by design. Every panel except the `networks` overview takes an optional `net` and, when
+// given, filters to that network — so the observatory shows ONE network at a time (the conflated
+// all-network view was both confusing AND a performance trap). Crucially, the streaming hub is itself
+// per-network (one ChainHubDO per network), so it always passes its `net`: that keeps each panel
+// query small enough to finish inside the ClickHouse timeout. Two queries that previously scanned
+// ALL of history regardless — `diffusion` and `propagation` — are also time-windowed. `net` is routed
+// through `validateNetwork` (the chain-sql guard) before it touches SQL, so there is no injection
+// surface; without a `net` the builder is the old global aggregate.
 
 import { query, type ClickhouseEnv } from "./clickhouse.ts";
+import { validateNetwork } from "./chain-sql.ts";
 
-// ── per-panel SQL builders (verbatim from worker.ts; the single source of truth) ─────────────────
+/** ` AND network = '<net>'` (validated) when scoping to a network, else empty. `kw` is WHERE or AND. */
+function netClause(net: string | undefined, kw: "WHERE" | "AND"): string {
+  return net ? ` ${kw} network = '${validateNetwork(net)}'` : "";
+}
 
-/** Per-network event/sensor counts + the latest sighting (the `networks` panel). */
+// ── per-panel SQL builders ─────────────────────────────────────────────────────────────────────────
+
+/** Per-network event/sensor counts + the latest sighting — the GLOBAL overview (drives the selector). */
 export function networksSql(): string {
   return (
     `SELECT network, count() AS events, uniqExact(sensor_id) AS sensors,
@@ -27,8 +36,8 @@ export function networksSql(): string {
   );
 }
 
-/** Block-propagation spread across sensors — p50/p90/p99 ms (the `diffusion` headline metrics). */
-export function diffusionSql(): string {
+/** Block-propagation spread across sensors — p50/p90/p99 ms over the last hour (the `diffusion` headline). */
+export function diffusionSql(net?: string): string {
   return (
     `SELECT count() AS blocks,
                     round(quantile(0.5)(spread_ms), 1) AS p50_ms,
@@ -37,130 +46,141 @@ export function diffusionSql(): string {
              FROM (
                SELECT JSONExtractString(payload, 'block_hash') AS h,
                       (max(observed_at_unix_nanos) - min(observed_at_unix_nanos)) / 1e6 AS spread_ms
-               FROM sentry.events WHERE event_kind = 'block_header_seen'
+               FROM sentry.events
+               WHERE event_kind = 'block_header_seen'
+                 AND observed_at > now() - INTERVAL 60 MINUTE${netClause(net, "AND")}
                GROUP BY h HAVING uniqExact(sensor_id) > 1)`
   );
 }
 
 /** The quarantined validator's per-network UTXO-rule verdict counters (the `validation` panel). */
-export function validationSql(): string {
+export function validationSql(net?: string): string {
   return (
     `SELECT network, count() AS blocks, sum(tx_count) AS txs, sum(accepted) AS accepted,
                     sum(double_spent) AS double_spent, sum(unresolved) AS unresolved
-             FROM sentry.block_validation_result GROUP BY network ORDER BY blocks DESC`
+             FROM sentry.block_validation_result${netClause(net, "WHERE")}
+             GROUP BY network ORDER BY blocks DESC`
   );
 }
 
 /** Pool block-production — issuer-vkey-hash counts joined to the pool dimension (the `pools` panel). */
-export function poolsSql(): string {
+export function poolsSql(net?: string): string {
   return (
     `SELECT e.pool_id AS pool_id, e.network AS network, e.blocks AS blocks,
                     coalesce(d.ticker, '') AS ticker, coalesce(d.pool_name, '') AS pool_name
              FROM (
                SELECT JSONExtractString(payload, 'issuer_vkey_hash') AS pool_id, network, count() AS blocks
                FROM sentry.events WHERE event_kind = 'block_header_seen'
-                 AND JSONExtractString(payload, 'issuer_vkey_hash') != ''
+                 AND JSONExtractString(payload, 'issuer_vkey_hash') != ''${netClause(net, "AND")}
                GROUP BY pool_id, network) e
              LEFT JOIN sentry.pool_dim d ON d.pool_id = e.pool_id
              ORDER BY blocks DESC LIMIT 100`
   );
 }
 
-/** Per-sensor activity across networks — the capture fleet (the `sensors` panel + the world-map). */
-export function sensorsSql(): string {
+/** Per-sensor activity — the capture fleet on this network (the `sensors` panel + the world-map). */
+export function sensorsSql(net?: string): string {
   return (
     `SELECT sensor_id, count() AS events, uniqExact(network) AS networks,
                     toString(max(observed_at)) AS latest
-             FROM sentry.events GROUP BY sensor_id ORDER BY events DESC`
+             FROM sentry.events${netClause(net, "WHERE")}
+             GROUP BY sensor_id ORDER BY events DESC`
   );
 }
 
 /** Recent fork events — competing tips / rollbacks / resolutions (the `forks` feed). */
-export function forksSql(): string {
+export function forksSql(net?: string): string {
   return (
     `SELECT network, kind, anchor_hash, related, slot_no, toString(detected_at) AS detected_at
-             FROM sentry.fork_events ORDER BY slot_no DESC LIMIT 100`
+             FROM sentry.fork_events${netClause(net, "WHERE")} ORDER BY slot_no DESC LIMIT 100`
   );
 }
 
 /**
- * The most recent multi-sensor block (the `propagation` waterfall's "which block"). This is the
- * FIRST of the two propagation queries; the per-sensor offsets depend on its result, so `fetchPanels`
- * runs it then conditionally runs `propagationSensorsSql`. Returns at most one row.
+ * The most recent multi-sensor block (the `propagation` waterfall's "which block"), last 20 min. The
+ * per-sensor offsets depend on this result, so `fetchPanels` runs it then conditionally runs
+ * `propagationSensorsSql`. Returns at most one row.
  */
-export function propagationRecentSql(): string {
+export function propagationRecentSql(net?: string): string {
+  // When scoped, the network is known (the caller's `net`), so we DROP `any(network) AS network` — a
+  // `network` alias would collide with the `AND network = '<net>'` WHERE filter (ClickHouse resolves
+  // `network` in WHERE to the aggregate alias → ILLEGAL_AGGREGATION). Global keeps the alias.
+  const netSel = net ? "" : "any(network) AS network, ";
   return (
-    `SELECT JSONExtractString(payload, 'block_hash') AS block_hash, any(network) AS network,
-                  toString(min(observed_at_unix_nanos)) AS t0
+    `SELECT JSONExtractString(payload, 'block_hash') AS block_hash, ${netSel}toString(min(observed_at_unix_nanos)) AS t0
            FROM sentry.events WHERE event_kind = 'block_header_seen'
-             AND observed_at > now() - INTERVAL 20 MINUTE
+             AND observed_at > now() - INTERVAL 20 MINUTE${netClause(net, "AND")}
            GROUP BY block_hash HAVING uniqExact(sensor_id) >= 4 ORDER BY min(observed_at_unix_nanos) DESC LIMIT 1`
   );
 }
 
 /**
  * Each sensor's first-seen offset (ms) for a specific block, from the earliest sighting `t0` (the
- * `propagation` waterfall's bars). `blockHash` is a validated 64-hex literal and `t0` a validated
- * decimal — both gated by the regex check in `fetchPanels` before they reach here (mirroring
- * worker.ts), so this stays injection-safe.
+ * `propagation` waterfall's bars). `blockHash`/`t0` are validated (64-hex / decimal) by `fetchPanels`
+ * before they reach here (mirroring worker.ts); `net` is validated by `netClause` — injection-safe.
  */
-export function propagationSensorsSql(blockHash: string, t0: string): string {
+export function propagationSensorsSql(blockHash: string, t0: string, net?: string): string {
   return (
     `SELECT sensor_id, round((min(observed_at_unix_nanos) - ${t0}) / 1e6, 1) AS offset_ms
            FROM sentry.events WHERE event_kind = 'block_header_seen'
-             AND JSONExtractString(payload, 'block_hash') = '${blockHash}'
+             AND JSONExtractString(payload, 'block_hash') = '${blockHash}'${netClause(net, "AND")}
            GROUP BY sensor_id ORDER BY offset_ms ASC`
   );
 }
 
-/** Per-network double-spend tallies, split into fork-contention vs adversarial (the `double-spends` panel). */
-export function doubleSpendsSql(): string {
+/** Per-network double-spend tallies, split into fork-contention vs adversarial (the `double-spends`). */
+export function doubleSpendsSql(net?: string): string {
   return (
     `WITH losers AS (
-               SELECT DISTINCT arrayJoin(block_hashes) AS h FROM sentry.fork_branch WHERE role = 'loser')
+               SELECT DISTINCT arrayJoin(block_hashes) AS h FROM sentry.fork_branch WHERE role = 'loser'${netClause(net, "AND")})
              SELECT network, count() AS total,
                     countIf(block_hash IN (SELECT h FROM losers)
                             OR contending_block_hash IN (SELECT h FROM losers)) AS fork_contention,
                     countIf(block_hash NOT IN (SELECT h FROM losers)
                             AND contending_block_hash NOT IN (SELECT h FROM losers)) AS adversarial
-             FROM sentry.tx_double_spend GROUP BY network ORDER BY total DESC`
+             FROM sentry.tx_double_spend${netClause(net, "WHERE")} GROUP BY network ORDER BY total DESC`
   );
 }
 
 /** Real competing forks — branches that produced a loser, latest per (anchor, role) (the `fork-tree`). */
-export function forkTreeSql(): string {
+export function forkTreeSql(net?: string): string {
+  // Real competing forks only — those that produced a loser (the forktracker re-records a winner each
+  // pass as its tip advances, so collapse to the latest branch per role).
+  const inner = net
+    ? `SELECT fork_anchor FROM sentry.fork_branch WHERE network = '${validateNetwork(net)}'
+               GROUP BY fork_anchor HAVING uniqExactIf(branch_tip, role = 'loser') >= 1
+               ORDER BY max(tip_slot) DESC LIMIT 8`
+    : `SELECT fork_anchor FROM sentry.fork_branch
+               GROUP BY fork_anchor HAVING uniqExactIf(branch_tip, role = 'loser') >= 1
+               ORDER BY max(tip_slot) DESC LIMIT 8`;
   return (
-    // Real competing forks only — those that produced a loser (the forktracker re-records a
-    // winner each pass as its tip advances, so collapse to the latest branch per role).
     `SELECT network, fork_anchor, role,
                     argMax(branch_tip, tip_slot) AS branch_tip,
                     argMax(length_blocks, tip_slot) AS length_blocks,
                     max(tip_slot) AS last_slot
              FROM sentry.fork_branch
-             WHERE fork_anchor IN (
-               SELECT fork_anchor FROM sentry.fork_branch
-               GROUP BY fork_anchor HAVING uniqExactIf(branch_tip, role = 'loser') >= 1
-               ORDER BY max(tip_slot) DESC LIMIT 8)
+             WHERE fork_anchor IN (${inner})${net ? ` AND network = '${validateNetwork(net)}'` : ""}
              GROUP BY network, fork_anchor, role
              ORDER BY last_slot DESC, role`
   );
 }
 
 /** Deep dry-run validator — per-network accept/reject summary (the `tx-validation` summary half). */
-export function txValidationSummarySql(): string {
+export function txValidationSummarySql(net?: string): string {
   return (
     `SELECT network, count() AS total,
                     countIf(result = 'accept') AS accepts, countIf(result = 'reject') AS rejects
-             FROM sentry.tx_validation_result FINAL GROUP BY network ORDER BY total DESC`
+             FROM sentry.tx_validation_result FINAL${netClause(net, "WHERE")}
+             GROUP BY network ORDER BY total DESC`
   );
 }
 
 /** Deep dry-run validator — the recent rejects (the `tx-validation` rejects half). */
-export function txValidationRejectsSql(): string {
+export function txValidationRejectsSql(net?: string): string {
   return (
     `SELECT network, tx_id, tip_slot, reject_reason
              FROM sentry.tx_validation_result FINAL
-             WHERE result = 'reject' ORDER BY validated_at DESC LIMIT 25`
+             WHERE result = 'reject'${netClause(net, "AND")} ORDER BY validated_at DESC LIMIT 25`
   );
 }
 
@@ -168,17 +188,15 @@ export function txValidationRejectsSql(): string {
 
 /**
  * Run every aggregate-panel query in parallel and return one bundle keyed by panel name — the exact
- * shape the SPA's `renderPanels` consumes (and the DO emits over the `panels` SSE event). Each value
- * is a row array except `txValidation`, which is `{summary, rejects}` (two queries), and `propagation`,
- * which is `{block_hash, network, sensors}` (a head query + a dependent per-sensor query) — both
- * mirroring today's `/v1/tx-validation` and `/v1/propagation` REST responses exactly.
+ * shape the SPA's `renderPanels` consumes (and the DO emits over the `panels` SSE event). `network`
+ * scopes every panel except the global `networks` overview; the streaming hub always passes its own
+ * network so each query stays small (and finishes inside the ClickHouse timeout).
  *
  * Propagation is special: its sensor offsets depend on the recent-block query's result, so we await
- * that first, validate `block_hash`/`t0` with the SAME regexes worker.ts uses (an empty/garbled head
- * row yields the `{block_hash:null,…}` no-data shape), then issue the dependent query.
+ * that first, validate `block_hash`/`t0` (same regexes as worker.ts; an empty/garbled head row yields
+ * the no-data shape), then issue the dependent query.
  */
-export async function fetchPanels(env: ClickhouseEnv): Promise<Record<string, unknown>> {
-  // The independent panels — everything except propagation's dependent second query — go out at once.
+export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise<Record<string, unknown>> {
   const [
     networks,
     diffusion,
@@ -193,16 +211,16 @@ export async function fetchPanels(env: ClickhouseEnv): Promise<Record<string, un
     propRecent,
   ] = await Promise.all([
     query(env, networksSql()),
-    query(env, diffusionSql()),
-    query(env, validationSql()),
-    query(env, poolsSql()),
-    query(env, sensorsSql()),
-    query(env, forksSql()),
-    query(env, doubleSpendsSql()),
-    query(env, forkTreeSql()),
-    query(env, txValidationSummarySql()),
-    query(env, txValidationRejectsSql()),
-    query(env, propagationRecentSql()) as Promise<
+    query(env, diffusionSql(network)),
+    query(env, validationSql(network)),
+    query(env, poolsSql(network)),
+    query(env, sensorsSql(network)),
+    query(env, forksSql(network)),
+    query(env, doubleSpendsSql(network)),
+    query(env, forkTreeSql(network)),
+    query(env, txValidationSummarySql(network)),
+    query(env, txValidationRejectsSql(network)),
+    query(env, propagationRecentSql(network)) as Promise<
       Array<{ block_hash: string; network: string; t0: string }>
     >,
   ]);
@@ -213,8 +231,9 @@ export async function fetchPanels(env: ClickhouseEnv): Promise<Record<string, un
   if (!r || !/^[0-9a-f]{64}$/.test(r.block_hash) || !/^\d+$/.test(r.t0)) {
     propagation = { block_hash: null, network: null, sensors: [] };
   } else {
-    const propSensors = await query(env, propagationSensorsSql(r.block_hash, r.t0));
-    propagation = { block_hash: r.block_hash, network: r.network, sensors: propSensors };
+    const propSensors = await query(env, propagationSensorsSql(r.block_hash, r.t0, network));
+    // Scoped queries omit `any(network)` (see propagationRecentSql), so fall back to the param.
+    propagation = { block_hash: r.block_hash, network: r.network ?? network ?? null, sensors: propSensors };
   }
 
   return {

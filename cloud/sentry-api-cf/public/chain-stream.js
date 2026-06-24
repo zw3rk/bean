@@ -180,57 +180,72 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
 
   /** @type {ChainLayout|null} the last layout we rendered — the FLIP's `prev`. */
   let lastLayout = null;
+  let firstRender = true;
+  /** @type {EventSource|null} */
+  let es = null;
 
-  const es = new EventSource(url);
-
-  es.addEventListener("open", () => onStatus("live"));
-  es.addEventListener("error", () => onStatus("reconnecting…", true));
-
-  es.addEventListener("init", (ev) => {
-    try {
-      const { layout } = JSON.parse(ev.data);
+  /** Apply a layout: first one renders fresh; later ones diff-animate against what's on screen. */
+  function applyLayout(layout, diff) {
+    if (firstRender || !lastLayout) {
       mountEl.innerHTML = renderChainSvg(layout);
-      lastLayout = layout;
-      onStatus("live");
-    } catch {
-      /* a malformed frame must not kill the stream */
+      firstRender = false;
+    } else if (layout.tip !== lastLayout.tip || layout.blocks.length !== lastLayout.blocks.length) {
+      // Something changed → smooth FLIP. (Skip a no-op refresh so the panel doesn't flicker.)
+      animateUpdate(mountEl, lastLayout, layout, diff || clientDiff(lastLayout, layout));
     }
-  });
-
-  es.addEventListener("update", (ev) => {
-    try {
-      const { layout, diff } = JSON.parse(ev.data);
-      animateUpdate(mountEl, lastLayout, layout, diff || emptyDiff());
-      lastLayout = layout;
-      onStatus("live");
-    } catch {
-      /* a malformed frame must not kill the stream — keep the last good render */
-    }
-  });
-
-  es.addEventListener("reset", () => {
-    mountEl.innerHTML = "";
-    lastLayout = null;
-    onStatus("resetting…");
-  });
-
-  // The coarse aggregate-panel snapshot (the DO emits one every ~15 s). Routing it through this same
-  // EventSource is what lets the whole observatory run off ONE stream — the SPA renders these panels
-  // from `onPanels` instead of polling ten REST endpoints. Only wired when a callback was supplied.
-  if (onPanels) {
-    es.addEventListener("panels", (ev) => {
-      try {
-        onPanels(JSON.parse(ev.data));
-      } catch {
-        /* a malformed frame must not kill the stream */
-      }
-    });
+    lastLayout = layout;
+    onStatus("live");
   }
+
+  function connect() {
+    es = new EventSource(url);
+    es.addEventListener("open", () => onStatus("live"));
+    es.addEventListener("error", () => onStatus("reconnecting…", true));
+    // A fresh CONNECT always delivers a current `init` + `panels` (the DO can't reliably server-push —
+    // CF evicts it between alarm ticks — but a connect is rock-solid). We diff-animate each fresh init.
+    es.addEventListener("init", (ev) => {
+      try { applyLayout(JSON.parse(ev.data).layout, null); } catch { /* keep last good render */ }
+    });
+    // If the alarm DOES push an `update` (when the DO happens to stay warm), animate it too — additive.
+    es.addEventListener("update", (ev) => {
+      try { const { layout, diff } = JSON.parse(ev.data); applyLayout(layout, diff || emptyDiff()); }
+      catch { /* keep last good render */ }
+    });
+    es.addEventListener("reset", () => { lastLayout = null; firstRender = true; });
+    if (onPanels) {
+      es.addEventListener("panels", (ev) => {
+        try { onPanels(JSON.parse(ev.data)); } catch { /* malformed frame must not kill the stream */ }
+      });
+    }
+  }
+
+  connect();
+  // Periodic refresh: reconnect on a timer so the page stays live (each reconnect re-fetches the chain
+  // + every panel server-side and re-delivers them) even though the DO alarm can't push between ticks.
+  const REFRESH_MS = 10_000;
+  const timer = setInterval(() => {
+    try { if (es) es.close(); } catch { /* already closed */ }
+    connect();
+  }, REFRESH_MS);
 
   return {
     close() {
-      es.close();
+      clearInterval(timer);
+      try { if (es) es.close(); } catch { /* already closed */ }
     },
+  };
+}
+
+/** A client-side ChainDiff (added/demoted/promoted) from two layouts — for the reorg flash on a refresh. */
+function clientDiff(prev, next) {
+  const prevHashes = new Set((prev && prev.blocks ? prev.blocks : []).map((b) => b.hash));
+  const prevSpine = new Set(prev && prev.spine ? prev.spine : []);
+  const nextSpine = new Set(next.spine || []);
+  return {
+    added: next.blocks.map((b) => b.hash).filter((h) => !prevHashes.has(h)),
+    demoted: [...prevSpine].filter((h) => !nextSpine.has(h)),
+    promoted: [...nextSpine].filter((h) => prevHashes.has(h) && !prevSpine.has(h)),
+    settled: [],
   };
 }
 

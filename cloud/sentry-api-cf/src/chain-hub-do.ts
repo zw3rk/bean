@@ -25,6 +25,8 @@ import type { ChainBlockRow, ForkBranchRow, ChainResponse, ChainLayout, ChainDif
 const ALARM_MS = 2_000; // alarm cadence — the poll lands here in #14; the skeleton just heartbeats
 const HEARTBEAT_MS = 15_000; // SSE comment keepalive (stops intermediaries idling the connection out)
 const PANELS_MS = 15_000; // coarse cadence for the aggregate-panel snapshot (not every 2 s tick)
+const ACTIVE_GRACE_MS = 120_000; // keep the alarm alive this long after the last seen client (eviction-safe)
+const REFRESH_WINDOW_MS = 8_000; // on connect, reuse the cached layout/panels if younger than this (else refetch)
 const WINDOW_MINUTES = 30; // the recent window the hub holds (~90 blocks at ~20 s/block)
 const DEFAULT_SETTLE_DEPTH = 12; // K fallback when the network has no settle_depth event yet
 const RING_MAX = 512; // recent `update` frames retained for Last-Event-ID replay (bounded memory)
@@ -126,6 +128,8 @@ export class ChainHubDO {
   private settleDepth = DEFAULT_SETTLE_DEPTH;
   private lastHeartbeat = 0;
   private lastPanels = 0; // last `panels` snapshot emission (gates the coarse PANELS_MS cadence)
+  private lastPanelsBundle: unknown = null; // most recent panels bundle — replayed to a fresh client on connect
+  private lastLayoutAt = 0; // when this.layout was last fetched (drives the connect-time freshness refetch)
   private readonly ring: Array<{ id: number; frame: string }> = []; // recent `update` frames (resume)
   private readonly clients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private readonly enc = new TextEncoder();
@@ -176,8 +180,13 @@ export class ChainHubDO {
     if (plan.reset) void this.writeTo(writer, sseFrame("reset", { reason: "gap" }));
     for (const frame of plan.replay) void this.writeTo(writer, frame);
     if (plan.init) void this.sendInit(writer);
-    // Poll/heartbeat loop — started only while ≥1 client is connected.
-    void this.ensureAlarm();
+    // Emit the aggregate panels to THIS client immediately — don't wait for the alarm (the page must
+    // populate on connect, not after the first PANELS_MS tick; and the alarm has proven flaky for SSE).
+    void this.ensurePanels().then((b) => {
+      if (b) void this.writeTo(writer, sseFrame("panels", b));
+    });
+    // Durably arm the poll/heartbeat loop BEFORE returning (await, so the setAlarm isn't dropped).
+    await this.ensureAlarm();
     // Drop the client when the request is aborted (browser navigated away / connection closed).
     req.signal.addEventListener("abort", () => this.drop(writer));
 
@@ -201,52 +210,67 @@ export class ChainHubDO {
    * unwatched). A ClickHouse blip is swallowed at each stage: keep the last state and retry next tick.
    */
   async alarm(): Promise<void> {
-    // Nobody watching on EITHER transport → let the alarm lapse (zero cost unwatched). A hibernating
-    // WebSocket still counts as watching — it lives in `getWebSockets()`, the broadcast roster.
-    if (this.clients.size === 0 && this.state.getWebSockets().length === 0) return;
-    try {
-      const { layout: next, settleDepth } = await this.fetchLayout();
-      const diff = diffLayout(this.layout, next, settleDepth);
-      this.layout = next;
-      this.settleDepth = settleDepth;
-      if (changed(diff)) await this.emitUpdate(diff, next);
-    } catch {
-      /* ClickHouse hiccup — keep the last layout; retry next tick */
-    }
     const now = Date.now();
-    // Coarse aggregate-panel snapshot — periodic (every PANELS_MS), not a per-block delta, so it
-    // carries no sequence id / ring: a reconnecting client just gets the next one within PANELS_MS.
-    if (now - this.lastPanels >= PANELS_MS) {
-      this.lastPanels = now; // advance even on failure so one slow query can't pin the cadence
-      try {
-        const bundle = await fetchPanels(this.env);
-        await this.emit("panels", bundle); // both transports (SSE frame + WS message)
-      } catch {
-        /* ClickHouse hiccup — skip this panels snapshot; the next tick retries */
-      }
+    const hasClients = this.clients.size > 0 || this.state.getWebSockets().length > 0;
+    // Liveness via a PERSISTED grace window. The in-memory `clients` set is lost when CF evicts the DO
+    // (which happens for an idle SSE stream), so gating purely on it killed the loop after an eviction.
+    // Instead we keep running while clients are present OR within ACTIVE_GRACE_MS of the last time they
+    // were (the window is stored, so it survives eviction). Truly idle past the window → stop (no
+    // reschedule = zero cost unwatched); a reconnect re-arms it (ensureAlarm force-sets the alarm).
+    if (hasClients) {
+      await this.state.storage.put("activeUntil", now + ACTIVE_GRACE_MS);
+    } else if (now > ((await this.state.storage.get<number>("activeUntil")) ?? 0)) {
+      return; // genuinely unwatched → lapse
     }
-    if (now - this.lastHeartbeat >= HEARTBEAT_MS) {
-      // SSE clients need an application-level keepalive (a comment); the WS layer pings itself, so WS
-      // gets no heartbeat here (see §dual-transport in emit()).
-      await this.broadcastSse(sseComment("hb"));
-      this.lastHeartbeat = now;
+
+    if (hasClients) {
+      try {
+        const { layout: next, settleDepth } = await this.fetchLayout();
+        const diff = diffLayout(this.layout, next, settleDepth);
+        this.layout = next;
+        this.settleDepth = settleDepth;
+        if (changed(diff)) await this.emitUpdate(diff, next);
+      } catch {
+        /* ClickHouse hiccup — keep the last layout; retry next tick */
+      }
+      // Coarse aggregate-panel snapshot every PANELS_MS (not a per-block delta → no seq id / ring).
+      if (now - this.lastPanels >= PANELS_MS) {
+        this.lastPanels = now; // advance even on failure so one slow query can't pin the cadence
+        try {
+          const bundle = await fetchPanels(this.env, this.network); // per-network → light + un-conflated
+          this.lastPanelsBundle = bundle;
+          await this.emit("panels", bundle);
+        } catch {
+          /* ClickHouse hiccup — skip this panels snapshot; the next tick retries */
+        }
+      }
+      if (now - this.lastHeartbeat >= HEARTBEAT_MS) {
+        await this.broadcastSse(sseComment("hb")); // SSE keepalive; WS self-pings
+        this.lastHeartbeat = now;
+      }
     }
     await this.scheduleAlarm();
   }
 
   // ── internals ───────────────────────────────────────────────────────────────────────────────
 
-  /** Send the `init` snapshot to one writer — the full current layout + settle depth, tagged with seq. */
+  /** Send the `init` snapshot to one writer — the full current layout + settle depth, tagged with seq.
+   * Refetches when the cached layout is missing OR stale (> REFRESH_WINDOW_MS) — since the client now
+   * reconnects periodically to stay live (the alarm can't push), each connect must serve fresh data;
+   * the window means concurrent reconnecting viewers still share ONE fetch per network. */
   private async sendInit(writer: WritableStreamDefaultWriter<Uint8Array>): Promise<void> {
-    if (!this.layout) {
+    if (!this.layout || Date.now() - this.lastLayoutAt > REFRESH_WINDOW_MS) {
       try {
         const { layout, settleDepth } = await this.fetchLayout();
         this.layout = layout;
         this.settleDepth = settleDepth;
+        this.lastLayoutAt = Date.now();
       } catch {
-        // ClickHouse unreachable (e.g. local dev) → an empty init, so the stream still works.
-        this.layout = emptyLayout(this.network);
-        this.settleDepth = DEFAULT_SETTLE_DEPTH;
+        // ClickHouse unreachable → keep the last layout, or an empty one so the stream still works.
+        if (!this.layout) {
+          this.layout = emptyLayout(this.network);
+          this.settleDepth = DEFAULT_SETTLE_DEPTH;
+        }
       }
     }
     await this.writeTo(
@@ -280,6 +304,23 @@ export class ChainHubDO {
     this.forks = forks;
     this.settleDepth = settleDepth;
     return { layout: this.rebuild(), settleDepth };
+  }
+
+  /**
+   * Return the aggregate-panel bundle, fetching it ONCE if the alarm hasn't produced one yet. Called
+   * on every connect so a fresh client populates immediately (the page must not depend on the alarm
+   * having already run). The result is cached + reused; the alarm refreshes it every PANELS_MS.
+   */
+  private async ensurePanels(): Promise<unknown> {
+    if (!this.lastPanelsBundle || Date.now() - this.lastPanels > REFRESH_WINDOW_MS) {
+      try {
+        this.lastPanelsBundle = await fetchPanels(this.env, this.network);
+        this.lastPanels = Date.now();
+      } catch {
+        /* ClickHouse hiccup — keep the last bundle; the next connect retries */
+      }
+    }
+    return this.lastPanelsBundle;
   }
 
   /** Rebuild the layout from the current raw window (rawByHash + forks + settleDepth). Pure read. */
@@ -425,7 +466,10 @@ export class ChainHubDO {
     server.send(
       wsMessage("init", { network: this.network, settleDepth: this.settleDepth, layout: this.layout }, this.seq),
     );
-    void this.ensureAlarm();
+    void this.ensurePanels().then((b) => {
+      if (b) try { server.send(wsMessage("panels", b)); } catch { /* socket gone */ }
+    });
+    await this.ensureAlarm();
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -452,8 +496,11 @@ export class ChainHubDO {
     }
   }
 
+  /** On every connect: extend the persisted liveness window and FORCE a near-term alarm (overriding
+   * any stuck/backoff alarm left by an earlier error), so a fresh client always revives the loop. */
   private async ensureAlarm(): Promise<void> {
-    if ((await this.state.storage.getAlarm()) === null) await this.scheduleAlarm();
+    await this.state.storage.put("activeUntil", Date.now() + ACTIVE_GRACE_MS);
+    await this.scheduleAlarm();
   }
 
   private async scheduleAlarm(): Promise<void> {
