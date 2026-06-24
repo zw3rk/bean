@@ -175,6 +175,25 @@ test("a <title> tooltip carries hash/slot/blockNo/sensors", () => {
   assert.match(svg, /<title>[^<]*slot 999[^<]*block 42[^<]*3 sensors/);
 });
 
+test("each block <g> carries data-* facts for the click-to-expand detail", () => {
+  const svg = renderChainSvg(layout([placed("h1", "h0", 77, { slot: 555, pool: "POOLX", sensors: 4 })]));
+  const g = svg.match(/<g data-hash="h1"[^>]*>/);
+  assert.ok(g, "block <g> present");
+  assert.match(g![0], /data-block-no="77"/);
+  assert.match(g![0], /data-slot="555"/);
+  assert.match(g![0], /data-pool="POOLX"/);
+  assert.match(g![0], /data-sensors="4"/);
+  assert.match(g![0], /data-prev="h0"/);
+});
+
+test("the under-block label is the SLANTED block number, inside the <g> so it animates with the node", () => {
+  const svg = renderChainSvg(layout([placed("h1", "h0", 4413207)]));
+  const g = svg.match(/<g data-hash="h1"[^>]*>(.*?)<\/g>/);
+  assert.ok(g, "block <g> present");
+  assert.match(g![1], /<text[^>]*transform="rotate\(-40 /); // slanted so consecutive numbers don't collide
+  assert.match(g![1], />4413207<\/text>/); // the label is the block number, not the pool hash
+});
+
 // ── pure helper unit tests ───────────────────────────────────────────────────────────────────────
 
 test("blockX places newest on the right (monotonic in blockNo)", () => {

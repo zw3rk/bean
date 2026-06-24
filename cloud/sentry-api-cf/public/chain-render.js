@@ -23,14 +23,17 @@
 
 // ── tunables (overridable via opts) ────────────────────────────────────────────────────────────────
 
-/** Default geometry. All distances are SVG user units (≈ px before the responsive width:100%). */
+/** Default geometry. All distances are SVG user units (the SVG renders at a fixed HEIGHT and scrolls
+ * horizontally, so these are roughly the on-screen px when the lane range is ~1). Bigger blocks +
+ * wider spacing so the slanted block-number labels never collide. Keep chain-stream.js GEOM_DEFAULTS
+ * in sync (only the centre-affecting subset matters there). */
 const DEFAULTS = Object.freeze({
-  spacing: 46, // horizontal step per block height
-  laneHeight: 34, // vertical step per lane
-  nodeW: 14, // node rect width
-  nodeH: 12, // node rect height
-  marginX: 28, // left/right padding so edge stubs + labels have room
-  marginY: 24, // top/bottom padding
+  spacing: 70, // horizontal step per block height
+  laneHeight: 56, // vertical step per lane
+  nodeW: 30, // node rect width
+  nodeH: 24, // node rect height
+  marginX: 44, // left/right padding so edge stubs + labels have room
+  marginY: 60, // top/bottom padding (room for the slanted labels below the lowest lane)
 });
 
 // ── pure geometry helpers (exported for unit tests) ─────────────────────────────────────────────────
@@ -204,26 +207,28 @@ export function renderChainSvg(layout, opts = {}) {
       `${b.sensors} sensor${b.sensors === 1 ? "" : "s"}` +
       (b.pool ? ` · ${shortHash(b.pool)}` : "");
 
-    // The node. <title> is a child element (SVG native tooltip). data-* carry identity for later
-    // animation wiring (ADR-0026 deltas address blocks by hash).
+    // The block-number label, SLANTED (rotate -40° about its anchor, anchored at its end) so that
+    // consecutive numbers tuck down-left and never overlap. It lives INSIDE the <g> so the FLIP
+    // animator slides it together with the node (chain-stream.js moves the whole <g>).
+    const labelY = ry + cfg.nodeH + 14;
+    const label =
+      `<text x="${cx.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="end" ` +
+      `transform="rotate(-40 ${cx.toFixed(1)} ${labelY.toFixed(1)})" fill="var(--dim)" ` +
+      `font-family="ui-monospace,Menlo,monospace" font-size="11">${esc(b.blockNo)}</text>`;
+
+    // The node. <title> is a child element (SVG native tooltip). data-* carry identity (ADR-0026 deltas
+    // address blocks by hash) AND the facts the click-to-expand detail reads without another fetch.
     nodeParts.push(
-      `<g data-hash="${esc(b.hash)}" data-role="${esc(b.role)}">` +
+      `<g data-hash="${esc(b.hash)}" data-role="${esc(b.role)}" data-block-no="${esc(b.blockNo)}" ` +
+        `data-slot="${esc(b.slot)}" data-pool="${esc(b.pool)}" data-sensors="${esc(b.sensors)}" ` +
+        `data-first-seen="${esc(b.firstSeenNs)}" data-prev="${esc(b.prevHash)}">` +
         `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" ` +
-        `width="${cfg.nodeW}" height="${cfg.nodeH}" rx="2" ` +
+        `width="${cfg.nodeW}" height="${cfg.nodeH}" rx="3" ` +
         `fill="${fill}" />` +
+        label +
         `<title>${esc(title)}</title>` +
         `</g>`,
     );
-
-    // A tiny pool/ticker label just under the node. Kept short; the full id is in the tooltip.
-    const label = shortHash(b.pool);
-    if (label) {
-      nodeParts.push(
-        `<text x="${cx.toFixed(1)}" y="${(ry + cfg.nodeH + 10).toFixed(1)}" ` +
-          `text-anchor="middle" fill="var(--dim)" ` +
-          `font-family="ui-monospace,Menlo,monospace" font-size="8">${esc(label)}</text>`,
-      );
-    }
   }
 
   return (

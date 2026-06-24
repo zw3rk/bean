@@ -34,11 +34,11 @@ import { renderChainSvg, blockX, laneY } from "./chain-render.js";
  * FLIP needs is parameterised here; the rest (nodeW/H, marginY) does not affect a block's centre.
  */
 export const GEOM_DEFAULTS = Object.freeze({
-  spacing: 46,
-  laneHeight: 34,
-  marginX: 28,
-  marginY: 24,
-  nodeH: 12,
+  spacing: 70,
+  laneHeight: 56,
+  marginX: 44,
+  marginY: 60,
+  nodeH: 24,
 });
 
 /**
@@ -184,6 +184,12 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
   /** @type {EventSource|null} */
   let es = null;
 
+  /** Keep the newest block (rightmost) in view — the chain renders at natural width and scrolls. */
+  function scrollToNewest() {
+    // After a layout swap the new width isn't laid out yet; defer a frame so scrollWidth is current.
+    requestAnimationFrame(() => { mountEl.scrollLeft = mountEl.scrollWidth; });
+  }
+
   /** Apply a layout: first one renders fresh; later ones diff-animate against what's on screen. */
   function applyLayout(layout, diff) {
     if (firstRender || !lastLayout) {
@@ -194,6 +200,7 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
       animateUpdate(mountEl, lastLayout, layout, diff || clientDiff(lastLayout, layout));
     }
     lastLayout = layout;
+    scrollToNewest();
     onStatus("live");
   }
 
