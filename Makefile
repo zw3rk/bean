@@ -51,6 +51,8 @@ SNAPSHOT_DIR  ?=                     # snapshot dir the corpus follows (state + 
 BENCH_VALIDATE ?= none               # `bench-replay` validation level: none | monitor | enforce
 BENCH_RUNS    ?= 5                   # `bench-replay` passes (run 0 is warm-up, excluded from the summary)
 VERIFY        ?=                     # `sync-master` post-rebase gate (default "gradle assemble"; "gradle build" full; "true" skips)
+REJECT_SOCKET ?=                     # `reject-diff` stock cardano-node N2C socket (HE-D6)
+REJECT_MAGIC  ?= 2                    # `reject-diff` network magic (Preview=2, Preprod=1, Mainnet=764824073)
 
 NIX           := nix develop --accept-flake-config -c
 GRADLE        := $(NIX) gradle
@@ -70,7 +72,7 @@ C_CY  := \033[36m
         conformance-upstream conformance-ogmios \
         lint format jextract run forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
-        native-access-check dep-direction-check \
+        native-access-check dep-direction-check reject-diff \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches \
         genesis-replay genesis-ratify genesis-ratify-compare ed25519-batch-lib forge-graph forge-graph-watch \
@@ -450,6 +452,10 @@ verify-rejects: ## 🚫 Reject-side corpus — bean rejects what the network rej
 		:ledger-conway:test --tests "com.zw3rk.bean.ledger.conway.Phase1RejectCorpusTest" \
 		:plutus-uplc:test --tests "com.zw3rk.bean.plutus.uplc.Phase2RejectCorpusTest" \
 		--rerun-tasks
+
+reject-diff: ## 🚫🆚 Reject-side DIFFERENTIAL vs a stock cardano-node (HE-D6): submit manufactured-invalid txs, confirm the node rejects (REJECT_SOCKET= REJECT_MAGIC=). Run on the node's host.
+	@test -n "$(strip $(REJECT_SOCKET))" || { printf "$(C_B)reject-diff needs REJECT_SOCKET= (the stock node's N2C socket) [REJECT_MAGIC=$(REJECT_MAGIC)]$(C_RST)\n"; exit 2; }
+	$(GRADLE) :bean-wallet:rejectDiff -PrejectArgs="--socket $(strip $(REJECT_SOCKET)) --magic $(strip $(REJECT_MAGIC))"
 
 ci-local: ## 🤖 Reproduce CI locally (verify-rules + full test suite)
 	$(NIX) make verify-rules test

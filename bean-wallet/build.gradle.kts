@@ -46,3 +46,18 @@ tasks.register<JavaExec>("walletGui") {
         ?: "db/node.socket"
     args("gui", "--socket", socket)
 }
+
+// HE-D6 reject-differential: submit manufactured-invalid txs to a STOCK cardano-node and confirm it
+// rejects each (pins bean's reject set to the reference node's). Run on the node's host.
+//   gradle :bean-wallet:rejectDiff -PrejectArgs="--socket <stock-node-socket> --magic 2"
+tasks.register<JavaExec>("rejectDiff") {
+    group = "verification"
+    description = "Reject-side differential vs a stock cardano-node (HE-D6)."
+    mainClass.set("com.zw3rk.bean.wallet.reject.RejectDifferentialMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("rejectArgs")) {
+        args((project.property("rejectArgs") as String).split(" "))
+    }
+}
