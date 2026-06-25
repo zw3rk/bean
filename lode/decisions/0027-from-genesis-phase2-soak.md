@@ -1,0 +1,104 @@
+---
+type: ADR
+title: "ADR-0027: From-genesis phase-2 validation soak"
+---
+
+# ADR-0027: From-genesis phase-2 validation soak
+
+- **Status:** Accepted — design; implementation staged
+  ([../plan/from-genesis-phase2-soak.md](../plan/from-genesis-phase2-soak.md)).
+  Conway-first increment, then all-era backfill.
+- **Date:** 2026-06-25
+- **Related:** [ADR-0018](0018-genesis-sync-full-historical-validation.md) (sync
+  from genesis — this extends it to phase-2), [ADR-0022](0022-layered-utxo-storage-engine.md)
+  (the off-heap UTxO this resolves inputs from at genesis scale),
+  [ADR-0006](0006-off-heap-storage.md) (genesis-scale storage). Grounded in the
+  HE-C5 windowed differential + the bench SlotTime fix
+  ([../reports/2026-06-24-hec5-windowed-phase2-differential.md](../reports/2026-06-24-hec5-windowed-phase2-differential.md),
+  commit `8b228174`) and the A4 per-PV cost model.
+
+## Context
+
+phase-2 (Plutus script) byte-exactness is, today, evidenced only on **windowed**
+spans: the HE-C5 differential (Preview A6, 4246 blocks) and the preprod catch-up
+(12247 blocks) — both **0 divergences** after the SlotTime fix, but each spans
+**< ~1 epoch**.
+
+Every *other* consensus gate is already **synthesized from genesis** over the full
+settled history, at disk speed:
+
+- `GenesisVrfReplay` — every block's VRF cert + nonce chain from η₀ (HE-A4 ran the
+  whole ~4.85M-block preprod history, ~296 epoch boundaries).
+- `MultiEraReplay` — UTXOW witnesses (Ed25519 batch) Byron→Conway.
+- `UtxoReplay` / `GenesisUtxo` — the UTxO state transition from genesis.
+- `MultiEraStakingReplay` / `GenesisStakingReplay` — staking ledger + recurring-RATIFY,
+  every boundary.
+
+phase-2 is the **one gate not wired into the from-genesis path** — 0 phase-2
+references across all the multi-era replays. The CLAUDE.md soak principle says to
+replay settled history through the **production** path over far more boundaries
+(a CI-able artifact) rather than a multi-week wall-clock live run. A from-genesis
+phase-2 replay is the comprehensive form of the windowed gate: re-check **every
+script in history vs the chain's `is_valid`**, across every era and epoch boundary.
+
+## Decision
+
+Build a **from-genesis phase-2 replay**: over the full settled immutable, evaluate
+every script-bearing tx through the production `Phase2Validator` and compare the
+recomputed `is_valid` to the chain's flag. Reuse the from-genesis machinery; add
+**only** the phase-2 wiring. Stage it **Conway-first** (V3 — the deployed scripts;
+directly gates the A7 enforce flip), then **all-era backfill** (V2 Babbage, V1
+Alonzo), which surfaces and forces the byte-exact V1/V2 cost model.
+
+**Acceptance predicate (the gate):**
+- **HARD:** 0 *dangerous* divergences (`VALID but is_valid=false`) across the full
+  history — bean never accepts a tx the chain rejected (the enforce-safety property).
+- **TARGET:** 0 divergences (byte-exact) — the recomputed `is_valid` matches the
+  chain on every script, every era, every boundary.
+
+## Design
+
+**Input:** the settled `ImmutableDb` (the full local history the multi-era replay
+already reads) + the genesis configs (Byron/Shelley/Alonzo/Conway).
+
+**Per block, in chain order:**
+1. Decode the era-tagged block; apply phase-1 (produce/consume) to the **off-heap**
+   UTxO (ADR-0022 — the on-heap `UtxoReplay` `Map` does not scale to the genesis
+   UTxO of millions of entries; reuse the `RawUtxoStore`/`LsmUtxo` path the bench
+   uses).
+2. For each script-bearing tx (has redeemers): resolve inputs from the off-heap
+   UTxO, select the **per-PV cost model** from the *current* pparams (the A4
+   selection — deployed for V3; the byte-exact V1/V2 model once vendored, else the
+   variant-E fallback, flagged), build the `ScriptContext` with the network
+   `SlotTime` (validRange→POSIX — the `8b228174` fix), evaluate via
+   `Phase2Validator`, and compare the recomputed `is_valid` to the block's flag.
+   Classify divergences (dangerous vs safe-direction).
+3. At each **epoch boundary**: advance pparams via enacted governance (the
+   `GovernanceTracker`/`Enactor` the bench already wires). At each **era boundary**:
+   switch the cost-model set (V1 from Alonzo, V2 from Babbage, V3 from Conway) and
+   the `ScriptContext` shape (V1/V2/V3 differ).
+
+**Reuse:** `MultiEraReplay` (block iteration, era tagging, UTXOW), the off-heap
+UTxO (ADR-0022), the `GovernanceTracker` (pparam evolution), the A4 cost-model
+machinery, `Phase2Validator` + `ScriptContextBuilder` + the SlotTime fix.
+
+**Performance:** disk speed — witness + script eval dominate (~160 blocks/s serial
+in the A6 bench). ~4.85M blocks ⇒ ~8 h serial; the ed25519-dalek batch (settled
+history) + parallel witness-verify + the off-heap UTxO keep it bounded. Output is
+a reusable, CI-able artifact (a from-genesis phase-2 result).
+
+## Risks / open questions
+
+- **V1/V2 cost model.** From-genesis V1/V2 scripts require the byte-exact V1/V2 cost
+  model (the A4 follow-up); the variant-E fallback may diverge (memory precision /
+  the legacy integer-division leaves). This soak **surfaces and gates** that work —
+  Conway-first defers it.
+- **Genesis-scale UTxO** must be off-heap (ADR-0022), not the on-heap `UtxoReplay`
+  `Map`.
+- **Era-boundary cost-model sourcing.** The cost model active at each Plutus
+  version's activation must come from the tracked pparams, correct across era +
+  gov updates.
+- **Per-era `ScriptContext` shape.** V1/V2/V3 differ; the builder handles this and
+  the soak exercises all three.
+- **Resolved-input datums / reference scripts** must be available from the off-heap
+  UTxO (the B2 fields) at genesis scale.

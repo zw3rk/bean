@@ -35,3 +35,4 @@ title: "decisions/ index"
 - [ADR-0024 — Growable off-heap maps (self-sizing tables + record arenas)](0024-growable-off-heap-maps.md)
 - [ADR-0025: bean-sentry deep dry-run validator](0025-sentry-dry-run-validator.md)
 - [ADR-0026: Observatory streaming transport — SSE over a Durable Object hub](0026-observatory-streaming-transport.md)
+- [ADR-0027: From-genesis phase-2 validation soak](0027-from-genesis-phase2-soak.md)
