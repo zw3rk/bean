@@ -1,0 +1,236 @@
+# bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
+
+**Status:** planned (2026-06-25). **Owner:** TBD. **Tracking:** todos T0.1–T5.x (this doc).
+
+Derive Cardano Native Token (CNT) and DEX analytics — *which* tokens, price, trades,
+volume, liquidity/TVL — from data cardano-bean already captures and folds. This is a
+**decoding + aggregation** build, **not** a capture build: every byte we need (token
+bundles, datums, redeemers, mint fields, the full UTxO) is already in `bean-index` and in
+the sentry's captured blocks. The net-new work is a per-DEX **datum/registry decoding
+layer** plus aggregation and serving.
+
+---
+
+## 0. Goal & scope
+
+**In scope (on-chain / ADA-denominated, derivable from what we capture):**
+- **Token discovery & identity** — every `(policyId, assetName)` seen, supply (mint/burn),
+  holders/concentration, first-seen, fingerprint, ticker/decimals/logo (CIP-25/26/68).
+- **Price** — AMM spot price = pool reserve ratio (read straight from the pool UTxO value),
+  plus OHLC candles from the block-by-block pool/trade series. ADA-denominated.
+- **Trades** — per-swap: pair, side, amount-in/out, trader, slot, DEX (decode the batcher
+  tx + order datums / pool reserve delta).
+- **Volume** — sum of trade sizes per pair / DEX / window.
+- **Liquidity / TVL** — pool reserves × price, per pool / pair / DEX.
+- **Real-time overlay (sentry differentiator)** — pending swaps in the mempool, batcher
+  races, propagation timing (gated on the inbound-mempool fix; see §8).
+
+**Non-goals (now):**
+- **Fiat (USD) price** — needs an off-chain ADA/USD feed; ADA/token-denominated only here.
+  Optional later: read on-chain Charli3/Orcfax price datums as a cross-check (§5 P5).
+- Order routing internals of off-chain aggregators (we see the *executed* on-chain txs).
+- CEX data (out of scope — on-chain only).
+
+---
+
+## 1. Why eUTxO makes this clean (background)
+
+Cardano DEXs are mostly **AMMs with a batcher model**:
+- A **pool** is a single script UTxO holding `{tokenA, tokenB, ADA, the pool's identity
+  NFT}`; its datum holds fee/params. **Spot price *is* the reserve ratio in that UTxO's
+  value** — read it, no execution replay, no event logs. Track the pool UTxO across blocks
+  → a price/TVL series.
+- A **swap** is a user-posted **order** UTxO (datum = "offer X of A, want ≥ Y of B, pay
+  me here"); a DEX **batcher** consumes the pool + a batch of orders in one tx → a new pool
+  + payouts. A trade is fully reconstructable from the order datums + the pool reserve delta
+  + the batcher tx's outputs.
+
+Contrast EVM (events/logs + ABI): Cardano has **no events**, but doesn't need them — the
+**state is the UTxO value** and the **intent is the datum**. The trade-off: **no ABI
+standard**, so each DEX has bespoke addresses, a pool-NFT policy, and a datum layout → a
+**per-DEX decoder**. That decoder (plus its maintenance across DEX versions) is the only
+real work.
+
+---
+
+## 2. What already exists (grounded — do not rebuild)
+
+| Surface | Where | Gives us |
+|---|---|---|
+| **Plutus Data decoder** | `bean-index/.../cnt/PlutusData.java` — `decode(byte[])`, sealed `Constr/DataMap/DataList/DataInt/DataBytes` (tags 121–127, 1280+, 102, 2/3) | decode pool/order datums |
+| **Token identity/metadata** | `cnt/` — `Cip25`(721 NFT meta), `Cip26{Entry,Fetcher,Registry,Archive}`(off-chain FT registry: ticker/decimals/logo), `Cip67`(name labels), `Cip68`(datum meta + reference-NFT resolve), `AssetFingerprint`(CIP-14 `asset1…`), `AdaHandle`, `Bech32`, `CardanoAddress` | "which tokens" + naming **≈ already built** |
+| **Asset/UTxO/datum index** | `InMemoryIndex`/`OffHeapIndex` + `QueryIndex`: `matchesByAsset`, `matchesByPolicy`, `assetSupply`, `assetFirstMintSlot`, `datum(hash)`, `script(hash)`; `Match{assets:MultiAsset, datum:DatumRef(NONE/HASH/INLINE), scriptHash, spentAt(redeemer)}` | find pools by policy/address; read reserves; resolve datums |
+| **Ledger tx model** | `ledger-conway`: `Transaction{mint:MultiAsset, inputs, outputs, referenceInputs, ...}`, `Output{value, datum(inline/hash), referenceScript}`, `WitnessSet{redeemers(tag/index/datum/exUnits), plutusDatums}`, `MultiAsset{quantities:Map<AssetId,BigInteger>}`, `AssetId{policyId,assetName}` | everything a swap needs |
+| **Fold/event seam** | `ChainEventBus.subscribe()` (RollForward/RollBackward/ToOrigin), `IndexIngestor`, rollback-aware (`HandleIndex`, `AnchorArchiveJob` are the templates) | a rollback-aware DEX folder |
+| **Serving** | `EntityApi`(address/tx/asset/handle JSON), `KupoHttpServer`, `OgmiosServer`, `UtxoRpcServer`, `QueryIndex` | extend with asset + DEX endpoints |
+| **Public pipeline** | sentry capture → `ClickHouseSink` → `sentry.*` schema (ReplacingMergeTree, MVs) → `cloud/sentry-api-cf` worker → observatory SPA | the public CNT/DEX dashboard home |
+| **Edge capture** | sentry forwards raw tx/block bytes + `tx_id_seen`; mempool path gated on the inbound fix ([[sentry-mempool-capture-inbound]]) | the real-time overlay feed |
+
+**Missing (the build):** per-DEX pool/order **datum extractors**; a **DEX registry**
+(addresses/policies/schemas); a **pool-state tracker** + **trade decoder** folding off the
+bus; aggregation (volume/OHLC/TVL); an **asset entity** endpoint + **`/v1/dex/*`** +
+**`/v1/cnt/*`** endpoints; ClickHouse `dex_*`/`cnt_*` tables + observatory views; the
+**mempool overlay**.
+
+---
+
+## 3. Architecture & module placement
+
+Two consumers, one shared decoding core:
+
+- **Authoritative analytics (works today, from blocks): `bean-index`.** A new
+  **`bean-index/.../dex/`** package (next to `cnt/` + `PlutusData`) holding the registry,
+  the per-DEX decoders, a `DexPoolTracker` + `DexTradeTracker` that **subscribe to
+  `ChainEventBus`** (rollback-aware, mirroring `AnchorArchiveJob`/`HandleIndex`), and the
+  aggregation. Served via `EntityApi` + new endpoints. This is the source of truth for
+  totals (volume/TVL).
+- **Public, multi-vantage dashboard + real-time overlay: the sentry pipeline.** The
+  **enricher** reuses the same `dex/` decoders to fold captured blocks → ClickHouse
+  `dex_*`/`cnt_*` tables; the cf-worker serves `/v1/dex/*` + `/v1/cnt/*`; the observatory
+  renders it. The **mempool overlay** decodes pending orders from captured tx bytes.
+
+**Rule of thumb:** all decoding/aggregation is **pure, immutable, side-effect-free**
+(functional style, per CLAUDE.md). Only the trackers hold (rollback-aware) state, behind
+the single-writer ingest lock, exactly like the existing index folders. Confirmed (index)
+vs pending (mempool) are kept as **distinct** surfaces — never conflated.
+
+---
+
+## 4. Data model (records)
+
+```
+DexId            = enum/string (minswap_v2, sundaeswap_v3, wingriders, muesli, geniusyield, …)
+DexDef           = { id, displayName, version, poolAddresses[], poolNftPolicy,
+                     orderAddresses[], decodePool(Match,PlutusData), decodeOrder(Match,PlutusData) }
+PoolState        = { dex, poolId, assetA, assetB, reserveA, reserveB, lpAsset, feeBps,
+                     slot, blockNo, txId }     // priceA = reserveB/reserveA (decimal-adj); tvlAda = …
+DexTrade         = { dex, poolId, pair, side(BUY/SELL), amountIn, amountOut, priceAda,
+                     trader, slot, blockNo, txId }
+Candle           = { pair, interval, openTime, open, high, low, close, volumeAda, trades }
+TokenStats       = { assetId, fingerprint, ticker?, decimals?, name?, supply, holders,
+                     firstMintSlot, poolCount, volume24hAda? }
+```
+
+---
+
+## 5. Phased plan (smallest-useful-first; TDD red→green→refactor, +/- tests per rule 0/4/8)
+
+### Phase 0 — CNT token analytics (mostly exists; harvest it)
+- **T0.1 — Asset entity endpoint.** `EntityApi.asset(policyId, assetName)` → supply
+  (`assetSupply`), first-mint (`assetFirstMintSlot`), holders + balances + concentration
+  (`matchesByAsset` → distinct addresses), fingerprint (`AssetFingerprint`), metadata
+  (CIP-25/68 on-chain + CIP-26 off-chain). +/- tests (known asset; nonexistent; NFT vs FT).
+- **T0.2 — CIP-26 fetch wired fail-closed.** Use `Cip26Fetcher`/`Registry`/`Archive` to
+  populate ticker/decimals/logo, content-addressed + cached (mirror the anchor-archive
+  pattern). +/- tests (hit/404/registry-miss).
+- **T0.3 — Token leaderboard.** `/cnt/tokens` ranked by holders / supply / first-seen
+  (and later poolCount/volume). Design for scale on a full index (incremental asset
+  registry, not a full scan per request). +/- tests.
+
+### Phase 1 — DEX registry + pool-state tracker (price + TVL)
+- **T1.1 — `DexRegistry` + `DexDef`.** Seed **Minswap v2** (pool script addr, pool-NFT/
+  factory policy, order addr) — the majority of CV volume. Data-driven (+ v1). +/- tests
+  that real Minswap pool/order UTxOs match the registry and others don't.
+- **T1.2 — Minswap pool datum decoder.** `MinswapPoolDatum.parse(Constr)` (fee/identity);
+  reserves from the pool UTxO `value` (Match.assets + coin). Golden vectors: **real
+  on-chain Minswap pool UTxOs** → assert decoded reserves/fee. +/- tests.
+- **T1.3 — `DexPoolTracker`.** Subscribe to `ChainEventBus`, rollback-aware; per block find
+  tracked pool UTxOs (by pool-NFT policy via `matchesByPolicy` / pool address), decode →
+  `PoolState`, compute `priceA = reserveB/reserveA` (decimal-adjusted) + `tvlAda`. Keep
+  latest + bounded history. Regression test: a reorg rolls pool state back correctly.
+- **T1.4 — Serve pool state.** `/dex/pools`, `/dex/pool/{id}`, `/dex/pairs` (price,
+  reserves, TVL). +/- tests vs golden pool snapshots.
+
+### Phase 2 — Trade decoding (volume + OHLC)
+- **T2.1 — Swap recognition + order decoder.** Detect batcher txs (consume a tracked pool
+  UTxO + recreate it); decode consumed order datums (`MinswapOrderDatum`) and/or compute
+  trades from the pool reserve delta + payouts. Golden vectors: **real batcher txs**. +/-.
+- **T2.2 — `DexTradeTracker` + volume aggregation.** Emit `DexTrade`s; aggregate volume per
+  pair/DEX/window + trade count + VWAP. Rollback-aware. +/- + regression (reorg).
+- **T2.3 — OHLC candles.** 1m/5m/1h/1d candlesticks per pair from the trade/pool-state
+  series. Pure aggregator. +/- tests (boundary/empty-interval/gap).
+- **T2.4 — Serve trades/volume/OHLC.** `/dex/trades`, `/dex/volume`, `/dex/ohlc/{pair}`.
+  +/- tests.
+
+### Phase 3 — Public dashboard (sentry ClickHouse + cf-worker + observatory)
+- **T3.1 — Reuse decoders in the enricher + ClickHouse schema.** New tables
+  `sentry.dex_pool_state`, `sentry.dex_swap`, `sentry.cnt_asset` (ReplacingMergeTree;
+  ORDER BY (network, pool_id/asset, slot_no); partition (network, date)) + rollup MVs
+  (volume/OHLC). +/- tests on the schema + idempotent re-push.
+- **T3.2 — Enricher → ClickHouse.** Fold captured blocks → pool states + swaps + token rows
+  (idempotent). Reconcile against the bean-index authoritative numbers as a cross-check.
+- **T3.3 — cf-worker endpoints.** `/v1/dex/{pools,volume,ohlc}`, `/v1/cnt/{tokens,token}`.
+- **T3.4 — Observatory dashboard.** Top tokens, price charts, volume, per-pair pages.
+
+### Phase 4 — Mempool real-time overlay (sentry; **gated on the inbound fix**, [[sentry-mempool-capture-inbound]])
+- **T4.1 — Decode pending DEX orders** from captured mempool tx bytes (needs **inline**
+  datums; CIP-32, used by modern DEXs). New `dex_order_seen` surface (payload type or
+  enricher-side decode).
+- **T4.2 — Pending-swap + batcher-race stream.** Real-time pending orders over the existing
+  SSE/WebSocket hub; batcher latency / first-seen-by-region.
+- **T4.3 — Confirmed-vs-pending reconciliation.** Match mempool orders to on-chain
+  execution → fill/expiry/realized-slippage.
+
+### Phase 5 — Advanced analytics (optional/later)
+- Cross-DEX **arbitrage** (price divergence in adjacent blocks), **wash-trading**,
+  **whale/flow**, **per-trader P&L**, **Charli3/Orcfax** on-chain oracle cross-check,
+  more DEXs (SundaeSwap v1/v3, WingRiders, MuesliSwap order-book, GeniusYield, Splash, VyFi).
+
+---
+
+## 6. DEX registry & per-DEX decoder contract
+
+Each DEX is a `DexDef` plugged into `DexRegistry` (data-first; one decoder file per DEX,
+versioned). Priority by CV volume: **Minswap (v1+v2) → SundaeSwap (v1+v3) → WingRiders →
+MuesliSwap → GeniusYield → Splash/Spectrum → VyFinance**. Contract:
+- **Identify:** pool by `poolNftPolicy` (each pool carries a unique identity NFT) and/or
+  pool script address; orders by order/batcher address.
+- **Decode pool:** `(Match poolUtxo, PlutusData datum) → Optional<PoolState>` — reserves
+  from the UTxO value, fee/identity from the datum.
+- **Decode order:** `(Match orderUtxo, PlutusData datum) → Optional<DexOrder>`.
+- **Reconstruct swap:** `(oldPool, newPool, consumedOrders, payouts) → List<DexTrade>`.
+Decoder drift across DEX versions is expected, ongoing maintenance — keep each decoder
+small, versioned, and golden-tested.
+
+---
+
+## 7. Testing & oracle strategy (rules 3, 4, 8, 9)
+
+- **Golden vectors from REAL on-chain DEX txs** (port, don't invent): capture real Minswap/
+  Sundae pool UTxOs + batcher txs; assert decoded reserves, fee, price, and reconstructed
+  trades byte/number-exact. Adversarial: malformed/old-version datums, non-DEX UTxOs at a
+  DEX address, partial batches, expired orders.
+- **Differential vs external oracles**, opt-in/gated like `pluc-diff`/`onchain-diff`:
+  compare bean's pool price / pair volume against **Minswap's own API**, **TapTools**, or
+  **DexHunter** for a sample of pools/windows; and against on-chain **Charli3/Orcfax** price
+  datums. Tolerances documented.
+- **Reconciliation:** the sentry/ClickHouse numbers must match the bean-index authoritative
+  numbers (the index is the oracle for the dashboard).
+- **Regression per bug** (rule 9): each decoder/rollback bug → a failing test first.
+
+---
+
+## 8. Caveats, risks, non-goals
+
+- **USD needs an external feed** — everything here is ADA/token-denominated; fiat is one
+  off-chain input (or read on-chain Charli3/Orcfax).
+- **Completeness = full chain** — totals (volume/TVL) come from bean-index (whole chain),
+  **not** the sampled sentry; the sentry adds timing/mempool, not totals.
+- **Mempool overlay needs inline datums + inbound** — datum-hash orders only reveal their
+  datum when spent; and the mempool feed itself is gated on the preprod/mainnet inbound fix
+  ([[sentry-mempool-capture-inbound]]).
+- **Decoder maintenance** — per-DEX, per-version; the dominant ongoing cost. Mitigate with
+  a small, versioned, golden-tested decoder per DEX and a data-driven registry.
+- **Index scale** — token enumeration / holder scans on a full mainnet index must be
+  incremental (an asset registry + rollups), not full scans per request.
+
+---
+
+## 9. Definition of done (per phase)
+
+Per change: red→green→refactor · positive + negative tests · golden vectors from real
+on-chain data · regression test if a bugfix · Apache-2.0 header · `lode/` updated ·
+`make verify-rules` green. A **new ADR** records where DEX analytics live, the per-DEX
+decoder contract, and the USD-oracle boundary. Phase exit = the phase's endpoints serve
+real, oracle-cross-checked numbers for at least Minswap on at least one network.
+```
