@@ -1,0 +1,101 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.http;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * DEX read model: /dex/pools, /dex/pool/{id}, /dex/pairs over the live pool tracker (rules 4/8).
+ */
+final class DexApiTest {
+
+  // The Minswap V1 pool-NFT policy (public mainnet identifier; lode/research/dex/minswap.md).
+  private static final byte[] V1_NFT =
+      HexFormat.of().parseHex("0be55d262b29f564998ff81efe21bdc0022621c12f15af08d0f2ddb1");
+  private static final byte[] TOKEN = tokenPolicy();
+
+  private static byte[] tokenPolicy() {
+    byte[] p = new byte[28];
+    p[0] = (byte) 0xCC;
+    return p;
+  }
+
+  private static String hex(String s) {
+    return HexFormat.of().formatHex(s.getBytes(UTF_8));
+  }
+
+  private static IngestBlock poolBlock(
+      long slot, int hashFill, long blockNo, int txid, String poolId, long ada, long reserveX) {
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                new AssetId(V1_NFT, poolId.getBytes(UTF_8)),
+                BigInteger.ONE,
+                new AssetId(TOKEN, "MIN".getBytes(UTF_8)),
+                BigInteger.valueOf(reserveX)));
+    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  @Test
+  void poolsAndSinglePool() {
+    DexPoolTracker t = new DexPoolTracker();
+    t.apply(poolBlock(100, 0xA1, 1, 0x10, "p1", 2_000_000L, 1000));
+    DexApi api = new DexApi(t);
+
+    String all = api.pools();
+    assertTrue(all.contains("\"pool_id\":\"" + hex("p1") + "\""));
+    assertTrue(all.contains("\"dex\":\"MINSWAP_V1\""));
+    assertTrue(all.contains("\"reserve_a\":2000000"), "ADA reserve = coin");
+    assertTrue(all.contains("\"reserve_b\":1000"));
+    assertTrue(all.contains("\"ada\":true"), "ADA side rendered");
+
+    String one = api.pool(hex("p1")).orElseThrow();
+    assertTrue(one.contains("\"fee_numerator\":3"), "V1 fee 3/1000");
+    assertTrue(api.pool("deadbeef").isEmpty(), "unknown pool is absent");
+  }
+
+  @Test
+  void pairsAggregateReservesAcrossPools() {
+    DexPoolTracker t = new DexPoolTracker();
+    // Two pools of the SAME pair (ADA / MIN), different pool ids.
+    t.apply(poolBlock(100, 0xA1, 1, 0x10, "p1", 1_000_000L, 1000));
+    t.apply(poolBlock(200, 0xB2, 2, 0x20, "p2", 3_000_000L, 2000));
+    DexApi api = new DexApi(t);
+
+    String pairs = api.pairs();
+    assertTrue(pairs.contains("\"pool_count\":2"), "two pools of the same pair are one pair");
+    assertTrue(pairs.contains("\"reserve_a\":4000000"), "summed ADA reserve");
+    assertTrue(pairs.contains("\"reserve_b\":3000"), "summed token reserve");
+  }
+}
