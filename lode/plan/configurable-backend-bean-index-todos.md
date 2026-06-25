@@ -7,6 +7,9 @@ title: "Configurable backend bean index todos"
 
 Date: 2026-06-25
 
+Detailed remaining-work plan:
+[`configurable-backend-bean-index-remaining.md`](configurable-backend-bean-index-remaining.md).
+
 ## In Progress
 
 - [x] Refactor `bean-index` around a shared runtime with backend selection.
