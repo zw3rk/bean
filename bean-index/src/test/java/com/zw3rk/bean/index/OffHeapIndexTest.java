@@ -109,6 +109,24 @@ final class OffHeapIndexTest {
   }
 
   @Test
+  void spendOfAnUncreatedOutputStaysInvisible(@TempDir Path dir) throws IOException {
+    // #154 RCA: spendOutput dropped its matches.containsKey guard (on the LSM it random-read the
+    // matches runs PER SPEND, saturating the HDD and stalling the build). A spend whose output was
+    // never created — impossible from genesis, but the guard is gone — must not surface a bogus
+    // match: every read resolves through matches.get, which skips an absent create.
+    try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
+      byte[] t1 = filled((byte) 0x11); // an output that is NEVER created
+      byte[] t2 = filled((byte) 0x22);
+      Transaction spend = new Transaction(t2, List.of(new Transaction.Input(t1, 0)), List.of(), 0L);
+      off.apply(new IngestBlock(new IndexPoint(100, hashOf(100)), 1, List.of(btx(spend, true))));
+      assertTrue(
+          off.getMatch(new OutputRef(t1, 0)).isEmpty(), "no bogus match for the uncreated ref");
+      assertTrue(off.spentBy(t2).isEmpty(), "the orphan spend does not surface via spentBy");
+      assertEquals(0, off.allMatches().size(), "no matches at all");
+    }
+  }
+
+  @Test
   void holdsManySyntheticOutputsOffHeap(@TempDir Path dir) throws IOException {
     int n = 20_000;
     try (OffHeapIndex off = new OffHeapIndex(dir, n * 2L)) {

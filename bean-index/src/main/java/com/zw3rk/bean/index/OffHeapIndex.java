@@ -241,13 +241,12 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   private void spendOutput(
       OutputRef ref, IndexPoint point, byte[] spendingTxId, int inputIndex, byte[] redeemer) {
     byte[] rk = refKey(ref);
-    if (!matches.containsKey(rk)) {
-      return; // spends an output created before our origin
-    }
-    // Record the spend in the spend-side store (#130) — the create record in {@code matches} is
-    // left
-    // untouched, so no dead create-only record accumulates. On a valid settled chain an output is
-    // spent at most once, so this is a single append (never a replace).
+    // No matches.containsKey guard (#154 RCA): on the LSM backing that guard binary-searches the
+    // matches runs PER SPEND — random reads that saturate the HDD in the heavy eras (96.9% util,
+    // 1639 random reads/s) and stall the fold. For a from-genesis fold every spent output was
+    // created, so the guard was always true; dropping it keeps the fold WRITE-ONLY. An impossible
+    // orphan (a spend with no create) stays invisible: every read resolves through matches.get,
+    // which skips an absent create — spentAt/bySpendingTx are only ever reached via it.
     spentAt.put(
         rk, MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer)));
     bySpendingTx.add(spendingTxId, rk);

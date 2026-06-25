@@ -111,3 +111,22 @@ here so we don't repeat it:
   copy*. Keep the slot small; spend effort making the existing accesses cheap (#147), not on layout
   changes that bloat the table. **Guard:** `OffHeapHashMapTest.slotTableStaysCompact` fails if the
   slot grows past 16 B, forcing a conscious justification of the table-memory (and rehash) cost.
+
+## LSM build (ADR-0025) — the structural fix
+
+When the full mainnet index outgrew the SSD (~400–500 GB > the 438 GB disk) and the HDD was too slow
+for the hash index's random access, the [analytics LSM](../../decisions/0025-analytics-index-lsm.md)
+became the *enabler*, not just a speedup: sequential writes → a CPU-bound build that runs on the
+5.3 TB HDD. Measured: the LSM fold raced the early eras at **~31,000 blk/s on the HDD** — vs the hash
+fold's 230–1,000 blk/s page-fault crawl on the SSD.
+
+**One RCA on the way (#154).** The build stalled at ~46 % (the heavy Alonzo+ eras): `sdb` 96.9 %
+util, **1,639 *random* reads/s** (13.4 MB/s — seek-bound, not the ~150 MB/s of a sequential read),
+**zero writes**, CPU 0 % user / 11 % iowait. Cause: `spendOutput` called `matches.containsKey()` per
+spend, which binary-searches the matches runs — the *one residual read* in an otherwise write-only
+fold. On an SSD that's cheap; on the HDD random reads are fatal (every probe is a seek). Fix: drop
+the guard — a from-genesis fold's every spent output was created, so it was always-true; an
+impossible orphan stays invisible because every read resolves through `matches.get`, which skips an
+absent create. The fold is now **truly write-only**. **Lesson:** on an LSM, audit *every* hot-path
+read — a single per-event random read defeats the whole sequential-I/O win, and a HDD makes it
+obvious where an SSD would have hidden it.
