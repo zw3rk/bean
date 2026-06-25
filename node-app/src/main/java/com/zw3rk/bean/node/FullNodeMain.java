@@ -677,8 +677,14 @@ public final class FullNodeMain {
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
             : null;
+    // From-genesis (snapshot-less, magic-164) path: there is no snapshot state to re-serve real
+    // protocol parameters from, but the off-heap UTxO overlay IS populated by the follow loop — so
+    // serve `query utxo` from that same live `snapshotUtxo` instance (not a second one), instead of
+    // the empty default a bare ChainNodeQueryState used to return. tip/era stay chain-derived.
     NodeQueryState queryState =
-        snapshotQueryState != null ? snapshotQueryState : new ChainNodeQueryState(reader);
+        snapshotQueryState != null
+            ? snapshotQueryState
+            : new ChainNodeQueryState(reader, snapshotUtxo);
     LocalStateQueryDispatcher queries =
         new LocalStateQueryDispatcher(
             target.magic(),
