@@ -37,6 +37,22 @@ Required behavior:
   the reverted tip.
 - Log every emitted event with slot, hash, block number, and direction.
 
+Implemented entrypoint:
+
+```sh
+nix develop -c gradle :bean-index:rollbackDriver \
+  -ProllbackDriverArgs="--lsm-dir=$LSM_DIR --immutabledb=$IMMUTABLEDB --relay-magic=2 --port=3051 --forward-count=1 --rollback-delay-ms=5000 --event-log=$OUT_DIR/rollback/event.log"
+```
+
+The driver reads the LSM manifest tip from `bean-index-lsm.properties`, confirms
+that block exists in the bean `ImmutableDb`, serves that block plus the requested
+number of later blocks, and emits this ChainSync sequence:
+
+1. `IntersectFound` at the LSM manifest tip.
+2. normal post-intersection `RollBackward` to position the client cursor.
+3. one or more real `RollForward` messages above the manifest tip.
+4. the rollback-under-test `RollBackward` back to the manifest tip.
+
 Evidence output:
 
 - `rollback-evidence.properties`
@@ -55,11 +71,18 @@ the template samples with captures from the controlled run.
 ## Operator Flow
 
 1. Start the controlled N2N rollback peer on a localhost or private host port.
+
+   ```sh
+   mkdir -p "$OUT_DIR/rollback"
+   nix develop -c gradle :bean-index:rollbackDriver \
+     -ProllbackDriverArgs="--lsm-dir=$LSM_DIR --immutabledb=$IMMUTABLEDB --relay-magic=2 --port=3051 --forward-count=1 --rollback-delay-ms=5000 --event-log=$OUT_DIR/rollback/event.log"
+   ```
+
 2. Start LSM side-by-side with:
 
    ```sh
    RELAY_HOST=<rollback-peer-host> \
-   RELAY_PORT=<rollback-peer-port> \
+   RELAY_PORT=3051 \
    RELAY_MAGIC=2 \
    scripts/bean-index-preview-smoke.sh start-lsm
    ```
@@ -87,10 +110,9 @@ the template samples with captures from the controlled run.
 7. Write `rollback-evidence.properties` with:
 
    ```properties
-   source=controlled-n2n
-   before_slot=<slot before rollback>
-   after_slot=<rollback target slot>
-   rollback_target_slot=<rollback target slot>
+   rollback_source=synthetic
+   rollback_from_slot=<slot before rollback>
+   rollback_to_slot=<rollback target slot>
    overlay_reverted=pass
    projection_reverted=pass
    verdict=pass
@@ -115,7 +137,7 @@ the template samples with captures from the controlled run.
 
 ## Current Status
 
-As of 2026-06-25, this repository has the ingestion and validation hooks, but no
-committed controlled N2N rollback peer implementation. Preview public cutover
-must keep the rollback evidence todos open until a controlled peer is run or a
-natural preview rollback is observed and captured with the same evidence shape.
+As of 2026-06-26, this repository has the controlled N2N rollback peer
+implementation and regression coverage. Preview public cutover must keep the
+rollback evidence todos open until the driver is run against the preview LSM
+runtime and the resulting evidence bundle passes validation.

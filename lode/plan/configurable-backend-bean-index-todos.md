@@ -288,10 +288,10 @@ Deployment verification:
 
 Remaining discrete task queue:
 
-- [ ] Implement a controlled preview rollback driver that can emit real mid-stream `RollBackward` after one or more live `RollForward` messages.
-- [ ] Add rollback-driver regression coverage proving the first post-intersection cursor rollback is distinct from the real rollback under test.
-- [ ] Add rollback-driver regression coverage proving the requested rollback block remains fetchable through BlockFetch.
-- [ ] Add an operator command or Gradle task for running the rollback driver against a preview LSM runtime.
+- [x] Implement a controlled preview rollback driver that can emit real mid-stream `RollBackward` after one or more live `RollForward` messages.
+- [x] Add rollback-driver regression coverage proving the first post-intersection cursor rollback is distinct from the real rollback under test.
+- [x] Add rollback-driver regression coverage proving the requested rollback block remains fetchable through BlockFetch.
+- [x] Add an operator command or Gradle task for running the rollback driver against a preview LSM runtime.
 - [ ] Capture rollback `before-tip.json`, `after-tip.json`, `before-overlay.json`, `after-overlay.json`, `before-projection.json`, `after-projection.json`, `event.log`, and `rollback-evidence.properties`.
 - [ ] Verify rollback evidence shows `rollback_source=synthetic` or `rollback_source=observed`.
 - [ ] Verify rollback evidence shows `rollback_to_slot` lower than `rollback_from_slot`.

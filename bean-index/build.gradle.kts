@@ -94,3 +94,14 @@ tasks.register<JavaExec>("indexSoak") {
         args((project.property("soakArgs") as String).split(" "))
     }
 }
+
+tasks.register<JavaExec>("rollbackDriver") {
+    group = "application"
+    description = "Serve a controlled N2N ChainSync rollback window for preview LSM cutover evidence."
+    mainClass.set("com.zw3rk.bean.index.rollback.PreviewLsmRollbackDriverMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("rollbackDriverArgs")) {
+        args((project.property("rollbackDriverArgs") as String).split(" "))
+    }
+}
