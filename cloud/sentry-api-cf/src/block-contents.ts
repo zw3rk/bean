@@ -10,7 +10,8 @@
 //   block = [era, [header, transaction_bodies, transaction_witness_sets, auxiliary_data, invalid_txs]]
 //   header = [header_body(10 fields), kes_signature];  header_body[6] = block_body_size
 //   tx_body = { 0: inputs (set/array), 1: outputs (array), 2: fee (coin), … }
-// Cardano sets are CBOR-tagged 258 (an array wrapped in tag 258) — handled in arrayLen().
+//   witness_set = { 1: native_scripts, 3/6/7: plutus v1/v2/v3, 4: datums, 5: redeemers } — counted per tx
+// Cardano sets are CBOR-tagged 258 (an array wrapped in tag 258) — handled in arrayLen()/countAndSkip().
 
 /** A bounded, definite-length-only CBOR reader. Throws on indefinite lengths / shapes we don't expect. */
 class Reader {
@@ -80,6 +81,25 @@ class Reader {
     if (h.maj === 6) h = this.head(); // set: tag 258 wraps the array
     return h.val;
   }
+
+  /**
+   * Read a collection value — an array (maj 4), a CBOR set (tag 258 + array), or a map (maj 5, e.g.
+   * Conway redeemers `{ [tag,index] => [data, ex_units] }`) — return its ELEMENT count and consume it.
+   */
+  countAndSkip(): number {
+    let h = this.head();
+    if (h.maj === 6) h = this.head(); // unwrap a set tag (258) → the array head
+    const n = h.val;
+    if (h.maj === 5) {
+      for (let i = 0; i < n; i++) {
+        this.skip();
+        this.skip();
+      } // map: n key→value pairs
+    } else {
+      for (let i = 0; i < n; i++) this.skip(); // array / set-array: n items
+    }
+    return n;
+  }
 }
 
 /** One transaction's shape — the counts we show without decoding addresses/values. */
@@ -87,6 +107,11 @@ export interface TxSummary {
   inputs: number;
   outputs: number;
   fee: number; // lovelace
+  // Witness-set "peek" — element counts only (we never decode the scripts/data themselves).
+  nativeScripts: number; // key 1
+  plutusScripts: number; // keys 3/6/7 (Plutus v1/v2/v3) summed
+  datums: number; // key 4 (plutus_data)
+  redeemers: number; // key 5 (array in Babbage, map in Conway)
 }
 
 /** The bits of a block body the observatory surfaces. */
@@ -142,7 +167,36 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
         r.skip(); // any other field's value
       }
     }
-    txs.push({ inputs, outputs, fee });
+    txs.push({ inputs, outputs, fee, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 });
+  }
+
+  // transaction_witness_sets → per-tx script/datum/redeemer counts (a parallel array, one per tx).
+  // Best-effort: an unexpected witness shape must NOT lose the tx_body info already decoded, so wrap it.
+  try {
+    const wsCount = r.arrayLen();
+    for (let i = 0; i < wsCount; i++) {
+      const wkeys = r.head().val; // witness_set is a map
+      let nativeScripts = 0;
+      let plutusScripts = 0;
+      let datums = 0;
+      let redeemers = 0;
+      for (let k = 0; k < wkeys; k++) {
+        const key = r.head().val;
+        if (key === 1) nativeScripts = r.countAndSkip(); // native_scripts
+        else if (key === 3 || key === 6 || key === 7) plutusScripts += r.countAndSkip(); // plutus v1/v2/v3
+        else if (key === 4) datums = r.countAndSkip(); // plutus_data (datums)
+        else if (key === 5) redeemers = r.countAndSkip(); // redeemers (array in Babbage, map in Conway)
+        else r.skip(); // vkeywitness(0), bootstrap(2), …
+      }
+      if (i < txs.length) {
+        txs[i].nativeScripts = nativeScripts;
+        txs[i].plutusScripts = plutusScripts;
+        txs[i].datums = datums;
+        txs[i].redeemers = redeemers;
+      }
+    }
+  } catch {
+    /* leave witness counts at their 0 defaults — the decoded tx in/out/fee stays valid */
   }
 
   return { era, bodySize, txCount, txs };

@@ -74,6 +74,7 @@
       #blockdetail .bd-tx { display:flex; gap:12px; font-size:12px; padding:3px 0; border-bottom:1px solid var(--line); }
       #blockdetail .bd-tx .i { color:var(--dim); width:46px; }
       #blockdetail .bd-tx .io { flex:1; }
+      #blockdetail .bd-tx .wit { color:var(--warn); font-size:11px; white-space:nowrap; }
       #blockdetail .bd-tx .fee { color:var(--dim); font-variant-numeric:tabular-nums; }
 
       /* ── the secondary panel grid ─────────────────────────────────────────────────────────────── */
@@ -347,12 +348,22 @@
           if (!j.decoded) { el.innerHTML = `<span class="l">body stored (${(j.sizeBytes / 1024).toFixed(1)} KB) but not decodable</span>`; return; }
           const full = Math.min(100, Math.round((j.bodySize / MAX_BLOCK_BODY) * 100));
           const totalFee = (j.txs || []).reduce((a, t) => a + Number(t.fee || 0), 0);
+          // Witness "peek": scripts (native+plutus), datums, redeemers per tx — a tx with any is a script tx.
+          const wit = (t) => {
+            const scripts = (Number(t.plutusScripts) || 0) + (Number(t.nativeScripts) || 0);
+            const parts = [];
+            if (scripts) parts.push(`${scripts} script${scripts > 1 ? "s" : ""}`);
+            if (Number(t.datums)) parts.push(`${t.datums} datum${t.datums > 1 ? "s" : ""}`);
+            if (Number(t.redeemers)) parts.push(`${t.redeemers} redeemer${t.redeemers > 1 ? "s" : ""}`);
+            return parts.length ? `<span class="wit">⚙ ${parts.join(" · ")}</span>` : "";
+          };
+          const scriptTxs = (j.txs || []).filter((t) => wit(t)).length;
           const head =
-            `<div class="bd-full"><div class="lbl">${j.txCount} tx · ${(j.bodySize / 1024).toFixed(1)} / ${(MAX_BLOCK_BODY / 1024).toFixed(0)} KB · ${full}% full · ${(totalFee / 1e6).toFixed(2)} ₳ fees</div>` +
+            `<div class="bd-full"><div class="lbl">${j.txCount} tx${scriptTxs ? ` · ${scriptTxs} script tx${scriptTxs > 1 ? "s" : ""}` : ""} · ${(j.bodySize / 1024).toFixed(1)} / ${(MAX_BLOCK_BODY / 1024).toFixed(0)} KB · ${full}% full · ${(totalFee / 1e6).toFixed(2)} ₳ fees</div>` +
             `<div class="bar"><span style="width:${full}%"></span></div></div>`;
           const txs = (j.txs || []).length
             ? `<div class="bd-txs">` + j.txs.map((t, i) =>
-                `<div class="bd-tx"><span class="i">tx ${i}</span><span class="io">${t.inputs} in → ${t.outputs} out</span><span class="fee">${(t.fee / 1e6).toFixed(2)} ₳</span></div>`).join("") + `</div>`
+                `<div class="bd-tx"><span class="i">tx ${i}</span><span class="io">${t.inputs} in → ${t.outputs} out</span>${wit(t)}<span class="fee">${(t.fee / 1e6).toFixed(2)} ₳</span></div>`).join("") + `</div>`
             : `<div class="l" style="margin-top:8px">empty block — 0 transactions</div>`;
           el.innerHTML = head + txs;
         } catch {

@@ -47,8 +47,32 @@ const headerBody = (bodySize: number): number[] =>
     arr(bstr(2), U(0), U(0), bstr(2)), // 8 operational_cert
     arr(U(11), U(0)), // 9 protocol_version
   );
-const block = (bodySize: number, txBodies: number[]): number[] =>
-  arr(U(7), arr(arr(headerBody(bodySize), bstr(4)), txBodies, arr(), map(), arr()));
+const block = (bodySize: number, txBodies: number[], witnessSets: number[] = arr()): number[] =>
+  arr(U(7), arr(arr(headerBody(bodySize), bstr(4)), txBodies, witnessSets, map(), arr()));
+
+// witness-set pieces — the decoder only COUNTS elements, so the innards just need to be skippable.
+const nativeScript = (): number[] => arr(U(0), bstr(2)); // [tag, keyhash]
+const plutusScript = (): number[] => bstr(4); // a script is a bytestring
+const datum = (): number[] => U(42); // plutus_data — any CBOR item
+// Conway redeemers are a MAP { [tag,index] => [data, ex_units] } (Babbage used an array of redeemers).
+const redeemerMap = (n: number): number[] =>
+  map(...Array.from({ length: n }, (_, i): [number[], number[]] => [arr(U(0), U(i)), arr(U(99), arr(U(1), U(1)))]));
+// witness_set keys: 1=native, 3=plutus_v1, 4=plutus_data(datums, set), 5=redeemers, 6=plutus_v2, 7=plutus_v3.
+const witnessSet = (w: {
+  native?: number;
+  plutusV1?: number;
+  plutusV2?: number;
+  datums?: number;
+  redeemers?: number;
+}): number[] => {
+  const pairs: [number[], number[]][] = [];
+  if (w.native) pairs.push([U(1), arr(...Array.from({ length: w.native }, nativeScript))]);
+  if (w.plutusV1) pairs.push([U(3), arr(...Array.from({ length: w.plutusV1 }, plutusScript))]);
+  if (w.datums) pairs.push([U(4), set(...Array.from({ length: w.datums }, datum))]);
+  if (w.redeemers) pairs.push([U(5), redeemerMap(w.redeemers)]);
+  if (w.plutusV2) pairs.push([U(6), arr(...Array.from({ length: w.plutusV2 }, plutusScript))]);
+  return map(...pairs);
+};
 
 test("decodeBlockContents reads era, body size, tx count, and per-tx in/out/fee (set-tagged inputs)", () => {
   const tx0 = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
@@ -60,8 +84,8 @@ test("decodeBlockContents reads era, body size, tx count, and per-tx in/out/fee 
   assert.equal(c.bodySize, 1234);
   assert.equal(c.txCount, 2);
   assert.deepEqual(c.txs, [
-    { inputs: 1, outputs: 1, fee: 500 },
-    { inputs: 3, outputs: 2, fee: 700 },
+    { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
+    { inputs: 3, outputs: 2, fee: 700, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
   ]);
 });
 
@@ -75,7 +99,44 @@ test("decodeBlockContents handles a zero-tx block", () => {
 test("decodeBlockContents skips unrelated tx_body fields (e.g. key 3 ttl) without losing alignment", () => {
   const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(170000)], [U(3), U(999)]); // +ttl
   const c = decodeBlockContents(new Uint8Array(tag24(block(50, arr(tx)))));
-  assert.deepEqual(c.txs, [{ inputs: 1, outputs: 1, fee: 170000 }]);
+  assert.deepEqual(c.txs, [
+    { inputs: 1, outputs: 1, fee: 170000, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
+  ]);
+});
+
+// ── #55: peek into the witness sets — native/plutus scripts, datums, redeemers per tx ──────────────
+
+test("decodeBlockContents counts witness native/plutus scripts, datums, redeemers per tx", () => {
+  const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
+  // 2 native + 1 plutus_v1 + 1 plutus_v2 scripts (→ plutusScripts 2), 3 datums, 2 redeemers (Conway map).
+  const wset = witnessSet({ native: 2, plutusV1: 1, plutusV2: 1, datums: 3, redeemers: 2 });
+  const c = decodeBlockContents(new Uint8Array(tag24(block(1234, arr(tx), arr(wset)))));
+  assert.deepEqual(c.txs, [
+    { inputs: 1, outputs: 1, fee: 500, nativeScripts: 2, plutusScripts: 2, datums: 3, redeemers: 2 },
+  ]);
+});
+
+test("decodeBlockContents keeps tx↔witness alignment across txs (a script tx + a plain payment)", () => {
+  const tx0 = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
+  const tx1 = map([U(0), set(txIn(), txIn())], [U(1), arr(txOut())], [U(2), U(700)]);
+  const ws0 = witnessSet({ plutusV2: 1, redeemers: 1 }); // tx0 spends a script
+  const ws1 = witnessSet({}); // tx1 is a plain payment — empty witness set
+  const c = decodeBlockContents(new Uint8Array(tag24(block(50, arr(tx0, tx1), arr(ws0, ws1)))));
+  assert.deepEqual(c.txs, [
+    { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 1, datums: 0, redeemers: 1 },
+    { inputs: 2, outputs: 1, fee: 700, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
+  ]);
+});
+
+test("decodeBlockContents keeps tx in/out/fee even when a witness set is malformed (best-effort)", () => {
+  // A witness_set claiming a map with 1 pair but truncated after the key → the witness walk throws; the
+  // already-decoded tx_body must survive (counts stay 0), not sink the whole block.
+  const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
+  const brokenWs = [...major(4, 1), ...major(5, 1), ...U(1), 0x9f]; // [ {1: <indefinite array — unsupported>} ]
+  const c = decodeBlockContents(new Uint8Array(tag24(block(50, arr(tx), brokenWs))));
+  assert.deepEqual(c.txs, [
+    { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
+  ]);
 });
 
 test("decodeBlockContents throws on truncated input (the caller reports not-decodable)", () => {
