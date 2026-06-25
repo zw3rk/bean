@@ -351,3 +351,82 @@ CREATE TABLE IF NOT EXISTS sentry.tx_double_spend
 )
 ENGINE = ReplacingMergeTree(detected_at)
 ORDER BY (network, block_hash, tx_id);
+
+-- ── enriched: DEX/CNT analytics (ADR-0028; bean-cnt-dex-analytics.md P3.T3.1) ────────────────────
+-- Pool state, swaps, and the token registry the enricher folds from captured blocks via the
+-- bean-index DEX decoders. bean-index is authoritative; these are the public dashboard's derived
+-- cache (the cf-worker serves /v1/dex/* + /v1/cnt/* from them), reconciled against bean-index.
+-- Reserves/amounts/supply are UInt256 (token supplies exceed UInt64). Idempotent re-push via the
+-- ReplacingMergeTree version columns.
+
+-- Latest decoded state of every DEX pool (ReplacingMergeTree keeps the max-slot row per pool).
+CREATE TABLE IF NOT EXISTS sentry.dex_pool_state
+(
+    network         LowCardinality(String),
+    dex             LowCardinality(String),   -- e.g. MINSWAP_V1 / MINSWAP_V2
+    pool_id         String,                   -- the pool's identity (NFT/LP asset name), hex
+    asset_a         String,                   -- 'lovelace' for ADA, else policyhex.namehex
+    reserve_a       UInt256,
+    asset_b         String,
+    reserve_b       UInt256,
+    fee_numerator   UInt32,
+    fee_denominator UInt32,
+    slot_no         UInt64,                   -- the version: the latest-slot row per pool wins
+    block_no        UInt64,
+    tx_id           String,
+    updated_at      DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(slot_no)
+ORDER BY (network, dex, pool_id);
+
+-- Every reconstructed swap (append-only); volume + OHLC roll up from here.
+CREATE TABLE IF NOT EXISTS sentry.dex_swap
+(
+    network     LowCardinality(String),
+    dex         LowCardinality(String),
+    pool_id     String,
+    pair        String,                       -- canonical sorted pair key ('ada' | policyhex.namehex)
+    asset_in    String,
+    amount_in   UInt256,
+    asset_out   String,
+    amount_out  UInt256,
+    ada_volume  UInt256,                       -- the ADA-side amount (0 for a token/token swap)
+    slot_no     UInt64,
+    block_no    UInt64,
+    tx_id       String,
+    observed_at DateTime DEFAULT now()
+)
+ENGINE = MergeTree
+PARTITION BY (network, toYYYYMM(observed_at))
+ORDER BY (network, pair, slot_no, tx_id);
+
+-- Per-token (CNT) registry + analytics (ReplacingMergeTree keeps the latest by updated_at).
+CREATE TABLE IF NOT EXISTS sentry.cnt_asset
+(
+    network         LowCardinality(String),
+    policy_id       String,                   -- hex
+    asset_name      String,                   -- hex
+    fingerprint     String,                   -- CIP-14 asset1…
+    supply          UInt256,                  -- net minted (minted − burned)
+    holder_count    UInt64,
+    first_mint_slot UInt64,
+    ticker          String,                   -- CIP-26 ('' if none)
+    decimals        UInt32,                   -- CIP-26 (0 default)
+    name            String,                   -- CIP-25 / CIP-26 / CIP-68
+    updated_at      DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, policy_id, asset_name);
+
+-- Daily volume rollup per pair (the windowed /dex/volume view; OHLC is computed from dex_swap).
+CREATE MATERIALIZED VIEW IF NOT EXISTS sentry.dex_volume_daily
+ENGINE = SummingMergeTree
+ORDER BY (network, pair, day)
+AS SELECT
+    network,
+    pair,
+    toDate(observed_at) AS day,
+    sum(ada_volume)     AS ada_volume,
+    count()             AS trades
+FROM sentry.dex_swap
+GROUP BY network, pair, day;
