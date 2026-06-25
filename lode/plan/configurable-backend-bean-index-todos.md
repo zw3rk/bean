@@ -4,25 +4,25 @@ Date: 2026-06-25
 
 ## In Progress
 
-- [ ] Refactor `bean-index` around a shared runtime with backend selection.
+- [x] Refactor `bean-index` around a shared runtime with backend selection.
 
 ## Core Runtime
 
 - [x] Add `LiveIndex` and make `InMemoryIndex` implement it.
 - [x] Change `IndexIngestor` to depend on `LiveIndex`.
 - [x] Add `IndexBackend`, `BackendFactory`, and backend capability metadata.
-- [ ] Add snapshot backend factory.
-- [ ] Add LSM backend factory.
+- [x] Add snapshot backend factory.
+- [x] Add LSM backend factory.
 - [x] Add `LayeredLsmIndex` for read-only LSM base plus rollback-aware live overlay.
 - [x] Add `CompositeBlockStore` for settled ImmutableDB plus volatile live blocks.
-- [ ] Wire `--backend=snapshot|lsm`, `--build`, `--lsm-dir`, and compatibility aliases.
+- [x] Wire `--backend=snapshot|lsm`, `--build`, `--lsm-dir`, and compatibility aliases.
 
 ## Shared Projections
 
-- [ ] Ensure handle, DEX pool, DEX trade, ledger projection, and anchor archive are wired by the shared runtime.
-- [ ] Run one anchor reconcile immediately after projection seeding when archive output is configured.
+- [x] Ensure handle, DEX pool, DEX trade, ledger projection, and anchor archive are wired by the shared runtime.
+- [x] Run one anchor reconcile immediately after projection seeding when archive output is configured.
 - [ ] Persist LSM projection snapshots under `<lsm-dir>/projections/`.
-- [ ] Add a versioned LSM manifest and runtime fail-closed checks.
+- [x] Add a versioned LSM manifest and runtime fail-closed checks.
 
 ## Follow-Ups
 
