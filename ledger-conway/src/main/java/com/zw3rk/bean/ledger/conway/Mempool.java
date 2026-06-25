@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -602,6 +603,26 @@ public final class Mempool {
     List<RawTx> out = new ArrayList<>();
     for (Tx tx : accepted) {
       tx.toRawTx().ifPresent(out::add);
+    }
+    return out;
+  }
+
+  /**
+   * The Leios Endorser-Block transaction references for the held transactions (CIP-0164 §2–3, T2.1)
+   * — an ordered {@code (tx_hash, tx_size)} snapshot in arrival (mempool) order, the candidate set a
+   * VRF-elected producer feeds to {@code EbForge.forge}. Each {@code tx_hash} is {@code
+   * Blake2b-256(rawBody)} and each {@code tx_size} the transaction's byte size; validation-only
+   * transactions (no raw bytes to forge/serve) are skipped, exactly as {@link #bodyTxs()} does. An
+   * EB carries references, never tx bodies — the bodies diffuse + are pulled separately over the
+   * Leios fetch protocol.
+   */
+  public synchronized List<EndorserBlock.TxRef> ebTxRefs() {
+    List<EndorserBlock.TxRef> out = new ArrayList<>(accepted.size());
+    for (Tx tx : accepted) {
+      byte[] rawBody = tx.rawBody(); // cloned by the accessor; null for validation-only txs
+      if (rawBody != null) {
+        out.add(new EndorserBlock.TxRef(Blake2b.hash256(rawBody), tx.size()));
+      }
     }
     return out;
   }
