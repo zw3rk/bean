@@ -12,5 +12,6 @@ title: "research/ledger/ index"
 - [`poolRelays` stale: not updated from followed pool re-registration certs (#38)](poolrelays-followed-certs.md)
 - [The decentralization parameter in the epoch reward η](reward-decentralization.md)
 - [Conway epoch rewards (verified bit-exact)](rewards.md)
+- [The σ under-count that false-rejects marginal canonical blocks (#158)](sigma-undercount-158-rca.md)
 - [Conway ledger snapshot — format, acquisition, decode (M2)](snapshot-format.md)
 - [van Rossem cross-fork soak — RESULT (2026-06-12): PASSED](vanrossem-soak-result.md)

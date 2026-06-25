@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)"
+---
+
 <!--
 Copyright 2026 zw3rk pte. ltd.
 Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
@@ -35,9 +40,12 @@ A live diagnostic + Koios cross-check overturned the original hypothesis (and a 
      ~100k ADA (bean 11,186,900,733,243 vs Koios `active_stake(1337)` 11,286,901,004,536). σ: bean
      0.0067022 < break-even σ* 0.0067369 < Koios 0.0067613 → Koios LEADS (canonical), bean rejects.
    - **Same root as the −189.7k total residual** — the total active stake is short 189,712,292,332
-     lovelace and this one pool is **53 %** of it. The pool's Koios active_stake creeps +4–7k/epoch
-     1333→1336 then **jumps +104k at 1337** (a delegation activating) that bean's `mark/set/go` freeze
-     drops (#35 family). The fix is in the snapshot freeze, **not** the reward calculator.
+     lovelace and this one pool is **53 %** of it. **Pinned offline (no oracle/fold) to ONE
+     base-address delegator** (`key:104b7df27…` = `stake_test1uqgykl0j0…`) whose stake grew +100,201
+     ADA at epoch 1335 (a UTxO change) that bean's **incremental per-credential stake** dropped — an
+     `IncrementalStake` drift (#159 family). The persisted snapshot loads correctly (= Koios); only
+     the **self-frozen** mark drifts, so it is **not** the freeze summation itself and **not** the
+     reward calculator. **Full RCA:** [sigma-undercount-158-rca](../ledger/sigma-undercount-158-rca.md).
 
 The σ-settled frontier (below) is correct and still wanted, but is **orthogonal** to both — it does not
 fix the resume desync or the marginal leader-value reject. Interim to keep the producer up:

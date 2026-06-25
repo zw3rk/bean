@@ -19,5 +19,6 @@ title: "research/consensus/ index"
 - [G1/G3 soak result — header validation across the epoch boundary (2026-06-15)](g1-nonce-soak-2026-06-15.md)
 - [G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)](g1c-rewards-block-count-seed.md)
 - [Praos header: forge & validation (M3.5)](header-and-forge.md)
+- [Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)](leadership-settled-frontier.md)
 - [Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)](restart-refold-fork.md)
 - [REVIEW — Praos chain selection (rule 11 reconciliation)](REVIEW.md)
