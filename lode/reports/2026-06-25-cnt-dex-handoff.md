@@ -30,10 +30,12 @@ decision: [ADR-0028](../decisions/0028-dex-cnt-analytics-architecture.md); resea
    Schema-only command:
    `clickhouse-client --multiquery < config/sentry-clickhouse/schema.sql`.
 2. **Authoritative Box B export:** run the settled-chain exporter from `bean-index` and load its rows:
-   `gradle :bean-index:cntDexExport -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --out-dir=sentry-cnt-dex"`,
+   `gradle :bean-index:cntDexExport -PcntDexExportArgs="--network=mainnet --immutabledb=/srv/bean-index/fg/mainnet-fg.db --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out-dir=sentry-cnt-dex"`,
    then `config/sentry-clickhouse/load.sh sentry-ingest-data sentry-enriched sentry-forks sentry-validated sentry-cnt-dex`.
    The exporter replays all eras, emits `dex_pool_state`, `dex_swap`, and a final `cnt_asset` snapshot
-   from `AssetAnalytics`. Its file mode overwrites JSONL atomically; avoid re-loading the same
+   from `AssetAnalytics`; on mainnet, use `--off-heap-index` so the final CNT snapshot comes from the
+   existing Box B LSM instead of rebuilding the whole UTxO/asset state in heap. Its file mode
+   overwrites JSONL atomically; avoid re-loading the same
    `dex_swap.jsonl` into an already-populated table because `dex_swap` is append-only. For a full
    same-network reload, clear the derived tables first:
    `clickhouse-client --multiquery --query "TRUNCATE TABLE sentry.dex_swap; TRUNCATE TABLE sentry.dex_pool_state; TRUNCATE TABLE sentry.cnt_asset"`.

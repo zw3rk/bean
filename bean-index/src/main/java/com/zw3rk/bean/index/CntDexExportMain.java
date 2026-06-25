@@ -42,42 +42,62 @@ public final class CntDexExportMain {
     String network = required(opts, "--network");
     Path immutableDb = Path.of(required(opts, "--immutabledb"));
     Cip26Registry cip26 = cip26(opts.get("--cip26-dir"));
+    Path offHeapIndex = optionalPath(opts.get("--off-heap-index"));
 
     try (ImmutableDb db = new ImmutableDb(immutableDb);
         JsonEachRowSinks.RowSink sink = sink(opts)) {
-      InMemoryIndex index = new InMemoryIndex();
+      InMemoryIndex memoryIndex = offHeapIndex == null ? new InMemoryIndex() : null;
       DexCntEnricher dex = new DexCntEnricher(DexRegistry.forNetwork(network));
       long applied =
           ImmutableDbBackfill.run(
               db,
               block -> {
-                index.apply(block);
+                if (memoryIndex != null) {
+                  memoryIndex.apply(block);
+                }
                 DexCntEnricher.BlockDexRows rows = dex.enrich(block);
                 rows.pools()
-                    .forEach(p -> sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, p)));
+                    .forEach(
+                        p ->
+                            sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, p)));
                 rows.swaps()
                     .forEach(s -> sink.accept("dex_swap", DexCntEnricher.swapRow(network, s)));
               },
               MultiEraBlockDecoder.allEras(),
               null);
 
-      int cntRows = 0;
-      for (AssetId asset : index.mintedAssets()) {
-        if (index.assetSupply(asset).compareTo(BigInteger.ZERO) > 0) {
-          sink.accept("cnt_asset", CntAssetRows.row(network, index, asset, cip26));
-          cntRows++;
-        }
-      }
+      int cntRows =
+          offHeapIndex == null
+              ? writeCntRows(network, memoryIndex, cip26, sink)
+              : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, sink);
       System.out.println(
           "[cnt-dex-export] network="
               + network
               + " blocks="
               + applied
-              + " tip="
-              + index.tip()
               + " cnt_asset_rows="
               + cntRows);
     }
+  }
+
+  private static int writeCntRowsFromOffHeap(
+      String network, Path indexDir, Cip26Registry cip26, JsonEachRowSinks.RowSink sink)
+      throws IOException {
+    try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
+      return writeCntRows(network, index, cip26, sink);
+    }
+  }
+
+  private static int writeCntRows(
+      String network, QueryIndex index, Cip26Registry cip26, JsonEachRowSinks.RowSink sink) {
+    int cntRows = 0;
+    for (AssetId asset : index.mintedAssets()) {
+      if (index.assetSupply(asset).compareTo(BigInteger.ZERO) > 0) {
+        sink.accept("cnt_asset", CntAssetRows.row(network, index, asset, cip26));
+        cntRows++;
+      }
+    }
+    return cntRows;
   }
 
   private static JsonEachRowSinks.RowSink sink(Map<String, String> opts) {
@@ -114,6 +134,10 @@ public final class CntDexExportMain {
       }
     }
     return registry;
+  }
+
+  private static Path optionalPath(String path) {
+    return path == null || path.isBlank() ? null : Path.of(path);
   }
 
   private static String required(Map<String, String> opts, String key) {

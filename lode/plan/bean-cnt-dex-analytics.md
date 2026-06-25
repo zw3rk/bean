@@ -179,6 +179,8 @@ TokenStats       = { assetId, fingerprint, ticker?, decimals?, name?, supply, ho
   (volume/OHLC). +/- tests on the schema + idempotent re-push.
 - **T3.2 — Authoritative export → ClickHouse.** Replay Box B's settled ImmutableDb with
   `:bean-index:cntDexExport` → `dex_pool_state`, `dex_swap`, and `cnt_asset` JSONEachRow files.
+  For mainnet, pass `--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx` so CNT snapshot rows reuse
+  the existing LSM index while DEX rows stream from `/srv/bean-index/fg/mainnet-fg.db`.
   Load those files on Box A with `config/sentry-clickhouse/load.sh ... sentry-cnt-dex`.
   Reconcile the public cache against bean-index authority; avoid duplicate `dex_swap` loads unless
   the target table/partition has been cleared.

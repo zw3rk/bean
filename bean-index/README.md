@@ -82,6 +82,10 @@ nix develop -c gradle :bean-index:indexServe \
 # Offline settled-chain CNT/DEX export (multi-era replay, writes ClickHouse JSONEachRow files):
 nix develop -c gradle :bean-index:cntDexExport \
   -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --out-dir=sentry-cnt-dex"
+
+# Mainnet export using an already-built off-heap index for the final CNT snapshot:
+nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out-dir=sentry-cnt-dex"
 ```
 
 Key flags (`BeanIndexMain`): `--snapshot=<dir>`, `--network=preview|preprod|mainnet`,
