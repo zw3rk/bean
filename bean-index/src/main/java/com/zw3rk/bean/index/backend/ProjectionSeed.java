@@ -16,13 +16,21 @@
  */
 package com.zw3rk.bean.index.backend;
 
+import java.util.List;
+import java.util.Objects;
+
 /**
  * Placeholder for backend-supplied projection snapshots.
  *
  * <p>The SPI carries this now so a RocksDB backend or full LSM projection bundle can be added
  * without splitting runtime assembly again.
  */
-public record ProjectionSeed(boolean complete) {
+public record ProjectionSeed(boolean complete, List<ProjectionSnapshot> snapshots) {
 
-  public static final ProjectionSeed EMPTY = new ProjectionSeed(false);
+  public static final ProjectionSeed EMPTY = new ProjectionSeed(false, List.of());
+
+  public ProjectionSeed {
+    Objects.requireNonNull(snapshots, "snapshots");
+    snapshots = List.copyOf(snapshots);
+  }
 }

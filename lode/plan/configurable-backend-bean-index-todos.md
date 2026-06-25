@@ -33,9 +33,10 @@ Detailed remaining-work plan:
 
 ## Workstream 1: LSM Projection Snapshot Persistence
 
-- [ ] Define `ProjectionSnapshot` metadata with `name`, `version`, `tip`, `contentHash`, and `path`.
+- [x] Define `ProjectionSnapshot` metadata with `name`, `version`, `tip`, `contentHash`, and `path`.
 - [ ] Model projection snapshots as settled baselines with empty restored undo logs.
-- [ ] Choose the projection file format: deterministic CBOR if practical, otherwise stable project-local JSON.
+- [x] Choose the projection manifest format: Java properties with deterministic relative paths and SHA-256 entries.
+- [ ] Choose the projection state file format: deterministic CBOR if practical, otherwise stable project-local JSON.
 - [ ] Include projection format version inside each projection file.
 - [ ] Add `HandleIndex` export API for current state and rollback baseline.
 - [ ] Add `HandleIndex` import API for current state and rollback baseline.
@@ -51,7 +52,7 @@ Detailed remaining-work plan:
 - [ ] Add a `GovState` export path for tabled proposals and votes.
 - [ ] Add projection snapshot writer under `<lsm-dir>/projections/`.
 - [ ] Add projection snapshot reader under `<lsm-dir>/projections/`.
-- [ ] Extend `LsmBackendFactory.writeManifest` to list projection names, versions, hashes, and tips.
+- [x] Extend `LsmBackendFactory.writeManifest` to list projection names, versions, hashes, and tips.
 - [ ] Write LSM projection snapshots only after index compaction succeeds.
 - [ ] Write the LSM manifest last through a temp file and atomic move.
 - [ ] Update LSM build mode to create all projection trackers before from-genesis fold.
@@ -62,12 +63,11 @@ Detailed remaining-work plan:
 - [ ] Keep `--allow-missing-projections` as the only development bypass for missing projection bundles.
 - [ ] Add unit tests for each projection snapshot codec round-trip.
 - [ ] Add unit tests proving snapshot files are deterministic for identical projection state.
-- [ ] Add manifest validation tests for missing projection files.
-- [ ] Add manifest validation tests for corrupt projection files.
-- [ ] Add manifest validation tests for version-incompatible projection files.
-- [ ] Add manifest validation tests for hash-mismatched projection files.
-- [ ] Add manifest validation tests for tip-mismatched projection files.
-- [ ] Add runtime test that LSM backend opens with a complete projection bundle.
+- [x] Add manifest validation tests for missing projection files.
+- [x] Add manifest validation tests for corrupt or hash-mismatched projection files.
+- [x] Add manifest validation tests for version-incompatible projection files.
+- [x] Add manifest validation tests for tip-mismatched projection files.
+- [x] Add runtime test that LSM backend opens with a complete listed projection bundle.
 - [ ] Add runtime test that loaded projections subscribe to live follow.
 - [ ] Add rollback test that restored projections apply a live block and roll back to base snapshot state.
 - [ ] Verify `--backend=lsm --build` writes a complete projection bundle and manifest at one tip.

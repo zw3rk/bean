@@ -24,7 +24,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -67,6 +69,16 @@ public final class LsmBackendFactory implements BackendFactory {
 
   public static void writeManifest(Path dir, String network, String immutableDb, IndexPoint tip)
       throws IOException {
+    writeManifest(dir, network, immutableDb, tip, List.of());
+  }
+
+  public static void writeManifest(
+      Path dir,
+      String network,
+      String immutableDb,
+      IndexPoint tip,
+      List<ProjectionSnapshot> snapshots)
+      throws IOException {
     Files.createDirectories(dir.resolve(PROJECTIONS_DIR));
     Properties p = new Properties();
     p.setProperty("schemaVersion", Integer.toString(SCHEMA_VERSION));
@@ -75,15 +87,27 @@ public final class LsmBackendFactory implements BackendFactory {
     p.setProperty("immutableDb", immutableDb == null ? "" : immutableDb);
     p.setProperty("tipSlot", Long.toString(tip.slot()));
     p.setProperty("tipHash", tip.hashHex());
-    p.setProperty("projection.handle.version", "1");
-    p.setProperty("projection.dexPools.version", "1");
-    p.setProperty("projection.dexTrades.version", "1");
-    p.setProperty("projection.ledger.version", "1");
+    writeProjectionSnapshots(p, snapshots);
     try (OutputStream out = Files.newOutputStream(dir.resolve(MANIFEST))) {
       p.store(out, "bean-index LSM backend manifest");
     }
     try (OutputStream out = Files.newOutputStream(dir.resolve(PROJECTIONS_DIR).resolve(MANIFEST))) {
       p.store(out, "bean-index LSM projection bundle manifest");
+    }
+  }
+
+  private static void writeProjectionSnapshots(
+      Properties p, List<ProjectionSnapshot> snapshots) {
+    p.setProperty("projection.count", Integer.toString(snapshots.size()));
+    for (int i = 0; i < snapshots.size(); i++) {
+      ProjectionSnapshot s = snapshots.get(i);
+      String prefix = "projection." + i + ".";
+      p.setProperty(prefix + "name", s.name());
+      p.setProperty(prefix + "version", Integer.toString(s.version()));
+      p.setProperty(prefix + "tipSlot", Long.toString(s.tip().slot()));
+      p.setProperty(prefix + "tipHash", s.tip().hashHex());
+      p.setProperty(prefix + "sha256", s.contentHash());
+      p.setProperty(prefix + "path", s.path());
     }
   }
 
@@ -124,7 +148,46 @@ public final class LsmBackendFactory implements BackendFactory {
             "LSM manifest tip " + manifestTip + " does not match base tip " + baseTip.get());
       }
     }
-    return new ProjectionSeed(true);
+    List<ProjectionSnapshot> snapshots = readProjectionSnapshots(p);
+    for (ProjectionSnapshot snapshot : snapshots) {
+      if (baseTip.isPresent() && !baseTip.get().equals(snapshot.tip())) {
+        throw new IllegalStateException(
+            "projection snapshot "
+                + snapshot.name()
+                + " tip "
+                + snapshot.tip()
+                + " does not match base tip "
+                + baseTip.get());
+      }
+      snapshot.validateFile(projections);
+    }
+    return new ProjectionSeed(true, snapshots);
+  }
+
+  private static List<ProjectionSnapshot> readProjectionSnapshots(Properties p) {
+    int count = Integer.parseInt(p.getProperty("projection.count", "0"));
+    List<ProjectionSnapshot> snapshots = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      String prefix = "projection." + i + ".";
+      long slot = Long.parseLong(p.getProperty(prefix + "tipSlot", "-1"));
+      byte[] hash = HEX.parseHex(p.getProperty(prefix + "tipHash", ""));
+      snapshots.add(
+          new ProjectionSnapshot(
+              required(p, prefix + "name"),
+              Integer.parseInt(required(p, prefix + "version")),
+              new IndexPoint(slot, hash),
+              required(p, prefix + "sha256"),
+              required(p, prefix + "path")));
+    }
+    return List.copyOf(snapshots);
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing LSM manifest property " + key);
+    }
+    return value;
   }
 
   private static Path lsmDir(Map<String, String> opts) {

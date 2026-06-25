@@ -24,9 +24,12 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.OffHeapIndex;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -71,10 +74,102 @@ final class LsmBackendFactoryTest {
     }
   }
 
+  @Test
+  void opensWhenListedProjectionSnapshotMatchesManifest(@TempDir Path dir) throws Exception {
+    buildBase(dir);
+    Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
+    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
+    ProjectionSnapshot snapshot =
+        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    LsmBackendFactory.writeManifest(
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+
+    try (IndexBackend backend =
+        new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString()))) {
+      assertTrue(backend.projections().complete());
+      assertEquals(List.of(snapshot), backend.projections().snapshots());
+    }
+  }
+
+  @Test
+  void rejectsMissingListedProjectionSnapshot(@TempDir Path dir) throws Exception {
+    buildBase(dir);
+    Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
+    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
+    ProjectionSnapshot snapshot =
+        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    LsmBackendFactory.writeManifest(
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+    Files.delete(handle);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString())));
+  }
+
+  @Test
+  void rejectsHashMismatchedProjectionSnapshot(@TempDir Path dir) throws Exception {
+    buildBase(dir);
+    Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
+    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
+    ProjectionSnapshot snapshot =
+        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    LsmBackendFactory.writeManifest(
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+    Files.write(handle, new byte[] {9});
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString())));
+  }
+
+  @Test
+  void rejectsVersionIncompatibleProjectionSnapshot(@TempDir Path dir) throws Exception {
+    buildBase(dir);
+    Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
+    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
+    ProjectionSnapshot snapshot =
+        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    LsmBackendFactory.writeManifest(
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+    rewriteManifestProperty(dir.resolve(LsmBackendFactory.MANIFEST), "projection.0.version", "0");
+
+    assertThrows(
+        RuntimeException.class,
+        () -> new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString())));
+  }
+
+  @Test
+  void rejectsTipMismatchedProjectionSnapshot(@TempDir Path dir) throws Exception {
+    buildBase(dir);
+    Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
+    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
+    ProjectionSnapshot snapshot =
+        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(200, 0xB2), handle);
+    LsmBackendFactory.writeManifest(
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString())));
+  }
+
   private static void buildBase(Path dir) throws IOException {
     try (OffHeapIndex index = new OffHeapIndex(dir, 4096)) {
       index.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()));
       index.compact();
+    }
+  }
+
+  private static void rewriteManifestProperty(Path manifest, String key, String value)
+      throws IOException {
+    Properties properties = new Properties();
+    try (var in = Files.newInputStream(manifest)) {
+      properties.load(in);
+    }
+    properties.setProperty(key, value);
+    try (OutputStream out = Files.newOutputStream(manifest)) {
+      properties.store(out, "test");
     }
   }
 }
