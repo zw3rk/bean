@@ -16,6 +16,7 @@ Detailed remaining-work plan:
 - [x] Finish `HandleIndex` settled snapshot export/import tests and verification.
 - [x] Finish DEX tracker settled snapshot export/import tests and verification.
 - [x] Finish `LedgerProjection` settled snapshot export/import tests and verification.
+- [x] Add deterministic CBOR projection snapshot reader/writer tests and verification.
 
 ## Core Runtime
 
@@ -39,8 +40,8 @@ Detailed remaining-work plan:
 - [x] Define `ProjectionSnapshot` metadata with `name`, `version`, `tip`, `contentHash`, and `path`.
 - [x] Model projection snapshots as settled baselines with empty restored undo logs.
 - [x] Choose the projection manifest format: Java properties with deterministic relative paths and SHA-256 entries.
-- [ ] Choose the projection state file format: deterministic CBOR if practical, otherwise stable project-local JSON.
-- [ ] Include projection format version inside each projection file.
+- [x] Choose the projection state file format: deterministic CBOR if practical, otherwise stable project-local JSON.
+- [x] Include projection format version inside each projection file.
 - [x] Add `HandleIndex` export API for current state and rollback baseline.
 - [x] Add `HandleIndex` import API for current state and rollback baseline.
 - [x] Ensure `HandleIndex` import derives current holders from restored handle histories.
@@ -53,8 +54,8 @@ Detailed remaining-work plan:
 - [x] Add `LedgerProjection` import API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
 - [x] Add missing `LedgerProjection` bulk getters needed for active pool VRFs, delegations, and DRep registrations.
 - [x] Add a `GovState` export path for tabled proposals and votes.
-- [ ] Add projection snapshot writer under `<lsm-dir>/projections/`.
-- [ ] Add projection snapshot reader under `<lsm-dir>/projections/`.
+- [x] Add projection snapshot writer under `<lsm-dir>/projections/`.
+- [x] Add projection snapshot reader under `<lsm-dir>/projections/`.
 - [x] Extend `LsmBackendFactory.writeManifest` to list projection names, versions, hashes, and tips.
 - [ ] Write LSM projection snapshots only after index compaction succeeds.
 - [ ] Write the LSM manifest last through a temp file and atomic move.
@@ -64,8 +65,8 @@ Detailed remaining-work plan:
 - [ ] Update LSM runtime to verify each projection tip equals the LSM base tip.
 - [ ] Update LSM runtime to pass loaded projections into shared runtime assembly.
 - [ ] Keep `--allow-missing-projections` as the only development bypass for missing projection bundles.
-- [ ] Add unit tests for each projection snapshot codec round-trip.
-- [ ] Add unit tests proving snapshot files are deterministic for identical projection state.
+- [x] Add unit tests for each projection snapshot codec round-trip.
+- [x] Add unit tests proving snapshot files are deterministic for identical projection state.
 - [x] Add manifest validation tests for missing projection files.
 - [x] Add manifest validation tests for corrupt or hash-mismatched projection files.
 - [x] Add manifest validation tests for version-incompatible projection files.

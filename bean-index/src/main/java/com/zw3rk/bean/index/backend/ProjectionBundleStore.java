@@ -1,0 +1,824 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.backend;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.HandleIndex;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.dex.Dex;
+import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTrade;
+import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.dex.PoolState;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
+import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+/** Deterministic CBOR projection snapshot files for an LSM generation. */
+public final class ProjectionBundleStore {
+
+  public static final int FORMAT_VERSION = 1;
+  public static final String HANDLE = "handle";
+  public static final String DEX_POOLS = "dex-pools";
+  public static final String DEX_TRADES = "dex-trades";
+  public static final String LEDGER = "ledger";
+  private static final String MAGIC = "bean-index-projection";
+
+  private ProjectionBundleStore() {}
+
+  public record Bundle(
+      HandleIndex.Snapshot handles,
+      DexPoolTracker.Snapshot dexPools,
+      DexTradeTracker.Snapshot dexTrades,
+      LedgerProjection.Snapshot ledger) {
+    public Bundle {
+      Objects.requireNonNull(handles, "handles");
+      Objects.requireNonNull(dexPools, "dexPools");
+      Objects.requireNonNull(dexTrades, "dexTrades");
+      Objects.requireNonNull(ledger, "ledger");
+      requireSameTip(handles.tip(), dexPools.tip(), DEX_POOLS);
+      requireSameTip(handles.tip(), dexTrades.tip(), DEX_TRADES);
+      requireSameTip(handles.tip(), ledger.tip(), LEDGER);
+    }
+
+    public IndexPoint tip() {
+      return handles.tip();
+    }
+  }
+
+  public static List<ProjectionSnapshot> writeBundle(Path projectionsDir, Bundle bundle)
+      throws IOException {
+    Objects.requireNonNull(projectionsDir, "projectionsDir");
+    Objects.requireNonNull(bundle, "bundle");
+    Files.createDirectories(projectionsDir);
+    List<ProjectionSnapshot> snapshots = new ArrayList<>();
+    snapshots.add(
+        writeFile(projectionsDir, HANDLE, bundle.tip(), w -> writeHandle(w, bundle.handles())));
+    snapshots.add(
+        writeFile(
+            projectionsDir, DEX_POOLS, bundle.tip(), w -> writeDexPools(w, bundle.dexPools())));
+    snapshots.add(
+        writeFile(
+            projectionsDir, DEX_TRADES, bundle.tip(), w -> writeDexTrades(w, bundle.dexTrades())));
+    snapshots.add(
+        writeFile(projectionsDir, LEDGER, bundle.tip(), w -> writeLedger(w, bundle.ledger())));
+    return List.copyOf(snapshots);
+  }
+
+  public static Bundle readBundle(Path projectionsDir, List<ProjectionSnapshot> snapshots)
+      throws IOException {
+    Objects.requireNonNull(projectionsDir, "projectionsDir");
+    Map<String, ProjectionSnapshot> byName = new LinkedHashMap<>();
+    for (ProjectionSnapshot snapshot : snapshots) {
+      byName.put(snapshot.name(), snapshot);
+    }
+    return new Bundle(
+        readHandle(fileFor(projectionsDir, byName, HANDLE)),
+        readDexPools(fileFor(projectionsDir, byName, DEX_POOLS)),
+        readDexTrades(fileFor(projectionsDir, byName, DEX_TRADES)),
+        readLedger(fileFor(projectionsDir, byName, LEDGER)));
+  }
+
+  public static HandleIndex.Snapshot readHandle(Path file) throws IOException {
+    CborReader r = reader(file);
+    IndexPoint headerTip = readHeader(r, HANDLE);
+    long n = requireArray(r, 3, "handle payload");
+    List<byte[]> policies = readBytesList(r);
+    IndexPoint tip = readPoint(r);
+    requireSameTip(headerTip, tip, HANDLE);
+    Map<String, List<HandleIndex.Move>> history = new LinkedHashMap<>();
+    readMap(
+        r,
+        "handle history",
+        () -> {
+          String handle = r.readTextString();
+          List<HandleIndex.Move> moves = new ArrayList<>();
+          readArray(r, "handle moves", () -> moves.add(readHandleMove(r)));
+          history.put(handle, moves);
+        });
+    requireConsumed(r);
+    return new HandleIndex.Snapshot(policies, tip, history);
+  }
+
+  public static DexPoolTracker.Snapshot readDexPools(Path file) throws IOException {
+    CborReader r = reader(file);
+    IndexPoint headerTip = readHeader(r, DEX_POOLS);
+    long n = requireArray(r, 2, "dex-pools payload");
+    IndexPoint tip = readPoint(r);
+    requireSameTip(headerTip, tip, DEX_POOLS);
+    Map<String, PoolState> latest = new LinkedHashMap<>();
+    readMap(r, "dex pool latest", () -> latest.put(r.readTextString(), readPoolState(r)));
+    requireConsumed(r);
+    return new DexPoolTracker.Snapshot(tip, latest);
+  }
+
+  public static DexTradeTracker.Snapshot readDexTrades(Path file) throws IOException {
+    CborReader r = reader(file);
+    IndexPoint headerTip = readHeader(r, DEX_TRADES);
+    long n = requireArray(r, 4, "dex-trades payload");
+    IndexPoint tip = readPoint(r);
+    requireSameTip(headerTip, tip, DEX_TRADES);
+    Map<String, PoolState> prevPool = new LinkedHashMap<>();
+    readMap(
+        r,
+        "dex trade previous pools",
+        () -> prevPool.put(r.readTextString(), readPoolState(r)));
+    Map<String, DexTradeTracker.PairVolume> byPair = new LinkedHashMap<>();
+    readMap(
+        r,
+        "dex trade volumes",
+        () -> byPair.put(r.readTextString(), readPairVolume(r)));
+    Map<String, List<DexTrade>> recent = new LinkedHashMap<>();
+    readMap(
+        r,
+        "dex trade recent",
+        () -> {
+          String pair = r.readTextString();
+          List<DexTrade> trades = new ArrayList<>();
+          readArray(r, "dex trade recent list", () -> trades.add(readDexTrade(r)));
+          recent.put(pair, trades);
+        });
+    requireConsumed(r);
+    return new DexTradeTracker.Snapshot(tip, prevPool, byPair, recent);
+  }
+
+  public static LedgerProjection.Snapshot readLedger(Path file) throws IOException {
+    CborReader r = reader(file);
+    IndexPoint headerTip = readHeader(r, LEDGER);
+    long n = requireArray(r, 11, "ledger payload");
+    IndexPoint tip = readPoint(r);
+    requireSameTip(headerTip, tip, LEDGER);
+    Map<String, byte[]> pools = new LinkedHashMap<>();
+    readMap(r, "ledger pools", () -> pools.put(r.readTextString(), readBytes(r)));
+    Map<String, Cert.PoolRegister.MetadataRef> poolMetadata = new LinkedHashMap<>();
+    readMap(r, "ledger pool metadata", () -> poolMetadata.put(r.readTextString(), readMetadata(r)));
+    Map<String, LedgerProjection.PoolParams> poolParams = new LinkedHashMap<>();
+    readMap(r, "ledger pool params", () -> poolParams.put(r.readTextString(), readPoolParams(r)));
+    Map<Credential, byte[]> delegations = new LinkedHashMap<>();
+    readMap(r, "ledger delegations", () -> delegations.put(readCredential(r), readBytes(r)));
+    Set<Credential> dreps = new LinkedHashSet<>();
+    readArray(r, "ledger dreps", () -> dreps.add(readCredential(r)));
+    Map<Credential, Cert.Anchor> drepAnchors = new LinkedHashMap<>();
+    readMap(r, "ledger drep anchors", () -> drepAnchors.put(readCredential(r), readAnchor(r)));
+    Map<String, Cert.Anchor> proposalAnchors = readStringAnchorMap(r, "ledger proposal anchors");
+    Map<String, Cert.Anchor> constitutionAnchors =
+        readStringAnchorMap(r, "ledger constitution anchors");
+    Map<String, Cert.Anchor> voteAnchors = readStringAnchorMap(r, "ledger vote anchors");
+    GovState gov = readGovState(r);
+    requireConsumed(r);
+    return new LedgerProjection.Snapshot(
+        tip,
+        pools,
+        poolMetadata,
+        poolParams,
+        delegations,
+        dreps,
+        drepAnchors,
+        proposalAnchors,
+        constitutionAnchors,
+        voteAnchors,
+        gov);
+  }
+
+  private interface Writer {
+    void write(CborWriter w);
+  }
+
+  private interface ReaderAction {
+    void read();
+  }
+
+  private static ProjectionSnapshot writeFile(
+      Path projectionsDir, String name, IndexPoint tip, Writer payload) throws IOException {
+    Path file = projectionsDir.resolve(name + ".cbor");
+    Path tmp = projectionsDir.resolve(name + ".cbor.tmp");
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(5).writeText(MAGIC).writeUInt(FORMAT_VERSION).writeText(name);
+    writePoint(w, tip);
+    payload.write(w);
+    Files.write(tmp, w.toByteArray());
+    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    return ProjectionSnapshot.forFile(name, FORMAT_VERSION, tip, file);
+  }
+
+  private static CborReader reader(Path file) throws IOException {
+    return new CborReader(MemorySegment.ofArray(Files.readAllBytes(file)));
+  }
+
+  private static IndexPoint readHeader(CborReader r, String expectedName) {
+    requireArray(r, 5, "projection file");
+    String magic = r.readTextString();
+    if (!MAGIC.equals(magic)) {
+      throw new IllegalStateException("unsupported projection magic " + magic);
+    }
+    int version = Math.toIntExact(r.readUInt());
+    if (version != FORMAT_VERSION) {
+      throw new IllegalStateException("unsupported projection format version " + version);
+    }
+    String name = r.readTextString();
+    if (!expectedName.equals(name)) {
+      throw new IllegalStateException("expected projection " + expectedName + " but found " + name);
+    }
+    return readPoint(r);
+  }
+
+  private static Path fileFor(
+      Path projectionsDir, Map<String, ProjectionSnapshot> snapshots, String name) {
+    ProjectionSnapshot snapshot = snapshots.get(name);
+    if (snapshot == null) {
+      throw new IllegalStateException("missing projection snapshot metadata for " + name);
+    }
+    return snapshot.resolveUnder(projectionsDir);
+  }
+
+  private static void writeHandle(CborWriter w, HandleIndex.Snapshot snapshot) {
+    w.writeArrayHeader(3);
+    writeBytesList(w, snapshot.policies());
+    writePoint(w, snapshot.tip());
+    w.writeMapHeader(snapshot.history().size());
+    snapshot.history().forEach(
+        (handle, moves) -> {
+          w.writeText(handle).writeArrayHeader(moves.size());
+          moves.forEach(
+              move -> w.writeArrayHeader(2).writeBytes(move.address()).writeUInt(move.slot()));
+        });
+  }
+
+  private static void writeDexPools(CborWriter w, DexPoolTracker.Snapshot snapshot) {
+    w.writeArrayHeader(2);
+    writePoint(w, snapshot.tip());
+    w.writeMapHeader(snapshot.latest().size());
+    snapshot
+        .latest()
+        .forEach((poolId, state) -> w.writeText(poolId).writeEncoded(encodePoolState(state)));
+  }
+
+  private static void writeDexTrades(CborWriter w, DexTradeTracker.Snapshot snapshot) {
+    w.writeArrayHeader(4);
+    writePoint(w, snapshot.tip());
+    w.writeMapHeader(snapshot.prevPool().size());
+    snapshot
+        .prevPool()
+        .forEach((poolId, state) -> w.writeText(poolId).writeEncoded(encodePoolState(state)));
+    w.writeMapHeader(snapshot.byPair().size());
+    snapshot.byPair().forEach((pair, volume) -> {
+      w.writeText(pair)
+          .writeArrayHeader(2)
+          .writeInteger(volume.adaVolume())
+          .writeUInt(volume.tradeCount());
+    });
+    w.writeMapHeader(snapshot.recent().size());
+    snapshot.recent().forEach(
+        (pair, trades) -> {
+          w.writeText(pair).writeArrayHeader(trades.size());
+          trades.forEach(trade -> w.writeEncoded(encodeDexTrade(trade)));
+        });
+  }
+
+  private static void writeLedger(CborWriter w, LedgerProjection.Snapshot snapshot) {
+    w.writeArrayHeader(11);
+    writePoint(w, snapshot.tip());
+    w.writeMapHeader(snapshot.pools().size());
+    snapshot.pools().forEach((poolId, vrf) -> w.writeText(poolId).writeBytes(vrf));
+    w.writeMapHeader(snapshot.poolMetadata().size());
+    snapshot
+        .poolMetadata()
+        .forEach((poolId, ref) -> w.writeText(poolId).writeEncoded(encodeMetadata(ref)));
+    w.writeMapHeader(snapshot.poolParams().size());
+    snapshot
+        .poolParams()
+        .forEach((poolId, params) -> w.writeText(poolId).writeEncoded(encodePoolParams(params)));
+    w.writeMapHeader(snapshot.delegations().size());
+    snapshot.delegations().forEach((stake, poolId) -> {
+      writeCredential(w, stake);
+      w.writeBytes(poolId);
+    });
+    w.writeArrayHeader(snapshot.dreps().size());
+    snapshot.dreps().forEach(drep -> writeCredential(w, drep));
+    w.writeMapHeader(snapshot.drepAnchors().size());
+    snapshot.drepAnchors().forEach((drep, anchor) -> {
+      writeCredential(w, drep);
+      w.writeEncoded(encodeAnchor(anchor));
+    });
+    writeStringAnchorMap(w, snapshot.proposalAnchors());
+    writeStringAnchorMap(w, snapshot.constitutionAnchors());
+    writeStringAnchorMap(w, snapshot.voteAnchors());
+    writeGovState(w, snapshot.gov());
+  }
+
+  private static byte[] encodePoolState(PoolState state) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(11)
+        .writeText(state.dex().name())
+        .writeText(state.poolId());
+    writeAsset(w, state.assetA());
+    w.writeInteger(state.reserveA());
+    writeAsset(w, state.assetB());
+    w.writeInteger(state.reserveB())
+        .writeUInt(state.feeNumerator())
+        .writeUInt(state.feeDenominator())
+        .writeUInt(state.slot())
+        .writeUInt(state.blockNo())
+        .writeText(state.txId());
+    return w.toByteArray();
+  }
+
+  private static PoolState readPoolState(CborReader r) {
+    requireArray(r, 11, "pool state");
+    return new PoolState(
+        Dex.valueOf(r.readTextString()),
+        r.readTextString(),
+        readAsset(r),
+        r.readBigInteger(),
+        readAsset(r),
+        r.readBigInteger(),
+        Math.toIntExact(r.readUInt()),
+        Math.toIntExact(r.readUInt()),
+        r.readUInt(),
+        r.readUInt(),
+        r.readTextString());
+  }
+
+  private static byte[] encodeDexTrade(DexTrade trade) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(9)
+        .writeText(trade.dex().name())
+        .writeText(trade.poolId());
+    writeAsset(w, trade.assetIn());
+    w.writeInteger(trade.amountIn());
+    writeAsset(w, trade.assetOut());
+    w.writeInteger(trade.amountOut())
+        .writeUInt(trade.slot())
+        .writeUInt(trade.blockNo())
+        .writeText(trade.txId());
+    return w.toByteArray();
+  }
+
+  private static DexTrade readDexTrade(CborReader r) {
+    requireArray(r, 9, "dex trade");
+    return new DexTrade(
+        Dex.valueOf(r.readTextString()),
+        r.readTextString(),
+        readAsset(r),
+        r.readBigInteger(),
+        readAsset(r),
+        r.readBigInteger(),
+        r.readUInt(),
+        r.readUInt(),
+        r.readTextString());
+  }
+
+  private static DexTradeTracker.PairVolume readPairVolume(CborReader r) {
+    requireArray(r, 2, "pair volume");
+    return new DexTradeTracker.PairVolume(r.readBigInteger(), r.readUInt());
+  }
+
+  private static byte[] encodePoolParams(LedgerProjection.PoolParams params) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(7)
+        .writeUInt(params.pledge())
+        .writeUInt(params.cost())
+        .writeText(Double.toHexString(params.margin()))
+        .writeBytes(params.rewardAccount());
+    writeBytesList(w, params.owners());
+    w.writeArrayHeader(params.relays().size());
+    params.relays().forEach(w::writeText);
+    writeOptionalUInt(w, params.retiredEpoch());
+    return w.toByteArray();
+  }
+
+  private static LedgerProjection.PoolParams readPoolParams(CborReader r) {
+    requireArray(r, 7, "pool params");
+    long pledge = r.readUInt();
+    long cost = r.readUInt();
+    double margin = Double.valueOf(r.readTextString());
+    byte[] reward = readBytes(r);
+    List<byte[]> owners = readBytesList(r);
+    List<String> relays = new ArrayList<>();
+    readArray(r, "pool relays", () -> relays.add(r.readTextString()));
+    Optional<Long> retired = readOptionalUInt(r);
+    return new LedgerProjection.PoolParams(pledge, cost, margin, reward, owners, relays, retired);
+  }
+
+  private static byte[] encodeMetadata(Cert.PoolRegister.MetadataRef metadata) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeText(metadata.url()).writeBytes(metadata.hash());
+    return w.toByteArray();
+  }
+
+  private static Cert.PoolRegister.MetadataRef readMetadata(CborReader r) {
+    requireArray(r, 2, "metadata ref");
+    return new Cert.PoolRegister.MetadataRef(r.readTextString(), readBytes(r));
+  }
+
+  private static byte[] encodeAnchor(Cert.Anchor anchor) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeText(anchor.url()).writeBytes(anchor.hash());
+    return w.toByteArray();
+  }
+
+  private static Cert.Anchor readAnchor(CborReader r) {
+    requireArray(r, 2, "anchor");
+    return new Cert.Anchor(r.readTextString(), readBytes(r));
+  }
+
+  private static HandleIndex.Move readHandleMove(CborReader r) {
+    requireArray(r, 2, "handle move");
+    return new HandleIndex.Move(readBytes(r), r.readUInt());
+  }
+
+  private static void writeGovState(CborWriter w, GovState gov) {
+    w.writeArrayHeader(2);
+    w.writeMapHeader(gov.tabledProposals().size());
+    gov.tabledProposals().forEach((id, proposal) -> {
+      writeGovActionId(w, id);
+      writeProposal(w, proposal);
+    });
+    w.writeMapHeader(gov.votes().size());
+    gov.votes().forEach((id, byVoter) -> {
+      writeGovActionId(w, id);
+      w.writeMapHeader(byVoter.size());
+      byVoter.forEach((voter, vote) -> {
+        writeVoter(w, voter);
+        w.writeText(vote.name());
+      });
+    });
+  }
+
+  private static GovState readGovState(CborReader r) {
+    requireArray(r, 2, "gov state");
+    Map<Governance.GovActionId, Governance.ProposalProcedure> tabled = new LinkedHashMap<>();
+    readMap(r, "gov tabled proposals", () -> tabled.put(readGovActionId(r), readProposal(r)));
+    Map<Governance.GovActionId, Map<Governance.Voter, Governance.Vote>> votes =
+        new LinkedHashMap<>();
+    readMap(
+        r,
+        "gov votes",
+        () -> {
+          Governance.GovActionId id = readGovActionId(r);
+          Map<Governance.Voter, Governance.Vote> perVoter = new LinkedHashMap<>();
+          readMap(
+              r,
+              "gov votes per voter",
+              () -> perVoter.put(readVoter(r), Governance.Vote.valueOf(r.readTextString())));
+          votes.put(id, perVoter);
+        });
+    return GovState.seeded(tabled, votes);
+  }
+
+  private static void writeProposal(CborWriter w, Governance.ProposalProcedure proposal) {
+    w.writeArrayHeader(4).writeUInt(proposal.deposit()).writeBytes(proposal.rewardAccount());
+    writeGovAction(w, proposal.action());
+    writeOptionalAnchor(w, proposal.anchor());
+  }
+
+  private static Governance.ProposalProcedure readProposal(CborReader r) {
+    requireArray(r, 4, "gov proposal");
+    return new Governance.ProposalProcedure(
+        r.readUInt(), readBytes(r), readGovAction(r), readOptionalAnchor(r));
+  }
+
+  private static void writeGovAction(CborWriter w, Governance.GovAction action) {
+    switch (action) {
+      case Governance.GovAction.ParameterChange a -> {
+        w.writeArrayHeader(4).writeUInt(0);
+        writeOptionalGovActionId(w, a.prevActionId());
+        w.writeBytes(a.protocolParamUpdate());
+        writeOptionalBytes(w, a.guardrailScriptHash());
+      }
+      case Governance.GovAction.HardForkInitiation a -> {
+        w.writeArrayHeader(4).writeUInt(1);
+        writeOptionalGovActionId(w, a.prevActionId());
+        w.writeUInt(a.protocolVersion().major()).writeUInt(a.protocolVersion().minor());
+      }
+      case Governance.GovAction.TreasuryWithdrawals a -> {
+        w.writeArrayHeader(5).writeUInt(2);
+        writeBytesList(w, a.rewardAccounts());
+        w.writeArrayHeader(a.coins().size());
+        a.coins().forEach(w::writeUInt);
+        w.writeUInt(a.totalWithdrawal());
+        writeOptionalBytes(w, a.guardrailScriptHash());
+      }
+      case Governance.GovAction.NoConfidence a -> {
+        w.writeArrayHeader(2).writeUInt(3);
+        writeOptionalGovActionId(w, a.prevActionId());
+      }
+      case Governance.GovAction.UpdateCommittee a -> {
+        w.writeArrayHeader(5).writeUInt(4);
+        writeOptionalGovActionId(w, a.prevActionId());
+        w.writeArrayHeader(a.removed().size());
+        a.removed().forEach(c -> writeCredential(w, c));
+        w.writeArrayHeader(a.added().size());
+        a.added().forEach(m -> {
+          w.writeArrayHeader(2);
+          writeCredential(w, m.coldCredential());
+          w.writeUInt(m.epoch());
+        });
+        w.writeArrayHeader(2)
+            .writeInteger(a.quorum().numerator())
+            .writeInteger(a.quorum().denominator());
+      }
+      case Governance.GovAction.NewConstitution a -> {
+        w.writeArrayHeader(4).writeUInt(5);
+        writeOptionalGovActionId(w, a.prevActionId());
+        writeOptionalBytes(w, a.scriptHash());
+        writeOptionalAnchor(w, a.anchor());
+      }
+      case Governance.GovAction.InfoAction ignored -> w.writeArrayHeader(1).writeUInt(6);
+    }
+  }
+
+  private static Governance.GovAction readGovAction(CborReader r) {
+    long n = r.readArrayHeader();
+    long tag = r.readUInt();
+    return switch ((int) tag) {
+      case 0 -> {
+        requireCount(n, 4, "parameter change");
+        yield new Governance.GovAction.ParameterChange(
+            readOptionalGovActionId(r), readBytes(r), readOptionalBytes(r));
+      }
+      case 1 -> {
+        requireCount(n, 4, "hard fork initiation");
+        yield new Governance.GovAction.HardForkInitiation(
+            readOptionalGovActionId(r),
+            new Governance.ProtocolVersion(r.readUInt(), r.readUInt()));
+      }
+      case 2 -> {
+        requireCount(n, 5, "treasury withdrawals");
+        List<byte[]> rewards = readBytesList(r);
+        List<Long> coins = new ArrayList<>();
+        readArray(r, "treasury withdrawal coins", () -> coins.add(r.readUInt()));
+        yield new Governance.GovAction.TreasuryWithdrawals(
+            rewards, coins, r.readUInt(), readOptionalBytes(r));
+      }
+      case 3 -> {
+        requireCount(n, 2, "no confidence");
+        yield new Governance.GovAction.NoConfidence(readOptionalGovActionId(r));
+      }
+      case 4 -> {
+        requireCount(n, 5, "update committee");
+        Optional<Governance.GovActionId> prev = readOptionalGovActionId(r);
+        List<Credential> removed = new ArrayList<>();
+        readArray(r, "removed committee credentials", () -> removed.add(readCredential(r)));
+        List<Governance.CommitteeMember> added = new ArrayList<>();
+        readArray(
+            r,
+            "added committee credentials",
+            () -> {
+              requireArray(r, 2, "committee member");
+              added.add(new Governance.CommitteeMember(readCredential(r), r.readUInt()));
+            });
+        requireArray(r, 2, "committee quorum");
+        yield new Governance.GovAction.UpdateCommittee(
+            prev,
+            removed,
+            added,
+            new Governance.UnitInterval(r.readBigInteger(), r.readBigInteger()));
+      }
+      case 5 -> {
+        requireCount(n, 4, "new constitution");
+        yield new Governance.GovAction.NewConstitution(
+            readOptionalGovActionId(r), readOptionalBytes(r), readOptionalAnchor(r));
+      }
+      case 6 -> {
+        requireCount(n, 1, "info action");
+        yield new Governance.GovAction.InfoAction();
+      }
+      default -> throw new IllegalStateException("unsupported governance action tag " + tag);
+    };
+  }
+
+  private static void writeStringAnchorMap(CborWriter w, Map<String, Cert.Anchor> anchors) {
+    w.writeMapHeader(anchors.size());
+    anchors.forEach((id, anchor) -> w.writeText(id).writeEncoded(encodeAnchor(anchor)));
+  }
+
+  private static Map<String, Cert.Anchor> readStringAnchorMap(CborReader r, String what) {
+    Map<String, Cert.Anchor> anchors = new LinkedHashMap<>();
+    readMap(r, what, () -> anchors.put(r.readTextString(), readAnchor(r)));
+    return anchors;
+  }
+
+  private static void writeCredential(CborWriter w, Credential credential) {
+    w.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hash());
+  }
+
+  private static Credential readCredential(CborReader r) {
+    requireArray(r, 2, "credential");
+    return new Credential(r.readBool(), readBytes(r));
+  }
+
+  private static void writeGovActionId(CborWriter w, Governance.GovActionId id) {
+    w.writeArrayHeader(2).writeBytes(id.txId()).writeUInt(id.index());
+  }
+
+  private static Governance.GovActionId readGovActionId(CborReader r) {
+    requireArray(r, 2, "gov action id");
+    return new Governance.GovActionId(readBytes(r), Math.toIntExact(r.readUInt()));
+  }
+
+  private static void writeVoter(CborWriter w, Governance.Voter voter) {
+    w.writeArrayHeader(2).writeText(voter.role().name()).writeBytes(voter.hash());
+  }
+
+  private static Governance.Voter readVoter(CborReader r) {
+    requireArray(r, 2, "voter");
+    return new Governance.Voter(Governance.Role.valueOf(r.readTextString()), readBytes(r));
+  }
+
+  private static void writeOptionalGovActionId(
+      CborWriter w, Optional<Governance.GovActionId> id) {
+    if (id.isEmpty()) {
+      w.writeNull();
+    } else {
+      writeGovActionId(w, id.get());
+    }
+  }
+
+  private static Optional<Governance.GovActionId> readOptionalGovActionId(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return Optional.empty();
+    }
+    return Optional.of(readGovActionId(r));
+  }
+
+  private static void writeAsset(CborWriter w, Optional<AssetId> asset) {
+    if (asset.isEmpty()) {
+      w.writeNull();
+    } else {
+      w.writeArrayHeader(2).writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+    }
+  }
+
+  private static Optional<AssetId> readAsset(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return Optional.empty();
+    }
+    requireArray(r, 2, "asset");
+    return Optional.of(new AssetId(readBytes(r), readBytes(r)));
+  }
+
+  private static void writeOptionalAnchor(CborWriter w, Optional<Cert.Anchor> anchor) {
+    if (anchor.isEmpty()) {
+      w.writeNull();
+    } else {
+      w.writeEncoded(encodeAnchor(anchor.get()));
+    }
+  }
+
+  private static Optional<Cert.Anchor> readOptionalAnchor(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return Optional.empty();
+    }
+    return Optional.of(readAnchor(r));
+  }
+
+  private static void writeOptionalBytes(CborWriter w, Optional<byte[]> bytes) {
+    if (bytes.isEmpty()) {
+      w.writeNull();
+    } else {
+      w.writeBytes(bytes.get());
+    }
+  }
+
+  private static Optional<byte[]> readOptionalBytes(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return Optional.empty();
+    }
+    return Optional.of(readBytes(r));
+  }
+
+  private static void writeOptionalUInt(CborWriter w, Optional<Long> value) {
+    if (value.isEmpty()) {
+      w.writeNull();
+    } else {
+      w.writeUInt(value.get());
+    }
+  }
+
+  private static Optional<Long> readOptionalUInt(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return Optional.empty();
+    }
+    return Optional.of(r.readUInt());
+  }
+
+  private static void writePoint(CborWriter w, IndexPoint point) {
+    if (point == null) {
+      w.writeNull();
+    } else {
+      w.writeArrayHeader(2).writeUInt(point.slot()).writeBytes(point.hash());
+    }
+  }
+
+  private static IndexPoint readPoint(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return null;
+    }
+    requireArray(r, 2, "index point");
+    return new IndexPoint(r.readUInt(), readBytes(r));
+  }
+
+  private static void writeBytesList(CborWriter w, List<byte[]> values) {
+    w.writeArrayHeader(values.size());
+    values.forEach(w::writeBytes);
+  }
+
+  private static List<byte[]> readBytesList(CborReader r) {
+    List<byte[]> values = new ArrayList<>();
+    readArray(r, "byte list", () -> values.add(readBytes(r)));
+    return values;
+  }
+
+  private static byte[] readBytes(CborReader r) {
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static boolean readNullIfPresent(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return true;
+    }
+    return false;
+  }
+
+  private static void readArray(CborReader r, String what, ReaderAction action) {
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      throw new IllegalStateException(what + " must be definite-length");
+    }
+    for (long i = 0; i < n; i++) {
+      action.read();
+    }
+  }
+
+  private static void readMap(CborReader r, String what, ReaderAction action) {
+    long n = r.readMapHeader();
+    if (n < 0) {
+      throw new IllegalStateException(what + " must be definite-length");
+    }
+    for (long i = 0; i < n; i++) {
+      action.read();
+    }
+  }
+
+  private static long requireArray(CborReader r, long expected, String what) {
+    long n = r.readArrayHeader();
+    requireCount(n, expected, what);
+    return n;
+  }
+
+  private static void requireCount(long actual, long expected, String what) {
+    if (actual != expected) {
+      throw new IllegalStateException(
+          what + " expected " + expected + " entries but found " + actual);
+    }
+  }
+
+  private static void requireConsumed(CborReader r) {
+    if (!r.hasRemaining()) {
+      return;
+    }
+    throw new IllegalStateException("trailing data in projection snapshot");
+  }
+
+  private static void requireSameTip(IndexPoint expected, IndexPoint actual, String name) {
+    if (!Objects.equals(expected, actual)) {
+      throw new IllegalArgumentException(
+          "projection " + name + " tip " + actual + " does not match " + expected);
+    }
+  }
+}

@@ -1,0 +1,221 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.backend;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.HandleIndex;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.cnt.AdaHandle;
+import com.zw3rk.bean.index.dex.Dex;
+import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTrade;
+import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.dex.PoolState;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+final class ProjectionBundleStoreTest {
+
+  @TempDir Path tmp;
+
+  @Test
+  void writesAndReadsProjectionBundle() throws Exception {
+    ProjectionBundleStore.Bundle bundle = bundle();
+    Path projections = tmp.resolve("projections");
+
+    List<ProjectionSnapshot> snapshots = ProjectionBundleStore.writeBundle(projections, bundle);
+    ProjectionBundleStore.Bundle restored = ProjectionBundleStore.readBundle(projections, snapshots);
+
+    assertEquals(4, snapshots.size());
+    assertTrue(snapshots.stream().allMatch(s -> s.version() == ProjectionBundleStore.FORMAT_VERSION));
+    assertEquals(bundle.tip(), restored.tip());
+    assertArrayEquals(
+        Fixtures.baseAddress(0x01, 0x02),
+        restored.handles().history().get("cardano").get(0).address());
+    assertEquals(
+        BigInteger.valueOf(1_000_000L),
+        restored.dexPools().latest().get("MINSWAP_V1:p").reserveA());
+    assertEquals(
+        BigInteger.valueOf(100),
+        restored.dexTrades().byPair().get("ada|token").adaVolume());
+    assertEquals(1, restored.dexTrades().recent().get("ada|token").size());
+    assertArrayEquals(Fixtures.hash32(0x0C), restored.ledger().pools().get(poolHex()));
+    assertEquals(Optional.of(300L), restored.ledger().poolParams().get(poolHex()).retiredEpoch());
+    assertEquals(1, restored.ledger().gov().tabledCount());
+    assertEquals(1, restored.ledger().gov().votes().size());
+  }
+
+  @Test
+  void writesDeterministicFilesForIdenticalProjectionState() throws Exception {
+    ProjectionBundleStore.Bundle bundle = bundle();
+    Path left = tmp.resolve("left");
+    Path right = tmp.resolve("right");
+
+    List<ProjectionSnapshot> leftSnapshots = ProjectionBundleStore.writeBundle(left, bundle);
+    List<ProjectionSnapshot> rightSnapshots = ProjectionBundleStore.writeBundle(right, bundle);
+
+    assertEquals(
+        leftSnapshots.stream().map(ProjectionSnapshot::contentHash).toList(),
+        rightSnapshots.stream().map(ProjectionSnapshot::contentHash).toList());
+    for (ProjectionSnapshot snapshot : leftSnapshots) {
+      assertArrayEquals(
+          Files.readAllBytes(left.resolve(snapshot.path())),
+          Files.readAllBytes(right.resolve(snapshot.path())));
+    }
+  }
+
+  @Test
+  void rejectsUnsupportedProjectionFormatVersion() throws Exception {
+    Path file = tmp.resolve("handle.cbor");
+    IndexPoint tip = tip();
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(5)
+        .writeText("bean-index-projection")
+        .writeUInt(ProjectionBundleStore.FORMAT_VERSION + 1)
+        .writeText(ProjectionBundleStore.HANDLE)
+        .writeArrayHeader(2)
+        .writeUInt(tip.slot())
+        .writeBytes(tip.hash())
+        .writeArrayHeader(3)
+        .writeArrayHeader(0)
+        .writeArrayHeader(2)
+        .writeUInt(tip.slot())
+        .writeBytes(tip.hash())
+        .writeMapHeader(0);
+    Files.write(file, w.toByteArray());
+
+    assertThrows(IllegalStateException.class, () -> ProjectionBundleStore.readHandle(file));
+  }
+
+  private static ProjectionBundleStore.Bundle bundle() {
+    IndexPoint tip = tip();
+    HandleIndex.Snapshot handles =
+        new HandleIndex.Snapshot(
+            List.of(AdaHandle.mainnetPolicy()),
+            tip,
+            Map.of(
+                "cardano",
+                List.of(new HandleIndex.Move(Fixtures.baseAddress(0x01, 0x02), tip.slot()))));
+    PoolState pool = poolState(tip);
+    DexPoolTracker.Snapshot dexPools =
+        new DexPoolTracker.Snapshot(tip, Map.of(pool.key(), pool));
+    DexTrade trade =
+        new DexTrade(
+            Dex.MINSWAP_V1,
+            "p",
+            Optional.empty(),
+            BigInteger.valueOf(100),
+            Optional.of(asset()),
+            BigInteger.valueOf(10),
+            tip.slot(),
+            1,
+            "tx");
+    DexTradeTracker.Snapshot dexTrades =
+        new DexTradeTracker.Snapshot(
+            tip,
+            Map.of(pool.key(), pool),
+            Map.of("ada|token", new DexTradeTracker.PairVolume(BigInteger.valueOf(100), 1)),
+            Map.of("ada|token", List.of(trade)));
+    return new ProjectionBundleStore.Bundle(handles, dexPools, dexTrades, ledger(tip));
+  }
+
+  private static LedgerProjection.Snapshot ledger(IndexPoint tip) {
+    byte[] poolId = Fixtures.hash28(0x0B);
+    Credential staker = Credential.keyHash(Fixtures.hash28(0x0E));
+    Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
+    Cert.Anchor anchor = new Cert.Anchor("https://anchor.example/doc", Fixtures.hash32(0x21));
+    Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
+    Governance.Voter voter =
+        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    GovState gov =
+        GovState.seeded(
+            Map.of(
+                actionId,
+                new Governance.ProposalProcedure(
+                    1_000_000L,
+                    Fixtures.bytes(29, 0xE0),
+                    new Governance.GovAction.InfoAction(),
+                    Optional.of(anchor))),
+            Map.of(actionId, Map.of(voter, Governance.Vote.YES)));
+    return new LedgerProjection.Snapshot(
+        tip,
+        Map.of(poolHex(), Fixtures.hash32(0x0C)),
+        Map.of(poolHex(), new Cert.PoolRegister.MetadataRef("https://pool.example", Fixtures.hash32(0x0F))),
+        Map.of(
+            poolHex(),
+            new LedgerProjection.PoolParams(
+                1_000_000L,
+                340L,
+                0.03,
+                Fixtures.bytes(29, 0x44),
+                List.of(Fixtures.hash28(0x77)),
+                List.of("relay.example"),
+                Optional.of(300L))),
+        Map.of(staker, poolId),
+        java.util.Set.of(drep),
+        Map.of(drep, anchor),
+        Map.of("proposal", anchor),
+        Map.of("constitution", anchor),
+        Map.of("vote", anchor),
+        gov);
+  }
+
+  private static PoolState poolState(IndexPoint tip) {
+    return new PoolState(
+        Dex.MINSWAP_V1,
+        "p",
+        Optional.empty(),
+        BigInteger.valueOf(1_000_000L),
+        Optional.of(asset()),
+        BigInteger.valueOf(10_000L),
+        997,
+        1000,
+        tip.slot(),
+        1,
+        "tx");
+  }
+
+  private static AssetId asset() {
+    return new AssetId(Fixtures.hash28(0xAA), "TOKEN".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  private static IndexPoint tip() {
+    return Fixtures.point(100, 0xA1);
+  }
+
+  private static String poolHex() {
+    return java.util.HexFormat.of().formatHex(Fixtures.hash28(0x0B));
+  }
+}
