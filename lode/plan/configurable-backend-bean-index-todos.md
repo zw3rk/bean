@@ -13,8 +13,8 @@ Date: 2026-06-25
 - [x] Add `IndexBackend`, `BackendFactory`, and backend capability metadata.
 - [ ] Add snapshot backend factory.
 - [ ] Add LSM backend factory.
-- [ ] Add `LayeredLsmIndex` for read-only LSM base plus rollback-aware live overlay.
-- [ ] Add `CompositeBlockStore` for settled ImmutableDB plus volatile live blocks.
+- [x] Add `LayeredLsmIndex` for read-only LSM base plus rollback-aware live overlay.
+- [x] Add `CompositeBlockStore` for settled ImmutableDB plus volatile live blocks.
 - [ ] Wire `--backend=snapshot|lsm`, `--build`, `--lsm-dir`, and compatibility aliases.
 
 ## Shared Projections
