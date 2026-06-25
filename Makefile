@@ -268,7 +268,7 @@ sentry-fly-status: ## ✈  Show the fleet's machines + regions
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly status'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
-SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent
+SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent sentry-validator
 SENTRY_DIST  ?= build/sentry-dist
 sentry-dist: ## 📦 Build deployable distributions (installDist) for all sentry apps → $(SENTRY_DIST)
 	$(GRADLE) $(foreach a,$(SENTRY_APPS),:$(a):installDist)
