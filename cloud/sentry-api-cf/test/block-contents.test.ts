@@ -11,6 +11,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decodeBlockContents, decodeTxDetail } from "../src/block-contents.ts";
+import { blake2b } from "../src/blake2b.ts";
+import { toHex } from "../src/bech32.ts";
 
 // ── a tiny DEFINITE-length CBOR encoder, only for building test blocks ─────────────────────────────
 const U = (n: number): number[] => {
@@ -221,6 +223,19 @@ test("decodeTxDetail reads redeemer target index + data Constr action (#72)", ()
   assert.deepEqual(d.reds, [{ purpose: 0, index: 1, action: 2, mem: 7, cpu: 9 }]);
 });
 
+test("decodeTxDetail computes witness script type/size/blake2b-224 hash (#72c)", () => {
+  const ws = witnessSet({ native: 1, plutusV2: 1 });
+  const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
+  const d = decodeTxDetail(new Uint8Array(tag24(block(1, arr(tx), arr(ws)))), 0);
+  assert.equal(d.scripts.length, 2);
+  const pv2 = d.scripts.find((s) => s.type === "plutus_v2");
+  assert.equal(pv2.size, 4); // plutusScript() = bstr(4) → 4-byte body
+  assert.equal(pv2.hash, toHex(blake2b(new Uint8Array([0x02, 0x11, 0x11, 0x11, 0x11]), 28))); // lang ‖ body
+  const nat = d.scripts.find((s) => s.type === "native");
+  assert.equal(nat.size, 5); // nativeScript() = [0x82,0x00,0x42,0x11,0x11]
+  assert.match(nat.hash, /^[0-9a-f]{56}$/);
+});
+
 test("decodeTxDetail decodes the actual tokens in an output value (#72)", () => {
   // output value = [coin, { policy => { asset: 5, asset: 7 } }] → 2 real token entries.
   const txOutMA = arr(bstr(2), arr(U(1_000_000), map([bstr(4), map([bname("BEAN"), U(5)], [bname("BEAN2"), U(7)])])));
@@ -251,6 +266,7 @@ test("decodeTxDetail on real mainnet block 13,593,799 — a script tx's flows + 
   assert.ok(d.outs.every((o) => o.addr.startsWith("addr1") && o.coin > 0), JSON.stringify(d.outs));
   assert.equal(d.reds.length, 4);
   assert.ok(d.reds.every((rd) => rd.cpu > 0 && rd.mem > 0), JSON.stringify(d.reds));
+  assert.ok(d.scripts.length >= 1 && /^[0-9a-f]{56}$/.test(d.scripts[0].hash), JSON.stringify(d.scripts));
 });
 
 test("decodeBlockContents throws on truncated input (the caller reports not-decodable)", () => {

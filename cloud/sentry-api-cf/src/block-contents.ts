@@ -14,6 +14,7 @@
 // Cardano sets are CBOR-tagged 258 (an array wrapped in tag 258) — handled in arrayLen()/countAndSkip().
 
 import { encodeAddress, assetName, toHex } from "./bech32.ts";
+import { blake2b } from "./blake2b.ts";
 
 /** A bounded CBOR reader (definite + indefinite lengths). Throws on truncation / reserved ai 28-30. */
 class Reader {
@@ -318,6 +319,29 @@ class Reader {
     }
     return reds;
   }
+
+  /** Read one CBOR item, returning its raw encoded bytes (to hash a native script in place). */
+  rawItem(): Uint8Array {
+    const start = this.p;
+    this.skip();
+    return this.b.subarray(start, this.p);
+  }
+
+  /** Witness scripts of one language → [{type, size, hash}]. The hash is the script's on-chain identity:
+   *  blake2b-224(language_byte ‖ script). Native (key 1, lang 0x00) hashes its raw CBOR; Plutus v1/v2/v3
+   *  (keys 3/6/7, lang 0x01/02/03) hash the byte-string body. */
+  readScripts(type: string, langByte: number): { type: string; size: number; hash: string }[] {
+    const out: { type: string; size: number; hash: string }[] = [];
+    this.eachCollection(() => {
+      const body = langByte === 0x00 ? this.rawItem() : this.bytes(); // always consume the script
+      if (out.length >= 10) return; // cap the surfaced list (bound the response)
+      const tagged = new Uint8Array(body.length + 1);
+      tagged[0] = langByte;
+      tagged.set(body, 1);
+      out.push({ type, size: body.length, hash: toHex(blake2b(tagged, 28)) });
+    });
+    return out;
+  }
 }
 
 /** One transaction's shape — the counts we show without decoding addresses/values. */
@@ -432,6 +456,7 @@ export interface TxDetail {
   outs: { addr: string; coin: number; tokens: Token[] }[]; // recipient (bech32), lovelace, native tokens
   mint: Token[]; // minted (+) / burned (−) native assets (the tx body's mint field, key 9)
   reds: { purpose: number; index: number; action: number; mem: number; cpu: number }[]; // redeemers: purpose tag (0 spend/1 mint/2 cert/3 reward/4 vote/5 propose), target index, data Constr action, ex-units
+  scripts: { type: string; size: number; hash: string }[]; // witness scripts: type (native/plutus_v1/2/3), size, blake2b-224 hash (on-chain id)
 }
 
 /**
@@ -474,6 +499,7 @@ export function decodeTxDetail(bytes: Uint8Array, txIndex: number): TxDetail {
 
   // transaction_witness_sets: read witness[txIndex]'s redeemers (key 5), skip the rest. Best-effort.
   let reds: TxDetail["reds"] = [];
+  const scripts: TxDetail["scripts"] = [];
   try {
     let wi = 0;
     r.eachCollection(() => {
@@ -481,6 +507,10 @@ export function decodeTxDetail(bytes: Uint8Array, txIndex: number): TxDetail {
         r.eachCollection(() => {
           const key = r.head().val;
           if (key === 5) reds = r.readRedeemers();
+          else if (key === 1) scripts.push(...r.readScripts("native", 0x00));
+          else if (key === 3) scripts.push(...r.readScripts("plutus_v1", 0x01));
+          else if (key === 6) scripts.push(...r.readScripts("plutus_v2", 0x02));
+          else if (key === 7) scripts.push(...r.readScripts("plutus_v3", 0x03));
           else r.skip();
         });
       } else {
@@ -489,8 +519,8 @@ export function decodeTxDetail(bytes: Uint8Array, txIndex: number): TxDetail {
       wi++;
     });
   } catch {
-    /* redeemers are a best-effort enrichment — the in/out flow stays valid */
+    /* redeemers/scripts are a best-effort enrichment — the in/out flow stays valid */
   }
 
-  return { index: txIndex, ins, outs, mint, reds };
+  return { index: txIndex, ins, outs, mint, reds, scripts };
 }

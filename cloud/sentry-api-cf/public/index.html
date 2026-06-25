@@ -408,11 +408,18 @@
         const reds = (d.reds || []).map((r) =>
           `<div class="dr"><span class="da">⚙ ${PURPOSE[r.purpose] || ("tag " + r.purpose)} #${r.index}${r.action >= 0 ? ` · action ${r.action}` : ""}</span><span class="dv">${(r.mem / 1e6).toFixed(2)}M mem · ${(r.cpu / 1e9).toFixed(2)}B cpu</span></div>`).join("");
         const ins = (d.ins || []).map((r) => `<div class="dr"><span class="da hash">${r}</span></div>`).join("");
+        const scriptLabel = (s) => {
+          const known = window.__scriptRegistry && window.__scriptRegistry[s.hash]; // #73 registry lookup
+          return `${s.type}${known ? ` <span class="tk">${known}</span>` : ""} <span class="hash">${s.hash.slice(0, 12)}…${s.hash.slice(-6)}</span>`;
+        };
+        const scripts = (d.scripts || []).map((s) =>
+          `<div class="dr"><span class="da">${scriptLabel(s)}</span><span class="dv">${s.size} B</span></div>`).join("");
         return (outs ? `<div class="ds"><div class="dl">outputs — recipient → value (+ tokens)</div>${outs}</div>` : "") +
           (mint ? `<div class="ds"><div class="dl">mint / burn</div>${mint}</div>` : "") +
           (reds ? `<div class="ds"><div class="dl">redeemers — purpose #target · action + exec budget</div>${reds}</div>` : "") +
+          (scripts ? `<div class="ds"><div class="dl">scripts — type · hash (on-chain id) · size</div>${scripts}</div>` : "") +
           (ins ? `<div class="ds"><div class="dl">inputs — refs only (amounts live in the spent UTxOs)</div>${ins}</div>` : "") +
-          (!outs && !mint && !ins && !reds ? `<div class="l">no decodable detail</div>` : "");
+          (!outs && !mint && !ins && !reds && !scripts ? `<div class="l">no decodable detail</div>` : "");
       }
       function wireTxExpand(container, hash) {
         container.querySelectorAll(".bd-txrow").forEach((row) => {
