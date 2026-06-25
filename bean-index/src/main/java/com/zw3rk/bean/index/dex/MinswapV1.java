@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.util.Arrays;
@@ -29,9 +31,9 @@ import java.util.Optional;
  * name under the LP policy). Reserves are the assetA/assetB quantities in the pool UTxO value; the
  * fee is a fixed protocol constant 0.3% (= 3/1000). See {@code lode/research/dex/minswap.md}.
  *
- * <p>Order identification is deferred to the swap decoder (P2.T2.1): the SDK exposes V1 orders only
- * by a bech32 address (no hex hash), so {@link #isOrderAddress} is conservatively {@code false}
- * here rather than guessing.
+ * <p>Orders are posted to one payment script, but live outputs can carry different staking parts, so
+ * identification matches only the payment credential decoded from the documented mainnet order
+ * address.
  */
 public final class MinswapV1 implements DexDef {
 
@@ -41,6 +43,12 @@ public final class MinswapV1 implements DexDef {
       HexFormat.of().parseHex("e4214b7cce62ac6fbba385d164df48e157eae5863521b4b67ca71d86");
   static final byte[] FACTORY_POLICY =
       HexFormat.of().parseHex("13aa2accf2e1561723aa26871e071fdf32c867cff7e7d50ad470d62f");
+  static final String ORDER_CRED_HEX =
+      CardanoAddress.paymentCredentialHex(
+              Bech32.decode(
+                      "addr1zxn9efv2f6w82hagxqtn62ju4m293tqvw0uhmdl64ch8uw6j2c79gy9l76sdg0xwhd7r0c0kna0tycz4y5s6mlenh8pq6s3z70")
+                  .data())
+          .orElseThrow();
   public static final int FEE_NUMERATOR = 3;
   public static final int FEE_DENOMINATOR = 1000;
 
@@ -62,7 +70,7 @@ public final class MinswapV1 implements DexDef {
 
   @Override
   public boolean isOrderAddress(byte[] address) {
-    return false; // V1 order address has no hex hash in the SDK; resolved in the swap decoder (P2)
+    return CardanoAddress.paymentCredentialHex(address).map(ORDER_CRED_HEX::equals).orElse(false);
   }
 
   @Override

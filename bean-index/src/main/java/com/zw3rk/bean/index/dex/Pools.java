@@ -30,9 +30,9 @@ public final class Pools {
   private Pools() {}
 
   /**
-   * The latest {@link PoolState} per pool id produced in {@code block} — valid transactions only,
-   * the last pool output (in block order) winning for a given pool. The single place a block's pool
-   * UTxOs are recognised + decoded, so the trackers stay in lock-step.
+   * The latest {@link PoolState} per DEX-local pool key produced in {@code block} — valid
+   * transactions only, the last pool output (in block order) winning for a given pool. The single
+   * place a block's pool UTxOs are recognised + decoded, so the trackers stay in lock-step.
    */
   public static Map<String, PoolState> latestPerPool(IngestBlock block, DexRegistry registry) {
     Map<String, PoolState> out = new LinkedHashMap<>();
@@ -49,7 +49,7 @@ public final class Pools {
         registry
             .poolDexOf(value)
             .flatMap(d -> d.decodePool(value, o.value().coin(), inline, slot, blockNo, txId))
-            .ifPresent(ps -> out.put(ps.poolId(), ps));
+            .ifPresent(ps -> out.put(ps.key(), ps));
       }
     }
     return out;

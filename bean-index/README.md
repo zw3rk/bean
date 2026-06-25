@@ -18,10 +18,13 @@ and a historical `$handle`→address index.
 It is a leaf module — dependencies flow downward only (`cbor`, `crypto`, `ledger-conway`,
 `plutus-uplc`, `storage`, `network-protocols`); the node never depends on it.
 
-> **Conway-only.** bean-index decodes **Conway** blocks; pre-Conway blocks (Byron … Babbage) are
-> skipped on every ingest path (`ImmutableDbBackfill.conway()` and the live `N2nBlockSource` both drop
-> non-Conway), and a spend of an output created before the index's origin is a no-op. This is the
-> single most important fact for choosing how to **bootstrap** it — see below.
+> **Serving is Conway-only.** The long-running bean-index service decodes **Conway** blocks;
+> pre-Conway blocks (Byron … Babbage) are skipped on the normal serving ingest paths
+> (`ImmutableDbBackfill.conway()` and the live `N2nBlockSource` both drop non-Conway), and a spend
+> of an output created before the index's origin is a no-op. This is the single most important fact
+> for choosing how to **bootstrap** the service — see below. The offline CNT/DEX exporter is the
+> exception: `:bean-index:cntDexExport` uses `MultiEraBlockDecoder.allEras()` for a settled
+> ImmutableDB replay so mainnet CNT supply and DEX history can include Mary-and-later blocks.
 
 ## Bootstrapping: snapshot vs from-genesis
 
@@ -63,7 +66,7 @@ Folds every **Conway** block from the start of the Conway era, with real provena
 |---|---|
 | Current UTxO / address / asset state, fast (the common case) | **snapshot** — the only route to a *complete* UTxO with pre-Conway history |
 | Deep Conway-era history + provenance (governance, `created_at`, anchor archive from Conway genesis) | **from-genesis** — governance is fully covered; the UTxO/pool/supply views miss pre-Conway origins |
-| Both complete UTxO **and** complete history | **snapshot** + seed the projections from the snapshot's ledger state *(follow-up)* — bean-index is Conway-only by design, so a multi-era from-genesis fold is not an option |
+| Both complete UTxO **and** complete history | **snapshot** + seed the projections from the snapshot's ledger state *(follow-up)* — the serving index is Conway-only by design; use `cntDexExport` for the separate settled multi-era CNT/DEX export |
 
 ## Run
 
@@ -75,6 +78,10 @@ nix develop -c gradle :bean-index:indexServe \
 # From-genesis over a co-located settled store (Conway-only fold), then follow:
 nix develop -c gradle :bean-index:indexServe \
   -PindexArgs="--immutabledb=db/preview/db/immutable --relay-host=<relay>"
+
+# Offline settled-chain CNT/DEX export (multi-era replay, writes ClickHouse JSONEachRow files):
+nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --out-dir=sentry-cnt-dex"
 ```
 
 Key flags (`BeanIndexMain`): `--snapshot=<dir>`, `--network=preview|preprod|mainnet`,

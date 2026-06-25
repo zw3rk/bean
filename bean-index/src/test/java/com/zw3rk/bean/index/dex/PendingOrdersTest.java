@@ -44,6 +44,14 @@ final class PendingOrdersTest {
   }
 
   @Test
+  void shapesAFilledStreamEvent() {
+    String e = PendingOrders.eventJson("preview", order("tx1", 0, 5_000_000L), "filled");
+    assertTrue(e.contains("\"network\":\"preview\""));
+    assertTrue(e.contains("\"status\":\"filled\""));
+    assertTrue(e.contains("\"tx_id\":\"tx1\""));
+  }
+
+  @Test
   void reconcilesFilledVsOpenByConsumedOutput() {
     PendingDexOrder o1 = order("tx1", 0, 1_000_000L); // key tx1#0 — consumed by a batcher
     PendingDexOrder o2 = order("tx2", 1, 2_000_000L); // key tx2#1 — still open

@@ -66,6 +66,36 @@ final class DexPoolTrackerTest {
         List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
   }
 
+  private static IngestBlock v1AndV2CollisionBlock() {
+    byte[] poolId = "p".getBytes(UTF_8);
+    Transaction.Output v1 =
+        Fixtures.assetOut(
+            Fixtures.baseAddress(0x09, 0x09),
+            1_000_000L,
+            new MultiAsset(
+                Map.of(
+                    new AssetId(MinswapV1.POOL_NFT_POLICY, poolId),
+                    BigInteger.ONE,
+                    new AssetId(TOKEN, "X".getBytes(UTF_8)),
+                    BigInteger.valueOf(100))));
+    Transaction.Output v2 =
+        Fixtures.assetOut(
+            Fixtures.baseAddress(0x08, 0x08),
+            2_000_000L,
+            new MultiAsset(
+                Map.of(
+                    new AssetId(MinswapV2.AUTHEN_POLICY, MinswapV2.MSP),
+                    BigInteger.ONE,
+                    new AssetId(MinswapV2.AUTHEN_POLICY, poolId),
+                    BigInteger.valueOf(500),
+                    new AssetId(TOKEN, "Y".getBytes(UTF_8)),
+                    BigInteger.valueOf(200))));
+    return new IngestBlock(
+        Fixtures.point(100, 0xA1),
+        1,
+        List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(v1, v2)))));
+  }
+
   @Test
   void tracksLatestThenRollsBackToPriorState() {
     DexPoolTracker t = new DexPoolTracker();
@@ -103,6 +133,16 @@ final class DexPoolTrackerTest {
     assertTrue(t.latest(hex("A")).isPresent(), "pool A (block 1) survives");
     assertTrue(t.latest(hex("B")).isEmpty(), "pool B (block 2) is rolled back");
     assertEquals(1, t.poolCount());
+  }
+
+  @Test
+  void poolIdsAreDexLocalSoCrossDexCollisionsDoNotOverwrite() {
+    DexPoolTracker t = new DexPoolTracker();
+    t.apply(v1AndV2CollisionBlock());
+
+    assertEquals(2, t.poolCount(), "same pool_id bytes on two DEXs remain distinct");
+    assertTrue(t.allLatest().stream().anyMatch(p -> p.dex() == Dex.MINSWAP_V1));
+    assertTrue(t.allLatest().stream().anyMatch(p -> p.dex() == Dex.MINSWAP_V2));
   }
 
   @Test

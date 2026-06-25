@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.index.AssetAnalytics;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
@@ -49,15 +50,21 @@ public final class RichHttpServer implements AutoCloseable {
 
   private final QueryIndex index;
   private final EntityApi api;
+  private final DexApi dexApi;
   private HttpServer server;
 
   public RichHttpServer(QueryIndex index) {
-    this(index, null);
+    this(index, null, null);
   }
 
   public RichHttpServer(QueryIndex index, HandleIndex handleIndex) {
+    this(index, handleIndex, null);
+  }
+
+  public RichHttpServer(QueryIndex index, HandleIndex handleIndex, DexApi dexApi) {
     this.index = Objects.requireNonNull(index, "index");
     this.api = new EntityApi(index, handleIndex);
+    this.dexApi = dexApi;
   }
 
   public int start(int port) throws IOException {
@@ -109,9 +116,33 @@ public final class RichHttpServer implements AutoCloseable {
       Optional<Long> atSlot = atSlot(ex);
       respondOrNotFound(
           ex, atSlot.isPresent() ? api.handleAt(name, atSlot.get()) : api.handle(name), "handle");
+    } else if ("/cnt/tokens".equals(path) || "/tokens".equals(path)) {
+      respond(ex, 200, api.tokens(tokenRanking(ex), intQuery(ex, "limit", 50)));
+    } else if ("/dex/pools".equals(path)) {
+      respond(ex, 200, requireDex().pools());
+    } else if (path.startsWith("/dex/pool/")) {
+      respondOrNotFound(ex, requireDex().pool(segment(path, "/dex/pool/")), "pool");
+    } else if ("/dex/pairs".equals(path)) {
+      respond(ex, 200, requireDex().pairs());
+    } else if ("/dex/volume".equals(path)) {
+      respond(ex, 200, requireDex().volumes());
+    } else if (path.startsWith("/dex/trades/")) {
+      respond(ex, 200, requireDex().pairTrades(segment(path, "/dex/trades/")));
+    } else if (path.startsWith("/dex/ohlc/")) {
+      respond(
+          ex,
+          200,
+          requireDex().ohlc(segment(path, "/dex/ohlc/"), longQuery(ex, "interval_slots", 3_600L)));
     } else {
       respond(ex, 404, Json.obj().str("error", "not found").build());
     }
+  }
+
+  private DexApi requireDex() {
+    if (dexApi == null) {
+      throw new IllegalArgumentException("dex API is not enabled");
+    }
+    return dexApi;
   }
 
   /** A path address: bech32 ({@code addr…}/{@code stake…}) or raw hex. */
@@ -140,18 +171,37 @@ public final class RichHttpServer implements AutoCloseable {
 
   /** The {@code at_slot} query parameter, if present — selects historical handle resolution. */
   private static Optional<Long> atSlot(HttpExchange ex) {
+    return longQuery(ex, "at_slot");
+  }
+
+  private static AssetAnalytics.Ranking tokenRanking(HttpExchange ex) {
+    return queryParam(ex, "ranking")
+        .map(s -> s.trim().toUpperCase().replace('-', '_'))
+        .map(AssetAnalytics.Ranking::valueOf)
+        .orElse(AssetAnalytics.Ranking.TOP_SUPPLY);
+  }
+
+  private static int intQuery(HttpExchange ex, String name, int defaultValue) {
+    return queryParam(ex, name).map(Integer::parseInt).orElse(defaultValue);
+  }
+
+  private static long longQuery(HttpExchange ex, String name, long defaultValue) {
+    return longQuery(ex, name).orElse(defaultValue);
+  }
+
+  private static Optional<Long> longQuery(HttpExchange ex, String name) {
+    return queryParam(ex, name).map(Long::parseLong);
+  }
+
+  private static Optional<String> queryParam(HttpExchange ex, String name) {
     String query = ex.getRequestURI().getQuery();
     if (query == null) {
       return Optional.empty();
     }
     for (String pair : query.split("&")) {
       int eq = pair.indexOf('=');
-      if (eq > 0 && "at_slot".equals(pair.substring(0, eq))) {
-        try {
-          return Optional.of(Long.parseLong(pair.substring(eq + 1)));
-        } catch (NumberFormatException e) {
-          throw new IllegalArgumentException("at_slot must be a number");
-        }
+      if (eq > 0 && name.equals(pair.substring(0, eq))) {
+        return Optional.of(URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8));
       }
     }
     return Optional.empty();

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.dex;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -99,10 +100,32 @@ final class DexRegistryTest {
   }
 
   @Test
+  void identifiesMinswapV1OrderAddressByPaymentCredential() {
+    byte[] cred = HexFormat.of().parseHex(MinswapV1.ORDER_CRED_HEX);
+    byte[] addr = new byte[29];
+    addr[0] = 0x71; // mainnet enterprise script address with the same payment credential
+    System.arraycopy(cred, 0, addr, 1, 28);
+    assertEquals(Dex.MINSWAP_V1, registry.orderDexOf(addr).orElseThrow().dex());
+  }
+
+  @Test
   void nonOrderAddressMatchesNoDex() {
     byte[] addr = new byte[29];
     addr[0] = 0x71;
     addr[1] = 0x42; // a different payment credential
     assertTrue(registry.orderDexOf(addr).isEmpty());
+  }
+
+  @Test
+  void mainnetHasKnownDexDefinitions() {
+    assertFalse(DexRegistry.forNetwork("mainnet").defs().isEmpty());
+    assertTrue(
+        DexRegistry.forNetwork("MAINNET").defs().stream().anyMatch(d -> d.dex() == Dex.MINSWAP_V2));
+  }
+
+  @Test
+  void testnetRegistriesStayEmptyUntilIdentifiersAreResearched() {
+    assertEquals(0, DexRegistry.forNetwork("preview").defs().size());
+    assertEquals(0, DexRegistry.forNetwork("preprod").defs().size());
   }
 }

@@ -50,7 +50,7 @@ public final class DexTradeTracker {
 
   private final DexRegistry registry;
   private final int maxRollbackDepth;
-  private final Map<String, PoolState> prevPool = new HashMap<>(); // poolId -> last seen state
+  private final Map<String, PoolState> prevPool = new HashMap<>(); // DEX:poolId -> last seen state
   private final Map<String, Stats> byPair = new HashMap<>(); // pairKey -> volume + count
   private final Map<String, Deque<DexTrade>> recent = new HashMap<>(); // pairKey -> recent trades
   private final Deque<Undo> undoLog = new ArrayDeque<>();

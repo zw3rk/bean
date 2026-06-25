@@ -41,6 +41,15 @@ public record PoolState(
     long blockNo,
     String txId) {
 
+  /** Internal identity key: pool ids are DEX-local, so state maps must include the DEX. */
+  public String key() {
+    return key(dex, poolId);
+  }
+
+  public static String key(Dex dex, String poolId) {
+    return dex.name() + ":" + poolId;
+  }
+
   /** Raw spot price of A in units of B (reserveB / reserveA), <b>not</b> decimal-adjusted. */
   public double rawPriceBPerA() {
     if (reserveA.signum() == 0) {

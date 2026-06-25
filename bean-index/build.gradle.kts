@@ -61,6 +61,17 @@ tasks.register<JavaExec>("indexServe") {
     }
 }
 
+tasks.register<JavaExec>("cntDexExport") {
+    group = "application"
+    description = "Export settled-chain CNT/DEX ClickHouse JSONEachRow rows."
+    mainClass.set("com.zw3rk.bean.index.CntDexExportMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("cntDexExportArgs")) {
+        args((project.property("cntDexExportArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("indexSoak") {
     group = "verification"
     description = "Oracle cross-check: backfill --immutabledb + diff vs a node's --oracle-utxo dump."

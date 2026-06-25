@@ -46,7 +46,7 @@ public final class DexPoolTracker {
 
   private final DexRegistry registry;
   private final int maxRollbackDepth;
-  private final Map<String, PoolState> latest = new HashMap<>(); // poolId -> newest state
+  private final Map<String, PoolState> latest = new HashMap<>(); // DEX:poolId -> newest state
   private final Deque<Undo> undoLog = new ArrayDeque<>();
   private IndexPoint tip;
 
@@ -86,14 +86,14 @@ public final class DexPoolTracker {
 
     Undo undo = new Undo(tip);
     blockPools.forEach(
-        (poolId, ps) -> {
-          PoolState previous = latest.put(poolId, ps);
+        (poolKey, ps) -> {
+          PoolState previous = latest.put(poolKey, ps);
           undo.add(
               () -> {
                 if (previous == null) {
-                  latest.remove(poolId);
+                  latest.remove(poolKey);
                 } else {
-                  latest.put(poolId, previous);
+                  latest.put(poolKey, previous);
                 }
               });
         });
@@ -131,7 +131,11 @@ public final class DexPoolTracker {
 
   /** The latest known state of {@code poolId}, if any. */
   public Optional<PoolState> latest(String poolId) {
-    return Optional.ofNullable(latest.get(poolId));
+    PoolState exact = latest.get(poolId);
+    if (exact != null) {
+      return Optional.of(exact);
+    }
+    return latest.values().stream().filter(p -> p.poolId().equals(poolId)).findFirst();
   }
 
   /** A snapshot of the latest state of every tracked pool. */

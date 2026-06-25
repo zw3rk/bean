@@ -44,7 +44,7 @@ public final class DexCntEnricher {
 
   private final DexRegistry registry;
   private final Map<String, PoolState> prevPool =
-      new HashMap<>(); // poolId -> last state (for swaps)
+      new HashMap<>(); // DEX:poolId -> last state (for swaps)
 
   public DexCntEnricher() {
     this(DexRegistry.mainnet());

@@ -26,13 +26,21 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,9 +49,12 @@ import org.junit.jupiter.api.Test;
 final class RichHttpServerTest {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final byte[] MINSWAP_V1_POOL_NFT =
+      HEX.parseHex("0be55d262b29f564998ff81efe21bdc0022621c12f15af08d0f2ddb1");
   private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
   private final byte[] addrB = Fixtures.baseAddress(0x03, 0x04);
   private final AssetId bean = Fixtures.asset(0x0A, "BEAN");
+  private final AssetId min = Fixtures.asset(0x0B, "MIN");
   private RichHttpServer server;
   private HttpClient client;
   private String base;
@@ -105,6 +116,56 @@ final class RichHttpServerTest {
 
     String policy = get("/policy/" + HEX.formatHex(bean.policyId())).body();
     assertTrue(policy.contains("\"asset_count\":1"));
+  }
+
+  @Test
+  void cntTokenLeaderboardRoute() throws Exception {
+    HttpResponse<String> r = get("/cnt/tokens?ranking=top_supply&limit=10");
+    assertEquals(200, r.statusCode());
+    assertTrue(r.body().contains(AssetFingerprint.of(bean)), r.body());
+    assertTrue(r.body().contains("\"supply\":7"), r.body());
+
+    String newest = get("/tokens?ranking=newest&limit=10").body();
+    assertTrue(newest.contains(AssetFingerprint.of(bean)), newest);
+  }
+
+  @Test
+  void dexRoutesWhenEnabled() throws Exception {
+    InMemoryIndex idx = new InMemoryIndex();
+    DexPoolTracker pools = new DexPoolTracker();
+    DexTradeTracker trades = new DexTradeTracker();
+    IngestBlock first = poolBlock(100, 0xA1, 1, 0x50, "pool-a", 1_000_000L, 1000);
+    IngestBlock second = poolBlock(200, 0xB2, 2, 0x51, "pool-a", 1_100_000L, 900);
+    idx.apply(first);
+    idx.apply(second);
+    pools.apply(first);
+    pools.apply(second);
+    trades.apply(first);
+    trades.apply(second);
+
+    RichHttpServer s = new RichHttpServer(idx, null, new DexApi(pools, trades));
+    try {
+      String bu = "http://127.0.0.1:" + s.start(0);
+      String poolId = HEX.formatHex("pool-a".getBytes(StandardCharsets.UTF_8));
+      assertTrue(getAt(bu, "/dex/pools").body().contains("\"pool_id\":\"" + poolId + "\""));
+      assertTrue(getAt(bu, "/dex/pool/" + poolId).body().contains("\"reserve_a\":1100000"));
+      assertTrue(getAt(bu, "/dex/pairs").body().contains("\"pool_count\":1"));
+      assertTrue(getAt(bu, "/dex/volume").body().contains("\"trade_count\":1"));
+
+      String pair = trades.pairs().iterator().next();
+      String encodedPair = URLEncoder.encode(pair, StandardCharsets.UTF_8);
+      assertTrue(getAt(bu, "/dex/trades/" + encodedPair).body().contains("\"ada_volume\":100000"));
+      assertTrue(getAt(bu, "/dex/ohlc/" + encodedPair + "?interval_slots=1000").body().contains("\"trades\":1"));
+    } finally {
+      s.close();
+    }
+  }
+
+  @Test
+  void dexRoutesReturnBadRequestWhenNotEnabled() throws Exception {
+    HttpResponse<String> r = get("/dex/pools");
+    assertEquals(400, r.statusCode());
+    assertTrue(r.body().contains("dex API is not enabled"), r.body());
   }
 
   @Test
@@ -222,5 +283,22 @@ final class RichHttpServerTest {
     return client.send(
         HttpRequest.newBuilder(URI.create(base + path)).GET().build(),
         HttpResponse.BodyHandlers.ofString());
+  }
+
+  private IngestBlock poolBlock(
+      long slot, int hashFill, long blockNo, int txid, String poolId, long ada, long reserve) {
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                new AssetId(
+                    MINSWAP_V1_POOL_NFT, poolId.getBytes(StandardCharsets.UTF_8)),
+                BigInteger.ONE,
+                min,
+                BigInteger.valueOf(reserve)));
+    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
   }
 }

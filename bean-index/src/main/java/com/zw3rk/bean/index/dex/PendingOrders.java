@@ -24,10 +24,9 @@ import java.util.Set;
  * The real-time pending-swap overlay's pure logic (ADR-0028 P4.T4.2/T4.3): shape a {@link
  * PendingDexOrder} into a stream event ({@link #eventJson}), and reconcile pending orders against
  * their on-chain fate ({@link #reconcile}) — an order whose output a batcher already consumed is
- * <b>filled</b>, the rest are still open (or will expire). The live pieces — pushing events over
- * the sentry SSE/WebSocket hub, and sourcing the consumed-output set from the index's spend
- * tracking — are gated on the mempool feed (the sentry inbound fix, {@code
- * [[sentry-mempool-capture-inbound]]}); this logic is built + tested so they only need wiring.
+ * <b>filled</b>, the rest are still open (or will expire). The Worker/DO stream endpoint and Java
+ * ingest pusher are wired; proving it end-to-end is gated on live inbound mempool traffic (the
+ * sentry inbound fix, {@code [[sentry-mempool-capture-inbound]]}).
  */
 public final class PendingOrders {
 
@@ -35,10 +34,17 @@ public final class PendingOrders {
 
   /** The stream event for a pending order (the overlay payload). All values are safe scalars. */
   public static String eventJson(String network, PendingDexOrder order) {
+    return eventJson(network, order, "pending");
+  }
+
+  /** The stream event for an order status update (pending/filled/expired overlay payload). */
+  public static String eventJson(String network, PendingDexOrder order, String status) {
     return "{"
         + "\"network\":\""
         + network
-        + "\",\"status\":\"pending\",\"dex\":\""
+        + "\",\"status\":\""
+        + status
+        + "\",\"dex\":\""
         + order.dex().name()
         + "\",\"tx_id\":\""
         + order.txId()

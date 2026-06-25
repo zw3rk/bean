@@ -23,6 +23,10 @@ import com.zw3rk.bean.index.anchor.ClickHouseAnchorSink;
 import com.zw3rk.bean.index.anchor.FsBlobStore;
 import com.zw3rk.bean.index.anchor.JsonlAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
+import com.zw3rk.bean.index.dex.DexRegistry;
+import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.http.DexApi;
 import com.zw3rk.bean.index.http.KupoHttpServer;
 import com.zw3rk.bean.index.http.OgmiosServer;
 import com.zw3rk.bean.index.http.OgmiosWebSocketServer;
@@ -93,6 +97,7 @@ public final class BeanIndexMain {
     InMemoryIndex index = new InMemoryIndex();
     ChainEventBus archiveBus = new ChainEventBus();
     IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
+    String network = opts.getOrDefault("--network", "preview");
 
     // Historical $handle→address index (Workstream F): always-on, fed off the same bus as the index
     // so it tracks handle moves across the --immutabledb backfill + the live follow
@@ -107,6 +112,13 @@ public final class BeanIndexMain {
             case ChainEvent.RollBackwardToOrigin ignored -> handleIndex.rollbackToOrigin();
           }
         });
+
+    DexRegistry dexRegistry = DexRegistry.forNetwork(network);
+    DexPoolTracker dexPools = new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    DexTradeTracker dexTrades =
+        new DexTradeTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    dexPools.subscribe(archiveBus);
+    dexTrades.subscribe(archiveBus);
 
     // Bootstrap from a node ledger snapshot (ADR-0011): load the whole snapshot UTxO set straight
     // in,
@@ -145,7 +157,6 @@ public final class BeanIndexMain {
     // from-genesis fold already sees them). The deploy points --anchor-archive-clickhouse at Box
     // A's
     // ClickHouse over the private vSwitch.
-    String network = opts.getOrDefault("--network", "preview");
     MetadataAnchorSink anchorSink = anchorSink(opts);
     if (anchorSink != null) {
       LedgerProjection projection = new LedgerProjection();
@@ -225,6 +236,7 @@ public final class BeanIndexMain {
     ImmutableDb db = null;
     BlockStore blockStore = null;
     String dbPath = opts.get("--immutabledb");
+    boolean fullDexReplay = dbPath != null && opts.containsKey("--from-genesis") && snapshotDir == null;
     if (dbPath != null) {
       db = new ImmutableDb(Path.of(dbPath));
       // --from-genesis folds EVERY era (Byron→Conway) with the all-era decoder, for complete UTxO +
@@ -257,6 +269,12 @@ public final class BeanIndexMain {
     }
 
     TxSubmitter submitter = submitterFor(opts);
+    DexApi dexApi = fullDexReplay ? new DexApi(dexPools, dexTrades) : null;
+    if (!fullDexReplay) {
+      System.out.println(
+          "[bean-index] rich /dex/* disabled; use --immutabledb + --from-genesis without"
+              + " --snapshot, or run :bean-index:cntDexExport for authoritative CNT/DEX rows");
+    }
 
     Servers servers =
         Servers.start(
@@ -269,7 +287,8 @@ public final class BeanIndexMain {
                 port(opts, "--ogmios-ws-port", 1338),
                 port(opts, "--utxorpc-port", 50051),
                 port(opts, "--rich-port", 1443)),
-            handleIndex);
+            handleIndex,
+            dexApi);
 
     Thread follow = liveFollow(opts, ingestor, tipBlocks);
 
@@ -502,12 +521,26 @@ public final class BeanIndexMain {
         Ports ports,
         HandleIndex handleIndex)
         throws IOException {
+      return start(index, blockStore, submitter, ports, handleIndex, null);
+    }
+
+    /**
+     * As above, with optional confirmed DEX trackers for the rich API's {@code /dex/*} routes.
+     */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        DexApi dexApi)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios = new OgmiosServer(index, null, submitter);
       OgmiosWebSocketServer ogmiosWs =
           new OgmiosWebSocketServer(index, null, submitter, blockStore);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
-      RichHttpServer rich = new RichHttpServer(index, handleIndex);
+      RichHttpServer rich = new RichHttpServer(index, handleIndex, dexApi);
       return new Servers(
           kupo,
           ogmios,

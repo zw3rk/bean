@@ -39,6 +39,16 @@ public final class DexRegistry {
     return new DexRegistry(List.of(new MinswapV1(), new MinswapV2()));
   }
 
+  /** An empty registry for networks whose DEX identifiers have not been confirmed. */
+  public static DexRegistry empty() {
+    return new DexRegistry(List.of());
+  }
+
+  /** Network-aware registry: only mainnet has researched identifiers today. */
+  public static DexRegistry forNetwork(String network) {
+    return "mainnet".equalsIgnoreCase(network) ? mainnet() : empty();
+  }
+
   public List<DexDef> defs() {
     return defs;
   }
