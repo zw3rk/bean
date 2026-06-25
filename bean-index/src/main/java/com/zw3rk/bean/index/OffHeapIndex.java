@@ -16,15 +16,10 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.LsmSortedStore;
 import com.zw3rk.bean.storage.MergePolicy;
 import java.io.IOException;
@@ -216,61 +211,29 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
       throw new IllegalArgumentException(
           "non-monotonic apply: " + block.point() + " is not after tip " + tip);
     }
-    List<BlockTransaction> txs = block.transactions();
-    for (int i = 0; i < txs.size(); i++) {
-      ingestTx(txs.get(i), block.point(), block.blockNo(), i);
+    for (IndexMutation mutation : BlockProjector.project(block)) {
+      applyMutation(mutation);
     }
     tip = block.point();
   }
 
-  private void ingestTx(BlockTransaction btx, IndexPoint point, long blockNo, int blockIndex) {
-    Transaction tx = btx.tx();
-    byte[] txId = tx.txId();
-    txById.put(txId, encodeTxRecord(new TxRecord(point, blockNo, blockIndex)));
-    if (btx.auxBytes() != null) {
-      metadataBySlot.add(
-          slotKey(point.slot()), encodeMetadata(new MetadataEntry(hex(txId), btx.auxBytes())));
-    }
-    indexWitnessDatumsAndScripts(btx.witnessSet());
-
-    if (btx.valid()) {
-      List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
-      Map<Integer, byte[]> redeemers = spendRedeemers(btx.witnessSet(), inputs.size());
-      for (int k = 0; k < inputs.size(); k++) {
-        spendOutput(OutputRef.of(inputs.get(k)), point, txId, k, redeemers.get(k));
-      }
-      List<Transaction.Output> outputs = tx.outputs();
-      for (int j = 0; j < outputs.size(); j++) {
-        createOutput(new OutputRef(txId, j), blockIndex, outputs.get(j), point);
-      }
-      tx.mint().quantities().forEach((asset, qty) -> applyMint(asset, qty, point.slot()));
-    } else {
-      Transaction.Collateral coll = tx.collateral();
-      List<Transaction.Input> cin = coll.inputs();
-      for (int k = 0; k < cin.size(); k++) {
-        spendOutput(OutputRef.of(cin.get(k)), point, txId, k, null);
-      }
-      if (coll.returnOutput() != null) {
-        createOutput(
-            new OutputRef(txId, tx.outputs().size()), blockIndex, coll.returnOutput(), point);
-      }
+  private void applyMutation(IndexMutation mutation) {
+    switch (mutation) {
+      case IndexMutation.PutTx m -> txById.put(m.txId(), encodeTxRecord(m.record()));
+      case IndexMutation.PutMetadata m ->
+          metadataBySlot.add(slotKey(m.slot()), encodeMetadata(m.entry()));
+      case IndexMutation.PutDatum m -> putDatum(m.hash(), m.datum());
+      case IndexMutation.PutScript m -> putScript(m.hash(), m.entry());
+      case IndexMutation.CreateOutput m -> createOutput(m.match());
+      case IndexMutation.SpendOutput m ->
+          spendOutput(m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
+      case IndexMutation.ApplyMint m -> applyMint(m.asset(), m.quantity(), m.slot());
     }
   }
 
-  private void createOutput(
-      OutputRef ref, int blockIndex, Transaction.Output out, IndexPoint point) {
-    byte[] address = out.address();
-    Transaction.Value value = out.value();
-    Match.DatumRef datum = datumOf(out.datum());
-    byte[] scriptHash = out.referenceScriptHash();
-    if (out.referenceScript() != null) {
-      WitnessSet.PlutusScript rs = out.referenceScript();
-      putScript(rs.scriptHash(), new ScriptEntry(plutusLang(rs), rs.cbor()));
-    }
-    Match match =
-        Match.created(
-            ref, blockIndex, address, value.coin(), value.multiAsset(), datum, scriptHash, point);
-
+  private void createOutput(Match match) {
+    OutputRef ref = match.ref();
+    byte[] address = match.address();
     matches.put(refKey(ref), MatchCodec.encode(match));
     byte[] rk = refKey(ref);
     byCreatingTx.add(ref.txId(), rk);
@@ -283,23 +246,10 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     if (stake != null) {
       byStakeCred.add(credKey(stake), rk);
     }
-    for (AssetId asset : value.multiAsset().quantities().keySet()) {
+    for (AssetId asset : match.assets().quantities().keySet()) {
       byAsset.add(assetKey(asset), rk);
       byPolicy.add(asset.policyId(), rk);
     }
-  }
-
-  private Match.DatumRef datumOf(Transaction.Output.OutputDatum od) {
-    if (od == null) {
-      return Match.DatumRef.NONE;
-    }
-    if (od.hash() != null) {
-      return Match.DatumRef.ofHash(od.hash());
-    }
-    byte[] inline = od.inline();
-    byte[] hash = Blake2b.hash256(inline);
-    putDatum(hash, inline);
-    return Match.DatumRef.ofInline(hash, inline);
   }
 
   private void spendOutput(
@@ -316,45 +266,11 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     bySpendingTx.add(spendingTxId, rk);
   }
 
-  private static Map<Integer, byte[]> spendRedeemers(WitnessSet wits, int inputCount) {
-    Map<Integer, byte[]> byInput = new HashMap<>();
-    for (WitnessSet.Redeemer r : wits.redeemers()) {
-      if (r.tag() == WitnessSet.Redeemer.Tag.SPEND
-          && r.index() >= 0
-          && r.index() < inputCount
-          && r.datum() != null) {
-        byInput.put(r.index(), r.datum());
-      }
-    }
-    return byInput;
-  }
-
   private void applyMint(AssetId asset, BigInteger qty, long slot) {
     byte[] key = assetKey(asset);
     assetSupply.merge(key, qty.toByteArray()); // SUM — folds in; no read-modify-write (ADR-0025)
     if (qty.signum() > 0) {
       assetFirstMint.merge(key, slotKey(slot)); // MIN — keeps the earliest mint slot
-    }
-  }
-
-  private void indexWitnessDatumsAndScripts(WitnessSet wits) {
-    for (byte[] datum : wits.plutusDatums()) {
-      putDatum(Blake2b.hash256(datum), datum);
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV1Scripts()) {
-      putScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V1, s.cbor()));
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV2Scripts()) {
-      putScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V2, s.cbor()));
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV3Scripts()) {
-      putScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V3, s.cbor()));
-    }
-    for (WitnessSet.NativeScriptWitness ns : wits.nativeScripts()) {
-      byte[] raw = ns.rawScript();
-      if (raw != null) {
-        putScript(ns.scriptHash(), new ScriptEntry(ScriptEntry.NATIVE, raw));
-      }
     }
   }
 
@@ -366,14 +282,6 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   private void putScript(byte[] hash, ScriptEntry entry) {
     scriptByHash.put(hash, encodeScript(entry));
-  }
-
-  private static String plutusLang(WitnessSet.PlutusScript s) {
-    return switch (s.language()) {
-      case V1 -> ScriptEntry.PLUTUS_V1;
-      case V2 -> ScriptEntry.PLUTUS_V2;
-      case V3 -> ScriptEntry.PLUTUS_V3;
-    };
   }
 
   // ================================ queries =====================================================

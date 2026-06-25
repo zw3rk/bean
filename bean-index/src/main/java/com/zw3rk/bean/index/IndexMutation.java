@@ -1,0 +1,122 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import java.math.BigInteger;
+import java.util.Objects;
+
+/** Ordered storage-neutral mutations produced from one decoded block. */
+public sealed interface IndexMutation
+    permits IndexMutation.PutTx,
+        IndexMutation.PutMetadata,
+        IndexMutation.PutDatum,
+        IndexMutation.PutScript,
+        IndexMutation.CreateOutput,
+        IndexMutation.SpendOutput,
+        IndexMutation.ApplyMint {
+
+  record PutTx(byte[] txId, TxRecord record) implements IndexMutation {
+    public PutTx {
+      Objects.requireNonNull(txId, "txId");
+      Objects.requireNonNull(record, "record");
+      txId = txId.clone();
+    }
+
+    @Override
+    public byte[] txId() {
+      return txId.clone();
+    }
+  }
+
+  record PutMetadata(long slot, MetadataEntry entry) implements IndexMutation {
+    public PutMetadata {
+      Objects.requireNonNull(entry, "entry");
+    }
+  }
+
+  record PutDatum(byte[] hash, byte[] datum) implements IndexMutation {
+    public PutDatum {
+      Objects.requireNonNull(hash, "hash");
+      Objects.requireNonNull(datum, "datum");
+      hash = hash.clone();
+      datum = datum.clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+
+    @Override
+    public byte[] datum() {
+      return datum.clone();
+    }
+  }
+
+  record PutScript(byte[] hash, ScriptEntry entry) implements IndexMutation {
+    public PutScript {
+      Objects.requireNonNull(hash, "hash");
+      Objects.requireNonNull(entry, "entry");
+      hash = hash.clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+  }
+
+  record CreateOutput(Match match) implements IndexMutation {
+    public CreateOutput {
+      Objects.requireNonNull(match, "match");
+    }
+  }
+
+  record SpendOutput(
+      OutputRef ref, IndexPoint point, byte[] spendingTxId, int inputIndex, byte[] redeemer)
+      implements IndexMutation {
+    public SpendOutput {
+      Objects.requireNonNull(ref, "ref");
+      Objects.requireNonNull(point, "point");
+      Objects.requireNonNull(spendingTxId, "spendingTxId");
+      if (inputIndex < 0) {
+        throw new IllegalArgumentException("inputIndex must be non-negative: " + inputIndex);
+      }
+      spendingTxId = spendingTxId.clone();
+      redeemer = redeemer == null ? null : redeemer.clone();
+    }
+
+    @Override
+    public byte[] spendingTxId() {
+      return spendingTxId.clone();
+    }
+
+    @Override
+    public byte[] redeemer() {
+      return redeemer == null ? null : redeemer.clone();
+    }
+  }
+
+  record ApplyMint(AssetId asset, BigInteger quantity, long slot) implements IndexMutation {
+    public ApplyMint {
+      Objects.requireNonNull(asset, "asset");
+      Objects.requireNonNull(quantity, "quantity");
+    }
+  }
+}

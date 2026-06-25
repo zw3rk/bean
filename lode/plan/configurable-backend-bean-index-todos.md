@@ -34,16 +34,21 @@ Detailed remaining-work plan:
 ## Workstream 1: LSM Projection Snapshot Persistence
 
 - [ ] Define `ProjectionSnapshot` metadata with `name`, `version`, `tip`, `contentHash`, and `path`.
+- [ ] Model projection snapshots as settled baselines with empty restored undo logs.
 - [ ] Choose the projection file format: deterministic CBOR if practical, otherwise stable project-local JSON.
 - [ ] Include projection format version inside each projection file.
 - [ ] Add `HandleIndex` export API for current state and rollback baseline.
 - [ ] Add `HandleIndex` import API for current state and rollback baseline.
+- [ ] Ensure `HandleIndex` import derives current holders from restored handle histories.
 - [ ] Add `DexPoolTracker` export API for latest pools and retained rollback baseline.
 - [ ] Add `DexPoolTracker` import API for latest pools and retained rollback baseline.
 - [ ] Add `DexTradeTracker` export API for volume, trades, OHLC state, and rollback baseline.
 - [ ] Add `DexTradeTracker` import API for volume, trades, OHLC state, and rollback baseline.
+- [ ] Include `DexTradeTracker.prevPool` in export/import so first post-restore swaps are not missed.
 - [ ] Add `LedgerProjection` export API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
 - [ ] Add `LedgerProjection` import API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
+- [ ] Add missing `LedgerProjection` bulk getters needed for active pool VRFs, delegations, and DRep registrations.
+- [ ] Add a `GovState` export path for tabled proposals and votes.
 - [ ] Add projection snapshot writer under `<lsm-dir>/projections/`.
 - [ ] Add projection snapshot reader under `<lsm-dir>/projections/`.
 - [ ] Extend `LsmBackendFactory.writeManifest` to list projection names, versions, hashes, and tips.
@@ -70,38 +75,38 @@ Detailed remaining-work plan:
 
 ## Workstream 2: Shared `BlockProjector` Mutation Stream
 
-- [ ] Add a sealed `IndexMutation` hierarchy in `bean-index`.
-- [ ] Add `IndexMutation.PutTx`.
-- [ ] Add `IndexMutation.PutMetadata`.
-- [ ] Add `IndexMutation.PutDatum`.
-- [ ] Add `IndexMutation.PutScript`.
-- [ ] Add `IndexMutation.CreateOutput`.
-- [ ] Add `IndexMutation.SpendOutput`.
-- [ ] Add `IndexMutation.ApplyMint`.
-- [ ] Add `BlockProjector.project(IngestBlock)` returning an ordered immutable mutation list.
-- [ ] Move valid transaction input/output/mint projection logic into `BlockProjector`.
-- [ ] Move phase-2-failed collateral spend and collateral-return projection logic into `BlockProjector`.
-- [ ] Move sorted-input spend ordering into `BlockProjector`.
-- [ ] Move spend redeemer attribution into `BlockProjector`.
-- [ ] Move witness datum indexing into `BlockProjector`.
-- [ ] Move witness script indexing into `BlockProjector`.
-- [ ] Move inline datum hashing into `BlockProjector`.
-- [ ] Move reference script indexing into `BlockProjector`.
-- [ ] Move collateral return output index handling into `BlockProjector`.
-- [ ] Add `InMemoryIndex.applyMutation(BlockUndo, IndexMutation)`.
-- [ ] Change `InMemoryIndex.apply(IngestBlock)` to consume `BlockProjector` mutations.
-- [ ] Add `OffHeapIndex.applyMutation(IndexMutation)`.
-- [ ] Change `OffHeapIndex.apply(IngestBlock)` to consume `BlockProjector` mutations.
-- [ ] Change `LayeredLsmIndex` tombstone pre-scan to use `SpendOutput` mutations.
-- [ ] Remove duplicated transaction-folding methods from `InMemoryIndex`.
-- [ ] Remove duplicated transaction-folding methods from `OffHeapIndex`.
-- [ ] Keep `BlockProjector` storage-free except for existing domain values.
-- [ ] Add projector unit test for exact mutation order in valid transactions.
-- [ ] Add projector unit test for phase-2-failed collateral-only spend and collateral-return create.
-- [ ] Add projector unit test for redeemer input-index attribution.
-- [ ] Re-run existing real-block `InMemoryIndex` vs `OffHeapIndex` differential tests.
-- [ ] Add regression test that `LayeredLsmIndex` tombstones still patch base spends after projector extraction.
-- [ ] Verify no semantic folding logic remains duplicated between `InMemoryIndex` and `OffHeapIndex`.
+- [x] Add a sealed `IndexMutation` hierarchy in `bean-index`.
+- [x] Add `IndexMutation.PutTx`.
+- [x] Add `IndexMutation.PutMetadata`.
+- [x] Add `IndexMutation.PutDatum`.
+- [x] Add `IndexMutation.PutScript`.
+- [x] Add `IndexMutation.CreateOutput`.
+- [x] Add `IndexMutation.SpendOutput`.
+- [x] Add `IndexMutation.ApplyMint`.
+- [x] Add `BlockProjector.project(IngestBlock)` returning an ordered immutable mutation list.
+- [x] Move valid transaction input/output/mint projection logic into `BlockProjector`.
+- [x] Move phase-2-failed collateral spend and collateral-return projection logic into `BlockProjector`.
+- [x] Move sorted-input spend ordering into `BlockProjector`.
+- [x] Move spend redeemer attribution into `BlockProjector`.
+- [x] Move witness datum indexing into `BlockProjector`.
+- [x] Move witness script indexing into `BlockProjector`.
+- [x] Move inline datum hashing into `BlockProjector`.
+- [x] Move reference script indexing into `BlockProjector`.
+- [x] Move collateral return output index handling into `BlockProjector`.
+- [x] Add `InMemoryIndex.applyMutation(BlockUndo, IndexMutation)`.
+- [x] Change `InMemoryIndex.apply(IngestBlock)` to consume `BlockProjector` mutations.
+- [x] Add `OffHeapIndex.applyMutation(IndexMutation)`.
+- [x] Change `OffHeapIndex.apply(IngestBlock)` to consume `BlockProjector` mutations.
+- [x] Change `LayeredLsmIndex` tombstone pre-scan to use `SpendOutput` mutations.
+- [x] Remove duplicated transaction-folding methods from `InMemoryIndex`.
+- [x] Remove duplicated transaction-folding methods from `OffHeapIndex`.
+- [x] Keep `BlockProjector` storage-free except for existing domain values.
+- [x] Add projector unit test for exact mutation order in valid transactions.
+- [x] Add projector unit test for phase-2-failed collateral-only spend and collateral-return create.
+- [x] Add projector unit test for redeemer input-index attribution.
+- [x] Re-run existing real-block `InMemoryIndex` vs `OffHeapIndex` differential tests.
+- [x] Add regression test that `LayeredLsmIndex` tombstones still patch base spends after projector extraction.
+- [x] Verify no semantic folding logic remains duplicated between `InMemoryIndex` and `OffHeapIndex`.
 
 ## Workstream 3: RocksDB Backend
 
@@ -136,6 +141,7 @@ Detailed remaining-work plan:
 ## Workstream 4: Deployment Module Update
 
 - [ ] Locate the deployment repository that owns `modules/bean-index.nix`.
+- [ ] Check `zw3rk/infra` for the deployment repository copy of `modules/bean-index.nix`.
 - [ ] Add module option for backend selection.
 - [ ] Add module option for LSM directory.
 - [ ] Add module option for snapshot directory.

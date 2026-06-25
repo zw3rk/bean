@@ -16,14 +16,9 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -113,9 +108,8 @@ public final class InMemoryIndex implements LiveIndex {
           "non-monotonic apply: block " + block.point() + " is not after tip " + tip);
     }
     BlockUndo undo = new BlockUndo(tip);
-    List<BlockTransaction> txs = block.transactions();
-    for (int i = 0; i < txs.size(); i++) {
-      ingestTx(undo, txs.get(i), block.point(), block.blockNo(), i);
+    for (IndexMutation mutation : BlockProjector.project(block)) {
+      applyMutation(undo, mutation);
     }
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {
@@ -124,90 +118,23 @@ public final class InMemoryIndex implements LiveIndex {
     tip = block.point();
   }
 
-  private void ingestTx(
-      BlockUndo undo, BlockTransaction btx, IndexPoint point, long blockNo, int blockIndex) {
-    Transaction tx = btx.tx();
-    String txIdHex = HEX.formatHex(tx.txId());
-
-    putTx(undo, txIdHex, new TxRecord(point, blockNo, blockIndex));
-    if (btx.auxBytes() != null) {
-      putMetadata(undo, point.slot(), new MetadataEntry(txIdHex, btx.auxBytes()));
-    }
-    indexWitnessDatumsAndScripts(undo, btx.witnessSet());
-
-    if (btx.valid()) {
-      // Phase-2-valid (or script-free): the regular inputs are spent and outputs created; mint
-      // applies.
-      // Inputs are taken in the canonical (sorted) order, which is the order a SPEND redeemer's
-      // index
-      // points into (ledger RdmrPtr) — so spent_at.input_index and the attributed redeemer agree.
-      List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
-      Map<Integer, byte[]> spendRedeemers = spendRedeemers(btx.witnessSet(), inputs.size());
-      for (int k = 0; k < inputs.size(); k++) {
-        spendOutput(undo, OutputRef.of(inputs.get(k)), point, tx.txId(), k, spendRedeemers.get(k));
-      }
-      List<Transaction.Output> outputs = tx.outputs();
-      for (int j = 0; j < outputs.size(); j++) {
-        createOutput(undo, new OutputRef(tx.txId(), j), blockIndex, outputs.get(j), point);
-      }
-      tx.mint().quantities().forEach((asset, qty) -> applyMint(undo, asset, qty, point.slot()));
-    } else {
-      // Phase-2-failed: only collateral is consumed; the collateral return output is placed at the
-      // index just past the regular outputs (cardano-ledger Babbage CollateralReturn). No mint.
-      Transaction.Collateral coll = tx.collateral();
-      List<Transaction.Input> cin = coll.inputs();
-      for (int k = 0; k < cin.size(); k++) {
-        // Collateral is key-witnessed (no script redeemer).
-        spendOutput(undo, OutputRef.of(cin.get(k)), point, tx.txId(), k, null);
-      }
-      if (coll.returnOutput() != null) {
-        createOutput(
-            undo,
-            new OutputRef(tx.txId(), tx.outputs().size()),
-            blockIndex,
-            coll.returnOutput(),
-            point);
-      }
+  private void applyMutation(BlockUndo undo, IndexMutation mutation) {
+    switch (mutation) {
+      case IndexMutation.PutTx m -> putTx(undo, HEX.formatHex(m.txId()), m.record());
+      case IndexMutation.PutMetadata m -> putMetadata(undo, m.slot(), m.entry());
+      case IndexMutation.PutDatum m -> putDatum(undo, m.hash(), m.datum());
+      case IndexMutation.PutScript m -> putScript(undo, m.hash(), m.entry());
+      case IndexMutation.CreateOutput m -> createOutput(undo, m.match());
+      case IndexMutation.SpendOutput m ->
+          spendOutput(
+              undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
+      case IndexMutation.ApplyMint m -> applyMint(undo, m.asset(), m.quantity(), m.slot());
     }
   }
 
-  private void indexWitnessDatumsAndScripts(BlockUndo undo, WitnessSet wits) {
-    for (byte[] datum : wits.plutusDatums()) {
-      putDatum(undo, Blake2b.hash256(datum), datum);
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV1Scripts()) {
-      putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V1, s.cbor()));
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV2Scripts()) {
-      putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V2, s.cbor()));
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV3Scripts()) {
-      putScript(undo, s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V3, s.cbor()));
-    }
-    for (WitnessSet.NativeScriptWitness ns : wits.nativeScripts()) {
-      byte[] raw =
-          ns.rawScript(); // the original CBOR (the bytes scriptHash is over) — verbatim, no
-      // re-encode
-      if (raw != null) {
-        putScript(undo, ns.scriptHash(), new ScriptEntry(ScriptEntry.NATIVE, raw));
-      }
-    }
-  }
-
-  private void createOutput(
-      BlockUndo undo, OutputRef ref, int blockIndex, Transaction.Output out, IndexPoint point) {
-    byte[] address = out.address();
-    Transaction.Value value = out.value();
-    Match.DatumRef datum = datumOf(undo, out.datum());
-    byte[] scriptHash = out.referenceScriptHash();
-    if (out.referenceScript() != null) {
-      WitnessSet.PlutusScript rs = out.referenceScript();
-      putScript(undo, rs.scriptHash(), new ScriptEntry(plutusLang(rs), rs.cbor()));
-    }
-    Match match =
-        Match.created(
-            ref, blockIndex, address, value.coin(), value.multiAsset(), datum, scriptHash, point);
-
+  private void createOutput(BlockUndo undo, Match match) {
+    OutputRef ref = match.ref();
+    byte[] address = match.address();
     matches.put(ref, match);
     undo.add(() -> matches.remove(ref));
 
@@ -221,24 +148,10 @@ public final class InMemoryIndex implements LiveIndex {
     if (stake != null) {
       addToIndex(undo, byStakeCred, stake, ref);
     }
-    for (AssetId asset : value.multiAsset().quantities().keySet()) {
+    for (AssetId asset : match.assets().quantities().keySet()) {
       addToIndex(undo, byAsset, asset, ref);
       addToIndex(undo, byPolicy, new ByteKey(asset.policyId()), ref);
     }
-  }
-
-  /** Map a Conway {@code datum_option} to a {@link Match.DatumRef}, registering inline datums. */
-  private Match.DatumRef datumOf(BlockUndo undo, Transaction.Output.OutputDatum od) {
-    if (od == null) {
-      return Match.DatumRef.NONE;
-    }
-    if (od.hash() != null) {
-      return Match.DatumRef.ofHash(od.hash());
-    }
-    byte[] inline = od.inline();
-    byte[] hash = Blake2b.hash256(inline);
-    putDatum(undo, hash, inline); // an inline datum is resolvable by its hash too
-    return Match.DatumRef.ofInline(hash, inline);
   }
 
   private void spendOutput(
@@ -264,20 +177,6 @@ public final class InMemoryIndex implements LiveIndex {
     matches.put(canonical, spent);
     undo.add(() -> matches.put(canonical, existing));
     addToIndex(undo, bySpendingTx, new ByteKey(spendingTxId), canonical);
-  }
-
-  /** Map each SPEND redeemer to its sorted-input position (its plutus-data argument). */
-  private static Map<Integer, byte[]> spendRedeemers(WitnessSet wits, int inputCount) {
-    Map<Integer, byte[]> byInput = new HashMap<>();
-    for (WitnessSet.Redeemer r : wits.redeemers()) {
-      if (r.tag() == WitnessSet.Redeemer.Tag.SPEND
-          && r.index() >= 0
-          && r.index() < inputCount
-          && r.datum() != null) {
-        byInput.put(r.index(), r.datum());
-      }
-    }
-    return byInput;
   }
 
   private void applyMint(BlockUndo undo, AssetId asset, BigInteger qty, long slot) {
@@ -443,14 +342,6 @@ public final class InMemoryIndex implements LiveIndex {
     } else {
       map.put(key, prev);
     }
-  }
-
-  private static String plutusLang(WitnessSet.PlutusScript s) {
-    return switch (s.language()) {
-      case V1 -> ScriptEntry.PLUTUS_V1;
-      case V2 -> ScriptEntry.PLUTUS_V2;
-      case V3 -> ScriptEntry.PLUTUS_V3;
-    };
   }
 
   // ================================ rollback ====================================================

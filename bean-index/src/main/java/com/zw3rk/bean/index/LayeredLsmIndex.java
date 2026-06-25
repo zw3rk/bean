@@ -17,11 +17,7 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -259,20 +255,15 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
   }
 
   private void collectBaseSpendTombstones(IngestBlock block, BlockTombstones undo) {
-    for (BlockTransaction btx : block.transactions()) {
-      Transaction tx = btx.tx();
-      if (btx.valid()) {
-        List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
-        Map<Integer, byte[]> redeemers = spendRedeemers(btx.witnessSet(), inputs.size());
-        for (int i = 0; i < inputs.size(); i++) {
-          addBaseSpendTombstone(
-              undo, OutputRef.of(inputs.get(i)), block.point(), tx.txId(), i, redeemers.get(i));
-        }
-      } else {
-        List<Transaction.Input> inputs = tx.collateral().inputs();
-        for (int i = 0; i < inputs.size(); i++) {
-          addBaseSpendTombstone(undo, OutputRef.of(inputs.get(i)), block.point(), tx.txId(), i, null);
-        }
+    for (IndexMutation mutation : BlockProjector.project(block)) {
+      if (mutation instanceof IndexMutation.SpendOutput spend) {
+        addBaseSpendTombstone(
+            undo,
+            spend.ref(),
+            spend.point(),
+            spend.spendingTxId(),
+            spend.inputIndex(),
+            spend.redeemer());
       }
     }
   }
@@ -328,19 +319,6 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
     List<Match> sorted = new ArrayList<>(out.values());
     sorted.sort(MATCH_ORDER);
     return sorted;
-  }
-
-  private static Map<Integer, byte[]> spendRedeemers(WitnessSet wits, int inputCount) {
-    Map<Integer, byte[]> byInput = new HashMap<>();
-    for (WitnessSet.Redeemer r : wits.redeemers()) {
-      if (r.tag() == WitnessSet.Redeemer.Tag.SPEND
-          && r.index() >= 0
-          && r.index() < inputCount
-          && r.datum() != null) {
-        byInput.put(r.index(), r.datum());
-      }
-    }
-    return byInput;
   }
 
   private record BlockTombstones(
