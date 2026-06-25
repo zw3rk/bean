@@ -133,7 +133,7 @@ Planning and dependency gate:
 - [x] Decide how RocksDB native artifacts are packaged in development and distribution bundles.
 - [x] Decide whether RocksDB is distributed through the application bundle, Nix package inputs, or both.
 - [x] Verify Linux and Darwin native library availability for supported development machines.
-- [ ] Update native-access governance checks if RocksDB JNI requires native access.
+- [x] Update native-access governance checks if RocksDB JNI requires native access.
 
 Backend shape and CLI gate:
 

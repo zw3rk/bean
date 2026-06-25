@@ -26,19 +26,26 @@ dependencies {
     testImplementation("com.networknt:json-schema-validator:1.5.6")
 }
 
+val beanIndexNativeAccessArg = "--enable-native-access=ALL-UNNAMED"
+
 // Deployable entrypoint (`make dist-index`): the `application` plugin's `installDist` produces a
 // self-contained `bin/bean-index` + `lib/` bundle (mirrors bean-wallet). The generated launcher
-// carries `--enable-native-access` for storage's IndexSegment mmap + ledger-conway's snapshot mmap.
+// carries `--enable-native-access` for storage/ledger mmap and RocksDB JNI in the experimental
+// backend.
 application {
     mainClass.set("com.zw3rk.bean.index.BeanIndexMain")
-    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+    applicationDefaultJvmArgs = listOf(beanIndexNativeAccessArg)
 }
 
-// bean-index backs the index off-heap with storage's IndexSegment (mmap via the Foreign Function &
-// Memory API), a restricted method — grant native access on the test/exec JVMs (ADR-0008 allow-list;
-// bean-index is registered in scripts/check-native-access.sh).
+// bean-index backs indexes with storage mmap and the experimental RocksDB backend's JNI library.
+// Grant native access on test/exec JVMs under ADR-0008's module allow-list; bean-index is registered
+// in scripts/check-native-access.sh.
 tasks.withType<Test>().configureEach {
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    jvmArgs(beanIndexNativeAccessArg)
+}
+
+tasks.withType<JavaExec>().configureEach {
+    jvmArgs(beanIndexNativeAccessArg)
 }
 
 // The snapshot-bootstrap integration test (SnapshotBootstrapIT) loads a whole Conway snapshot's UTxO
