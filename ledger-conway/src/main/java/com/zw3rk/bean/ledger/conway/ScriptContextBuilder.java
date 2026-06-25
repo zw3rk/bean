@@ -37,13 +37,14 @@ import java.util.Map;
  * script (B1), withdrawals (B3), the V3 {@code TxCert} certificate list (B4), the V2/V3 redeemers
  * map (B6), the V3 {@code txInfoVotes} map (B5a) and the V3 proposal procedures (B5b — all seven
  * {@code GovernanceAction} arms, byte-exact vs the cardano-ledger golden in {@code
- * TranslationGoldenTest} + the per-arm {@code ScriptContextBuilderTest}) are now emitted. Still
- * emitted with the correct <em>shape</em> but empty/partial until their B-stage extensions land
- * (tracked in {@code lode/plan/phase-2-enforcement.md}): the V1/V2 {@code DCert} list (the V3
- * {@code TxCert} list is built; the ledger's V1/V2 translation errors on Conway-only certs) and the
- * VOTE/PROPOSE redeemer-map entries. The live differential ({@link
- * com.zw3rk.bean.node.BlockValidator#phase2Divergences}) measures the resulting gap;
- * enforcement stays off until it is zero.
+ * TranslationGoldenTest} + the per-arm {@code ScriptContextBuilderTest}) are now emitted. The
+ * legacy V1/V2 {@code DCert} list is now emitted too — a strictly-narrower 1:1 translation that
+ * matches the node's {@code transTxCertV1V2} and <em>throws</em> on a Conway-only cert exactly as
+ * the node returns {@code Left CertificateNotSupported} (see {@link #dcertV1V2}). Still emitted
+ * with the correct <em>shape</em> but partial until their B-stage extensions land (tracked in
+ * {@code lode/plan/phase-2-enforcement.md}): the VOTE/PROPOSE redeemer-map entries. The live
+ * differential ({@link com.zw3rk.bean.node.BlockValidator#phase2Divergences}) measures the
+ * resulting gap; enforcement stays off until it is zero.
  */
 public final class ScriptContextBuilder {
 
@@ -190,13 +191,110 @@ public final class ScriptContextBuilder {
       case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
       // Rewarding=Constr 2 [StakingCredential] — the withdrawn reward account (B3 sorted order).
       case REWARD -> constr(2, List.of(stakingHash(rewardCred(redeemer, tx))));
-      // Certifying=Constr 3 [DCert] — the V1/V2 DCert is deferred (ledger errors on Conway-only
-      // certs), so emit an empty placeholder DCert.
-      case CERT -> constr(3, List.of(constr(0, List.of())));
+      // Certifying=Constr 3 [DCert] — the legacy V1/V2 DCert for the certificate the redeemer
+      // indexes (like SPEND indexes an input). The cert→DCert translation is `transTxCertV1V2`,
+      // matching the node exactly (see {@link #dcertV1V2}); a Conway-only cert (the unsupported
+      // arms) throws, mirroring the node's `Left CertificateNotSupported`.
+      case CERT -> constr(3, List.of(dcertV1V2(certAtForCert(tx, redeemer.index()))));
       // Voting/proposing are Conway (PlutusV3) purposes — a V1/V2 script is never run for them.
       case VOTE, PROPOSE ->
           throw new IllegalStateException("voting/proposing redeemer with a PlutusV1/V2 script");
     };
+  }
+
+  /**
+   * The certificate a {@code Certifying} redeemer indexes — the cert at {@code index} in the
+   * transaction's certificate list (its insertion order, as the ledger's redeemer pointer indexes
+   * it). Throws if out of range (a malformed redeemer pointer — the node would not have a cert
+   * there either).
+   */
+  private static Cert certAtForCert(Transaction tx, int index) {
+    List<Cert> certs = tx.certificates().certs();
+    if (index < 0 || index >= certs.size()) {
+      throw new IllegalStateException(
+          "Certifying redeemer index " + index + " out of range (" + certs.size() + " certs)");
+    }
+    return certs.get(index);
+  }
+
+  /**
+   * Translate one Conway certificate to a legacy PlutusV1/V2 {@code DCert} ({@code
+   * PlutusLedgerApi.V1.DCert}) — byte-exact with cardano-ledger's {@code transTxCertV1V2} (Conway
+   * {@code TxInfo.hs}; the shared subset is {@code Alonzo.transTxCertCommon}). The legacy {@code
+   * DCert} is strictly narrower than the Conway {@code TxCert}: the translation is a 1:1 map
+   * (exactly one {@code DCert} per cert), and any Conway-only certificate <b>fails</b> the context
+   * build ({@code Left CertificateNotSupported}) rather than being dropped, duplicated, or emitted
+   * as a placeholder. The supported arms:
+   *
+   * <ul>
+   *   <li>stake <b>register</b> (deposit or not) → {@code DCertDelegRegKey [StakingHash cred]}
+   *       (Constr 0); the deposit is dropped (legacy {@code DCert} has no deposit field).
+   *   <li>stake <b>deregister</b> (refund or not) → {@code DCertDelegDeRegKey [StakingHash cred]}
+   *       (Constr 1); refund dropped.
+   *   <li><b>delegate to a pool</b> — pure {@code DelegStake pool} only → {@code DCertDelegDelegate
+   *       [StakingHash cred, PubKeyHash pool]} (Constr 2).
+   *   <li><b>pool register</b> → {@code DCertPoolRegister [PubKeyHash poolId, PubKeyHash vrf]}
+   *       (Constr 3). The VRF field is the pool's VRF <em>key-hash</em> wrapped as a PubKeyHash
+   *       (28-byte ADDRHASH form), per upstream {@code transTxCertCommon}.
+   *   <li><b>pool retire</b> → {@code DCertPoolRetire [PubKeyHash poolId, Integer epoch]} (Constr
+   *       4).
+   * </ul>
+   *
+   * <p>Everything else is a Conway-only certificate with no legacy representation and therefore
+   * throws (matching the node's typed {@code CertificateNotSupported} error):
+   *
+   * <ul>
+   *   <li>vote-only delegation ({@code DelegVote}) and combined ({@code DelegStakeVote}) — the
+   *       legacy {@code DelegStakeTxCert} pattern matches <em>only</em> {@code DelegStake}.
+   *   <li>combined register+delegate ({@code RegDeleg}, on-chain tags 11/12/13) — no legacy
+   *       constructor (V3's {@code TxCertRegDeleg} is genuinely new).
+   *   <li>all governance certs — DRep (un)register/update, committee hot-auth / cold-resign.
+   * </ul>
+   *
+   * <p>Constr indices verified against {@code PlutusLedgerApi.V1.DCert} (upstream {@code
+   * makeIsDataIndexed}: RegKey 0, DeRegKey 1, Delegate 2, PoolRegister 3, PoolRetire 4, Genesis 5,
+   * Mir 6) and the per-arm mapping against the node oracle ({@code ctxdump v2info}) on real
+   * cert-bearing Preprod transactions.
+   */
+  private static byte[] dcertV1V2(Cert c) {
+    return switch (c) {
+      // Register (Shelley tag 0 / Conway deposit tag 7): DCertDelegRegKey (StakingHash cred).
+      case Cert.RegStaking r -> constr(0, List.of(stakingHash(r.stake())));
+      // Deregister (Shelley tag 1 / Conway refund tag 8): DCertDelegDeRegKey (StakingHash cred).
+      case Cert.UnRegStaking r -> constr(1, List.of(stakingHash(r.stake())));
+      // Delegate to a pool — ONLY the pure DelegStake form maps; vote/stake-vote forms are
+      // Conway-only and unsupported in the legacy DCert (the node falls through to a Left).
+      case Cert.DelegStaking d ->
+          switch (d.delegatee()) {
+            case Cert.Delegatee.Stake s ->
+                constr(2, List.of(stakingHash(d.stake()), b(s.poolId())));
+            case Cert.Delegatee.Vote ignored ->
+                throw certNotSupported("vote-only delegation (DelegVote)");
+            case Cert.Delegatee.StakeVote ignored ->
+                throw certNotSupported("combined stake+vote delegation (DelegStakeVote)");
+          };
+      // Pool register: DCertPoolRegister (PubKeyHash poolId) (PubKeyHash vrfKeyHash).
+      case Cert.PoolRegister p -> constr(3, List.of(b(p.poolId()), b(p.vrfKeyHash())));
+      // Pool retire: DCertPoolRetire (PubKeyHash poolId) (Integer epoch).
+      case Cert.PoolRetire p -> constr(4, List.of(b(p.poolId()), i(p.epoch())));
+      // Conway-only certs with no legacy DCert representation — the node errors (Left), so do we.
+      case Cert.RegDeleg ignored -> throw certNotSupported("combined register+delegate (RegDeleg)");
+      case Cert.RegDRep ignored -> throw certNotSupported("DRep registration");
+      case Cert.UpdateDRep ignored -> throw certNotSupported("DRep update");
+      case Cert.UnRegDRep ignored -> throw certNotSupported("DRep deregistration");
+      case Cert.AuthHotCommittee ignored ->
+          throw certNotSupported("committee hot-key authorization");
+      case Cert.ResignColdCommittee ignored ->
+          throw certNotSupported("committee cold-key resignation");
+    };
+  }
+
+  /**
+   * The Conway-only-certificate failure for a PlutusV1/V2 context (node: CertificateNotSupported).
+   */
+  private static IllegalStateException certNotSupported(String what) {
+    return new IllegalStateException(
+        "PlutusV1/V2 context: Conway-only certificate not supported by the legacy DCert: " + what);
   }
 
   /** V3 {@code ScriptInfo} (third ScriptContext field), injecting the spending datum. */
@@ -588,7 +686,7 @@ public final class ScriptContextBuilder {
             list(outputsV1(tx)),
             value(tx.fee(), MultiAsset.EMPTY, true),
             mintValueV1V2(tx.mint()),
-            list(List.of()), // dcert (B4)
+            list(dcertsV1V2(tx)), // dcert: [DCert] (legacy V1/V2 translation, B4)
             list(withdrawalsV1(tx)), // wdrl: [(StakingCredential, Integer)]
             validityInterval(tx.validityInterval(), slotTime),
             list(signatories(tx)),
@@ -611,7 +709,7 @@ public final class ScriptContextBuilder {
             list(outputsV2(tx)),
             value(tx.fee(), MultiAsset.EMPTY, true),
             mintValueV1V2(tx.mint()),
-            list(List.of()), // dcert (B4)
+            list(dcertsV1V2(tx)), // dcert: [DCert] (legacy V1/V2 translation, B4)
             map(withdrawalsV2(tx)), // wdrl: Map StakingCredential Integer
             validityInterval(tx.validityInterval(), slotTime),
             list(signatories(tx)),
@@ -729,14 +827,28 @@ public final class ScriptContextBuilder {
    * The transaction's certificates as V3 {@code TxCert} {@code Data}, in transaction order (the
    * order is insertion, not sorted; a certificate's index is the V3 {@code Certifying} purpose
    * index). The Plutus constructor index per variant is fixed by upstream {@code
-   * makeIsDataSchemaIndexed ''TxCert} (verified — see {@link Cert}). V1/V2 {@code DCert} is not
-   * emitted yet: the ledger's V1/V2 translation errors on Conway-only certs, so the V1/V2 {@code
-   * txInfoDCert} stays empty until the supported-subset path lands.
+   * makeIsDataSchemaIndexed ''TxCert} (verified — see {@link Cert}). The legacy V1/V2 {@code DCert}
+   * list is {@link #dcertsV1V2} (a strictly narrower 1:1 translation).
    */
   private static List<byte[]> certsV3(Transaction tx) {
     List<byte[]> out = new ArrayList<>();
     for (Cert c : tx.certificates().certs()) {
       out.add(txCertV3(c));
+    }
+    return out;
+  }
+
+  /**
+   * The transaction's certificates as legacy PlutusV1/V2 {@code DCert} {@code Data}, in transaction
+   * order — a 1:1 map through {@link #dcertV1V2} (the node's {@code transTxCertV1V2}). The list is
+   * the {@code txInfoDCert} field for both V1 and V2. A Conway-only certificate makes the whole
+   * build throw (the node's {@code Left CertificateNotSupported}), so a V1/V2 script tx carrying an
+   * unrepresentable cert fails its context build rather than seeing a wrong/partial list.
+   */
+  private static List<byte[]> dcertsV1V2(Transaction tx) {
+    List<byte[]> out = new ArrayList<>();
+    for (Cert c : tx.certificates().certs()) {
+      out.add(dcertV1V2(c));
     }
     return out;
   }
