@@ -625,6 +625,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /**
    * Reload the durable resume point — where a restart resumes following (the overlay runs match).
+   *
+   * <p><b>Self-healing consistency guard.</b> A consistent checkpoint is always written right after
+   * the overlay is flushed to the checkpoint's slot ({@link #apply}'s fold + {@link #persist}), so
+   * the checkpoint point slot equals the overlay's {@link LsmUtxoStore#highestFlushedSlot()}. If
+   * the two <i>disagree</i> the durable runs and the checkpoint are out of step (e.g. the runs were
+   * left ahead by an earlier realign-churned follow, or a crash interleaved a flush and the
+   * checkpoint write) — resuming from a checkpoint that does not match the runs would serve a stale
+   * UTxO set. In that case we ignore the checkpoint and start from the {@code basePoint}
+   * (genesis/origin for a snapshot-less net), so the overlay rebuilds cleanly from the chain rather
+   * than serving stale data. The {@code FullNodeMain} resume reconciliation truncates the
+   * now-suspect runs to match.
    */
   private void loadCheckpoint() {
     try {
@@ -632,8 +643,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       r.readArrayHeader();
       r.readUInt(); // version
       LedgerPoint p = readPoint(r);
-      settledPoint = p;
-      currentPoint = p;
+      long flushed = overlay.highestFlushedSlot();
+      // The checkpoint must match the runs it claims to resume over (slot == highestFlushedSlot);
+      // a genesis/origin checkpoint (slot 0) over never-flushed runs (flushed == -1) is consistent
+      // too — there is nothing durable to disagree. Anything else self-heals to the base point.
+      boolean consistent = p.slot() == flushed || (p.slot() == 0 && flushed < 0);
+      if (consistent) {
+        settledPoint = p;
+        currentPoint = p;
+      }
+      // else: keep the base-seeded settledPoint/currentPoint — resume rebuilds from the base.
     } catch (IOException e) {
       // a corrupt/unreadable checkpoint just means we resume from the snapshot base
     }
