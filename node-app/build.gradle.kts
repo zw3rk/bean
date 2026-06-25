@@ -188,7 +188,9 @@ tasks.register<JavaExec>("genesisReplay") {
         systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
     }
     if (project.hasProperty("genesisArgs")) {
-        args((project.property("genesisArgs") as String).split(" "))
+        // Split on any whitespace run + drop empties — the Makefile's optional $(if …) segments
+        // (e.g. CHUNKS, or the --phase2 block) can leave a trailing/double space otherwise.
+        args((project.property("genesisArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }
 }
 

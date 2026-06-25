@@ -1,0 +1,194 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * +/- coverage for the {@code --phase2} from-genesis hook (ADR-0027, Incr 1). Drives {@link
+ * Phase2GenesisSoak#checkConwayBlock} — the same per-block path {@link
+ * Phase2GenesisSoak#observeChunk} runs on settled Conway blocks — on constructed {@link
+ * ConwayBlockBody} fixtures, asserting the divergence classification against the chain's {@code
+ * is_valid} flag:
+ *
+ * <ul>
+ *   <li><b>+ no divergence</b>: a Plutus tx the chain marked {@code is_valid=true} that bean's
+ *       phase-2 also computes VALID — {@code match} increments, no divergence.
+ *   <li><b>− DANGEROUS</b>: the validator SUCCEEDS but the tx is marked {@code is_valid=false} —
+ *       bean VALID, chain rejected: the safety-property divergence ({@code dangerous}).
+ *   <li><b>− SAFE-DIRECTION</b>: bean computes INVALID (no script resolves the redeemer) but the tx
+ *       is marked {@code is_valid=true} — conservative ({@code safeDirection}).
+ * </ul>
+ *
+ * <p>The trivial V3 validator + the script-locked-output spend mirror {@code
+ * BlockValidatorTest.phase2EnforceHaltsOnAnIsValidDivergence} (the HE-C6 fixture) — reused, not
+ * reinvented. No cost-model pparams are wired (the trivial script's tiny budget passes under the
+ * default model); {@code SlotTime} is {@code null} (no time-locked validator in the fixture).
+ */
+final class Phase2GenesisSoakTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  /**
+   * A trivial V3 validator {@code (lam x (con integer 0))} — ignores its arg; canonical uplc flat.
+   */
+  private static WitnessSet.PlutusScript trivialV3Validator() {
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V3, HEX.parseHex("010100248001"));
+  }
+
+  /** A SPEND redeemer with a generous declared budget — the trivial script costs near-nothing. */
+  private static WitnessSet.Redeemer spendRedeemer() {
+    return new WitnessSet.Redeemer(
+        WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 100_000_000, 100_000_000);
+  }
+
+  /** A witness set carrying the trivial V3 validator + one SPEND redeemer. */
+  private static WitnessSet plutusWitnessSet(WitnessSet.PlutusScript validator) {
+    return new WitnessSet(
+        List.of(), // vkey
+        List.of(), // native
+        List.of(), // plutusV1
+        List.of(), // plutusV2
+        List.of(validator), // plutusV3
+        List.of(), // datums
+        List.of(spendRedeemer()));
+  }
+
+  /**
+   * An empty (no Plutus) witness set — to manufacture an unresolvable redeemer for SAFE-DIRECTION.
+   */
+  private static WitnessSet redeemerOnlyWitnessSet() {
+    return new WitnessSet(
+        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(spendRedeemer()));
+  }
+
+  private static ConwayBlockBody.BlockTransaction blockTx(
+      Transaction tx, WitnessSet ws, boolean valid) {
+    return new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, valid);
+  }
+
+  /**
+   * Build a tx spending {@code input} (a script-locked output) and seed that input into the soak's
+   * carried full-output UTxO from the supplied locking output — so the SPEND redeemer's validator
+   * resolves exactly as it would against the carried chain UTxO.
+   */
+  private static Transaction spendingTx(byte[] txId, Transaction.Input input) {
+    return new Transaction(
+        txId,
+        List.of(input),
+        List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+        0);
+  }
+
+  /** Seed the soak's carried UTxO with a script-locked 2-ada output at {@code input}. */
+  private static void seedScriptLockedInput(
+      Phase2GenesisSoak soak, Transaction.Input input, WitnessSet.PlutusScript validator) {
+    byte[] scriptAddr = new byte[29];
+    scriptAddr[0] = 0x50; // enterprise, script-payment, testnet → payment credential = script hash
+    System.arraycopy(validator.scriptHash(), 0, scriptAddr, 1, 28);
+    soak.seed(
+        input,
+        LedgerValidator.entryOf(
+            new Transaction.Output(scriptAddr, Transaction.Value.ada(2_000_000))));
+  }
+
+  @Test
+  void positiveScriptTxAgreesWithIsValidTrue() {
+    // The trivial validator SUCCEEDS and the chain marked the tx is_valid=true → bean agrees.
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    WitnessSet.PlutusScript validator = trivialV3Validator();
+    Transaction.Input in = new Transaction.Input(Blake2b.hash256(new byte[] {1}), 0);
+    seedScriptLockedInput(soak, in, validator);
+
+    Transaction tx = spendingTx(Blake2b.hash256(new byte[] {2}), in);
+    ConwayBlockBody body =
+        new ConwayBlockBody(List.of(blockTx(tx, plutusWitnessSet(validator), true)));
+
+    soak.checkConwayBlock(body);
+
+    assertEquals(1, soak.conwayScriptTxs(), "one script-bearing tx evaluated");
+    assertEquals(1, soak.redeemersEvaluated(), "one redeemer evaluated");
+    assertEquals(1, soak.matched(), "bean's verdict matches is_valid=true");
+    assertEquals(0, soak.dangerous(), "no dangerous divergence");
+    assertEquals(0, soak.safeDirection(), "no safe-direction divergence");
+    assertEquals(0, soak.threw(), "no evaluation threw");
+  }
+
+  @Test
+  void dangerousWhenValidatorSucceedsButIsValidFalse() {
+    // HE-C6 (reused): the trivial validator SUCCEEDS but the tx is marked is_valid=false → bean
+    // computes VALID where the chain rejected: the DANGEROUS class (the enforce-safety violation).
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    WitnessSet.PlutusScript validator = trivialV3Validator();
+    Transaction.Input in = new Transaction.Input(Blake2b.hash256(new byte[] {11}), 0);
+    seedScriptLockedInput(soak, in, validator);
+
+    Transaction tx = spendingTx(Blake2b.hash256(new byte[] {12}), in);
+    ConwayBlockBody body =
+        new ConwayBlockBody(List.of(blockTx(tx, plutusWitnessSet(validator), false)));
+
+    soak.checkConwayBlock(body);
+
+    assertEquals(1, soak.conwayScriptTxs(), "one script-bearing tx evaluated");
+    assertEquals(1, soak.dangerous(), "bean VALID but is_valid=false ⇒ DANGEROUS");
+    assertEquals(0, soak.matched(), "verdicts disagree");
+    assertEquals(0, soak.safeDirection(), "not a safe-direction divergence");
+  }
+
+  @Test
+  void safeDirectionWhenScriptUnresolvableButIsValidTrue() {
+    // A redeemer with NO resolving script (no witness-set validator, no reference script in the
+    // carried UTxO) → bean's phase-2 computes INVALID ("no Plutus script found"). The chain marked
+    // the tx is_valid=true → the conservative SAFE-DIRECTION class (bean rejects what the chain
+    // accepted), not the safety-violating DANGEROUS class.
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    // Seed the spent input as a plain output (no resolvable Plutus script for the SPEND redeemer).
+    Transaction.Input in = new Transaction.Input(Blake2b.hash256(new byte[] {21}), 0);
+    soak.seed(
+        in,
+        LedgerValidator.entryOf(
+            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(2_000_000))));
+
+    Transaction tx = spendingTx(Blake2b.hash256(new byte[] {22}), in);
+    ConwayBlockBody body =
+        new ConwayBlockBody(List.of(blockTx(tx, redeemerOnlyWitnessSet(), true)));
+
+    soak.checkConwayBlock(body);
+
+    assertEquals(1, soak.conwayScriptTxs(), "the redeemer-bearing tx is script-bearing");
+    assertEquals(1, soak.safeDirection(), "bean INVALID but is_valid=true ⇒ SAFE-DIRECTION");
+    assertEquals(0, soak.dangerous(), "no dangerous divergence (the safety property holds)");
+    assertEquals(0, soak.matched(), "verdicts disagree");
+  }
+}

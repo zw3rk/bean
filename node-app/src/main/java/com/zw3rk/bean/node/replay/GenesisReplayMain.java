@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
@@ -46,10 +49,16 @@ import java.util.concurrent.Future;
  *   --chunks &lt;N&gt;             stop after chunk N-1 (default: all chunks)
  *   --key-deposit &lt;n&gt;        protocol stake-key deposit (default 2_000_000, mainnet)
  *   --progress &lt;N&gt;           print a progress line every N chunks (default 100)
+ *   --phase2                 also cross-check Conway phase-2 (Plutus) validity vs is_valid
+ *   --conway-snapshot &lt;dir&gt;  a Conway snapshot dir (its state seeds the deployed V3 cost model)
+ *   --network &lt;net&gt;          mainnet|preprod|preview — the SlotTime for the ScriptContext interval
  * </pre>
  *
  * Exits non-zero if any dangling input, witness violation, or conservation violation is seen — so
- * it doubles as a from-genesis validation gate.
+ * it doubles as a from-genesis validation gate. With {@code --phase2} it additionally re-checks
+ * every Conway script-bearing tx's phase-2 validity against the chain's {@code is_valid} flag
+ * (ADR-0027, Incr 1; see {@link Phase2GenesisSoak}) and exits non-zero on a <b>dangerous</b>
+ * divergence (bean VALID where the chain rejected — the enforce-safety property).
  */
 public final class GenesisReplayMain {
 
@@ -62,6 +71,9 @@ public final class GenesisReplayMain {
     int maxChunks = Integer.MAX_VALUE;
     long keyDeposit = 2_000_000L;
     int progressEvery = 100;
+    boolean phase2 = false;
+    Path conwaySnapshot = null;
+    String network = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[++i]);
@@ -70,13 +82,22 @@ public final class GenesisReplayMain {
         case "--chunks" -> maxChunks = Integer.parseInt(args[++i]);
         case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
         case "--progress" -> progressEvery = Integer.parseInt(args[++i]);
+        case "--phase2" -> phase2 = true;
+        case "--conway-snapshot" -> conwaySnapshot = Path.of(args[++i]);
+        case "--network" -> network = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
     if (immutable == null || byronGenesis == null) {
       System.err.println(
           "usage: GenesisReplayMain --immutable <dir> --byron-genesis <file>"
-              + " [--chunks N] [--key-deposit n] [--progress N]");
+              + " [--chunks N] [--key-deposit n] [--progress N]"
+              + " [--phase2 --conway-snapshot <dir> --network <net>]");
+      System.exit(2);
+      return;
+    }
+    if (phase2 && conwaySnapshot == null) {
+      System.err.println("--phase2 requires --conway-snapshot <dir> (seeds the V3 cost model)");
       System.exit(2);
       return;
     }
@@ -120,6 +141,21 @@ public final class GenesisReplayMain {
         seeded,
         genesis.protocolMagic(),
         maxChunks == Integer.MAX_VALUE ? "all chunks" : maxChunks + " chunks");
+
+    // ADR-0027 Incr 1 — the optional from-genesis phase-2 cross-check. Seed the deployed V3 cost
+    // model STATICALLY from the Conway snapshot's pparams (the A6/preprod windowed approach), and
+    // the network SlotTime so the ScriptContext validity interval is built in POSIX time (the
+    // 8b228174 fix). The soak observes each chunk's Conway blocks AFTER the coin-only fold applies.
+    Phase2GenesisSoak phase2Soak = null;
+    if (phase2) {
+      ProtocolParams v3Pparams =
+          SnapshotLoader.loadProtocolParams(Files.readAllBytes(conwaySnapshot.resolve("state")));
+      SlotTime slotTime = network != null ? SlotTime.forNetwork(network) : null;
+      phase2Soak = new Phase2GenesisSoak(v3Pparams, slotTime, 200);
+      System.out.printf(
+          "[phase2] enabled — V3 cost model from %s, SlotTime=%s%n",
+          conwaySnapshot, network != null ? network : "raw-slot (no --network)");
+    }
 
     long start = System.nanoTime();
     String lastEra = "";
@@ -182,6 +218,12 @@ public final class GenesisReplayMain {
           }
         }
         replay.applyChunkSlices(slices);
+        // ADR-0027 Incr 1: cross-check Conway phase-2 vs is_valid on the same chunk, in chain
+        // order,
+        // AFTER the coin-only fold — so the two UTxO views stay in lock-step.
+        if (phase2Soak != null) {
+          phase2Soak.observeChunk(slices);
+        }
         if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
           printProgress(replay, chunk, start);
         }
@@ -233,7 +275,14 @@ public final class GenesisReplayMain {
     System.out.printf(
         "[genesis-replay] violations: dangling=%d witness=%d conservation=%d%n",
         replay.danglingInputs(), replay.witnessViolations(), replay.conservationViolations());
-    if (violations != 0) {
+    // ADR-0027 Incr 1: the phase-2 summary. A DANGEROUS divergence (bean VALID, chain rejected)
+    // fails the run — it violates the enforce-safety property the from-genesis soak gates.
+    long dangerous = 0;
+    if (phase2Soak != null) {
+      phase2Soak.printSummary();
+      dangerous = phase2Soak.dangerous();
+    }
+    if (violations != 0 || dangerous != 0) {
       System.err.println("[genesis-replay] FAILED — chain did not validate from genesis");
       System.exit(1);
     }

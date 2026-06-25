@@ -50,6 +50,9 @@ CORPUS        ?=                     # corpus dir for `bench-replay`
 SNAPSHOT_DIR  ?=                     # snapshot dir the corpus follows (state + tables) for `bench-replay`
 BENCH_VALIDATE ?= none               # `bench-replay` validation level: none | monitor | enforce
 BENCH_RUNS    ?= 5                   # `bench-replay` passes (run 0 is warm-up, excluded from the summary)
+# From-genesis phase-2 soak — ADR-0027 / lode/plan/from-genesis-phase2-soak.md
+BYRON_GENESIS  ?=                    # `genesis-phase2` byron-genesis.json (seeds the from-genesis UTxO)
+CONWAY_SNAPSHOT ?=                   # `genesis-phase2` Conway snapshot dir (its state seeds the V3 cost model)
 VERIFY        ?=                     # `sync-master` post-rebase gate (default "gradle assemble"; "gradle build" full; "true" skips)
 REJECT_SOCKET ?=                     # `reject-diff` stock cardano-node N2C socket (HE-D6)
 REJECT_MAGIC  ?= 2                    # `reject-diff` network magic (Preview=2, Preprod=1, Mainnet=764824073)
@@ -75,7 +78,7 @@ C_CY  := \033[36m
         native-access-check dep-direction-check reject-diff \
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches \
-        genesis-replay genesis-ratify genesis-ratify-compare ed25519-batch-lib forge-graph forge-graph-watch \
+        genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-watch \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
         sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy sentry-api-cf-smoke \
@@ -314,6 +317,9 @@ genesis-ratify: ## ⚖️  From-genesis recurring-RATIFY cert: IMMUTABLE=<dir> N
 
 genesis-ratify-compare: ## 🔬 Diff genesis-ratify candidates vs a node oracle: LOG=<genesis-ratify output> ORACLE_DIR=<dir of oracle-pparams-epoch<N>.json>
 	$(GRADLE) :node-app:genesisRatifyCompare -PcompareArgs="--log $(strip $(LOG)) --oracle-dir $(strip $(ORACLE_DIR))"
+
+genesis-phase2: ## 🧩 From-genesis phase-2 (Plutus) cross-check vs is_valid: IMMUTABLE=<dir> BYRON_GENESIS=<json> NETWORK=<n> CONWAY_SNAPSHOT=<dir> [CHUNKS=N] [GENESIS_HEAP=18g]
+	$(GRADLE) :node-app:genesisReplay $(if $(strip $(GENESIS_HEAP)),-PgenesisHeap=$(strip $(GENESIS_HEAP)),) -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(BYRON_GENESIS)) --phase2 --conway-snapshot $(strip $(CONWAY_SNAPSHOT)) --network $(strip $(NETWORK)) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
 
 turbo-sync: ## 🚀 Turbo bulk-chunk sync (no ChainSync): DIR=<immutable> or MIRROR=<url> CHUNKS=<n>, GENESIS=<byron-genesis.json>, DB=<file>
 	$(GRADLE) :node-app:turboSync -PturboArgs="$(if $(strip $(DIR)),--dir $(strip $(DIR)),)$(if $(strip $(MIRROR)), --mirror $(strip $(MIRROR)) --chunks $(strip $(CHUNKS)),) --byron-genesis $(strip $(GENESIS)) --db $(strip $(DB))$(if $(strip $(FROM)), --from-chunk $(strip $(FROM)),)"
