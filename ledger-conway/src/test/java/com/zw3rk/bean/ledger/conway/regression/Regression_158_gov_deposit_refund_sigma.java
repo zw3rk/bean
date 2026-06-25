@@ -391,4 +391,34 @@ final class Regression_158_gov_deposit_refund_sigma {
     Arrays.fill(a, 1, 29, (byte) stakeByte);
     return a;
   }
+
+  // ---- #31: enacted-action return timing (return at enactment, not late at expiry) -------------
+
+  @Test
+  void anEnactedActionDepositReturnsImmediatelyNotAgainAtExpiry() {
+    LedgerState s = scenario();
+    var id = new Governance.GovActionId(filled(32, 0x0B), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of(id, 100L)); // would otherwise expire entering 101
+    // Enacted now — cardano-ledger returns the deposit at enactment, not at the expiry epoch.
+    s.returnEnactedProposalDeposits(List.of(id));
+    assertEquals(
+        1105L, s.liveDelegatedStake(POOL_A_HEX), "enacted deposit returned immediately (5 + 1000)");
+    // Past its expiresAfter the expiry path must NOT return it again — it was removed at enactment.
+    s.tickEpoch(); // enter 101
+    s.tickEpoch(); // enter 102
+    assertEquals(
+        1105L, s.liveDelegatedStake(POOL_A_HEX), "no double-return at the expiry boundary");
+  }
+
+  @Test
+  void returningANonTrackedEnactedActionIsANoOp() {
+    LedgerState s = scenario();
+    s.returnEnactedProposalDeposits(List.of(new Governance.GovActionId(filled(32, 0x0C), 0)));
+    assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "unknown action id: nothing returned");
+  }
 }

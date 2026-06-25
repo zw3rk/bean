@@ -1382,6 +1382,39 @@ public final class LedgerState {
     }
   }
 
+  /**
+   * #31 (enacted-action return timing): return the deposits of gov actions <b>enacted</b> this
+   * boundary to their return accounts' reward balances, and drop them from tracking. cardano-ledger
+   * returns a removed action's deposit when it is <em>enacted</em>, not only when it expires;
+   * without this an enacted action's deposit would instead return late, at its {@code expiresAfter}
+   * epoch, via {@link #refundExpiredProposalDeposits}. Removing it here makes the two paths
+   * mutually exclusive — <b>no double-return</b>. Like the expiry path it runs after SNAP (the
+   * credit lands in the next mark) and is reversible. A non-tracked id (already returned, or never
+   * seeded/folded) is a no-op.
+   *
+   * <p><b>Currently unwired</b> — the correctness primitive ahead of its caller. The
+   * recurring-RATIFY enact path is gated off ({@code -Dcardano.bean.ratify.enact}); while off,
+   * every action is removed by EXPIRY, which {@link #refundExpiredProposalDeposits} already
+   * returns. Wiring this requires {@code RatifyMonitor} to surface the enacted {@link
+   * Governance.GovActionId}s (today it surfaces only the resulting pparams) and to call this at the
+   * boundary in lock-step with {@link #tickEpoch}'s expiry pass. Tracked as the #31 follow-up
+   * (lode/plan/adoption-latency.md).
+   *
+   * @param enactedIds the gov-action ids enacted (removed by ratification) this boundary
+   */
+  public void returnEnactedProposalDeposits(
+      java.util.Collection<Governance.GovActionId> enactedIds) {
+    for (Governance.GovActionId id : enactedIds) {
+      ProposalDeposit pd = proposalDeposits.get(id);
+      if (pd == null) {
+        continue; // not tracked (already returned, or never seeded/folded) — nothing to return
+      }
+      recordUndo(() -> proposalDeposits.put(id, pd)); // reversible: re-table on rollback
+      proposalDeposits.remove(id);
+      mergeReward(pd.returnCredential(), pd.deposit()); // return the deposit (reward half of σ)
+    }
+  }
+
   /** Roll the per-pool block counts at the boundary: {@code nesBprev ← nesBcur; nesBcur ← {}}. */
   private void rotateBlocks() {
     Map<String, Long> priorPrev = new HashMap<>(blocksPrevEpoch);
