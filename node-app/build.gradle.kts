@@ -19,6 +19,11 @@ dependencies {
     implementation("com.github.luben:zstd-jni:1.5.6-8")
 
     testImplementation("com.tngtech.archunit:archunit:1.3.0")
+    // Test-only: the from-genesis phase-2 cost-model regressions construct the canonical deployed
+    // PlutusV1/V2 cost vectors + flat-encode a UPLC validator (CostModelFromFlat / UplcFlatEncoder).
+    // plutus-uplc is a leaf below ledger-conway (which already uses it at runtime); the
+    // dependency-direction gate excludes testImplementation, so this is a test-classpath edge only.
+    testImplementation(project(":plutus-uplc"))
 }
 
 // node-app uses the Foreign Function & Memory API at runtime (VRF via crypto-ffi-sodium, mmap
