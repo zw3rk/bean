@@ -38,3 +38,4 @@ title: "decisions/ index"
 - [ADR-0026: Observatory streaming transport — SSE over a Durable Object hub](0026-observatory-streaming-transport.md)
 - [ADR-0027: From-genesis phase-2 validation soak](0027-from-genesis-phase2-soak.md)
 - [ADR-0028: DEX/CNT analytics architecture — bean-index authoritative, sentry public](0028-dex-cnt-analytics-architecture.md)
+- [ADR-0029: Parallel phase-2 evaluation for the from-genesis soak](0029-parallel-phase2-soak-evaluation.md)
