@@ -280,6 +280,42 @@ Deployment verification:
 
 ## Workstream 5: Preview Smoke And Cutover
 
+Step-by-step execution checklist:
+
+- [ ] Choose one preview smoke `OUT_DIR` under `lode/reports/preview-lsm-smoke/<timestamp>`.
+- [ ] Export the shared smoke environment: `NETWORK`, `OUT_DIR`, `LSM_DIR`, `IMMUTABLEDB`, and `PUBLIC_BASE_URL`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh preflight` with the final smoke environment.
+- [ ] Resolve every failed strict preflight check before starting preview runtime evidence capture.
+- [ ] Build or identify the preview LSM generation that `LSM_DIR` will point at.
+- [ ] Run `scripts/bean-index-preview-smoke.sh inspect-generation` against that exact `LSM_DIR`.
+- [ ] Save generation manifest, projection manifest, projection hash, schema, network, and tip evidence in the shared `OUT_DIR`.
+- [ ] Start the LSM runtime through `scripts/bean-index-preview-smoke.sh start-lsm` or `start-side-by-side`.
+- [ ] Start the snapshot comparison runtime through `scripts/bean-index-preview-smoke.sh start-snapshot` or `start-side-by-side`.
+- [ ] Confirm both alternate-port runtimes stay alive after direct route probes.
+- [ ] Capture direct LSM route bodies, statuses, JSON shapes, Ogmios tip, and UtxoRPC tip with `smoke-direct`.
+- [ ] Capture snapshot comparison route bodies, statuses, JSON shapes, and counts with `compare-snapshot`.
+- [ ] Verify DEX direct route evidence says the route is available and not disabled or 404.
+- [ ] Verify served Kupo, Ogmios, and UtxoRPC tips are at or newer than the LSM manifest tip.
+- [ ] Run `scripts/bean-index-preview-smoke.sh restart-lsm` against the same generation.
+- [ ] Confirm restart evidence reports unchanged LSM manifest and projection bundle hashes.
+- [ ] Run `scripts/bean-index-preview-smoke.sh wait-live-follow` and capture one advanced live tip.
+- [ ] Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` and capture live `FetchBlock` evidence for the followed block.
+- [ ] Fill in rollback evidence from a safe synthetic or observed rollback inside the live window.
+- [ ] Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
+- [ ] Record the exact public cutover command, revision, or service state with `record-public-cutover`.
+- [ ] Switch preview public service to the LSM backend without deleting snapshot service data.
+- [ ] Run fresh direct LSM smoke after cutover so public-after can compare against current LSM evidence.
+- [ ] Run `scripts/bean-index-preview-smoke.sh public-after` after preview public cutover.
+- [ ] Run `scripts/bean-index-preview-smoke.sh public-smoke` against the post-cutover public routes.
+- [ ] Run `scripts/bean-index-preview-smoke.sh snapshot-after` to prove snapshot comparison service/data stayed intact.
+- [ ] Repeat restart, live-follow, `FetchBlock`, and rollback checks after public cutover.
+- [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy post-cutover evidence into `post-cutover/`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed evidence item.
+- [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR` and `REPORT_FILE`.
+- [ ] Commit the final preview smoke report and todo updates as `docs(bean-index): record preview lsm smoke results`.
+- [ ] Stop harness-started alternate-port runtimes with `scripts/bean-index-preview-smoke.sh stop-started-runtimes`.
+
 Generation:
 
 - [ ] Build a complete preview LSM generation.
