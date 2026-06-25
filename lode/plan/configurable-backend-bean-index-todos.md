@@ -286,6 +286,35 @@ Deployment verification:
 
 ## Workstream 5: Preview Smoke And Cutover
 
+Remaining discrete task queue:
+
+- [ ] Implement a controlled preview rollback driver that can emit real mid-stream `RollBackward` after one or more live `RollForward` messages.
+- [ ] Add rollback-driver regression coverage proving the first post-intersection cursor rollback is distinct from the real rollback under test.
+- [ ] Add rollback-driver regression coverage proving the requested rollback block remains fetchable through BlockFetch.
+- [ ] Add an operator command or Gradle task for running the rollback driver against a preview LSM runtime.
+- [ ] Capture rollback `before-tip.json`, `after-tip.json`, `before-overlay.json`, `after-overlay.json`, `before-projection.json`, `after-projection.json`, `event.log`, and `rollback-evidence.properties`.
+- [ ] Verify rollback evidence shows `rollback_source=synthetic` or `rollback_source=observed`.
+- [ ] Verify rollback evidence shows `rollback_to_slot` lower than `rollback_from_slot`.
+- [ ] Verify rollback overlay samples return to their pre-forward values.
+- [ ] Verify rollback projection samples return to their pre-forward values.
+- [ ] Inspect deployment-generated preview public listener ports before cutover.
+- [ ] Inspect deployment-generated preview public domains before cutover.
+- [ ] Inspect deployment-generated preview backend flags before cutover.
+- [ ] Record the exact cutover command, revision, and service state in `public-cutover.properties`.
+- [ ] Apply the preview public service cutover to LSM without deleting snapshot data or snapshot rollback configuration.
+- [ ] Capture post-cutover direct LSM smoke evidence in the same `OUT_DIR`.
+- [ ] Capture post-cutover public route smoke evidence in the same `OUT_DIR`.
+- [ ] Capture post-cutover snapshot comparison evidence in the same `OUT_DIR`.
+- [ ] Capture post-cutover restart evidence in the same `OUT_DIR`.
+- [ ] Capture post-cutover live-follow and matching `FetchBlock` evidence in the same `OUT_DIR`.
+- [ ] Capture post-cutover rollback-window evidence in the same `OUT_DIR`.
+- [ ] Finalize the post-cutover evidence namespace with `scripts/bean-index-preview-smoke.sh finalize-post-cutover`.
+- [ ] Validate the full evidence bundle with `scripts/bean-index-preview-smoke.sh validate-evidence`.
+- [ ] Write the final OKF lode report under `lode/reports/`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` only after final validation and report generation pass.
+- [ ] Run `nix develop -c make docs-check` after the final lode report and todo updates.
+- [ ] Commit the final validated preview cutover evidence and todo updates.
+
 Step-by-step execution checklist:
 
 - [x] Choose one preview smoke `OUT_DIR` under `lode/reports/preview-lsm-smoke/<timestamp>`.
