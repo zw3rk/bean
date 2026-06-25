@@ -49,14 +49,26 @@ public final class DijkstraTx {
 
   // Dijkstra-specific transaction_body keys (absent from / re-purposed vs Conway). Conway's strict
   // body decoder rejects 23/24/25/26 as unknown and reads 14 as `required_signers`; this decoder
-  // owns them and hands Conway only the keys it shares (0-22 minus 14). Key 24
-  // (required_top_level_guards) appears only in a sub_transaction_body; it is preserved here so the
-  // same decode serves both the top-level body and a sub-tx body.
+  // owns them and hands Conway only the keys it shares (0-22 minus 14).
+  //
+  // The Dijkstra body decode is LEVEL-AWARE (cardano-ledger Dijkstra/TxBody.hs @ PinnedCddl#COMMIT:
+  // the field picker pattern-matches on sTxLevel). The two bodies have asymmetric key sets:
+  //   - transaction_body      (top level, STopTx): keys 0-22, 23 sub_transactions, 25, 26 — NO 24.
+  //   - sub_transaction_body  (sub level, SSubTx): keys 0,1,3,4,5,7,8,9,11,14,15,18,19,20,21,22,
+  //                                                24 required_top_level_guards, 25, 26 — NO 2 (fee),
+  //                                                NO 13/16/17 (collateral), NO 23 (nested sub-txs).
+  // An out-of-level key hits the upstream sparse decoder's invalidKey path (Coders.hs — an unmatched
+  // map key is REJECTED, not skipped), so bean rejects it too, by key PRESENCE (an explicit `2: 0`
+  // is still a forbidden fee key). Otherwise bean would accept-what-the-Dijkstra-network-rejects.
+  private static final int KEY_FEE = 2; // forbidden in a sub_transaction_body
+  private static final int KEY_COLLATERAL = 13; // forbidden in a sub_transaction_body
+  private static final int KEY_COLLATERAL_RETURN = 16; // forbidden in a sub_transaction_body
+  private static final int KEY_TOTAL_COLLATERAL = 17; // forbidden in a sub_transaction_body
   private static final int KEY_GUARDS =
       14; // nonempty_set<addr_keyhash> / nonempty_oset<credential>
-  private static final int KEY_SUB_TRANSACTIONS = 23; // nonempty_oset<sub_transaction>
+  private static final int KEY_SUB_TRANSACTIONS = 23; // nonempty_oset<sub_transaction> — TOP only
   private static final int KEY_REQUIRED_TOP_LEVEL_GUARDS =
-      24; // { + credential => plutus_data/nil } — sub_transaction_body only
+      24; // { + credential => plutus_data/nil } — sub_transaction_body ONLY
   private static final int KEY_DIRECT_DEPOSITS = 25; // { + reward_account => coin }
   private static final int KEY_ACCOUNT_BALANCE_INTERVALS = 26; // { + credential => interval }
   private static final int KEY_CERTIFICATES = 4; // certificates — tags 0/1 removed in Dijkstra
@@ -135,12 +147,27 @@ public final class DijkstraTx {
   }
 
   /**
-   * Decode one Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys (14/23/25/26)
-   * off, rejects certificate tags 0/1, and delegates the Conway-shaped remainder to {@link
-   * ConwayTx#decodeBody(byte[])} (full reuse — no copy). The transaction id is Blake2b-256 of the
-   * <em>original</em> body bytes (never the re-projection handed to Conway).
+   * Decode one top-level Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys
+   * (14/23/25/26) off, rejects certificate tags 0/1, rejects the sub-tx-only key 24 ({@code
+   * required_top_level_guards}, valid only in a {@code sub_transaction_body}), and delegates the
+   * Conway-shaped remainder to {@link ConwayTx#decodeBody(byte[])} (full reuse — no copy). The
+   * transaction id is Blake2b-256 of the <em>original</em> body bytes (never the re-projection handed
+   * to Conway).
    */
   public static DijkstraTransaction decodeBody(byte[] body) {
+    return decodeBody(body, false);
+  }
+
+  /**
+   * Decode one Dijkstra body, level-aware. {@code isSubTransactionBody=false} decodes a top-level
+   * {@code transaction_body} ({@code STopTx}); {@code true} decodes a {@code sub_transaction_body}
+   * ({@code SSubTx}) — a strict subset that forbids the fee (key 2), collateral (keys 13/16/17) and
+   * nested sub-transactions (key 23), and instead permits {@code required_top_level_guards} (key 24).
+   * An out-of-level key is rejected by <em>presence</em>, matching the upstream level-aware sparse
+   * decoder ({@code Dijkstra/TxBody.hs} @ {@link PinnedCddl#COMMIT}; an unmatched key raises {@code
+   * invalidKey}, never silently skipped). The transaction id is Blake2b-256 of the original bytes.
+   */
+  static DijkstraTransaction decodeBody(byte[] body, boolean isSubTransactionBody) {
     byte[] txId = Blake2b.hash256(body); // over the ORIGINAL bytes — the canonical id
 
     CborReader r = new CborReader(MemorySegment.ofArray(body));
@@ -166,11 +193,36 @@ public final class DijkstraTx {
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       int key = (int) r.readUInt();
+      // A sub_transaction_body forbids the fee + collateral keys (their single instance is the
+      // parent's) by PRESENCE — an explicit `2: 0` is still a forbidden fee key. Reject before
+      // reading the value so the level asymmetry is enforced exactly where upstream's picker does.
+      if (isSubTransactionBody
+          && (key == KEY_FEE
+              || key == KEY_COLLATERAL
+              || key == KEY_COLLATERAL_RETURN
+              || key == KEY_TOTAL_COLLATERAL)) {
+        throw new IllegalStateException(
+            "sub_transaction_body must not carry key " + key + " (fee/collateral are the parent's)");
+      }
       switch (key) {
         case KEY_GUARDS -> guards = Optional.of(bytes(r.readRawItem()));
-        case KEY_SUB_TRANSACTIONS -> subTransactions = Optional.of(bytes(r.readRawItem()));
-        case KEY_REQUIRED_TOP_LEVEL_GUARDS ->
-            requiredTopLevelGuards = Optional.of(bytes(r.readRawItem()));
+        case KEY_SUB_TRANSACTIONS -> {
+          // sub_transactions (key 23) is valid ONLY at the top level; a sub-tx must not nest.
+          if (isSubTransactionBody) {
+            throw new IllegalStateException(
+                "sub_transaction_body must not carry nested sub_transactions (key 23)");
+          }
+          subTransactions = Optional.of(bytes(r.readRawItem()));
+        }
+        case KEY_REQUIRED_TOP_LEVEL_GUARDS -> {
+          // required_top_level_guards (key 24) is valid ONLY in a sub_transaction_body.
+          if (!isSubTransactionBody) {
+            throw new IllegalStateException(
+                "transaction_body must not carry required_top_level_guards (key 24) — it is a"
+                    + " sub_transaction_body-only key");
+          }
+          requiredTopLevelGuards = Optional.of(bytes(r.readRawItem()));
+        }
         case KEY_DIRECT_DEPOSITS -> directDeposits = Optional.of(bytes(r.readRawItem()));
         case KEY_ACCOUNT_BALANCE_INTERVALS ->
             accountBalanceIntervals = Optional.of(bytes(r.readRawItem()));
