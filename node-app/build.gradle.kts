@@ -192,6 +192,13 @@ tasks.register<JavaExec>("genesisReplay") {
     if (batchLib.exists()) {
         systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
     }
+    // Forward the phase-2 soak system properties to the forked JVM. A `-D` on the gradle CLI sets
+    // the property on the daemon, not on this JavaExec child — so the concurrent-evaluation toggle
+    // (ADR-0029, cardano.bean.phase2.parallel=N) and the forensic-capture dir
+    // (cardano.bean.phase2.capture=<dir>) must be propagated explicitly, like libsodium above.
+    listOf("cardano.bean.phase2.parallel", "cardano.bean.phase2.capture").forEach { p ->
+        System.getProperty(p)?.let { systemProperty(p, it) }
+    }
     if (project.hasProperty("genesisArgs")) {
         // Split on any whitespace run + drop empties — the Makefile's optional $(if …) segments
         // (e.g. CHUNKS, or the --phase2 block) can leave a trailing/double space otherwise.
