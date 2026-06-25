@@ -590,6 +590,29 @@ public final class FullNodeMain {
         }
       }
     }
+
+    // #75 — startup health check for the no-gap invariant: the UTxO overlay point must never exceed
+    // the durable chain-store tip. After the alignment above this should hold; if it does NOT (the
+    // chain store lost the volatile blocks the overlay had persisted past), LOUDLY warn the
+    // operator
+    // — query utxo may be gapped until the follower realigns + re-applies the window (which
+    // NodeFollower now does, #74). Cheap: two slot reads, no scan.
+    if (snapshotUtxo != null) {
+      UtxoOverlayHealth health =
+          UtxoOverlayHealth.check(
+              snapshotUtxo.currentPoint() != null
+                  ? java.util.OptionalLong.of(snapshotUtxo.currentPoint().slot())
+                  : java.util.OptionalLong.empty(),
+              chainDb
+                  .tip()
+                  .map(b -> java.util.OptionalLong.of(b.slotNo()))
+                  .orElse(java.util.OptionalLong.empty()));
+      if (health.verdict() != UtxoOverlayHealth.Verdict.OK) {
+        System.err.println(health.message());
+      } else {
+        System.out.println(health.message());
+      }
+    }
     SnapshotNodeQueryState snapshotQueryState =
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)

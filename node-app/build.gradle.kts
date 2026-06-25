@@ -131,6 +131,20 @@ tasks.register<JavaExec>("localNode") {
     }
 }
 
+// #75 — on-demand UTxO-overlay health check: compare the persisted overlay point against the
+// durable chain-store tip (no node start, no UTxO scan). Exits non-zero when the overlay is AHEAD
+// of the chain store (the no-gap invariant violation — `query utxo` may be gapped).
+//   nix develop -c gradle :node-app:utxoHealth -PutxoHealthArgs="--db-dir db/preview"
+tasks.register<JavaExec>("utxoHealth") {
+    group = "verification"
+    description = "Check the UTxO overlay point vs the durable chain-store tip (the no-gap invariant)."
+    mainClass.set("com.zw3rk.bean.node.UtxoHealthMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    if (project.hasProperty("utxoHealthArgs")) {
+        args((project.property("utxoHealthArgs") as String).split(" "))
+    }
+}
+
 // Full node: follow the network, diffuse the mempool over N2N, and serve N2C — so cardano-cli can
 // submit through us and the tx reaches the network.
 //   nix develop -c gradle :node-app:fullNode -PnodeArgs="--network preview --socket <path>"

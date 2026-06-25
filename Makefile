@@ -24,6 +24,7 @@ STK_SOCKET    ?= /tmp/oracle.socket  # `staking-crosscheck-capture` node socket 
 STK_OUT       ?= /tmp/staking-goldens # `staking-crosscheck-capture` goldens output dir
 STK_CREDS     ?=                     # `staking-crosscheck-capture` creds (K:hex,S:hex,…); empty ⇒ empty set
 SNAPSHOT      ?=                     # snapshot dir for `make node` (auto-discovered if unset)
+DB_DIR        ?= node-app/db/$(NETWORK)  # node state dir for `make utxo-health` (where `make node` writes)
 START         ?=                     # `make snapshot START=<immutable#>` ⇒ minimal (bean-only) fetch; empty ⇒ full (oracle)
 EPOCHS        ?= 1                   # `make soak` gate: epoch boundaries with zero divergence
 INTERVAL      ?= 60                  # `make soak` seconds between tip/pparams cross-checks
@@ -389,6 +390,9 @@ node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2
 relay: ## 🛰  Run the light fan-out relay: follow RELAY_UPSTREAM, fan the $(NETWORK) chain out on :$(RELAY_LISTEN)
 	@test -n "$(strip $(RELAY_UPSTREAM))" || { echo "set RELAY_UPSTREAM=<bean-host:port> (the producer to fan out)"; exit 1; }
 	$(GRADLE) :node-app:relay -PrelayArgs="--network $(strip $(NETWORK)) --upstream $(strip $(RELAY_UPSTREAM)) --listen $(strip $(RELAY_LISTEN))"
+
+utxo-health: ## 🩺 Check the UTxO overlay point vs the durable chain-store tip (no-gap invariant #75; DB_DIR=<dir>)
+	$(GRADLE) :node-app:utxoHealth -PutxoHealthArgs="--db-dir $(strip $(DB_DIR))"
 
 node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic, OUT=<file>); analyse with `make perf-analyse REC=<file>`
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
