@@ -307,7 +307,7 @@ Step-by-step execution checklist:
 - [x] Run `scripts/bean-index-preview-smoke.sh wait-live-follow` and capture one advanced live tip.
 - [x] Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` and capture live `FetchBlock` evidence for the followed block.
 - [ ] Fill in rollback evidence from a safe synthetic or observed rollback inside the live window.
-- [ ] Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
+- [x] Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
 - [ ] Record the exact public cutover command, revision, or service state with `record-public-cutover`.
 - [ ] Switch preview public service to the LSM backend without deleting snapshot service data.
 - [ ] Run fresh direct LSM smoke after cutover so public-after can compare against current LSM evidence.

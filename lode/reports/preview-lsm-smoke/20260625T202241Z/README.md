@@ -5,10 +5,10 @@ title: "Preview LSM smoke evidence bundle"
 
 # Preview LSM Smoke Report
 
-- timestamp: `20260625T215155Z`
+- timestamp: `20260625T220135Z`
 - network: `preview`
-- LSM dir: `/tmp/bean-index-preview-lsm-20260625T202241Z`
-- ImmutableDB: `/tmp/bean-preview-immutable-20260625T202241Z`
+- LSM dir: `/srv/bean-index/lsm/preview/current`
+- ImmutableDB: `/srv/bean-index/fg/preview-fg.db`
 - report dir: `/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z`
 
 ## Artifacts
@@ -195,6 +195,48 @@ title: "Preview LSM smoke evidence bundle"
 - preflight.properties
 - preflight/environment.properties
 - preflight/preflight.tsv
+- public-before/counts.tsv
+- public-before/environment.properties
+- public-before/public-before-kupo-health.body
+- public-before/public-before-kupo-health.headers
+- public-before/public-before-kupo-health.meta.tsv
+- public-before/public-before-kupo-health.request.txt
+- public-before/public-before-kupo-health.shape.json
+- public-before/public-before-kupo-health.stderr
+- public-before/public-before-kupo-matches.body
+- public-before/public-before-kupo-matches.headers
+- public-before/public-before-kupo-matches.meta.tsv
+- public-before/public-before-kupo-matches.request.txt
+- public-before/public-before-kupo-matches.shape.json
+- public-before/public-before-kupo-matches.stderr
+- public-before/public-before-ogmios-tip.body
+- public-before/public-before-ogmios-tip.headers
+- public-before/public-before-ogmios-tip.meta.tsv
+- public-before/public-before-ogmios-tip.request.json
+- public-before/public-before-ogmios-tip.request.txt
+- public-before/public-before-ogmios-tip.shape.json
+- public-before/public-before-ogmios-tip.stderr
+- public-before/public-before-rich-cnt-tokens.body
+- public-before/public-before-rich-cnt-tokens.headers
+- public-before/public-before-rich-cnt-tokens.meta.tsv
+- public-before/public-before-rich-cnt-tokens.request.txt
+- public-before/public-before-rich-cnt-tokens.shape.json
+- public-before/public-before-rich-cnt-tokens.stderr
+- public-before/public-before-rich-dex-pools.body
+- public-before/public-before-rich-dex-pools.headers
+- public-before/public-before-rich-dex-pools.meta.tsv
+- public-before/public-before-rich-dex-pools.request.txt
+- public-before/public-before-rich-dex-pools.shape.json
+- public-before/public-before-rich-dex-pools.stderr
+- public-before/public-before-utxorpc-readtip.body
+- public-before/public-before-utxorpc-readtip.headers
+- public-before/public-before-utxorpc-readtip.meta.tsv
+- public-before/public-before-utxorpc-readtip.request.json
+- public-before/public-before-utxorpc-readtip.request.txt
+- public-before/public-before-utxorpc-readtip.shape.json
+- public-before/public-before-utxorpc-readtip.stderr
+- public-before/statuses.tsv
+- public-before/tip-evidence.properties
 - restart-after-projection-files.tsv
 - restart-after.properties
 - restart-before-projection-files.tsv

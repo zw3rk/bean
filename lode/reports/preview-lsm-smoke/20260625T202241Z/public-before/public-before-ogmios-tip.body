@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"queryNetwork/tip","result":{"slot":115768719,"id":"af68ae2a62eeed60066883a46cee6d1f952d77a1d1725449b6170e43767005f5"},"id":"preview-lsm-public-smoke"}
