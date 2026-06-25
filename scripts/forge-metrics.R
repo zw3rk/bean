@@ -250,9 +250,15 @@ if (!is.null(prop_line)) {
 }
 if (!is.null(prop_pts)) {
   pA <- pA +
+    # Black, deliberately OUTSIDE the Okabe-Ito stage palette: the announce marker is placed at
+    # x = total_ms + announce_ms — the right edge of the stacked bar, exactly where the `append`
+    # segment ends. `append` is #0072B2, so sharing that blue made the announce diamond occlude
+    # against it and vanish. A fixed colour (not an aes mapping) is required because the sole
+    # colour *scale* is reserved for `outcome` (ggplot allows one colour scale per plot); announce
+    # vs pull stay distinguished by shape (diamond vs star), not colour.
     geom_point(
       data = prop_pts, aes(x = x, y = row, shape = event),
-      inherit.aes = FALSE, colour = "#0072B2", size = 1.9, stroke = 0.55
+      inherit.aes = FALSE, colour = "#000000", size = 1.9, stroke = 0.55
     ) +
     scale_shape_manual(
       values = c(announce = 18, pull = 8), name = "propagation",
