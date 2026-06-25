@@ -826,6 +826,7 @@ start_snapshot() {
 
 start_side_by_side() {
   mkdir_out
+  local lsm_pid snapshot_pid lsm_alive snapshot_alive verdict
   check_port_overlap
   build_index_args_lsm
   build_runtime_command
@@ -838,12 +839,25 @@ start_side_by_side() {
   verify_dex_available "$OUT_DIR/lsm/statuses.tsv" "$OUT_DIR/lsm/dex-route-evidence.txt"
   probe_target snapshot "$SNAPSHOT_KUPO_PORT" "$SNAPSHOT_OGMIOS_PORT" "$SNAPSHOT_UTXORPC_PORT" "$SNAPSHOT_RICH_PORT"
   compare_probe_dirs "$OUT_DIR/lsm" "$OUT_DIR/snapshot" "$OUT_DIR/comparison"
+  lsm_pid="$(cat "$OUT_DIR/runtime/lsm.pid")"
+  snapshot_pid="$(cat "$OUT_DIR/runtime/snapshot.pid")"
+  lsm_alive=fail
+  snapshot_alive=fail
+  kill -0 "$lsm_pid" >/dev/null 2>&1 && lsm_alive=pass
+  kill -0 "$snapshot_pid" >/dev/null 2>&1 && snapshot_alive=pass
+  verdict=pass
+  if [ "$lsm_alive" != "pass" ] || [ "$snapshot_alive" != "pass" ]; then
+    verdict=fail
+  fi
   {
-    printf 'verdict=pass\n'
-    printf 'lsm_pid=%s\n' "$(cat "$OUT_DIR/runtime/lsm.pid")"
-    printf 'snapshot_pid=%s\n' "$(cat "$OUT_DIR/runtime/snapshot.pid")"
+    printf 'verdict=%s\n' "$verdict"
+    printf 'lsm_pid=%s\n' "$lsm_pid"
+    printf 'snapshot_pid=%s\n' "$snapshot_pid"
+    printf 'lsm_pid_alive_after_probe=%s\n' "$lsm_alive"
+    printf 'snapshot_pid_alive_after_probe=%s\n' "$snapshot_alive"
     printf 'keep_started=true\n'
   } >"$OUT_DIR/side-by-side.properties"
+  [ "$verdict" = "pass" ] || die "side-by-side runtimes did not remain alive after probes"
   write_report_index
 }
 
@@ -1457,6 +1471,10 @@ validate_evidence() {
     "$OUT_DIR/side-by-side.properties" lsm_pid || fail=1
   validate_property_positive_int "Require side-by-side PID/keep-started evidence, not just verdict pass." \
     "$OUT_DIR/side-by-side.properties" snapshot_pid || fail=1
+  validate_property_pass "Record side-by-side runtime liveness after probes and validate it." \
+    "$OUT_DIR/side-by-side.properties" lsm_pid_alive_after_probe || fail=1
+  validate_property_pass "Record side-by-side runtime liveness after probes and validate it." \
+    "$OUT_DIR/side-by-side.properties" snapshot_pid_alive_after_probe || fail=1
   validate_property_equals "Require side-by-side PID/keep-started evidence, not just verdict pass." \
     "$OUT_DIR/side-by-side.properties" keep_started true || fail=1
   validate_file_exists "Capture exact LSM runtime command and environment variables." \

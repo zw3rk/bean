@@ -306,6 +306,8 @@ grep -F 'verdict=pass' "$side_by_side/side-by-side.properties" >/dev/null
 grep -F 'status.verdict=pass' "$side_by_side/comparison/comparison-verdict.properties" >/dev/null
 grep -F 'shape.verdict=pass' "$side_by_side/comparison/comparison-verdict.properties" >/dev/null
 grep -F 'count.verdict=pass' "$side_by_side/comparison/comparison-verdict.properties" >/dev/null
+grep -F 'lsm_pid_alive_after_probe=pass' "$side_by_side/side-by-side.properties" >/dev/null
+grep -F 'snapshot_pid_alive_after_probe=pass' "$side_by_side/side-by-side.properties" >/dev/null
 grep -F 'verdict=pass' "$side_by_side/lsm/tip-vs-manifest.properties" >/dev/null
 grep -F 'verdict=pass' "$side_by_side/lsm/dex-route-evidence.txt" >/dev/null
 grep -F -- "--backend=lsm" "$side_by_side/runtime/lsm.command" >/dev/null
@@ -564,6 +566,8 @@ cat >"$evidence/side-by-side.properties" <<'EOF'
 verdict=pass
 lsm_pid=123
 snapshot_pid=456
+lsm_pid_alive_after_probe=pass
+snapshot_pid_alive_after_probe=pass
 keep_started=true
 EOF
 printf '# report\n' >"$evidence/README.md"
@@ -655,6 +659,13 @@ mv "$evidence/runtime/lsm.command.bak" "$evidence/runtime/lsm.command"
 sed -i.bak 's/keep_started=true/keep_started=false/' "$evidence/side-by-side.properties"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
   echo "validate-evidence must fail when side-by-side keep_started is not true" >&2
+  exit 1
+fi
+mv "$evidence/side-by-side.properties.bak" "$evidence/side-by-side.properties"
+
+sed -i.bak 's/lsm_pid_alive_after_probe=pass/lsm_pid_alive_after_probe=fail/' "$evidence/side-by-side.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when the captured LSM runtime is not alive after probes" >&2
   exit 1
 fi
 mv "$evidence/side-by-side.properties.bak" "$evidence/side-by-side.properties"
