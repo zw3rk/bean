@@ -873,6 +873,13 @@ public final class LedgerState {
    */
   private static final boolean PERPOOL_DIAG = Boolean.getBoolean("cardano.bean.freeze.perpool");
 
+  /**
+   * #166: dump ONE watched pool's per-delegator frozen mark (UTxO + reward split) at every freeze,
+   * to localise a pool's σ gap to the exact delegator AND component. {@code
+   * -Dcardano.bean.pool.watch=<poolIdHex>}. Off by default.
+   */
+  private static final String POOL_WATCH = System.getProperty("cardano.bean.pool.watch", "");
+
   private StakeSnapshot freezeLiveSnapshot() {
     Map<Credential, Long> frozenStake = new HashMap<>(delegations.size());
     Map<Credential, byte[]> frozenDelegations = new HashMap<>(delegations.size());
@@ -915,6 +922,26 @@ public final class LedgerState {
               e ->
                   System.err.printf(
                       "[freeze-perpool] epoch %d pool %s σ=%d%n", epoch, e.getKey(), e.getValue()));
+    }
+    if (!POOL_WATCH.isEmpty()) {
+      long epoch = snapshots == null ? -1 : snapshots.currentEpoch() + 1;
+      long tot = 0;
+      int n = 0;
+      StringBuilder sb = new StringBuilder();
+      for (Map.Entry<Credential, byte[]> d : frozenDelegations.entrySet()) {
+        if (HEX.formatHex(d.getValue()).equals(POOL_WATCH)) {
+          Credential c = d.getKey();
+          long u = stake.stakeOf(c);
+          long r = rewardBalances.getOrDefault(c, 0L);
+          tot += u + r;
+          n++;
+          sb.append(
+              String.format(
+                  "%n[pool-watch]   cred=%s utxo=%d reward=%d", HEX.formatHex(c.hash()), u, r));
+        }
+      }
+      System.err.printf(
+          "[pool-watch] epoch %d pool %s delegators=%d σ=%d%s%n", epoch, POOL_WATCH, n, tot, sb);
     }
     return new StakeSnapshot(frozenStake, frozenDelegations);
   }
