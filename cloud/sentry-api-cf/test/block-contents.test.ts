@@ -9,6 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { decodeBlockContents } from "../src/block-contents.ts";
 
 // ── a tiny DEFINITE-length CBOR encoder, only for building test blocks ─────────────────────────────
@@ -30,6 +31,7 @@ const map = (...pairs: [number[], number[]][]): number[] => [
   ...pairs.flatMap(([k, v]) => [...k, ...v]),
 ];
 const set = (...items: number[][]): number[] => [0xd9, 0x01, 0x02, ...arr(...items)]; // tag 258 + array
+const arrIndef = (...items: number[][]): number[] => [0x9f, ...items.flat(), 0xff]; // indefinite-length array
 const tag24 = (item: number[]): number[] => [0xd8, 0x18, ...major(2, item.length), ...item]; // tag24(bstr)
 
 const txIn = (): number[] => arr(bstr(2), U(0)); // [tx_id, index]
@@ -129,14 +131,48 @@ test("decodeBlockContents keeps tx↔witness alignment across txs (a script tx +
 });
 
 test("decodeBlockContents keeps tx in/out/fee even when a witness set is malformed (best-effort)", () => {
-  // A witness_set claiming a map with 1 pair but truncated after the key → the witness walk throws; the
-  // already-decoded tx_body must survive (counts stay 0), not sink the whole block.
+  // A witness_set whose native-scripts value is a RESERVED additional-info byte (ai 28) the reader
+  // rejects → the witness walk throws; the already-decoded tx_body must survive (counts stay 0), not
+  // sink the whole block. (ai 31 / indefinite is now VALID after #62, so we use a genuinely reserved ai.)
   const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
-  const brokenWs = [...major(4, 1), ...major(5, 1), ...U(1), 0x9f]; // [ {1: <indefinite array — unsupported>} ]
+  const brokenWs = [...major(4, 1), ...major(5, 1), ...U(1), 0x1c]; // [ {1: <reserved ai 28 — unsupported>} ]
   const c = decodeBlockContents(new Uint8Array(tag24(block(50, arr(tx), brokenWs))));
   assert.deepEqual(c.txs, [
     { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
   ]);
+});
+
+// ── #62: indefinite-length arrays (Cardano nodes stream tx_bodies / witness_sets that way) ──────────
+
+test("decodeBlockContents reads INDEFINITE-length transaction_bodies + witness_sets (#62 regression class)", () => {
+  const tx0 = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
+  const tx1 = map([U(0), set(txIn(), txIn())], [U(1), arr(txOut())], [U(2), U(700)]);
+  const stored = new Uint8Array(
+    tag24(block(1234, arrIndef(tx0, tx1), arrIndef(witnessSet({ plutusV2: 1, redeemers: 1 }), witnessSet({})))),
+  );
+  const c = decodeBlockContents(stored);
+  assert.equal(c.era, 7);
+  assert.equal(c.bodySize, 1234);
+  assert.equal(c.txCount, 2);
+  assert.deepEqual(c.txs, [
+    { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 1, datums: 0, redeemers: 1 },
+    { inputs: 2, outputs: 1, fee: 700, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
+  ]);
+});
+
+test("decodeBlockContents decodes real mainnet block 13,593,799 (indefinite tx_bodies) — #62 regression", () => {
+  // The exact block that threw "not decodable": its transaction_bodies is an indefinite-length array.
+  const hex = readFileSync(new URL("./fixtures/block62.hex", import.meta.url), "utf8").trim();
+  const bytes = Uint8Array.from(hex.match(/../g)!.map((h) => parseInt(h, 16)));
+  const c = decodeBlockContents(bytes);
+  assert.equal(c.era, 7);
+  assert.equal(c.bodySize, 26392);
+  assert.equal(c.txCount, 27);
+  // spot-check the in/out/fee of a few txs (verified out-of-band against the raw body).
+  assert.deepEqual([c.txs[0].inputs, c.txs[0].outputs, c.txs[0].fee], [2, 2, 171837]);
+  assert.deepEqual([c.txs[1].inputs, c.txs[1].outputs, c.txs[1].fee], [4, 4, 646367]);
+  assert.deepEqual([c.txs[2].inputs, c.txs[2].outputs, c.txs[2].fee], [1, 2, 168493]);
+  assert.deepEqual([c.txs[26].inputs, c.txs[26].outputs, c.txs[26].fee], [2, 2, 186363]);
 });
 
 test("decodeBlockContents throws on truncated input (the caller reports not-decodable)", () => {

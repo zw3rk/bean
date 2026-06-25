@@ -5,8 +5,8 @@
 // Minimal Conway-block CBOR walker — JUST enough to "look inside" a block body fetched from the
 // coordinator (GET /v1/bodies/<net>/block/<hash>): the era, the declared block_body_size (→ fullness),
 // the tx count, and per-tx input/output/fee. NOT a general CBOR decoder — it reads only the shapes a
-// Cardano block actually uses (definite-length arrays/maps, uints, byte/text strings, tags) and SKIPS
-// everything it doesn't surface. Stored bodies are `tag24(bstr(block))`, where
+// Cardano block actually uses (definite AND indefinite-length arrays/maps/strings, uints, byte/text
+// strings, tags) and SKIPS everything it doesn't surface. Stored bodies are `tag24(bstr(block))`, where
 //   block = [era, [header, transaction_bodies, transaction_witness_sets, auxiliary_data, invalid_txs]]
 //   header = [header_body(10 fields), kes_signature];  header_body[6] = block_body_size
 //   tx_body = { 0: inputs (set/array), 1: outputs (array), 2: fee (coin), … }
@@ -23,12 +23,14 @@ class Reader {
     this.view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   }
 
-  /** Read one CBOR head → {maj, val}; `val` is the argument (length or value). Rejects indefinite (ai 31). */
-  head(): { maj: number; val: number } {
+  /** Read one CBOR head → {maj, val, indef}; `val` is the argument (length/value), `indef` flags an
+   *  indefinite-length item (ai 31). Rejects only the reserved ai 28-30. */
+  head(): { maj: number; val: number; indef: boolean } {
     if (this.p >= this.b.length) throw new Error("cbor: truncated");
     const byte = this.b[this.p++];
     const maj = byte >> 5;
     const ai = byte & 0x1f;
+    if (ai === 31) return { maj, val: 0, indef: true }; // indefinite-length (streamed) array/map/string
     let val = ai;
     if (ai === 24) val = this.b[this.p++];
     else if (ai === 25) {
@@ -41,64 +43,81 @@ class Reader {
       val = Number(this.view.getBigUint64(this.p));
       this.p += 8;
     } else if (ai >= 28) {
-      throw new Error(`cbor: unsupported additional-info ${ai}`);
+      throw new Error(`cbor: unsupported additional-info ${ai}`); // 28-30 reserved
     }
-    return { maj, val };
+    return { maj, val, indef: false };
   }
 
-  /** Skip one complete CBOR item, recursing into arrays/maps/tags. */
+  /** Iterate the body of a just-read array/map head `h`: definite → `h.val` iterations; indefinite →
+   *  until the 0xff break (then consume it). Calls `onElem` each iteration (for a map, `onElem` reads a
+   *  key→value PAIR). Returns the element count. Cardano nodes stream the parallel tx_bodies /
+   *  transaction_witness_sets / auxiliary_data arrays as INDEFINITE-length (CDDL §block), so this is
+   *  not exotic — most blocks are definite, but plenty are not (e.g. mainnet block 13,593,799). */
+  private each(h: { val: number; indef: boolean }, onElem: () => void): number {
+    let n = 0;
+    if (h.indef) {
+      while (this.p < this.b.length && this.b[this.p] !== 0xff) {
+        onElem();
+        n++;
+      }
+      this.p++; // consume the 0xff break
+    } else {
+      for (let i = 0; i < h.val; i++) {
+        onElem();
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Skip one complete CBOR item, recursing into arrays/maps/tags (definite OR indefinite). */
   skip(): void {
-    const { maj, val } = this.head();
-    switch (maj) {
+    const h = this.head();
+    switch (h.maj) {
       case 0: // uint
       case 1: // nint
       case 7: // simple / float (no payload beyond the head)
         return;
       case 2: // byte string
-      case 3: // text string
-        this.p += val;
+      case 3: // text string (indefinite = chunked: definite chunks until the break)
+        if (h.indef) this.each(h, () => this.skip());
+        else this.p += h.val;
         return;
       case 6: // tag → skip the tagged item
         this.skip();
         return;
       case 4: // array
-        for (let i = 0; i < val; i++) this.skip();
+        this.each(h, () => this.skip());
         return;
       case 5: // map
-        for (let i = 0; i < val; i++) {
+        this.each(h, () => {
           this.skip();
           this.skip();
-        }
+        });
         return;
       default:
         return;
     }
   }
 
-  /** Read an array length, transparently unwrapping a CBOR set (tag 258, what Cardano uses for sets). */
-  arrayLen(): number {
-    let h = this.head();
-    if (h.maj === 6) h = this.head(); // set: tag 258 wraps the array
-    return h.val;
-  }
-
   /**
-   * Read a collection value — an array (maj 4), a CBOR set (tag 258 + array), or a map (maj 5, e.g.
-   * Conway redeemers `{ [tag,index] => [data, ex_units] }`) — return its ELEMENT count and consume it.
+   * Read a collection head — an array (maj 4), a CBOR set (tag 258 + array), or a map (maj 5) — then
+   * iterate its elements (definite OR indefinite), calling `onElem` per element (per key→value PAIR for
+   * a map). Returns the element count. The unified primitive for every collection we walk.
    */
-  countAndSkip(): number {
+  eachCollection(onElem: () => void): number {
     let h = this.head();
     if (h.maj === 6) h = this.head(); // unwrap a set tag (258) → the array head
-    const n = h.val;
-    if (h.maj === 5) {
-      for (let i = 0; i < n; i++) {
-        this.skip();
-        this.skip();
-      } // map: n key→value pairs
-    } else {
-      for (let i = 0; i < n; i++) this.skip(); // array / set-array: n items
-    }
-    return n;
+    return this.each(h, onElem);
+  }
+
+  /** Read a collection value and CONSUME it (skipping every element), returning its element count. Maps
+   *  (e.g. Conway redeemers `{ [tag,index] => [data, ex_units] }`) count key→value pairs. */
+  countAndSkip(): number {
+    let h = this.head();
+    if (h.maj === 6) h = this.head(); // unwrap a set tag (258)
+    if (h.maj === 5) return this.each(h, () => { this.skip(); this.skip(); }); // map: count pairs
+    return this.each(h, () => this.skip()); // array / set-array: count items
   }
 }
 
@@ -145,56 +164,49 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
   for (let i = 7; i < hbLen; i++) r.skip(); // remaining header_body fields
   r.skip(); // kes_signature
 
-  // transaction_bodies → per-tx in/out/fee.
-  const txCount = r.arrayLen();
+  // transaction_bodies → per-tx in/out/fee (a definite OR indefinite-length array of tx_body maps).
   const txs: TxSummary[] = [];
-  for (let i = 0; i < txCount; i++) {
-    const nkeys = r.head().val; // tx_body is a map
+  r.eachCollection(() => {
     let inputs = 0;
     let outputs = 0;
     let fee = 0;
-    for (let k = 0; k < nkeys; k++) {
-      const key = r.head().val; // map key (uint)
-      if (key === 0) {
-        inputs = r.arrayLen();
-        for (let x = 0; x < inputs; x++) r.skip();
-      } else if (key === 1) {
-        outputs = r.arrayLen();
-        for (let x = 0; x < outputs; x++) r.skip();
-      } else if (key === 2) {
-        fee = r.head().val;
-      } else {
-        r.skip(); // any other field's value
-      }
-    }
+    r.eachCollection(() => {
+      // one tx_body key→value pair (the map itself may be definite or indefinite).
+      const key = r.head().val;
+      if (key === 0) inputs = r.countAndSkip(); // inputs (set/array)
+      else if (key === 1) outputs = r.countAndSkip(); // outputs (array)
+      else if (key === 2) fee = r.head().val; // fee (coin)
+      else r.skip(); // any other field's value
+    });
     txs.push({ inputs, outputs, fee, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 });
-  }
+  });
+  const txCount = txs.length;
 
   // transaction_witness_sets → per-tx script/datum/redeemer counts (a parallel array, one per tx).
   // Best-effort: an unexpected witness shape must NOT lose the tx_body info already decoded, so wrap it.
   try {
-    const wsCount = r.arrayLen();
-    for (let i = 0; i < wsCount; i++) {
-      const wkeys = r.head().val; // witness_set is a map
+    let wi = 0;
+    r.eachCollection(() => {
       let nativeScripts = 0;
       let plutusScripts = 0;
       let datums = 0;
       let redeemers = 0;
-      for (let k = 0; k < wkeys; k++) {
+      r.eachCollection(() => {
         const key = r.head().val;
         if (key === 1) nativeScripts = r.countAndSkip(); // native_scripts
         else if (key === 3 || key === 6 || key === 7) plutusScripts += r.countAndSkip(); // plutus v1/v2/v3
         else if (key === 4) datums = r.countAndSkip(); // plutus_data (datums)
         else if (key === 5) redeemers = r.countAndSkip(); // redeemers (array in Babbage, map in Conway)
         else r.skip(); // vkeywitness(0), bootstrap(2), …
+      });
+      if (wi < txs.length) {
+        txs[wi].nativeScripts = nativeScripts;
+        txs[wi].plutusScripts = plutusScripts;
+        txs[wi].datums = datums;
+        txs[wi].redeemers = redeemers;
       }
-      if (i < txs.length) {
-        txs[i].nativeScripts = nativeScripts;
-        txs[i].plutusScripts = plutusScripts;
-        txs[i].datums = datums;
-        txs[i].redeemers = redeemers;
-      }
-    }
+      wi++;
+    });
   } catch {
     /* leave witness counts at their 0 defaults — the decoded tx in/out/fee stays valid */
   }
