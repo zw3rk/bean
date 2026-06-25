@@ -416,7 +416,8 @@ verify_projection_bundle() {
   local report_prefix="${3:-projection-consistency}"
   local out="$dir/$report_prefix.tsv"
   local props="$dir/$report_prefix.properties"
-  local fail=0 count base_slot base_hash i entry_prefix name path expected_hash actual_hash tip_slot tip_hash file
+  local projection_dir="$LSM_DIR/projections"
+  local fail=0 count base_slot base_hash i entry_prefix name path expected_hash actual_hash tip_slot tip_hash file display_path
   : >"$out"
 
   if [ ! -f "$manifest" ]; then
@@ -440,28 +441,28 @@ verify_projection_bundle() {
     expected_hash="$(prop_value "$manifest" "${entry_prefix}sha256")"
     tip_slot="$(prop_value "$manifest" "${entry_prefix}tipSlot")"
     tip_hash="$(prop_value "$manifest" "${entry_prefix}tipHash")"
-    file="$LSM_DIR/$path"
 
     if [ -z "$name" ] || [ -z "$path" ] || [ -z "$expected_hash" ]; then
       printf '%s\t%s\tfail\tmissing manifest fields\n' "$i" "${name:-unknown}" >>"$out"
       fail=1
       continue
     fi
-    if [[ "$path" = /* || "$path" != projections/* || "$path" = *"/../"* \
-        || "$path" = ../* || "$path" = *"/.." || "$path" = ".." || "$path" = *"//"* ]]; then
+    if [[ "$path" = /* || "$path" = *".."* || "$path" = *"//"* ]]; then
       printf '%s\t%s\tfail\tunsafe projection path %s\n' "$i" "$name" "$path" >>"$out"
       fail=1
       continue
     fi
+    file="$projection_dir/$path"
+    display_path="projections/$path"
     if [ ! -s "$file" ]; then
-      printf '%s\t%s\tfail\tmissing-or-empty %s\n' "$i" "$name" "$path" >>"$out"
+      printf '%s\t%s\tfail\tmissing-or-empty %s\n' "$i" "$name" "$display_path" >>"$out"
       fail=1
       continue
     fi
     actual_hash="$(sha256_file "$file")"
     if [ "$actual_hash" != "$expected_hash" ]; then
       printf '%s\t%s\tfail\thash expected=%s actual=%s path=%s\n' \
-        "$i" "$name" "$expected_hash" "$actual_hash" "$path" >>"$out"
+        "$i" "$name" "$expected_hash" "$actual_hash" "$display_path" >>"$out"
       fail=1
       continue
     fi
@@ -471,7 +472,7 @@ verify_projection_bundle() {
       fail=1
       continue
     fi
-    printf '%s\t%s\tpass\t%s\n' "$i" "$name" "$path" >>"$out"
+    printf '%s\t%s\tpass\t%s\n' "$i" "$name" "$display_path" >>"$out"
   done
 
   {

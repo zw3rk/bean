@@ -1,0 +1,4 @@
+0	handle	pass	projections/handle.cbor
+1	dex-pools	pass	projections/dex-pools.cbor
+2	dex-trades	pass	projections/dex-trades.cbor
+3	ledger	pass	projections/ledger.cbor

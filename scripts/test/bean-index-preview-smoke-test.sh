@@ -145,7 +145,7 @@ projection.0.version=1
 projection.0.tipSlot=100
 projection.0.tipHash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 projection.0.sha256=$projection_hash
-projection.0.path=projections/handle.cbor
+projection.0.path=handle.cbor
 EOF
 cp "$lsm/bean-index-lsm.properties" "$lsm/projections/bean-index-projections.properties"
 
@@ -472,7 +472,7 @@ printf 'outside-projection\n' >"$TMP/outside.cbor"
 outside_hash="$(hash_file "$TMP/outside.cbor")"
 sed \
   -e "s#projection.0.sha256=$projection_hash#projection.0.sha256=$outside_hash#" \
-  -e 's#projection.0.path=projections/handle.cbor#projection.0.path=../outside.cbor#' \
+  -e 's#projection.0.path=handle.cbor#projection.0.path=../outside.cbor#' \
   "$lsm/bean-index-lsm.properties" >"$lsm/bean-index-lsm.properties.tmp"
 mv "$lsm/bean-index-lsm.properties.tmp" "$lsm/bean-index-lsm.properties"
 cp "$lsm/bean-index-lsm.properties" "$lsm/projections/bean-index-projections.properties"
@@ -483,7 +483,7 @@ grep -F 'unsafe projection path ../outside.cbor' \
   "$TMP/projection-unsafe-path-fail/generation/projection-consistency.tsv" >/dev/null
 sed \
   -e "s#projection.0.sha256=$outside_hash#projection.0.sha256=$projection_hash#" \
-  -e 's#projection.0.path=../outside.cbor#projection.0.path=projections/handle.cbor#' \
+  -e 's#projection.0.path=../outside.cbor#projection.0.path=handle.cbor#' \
   "$lsm/bean-index-lsm.properties" >"$lsm/bean-index-lsm.properties.tmp"
 mv "$lsm/bean-index-lsm.properties.tmp" "$lsm/bean-index-lsm.properties"
 cp "$lsm/bean-index-lsm.properties" "$lsm/projections/bean-index-projections.properties"

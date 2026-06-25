@@ -1,0 +1,42 @@
+PASS	Required command: curl	/nix/store/56qb7awbplza7z35iz4k8gyr2fjk2acw-curl-8.20.0-bin/bin/curl	available
+PASS	Required command: jq	/nix/store/d551vj6hjc2bqiyg8dim6lv1v1xw7841-jq-1.8.1-bin/bin/jq	available
+PASS	Required command: awk	/nix/store/af7n5cc4bzd9c6mwsgh7sfmcbasjr5kd-gawk-5.4.0/bin/awk	available
+PASS	Required command: sed	/nix/store/v1lxnb2804dgaf9sf60y6najgjs3wjsi-gnused-4.9/bin/sed	available
+PASS	Required command: find	/nix/store/3wz2j41nnr1badij6fcnip5vgrfpdd82-findutils-4.10.0/bin/find	available
+PASS	Required command: xxd	/usr/bin/xxd	available
+PASS	Required SHA-256 command	sha256sum|shasum	available
+PASS	Optional command: nc	/usr/bin/nc	used to verify alternate runtime ports are free
+PASS	bean-index launcher	/Users/angerman/Projects/iohk/cardano-bean/bean-index/build/install/bean-index/bin/bean-index	executable
+PASS	Java runtime for bean-index launcher	/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin/java	available
+PASS	Todo file	/Users/angerman/Projects/iohk/cardano-bean/lode/plan/configurable-backend-bean-index-todos.md	file exists and is non-empty
+PASS	Writable OUT_DIR	/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z	can create files
+PASS	LSM generation directory	/tmp/bean-index-preview-lsm-20260625T202241Z	directory exists
+PASS	LSM manifest	/tmp/bean-index-preview-lsm-20260625T202241Z/bean-index-lsm.properties	file exists and is non-empty
+PASS	LSM projection manifest	/tmp/bean-index-preview-lsm-20260625T202241Z/projections/bean-index-projections.properties	file exists and is non-empty
+PASS	ImmutableDB path	/tmp/bean-preview-immutable-20260625T202241Z	bean ImmutableDb segment store
+PASS	Snapshot comparison directory	/Users/angerman/Projects/iohk/bean-enforce/db/preview/db/ledger/115441530	directory exists
+PASS	Public base URL	https://preview.idx.kalxas.com	configured
+WARN	Public matches path	/matches	full matches route can be large; consider PUBLIC_MATCHES_PATH=/matches/<pattern>
+WARN	Relay host	PREFLIGHT_REQUIRE_RELAY=0	relay host check disabled
+PASS	LSM_KUPO_PORT	1542	valid TCP port
+PASS	LSM_OGMIOS_PORT	1537	valid TCP port
+PASS	LSM_OGMIOS_WS_PORT	1538	valid TCP port
+PASS	LSM_UTXORPC_PORT	50151	valid TCP port
+PASS	LSM_RICH_PORT	1543	valid TCP port
+PASS	SNAPSHOT_KUPO_PORT	1642	valid TCP port
+PASS	SNAPSHOT_OGMIOS_PORT	1637	valid TCP port
+PASS	SNAPSHOT_OGMIOS_WS_PORT	1638	valid TCP port
+PASS	SNAPSHOT_UTXORPC_PORT	50161	valid TCP port
+PASS	SNAPSHOT_RICH_PORT	1643	valid TCP port
+PASS	Free alternate runtime port: LSM_KUPO_PORT	1542	port is free
+PASS	Free alternate runtime port: LSM_OGMIOS_PORT	1537	port is free
+PASS	Free alternate runtime port: LSM_OGMIOS_WS_PORT	1538	port is free
+PASS	Free alternate runtime port: LSM_UTXORPC_PORT	50151	port is free
+PASS	Free alternate runtime port: LSM_RICH_PORT	1543	port is free
+PASS	Free alternate runtime port: SNAPSHOT_KUPO_PORT	1642	port is free
+PASS	Free alternate runtime port: SNAPSHOT_OGMIOS_PORT	1637	port is free
+PASS	Free alternate runtime port: SNAPSHOT_OGMIOS_WS_PORT	1638	port is free
+PASS	Free alternate runtime port: SNAPSHOT_UTXORPC_PORT	50161	port is free
+PASS	Free alternate runtime port: SNAPSHOT_RICH_PORT	1643	port is free
+WARN	Optional build service manager	systemctl	needed only for start-build-service
+PASS	Optional privilege command	/usr/bin/sudo	available

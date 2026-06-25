@@ -1,0 +1,73 @@
+Using saved setting for 'extra-substituters = https://cache.iog.io' from ~/.local/share/nix/trusted-settings.json.
+Using saved setting for 'extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=' from ~/.local/share/nix/trusted-settings.json.
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.4.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :buildSrc:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :buildSrc:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :buildSrc:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :buildSrc:compilePluginsBlocks UP-TO-DATE
+> Task :buildSrc:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :buildSrc:generateScriptPluginAdapters UP-TO-DATE
+> Task :buildSrc:compileKotlin UP-TO-DATE
+> Task :buildSrc:compileJava NO-SOURCE
+> Task :buildSrc:compileGroovy NO-SOURCE
+> Task :buildSrc:pluginDescriptors UP-TO-DATE
+> Task :buildSrc:processResources UP-TO-DATE
+> Task :buildSrc:classes UP-TO-DATE
+> Task :buildSrc:jar UP-TO-DATE
+> Task :consensus:processResources NO-SOURCE
+> Task :ledger-conway:processResources NO-SOURCE
+> Task :crypto-ffi-sodium:processResources NO-SOURCE
+> Task :ledger-byron:processResources NO-SOURCE
+> Task :network-mux:processResources NO-SOURCE
+> Task :network-protocols:processResources NO-SOURCE
+> Task :node-app:processResources UP-TO-DATE
+> Task :cbor:compileJava UP-TO-DATE
+> Task :plutus-uplc:processResources UP-TO-DATE
+> Task :crypto:compileJava UP-TO-DATE
+> Task :cbor:processResources NO-SOURCE
+> Task :cbor:classes UP-TO-DATE
+> Task :crypto:processResources NO-SOURCE
+> Task :crypto:classes UP-TO-DATE
+> Task :crypto:jar UP-TO-DATE
+> Task :cbor:jar UP-TO-DATE
+> Task :network-mux:compileJava UP-TO-DATE
+> Task :network-mux:classes UP-TO-DATE
+> Task :crypto-ffi-sodium:compileJava UP-TO-DATE
+> Task :crypto-ffi-sodium:classes UP-TO-DATE
+> Task :network-mux:jar UP-TO-DATE
+> Task :crypto-ffi-sodium:jar UP-TO-DATE
+> Task :ledger-byron:compileJava UP-TO-DATE
+> Task :ledger-byron:classes UP-TO-DATE
+> Task :storage:compileJava UP-TO-DATE
+> Task :storage:processResources NO-SOURCE
+> Task :storage:classes UP-TO-DATE
+> Task :ledger-byron:jar UP-TO-DATE
+> Task :storage:jar UP-TO-DATE
+> Task :plutus-uplc:compileJava UP-TO-DATE
+> Task :plutus-uplc:classes UP-TO-DATE
+> Task :plutus-uplc:jar UP-TO-DATE
+> Task :network-protocols:compileJava UP-TO-DATE
+> Task :network-protocols:classes UP-TO-DATE
+> Task :network-protocols:jar UP-TO-DATE
+> Task :ledger-conway:compileJava UP-TO-DATE
+> Task :ledger-conway:classes UP-TO-DATE
+> Task :ledger-conway:jar UP-TO-DATE
+> Task :consensus:compileJava UP-TO-DATE
+> Task :consensus:classes UP-TO-DATE
+> Task :consensus:jar UP-TO-DATE
+> Task :node-app:compileJava UP-TO-DATE
+> Task :node-app:classes UP-TO-DATE
+
+> Task :node-app:turboSync
+Ed25519 verification: libsodium (matches cardano-node accept set)
+[turbo] UTXOW witness: per-verify (run make ed25519-batch-lib)
+[turbo] seeded 1 genesis outputs (magic 2)
+[turbo] source=/Users/angerman/Projects/iohk/bean-enforce/db/preview/db/immutable chunks=26725 from=0 fetch=8 db=/tmp/bean-preview-immutable-20260625T202241Z
+[turbo] done: chunks=26725 stored=4406762 in 402.1s (10958 blk/s) chainLinkViol=0 witnessViol=0
+[turbo] OK
+
+BUILD SUCCESSFUL in 6m 54s
+33 actionable tasks: 1 executed, 32 up-to-date
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.4.1/userguide/configuration_cache_enabling.html

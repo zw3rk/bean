@@ -1,0 +1,4 @@
+/tmp/bean-index-preview-lsm-20260625T202241Z/projections/dex-pools.cbor
+/tmp/bean-index-preview-lsm-20260625T202241Z/projections/dex-trades.cbor
+/tmp/bean-index-preview-lsm-20260625T202241Z/projections/handle.cbor
+/tmp/bean-index-preview-lsm-20260625T202241Z/projections/ledger.cbor

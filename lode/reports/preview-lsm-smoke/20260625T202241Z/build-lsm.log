@@ -1,0 +1,38 @@
+Using saved setting for 'extra-substituters = https://cache.iog.io' from ~/.local/share/nix/trusted-settings.json.
+Using saved setting for 'extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=' from ~/.local/share/nix/trusted-settings.json.
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+[bean-index] LSM from-genesis fold → /tmp/bean-index-preview-lsm-20260625T202241Z
+[backfill] 250,000/4,406,762 blocks (5.7%) · 3,869 blk/s · ETA 17m54s · 249,999 applied · slot 5,212,925
+[backfill] 500,000/4,406,762 blocks (11.3%) · 1,686 blk/s · ETA 38m37s · 499,999 applied · slot 11,034,433
+[backfill] 750,000/4,406,762 blocks (17.0%) · 1,421 blk/s · ETA 42m53s · 749,999 applied · slot 16,973,361
+[backfill] 1,000,000/4,406,762 blocks (22.7%) · 1,708 blk/s · ETA 33m14s · 999,999 applied · slot 22,788,598
+[backfill] 1,250,000/4,406,762 blocks (28.4%) · 2,030 blk/s · ETA 25m55s · 1,249,999 applied · slot 28,699,381
+[backfill] 1,500,000/4,406,762 blocks (34.0%) · 2,194 blk/s · ETA 22m04s · 1,499,999 applied · slot 34,624,905
+[backfill] 1,750,000/4,406,762 blocks (39.7%) · 2,362 blk/s · ETA 18m44s · 1,749,999 applied · slot 40,747,955
+[backfill] 2,000,000/4,406,762 blocks (45.4%) · 2,320 blk/s · ETA 17m17s · 1,999,999 applied · slot 46,755,763
+[backfill] 2,250,000/4,406,762 blocks (51.1%) · 2,469 blk/s · ETA 14m33s · 2,249,999 applied · slot 53,310,929
+[backfill] 2,500,000/4,406,762 blocks (56.7%) · 2,638 blk/s · ETA 12m02s · 2,499,999 applied · slot 60,134,170
+[backfill] 2,750,000/4,406,762 blocks (62.4%) · 2,760 blk/s · ETA 10m00s · 2,749,999 applied · slot 67,030,171
+[backfill] 3,000,000/4,406,762 blocks (68.1%) · 2,889 blk/s · ETA 8m06s · 2,999,999 applied · slot 73,861,308
+[backfill] 3,250,000/4,406,762 blocks (73.8%) · 2,964 blk/s · ETA 6m30s · 3,249,999 applied · slot 81,007,415
+[backfill] 3,500,000/4,406,762 blocks (79.4%) · 3,036 blk/s · ETA 4m58s · 3,499,999 applied · slot 88,032,748
+[backfill] 3,750,000/4,406,762 blocks (85.1%) · 3,147 blk/s · ETA 3m28s · 3,749,999 applied · slot 95,663,411
+[backfill] 4,000,000/4,406,762 blocks (90.8%) · 3,226 blk/s · ETA 2m06s · 3,999,999 applied · slot 103,418,417
+[backfill] 4,250,000/4,406,762 blocks (96.4%) · 3,316 blk/s · ETA 0m47s · 4,249,999 applied · slot 111,246,032
+[bean-index] backfill done (4406762 blocks); compacting LSM runs…
+[bean-index] compaction done in 8.4 min
+[bean-index] folded 4406762 blocks into LSM; matches=25186394; tip=IndexPoint[slot=115448116, hash=6a08ca2ffa6deffedef1bd9ad9a79ddafebce6c5275c90296848c815e538ffd2]
+[index-memory] mode=off-heap (mmap bytes)
+  matches (UTxO set) :      25,186,394 entries   10,539,468,571 B
+  secondary indexes  :
+    byAddress       :     1,985,026 keys       25,186,394 refs    2,462,585,307 B
+    byPaymentCred   :     1,968,425 keys       25,181,476 refs    2,140,425,476 B
+    byStakeCred     :       271,320 keys       11,487,062 refs      976,400,286 B
+    byAsset         :       611,906 keys       40,889,583 refs    3,725,962,638 B
+    byPolicy        :        60,432 keys       26,723,021 refs    2,244,733,780 B
+    byCreatingTx    :     6,632,790 keys       25,186,394 refs    2,216,402,688 B
+    bySpendingTx    :     6,633,269 keys       22,116,730 refs    1,946,272,256 B
+    (total)         :    18,163,168 keys      176,770,660 refs   15,712,782,431 B
+  txById             :       6,633,269 txs          689,859,992 B
+  datums=3,159,401 scripts=1,088,383 metadata=831,138 assetSupplies=611,906
+  TOTAL mmap         : 26,942,110,994 B (26.9 GB)

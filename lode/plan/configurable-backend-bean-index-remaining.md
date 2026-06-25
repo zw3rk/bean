@@ -344,11 +344,28 @@ requires the public post-cutover statuses, shapes, and served tip to match the d
 
 **Implementation Steps:**
 
-1. Confirm the preview ImmutableDB exists:
+1. Confirm the preview bean `ImmutableDb` exists. This must be the bean segment-store layout
+   (`seg-*.dat` plus `index`), not a cardano-node ImmutableDB directory (`*.chunk`, `*.primary`,
+   `*.secondary`). The preview smoke preflight rejects the cardano-node layout because
+   `bean-index --backend=lsm --build` opens `storage.ImmutableDb` directly.
 
    ```sh
    test -d /srv/bean-index/fg/preview-fg.db
+   find /srv/bean-index/fg/preview-fg.db -maxdepth 1 -type f -name 'seg-*.dat' -print -quit
    ```
+
+   If only a cardano-node ImmutableDB is available, first convert the local chunk directory into a
+   bean `ImmutableDb` with the existing turbo chunk path:
+
+   ```sh
+   nix develop -c make turbo-sync \
+     DIR=/path/to/cardano-node/db/immutable \
+     GENESIS=$PWD/config/preview/byron-genesis.json \
+     DB=/srv/bean-index/fg/preview-fg.db
+   ```
+
+   The conversion is resumable with `FROM=<chunk-number>` and writes the bean segment-store format
+   expected by `bean-index`.
 
 2. Build and publish a preview LSM generation through the operator service:
 

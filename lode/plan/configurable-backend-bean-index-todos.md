@@ -279,6 +279,8 @@ Deployment verification:
 - [x] Require DEX route body evidence to prove the route is available, not merely HTTP 200.
 - [x] Include detailed Workstream 5 checklist items in validated todo completion.
 - [x] Require stop-started-runtimes cleanup evidence before final preview smoke validation.
+- [x] Prove local cardano-node chunk data can be converted into bean `ImmutableDb` for LSM builds.
+- [ ] Add or document a controlled rollback driver suitable for preview cutover evidence.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 
@@ -286,13 +288,13 @@ Deployment verification:
 
 Step-by-step execution checklist:
 
-- [ ] Choose one preview smoke `OUT_DIR` under `lode/reports/preview-lsm-smoke/<timestamp>`.
-- [ ] Export the shared smoke environment: `NETWORK`, `OUT_DIR`, `LSM_DIR`, `IMMUTABLEDB`, and `PUBLIC_BASE_URL`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh preflight` with the final smoke environment.
-- [ ] Resolve every failed strict preflight check before starting preview runtime evidence capture.
-- [ ] Build or identify the preview LSM generation that `LSM_DIR` will point at.
-- [ ] Run `scripts/bean-index-preview-smoke.sh inspect-generation` against that exact `LSM_DIR`.
-- [ ] Save generation manifest, projection manifest, projection hash, schema, network, and tip evidence in the shared `OUT_DIR`.
+- [x] Choose one preview smoke `OUT_DIR` under `lode/reports/preview-lsm-smoke/<timestamp>`.
+- [x] Export the shared smoke environment: `NETWORK`, `OUT_DIR`, `LSM_DIR`, `IMMUTABLEDB`, and `PUBLIC_BASE_URL`.
+- [x] Run `scripts/bean-index-preview-smoke.sh preflight` with the final smoke environment.
+- [x] Resolve every failed strict preflight check before starting preview runtime evidence capture.
+- [x] Build or identify the preview LSM generation that `LSM_DIR` will point at.
+- [x] Run `scripts/bean-index-preview-smoke.sh inspect-generation` against that exact `LSM_DIR`.
+- [x] Save generation manifest, projection manifest, projection hash, schema, network, and tip evidence in the shared `OUT_DIR`.
 - [ ] Start the LSM runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
 - [ ] Start the snapshot comparison runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
 - [ ] Confirm both alternate-port runtimes stay alive after direct route probes.
@@ -321,9 +323,9 @@ Step-by-step execution checklist:
 
 Generation:
 
-- [ ] Build a complete preview LSM generation.
-- [ ] Confirm preview LSM generation includes a projection bundle.
-- [ ] Record preview LSM manifest tip and projection manifest hashes before runtime start.
+- [x] Build a complete preview LSM generation.
+- [x] Confirm preview LSM generation includes a projection bundle.
+- [x] Record preview LSM manifest tip and projection manifest hashes before runtime start.
 
 Side-by-side runtime:
 
