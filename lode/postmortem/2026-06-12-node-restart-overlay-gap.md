@@ -136,6 +136,34 @@ the correct per-account balances; the wallet showed everything.
       only self-heals once the follow passes its tip. Cleaning it up eagerly would
       avoid the one-off re-follow.
 
+## Addendum (2026-06-25): the INVERSE divergence — overlay AHEAD of the chain store (#74/#75)
+
+The 2026-06-12 fix handles the overlay *behind* the chain store. A live magic-164 node
+hit the **mirror image**: the overlay's persisted point (slot 2341791) ran ~45k slots
+*ahead* of the durable chain-store tip (slot 2296694) — the chain store's volatile (<k)
+fragment above its durable tip was lost on a (clean exit) restart while the overlay
+checkpoint had persisted further. `resumeStart` already returns the *earlier* point (the
+chain store), so the follow correctly re-fetched the window `(2296694, 2341791]` — but
+`SnapshotUtxoLsm.apply`'s idempotency guard (`point.slot() <= currentPoint -> skip`)
+**silently skipped re-applying every block in that window**, because the overlay's
+`currentPoint` was already at the ahead value. A real 10,000-ADA funding UTxO created in
+the window was never (re-)added to the overlay and was permanently missing from
+`query utxo`, though a stock cardano-node at the same tip showed it.
+
+- [x] **Realign the overlay on resume (#74).** `SnapshotUtxoLsm.realignTo(resumePoint)`
+      rewinds the overlay's applied point back to the resume point (drops the volatile
+      layers above it; never advances forward) so the re-followed window is genuinely
+      re-applied (LSM puts/tombstones are idempotent). `NodeFollower.follow` calls it on
+      resume whenever the overlay point exceeds the chain-store tip. Regression:
+      `Regression_overlay_resume_gap_skips_window` (red→green: the window UTxO is absent
+      under the skip, present after realign + re-apply).
+- [x] **Re-sync-needed detector (#75).** `UtxoOverlayHealth.check(overlaySlot,
+      chainStoreSlot)` reports the no-gap invariant (overlay ≤ chain-store tip), flagging
+      `AHEAD` (the violation) and `FAR_BEHIND`. Surfaced on the follow startup banner, in
+      `FullNodeMain`'s startup check, and on demand via `make utxo-health DB_DIR=<dir>`
+      (`UtxoHealthMain` — exits non-zero on a violation). The follower auto-heals the
+      `AHEAD` case in place (realign + re-apply); no wipe/re-sync is required.
+
 ## Lessons
 
 - The UTxO **overlay and the chaindb are two persisted views of the same chain
