@@ -639,6 +639,50 @@ final class MultiPeerFollowerTest {
   }
 
   /**
+   * ADR-0023 A2/A3 (#65/#66): with the eager per-candidate ledger enabled, a peer's validated run is
+   * eagerly applied to ITS OWN fork as the headers arrive, and on adoption the winner's fork is
+   * adopted (O(1)) and published to the live view. Here the scripted peer's two-block run is applied
+   * to the "peerA" candidate fork and the selected handle is published on the switch.
+   */
+  @Test
+  @Timeout(10)
+  void eagerlyAppliesEachCandidateAndPublishesTheWinnerOnAdoption(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    ChainDb db = ourChain(dir);
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower follower = follower(db, true, peer);
+    // A bare LSM-backed candidate ledger (the empty-body blocks the scripted peer serves contribute
+    // empty diffs — the eager WIRING is what is under test; per-tx correctness is pinned by
+    // MultiForkCandidateLedgerTest). Capture the published selected handle on adoption.
+    try (var s =
+        com.zw3rk.bean.storage.LsmUtxoStore.create(
+            dir.resolve("eager"),
+            com.zw3rk.bean.storage.BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      MultiForkCandidateLedger ledger = new MultiForkCandidateLedger(s, "main");
+      List<com.zw3rk.bean.storage.LedgerHandle> published = new ArrayList<>();
+      follower.setEagerCandidateLedger(ledger, published::add);
+
+      follower.runPeer("peerA", () -> !peer.exhausted());
+
+      assertEquals(5, db.tip().orElseThrow().blockNo(), "the longer chain was adopted");
+      assertNotNull(ledger.handle("peerA"), "the peer's candidate fork was built eagerly");
+      assertTrue(ledger.handle("peerA").depth() >= 2, "both validated blocks applied to the fork");
+      assertFalse(published.isEmpty(), "the winner's selected handle was published on adoption");
+    }
+  }
+
+  /**
    * Positive (bootstrap): a fresh-from-snapshot empty store that begins at its trusted snapshot
    * point (an OFFERED point) and is then served the chain extending it still bootstraps normally —
    * the gate accepts the offered fallback-start anchor.
