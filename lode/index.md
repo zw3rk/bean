@@ -24,6 +24,4 @@ okf_version: "0.1"
 - [Network-Layer Adversarial Review — cardano-bean (2026-06-19)](audit-2026-06-19-network.md)
 - [Glossary](glossary.md)
 - [lode/ — living documentation](README.md)
-- [lode/ — living documentation](README.md)
-- [lode/ — living documentation](README.md)
 - [Roadmap — cardano-bean](roadmap.md)
