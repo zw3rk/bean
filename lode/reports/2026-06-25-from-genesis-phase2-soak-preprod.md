@@ -64,6 +64,42 @@ So the soak pinned the residual as **purely cost-model precision/staleness**. Wi
 two cost-model refinements, the safe-direction count is expected to collapse toward 0 —
 and the safety result (0 dangerous) is already comprehensive.
 
+## The per-epoch re-run (G2.5 + G4): residual 20.9% → 3.0%, V3 solved
+
+Re-ran with G2.5 (per-epoch `cost_models` via `Phase2CostModelTracker` — conway-genesis
+V3 seed + gov-tracked) + G4 (byte-exact V1/V2). Identical window (5853 chunks, 3h29m),
+**0 dangerous** (a third time):
+
+| | static (G2) | per-epoch (G2.5+G4) |
+|---|---|---|
+| match | 1,798,404 (79.1%) | **2,204,521 (97.0%)** |
+| safe-direction | 475,704 (20.9%) | **69,587 (3.0%)** |
+| — V3 | ~tens of thousands | **2,687** |
+| — V2 | — | 66,871 (SPEND 37,831 + MINT 29,040) |
+| — V1 | — | 5,046 |
+| dangerous | 0 | **0** |
+
+**A 6.8× residual reduction.** G2.5 collapsed V3 (per-epoch cost_models is the right model
+at each epoch). The residual is now V1/V2-dominated with a **systematic** delta (samples
+show exactly `+33,340 cpu / −100 mem`) → the V1/V2 cost-model *values* are off:
+**conway-genesis carries only `plutusV3CostModel`**, so the tracker seeds only V3 and V1/V2
+fall back to `ConwayDefaults` at the PV-11 variant (D). V1/V2's deployed models live
+elsewhere (V1 in alonzo-genesis; V2 Babbage-introduced — both stable, both in the
+snapshot's deployed cost_models).
+
+## The V1/V2 completion (the remaining 3%)
+
+1. **Seed V1/V2 values** in the tracker from the snapshot's deployed `cost_models` (V1/V2
+   are stable post-introduction) alongside the per-epoch V3 — so `costModelFor(V1/V2)` uses
+   the real deployed vectors (G4), not `ConwayDefaults`.
+2. **PV-variant wiring** — thread the per-block header protocol version into G4's
+   `evaluateScripts(..., protocolMajor)` so V1/V2 fold onto variant **B** for pv9/10 (vs the
+   PV-11 default **D**; B↔D differ only on the division builtins). The from-genesis staking
+   replay has no HFC enactment, so the header is the PV source.
+
+Both are safe-direction-only (0 dangerous throughout); they drive the 3% → ~0 so phase-2
+enforce can flip default-on without false rejects.
+
 ## Verdict + next
 
 - **0 dangerous over all of preprod's history** is the strongest evidence yet for the A7
