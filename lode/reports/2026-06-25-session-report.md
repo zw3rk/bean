@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Session report — 2026-06-25"
+---
+
 # Session report — 2026-06-25
 
 Worktree `swift-soaring-phoenix` (branch `worktree-swift-soaring-phoenix`); all work **integrated to

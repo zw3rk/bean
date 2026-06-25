@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Minswap — on-chain identifiers & datum schemas (mainnet)"
+---
+
 # Minswap — on-chain identifiers & datum schemas (mainnet)
 
 Reference for the bean DEX decoder ([../../plan/bean-cnt-dex-analytics.md](../../plan/bean-cnt-dex-analytics.md),

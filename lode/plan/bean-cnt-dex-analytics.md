@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool"
+---
+
 # bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 
 **Status:** P0–P2 + harness + ADR + analytics **built & tested** (2026-06-25); P3–P4 productionization

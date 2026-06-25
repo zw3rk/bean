@@ -77,9 +77,13 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0022-layered-utxo-storage-engine.md](decisions/0022-layered-utxo-storage-engine.md) — ADR-0022 — Layered UTxO/ledger storage engine (a minimal LSM over MemorySegment)
 - [decisions/0023-l2-versioned-ledger-handles.md](decisions/0023-l2-versioned-ledger-handles.md) — ADR-0023 — L2: versioned ledger handles (CoW over shared runs)
 - [decisions/0024-growable-off-heap-maps.md](decisions/0024-growable-off-heap-maps.md) — ADR-0024 — Growable off-heap maps (self-sizing tables + record arenas)
+- [decisions/0025-analytics-index-lsm.md](decisions/0025-analytics-index-lsm.md) — ADR-0025 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
 - [decisions/0025-sentry-dry-run-validator.md](decisions/0025-sentry-dry-run-validator.md) — ADR-0025: bean-sentry deep dry-run validator
 - [decisions/0026-observatory-streaming-transport.md](decisions/0026-observatory-streaming-transport.md) — ADR-0026: Observatory streaming transport — SSE over a Durable Object hub
+- [decisions/0027-from-genesis-phase2-soak.md](decisions/0027-from-genesis-phase2-soak.md) — ADR-0027: From-genesis phase-2 validation soak
+- [decisions/0028-dex-cnt-analytics-architecture.md](decisions/0028-dex-cnt-analytics-architecture.md) — ADR-0028: DEX/CNT analytics architecture — bean-index authoritative, sentry public
 - [glossary.md](glossary.md) — Glossary
+- [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
 - [plan/bean-sentry-componentize.md](plan/bean-sentry-componentize.md) — bean-sentry — componentize onto master
@@ -99,6 +103,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/cluster-perf-harness.md](plan/cluster-perf-harness.md) — Local multi-node cluster perf harness (sketch)
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
+- [plan/from-genesis-phase2-soak.md](plan/from-genesis-phase2-soak.md) — From-genesis phase-2 validation soak — increment plan
 - [plan/from-genesis-sync-future-work.md](plan/from-genesis-sync-future-work.md) — From-genesis sync — deferred optimizations & future work
 - [plan/hardening-implementation-plan.md](plan/hardening-implementation-plan.md) — Hardening implementation plan — for the engineers building it
 - [plan/history-truncation.md](plan/history-truncation.md) — Configurable history truncation — implementation record
@@ -131,6 +136,10 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-24-hec5-windowed-phase2-differential.md](reports/2026-06-24-hec5-windowed-phase2-differential.md) — HE-C5 — windowed phase-2 is_valid differential (A6)
 - [reports/2026-06-24-hed6-reject-differential-live.md](reports/2026-06-24-hed6-reject-differential-live.md) — HE-D6 reject-side differential — live result
 - [reports/2026-06-24-phase2-finish-offline-oracles.md](reports/2026-06-24-phase2-finish-offline-oracles.md) — Phase-2 finish (HE-C4/C5/C6) — what was provable offline, what is the live residue
+- [reports/2026-06-25-cnt-dex-handoff.md](reports/2026-06-25-cnt-dex-handoff.md) — Hand-off — CNT/DEX analytics (2026-06-25)
+- [reports/2026-06-25-from-genesis-phase2-soak-preprod.md](reports/2026-06-25-from-genesis-phase2-soak-preprod.md) — From-genesis phase-2 soak — preprod (ADR-0027 / G2)
+- [reports/2026-06-25-observatory-enrichment-registry.md](reports/2026-06-25-observatory-enrichment-registry.md) — Sentry observatory — tx-detail intelligence, our own script registry, deep-validator verdict quality
+- [reports/2026-06-25-session-report.md](reports/2026-06-25-session-report.md) — Session report — 2026-06-25
 - [research/bean-sentry/code-review.md](research/bean-sentry/code-review.md) — Sentry stack — critical code review
 - [research/bean-sentry/connection-reset-rca.md](research/bean-sentry/connection-reset-rca.md) — RCA — sentry outbound connection resets
 - [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
@@ -159,6 +168,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/crypto/vrf-kes.md](research/crypto/vrf-kes.md) — VRF & KES (rule 10 reference trail)
 - [research/deployment/single-board-computer.md](research/deployment/single-board-computer.md) — Single-board-computer (Raspberry Pi / RockPi) feasibility
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
+- [research/dex/differential-harness.md](research/dex/differential-harness.md) — DEX decoder — golden vectors & differential oracle
+- [research/dex/minswap.md](research/dex/minswap.md) — Minswap — on-chain identifiers & datum schemas (mainnet)
 - [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer

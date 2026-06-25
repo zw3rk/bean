@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Hand-off — CNT/DEX analytics (2026-06-25)"
+---
+
 # Hand-off — CNT/DEX analytics (2026-06-25)
 
 The CNT + DEX analytics engine is **built, tested, and on `master` @ `f05b99a9`**. This is what's done,

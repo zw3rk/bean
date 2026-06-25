@@ -1,3 +1,8 @@
+---
+type: Research
+title: "DEX decoder — golden vectors & differential oracle"
+---
+
 # DEX decoder — golden vectors & differential oracle
 
 How we verify the DEX pool/trade decoders ([../../plan/bean-cnt-dex-analytics.md](../../plan/bean-cnt-dex-analytics.md) §7,

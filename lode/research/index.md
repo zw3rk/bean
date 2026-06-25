@@ -15,6 +15,7 @@ title: "research/ index"
 - 📁 [crypto/](crypto/index.md)
 - 📁 [deployment/](deployment/index.md)
 - 📁 [devnet/](devnet/index.md)
+- 📁 [dex/](dex/index.md)
 - 📁 [fuzzing/](fuzzing/index.md)
 - 📁 [genesis-sync/](genesis-sync/index.md)
 - 📁 [indexer/](indexer/index.md)
