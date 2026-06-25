@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -75,9 +74,19 @@ public final class Mempool {
   private static final int MAX_WITNESSES = 1024;
 
   /**
-   * A mempool transaction: the decoded body + witnesses (for validation) and the raw CBOR of each
-   * part (so the forge can splice it into a block body byte-for-byte). {@code rawAuxiliaryData} is
-   * {@code null} when there is none; the {@code valid} flag is the transaction's phase-2 validity.
+   * A mempool transaction: the decoded body + witnesses (for validation), the raw CBOR of each part
+   * (so the forge can splice it into a block body byte-for-byte) and the <em>original</em>
+   * standalone transaction CBOR exactly as submitted/decoded (so it can be re-served over
+   * TxSubmission2 byte-for-byte, for any era). {@code rawAuxiliaryData} is {@code null} when there
+   * is none; {@code standalone} is {@code null} for a validation-only tx; the {@code valid} flag is
+   * the transaction's phase-2 validity.
+   *
+   * <p><b>Defensive copy:</b> the {@code byte[]} components are copied on construction (compact
+   * constructor) and on access (the {@code rawBody()}/{@code rawWitnessSet()}/{@code
+   * rawAuxiliaryData()} accessors return clones), so the record is effectively immutable and no
+   * caller can mutate it through a shared array. The raw standalone bytes are exposed only via
+   * {@link #standaloneCbor()}, which clones; the {@code standalone} component itself is not a
+   * public accessor.
    */
   public record Tx(
       Transaction transaction,
@@ -85,17 +94,31 @@ public final class Mempool {
       byte[] rawBody,
       byte[] rawWitnessSet,
       byte[] rawAuxiliaryData,
+      byte[] standalone,
       boolean valid,
       int size) {
 
-    /**
-     * Validation-only construction without raw bytes — for paths/tests that never forge this tx.
-     */
-    public Tx(Transaction transaction, WitnessSet witnessSet, int size) {
-      this(transaction, witnessSet, null, null, null, true, size);
+    /** Defensively copy the {@code byte[]} components so the record is effectively immutable. */
+    public Tx {
+      rawBody = rawBody == null ? null : rawBody.clone();
+      rawWitnessSet = rawWitnessSet == null ? null : rawWitnessSet.clone();
+      rawAuxiliaryData = rawAuxiliaryData == null ? null : rawAuxiliaryData.clone();
+      standalone = standalone == null ? null : standalone.clone();
     }
 
-    /** Decode a standalone Conway transaction, keeping its raw parts for block inclusion. */
+    /**
+     * Validation-only construction without raw bytes — for paths/tests that never forge or serve
+     * this tx (so {@link #standaloneCbor()} returns empty).
+     */
+    public Tx(Transaction transaction, WitnessSet witnessSet, int size) {
+      this(transaction, witnessSet, null, null, null, null, true, size);
+    }
+
+    /**
+     * Decode a standalone transaction, keeping its raw parts for block inclusion and the original
+     * standalone CBOR for byte-identical re-serving. Works for any era: Conway's 4-element form and
+     * Dijkstra's 3-element form alike, since the original bytes are retained verbatim.
+     */
     public static Tx decode(byte[] txCbor) {
       ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(txCbor);
       return new Tx(
@@ -104,39 +127,69 @@ public final class Mempool {
           d.rawBody(),
           d.rawWitnessSet(),
           d.rawAuxiliaryData(),
+          txCbor,
           d.valid(),
           txCbor.length);
+    }
+
+    /**
+     * The raw transaction body bytes, or {@code null} for a validation-only tx. Defensively cloned
+     * — the returned array is a copy.
+     */
+    @Override
+    public byte[] rawBody() {
+      return rawBody == null ? null : rawBody.clone();
+    }
+
+    /**
+     * The raw witness-set bytes, or {@code null} for a validation-only tx. Defensively cloned — the
+     * returned array is a copy.
+     */
+    @Override
+    public byte[] rawWitnessSet() {
+      return rawWitnessSet == null ? null : rawWitnessSet.clone();
+    }
+
+    /**
+     * The raw auxiliary-data bytes, or {@code null} when the tx carries none. Defensively cloned —
+     * the returned array is a copy.
+     */
+    @Override
+    public byte[] rawAuxiliaryData() {
+      return rawAuxiliaryData == null ? null : rawAuxiliaryData.clone();
+    }
+
+    /**
+     * The original standalone CBOR bytes, or {@code null} for a validation-only tx. Defensively
+     * cloned. Prefer {@link #standaloneCbor()} (the {@link Optional} view) on call sites.
+     */
+    @Override
+    public byte[] standalone() {
+      return standalone == null ? null : standalone.clone();
     }
 
     /** This tx as a forge input, or empty when it carries no raw bytes (validation-only). */
     public Optional<RawTx> toRawTx() {
       return rawBody == null
           ? Optional.empty()
-          : Optional.of(new RawTx(rawBody, rawWitnessSet, rawAuxiliaryData, valid));
+          : Optional.of(new RawTx(rawBody(), rawWitnessSet(), rawAuxiliaryData(), valid));
     }
 
     /**
-     * Reassemble the standalone Conway tx CBOR for serving over TxSubmission2, or empty for a
-     * validation-only tx (no raw bytes). A standalone transaction is the 4-element {@code [body,
-     * witness_set, is_valid, auxiliary_data / null]} (the auxiliary slot is always present — {@code
-     * null} when absent), as {@link ConwayTx#decodeTransaction} expects.
+     * The standalone transaction CBOR for serving over TxSubmission2 — the <em>exact original
+     * bytes</em> as submitted/decoded (defensively cloned), or empty for a validation-only tx (no
+     * raw bytes). Returning the original bytes verbatim (rather than re-assembling them) preserves
+     * the era-correct shape: Conway is the 4-element {@code [body, witness_set, is_valid,
+     * auxiliary_data/null]}, while Dijkstra dropped the top-level {@code is_valid} bool to a
+     * 3-element {@code [body, witness_set, auxiliary_data/null]} (it moved to the block-level
+     * {@code invalid_transactions}). Re-encoding a fixed 4-element array emitted an era-malformed
+     * body for a Dijkstra tx — the txid (over the unchanged body) still matched so the relay acked
+     * it, but producers rejected the wrong-shaped body at forge time and the tx never landed. Byte
+     * preservation also mirrors the project's principle of keeping original wire bytes for anything
+     * hashed or re-emitted.
      */
     public Optional<byte[]> standaloneCbor() {
-      if (rawBody == null) {
-        return Optional.empty();
-      }
-      CborWriter w =
-          new CborWriter()
-              .writeArrayHeader(4)
-              .writeEncoded(rawBody)
-              .writeEncoded(rawWitnessSet)
-              .writeBool(valid);
-      if (rawAuxiliaryData != null) {
-        w.writeEncoded(rawAuxiliaryData);
-      } else {
-        w.writeNull();
-      }
-      return Optional.of(w.toByteArray());
+      return Optional.ofNullable(standalone());
     }
   }
 
@@ -331,11 +384,12 @@ public final class Mempool {
   }
 
   /**
-   * Admit a standalone Conway transaction CBOR ({@code [body, wits, is_valid, aux/null]}). Returns
-   * {@link Accepted} (also, idempotently, for a transaction already held) or {@link Rejected} with
-   * a human-readable reason (malformed, failed validation, mempool full). Every outcome — in any
-   * {@link AdmissionMode} — is reported to the registered {@link TxObserver} before it is returned,
-   * so a passive listener records even rejected transactions instead of dropping them silently. A
+   * Admit a standalone transaction CBOR — Conway's 4-element {@code [body, wits, is_valid,
+   * aux/null]} or Dijkstra's 3-element {@code [body, wits, aux/null]}. Returns {@link Accepted}
+   * (also, idempotently, for a transaction already held) or {@link Rejected} with a human-readable
+   * reason (malformed, failed validation, mempool full). Every outcome — in any {@link
+   * AdmissionMode} — is reported to the registered {@link TxObserver} before it is returned, so a
+   * passive listener records even rejected transactions instead of dropping them silently. A
    * rejected transaction is never stored, regardless of mode.
    */
   public synchronized Result admit(byte[] standaloneTxCbor) {
