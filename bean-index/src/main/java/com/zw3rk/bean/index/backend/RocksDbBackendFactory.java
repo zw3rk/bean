@@ -16,16 +16,17 @@
  */
 package com.zw3rk.bean.index.backend;
 
+import com.zw3rk.bean.index.RocksDbIndex;
 import java.nio.file.Path;
 import java.util.Map;
 
 /**
- * Factory shell for the follow-on RocksDB backend.
+ * Factory for the experimental RocksDB backend.
  *
  * <p>The storage SPI is now shared by snapshot/LSM, so the RocksDB backend can land behind the same
- * runtime path. Until the implementation and soak gates in {@code
- * lode/plan/configurable-backend-rocksdb-follow-on.md} are complete, selection is fail-closed
- * behind {@code --experimental-rocksdb}.
+ * runtime path. Until the soak gates in {@code
+ * lode/plan/configurable-backend-rocksdb-follow-on.md} are complete, selection remains behind
+ * {@code --experimental-rocksdb}.
  */
 public final class RocksDbBackendFactory implements BackendFactory {
 
@@ -35,14 +36,19 @@ public final class RocksDbBackendFactory implements BackendFactory {
   }
 
   @Override
-  public IndexBackend open(Map<String, String> opts) {
+  public IndexBackend open(Map<String, String> opts) throws Exception {
     if (!opts.containsKey("--experimental-rocksdb")) {
       throw new IllegalArgumentException(
           "--backend=rocksdb requires --experimental-rocksdb until production soak is complete");
     }
-    rocksDbDir(opts);
-    throw new UnsupportedOperationException(
-        "RocksDB backend is planned but not implemented; use --backend=lsm for production");
+    RocksDbIndex index = RocksDbIndex.open(rocksDbDir(opts));
+    return new SimpleIndexBackend(
+        index,
+        null,
+        BackendCapabilities.rocksdb(),
+        index.tip(),
+        ProjectionSeed.EMPTY,
+        index);
   }
 
   private static Path rocksDbDir(Map<String, String> opts) {

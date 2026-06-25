@@ -7,10 +7,11 @@ title: "RocksDB follow-on backend policy"
 
 Date: 2026-06-26
 
-This note resolves the planning gates for the RocksDB backend listed in
+This note resolves the planning gates and records the implementation checkpoint for the RocksDB
+backend listed in
 [`configurable-backend-bean-index-todos.md`](configurable-backend-bean-index-todos.md).
-It does not change the LSM rollout scope: the configurable backend plan keeps RocksDB as a future
-backend-only addition behind the storage SPI.
+It does not change the LSM rollout scope: LSM remains the production backend, and RocksDB stays an
+experimental backend-only addition behind the storage SPI and `--experimental-rocksdb`.
 
 ## Decision
 
@@ -26,6 +27,20 @@ RocksDB may be added only as an explicitly experimental `bean-index` backend:
   fails the supported Linux/Darwin runtime checks.
 - Treat RocksDB as untrusted native storage plumbing. The SPI boundary must keep query and rollback
   semantics identical to `InMemoryIndex` and LSM.
+
+## Implementation Checkpoint
+
+The first implementation landed behind the experimental gate:
+
+- [`RocksDbIndex`](../../bean-index/src/main/java/com/zw3rk/bean/index/RocksDbIndex.java)
+  implements `LiveIndex`.
+- [`RocksDbBackendFactory`](../../bean-index/src/main/java/com/zw3rk/bean/index/backend/RocksDbBackendFactory.java)
+  opens it only when `--experimental-rocksdb` and `--rocksdb-dir=<dir>` are both present.
+- [`RocksDbIndexTest`](../../bean-index/src/test/java/com/zw3rk/bean/index/RocksDbIndexTest.java)
+  covers query parity against `InMemoryIndex`, restart, rollback after restart, stale-row cleanup
+  after reorg, corrupt metadata, tip/journal mismatch, and rollback below the retained window.
+- [`BeanIndexBackendSelectionTest`](../../bean-index/src/test/java/com/zw3rk/bean/index/BeanIndexBackendSelectionTest.java)
+  keeps the CLI selector and experimental gate covered.
 
 ## Dependency Policy
 
@@ -46,20 +61,15 @@ No GPL-only artifact should be copied or vendored into this Apache-2.0 repositor
 
 ## Native Access
 
-`bean-index` already carries `--enable-native-access=ALL-UNNAMED` for the application launcher and
-test JVMs because its LSM/off-heap path uses storage mmap:
+`bean-index` carries `--enable-native-access=ALL-UNNAMED` for the application launcher, test JVMs,
+and module-local `JavaExec` tasks because its LSM/off-heap path uses storage mmap and the
+experimental RocksDB backend loads `rocksdbjni`:
 
 - [`bean-index/build.gradle.kts`](../../bean-index/build.gradle.kts)
 - [`scripts/check-native-access.sh`](../../scripts/check-native-access.sh)
 
-Adding RocksDB inside `bean-index` should not require expanding the native-access allow-list, because
-the module is already listed. The implementation must still update comments and operator docs so the
-native-access rationale mentions RocksDB JNI as well as storage mmap.
-
-The custom Gradle `JavaExec` tasks in `bean-index/build.gradle.kts` should be audited when RocksDB
-code lands. The packaged application launcher is covered by the `application` plugin defaults, but
-the ad-hoc `indexServe`, `cntDexExport`, and `indexSoak` tasks should either inherit or explicitly
-set the same native-access JVM argument before a RocksDB smoke test relies on them.
+Adding RocksDB inside `bean-index` did not require expanding the native-access allow-list. The
+module was already listed, and the rationale now names RocksDB JNI as well as storage mmap.
 
 ## Packaging
 
@@ -68,9 +78,10 @@ The first packaging target is the existing application distribution:
 - `make dist-index`
 - [`scripts/make-dist-index.sh`](../../scripts/make-dist-index.sh)
 
-`installDist` already copies runtime jars into the bundle. If `rocksdbjni` carries the supported
-native libraries inside the jar on Linux and Darwin, no extra `lib-native` copy step is needed. If
-that check fails, the alternative is to add a Nix-provided RocksDB library and update
+`installDist` already copies runtime jars into the bundle. `rocksdbjni` is now a module-local
+runtime dependency of `bean-index`, so the application distribution copies the jar and its embedded
+native libraries without a separate `lib-native` step. If a supported host fails to load the bundled
+native payload, the fallback is to add a Nix-provided RocksDB library and update
 `scripts/make-dist-index.sh`, the launcher, and the dev-shell library path.
 
 Before implementation, verify the chosen `rocksdbjni` version on every supported rollout platform:
@@ -104,8 +115,8 @@ big-endian numeric components so range scans stay stable across restarts.
 Common keys:
 
 - `refKey = txId(32) || outputIndex(u64be)`
-- `pointKey = slot(u64be) || hashLen(u32be) || hash`
-- `assetKey = policyId(28) || assetNameLen(u32be) || assetName`
+- `pointKey = slot(u64be) || hash`
+- `assetKey = policyId(28) || assetName`
 - credential keys use the existing ledger `Credential` shape encoded with an explicit type tag.
 
 Column families:
@@ -153,14 +164,32 @@ all state mutations, then updates `meta.currentTip` atomically.
 - `SpendOutput`: if `matches[refKey]` exists and `spentAt[refKey]` is absent, journal absence and
   put `spentAt[refKey]`; add `bySpendingTx[spendingTxId || refKey]`. If the created output is not in
   this index or is already spent, no-op, matching `InMemoryIndex`.
-- `ApplyMint`: read and journal previous `assetSupply[assetKey]`; write the new supply or delete the
-  key if it returns to zero. If the quantity is positive and first mint is absent, journal absence and
-  put `assetFirstMint[assetKey]`.
+- `ApplyMint`: read and journal previous `assetSupply[assetKey]`; write the new supply, including a
+  zero value so `mintedAssets()` continues to include fully burned assets. If the quantity is
+  positive and first mint is absent, journal absence and put `assetFirstMint[assetKey]`.
 
 Rollback loads journal entries after the target point and applies inverse ops in reverse point order.
 Rollback below the retained journal floor fails closed. Crash recovery opens `meta.currentTip`,
 verifies the journal contains the current tip unless the database is at origin, and refuses to serve
 if metadata and journal state disagree.
+
+## Operational Use
+
+RocksDB is not the production rollout backend. Use it only for development, parity testing, and
+soak runs:
+
+```bash
+bean-index \
+  --backend=rocksdb \
+  --experimental-rocksdb \
+  --rocksdb-dir=/path/to/rocksdb-index \
+  --immutabledb=/path/to/immutable \
+  --network=preview
+```
+
+The database directory is persistent. Reopening the same `--rocksdb-dir` restores the tip and query
+state from RocksDB metadata and column families. A rollback below the retained journal depth fails
+closed; rebuild or reopen from a newer generation if that happens.
 
 ## Production-Readiness Gate
 

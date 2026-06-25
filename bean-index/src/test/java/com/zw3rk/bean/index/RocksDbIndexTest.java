@@ -1,0 +1,397 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.WitnessSet.Redeemer;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.rocksdb.ColumnFamilyDescriptor;
+import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.ColumnFamilyOptions;
+import org.rocksdb.DBOptions;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+
+final class RocksDbIndexTest {
+
+  private static final byte[] ADDR_A = Fixtures.baseAddress(0x01, 0x02);
+  private static final byte[] ADDR_B = Fixtures.baseAddress(0x03, 0x04);
+  private static final byte[] ADDR_C = Fixtures.baseAddress(0x05, 0x06);
+  private static final AssetId BEAN = Fixtures.asset(0x0A, "BEAN");
+  private static final MultiAsset FIVE_BEAN = Fixtures.oneAsset(BEAN, 5);
+  private static final byte[] INLINE_DATUM = new byte[] {(byte) 0xd8, 0x79, (byte) 0x80};
+  private static final byte[] WITNESS_DATUM = new byte[] {(byte) 0x82, 0x01, 0x02};
+  private static final byte[] REDEEMER = new byte[] {0x44, 0x45, 0x46};
+
+  private static final IndexPoint A = Fixtures.point(100, 0xA1);
+  private static final IndexPoint B = Fixtures.point(200, 0xB2);
+  private static final IndexPoint C = Fixtures.point(300, 0xC3);
+  private static final IndexPoint B_PRIME = Fixtures.point(250, 0xBB);
+
+  @Test
+  void matchesInMemoryAfterApplyAndRestart(@TempDir Path dir) throws IOException {
+    InMemoryIndex heap = new InMemoryIndex();
+    applyCanonicalChain(heap);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      applyCanonicalChain(rocks);
+      assertSameIndex(heap, rocks);
+    }
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertSameIndex(heap, reopened);
+    }
+  }
+
+  @Test
+  void rollbackAfterRestartMatchesInMemory(@TempDir Path dir) throws IOException {
+    InMemoryIndex heap = new InMemoryIndex();
+    applyCanonicalChain(heap);
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      applyCanonicalChain(rocks);
+    }
+
+    heap.rollbackTo(A);
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      reopened.rollbackTo(A);
+      assertSameIndex(heap, reopened);
+      assertTrue(reopened.getMatch(new OutputRef(Fixtures.txId(0x10), 0)).orElseThrow().isUnspent());
+      assertTrue(reopened.getMatch(new OutputRef(Fixtures.txId(0x20), 0)).isEmpty());
+      assertTrue(reopened.tx(Fixtures.txId(0x20)).isEmpty());
+      assertTrue(reopened.metadata(B.slot()).isEmpty());
+    }
+  }
+
+  @Test
+  void rollbackThenReorgDoesNotLeakStaleRows(@TempDir Path dir) throws IOException {
+    InMemoryIndex heap = new InMemoryIndex();
+    applyCanonicalChain(heap);
+    heap.rollbackTo(A);
+    heap.apply(blockBPrime());
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      applyCanonicalChain(rocks);
+      rocks.rollbackTo(A);
+      rocks.apply(blockBPrime());
+
+      assertSameIndex(heap, rocks);
+      assertTrue(rocks.getMatch(new OutputRef(Fixtures.txId(0x20), 0)).isEmpty());
+      assertTrue(rocks.getMatch(new OutputRef(Fixtures.txId(0x30), 0)).isEmpty());
+      assertTrue(rocks.spentBy(Fixtures.txId(0x20)).isEmpty());
+      assertTrue(rocks.metadata(B.slot()).isEmpty());
+      assertTrue(rocks.tx(Fixtures.txId(0x20)).isEmpty());
+      assertFalse(rocks.getMatch(new OutputRef(Fixtures.txId(0x10), 0)).orElseThrow().isUnspent());
+      assertTrue(rocks.getMatch(new OutputRef(Fixtures.txId(0x21), 0)).isPresent());
+    }
+  }
+
+  @Test
+  void rollbackBelowRetainedWindowFailsClosed(@TempDir Path dir) throws IOException {
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir, 2)) {
+      for (int n = 1; n <= 4; n++) {
+        rocks.apply(new IngestBlock(Fixtures.point(n * 100L, n), n, List.of()));
+      }
+      rocks.rollbackTo(Fixtures.point(200, 2));
+      assertThrows(IllegalArgumentException.class, () -> rocks.rollbackTo(Fixtures.point(100, 1)));
+    }
+  }
+
+  @Test
+  void rejectsMissingBackendMarker(@TempDir Path dir) throws Exception {
+    try (RocksDbIndex ignored = RocksDbIndex.open(dir)) {
+      // initialize metadata
+    }
+
+    mutateDb(dir, (db, cf) -> db.delete(cf.get("meta"), utf8("backend")));
+
+    assertThrows(IllegalStateException.class, () -> RocksDbIndex.open(dir));
+  }
+
+  @Test
+  void rejectsUnsupportedSchemaVersion(@TempDir Path dir) throws Exception {
+    try (RocksDbIndex ignored = RocksDbIndex.open(dir)) {
+      // initialize metadata
+    }
+
+    mutateDb(dir, (db, cf) -> db.put(cf.get("meta"), utf8("schema"), intBytes(999)));
+
+    assertThrows(IllegalStateException.class, () -> RocksDbIndex.open(dir));
+  }
+
+  @Test
+  void rejectsCurrentTipWithoutJournalEntry(@TempDir Path dir) throws Exception {
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(blockA());
+    }
+
+    mutateDb(dir, (db, cf) -> db.delete(cf.get("rollbackJournal"), pointKey(A)));
+
+    assertThrows(IllegalStateException.class, () -> RocksDbIndex.open(dir));
+  }
+
+  private static void applyCanonicalChain(LiveIndex index) {
+    index.apply(blockA());
+    index.apply(blockB());
+    index.apply(blockC());
+  }
+
+  private static IngestBlock blockA() {
+    WitnessSet.PlutusScript script =
+        Fixtures.plutusScript(WitnessSet.PlutusScript.Language.V2, 0x55);
+    WitnessSet witnesses =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(script),
+            List.of(),
+            List.of(WITNESS_DATUM),
+            List.of());
+    Transaction create =
+        Fixtures.tx(
+            0x10,
+            List.of(),
+            List.of(
+                Fixtures.datumOut(
+                    ADDR_A,
+                    1_000_000L,
+                    new Transaction.Output.OutputDatum(null, INLINE_DATUM)),
+                Fixtures.assetOut(ADDR_B, 2_000_000L, FIVE_BEAN)));
+    return new IngestBlock(
+        A, 1, List.of(Fixtures.btx(create, witnesses, new byte[] {(byte) 0xA1, 0x01}, true)));
+  }
+
+  private static IngestBlock blockB() {
+    WitnessSet witnesses =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new Redeemer(Redeemer.Tag.SPEND, 0, REDEEMER, new byte[] {0x00}, 0L, 0L)));
+    Transaction spendAndMint =
+        Fixtures.txMint(
+            0x20,
+            List.of(Fixtures.input(0x10, 0)),
+            List.of(Fixtures.assetOut(ADDR_A, 3_000_000L, FIVE_BEAN)),
+            FIVE_BEAN);
+    return new IngestBlock(
+        B, 2, List.of(Fixtures.btx(spendAndMint, witnesses, new byte[] {(byte) 0xA1, 0x02}, true)));
+  }
+
+  private static IngestBlock blockC() {
+    Transaction create =
+        Fixtures.tx(0x30, List.of(), List.of(Fixtures.adaOut(ADDR_C, 4_000_000L)));
+    return new IngestBlock(
+        C, 3, List.of(Fixtures.btx(create, Fixtures.emptyWits(), new byte[] {(byte) 0xA1, 0x03}, true)));
+  }
+
+  private static IngestBlock blockBPrime() {
+    Transaction create =
+        Fixtures.tx(
+            0x21,
+            List.of(Fixtures.input(0x10, 0)),
+            List.of(Fixtures.adaOut(ADDR_B, 7_000_000L)));
+    return new IngestBlock(
+        B_PRIME,
+        2,
+        List.of(Fixtures.btx(create, Fixtures.emptyWits(), new byte[] {(byte) 0xA1, 0x21}, true)));
+  }
+
+  private static void assertSameIndex(InMemoryIndex expected, QueryIndex actual) {
+    assertEquals(expected.tip(), actual.tip(), "tip");
+    assertEquals(expected.matchCount(), actual.matchCount(), "matchCount");
+    assertEquals(asSet(expected.allMatches()), asSet(actual.allMatches()), "allMatches");
+    assertEquals(asSet(expected.mintedAssets()), asSet(actual.mintedAssets()), "mintedAssets");
+
+    Set<OutputRef> refs =
+        Set.of(
+            new OutputRef(Fixtures.txId(0x10), 0),
+            new OutputRef(Fixtures.txId(0x10), 1),
+            new OutputRef(Fixtures.txId(0x20), 0),
+            new OutputRef(Fixtures.txId(0x21), 0),
+            new OutputRef(Fixtures.txId(0x30), 0));
+    for (OutputRef ref : refs) {
+      assertEquals(expected.getMatch(ref), actual.getMatch(ref), "getMatch " + ref);
+    }
+
+    for (byte[] address : List.of(ADDR_A, ADDR_B, ADDR_C)) {
+      assertEquals(
+          asSet(expected.matchesByAddress(address)),
+          asSet(actual.matchesByAddress(address)),
+          "byAddress");
+    }
+    for (var credential : List.of(
+        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x01)),
+        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x03)),
+        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x05)))) {
+      assertEquals(
+          asSet(expected.matchesByPaymentCredential(credential)),
+          asSet(actual.matchesByPaymentCredential(credential)),
+          "byPaymentCredential");
+    }
+    for (var credential : List.of(
+        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x02)),
+        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x04)),
+        com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x06)))) {
+      assertEquals(
+          asSet(expected.matchesByStakeCredential(credential)),
+          asSet(actual.matchesByStakeCredential(credential)),
+          "byStakeCredential");
+    }
+
+    assertEquals(asSet(expected.matchesByAsset(BEAN)), asSet(actual.matchesByAsset(BEAN)), "byAsset");
+    assertEquals(
+        asSet(expected.matchesByPolicy(BEAN.policyId())),
+        asSet(actual.matchesByPolicy(BEAN.policyId())),
+        "byPolicy");
+
+    for (int txFill : List.of(0x10, 0x20, 0x21, 0x30)) {
+      byte[] txId = Fixtures.txId(txFill);
+      assertEquals(asSet(expected.createdBy(txId)), asSet(actual.createdBy(txId)), "createdBy");
+      assertEquals(asSet(expected.spentBy(txId)), asSet(actual.spentBy(txId)), "spentBy");
+      assertEquals(expected.tx(txId), actual.tx(txId), "tx");
+    }
+
+    assertEquals(expected.metadata(A.slot()), actual.metadata(A.slot()), "metadata A");
+    assertEquals(expected.metadata(B.slot()), actual.metadata(B.slot()), "metadata B");
+    assertEquals(expected.metadata(C.slot()), actual.metadata(C.slot()), "metadata C");
+    assertEquals(
+        expected.metadata(B_PRIME.slot()), actual.metadata(B_PRIME.slot()), "metadata B'");
+
+    assertDatumEquals(
+        expected.datum(Blake2b.hash256(INLINE_DATUM)),
+        actual.datum(Blake2b.hash256(INLINE_DATUM)));
+    assertDatumEquals(
+        expected.datum(Blake2b.hash256(WITNESS_DATUM)), actual.datum(Blake2b.hash256(WITNESS_DATUM)));
+    WitnessSet.PlutusScript script =
+        Fixtures.plutusScript(WitnessSet.PlutusScript.Language.V2, 0x55);
+    assertEquals(expected.script(script.scriptHash()), actual.script(script.scriptHash()), "script");
+
+    assertEquals(expected.assetSupply(BEAN), actual.assetSupply(BEAN), "assetSupply");
+    assertEquals(
+        expected.assetFirstMintSlot(BEAN), actual.assetFirstMintSlot(BEAN), "assetFirstMintSlot");
+
+    for (MetadataEntry entry : expected.metadata(A.slot())) {
+      assertTrue(actual.metadata(A.slot()).contains(entry));
+    }
+  }
+
+  private static <T> Set<T> asSet(List<T> values) {
+    return new HashSet<>(values);
+  }
+
+  private static void assertDatumEquals(Optional<byte[]> expected, Optional<byte[]> actual) {
+    assertEquals(expected.isPresent(), actual.isPresent(), "datum presence");
+    if (expected.isPresent()) {
+      assertArrayEquals(expected.orElseThrow(), actual.orElseThrow(), "datum bytes");
+    }
+  }
+
+  private static void mutateDb(Path dir, RocksDbMutation mutation) throws RocksDBException {
+    RocksDB.loadLibrary();
+    List<ColumnFamilyHandle> handles = new ArrayList<>();
+    try (DBOptions dbOptions = new DBOptions().setCreateIfMissing(false);
+        ColumnFamilyOptions cfOptions = new ColumnFamilyOptions()) {
+      List<ColumnFamilyDescriptor> descriptors = new ArrayList<>();
+      descriptors.add(new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOptions));
+      for (String name : CF_NAMES) {
+        descriptors.add(new ColumnFamilyDescriptor(utf8(name), cfOptions));
+      }
+      RocksDB db = RocksDB.open(dbOptions, dir.toString(), descriptors, handles);
+      try {
+        Map<String, ColumnFamilyHandle> byName = new LinkedHashMap<>();
+        for (int i = 0; i < CF_NAMES.size(); i++) {
+          byName.put(CF_NAMES.get(i), handles.get(i + 1));
+        }
+        mutation.apply(db, byName);
+      } finally {
+        for (ColumnFamilyHandle handle : handles) {
+          handle.close();
+        }
+        db.close();
+      }
+    }
+  }
+
+  private static byte[] pointKey(IndexPoint point) {
+    return ByteBuffer.allocate(Long.BYTES + IndexPoint.HASH_LEN)
+        .putLong(point.slot())
+        .put(point.hash())
+        .array();
+  }
+
+  private static byte[] intBytes(int value) {
+    return ByteBuffer.allocate(Integer.BYTES).putInt(value).array();
+  }
+
+  private static byte[] utf8(String value) {
+    return value.getBytes(StandardCharsets.UTF_8);
+  }
+
+  @FunctionalInterface
+  private interface RocksDbMutation {
+    void apply(RocksDB db, Map<String, ColumnFamilyHandle> cf) throws RocksDBException;
+  }
+
+  private static final List<String> CF_NAMES =
+      List.of(
+          "meta",
+          "matches",
+          "spentAt",
+          "byAddress",
+          "byPaymentCred",
+          "byStakeCred",
+          "byAsset",
+          "byPolicy",
+          "byCreatingTx",
+          "bySpendingTx",
+          "txById",
+          "datumByHash",
+          "scriptByHash",
+          "metadataBySlot",
+          "assetSupply",
+          "assetFirstMint",
+          "rollbackJournal");
+}

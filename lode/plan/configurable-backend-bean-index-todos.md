@@ -139,7 +139,7 @@ Backend shape and CLI gate:
 
 - [x] Write an ADR or lode note confirming RocksDB is a follow-on backend enabled by the storage SPI.
 - [x] Define production-readiness criteria for removing the experimental RocksDB gate.
-- [ ] Add `RocksDbIndex implements LiveIndex`.
+- [x] Add `RocksDbIndex implements LiveIndex`.
 - [x] Add `RocksDbBackendFactory implements BackendFactory`.
 - [x] Add CLI selection for `--backend=rocksdb --rocksdb-dir=<dir>`.
 - [x] Require `--experimental-rocksdb` until production soak is complete.
@@ -158,28 +158,28 @@ Physical schema:
 Write path:
 
 - [x] Map every `IndexMutation` variant to one RocksDB `WriteBatch` operation group.
-- [ ] Implement RocksDB mutation applier using `WriteBatch`.
+- [x] Implement RocksDB mutation applier using `WriteBatch`.
 - [x] Record per-block inverse operations before applying each block.
-- [ ] Implement RocksDB rollback journal inverse-op storage per block.
-- [ ] Enforce bounded rollback depth in RocksDB backend.
-- [ ] Fail closed on RocksDB rollback below retained window.
+- [x] Implement RocksDB rollback journal inverse-op storage per block.
+- [x] Enforce bounded rollback depth in RocksDB backend.
+- [x] Fail closed on RocksDB rollback below retained window.
 
 Open and recovery path:
 
-- [ ] Implement RocksDB reopen/open-existing path.
-- [ ] Add corrupt/missing manifest checks for RocksDB backend.
-- [ ] Add tip consistency checks between manifest, journal, and query column families.
+- [x] Implement RocksDB reopen/open-existing path.
+- [x] Add corrupt/missing manifest checks for RocksDB backend.
+- [x] Add tip consistency checks between manifest, journal, and query column families.
 
 Tests and docs:
 
 - [ ] Add runtime factory selection test for RocksDB with ephemeral ports.
-- [ ] Add query surface parity tests against `InMemoryIndex`.
-- [ ] Add rollback parity tests against `InMemoryIndex`.
-- [ ] Add restart test proving RocksDB preserves tip and query state.
+- [x] Add query surface parity tests against `InMemoryIndex`.
+- [x] Add rollback parity tests against `InMemoryIndex`.
+- [x] Add restart test proving RocksDB preserves tip and query state.
 - [x] Add negative test for missing `--experimental-rocksdb`.
-- [ ] Add negative test for rollback below RocksDB retained window.
-- [ ] Update operational docs for RocksDB backend.
-- [ ] Update distribution packaging if RocksDB native libraries are bundled.
+- [x] Add negative test for rollback below RocksDB retained window.
+- [x] Update operational docs for RocksDB backend.
+- [x] Update distribution packaging if RocksDB native libraries are bundled.
 - [ ] Verify snapshot and LSM CLI behavior does not regress.
 
 ## Workstream 4: Deployment Module Update

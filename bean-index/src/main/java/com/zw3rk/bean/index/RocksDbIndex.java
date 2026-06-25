@@ -1,0 +1,769 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
+import static com.zw3rk.bean.index.IndexCodecs.assetKey;
+import static com.zw3rk.bean.index.IndexCodecs.credKey;
+import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.encodeScript;
+import static com.zw3rk.bean.index.IndexCodecs.encodeTxRecord;
+import static com.zw3rk.bean.index.IndexCodecs.OUTPUT_REF_KEY_BYTES;
+import static com.zw3rk.bean.index.IndexCodecs.readLong;
+import static com.zw3rk.bean.index.IndexCodecs.refFromKey;
+import static com.zw3rk.bean.index.IndexCodecs.refKey;
+import static com.zw3rk.bean.index.IndexCodecs.slotKey;
+
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Credential;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import org.rocksdb.ColumnFamilyDescriptor;
+import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.ColumnFamilyOptions;
+import org.rocksdb.DBOptions;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
+import org.rocksdb.WriteBatch;
+import org.rocksdb.WriteOptions;
+
+/**
+ * Persistent RocksDB-backed {@link LiveIndex}. It consumes the same {@link IndexMutation} stream as
+ * {@link InMemoryIndex} and {@link OffHeapIndex}; only the storage representation differs.
+ */
+public final class RocksDbIndex implements LiveIndex, AutoCloseable {
+
+  public static final int SCHEMA_VERSION = 1;
+
+  private static final byte[] EMPTY = new byte[0];
+  private static final byte[] META_SCHEMA = utf8("schema");
+  private static final byte[] META_BACKEND = utf8("backend");
+  private static final byte[] META_TIP = utf8("tip");
+  private static final byte[] META_MAX_ROLLBACK_DEPTH = utf8("maxRollbackDepth");
+  private static final byte[] BACKEND_NAME = utf8("rocksdb");
+
+  private enum Cf {
+    META("meta"),
+    MATCHES("matches"),
+    SPENT_AT("spentAt"),
+    BY_ADDRESS("byAddress"),
+    BY_PAYMENT_CRED("byPaymentCred"),
+    BY_STAKE_CRED("byStakeCred"),
+    BY_ASSET("byAsset"),
+    BY_POLICY("byPolicy"),
+    BY_CREATING_TX("byCreatingTx"),
+    BY_SPENDING_TX("bySpendingTx"),
+    TX_BY_ID("txById"),
+    DATUM_BY_HASH("datumByHash"),
+    SCRIPT_BY_HASH("scriptByHash"),
+    METADATA_BY_SLOT("metadataBySlot"),
+    ASSET_SUPPLY("assetSupply"),
+    ASSET_FIRST_MINT("assetFirstMint"),
+    ROLLBACK_JOURNAL("rollbackJournal");
+
+    private final byte[] name;
+
+    Cf(String name) {
+      this.name = utf8(name);
+    }
+  }
+
+  private final Path dir;
+  private final int maxRollbackDepth;
+  private final DBOptions dbOptions;
+  private final ColumnFamilyOptions cfOptions;
+  private final WriteOptions writeOptions;
+  private final List<ColumnFamilyHandle> handles;
+  private final Map<Cf, ColumnFamilyHandle> cf = new EnumMap<>(Cf.class);
+  private final RocksDB db;
+  private IndexPoint tip;
+
+  public static RocksDbIndex open(Path dir) throws IOException {
+    return open(dir, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+  }
+
+  public static RocksDbIndex open(Path dir, int maxRollbackDepth) throws IOException {
+    return new RocksDbIndex(dir, maxRollbackDepth);
+  }
+
+  private RocksDbIndex(Path dir, int maxRollbackDepth) throws IOException {
+    if (maxRollbackDepth < 1) {
+      throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
+    }
+    this.dir = dir;
+    this.maxRollbackDepth = maxRollbackDepth;
+    Files.createDirectories(dir);
+    RocksDB.loadLibrary();
+    this.dbOptions = new DBOptions().setCreateIfMissing(true).setCreateMissingColumnFamilies(true);
+    this.cfOptions = new ColumnFamilyOptions();
+    this.writeOptions = new WriteOptions();
+    this.handles = new ArrayList<>(Cf.values().length + 1);
+    RocksDB opened = null;
+    try {
+      List<ColumnFamilyDescriptor> descriptors = new ArrayList<>(Cf.values().length + 1);
+      descriptors.add(new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOptions));
+      for (Cf c : Cf.values()) {
+        descriptors.add(new ColumnFamilyDescriptor(c.name, cfOptions));
+      }
+      opened = RocksDB.open(dbOptions, dir.toString(), descriptors, handles);
+      this.db = opened;
+      for (int i = 0; i < Cf.values().length; i++) {
+        cf.put(Cf.values()[i], handles.get(i + 1));
+      }
+      initializeMetadata();
+    } catch (RocksDBException e) {
+      if (opened != null) {
+        opened.close();
+      }
+      closeOpenHandles();
+      writeOptions.close();
+      cfOptions.close();
+      dbOptions.close();
+      throw new IOException("failed to open RocksDB index at " + dir, e);
+    } catch (RuntimeException e) {
+      if (opened != null) {
+        opened.close();
+      }
+      closeOpenHandles();
+      writeOptions.close();
+      cfOptions.close();
+      dbOptions.close();
+      throw e;
+    }
+  }
+
+  private void initializeMetadata() throws RocksDBException {
+    byte[] schema = get(Cf.META, META_SCHEMA);
+    if (schema == null) {
+      try (WriteBatch batch = new WriteBatch()) {
+        batch.put(handle(Cf.META), META_SCHEMA, intBytes(SCHEMA_VERSION));
+        batch.put(handle(Cf.META), META_BACKEND, BACKEND_NAME);
+        batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
+        db.write(writeOptions, batch);
+      }
+      tip = null;
+      return;
+    }
+    int version = ByteBuffer.wrap(schema).getInt();
+    if (version != SCHEMA_VERSION) {
+      throw new IllegalStateException(
+          "unsupported RocksDB index schema " + version + " at " + dir);
+    }
+    byte[] backend = get(Cf.META, META_BACKEND);
+    if (backend == null || !java.util.Arrays.equals(backend, BACKEND_NAME)) {
+      throw new IllegalStateException("RocksDB index backend marker is missing or invalid at " + dir);
+    }
+    byte[] configuredDepth = get(Cf.META, META_MAX_ROLLBACK_DEPTH);
+    if (configuredDepth != null && ByteBuffer.wrap(configuredDepth).getInt() != maxRollbackDepth) {
+      throw new IllegalStateException("RocksDB rollback-depth mismatch at " + dir);
+    }
+    tip = decodeNullablePoint(get(Cf.META, META_TIP));
+    if (tip != null && get(Cf.ROLLBACK_JOURNAL, pointKey(tip)) == null) {
+      throw new IllegalStateException("RocksDB rollback journal missing current tip " + tip);
+    }
+  }
+
+  @Override
+  public void apply(IngestBlock block) {
+    Objects.requireNonNull(block, "block");
+    if (tip != null && block.point().compareTo(tip) <= 0) {
+      throw new IllegalArgumentException(
+          "non-monotonic apply: block " + block.point() + " is not after tip " + tip);
+    }
+    try {
+      BlockUndo undo = new BlockUndo(tip);
+      try (WriteBatch batch = new WriteBatch()) {
+        for (IndexMutation mutation : BlockProjector.project(block)) {
+          applyMutation(batch, undo, mutation);
+        }
+        batch.put(handle(Cf.ROLLBACK_JOURNAL), pointKey(block.point()), encodeUndo(undo));
+        batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
+        db.write(writeOptions, batch);
+      }
+      tip = block.point();
+      pruneRollbackJournal();
+    } catch (RocksDBException | IOException e) {
+      throw new IllegalStateException("failed to apply block to RocksDB index", e);
+    }
+  }
+
+  private void applyMutation(WriteBatch batch, BlockUndo undo, IndexMutation mutation)
+      throws RocksDBException {
+    switch (mutation) {
+      case IndexMutation.PutTx m ->
+          put(batch, undo, Cf.TX_BY_ID, m.txId(), encodeTxRecord(m.record()));
+      case IndexMutation.PutMetadata m ->
+          put(
+              batch,
+              undo,
+              Cf.METADATA_BY_SLOT,
+              metadataKey(m.slot(), m.entry()),
+              encodeMetadata(m.entry()));
+      case IndexMutation.PutDatum m -> putIfAbsent(batch, undo, Cf.DATUM_BY_HASH, m.hash(), m.datum());
+      case IndexMutation.PutScript m ->
+          putIfAbsent(batch, undo, Cf.SCRIPT_BY_HASH, m.hash(), encodeScript(m.entry()));
+      case IndexMutation.CreateOutput m -> createOutput(batch, undo, m.match());
+      case IndexMutation.SpendOutput m ->
+          spendOutput(
+              batch, undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
+      case IndexMutation.ApplyMint m -> applyMint(batch, undo, m.asset(), m.quantity(), m.slot());
+    }
+  }
+
+  private void createOutput(WriteBatch batch, BlockUndo undo, Match match) throws RocksDBException {
+    OutputRef ref = match.ref();
+    byte[] rk = refKey(ref);
+    putAssumingAbsent(batch, undo, Cf.MATCHES, rk, MatchCodec.encode(match));
+    addSecondary(batch, undo, Cf.BY_CREATING_TX, fixedKey(ref.txId(), rk));
+    addSecondary(batch, undo, Cf.BY_ADDRESS, variableKey(match.address(), rk));
+    Credential pay = Addresses.paymentCredentialOf(match.address());
+    if (pay != null) {
+      addSecondary(batch, undo, Cf.BY_PAYMENT_CRED, variableKey(credKey(pay), rk));
+    }
+    Credential stake = Addresses.stakeCredentialOf(match.address());
+    if (stake != null) {
+      addSecondary(batch, undo, Cf.BY_STAKE_CRED, variableKey(credKey(stake), rk));
+    }
+    for (AssetId asset : match.assets().quantities().keySet()) {
+      addSecondary(batch, undo, Cf.BY_ASSET, variableKey(assetKey(asset), rk));
+      addSecondary(batch, undo, Cf.BY_POLICY, fixedKey(asset.policyId(), rk));
+    }
+  }
+
+  private void spendOutput(
+      WriteBatch batch,
+      BlockUndo undo,
+      OutputRef ref,
+      IndexPoint point,
+      byte[] spendingTxId,
+      int inputIndex,
+      byte[] redeemer)
+      throws RocksDBException {
+    byte[] rk = refKey(ref);
+    if (get(Cf.MATCHES, rk) == null || get(Cf.SPENT_AT, rk) != null) {
+      return;
+    }
+    byte[] spend = MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
+    putAssumingAbsent(batch, undo, Cf.SPENT_AT, rk, spend);
+    addSecondary(batch, undo, Cf.BY_SPENDING_TX, fixedKey(spendingTxId, rk));
+  }
+
+  private void applyMint(WriteBatch batch, BlockUndo undo, AssetId asset, BigInteger qty, long slot)
+      throws RocksDBException {
+    byte[] key = assetKey(asset);
+    byte[] before = get(Cf.ASSET_SUPPLY, key);
+    BigInteger current = before == null ? BigInteger.ZERO : new BigInteger(before);
+    put(batch, undo, Cf.ASSET_SUPPLY, key, current.add(qty).toByteArray());
+    if (qty.signum() > 0 && get(Cf.ASSET_FIRST_MINT, key) == null) {
+      putAssumingAbsent(batch, undo, Cf.ASSET_FIRST_MINT, key, slotKey(slot));
+    }
+  }
+
+  private void putIfAbsent(WriteBatch batch, BlockUndo undo, Cf c, byte[] key, byte[] value)
+      throws RocksDBException {
+    if (get(c, key) == null) {
+      putAssumingAbsent(batch, undo, c, key, value);
+    }
+  }
+
+  private void putAssumingAbsent(WriteBatch batch, BlockUndo undo, Cf c, byte[] key, byte[] value)
+      throws RocksDBException {
+    undo.add(new UndoOp(c, key, null));
+    batch.put(handle(c), key, value);
+  }
+
+  private void put(WriteBatch batch, BlockUndo undo, Cf c, byte[] key, byte[] value)
+      throws RocksDBException {
+    undo.add(new UndoOp(c, key, get(c, key)));
+    batch.put(handle(c), key, value);
+  }
+
+  private void addSecondary(WriteBatch batch, BlockUndo undo, Cf c, byte[] key)
+      throws RocksDBException {
+    putAssumingAbsent(batch, undo, c, key, EMPTY);
+  }
+
+  @Override
+  public void rollbackTo(IndexPoint target) {
+    Objects.requireNonNull(target, "target");
+    try {
+      while (tip != null && tip.compareTo(target) > 0) {
+        rollbackTipOnce();
+      }
+      if (!target.equals(tip)) {
+        throw new IllegalArgumentException(
+            "cannot roll back to "
+                + target
+                + ": not in retained RocksDB history (tip now "
+                + tip
+                + ")");
+      }
+    } catch (RocksDBException | IOException e) {
+      throw new IllegalStateException("failed to roll back RocksDB index", e);
+    }
+  }
+
+  @Override
+  public void rollbackToOrigin() {
+    try {
+      while (tip != null) {
+        rollbackTipOnce();
+      }
+    } catch (RocksDBException | IOException e) {
+      throw new IllegalStateException("failed to roll back RocksDB index to origin", e);
+    }
+  }
+
+  private void rollbackTipOnce() throws RocksDBException, IOException {
+    byte[] journal = get(Cf.ROLLBACK_JOURNAL, pointKey(tip));
+    if (journal == null) {
+      throw new IllegalArgumentException(
+          "cannot roll back below retained RocksDB history: missing journal for " + tip);
+    }
+    BlockUndo undo = decodeUndo(journal);
+    try (WriteBatch batch = new WriteBatch()) {
+      List<UndoOp> ops = undo.ops();
+      for (int i = ops.size() - 1; i >= 0; i--) {
+        UndoOp op = ops.get(i);
+        if (op.previousValue() == null) {
+          batch.delete(handle(op.cf()), op.key());
+        } else {
+          batch.put(handle(op.cf()), op.key(), op.previousValue());
+        }
+      }
+      batch.delete(handle(Cf.ROLLBACK_JOURNAL), pointKey(tip));
+      batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(undo.previousTip()));
+      db.write(writeOptions, batch);
+    }
+    tip = undo.previousTip();
+  }
+
+  private void pruneRollbackJournal() throws RocksDBException {
+    List<byte[]> keys = new ArrayList<>();
+    try (RocksIterator it = db.newIterator(handle(Cf.ROLLBACK_JOURNAL))) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        keys.add(it.key());
+      }
+      it.status();
+    }
+    if (keys.size() <= maxRollbackDepth) {
+      return;
+    }
+    try (WriteBatch batch = new WriteBatch()) {
+      for (int i = 0; i < keys.size() - maxRollbackDepth; i++) {
+        batch.delete(handle(Cf.ROLLBACK_JOURNAL), keys.get(i));
+      }
+      db.write(writeOptions, batch);
+    }
+  }
+
+  @Override
+  public Optional<IndexPoint> tip() {
+    return Optional.ofNullable(tip);
+  }
+
+  @Override
+  public int matchCount() {
+    return scanValues(Cf.MATCHES).size();
+  }
+
+  @Override
+  public Optional<Match> getMatch(OutputRef ref) {
+    byte[] rk = refKey(ref);
+    try {
+      byte[] create = get(Cf.MATCHES, rk);
+      return create == null ? Optional.empty() : Optional.of(decodeMatch(rk, create));
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB match", e);
+    }
+  }
+
+  private Match decodeMatch(byte[] rk, byte[] create) throws RocksDBException {
+    Match match = MatchCodec.decode(create);
+    byte[] spend = get(Cf.SPENT_AT, rk);
+    return spend == null ? match : match.withSpend(MatchCodec.decodeSpend(spend));
+  }
+
+  @Override
+  public List<Match> matchesByAddress(byte[] address) {
+    return resolve(scanCompositeRefs(Cf.BY_ADDRESS, variablePrefix(address)));
+  }
+
+  @Override
+  public List<Match> matchesByPaymentCredential(Credential cred) {
+    return resolve(scanCompositeRefs(Cf.BY_PAYMENT_CRED, variablePrefix(credKey(cred))));
+  }
+
+  @Override
+  public List<Match> matchesByStakeCredential(Credential cred) {
+    return resolve(scanCompositeRefs(Cf.BY_STAKE_CRED, variablePrefix(credKey(cred))));
+  }
+
+  @Override
+  public List<Match> matchesByAsset(AssetId asset) {
+    return resolve(scanCompositeRefs(Cf.BY_ASSET, variablePrefix(assetKey(asset))));
+  }
+
+  @Override
+  public List<Match> matchesByPolicy(byte[] policyId) {
+    return resolve(scanCompositeRefs(Cf.BY_POLICY, policyId));
+  }
+
+  @Override
+  public List<Match> createdBy(byte[] txId) {
+    return resolve(scanCompositeRefs(Cf.BY_CREATING_TX, txId));
+  }
+
+  @Override
+  public List<Match> spentBy(byte[] txId) {
+    return resolve(scanCompositeRefs(Cf.BY_SPENDING_TX, txId));
+  }
+
+  @Override
+  public Optional<byte[]> datum(byte[] hash) {
+    try {
+      return Optional.ofNullable(get(Cf.DATUM_BY_HASH, hash));
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB datum", e);
+    }
+  }
+
+  @Override
+  public Optional<ScriptEntry> script(byte[] hash) {
+    try {
+      byte[] bytes = get(Cf.SCRIPT_BY_HASH, hash);
+      return bytes == null ? Optional.empty() : Optional.of(IndexCodecs.decodeScript(bytes));
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB script", e);
+    }
+  }
+
+  @Override
+  public List<MetadataEntry> metadata(long slot) {
+    List<MetadataEntry> out = new ArrayList<>();
+    for (byte[] value : scanValues(Cf.METADATA_BY_SLOT, slotKey(slot))) {
+      out.add(decodeMetadata(value));
+    }
+    return out;
+  }
+
+  @Override
+  public Optional<TxRecord> tx(byte[] txId) {
+    try {
+      byte[] bytes = get(Cf.TX_BY_ID, txId);
+      return bytes == null ? Optional.empty() : Optional.of(IndexCodecs.decodeTxRecord(bytes));
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB transaction record", e);
+    }
+  }
+
+  @Override
+  public BigInteger assetSupply(AssetId asset) {
+    try {
+      byte[] bytes = get(Cf.ASSET_SUPPLY, assetKey(asset));
+      return bytes == null ? BigInteger.ZERO : new BigInteger(bytes);
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB asset supply", e);
+    }
+  }
+
+  @Override
+  public OptionalLong assetFirstMintSlot(AssetId asset) {
+    try {
+      byte[] bytes = get(Cf.ASSET_FIRST_MINT, assetKey(asset));
+      return bytes == null ? OptionalLong.empty() : OptionalLong.of(readLong(bytes, 0));
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB first mint", e);
+    }
+  }
+
+  @Override
+  public List<AssetId> mintedAssets() {
+    List<AssetId> out = new ArrayList<>();
+    try (RocksIterator it = db.newIterator(handle(Cf.ASSET_SUPPLY))) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        out.add(assetIdFromKey(it.key()));
+      }
+      it.status();
+      return out;
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB minted assets", e);
+    }
+  }
+
+  @Override
+  public List<Match> allMatches() {
+    List<Match> out = new ArrayList<>();
+    try (RocksIterator it = db.newIterator(handle(Cf.MATCHES))) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        out.add(decodeMatch(it.key(), it.value()));
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to scan RocksDB matches", e);
+    }
+    out.sort(MATCH_ORDER);
+    return out;
+  }
+
+  private List<Match> resolve(List<OutputRef> refs) {
+    if (refs.isEmpty()) {
+      return List.of();
+    }
+    List<Match> out = new ArrayList<>(refs.size());
+    for (OutputRef ref : refs) {
+      getMatch(ref).ifPresent(out::add);
+    }
+    out.sort(MATCH_ORDER);
+    return out;
+  }
+
+  private List<OutputRef> scanCompositeRefs(Cf c, byte[] prefix) {
+    List<OutputRef> refs = new ArrayList<>();
+    try (RocksIterator it = db.newIterator(handle(c))) {
+      for (it.seek(prefix); it.isValid() && startsWith(it.key(), prefix); it.next()) {
+        byte[] key = it.key();
+        refs.add(
+            refFromKey(
+                java.util.Arrays.copyOfRange(
+                    key, key.length - OUTPUT_REF_KEY_BYTES, key.length)));
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to scan RocksDB secondary index " + c, e);
+    }
+    return refs;
+  }
+
+  private List<byte[]> scanValues(Cf c) {
+    return scanValues(c, null);
+  }
+
+  private List<byte[]> scanValues(Cf c, byte[] prefix) {
+    List<byte[]> values = new ArrayList<>();
+    try (RocksIterator it = db.newIterator(handle(c))) {
+      if (prefix == null) {
+        for (it.seekToFirst(); it.isValid(); it.next()) {
+          values.add(it.value());
+        }
+      } else {
+        for (it.seek(prefix); it.isValid() && startsWith(it.key(), prefix); it.next()) {
+          values.add(it.value());
+        }
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to scan RocksDB column family " + c, e);
+    }
+    return values;
+  }
+
+  private byte[] get(Cf c, byte[] key) throws RocksDBException {
+    return db.get(handle(c), key);
+  }
+
+  private ColumnFamilyHandle handle(Cf c) {
+    return cf.get(c);
+  }
+
+  private static byte[] metadataKey(long slot, MetadataEntry entry) {
+    byte[] tx = entry.txId().getBytes(StandardCharsets.UTF_8);
+    return ByteBuffer.allocate(Long.BYTES + tx.length).putLong(slot).put(tx).array();
+  }
+
+  private static byte[] fixedKey(byte[] prefix, byte[] rk) {
+    byte[] key = new byte[prefix.length + rk.length];
+    System.arraycopy(prefix, 0, key, 0, prefix.length);
+    System.arraycopy(rk, 0, key, prefix.length, rk.length);
+    return key;
+  }
+
+  private static byte[] variablePrefix(byte[] prefix) {
+    return ByteBuffer.allocate(Integer.BYTES + prefix.length)
+        .putInt(prefix.length)
+        .put(prefix)
+        .array();
+  }
+
+  private static byte[] variableKey(byte[] prefix, byte[] rk) {
+    byte[] p = variablePrefix(prefix);
+    return fixedKey(p, rk);
+  }
+
+  private static byte[] pointKey(IndexPoint point) {
+    return ByteBuffer.allocate(Long.BYTES + IndexPoint.HASH_LEN)
+        .putLong(point.slot())
+        .put(point.hash())
+        .array();
+  }
+
+  private static byte[] encodeNullablePoint(IndexPoint point) {
+    if (point == null) {
+      return new byte[] {0};
+    }
+    return ByteBuffer.allocate(1 + Long.BYTES + Integer.BYTES + IndexPoint.HASH_LEN)
+        .put((byte) 1)
+        .putLong(point.slot())
+        .putInt(IndexPoint.HASH_LEN)
+        .put(point.hash())
+        .array();
+  }
+
+  private static IndexPoint decodeNullablePoint(byte[] bytes) {
+    if (bytes == null || bytes.length == 0 || bytes[0] == 0) {
+      return null;
+    }
+    ByteBuffer buf = ByteBuffer.wrap(bytes);
+    buf.get();
+    long slot = buf.getLong();
+    byte[] hash = new byte[buf.getInt()];
+    buf.get(hash);
+    return new IndexPoint(slot, hash);
+  }
+
+  private static byte[] encodeUndo(BlockUndo undo) throws IOException {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (DataOutputStream out = new DataOutputStream(bytes)) {
+      writeBytes(out, encodeNullablePoint(undo.previousTip()));
+      out.writeInt(undo.ops().size());
+      for (UndoOp op : undo.ops()) {
+        out.writeInt(op.cf().ordinal());
+        writeBytes(out, op.key());
+        writeBytes(out, op.previousValue());
+      }
+    }
+    return bytes.toByteArray();
+  }
+
+  private static BlockUndo decodeUndo(byte[] bytes) throws IOException {
+    try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+      BlockUndo undo = new BlockUndo(decodeNullablePoint(readBytes(in)));
+      int count = in.readInt();
+      for (int i = 0; i < count; i++) {
+        Cf c = Cf.values()[in.readInt()];
+        byte[] key = readBytes(in);
+        byte[] value = readBytes(in);
+        undo.add(new UndoOp(c, key, value));
+      }
+      return undo;
+    }
+  }
+
+  private static void writeBytes(DataOutputStream out, byte[] bytes) throws IOException {
+    if (bytes == null) {
+      out.writeInt(-1);
+    } else {
+      out.writeInt(bytes.length);
+      out.write(bytes);
+    }
+  }
+
+  private static byte[] readBytes(DataInputStream in) throws IOException {
+    int length = in.readInt();
+    if (length < 0) {
+      return null;
+    }
+    byte[] bytes = new byte[length];
+    in.readFully(bytes);
+    return bytes;
+  }
+
+  private static boolean startsWith(byte[] bytes, byte[] prefix) {
+    if (bytes.length < prefix.length) {
+      return false;
+    }
+    for (int i = 0; i < prefix.length; i++) {
+      if (bytes[i] != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static byte[] intBytes(int value) {
+    return ByteBuffer.allocate(Integer.BYTES).putInt(value).array();
+  }
+
+  private static byte[] utf8(String value) {
+    return value.getBytes(StandardCharsets.UTF_8);
+  }
+
+  @Override
+  public void close() {
+    closeOpenHandles();
+    db.close();
+    writeOptions.close();
+    cfOptions.close();
+    dbOptions.close();
+  }
+
+  private void closeOpenHandles() {
+    for (ColumnFamilyHandle handle : handles) {
+      handle.close();
+    }
+  }
+
+  private static final Comparator<Match> MATCH_ORDER =
+      Comparator.comparing(Match::createdAt).thenComparing(Match::ref);
+
+  private record UndoOp(Cf cf, byte[] key, byte[] previousValue) {
+    private UndoOp {
+      key = key.clone();
+      previousValue = previousValue == null ? null : previousValue.clone();
+    }
+
+    @Override
+    public byte[] key() {
+      return key.clone();
+    }
+
+    @Override
+    public byte[] previousValue() {
+      return previousValue == null ? null : previousValue.clone();
+    }
+  }
+
+  private record BlockUndo(IndexPoint previousTip, List<UndoOp> ops) {
+    private BlockUndo(IndexPoint previousTip) {
+      this(previousTip, new ArrayList<>());
+    }
+
+    private void add(UndoOp op) {
+      ops.add(op);
+    }
+  }
+}

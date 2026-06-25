@@ -19,9 +19,12 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
+import java.nio.file.Path;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class BeanIndexBackendSelectionTest {
 
@@ -64,18 +67,15 @@ final class BeanIndexBackendSelectionTest {
   }
 
   @Test
-  void rocksDbFailsClosedUntilIndexImplementationLands() {
+  void rocksDbOpensExperimentalBackend(@TempDir Path dir) throws Exception {
     RocksDbBackendFactory factory = new RocksDbBackendFactory();
 
-    UnsupportedOperationException err =
-        assertThrows(
-            UnsupportedOperationException.class,
-            () ->
-                factory.open(
-                    Map.of("--experimental-rocksdb", "", "--rocksdb-dir", "target/rocksdb-test")));
-
-    assertEquals(
-        "RocksDB backend is planned but not implemented; use --backend=lsm for production",
-        err.getMessage());
+    try (IndexBackend backend =
+        factory.open(Map.of("--experimental-rocksdb", "", "--rocksdb-dir", dir.toString()))) {
+      assertEquals("rocksdb", backend.capabilities().name());
+      assertEquals(true, backend.capabilities().completeHistory());
+      assertEquals(0, backend.liveIndex().matchCount());
+      assertEquals(backend.liveIndex().tip(), backend.settledTip());
+    }
   }
 }

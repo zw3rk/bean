@@ -17,6 +17,9 @@ dependencies {
     implementation(project(":storage"))
     // For the ingest path: BlockView (era-tagged block decode) + the N2C chain-sync client.
     implementation(project(":network-protocols"))
+    // Experimental backend only. The artifact carries its supported native libraries in the jar;
+    // keep this dependency module-local so lower ledger/storage modules remain RocksDB-free.
+    implementation("org.rocksdb:rocksdbjni:10.10.1")
 
     testImplementation(project(":testkit"))
     // Test-only (like JUnit/jqwik — never on the runtime classpath, so rule 10 holds): validate the
