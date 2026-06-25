@@ -19,10 +19,15 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.Set;
 
 /**
  * Native-asset analytics derived from the index (ADR-0011, Tier&nbsp;1.5 CNT) — the numbers a
@@ -85,4 +90,88 @@ public final class AssetAnalytics {
   /** Headline asset stats (the asset-page summary). */
   public record AssetStats(
       String fingerprint, BigInteger totalSupply, int holderCount, OptionalLong firstMintSlot) {}
+
+  /** How to rank the token leaderboard. */
+  public enum Ranking {
+    TOP_SUPPLY,
+    MOST_HOLDERS,
+    NEWEST
+  }
+
+  /** One ranked leaderboard row. */
+  public record RankedToken(
+      AssetId asset,
+      String fingerprint,
+      BigInteger supply,
+      int holderCount,
+      OptionalLong firstMintSlot) {}
+
+  /**
+   * The top {@code limit} tokens by {@code ranking}, over the index's minted-asset registry. {@code
+   * TOP_SUPPLY}/{@code NEWEST} read the supply/first-mint maps (O(assets·log)), then compute holder
+   * counts only for the surviving top-{@code limit}; {@code MOST_HOLDERS} needs a single pass over
+   * the UTxO set to tally distinct holders per asset, then ranks. Fully-burned (supply 0) assets
+   * are excluded.
+   */
+  public static List<RankedToken> leaderboard(QueryIndex index, Ranking ranking, int limit) {
+    if (limit <= 0) {
+      return List.of();
+    }
+    return switch (ranking) {
+      case TOP_SUPPLY ->
+          index.mintedAssets().stream()
+              .filter(a -> index.assetSupply(a).signum() > 0)
+              .sorted(Comparator.comparing(index::assetSupply).reversed())
+              .limit(limit)
+              .map(a -> rank(index, a))
+              .toList();
+      case NEWEST ->
+          index.mintedAssets().stream()
+              .filter(a -> index.assetFirstMintSlot(a).isPresent())
+              .sorted(
+                  Comparator.comparingLong((AssetId a) -> index.assetFirstMintSlot(a).getAsLong())
+                      .reversed())
+              .limit(limit)
+              .map(a -> rank(index, a))
+              .toList();
+      case MOST_HOLDERS -> mostHolders(index, limit);
+    };
+  }
+
+  private static List<RankedToken> mostHolders(QueryIndex index, int limit) {
+    Map<AssetId, Set<String>> holders = new HashMap<>();
+    for (Match m : index.allMatches()) {
+      if (!m.isUnspent()) {
+        continue;
+      }
+      for (Map.Entry<AssetId, BigInteger> e : m.assets().quantities().entrySet()) {
+        if (e.getValue().signum() > 0) {
+          holders.computeIfAbsent(e.getKey(), x -> new HashSet<>()).add(m.addressHex());
+        }
+      }
+    }
+    return holders.entrySet().stream()
+        .sorted(
+            Comparator.comparingInt((Map.Entry<AssetId, Set<String>> e) -> e.getValue().size())
+                .reversed())
+        .limit(limit)
+        .map(
+            e ->
+                new RankedToken(
+                    e.getKey(),
+                    AssetFingerprint.of(e.getKey()),
+                    index.assetSupply(e.getKey()),
+                    e.getValue().size(),
+                    index.assetFirstMintSlot(e.getKey())))
+        .toList();
+  }
+
+  private static RankedToken rank(QueryIndex index, AssetId asset) {
+    return new RankedToken(
+        asset,
+        AssetFingerprint.of(asset),
+        index.assetSupply(asset),
+        holderCount(index, asset),
+        index.assetFirstMintSlot(asset));
+  }
 }

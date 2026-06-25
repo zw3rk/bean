@@ -65,5 +65,12 @@ public interface QueryIndex {
 
   OptionalLong assetFirstMintSlot(AssetId asset);
 
+  /**
+   * All assets the index has minted/seen — the incremental asset registry (the {@code assetSupply}
+   * keys), O(assets) with no UTxO scan. May include fully-burned (supply 0) assets; rank/filter
+   * downstream. Backs the token leaderboard ({@link AssetAnalytics#leaderboard}).
+   */
+  List<AssetId> mintedAssets();
+
   List<Match> allMatches();
 }

@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -25,12 +26,15 @@ import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /** Native-asset analytics: supply, holders, distribution across mint/transfer/burn (rules 4/8). */
 final class AssetAnalyticsTest {
 
   private final AssetId foo = Fixtures.asset(0x0F, "FOO");
+  private final AssetId bar = Fixtures.asset(0x0B, "BAR");
+  private final AssetId baz = Fixtures.asset(0x0C, "BAZ");
   private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
   private final byte[] addrB = Fixtures.baseAddress(0x03, 0x04);
   private final byte[] addrC = Fixtures.baseAddress(0x05, 0x06);
@@ -80,7 +84,8 @@ final class AssetAnalyticsTest {
                     Fixtures.tx(
                         0x20,
                         List.of(Fixtures.input(0x10, 1)),
-                        List.of(Fixtures.assetOut(addrC, 1_000_000L, Fixtures.oneAsset(foo, 40))))))));
+                        List.of(
+                            Fixtures.assetOut(addrC, 1_000_000L, Fixtures.oneAsset(foo, 40))))))));
 
     assertEquals(BigInteger.valueOf(100), AssetAnalytics.totalSupply(idx, foo));
     Map<String, BigInteger> h2 = AssetAnalytics.holders(idx, foo);
@@ -102,9 +107,108 @@ final class AssetAnalyticsTest {
                         List.of(Fixtures.adaOut(addrC, 900_000L)),
                         Fixtures.oneAsset(foo, -40))))));
 
-    assertEquals(BigInteger.valueOf(60), AssetAnalytics.totalSupply(idx, foo), "burn reduces supply");
+    assertEquals(
+        BigInteger.valueOf(60), AssetAnalytics.totalSupply(idx, foo), "burn reduces supply");
     Map<String, BigInteger> h3 = AssetAnalytics.holders(idx, foo);
     assertEquals(1, h3.size());
     assertEquals(BigInteger.valueOf(60), h3.get(hex(addrA)));
+  }
+
+  @Test
+  void leaderboardRanksBySupplyHoldersAndRecency() {
+    InMemoryIndex idx = new InMemoryIndex();
+    // FOO @100: supply 100, 2 holders (A,B)
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x10,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(foo, 70)),
+                            Fixtures.assetOut(addrB, 1_000_000L, Fixtures.oneAsset(foo, 30))),
+                        Fixtures.oneAsset(foo, 100))))));
+    // BAR @200: supply 60, 3 holders (A,B,C)
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x20,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(bar, 20)),
+                            Fixtures.assetOut(addrB, 1_000_000L, Fixtures.oneAsset(bar, 20)),
+                            Fixtures.assetOut(addrC, 1_000_000L, Fixtures.oneAsset(bar, 20))),
+                        Fixtures.oneAsset(bar, 60))))));
+    // BAZ @300: supply 10, 1 holder (A)
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(300, 0xC3),
+            3,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x30,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(baz, 10))),
+                        Fixtures.oneAsset(baz, 10))))));
+
+    assertEquals(Set.of(foo, bar, baz), Set.copyOf(idx.mintedAssets()), "minted-asset registry");
+
+    assertEquals(
+        List.of(foo, bar, baz),
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.TOP_SUPPLY, 10).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList(),
+        "by supply: FOO 100 > BAR 60 > BAZ 10");
+    assertEquals(
+        List.of(bar, foo, baz),
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.MOST_HOLDERS, 10).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList(),
+        "by holders: BAR 3 > FOO 2 > BAZ 1");
+    assertEquals(
+        List.of(baz, bar, foo),
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.NEWEST, 10).stream()
+            .map(AssetAnalytics.RankedToken::asset)
+            .toList(),
+        "by recency: BAZ @300 > BAR @200 > FOO @100");
+
+    List<AssetAnalytics.RankedToken> top1 =
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.TOP_SUPPLY, 1);
+    assertEquals(1, top1.size(), "limit respected");
+    assertEquals(foo, top1.get(0).asset());
+    assertEquals(BigInteger.valueOf(100), top1.get(0).supply());
+    assertEquals(2, top1.get(0).holderCount(), "FOO has 2 holders");
+    assertEquals(100L, top1.get(0).firstMintSlot().orElseThrow());
+  }
+
+  @Test
+  void leaderboardEdgeCases() {
+    assertTrue(
+        AssetAnalytics.leaderboard(new InMemoryIndex(), AssetAnalytics.Ranking.TOP_SUPPLY, 10)
+            .isEmpty(),
+        "empty index ⇒ empty leaderboard");
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x10,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrA, 1_000_000L, Fixtures.oneAsset(foo, 5))),
+                        Fixtures.oneAsset(foo, 5))))));
+    assertTrue(
+        AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.TOP_SUPPLY, 0).isEmpty(),
+        "limit 0 ⇒ empty");
   }
 }

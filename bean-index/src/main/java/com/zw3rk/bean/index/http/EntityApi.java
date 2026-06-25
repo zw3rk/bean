@@ -203,6 +203,29 @@ public final class EntityApi {
   }
 
   /**
+   * Token leaderboard: the top {@code limit} assets by {@code ranking} (TOP_SUPPLY / MOST_HOLDERS /
+   * NEWEST) — the "which tokens" view. Each row links to its full asset entity by policy/name.
+   */
+  public String tokens(AssetAnalytics.Ranking ranking, int limit) {
+    Json.Arr arr = Json.arr();
+    for (AssetAnalytics.RankedToken t : AssetAnalytics.leaderboard(index, ranking, limit)) {
+      Json.Obj o =
+          Json.obj()
+              .str("policy_id", HEX.formatHex(t.asset().policyId()))
+              .str("asset_name", HEX.formatHex(t.asset().assetName()))
+              .str("fingerprint", t.fingerprint())
+              .num("supply", t.supply())
+              .num("holder_count", t.holderCount());
+      arr.raw(
+          (t.firstMintSlot().isPresent()
+                  ? o.num("first_mint_slot", t.firstMintSlot().getAsLong())
+                  : o.nul("first_mint_slot"))
+              .build());
+    }
+    return arr.build();
+  }
+
+  /**
    * The asset's metadata, layered by provenance — only sources that have data appear: {@code
    * registry} (off-chain CIP-26: ticker/decimals/name/…), {@code cip68} (on-chain datum-based,
    * mutable), {@code cip25} (on-chain mint metadata at the first-mint tx). Best-effort and never

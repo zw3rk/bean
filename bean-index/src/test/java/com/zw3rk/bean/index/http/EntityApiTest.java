@@ -188,6 +188,14 @@ final class EntityApiTest {
   }
 
   @Test
+  void tokensLeaderboard() {
+    String json = api.tokens(com.zw3rk.bean.index.AssetAnalytics.Ranking.TOP_SUPPLY, 10);
+    assertTrue(json.contains("\"fingerprint\":\"" + AssetFingerprint.of(bean) + "\""));
+    assertTrue(json.contains("\"supply\":7"));
+    assertTrue(json.contains("\"holder_count\":1"));
+  }
+
+  @Test
   void policyEntity() {
     String json = api.policy(bean.policyId());
     assertTrue(json.contains("\"asset_count\":1"));

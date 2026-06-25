@@ -563,6 +563,11 @@ public final class InMemoryIndex implements QueryIndex {
     return slot == null ? OptionalLong.empty() : OptionalLong.of(slot);
   }
 
+  /** All assets ever minted/seen — the {@code assetSupply} registry keys (incremental, no scan). */
+  public List<AssetId> mintedAssets() {
+    return new ArrayList<>(assetSupply.keySet());
+  }
+
   /**
    * Every match (created output), spent or not — the backing set for the {@code /matches} surface.
    */

@@ -33,11 +33,14 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.function.BinaryOperator;
 
 /**
@@ -395,6 +398,16 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return v.isEmpty() ? OptionalLong.empty() : OptionalLong.of(readLong(v.get(), 0));
   }
 
+  /**
+   * All assets ever minted — the distinct keys of the {@code assetSupply} store (the accumulator
+   * may emit a key per run, so dedupe), each decoded back to its {@link AssetId}.
+   */
+  public List<AssetId> mintedAssets() {
+    Set<AssetId> assets = new LinkedHashSet<>();
+    assetSupply.forEach((k, v) -> assets.add(assetIdFromKey(k)));
+    return new ArrayList<>(assets);
+  }
+
   /** Every match (a full scan over the matches map), for snapshots / oracle cross-checks. */
   public List<Match> allMatches() {
     List<Match> out = new ArrayList<>();
@@ -479,6 +492,11 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     System.arraycopy(p, 0, k, 0, p.length);
     System.arraycopy(n, 0, k, p.length, n.length);
     return k;
+  }
+
+  /** Reverse of {@link #assetKey}: split at the fixed 28-byte (Blake2b-224) policy hash. */
+  private static AssetId assetIdFromKey(byte[] k) {
+    return new AssetId(Arrays.copyOfRange(k, 0, 28), Arrays.copyOfRange(k, 28, k.length));
   }
 
   private static byte[] slotKey(long slot) {
