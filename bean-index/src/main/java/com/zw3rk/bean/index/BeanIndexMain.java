@@ -224,7 +224,7 @@ public final class BeanIndexMain {
     return jsonl == null ? null : new JsonlAnchorSink(Path.of(jsonl));
   }
 
-  private static void normalizeBackendOptions(Map<String, String> opts) {
+  static void normalizeBackendOptions(Map<String, String> opts) {
     if (opts.containsKey("--off-heap-serve")) {
       System.out.println(
           "[bean-index] WARNING: --off-heap-serve is deprecated; use"

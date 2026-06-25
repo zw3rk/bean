@@ -18,9 +18,11 @@ package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
+import java.util.HashMap;
 import java.nio.file.Path;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -77,5 +79,68 @@ final class BeanIndexBackendSelectionTest {
       assertEquals(0, backend.liveIndex().matchCount());
       assertEquals(backend.liveIndex().tip(), backend.settledTip());
     }
+  }
+
+  @Test
+  void rocksDbFactoryStartsRuntimeSurfacesOnEphemeralPorts(@TempDir Path dir) throws Exception {
+    RocksDbBackendFactory factory = new RocksDbBackendFactory();
+
+    try (IndexBackend backend =
+            factory.open(Map.of("--experimental-rocksdb", "", "--rocksdb-dir", dir.toString()));
+        BeanIndexMain.Servers servers =
+            BeanIndexMain.Servers.start(
+                backend.liveIndex(),
+                new InMemoryBlockStore(8),
+                null,
+                new BeanIndexMain.Ports(0, 0, 0, 0, 0))) {
+      assertTrue(servers.kupoPort() > 0, "Kupo bound an ephemeral port");
+      assertTrue(servers.ogmiosPort() > 0, "Ogmios HTTP bound an ephemeral port");
+      assertTrue(servers.ogmiosWsPort() > 0, "Ogmios WS bound an ephemeral port");
+      assertTrue(servers.utxorpcPort() > 0, "UtxoRPC bound an ephemeral port");
+      assertTrue(servers.richPort() > 0, "rich API bound an ephemeral port");
+    }
+  }
+
+  @Test
+  void defaultBackendRemainsSnapshot() {
+    Map<String, String> opts = new HashMap<>();
+
+    BeanIndexMain.normalizeBackendOptions(opts);
+
+    assertEquals("snapshot", opts.get("--backend"));
+  }
+
+  @Test
+  void snapshotAliasSelectsSnapshotBackend() {
+    Map<String, String> opts = new HashMap<>();
+    opts.put("--snapshot", "/snap");
+
+    BeanIndexMain.normalizeBackendOptions(opts);
+
+    assertEquals("snapshot", opts.get("--backend"));
+  }
+
+  @Test
+  void offHeapServeAliasMapsToLsmServeMode() {
+    Map<String, String> opts = new HashMap<>();
+    opts.put("--off-heap-serve", "/lsm/current");
+
+    BeanIndexMain.normalizeBackendOptions(opts);
+
+    assertEquals("lsm", opts.get("--backend"));
+    assertEquals("/lsm/current", opts.get("--lsm-dir"));
+    assertTrue(opts.containsKey("--allow-missing-projections"));
+  }
+
+  @Test
+  void offHeapDirAliasMapsToLsmBuildMode() {
+    Map<String, String> opts = new HashMap<>();
+    opts.put("--off-heap-dir", "/lsm/build");
+
+    BeanIndexMain.normalizeBackendOptions(opts);
+
+    assertEquals("lsm", opts.get("--backend"));
+    assertEquals("/lsm/build", opts.get("--lsm-dir"));
+    assertTrue(opts.containsKey("--build"));
   }
 }

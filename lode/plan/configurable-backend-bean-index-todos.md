@@ -172,7 +172,7 @@ Open and recovery path:
 
 Tests and docs:
 
-- [ ] Add runtime factory selection test for RocksDB with ephemeral ports.
+- [x] Add runtime factory selection test for RocksDB with ephemeral ports.
 - [x] Add query surface parity tests against `InMemoryIndex`.
 - [x] Add rollback parity tests against `InMemoryIndex`.
 - [x] Add restart test proving RocksDB preserves tip and query state.
@@ -180,7 +180,7 @@ Tests and docs:
 - [x] Add negative test for rollback below RocksDB retained window.
 - [x] Update operational docs for RocksDB backend.
 - [x] Update distribution packaging if RocksDB native libraries are bundled.
-- [ ] Verify snapshot and LSM CLI behavior does not regress.
+- [x] Verify snapshot and LSM CLI behavior does not regress.
 
 ## Workstream 4: Deployment Module Update
 
