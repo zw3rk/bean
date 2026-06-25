@@ -94,9 +94,10 @@ public record SubTransaction(
 
   /**
    * Decode one {@code sub_transaction = [sub_transaction_body, witness_set, aux/nil]}. The body is
-   * decoded via the reused {@link DijkstraTx#decodeBody} and then asserted to be a valid strict
-   * subset ({@link #requireStrictSubset}); the witness set is typed via Conway when it carries no
-   * Dijkstra novelty.
+   * decoded via the level-aware {@link DijkstraTx#decodeBody(byte[], boolean)} ({@code
+   * isSubTransactionBody=true}), which enforces the strict-subset key set by presence — rejecting
+   * the fee (key 2), collateral (13/16/17) and nested sub_transactions (key 23) and permitting key
+   * 24. The witness set is typed via Conway when it carries no Dijkstra novelty.
    */
   private static SubTransaction decodeOne(byte[] subTxCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(subTxCbor));
@@ -119,36 +120,13 @@ public record SubTransaction(
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after sub_transaction");
     }
-    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
-    requireStrictSubset(body);
+    // Decode level-aware (isSubTransactionBody=true): the decoder enforces the strict-subset key set
+    // by PRESENCE — it rejects the fee (key 2, even an explicit `2: 0`), collateral (13/16/17) and
+    // nested sub_transactions (key 23), and permits required_top_level_guards (key 24). This matches
+    // the upstream level-aware sparse decoder (Dijkstra/TxBody.hs @ PinnedCddl#COMMIT).
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, true);
     return new SubTransaction(
         body, typeWitnessSet(rawWitnessSet), rawBody, rawWitnessSet, rawAuxiliaryData);
-  }
-
-  /**
-   * Enforce the {@code sub_transaction_body} strict subset: no fee (key 2), no collateral (keys
-   * 13/16/17) and no nested sub-transactions (key 23). The forbidden keys would mis-account the
-   * aggregate balance (a sub-tx fee) or admit an unsupported nesting, so a sub-tx carrying any of
-   * them is rejected. Bean's reused Conway body decode reads the fee/collateral keys into the
-   * embedded {@link com.zw3rk.bean.ledger.conway.Transaction}; key 23 is preserved by {@link
-   * DijkstraTx#decodeBody}. We assert all four absent here.
-   */
-  private static void requireStrictSubset(DijkstraTransaction body) {
-    var conway = body.conway();
-    if (conway.fee() != 0) {
-      throw new IllegalStateException(
-          "sub_transaction_body must not carry a fee (key 2) — the fee is the parent's");
-    }
-    if (!conway
-        .collateral()
-        .equals(com.zw3rk.bean.ledger.conway.Transaction.Collateral.NONE)) {
-      throw new IllegalStateException(
-          "sub_transaction_body must not carry collateral (keys 13/16/17)");
-    }
-    if (body.subTransactions().isPresent()) {
-      throw new IllegalStateException(
-          "sub_transaction_body must not carry nested sub_transactions (key 23)");
-    }
   }
 
   /**
