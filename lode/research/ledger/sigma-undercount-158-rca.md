@@ -84,7 +84,12 @@ below break-even and is false-rejected. The shortfall is **100,000,271,293 lovel
 this one pool; the whole snapshot total is short **189,712,292,332 lovelace (~189.7k ADA)** — so this
 single pool is **53 %** of the total gap. **#158 and the "−189.7k reward residual" are one bug.**
 
-## Root cause — bean's *self-frozen* mark drifts; the persisted snapshot is correct
+## Investigation trail — localising the drift (the UTxO-half framing here is **superseded** by §Resolution)
+
+> The sections from here to §Resolution are the investigation as it unfolded; they correctly localise
+> the gap to pool1397kpa7 / credential `104b7df2…` but frame it as a *UTxO/self-frozen-mark* drift.
+> The actual cause is a **reward-half governance-deposit return** (§Resolution) — read that for the
+> conclusion. References below to "a base-address UTxO change" are the disproven hypothesis.
 
 bean keeps two σ sources. Loading bean-enforce's **persisted** ledger snapshot
 (`db/preview/db/ledger/115441530/state`) via `SnapshotLoader.loadStakeSnapshot(bytes, 0/1/2)` gives:
@@ -167,18 +172,21 @@ shortfall was **`~100,000,000,000` on the reward half**. That number is the *old
 
 **On-chain corroboration (Koios `proposal_list`, Preview):** 104b7df2's return address owns a
 `TreasuryWithdrawals` action with `deposit = 100,000,000,000`, `proposed_epoch = 1303`,
-`expired_epoch = 1334`, `dropped_epoch = 1335`. When it was **dropped (removed) in epoch 1335 the
-chain returned its 100k-ADA deposit to 104b7df2's reward account** — and it is the *only* action of
-104b7df2's removed after the dl1333 seed (epoch 1332), so bean misses exactly **one** deposit =
-exactly the gap. Arithmetic: bean UTxO `186,740,137,516` + (reward `405,059,412,350` **+ deposit
-`100,000,000,000`**) = `691,799,549,866` ≈ canonical `691,799,565,124` (residual 15,258 lovelace =
-0.015 ADA, irrelevant to the threshold).
+`expired_epoch = 1334`, `dropped_epoch = 1335`. cardano-ledger sets `gasExpiresAfter = proposed +
+govActionLifetime = 1303 + 30 = 1333` (`Gov.hs:211`) and removes the action — returning its deposit —
+when `gasExpiresAfter < currentEpoch` (`Ratify.hs:340`), i.e. **entering epoch 1334** (Koios's
+`expired_epoch=1334` is this removal; `dropped_epoch=1335` is a db-sync reward-visibility lag, *not*
+the ledger removal epoch). It is the *only* action of 104b7df2's removed after the dl1333 seed
+(epoch 1332), so bean misses exactly **one** deposit = exactly the gap. Arithmetic: bean UTxO
+`186,740,137,516` + (reward `405,059,412,350` **+ deposit `100,000,000,000`**) = `691,799,549,866` ≈
+canonical `691,799,565,124` (residual 15,258 lovelace = 0.015 ADA, irrelevant to the threshold).
 
 **Root cause (code):** `LedgerState` had **no proposal/deposit handling**, and `RatifyLoop` computes
 `enactedIds`/`expiredIds` but **nothing returned the deposit** to the proposal's return account.
-cardano-ledger's EPOCH rule does this **after SNAP** (the deposit return is part of the gov/POOLREAP
-cleanup that follows the snapshot), so a return processed entering epoch `E` lands in the mark frozen
-entering `E+1` — which is exactly why the gap appeared in σ(1337) but **not** σ(1336).
+cardano-ledger's EPOCH rule runs **SNAP → RATIFY → `returnProposalDeposits`** (`Epoch.hs`: SNAP
+precedes the return), so a return processed entering epoch `E` is reflected in the *next* frozen mark,
+not the one frozen at that same boundary. The deposit-less mark drove leadership for 104b7df2's pool,
+sinking σ ~100k below threshold for the marginal-win block 4,411,744.
 
 **Fix (landed):**
 - `LedgerState` tracks `proposalDeposits` (deposit + return credential + `expiresAfter`), **seeded**
@@ -197,10 +205,24 @@ entering `E+1` — which is exactly why the gap appeared in σ(1337) but **not**
 `Regression_158_gov_deposit_refund_sigma` builds a delegator D1→pool A with a known UTxO + reward and
 a known proposal deposit, then asserts (a) the expired seeded deposit is returned to D1's reward
 (105 → 1105), (b) the SNAP-before-return timing (it lands in the *next* frozen mark's σ), (c) a
-live-tabled proposal is returned when it expires, and (d) no double-return. Red→green; the full
-`ledger-conway` suite (incl. `SyntheticSigmaExactnessTest`) stays green. With the deposit returned,
-104b7df2's σ reaches `691.8e9`, pool1397kpa7's σ clears the threshold, and block 4,411,744 is
-admitted — unblocking the leadership monitor→enforce flip.
+live-tabled proposal is returned when it expires, and (d) no double-return — plus negative/edge cover
+(malformed return account skipped, missing expiry skipped, unseeded `govActionLifetime` ⇒ untracked,
+multi-proposal tx, script-credential return account, and **rollback-reversibility**: a return undone
+by a reorg across the boundary and re-applied identically). 10 cases, red→green; the full
+`ledger-conway` suite (incl. `SyntheticSigmaExactnessTest`) stays green.
+
+**Confirmation on real Preview data** (`Regression158GovDepositReturnRealSnapshotIT`, integrationTest):
+seeds a `LedgerState` from the **real epoch-1330 snapshot** (`db/preview/db/ledger/114916101/state`)
+via the production seed path, then ticks the boundaries (null reward update, so the *only* reward
+movement is a deposit return). Result — 104b7df2 (confirmed delegating to pool1397kpa7) has its real
+`100,000,000,000` deposit returned to its reward **entering epoch 1334**, raising pool1397kpa7's live
+σ by **exactly `100,000,000,000`** — precisely the amount the pool's σ was short of canonical when
+block 4,411,744 was rejected. The return epoch (1334) is verified against cardano-ledger
+(`Gov.hs:211` `gasExpiresAfter = proposed + lifetime`; `Ratify.hs:340` removal at `gasExpiresAfter <
+currentEpoch`; `Epoch.hs` SNAP-before-return), so bean is byte-faithful to the ledger rule and
+introduces no new σ divergence at the neighbouring boundary. This offline real-data check is decisive
+on the σ computation; an optional live re-fold to block 4,411,744 (network follow / darwin-2) is the
+operational end-to-end seal (a confirmation, not a discovery).
 
 ## Cross-refs
 

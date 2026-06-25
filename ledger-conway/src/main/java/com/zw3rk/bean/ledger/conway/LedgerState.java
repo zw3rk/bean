@@ -132,14 +132,14 @@ public final class LedgerState {
    * #158 — tracked governance-action deposits awaiting return. When a gov action is removed at an
    * epoch boundary, its {@code govActionDeposit} is returned to its return account's reward balance
    * — raising that credential's active stake (the σ <em>reward</em> half). cardano-ledger does this
-   * in the EPOCH rule <em>after</em> SNAP, so a return processed entering epoch {@code E} lands in
-   * the mark frozen entering {@code E+1} (this is why the live gap appeared in σ(1337) but not
-   * σ(1336)). Keyed by {@link Governance.GovActionId}; seeded from the bootstrap gov state ({@link
-   * #seedProposalDeposits}) and extended as the followed chain tables proposals ({@link
-   * #applyTransaction}). Only the <b>expiry</b> removal is implemented — the dominant case on a
-   * low-governance chain; an enacted/pruned action is currently returned at its expiry epoch (a few
-   * epochs late) until recurring RATIFY enact is wired (see {@link
-   * #refundExpiredProposalDeposits}).
+   * in the EPOCH rule <em>after</em> SNAP ({@code Epoch.hs}: SNAP precedes {@code
+   * returnProposalDeposits}), so a return processed entering epoch {@code E} is reflected in the
+   * <em>next</em> frozen mark, not the one frozen at the same boundary. Keyed by {@link
+   * Governance.GovActionId}; seeded from the bootstrap gov state ({@link #seedProposalDeposits})
+   * and extended as the followed chain tables proposals ({@link #applyTransaction}). Only the
+   * <b>expiry</b> removal is implemented — the dominant case on a low-governance chain; an
+   * enacted/pruned action is currently returned at its expiry epoch (a few epochs late) until
+   * recurring RATIFY enact is wired (see {@link #refundExpiredProposalDeposits}).
    */
   private record ProposalDeposit(long deposit, Credential returnCredential, long expiresAfter) {}
 
@@ -724,9 +724,9 @@ public final class LedgerState {
    * boundary an expired action's deposit is returned to its return account's reward balance ({@link
    * #refundExpiredProposalDeposits}). Without this, a delegator that tabled a gov action and let it
    * expire stays under-counted by the deposit until a re-snapshot — the #158 σ false-reject (a
-   * 100,000-ADA TreasuryWithdrawals deposit refunded to credential {@code 104b7df2…} entering
-   * Preview epoch 1335 that bean dropped, sinking pool1397kpa7's σ below the leader threshold at
-   * epoch 1337).
+   * 100,000-ADA TreasuryWithdrawals deposit returned to credential {@code 104b7df2…} entering
+   * Preview epoch 1334 that bean dropped, sinking pool1397kpa7's σ below the leader threshold for
+   * block 4,411,744 at epoch 1337).
    *
    * @param tabled proposals tabled at bootstrap (deposit + return reward account), by action id
    * @param expiresAfter each action's expiry epoch (it is removed entering {@code expiresAfter +
