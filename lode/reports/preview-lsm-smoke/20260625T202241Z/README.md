@@ -11,6 +11,22 @@ title: "Preview LSM smoke evidence bundle"
 - ImmutableDB: `/srv/bean-index/fg/preview-fg.db`
 - report dir: `/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z`
 
+## Rollback Driver Probe
+
+After adding the controlled N2N rollback driver, the local smoke generation was probed with:
+
+```sh
+nix develop -c timeout 20s gradle :bean-index:rollbackDriver \
+  -ProllbackDriverArgs="--lsm-dir=/tmp/bean-index-preview-lsm-20260625T202241Z --immutabledb=/tmp/bean-preview-immutable-20260625T202241Z --relay-magic=2 --port=0 --forward-count=1 --rollback-delay-ms=0" \
+  --no-daemon
+```
+
+Result: blocked for this local evidence bundle. The local bean `ImmutableDb` ends at the LSM base
+tip and does not contain block `4406762`, the first post-base block required by
+`--forward-count=1`. Rollback evidence remains open until the driver is run against a preview
+`ImmutableDb` that extends at least one block beyond the selected LSM generation, or until an
+observed live rollback is captured with the same evidence shape.
+
 ## Artifacts
 
 - README.md
