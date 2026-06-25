@@ -25,7 +25,17 @@ detail: [bean-sentry-deploy.md](bean-sentry-deploy.md) · runbook
 
 ## Remaining — deploy agent (👤)
 
-### A. idx box (Box B) — enable the authoritative anchor archive (retires Koios)
+### A. idx box (Box B) — enable the authoritative anchor archive (retires Koios) — ✅ DONE 2026-06-25
+
+> **Deployed + verified end-to-end.** All 3 idx indexers run the anchor archive over a **private
+> Hetzner vSwitch** (VLAN 4000; ClickHouse reachable at `10.0.40.1:8123`, writer `sentry_anchor` via
+> agenix secret) — off the public net, free internal LAN. `sentry.metadata_anchor` seeded 646 preview
+> / 433 preprod / 2875 mainnet pool anchors. Box A's `sentry-pool-dim` service was **cut over from
+> inline-Koios to a local anchor-only join** (`metadata_source=onchain_anchor`, `koios=0` by
+> construction; CH 24.3 needs `LIMIT 1 BY`, not `argMax`, in the join). `/v1/pools` tickers now
+> populate on **all 3 networks incl. preview** (Koios never served preview). Gotcha logged: a
+> ClickHouse `listen_host` override REPLACES the implicit localhost default — list 127.0.0.1/::1
+> explicitly. The original plan text follows.
 
 This is the real remaining work. In `zw3rk/infra`'s bean-index module, add to **all three** instances
 (preview / preprod / mainnet — currently likely only preview, if any):
