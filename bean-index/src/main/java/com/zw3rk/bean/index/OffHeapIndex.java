@@ -96,12 +96,14 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   private static final BinaryOperator<byte[]> MIN_SLOT =
       (a, b) -> readLong(a, 0) <= readLong(b, 0) ? a : b;
 
+  private final Path dir;
+  private final boolean reopen; // true: reopen a built index to serve (#157); false: fold fresh
   private final long flushBudget;
   private final int bloomBits;
 
   /** Create a fully self-sizing LSM-backed off-heap index under {@code dir} (ADR-0025). */
   public OffHeapIndex(Path dir) throws IOException {
-    this(dir, DEFAULT_FLUSH_BUDGET, BLOOM_BITS);
+    this(dir, false, DEFAULT_FLUSH_BUDGET, BLOOM_BITS);
   }
 
   /**
@@ -109,11 +111,27 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
    * ignored. Prefer {@link #OffHeapIndex(Path)}.
    */
   public OffHeapIndex(Path dir, long expectedMatches) throws IOException {
-    this(dir, DEFAULT_FLUSH_BUDGET, BLOOM_BITS);
+    this(dir, false, DEFAULT_FLUSH_BUDGET, BLOOM_BITS);
   }
 
   /** LSM-backed index with an explicit per-map flush budget + bloom bits (tuning / tests). */
   public OffHeapIndex(Path dir, long flushBudgetBytes, int bloomBitsPerKey) throws IOException {
+    this(dir, false, flushBudgetBytes, bloomBitsPerKey);
+  }
+
+  /**
+   * Reopen an already-built index under {@code dir} for serving — no fold, no rebuild (#157). Each
+   * map is reopened from its manifest (a single compacted run after the build) and the tip is
+   * restored from the persisted {@code tip} file.
+   */
+  public static OffHeapIndex openExisting(Path dir) throws IOException {
+    return new OffHeapIndex(dir, true, DEFAULT_FLUSH_BUDGET, BLOOM_BITS);
+  }
+
+  private OffHeapIndex(Path dir, boolean reopen, long flushBudgetBytes, int bloomBitsPerKey)
+      throws IOException {
+    this.dir = dir;
+    this.reopen = reopen;
     this.flushBudget = flushBudgetBytes;
     this.bloomBits = bloomBitsPerKey;
     this.matches = open(dir, "matches", new MergePolicy.KeepFirst());
@@ -131,11 +149,17 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     this.metadataBySlot = open(dir, "metadataBySlot", new MergePolicy.KeepAll());
     this.assetSupply = open(dir, "assetSupply", new MergePolicy.Accumulate(SUM_SUPPLY));
     this.assetFirstMint = open(dir, "assetFirstMint", new MergePolicy.Accumulate(MIN_SLOT));
+    if (reopen) {
+      this.tip = readTip(dir); // restore the built height so queries don't report origin (#157)
+    }
   }
 
   private LsmSortedStore open(Path dir, String name, MergePolicy policy) throws IOException {
+    Path mdir = dir.resolve(name);
     LsmSortedStore map =
-        LsmSortedStore.create(dir.resolve(name), name, policy, flushBudget, bloomBits);
+        reopen
+            ? LsmSortedStore.open(mdir, name, policy, bloomBits)
+            : LsmSortedStore.create(mdir, name, policy, flushBudget, bloomBits);
     all.add(map);
     return map;
   }
@@ -145,6 +169,43 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     for (LsmSortedStore m : all) {
       m.compact();
     }
+    persistTip(); // record the tip so the built index can be reopened for serving (#157)
+  }
+
+  // The tip (last folded point) is not in any map, so persist it for the reopen-to-serve path
+  // (#157): compact() writes it after the fold; openExisting() restores it.
+  private static final String TIP_FILE = "tip";
+
+  private void persistTip() throws IOException {
+    if (tip == null) {
+      return;
+    }
+    byte[] hash = tip.hash();
+    byte[] buf =
+        ByteBuffer.allocate(8 + 4 + hash.length)
+            .putLong(tip.slot())
+            .putInt(hash.length)
+            .put(hash)
+            .array();
+    Path tmp = dir.resolve(TIP_FILE + ".tmp");
+    java.nio.file.Files.write(tmp, buf);
+    java.nio.file.Files.move(
+        tmp,
+        dir.resolve(TIP_FILE),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  private static IndexPoint readTip(Path dir) throws IOException {
+    Path f = dir.resolve(TIP_FILE);
+    if (!java.nio.file.Files.exists(f)) {
+      return null; // a never-folded (or pre-#157) index — tip stays origin
+    }
+    ByteBuffer buf = ByteBuffer.wrap(java.nio.file.Files.readAllBytes(f));
+    long slot = buf.getLong();
+    byte[] hash = new byte[buf.getInt()];
+    buf.get(hash);
+    return new IndexPoint(slot, hash);
   }
 
   // ================================ ingest ======================================================

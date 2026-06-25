@@ -124,3 +124,30 @@ here.
 - New tuning knobs (memtable size, compaction fanout, bloom bits, block size) — defaulted, documented.
 - Crash mid-build ⇒ re-fold (a manifest tracks runs; a build is rebuildable, not resumable) — same
   posture as today.
+
+## Results — mainnet build (2026-06-25, idx HDD)
+
+Built the full-history mainnet from-genesis index on the 5.3 TB HDD. The headline confirms the
+premise: **TOTAL 488.4 GB — it does not fit the 438 GB SSD**, so the hash index was never an option
+on this box.
+
+- 13,587,028 blocks → tip slot 190,651,188. **matches = 350,427,740** (UTxO history, 173.7 GB);
+  secondary-index refs **3,284,018,639** across 355 M keys (302 GB); `byAsset` alone is **1.13 B
+  refs / 109.7 GB** (mainnet's native assets); txById 121.9 M, datums 35.0 M, scripts 318 K.
+- **Build time:** ~3.3 h backfill + ~4.5 h compaction. The LSM raced the light eras at **~31,000
+  blk/s on the HDD** (vs the hash fold's 230–1,000 blk/s page-fault crawl on the *SSD*), CPU/serial-
+  bound through the dense eras.
+- **RCA #154 — truly write-only.** The build stalled at 46 %: `spendOutput`'s per-spend
+  `matches.containsKey` random-read the matches runs (sdb 96.9 % util, 1,639 seeks/s). Dropped the
+  always-true guard (a from-genesis fold's every spent output was created); an orphan stays invisible
+  via `matches.get`. Regression `OffHeapIndexTest.spendOfAnUncreatedOutputStaysInvisible`.
+- **#155 closed — compaction is volume-bound, not seek-bound** (large ~500 KB sequential reads at
+  ~93 MB/s); tiered/bounded-fan-in compaction would add passes, not help.
+- **#157 — serve without rebuild.** `OffHeapIndex.openExisting(dir)` reopens each map's manifest (one
+  compacted run) + restores the tip persisted by `compact()`; `BeanIndexMain --off-heap-serve <dir>`
+  serves it with no fold. Needs a distinct `--kupo-port` when production indexers are co-resident (a
+  `BindException` is why the build's auto-serve crashed). Test
+  `reopenExistingServesTheBuiltIndexWithoutRebuilding`.
+- **Open (gated, #156):** async/pipelined flush (the serial read→process→flush cycle idles CPU and
+  disk in turns) + run prefix-compression (the multimap key-repetition makes the LSM ~13 % bigger
+  than the #136 hash layout).

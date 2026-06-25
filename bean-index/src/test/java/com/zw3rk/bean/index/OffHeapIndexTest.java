@@ -194,6 +194,43 @@ final class OffHeapIndexTest {
     }
   }
 
+  @Test
+  void reopenExistingServesTheBuiltIndexWithoutRebuilding(@TempDir Path dir) throws IOException {
+    // #157: build → compact → close, then openExisting() reopens (no fold, no rebuild) and every
+    // query + the restored tip still match the on-heap oracle. This is the serve path for the
+    // 488 GB mainnet index (built once, served without a ~4.5 h recompaction).
+    InMemoryIndex heap = new InMemoryIndex();
+    IndexPoint lastPoint = null;
+    try (OffHeapIndex off = new OffHeapIndex(dir, 32 * 1024, 10)) {
+      int n = 1500;
+      for (int i = 0; i < n; i++) {
+        byte[] txId = new byte[32];
+        txId[0] = (byte) i;
+        txId[1] = (byte) (i >>> 8);
+        txId[2] = (byte) (i >>> 16);
+        byte[] addr = new byte[29];
+        addr[0] = 0x61;
+        addr[1] = (byte) (i % 40);
+        Transaction.Output out =
+            new Transaction.Output(
+                addr,
+                new Transaction.Value(
+                    1_000L + i, com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY));
+        Transaction t = new Transaction(txId, List.of(), List.of(out), 0L);
+        lastPoint = new IndexPoint(1000L + i, txId);
+        IngestBlock blk = new IngestBlock(lastPoint, i, List.of(btx(t, true)));
+        heap.apply(blk);
+        off.apply(blk);
+      }
+      off.compact(); // collapses runs + persists the tip
+    } // close — the build is now on disk only
+    try (OffHeapIndex reopened = OffHeapIndex.openExisting(dir)) {
+      assertEquals(lastPoint, reopened.tip().orElseThrow(), "tip restored from disk, not origin");
+      assertSameIndex(heap, reopened); // every query matches without re-folding
+      assertEquals(1500, reopened.allMatches().size());
+    }
+  }
+
   // -------------------------------------------------------------------- helpers
 
   private static void apply(

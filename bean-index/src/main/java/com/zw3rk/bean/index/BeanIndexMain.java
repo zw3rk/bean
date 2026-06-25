@@ -81,6 +81,15 @@ public final class BeanIndexMain {
       return;
     }
 
+    // --off-heap-serve: reopen an ALREADY-BUILT off-heap index and serve it — no fold, no rebuild
+    // (#157). Pair with --immutabledb (for block queries) and distinct --kupo-port/etc. if
+    // production
+    // indexers are co-resident.
+    if (opts.get("--off-heap-serve") != null) {
+      runOffHeapServe(opts);
+      return;
+    }
+
     InMemoryIndex index = new InMemoryIndex();
     ChainEventBus archiveBus = new ChainEventBus();
     IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
@@ -365,6 +374,32 @@ public final class BeanIndexMain {
             + index.tip());
     System.out.print(index.memoryReport().format()); // the from-genesis profiling data (ADR-0021)
 
+    serveOffHeap(index, db, opts);
+  }
+
+  /** Reopen an already-built off-heap index (#157) and serve it — no fold, no rebuild. */
+  private static void runOffHeapServe(Map<String, String> opts) throws Exception {
+    String dir = opts.get("--off-heap-serve");
+    String dbPath = opts.get("--immutabledb");
+    if (dbPath == null) {
+      System.out.println("[bean-index] --off-heap-serve needs --immutabledb (for block queries)");
+      return;
+    }
+    ImmutableDb db = new ImmutableDb(Path.of(dbPath));
+    OffHeapIndex index = OffHeapIndex.openExisting(Path.of(dir));
+    System.out.println(
+        "[bean-index] reopened off-heap index "
+            + dir
+            + "; matches="
+            + index.matchCount()
+            + "; tip="
+            + index.tip());
+    serveOffHeap(index, db, opts);
+  }
+
+  /** Serve every interop surface (Kupo/Ogmios/UtxoRPC/Rich) from an off-heap index until killed. */
+  private static void serveOffHeap(OffHeapIndex index, ImmutableDb db, Map<String, String> opts)
+      throws Exception {
     BlockStore blockStore = new ImmutableDbBlockStore(db);
     Servers servers =
         Servers.start(
