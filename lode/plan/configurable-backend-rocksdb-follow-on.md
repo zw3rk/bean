@@ -79,6 +79,23 @@ Before implementation, verify the chosen `rocksdbjni` version on every supported
 - Linux aarch64, if distribution builds target it
 - Darwin arm64
 
+## Artifact Check
+
+Checked on 2026-06-26 against Maven Central `org.rocksdb:rocksdbjni:10.10.1`:
+
+- `maven-metadata.xml` reports `10.10.1` as the current release.
+- The jar contains native payloads for `librocksdbjni-linux64.so`,
+  `librocksdbjni-linux-aarch64.so`, `librocksdbjni-linux64-musl.so`,
+  `librocksdbjni-linux-aarch64-musl.so`, `librocksdbjni-osx-x86_64.jnilib`, and
+  `librocksdbjni-osx-arm64.jnilib`.
+- A Darwin arm64 smoke in the Nix dev shell successfully ran `RocksDB.loadLibrary()`.
+- The same smoke emitted the expected JDK restricted-native-access warning without
+  `--enable-native-access=ALL-UNNAMED`, confirming that the eventual RocksDB backend must run only
+  through bean-index entrypoints that carry the native-access flag.
+
+This verifies native library availability in the artifact for the supported Linux/Darwin rollout
+families, but it does not replace a packaged-distribution smoke on the actual production hosts.
+
 ## Production-Readiness Gate
 
 Remove `--experimental-rocksdb` only after all of these are true:
