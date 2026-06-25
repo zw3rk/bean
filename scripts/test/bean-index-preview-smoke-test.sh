@@ -9,6 +9,43 @@ hash_file() {
   sha256sum "$1" | awk '{print $1}'
 }
 
+NODE_BIN="${NODE_BIN:-}"
+if [ -z "$NODE_BIN" ]; then
+  if command -v node >/dev/null 2>&1; then
+    NODE_BIN="$(command -v node)"
+  else
+    echo "node is required for bean-index preview smoke stub runtime test" >&2
+    exit 1
+  fi
+fi
+
+pick_ports() {
+  "$NODE_BIN" - <<'JS'
+const net = require("net");
+
+(async () => {
+  const servers = [];
+  for (let i = 0; i < 10; i += 1) {
+    await new Promise((resolve, reject) => {
+      const server = net.createServer();
+      server.on("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        servers.push(server);
+        resolve();
+      });
+    });
+  }
+  console.log(servers.map((server) => server.address().port).join(" "));
+  for (const server of servers) {
+    server.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
+
 OUT_DIR="$TMP/report" \
 PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
   "$ROOT/scripts/bean-index-preview-smoke.sh" caddy-commands >/dev/null
@@ -93,6 +130,95 @@ fake_bin="$TMP/fake-bean-index"
 mkdir -p "$immutable" "$snapshot"
 cat >"$fake_bin" <<'EOF'
 #!/usr/bin/env bash
+if [ "${FAKE_BEAN_INDEX_SERVE:-0}" != "1" ]; then
+  exit 0
+fi
+exec "${FAKE_NODE_BIN:-node}" - "$@" <<'JS'
+const http = require("http");
+
+const values = {};
+for (const arg of process.argv.slice(2)) {
+  if (arg.startsWith("--") && arg.includes("=")) {
+    const index = arg.indexOf("=");
+    values[arg.slice(2, index)] = arg.slice(index + 1);
+  }
+}
+
+const tipHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+function send(res, status, body, contentType = "application/json") {
+  const encoded = Buffer.from(contentType === "application/json" ? JSON.stringify(body) : body);
+  res.writeHead(status, {
+    "Content-Type": contentType,
+    "Content-Length": encoded.length,
+  });
+  res.end(encoded);
+}
+
+function serverFor(kind) {
+  return http.createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      if (kind === "kupo" && req.method === "GET") {
+        if (req.url === "/health") {
+          send(res, 200, { most_recent_checkpoint: 101, connection_status: "connected" });
+        } else if (req.url.startsWith("/matches")) {
+          send(res, 200, [{ transaction_id: "tx1", output_index: 0 }]);
+        } else if (req.url === "/metrics") {
+          send(res, 200, "bean_index_stub 1\n", "text/plain");
+        } else {
+          send(res, 404, { error: "missing" });
+        }
+      } else if (kind === "ogmios" && req.method === "GET" && req.url === "/health") {
+        send(res, 200, { status: "ok" });
+      } else if (kind === "ogmios" && req.method === "POST") {
+        send(res, 200, { jsonrpc: "2.0", result: { slot: 101, id: tipHash }, id: "stub" });
+      } else if (kind === "utxorpc" && req.method === "POST") {
+        send(res, 200, { tip: { slot: 101, hash: tipHash } });
+      } else if (kind === "rich" && req.method === "GET" && req.url.startsWith("/cnt/tokens")) {
+        send(res, 200, []);
+      } else if (kind === "rich" && req.method === "GET" && req.url.startsWith("/dex/pools")) {
+        send(res, 200, []);
+      } else {
+        send(res, 404, { error: "missing" });
+      }
+    });
+  });
+}
+
+const servers = [];
+for (const [kind, key] of [
+  ["kupo", "kupo-port"],
+  ["ogmios", "ogmios-port"],
+  ["utxorpc", "utxorpc-port"],
+  ["rich", "rich-port"],
+]) {
+  if (values[key]) {
+    const server = serverFor(kind);
+    server.listen(Number(values[key]), "127.0.0.1");
+    servers.push(server);
+  }
+}
+
+function shutdown() {
+  let remaining = servers.length;
+  if (remaining === 0) {
+    process.exit(0);
+  }
+  for (const server of servers) {
+    server.close(() => {
+      remaining -= 1;
+      if (remaining === 0) {
+        process.exit(0);
+      }
+    });
+  }
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+setInterval(() => {}, 1000);
+JS
 exit 0
 EOF
 chmod +x "$fake_bin"
@@ -153,6 +279,39 @@ if OUT_DIR="$TMP/preflight-duplicate-port" \
   exit 1
 fi
 grep -F 'Distinct LSM/snapshot ports' "$TMP/preflight-duplicate-port/preflight/preflight.tsv" >/dev/null
+
+read -r lsm_kupo lsm_ogmios lsm_ogmios_ws lsm_utxorpc lsm_rich snapshot_kupo snapshot_ogmios snapshot_ogmios_ws snapshot_utxorpc snapshot_rich <<<"$(pick_ports)"
+side_by_side="$TMP/side-by-side"
+OUT_DIR="$side_by_side" \
+LSM_DIR="$lsm" \
+IMMUTABLEDB="$immutable" \
+SNAPSHOT_DIR="$snapshot" \
+BEAN_INDEX_BIN="$fake_bin" \
+FAKE_NODE_BIN="$NODE_BIN" \
+FAKE_BEAN_INDEX_SERVE=1 \
+WAIT_TIMEOUT=15 \
+WAIT_INTERVAL=1 \
+LSM_KUPO_PORT="$lsm_kupo" \
+LSM_OGMIOS_PORT="$lsm_ogmios" \
+LSM_OGMIOS_WS_PORT="$lsm_ogmios_ws" \
+LSM_UTXORPC_PORT="$lsm_utxorpc" \
+LSM_RICH_PORT="$lsm_rich" \
+SNAPSHOT_KUPO_PORT="$snapshot_kupo" \
+SNAPSHOT_OGMIOS_PORT="$snapshot_ogmios" \
+SNAPSHOT_OGMIOS_WS_PORT="$snapshot_ogmios_ws" \
+SNAPSHOT_UTXORPC_PORT="$snapshot_utxorpc" \
+SNAPSHOT_RICH_PORT="$snapshot_rich" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" start-side-by-side >/dev/null
+grep -F 'verdict=pass' "$side_by_side/side-by-side.properties" >/dev/null
+grep -F 'status.verdict=pass' "$side_by_side/comparison/comparison-verdict.properties" >/dev/null
+grep -F 'shape.verdict=pass' "$side_by_side/comparison/comparison-verdict.properties" >/dev/null
+grep -F 'count.verdict=pass' "$side_by_side/comparison/comparison-verdict.properties" >/dev/null
+grep -F 'verdict=pass' "$side_by_side/lsm/tip-vs-manifest.properties" >/dev/null
+grep -F 'verdict=pass' "$side_by_side/lsm/dex-route-evidence.txt" >/dev/null
+grep -F -- "--backend=lsm" "$side_by_side/runtime/lsm.command" >/dev/null
+grep -F -- "--backend=snapshot" "$side_by_side/runtime/snapshot.command" >/dev/null
+OUT_DIR="$side_by_side" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
+grep -F 'verdict=pass' "$side_by_side/runtime/stop-evidence.properties" >/dev/null
 
 OUT_DIR="$TMP/generation-pass" LSM_DIR="$lsm" \
   "$ROOT/scripts/bean-index-preview-smoke.sh" inspect-generation >/dev/null
