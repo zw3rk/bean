@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -97,5 +98,31 @@ final class DexApiTest {
     assertTrue(pairs.contains("\"pool_count\":2"), "two pools of the same pair are one pair");
     assertTrue(pairs.contains("\"reserve_a\":4000000"), "summed ADA reserve");
     assertTrue(pairs.contains("\"reserve_b\":3000"), "summed token reserve");
+  }
+
+  @Test
+  void volumeTradesAndOhlc() {
+    DexPoolTracker poolTracker = new DexPoolTracker();
+    DexTradeTracker tradeTracker = new DexTradeTracker();
+    IngestBlock b1 = poolBlock(100, 0xA1, 1, 0x10, "p1", 1000, 100); // pool appears
+    IngestBlock b2 = poolBlock(200, 0xB2, 2, 0x20, "p1", 1100, 91); // 100 ADA in, MIN out (a buy)
+    for (IngestBlock b : List.of(b1, b2)) {
+      poolTracker.apply(b);
+      tradeTracker.apply(b);
+    }
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+
+    String volumes = api.volumes();
+    assertTrue(volumes.contains("\"trade_count\":1"), "one trade");
+    assertTrue(volumes.contains("\"ada_volume\":100"), "100 ADA volume");
+
+    String pairKey = tradeTracker.pairs().iterator().next();
+    String trades = api.pairTrades(pairKey);
+    assertTrue(trades.contains("\"dex\":\"MINSWAP_V1\""));
+    assertTrue(trades.contains("\"ada_volume\":100"));
+
+    String ohlc = api.ohlc(pairKey, 1000);
+    assertTrue(ohlc.contains("\"trades\":1"), "one candle, one trade");
+    assertTrue(ohlc.contains("\"open\":"), "OHLC prices present");
   }
 }

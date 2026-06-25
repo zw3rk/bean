@@ -17,7 +17,11 @@
 package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
+import com.zw3rk.bean.index.dex.Candle;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexTrade;
+import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.dex.Ohlc;
 import com.zw3rk.bean.index.dex.PoolState;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
@@ -39,9 +43,15 @@ public final class DexApi {
   private static final HexFormat HEX = HexFormat.of();
 
   private final DexPoolTracker pools;
+  private final DexTradeTracker trades; // nullable: the trade/volume/OHLC surfaces
 
   public DexApi(DexPoolTracker pools) {
+    this(pools, null);
+  }
+
+  public DexApi(DexPoolTracker pools, DexTradeTracker trades) {
     this.pools = Objects.requireNonNull(pools, "pools");
+    this.trades = trades;
   }
 
   /** Every tracked pool's latest state, by pool id. */
@@ -79,6 +89,79 @@ public final class DexApi {
                         .num("reserve_b", agg.reserveB)
                         .build()));
     return arr.build();
+  }
+
+  /** Cumulative ADA volume + trade count per pair ({@code /dex/volume}). */
+  public String volumes() {
+    Json.Arr arr = Json.arr();
+    if (trades != null) {
+      trades.pairs().stream()
+          .sorted()
+          .forEach(
+              pair ->
+                  trades
+                      .volume(pair)
+                      .ifPresent(
+                          v ->
+                              arr.raw(
+                                  Json.obj()
+                                      .str("pair", pair)
+                                      .num("ada_volume", v.adaVolume())
+                                      .num("trade_count", v.tradeCount())
+                                      .build())));
+    }
+    return arr.build();
+  }
+
+  /** Recent trades for a pair ({@code /dex/trades/{pair}}), oldest first. */
+  public String pairTrades(String pairKey) {
+    Json.Arr arr = Json.arr();
+    if (trades != null) {
+      trades.recentTrades(pairKey).forEach(t -> arr.raw(tradeJson(t)));
+    }
+    return arr.build();
+  }
+
+  /** OHLC candlesticks for a pair over {@code intervalSlots} ({@code /dex/ohlc/{pair}}). */
+  public String ohlc(String pairKey, long intervalSlots) {
+    Json.Arr arr = Json.arr();
+    if (trades != null) {
+      for (Candle c : Ohlc.candles(trades.recentTrades(pairKey), intervalSlots)) {
+        arr.raw(
+            Json.obj()
+                .num("bucket_start", c.bucketStart())
+                .num("interval", c.intervalSlots())
+                .raw("open", numJson(c.open()))
+                .raw("high", numJson(c.high()))
+                .raw("low", numJson(c.low()))
+                .raw("close", numJson(c.close()))
+                .num("volume_ada", c.volumeAda())
+                .num("trades", c.trades())
+                .build());
+      }
+    }
+    return arr.build();
+  }
+
+  private static String tradeJson(DexTrade t) {
+    Json.Obj o =
+        Json.obj()
+            .str("dex", t.dex().name())
+            .str("pool_id", t.poolId())
+            .raw("asset_in", assetJson(t.assetIn()))
+            .num("amount_in", t.amountIn())
+            .raw("asset_out", assetJson(t.assetOut()))
+            .num("amount_out", t.amountOut())
+            .num("slot", t.slot())
+            .num("block_no", t.blockNo())
+            .str("tx_id", t.txId());
+    t.adaVolume().ifPresent(v -> o.num("ada_volume", v));
+    return o.build();
+  }
+
+  /** A finite double as a JSON number, else {@code null} (no NaN/Infinity in JSON). */
+  private static String numJson(double d) {
+    return Double.isFinite(d) ? Double.toString(d) : "null";
   }
 
   private static String poolJson(PoolState p) {
