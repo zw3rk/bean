@@ -147,6 +147,8 @@
       <section class="panel wide"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
       <section class="panel wide"><h2>known mempool — txs the capture fleet is seeing flow (last 30 min)</h2><table id="mempool"><tbody><tr><td class="l">loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>DEX pools — reserves &amp; fee (latest)</h2><table id="dexpools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>top tokens (CNT) — by holders</h2><table id="cnttokens"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>
         <div id="map">
           <!-- real equirectangular (plate carrée) Natural Earth 110m land; dots overlay with the same
@@ -319,6 +321,7 @@
           onPanels(bundle) { renderNetsel(bundle.networks); window.renderPanels(bundle); if (handle) handle.rerender(); },
           tickerOf: (pool) => ((window.__poolBy && window.__poolBy.get(pool)) || {}).ticker || "",
         });
+        loadDex(net); // DEX/CNT panels: direct fetch, refreshed on every (re)connect / network switch
       }
 
       // ── click a block → expand its details ───────────────────────────────────────────────────────
@@ -465,6 +468,39 @@
       }
       loadScriptRegistry();
       setInterval(loadScriptRegistry, 300000);
+
+      // DEX pools + top tokens (CNT) for the selected network — direct fetch over /v1/dex + /v1/cnt.
+      async function loadDex(n) {
+        const esc = (s) =>
+          String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+        const ada = (s) => {
+          const v = Number(s);
+          return Number.isFinite(v) ? (v / 1e6).toLocaleString(undefined, { maximumFractionDigits: 0 }) : esc(s);
+        };
+        const sideLabel = (s) => (s === "lovelace" ? "ADA" : esc(String(s || "?").split(".")[0].slice(0, 10)));
+        const fill = (id, rows, empty) => {
+          const el = document.getElementById(id);
+          if (el) el.innerHTML = "<tbody>" + (rows || `<tr><td>${empty}</td></tr>`) + "</tbody>";
+        };
+        try {
+          const pools = await (await fetch(API + "/v1/dex/pools?network=" + encodeURIComponent(n))).json();
+          fill(
+            "dexpools",
+            (Array.isArray(pools) ? pools : []).slice(0, 25).map((p) =>
+              `<tr><td>${esc(p.dex)}</td><td>${sideLabel(p.asset_a)}/${sideLabel(p.asset_b)}</td>` +
+              `<td style="text-align:right">${ada(p.reserve_a)}</td><td style="text-align:right">${esc(p.reserve_b)}</td></tr>`).join(""),
+            "no pools yet");
+        } catch { fill("dexpools", "", "unavailable"); }
+        try {
+          const toks = await (await fetch(API + "/v1/cnt/tokens?network=" + encodeURIComponent(n))).json();
+          fill(
+            "cnttokens",
+            (Array.isArray(toks) ? toks : []).slice(0, 25).map((t) =>
+              `<tr><td>${esc(t.ticker || t.name || t.fingerprint || String(t.policy_id || "").slice(0, 12))}</td>` +
+              `<td style="text-align:right">${esc(t.holder_count)}</td><td style="text-align:right">${esc(t.supply)}</td></tr>`).join(""),
+            "no tokens yet");
+        } catch { fill("cnttokens", "", "unavailable"); }
+      }
 
       connect();
     </script>
