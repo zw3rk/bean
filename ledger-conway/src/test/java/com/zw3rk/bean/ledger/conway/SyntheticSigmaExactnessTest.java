@@ -244,4 +244,96 @@ final class SyntheticSigmaExactnessTest {
     assertEquals(0L, sigmaOf(s, filled(28, 0xEE)));
     assertEquals("aaaa", HexFormat.of().formatHex(POOL_A).substring(0, 4)); // sanity on the helper
   }
+
+  // ---- #165: script stake-credential attribution + boundary-activation timing ----------------
+
+  /**
+   * A CIP-19 base address whose <em>staking</em> credential is a SCRIPT hash (header bit 5 set).
+   */
+  private static byte[] scriptBaseAddress(int stakeByte) {
+    byte[] a = new byte[57];
+    a[0] = 0x20; // stakeCredIsScript (header bit 5) — payment stays a key (bit 4 clear)
+    Arrays.fill(a, 1, 29, (byte) 0x11); // payment credential (irrelevant to stake)
+    Arrays.fill(a, 29, 57, (byte) stakeByte);
+    return a;
+  }
+
+  private static Transaction scriptProduce(int txByte, int stakeByte, long coin) {
+    return new Transaction(
+        filled(32, txByte),
+        List.of(),
+        List.of(new Transaction.Output(scriptBaseAddress(stakeByte), Transaction.Value.ada(coin))),
+        0L);
+  }
+
+  private static Credential scriptCred(int b) {
+    return Credential.scriptHash(filled(28, b));
+  }
+
+  /** σ for {@code poolId} read from a specific {@code epoch}'s leadership snapshot (set/mark). */
+  private static long sigmaAtEpoch(LedgerState s, long epoch, byte[] poolId) {
+    return s.poolDistributionForEpoch(epoch).orElseThrow().pools().stream()
+        .filter(p -> Arrays.equals(p.poolId(), poolId))
+        .mapToLong(PoolDistribution.PoolStake::stakeNumerator)
+        .findFirst()
+        .orElse(0L);
+  }
+
+  /**
+   * #165 — a SCRIPT stake credential's active stake (UTxO + reward) must count in σ exactly like a
+   * key credential. The #158 pool pool1397kpa7 is <b>script-dominated</b> (its largest delegator,
+   * 6.7M ADA, stakes via a script credential), so a script-cred attribution gap would under-count
+   * its σ and false-reject its marginal blocks. This pins that {@link Addresses#stakeCredentialOf}
+   * on a script base address (header bit 5) yields the SAME {@link Credential} the script
+   * delegation cert registers, so the script delegator's UTxO attributes to the delegated pool.
+   * Hand-computed: σ = 300 (UTxO) + 7 (reward) = 307.
+   */
+  @Test
+  void scriptStakeCredentialCountedInSigmaLikeKeyCredential() {
+    LedgerState s = new LedgerState();
+    byte[] pool = filled(28, 0xCC);
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(scriptCred(0x55)), // register the SCRIPT stake credential
+            List.of(),
+            List.of(new PoolRegistration(pool, filled(32, 0xCD), pp(0x95))),
+            List.of()));
+    s.applyStakeCerts(
+        certs(List.of(new PoolDelegation(scriptCred(0x55), pool)), List.of(), List.of()));
+    s.applyTransaction(scriptProduce(0xB1, 0x55, 300L)); // UTxO to the script base address
+    s.seedRewards(Map.of(scriptCred(0x55), 7L)); // the reward half
+    freeze(s);
+    assertEquals(307L, sigmaOf(s, pool), "script-cred delegator (utxo 300 + reward 7) counts in σ");
+  }
+
+  /**
+   * #165 — boundary-activation timing: a delegation + UTxO applied in one epoch must propagate
+   * through the mark→set→go pipeline so it governs leadership at the right epoch (the #158 ~104k
+   * stake that activates at the 1336→1337 boundary, which bean drops). After the freeze the stake
+   * is in the {@code mark} (next epoch's leadership); after the following tick it has rotated into
+   * the {@code set} (that epoch's leadership) — never lost in the rotation.
+   */
+  @Test
+  void delegationPropagatesThroughMarkSetGoPipeline() {
+    LedgerState s = new LedgerState();
+    byte[] pool = filled(28, 0xDD);
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(key(0x66)),
+            List.of(),
+            List.of(new PoolRegistration(pool, filled(32, 0xDE), pp(0x96))),
+            List.of()));
+    s.applyStakeCerts(certs(List.of(new PoolDelegation(key(0x66), pool)), List.of(), List.of()));
+    s.applyTransaction(produce(0xB2, 0x66, 500L));
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    s.seedSnapshots(empty, empty, empty, 300L); // currentEpoch 300, all snapshots empty
+    assertEquals(0L, sigmaAtEpoch(s, 301L, pool), "pre-freeze: live stake not yet in any snapshot");
+    s.tickEpoch(); // freeze live → new mark; currentEpoch now 301
+    assertEquals(500L, sigmaAtEpoch(s, 302L, pool), "after tick: stake in mark (epoch 302 leads)");
+    assertEquals(0L, sigmaAtEpoch(s, 301L, pool), "set (epoch 301 leadership) still empty");
+    s.tickEpoch(); // mark → set; currentEpoch now 302
+    assertEquals(500L, sigmaAtEpoch(s, 302L, pool), "after 2nd tick: stake rotated into set");
+  }
 }
