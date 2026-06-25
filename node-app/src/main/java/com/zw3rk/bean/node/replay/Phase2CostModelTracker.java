@@ -99,8 +99,10 @@ public final class Phase2CostModelTracker {
    *     plutusV3CostModel})
    * @param network preview | preprod | mainnet (the epoch schedule)
    * @param conwayProtocolMajor the deployed-Conway PV at the Conway boundary
-   * @param conwaySnapshotPParams a Conway snapshot's pparams CBOR carrying the V3 cost model, or
-   *     {@code null} to use the conway-genesis {@code plutusV3CostModel}
+   * @param conwaySnapshotPParams a Conway snapshot's pparams CBOR — its deployed (stable) V1/V2
+   *     cost models are merged into the base alongside the per-epoch V3 (FIX 1); {@code null} seeds
+   *     only the conway-genesis {@code plutusV3CostModel} (V1/V2 then fall back to the variant-E
+   *     default)
    */
   public static Phase2CostModelTracker fromGenesis(
       String shelleyGenesisJson,
@@ -189,17 +191,52 @@ public final class Phase2CostModelTracker {
 
   /**
    * The Conway pparams base array whose {@code cost_models} (positional idx 15) carries the
-   * deployed V3 model. Priority: a supplied Conway snapshot's pparams (its full cost-model
-   * surround), else the built-in deployed-Conway default ({@link ConwayDefaults}) with {@code
-   * conway-genesis.json}'s {@code plutusV3CostModel} overlaid at idx 15 (via an {@code Enact}
-   * {@code cost_models} ParameterChange, key 18 → idx 15). Package-visible for the regression test.
+   * deployed Plutus cost models the from-genesis soak phase-2-evaluates against (ADR-0027 G4 + Incr
+   * 2.5).
+   *
+   * <p><b>V3 — the per-epoch base.</b> Always sourced from {@code conway-genesis.json}'s {@code
+   * plutusV3CostModel} (the V3 model active at the Conway hard fork). The {@link GovernanceTracker}
+   * fold then evolves it across the Conway boundaries (PV9→PV10→PV11 + {@code cost_models}
+   * ParameterChange actions), so V3 tracks per epoch — exactly the G2.5 result that collapsed the
+   * V3 residual. The V3 model deliberately does <em>not</em> come from a static snapshot (which
+   * would freeze it at one epoch's value, the staleness the per-epoch tracking removes).
+   *
+   * <p><b>V1/V2 — the deployed (stable) vectors.</b> When a Conway snapshot's pparams is supplied
+   * ({@code conwaySnapshotPParams}), its deployed PlutusV1 ({@code CostModels.forLanguage(0)}) and
+   * PlutusV2 ({@code forLanguage(1)}) vectors are merged into the base alongside the per-epoch V3
+   * (FIX 1). V1 (Alonzo-introduced) and V2 (Babbage-introduced) cost models are stable across
+   * Conway, so the snapshot carries their deployed values — and seeding them here means {@code
+   * Phase2Validator.costModelFor(V1/V2)} folds the <em>real deployed vector</em> onto the
+   * protocol-version variant (G4), instead of falling back to {@link ConwayDefaults}'s empty
+   * cost_models → the variant-E default, the over-strict path the from-genesis preprod soak's 66871
+   * V2 + 5046 V1 safe-direction divergences came from (ADR-0027). The gov fold still tracks any
+   * V1/V2 {@code cost_models} change, should one ever be enacted.
+   *
+   * <p>The combined {@code cost_models} map is overlaid onto the deployed-Conway base ({@link
+   * ConwayDefaults}) via an {@link Enact} {@code cost_models} ParameterChange (key 18 → positional
+   * idx 15). Without a snapshot, only the per-epoch V3 is seeded (the conway-genesis-only path).
+   * Package-visible for the regression test.
    */
   static byte[] baseWithV3CostModel(String conwayGenesisJson, byte[] conwaySnapshotPParams) {
+    // Build the combined cost_models in ascending language order (V1, V2, V3). V3 is ALWAYS the
+    // per-epoch base (conway-genesis), never a static snapshot value, so the governance fold
+    // remains the V3 authority across the era's boundaries (the G2.5 result).
+    Map<Integer, long[]> models = new java.util.LinkedHashMap<>();
+    // FIX 1: merge the snapshot's deployed (stable) V1/V2 vectors alongside the per-epoch V3, so
+    // costModelFor(V1/V2) folds the real deployed coefficients (G4) rather than falling back to
+    // ConwayDefaults' empty cost_models → the variant-E default (the over-strict path).
     if (conwaySnapshotPParams != null) {
-      return conwaySnapshotPParams.clone();
+      CostModels snapshot =
+          SnapshotLoader.protocolParamsFromArray(conwaySnapshotPParams).costModels();
+      snapshot
+          .forLanguage(CostModels.PLUTUS_V1)
+          .ifPresent(v -> models.put(CostModels.PLUTUS_V1, v));
+      snapshot
+          .forLanguage(CostModels.PLUTUS_V2)
+          .ifPresent(v -> models.put(CostModels.PLUTUS_V2, v));
     }
-    long[] v3 = plutusV3CostModel(conwayGenesisJson);
-    CostModels cm = new CostModels(Map.of(CostModels.PLUTUS_V3, v3));
+    models.put(CostModels.PLUTUS_V3, plutusV3CostModel(conwayGenesisJson));
+    CostModels cm = new CostModels(models);
     // Overlay the cost_models onto the deployed-Conway base via a protocol_param_update {18:
     // cost_models}; key 18 maps to the array's positional idx 15 (Enact.arrayIndexForUpdateKey).
     byte[] ppUpdate =
@@ -240,9 +277,11 @@ public final class Phase2CostModelTracker {
   static byte[] encodeCostModels(CostModels cm) {
     Map<Integer, long[]> byLang = cm.byLanguage();
     CborWriter w = new CborWriter().writeMapHeader(byLang.size());
-    for (Map.Entry<Integer, long[]> e : byLang.entrySet()) {
-      w.writeUInt(e.getKey());
-      long[] v = e.getValue();
+    // Emit the language keys in ascending order — canonical CBOR map order, and stable regardless
+    // of how byLanguage()'s map iterates (CostModels copies into an unordered Map.copyOf).
+    for (int lang : new java.util.TreeSet<>(byLang.keySet())) {
+      w.writeUInt(lang);
+      long[] v = byLang.get(lang);
       w.writeArrayHeader(v.length);
       for (long c : v) {
         w.writeInt(c);
