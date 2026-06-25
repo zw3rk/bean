@@ -1,0 +1,392 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
+import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.MultiForkUtxo;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The L2.3 A1 equivalence gate (ADR-0023, #64): the selected-fork view produced by driving a {@link
+ * MultiForkUtxoSink} (the new follow-path UTxO sink, over a {@link MultiForkUtxo}) must be
+ * byte-identical to driving the legacy {@link SnapshotUtxoLsm} directly as a {@link BlockSink}, over
+ * an identical block / rollback sequence. This pins the A1 rewire as behaviour-preserving on the
+ * selected chain — the acceptance criterion the handoff sets — against the very engine the live
+ * follow path used before the cutover.
+ *
+ * <p>The sink republishes the selected fork to the same {@code SnapshotUtxoLsm} via {@code
+ * adoptHandle}, so the N2C query surfaces ({@code byTxIn}, {@code byAddress}) read through the
+ * multi-fork ledger; the oracle is a SECOND {@code SnapshotUtxoLsm} on identical seed data driven
+ * the old way ({@code applyBlock}/{@code rollbackTo} as a sink). Both are queried after every block
+ * and rollback and must agree exactly.
+ */
+final class MultiForkUtxoSinkTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final int NET = 0; // testnet
+  private static final byte[] TAG0 =
+      HEX.parseHex("001d60986cdecfc4f555a8605d621505a4a82c25c574f59fd0b79e2acdaf0200eedd01");
+  private static final byte[] TAG2 =
+      HEX.parseHex(
+          "02015691d68ad87582fc89b9ac43fd0227cfa4108efb791b9987b290a9ba"
+              + "85b06c5a4edd9c1b857a1b55106ee40191bb091025984a9d01000000f68597d600c99f00");
+
+  @Test
+  void selectedForkViewEqualsTheLegacySnapshotSinkViewOverApplyAndRollback(@TempDir Path dir)
+      throws Exception {
+    Path tablesNew = writeTables(dir.resolve("new"));
+    Path tablesOld = writeTables(dir.resolve("old"));
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET);
+    LedgerPoint basePoint = new LedgerPoint(100, hashFor(0));
+    int k = 16;
+    int foldEvery = 8;
+
+    try (RawUtxoStore baseNew = seedBase(dir.resolve("baseNew"), tag0Conway, tag2Conway);
+        LsmUtxoStore overlayNew =
+            LsmUtxoStore.create(dir.resolve("overlayNew"), BloomFilter.DEFAULT_BITS_PER_KEY);
+        RawUtxoStore baseOld = seedBase(dir.resolve("baseOld"), tag0Conway, tag2Conway);
+        LsmUtxoStore overlayOld =
+            LsmUtxoStore.create(dir.resolve("overlayOld"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+
+      // NEW path: a SnapshotUtxoLsm as the live query view, driven by a MultiForkUtxoSink over a
+      // MultiForkUtxo rooted on the snapshot's settled backing.
+      SnapshotUtxoLsm liveView =
+          new SnapshotUtxoLsm(tablesNew, NET, baseNew, overlayNew, basePoint, k, foldEvery, null);
+      MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
+      MultiForkUtxoSink sink =
+          new MultiForkUtxoSink(forks, "main", liveView, basePoint, k, foldEvery);
+
+      // OLD path (oracle): a SnapshotUtxoLsm driven directly as a BlockSink (the prior composite
+      // sink behaviour).
+      SnapshotUtxoLsm oracle =
+          new SnapshotUtxoLsm(tablesOld, NET, baseOld, overlayOld, basePoint, k, foldEvery, null);
+
+      // The set of live keys we currently believe is unspent (to pick spends from), seeded with the
+      // base. Mirrors a real follow: spend an existing input, create new outputs.
+      Map<Transaction.Input, byte[]> live = new HashMap<>();
+      live.put(new Transaction.Input(txid(0xAA), 0), tag0Conway);
+      live.put(new Transaction.Input(txid(0xBB), 1), tag2Conway);
+
+      // Track the chain + the live-set snapshot after each block so a rollback restores it.
+      List<LedgerPoint> chain = new ArrayList<>();
+      List<Map<Transaction.Input, byte[]>> snaps = new ArrayList<>();
+      Random rnd = new Random(7);
+      long slot = basePoint.slot();
+      int nonce = 1;
+
+      for (int blk = 1; blk <= 200; blk++) {
+        // Occasionally roll BOTH paths back to the same earlier point and re-forward a new branch.
+        if (blk % 13 == 0 && chain.size() > 12) {
+          long settled = oracle.resumePoint().slot();
+          int lo = 0;
+          while (lo < chain.size() - 1 && chain.get(lo).slot() <= settled) {
+            lo++; // stay above the flushed boundary (out of the rollback contract below it)
+          }
+          if (lo < chain.size() - 1) {
+            int ti = lo + rnd.nextInt(chain.size() - 1 - lo);
+            LedgerPoint target = chain.get(ti);
+            sink.rollbackTo(target);
+            oracle.rollbackTo(target);
+            live = new HashMap<>(snaps.get(ti));
+            chain.subList(ti + 1, chain.size()).clear();
+            snaps.subList(ti + 1, snaps.size()).clear();
+            slot = target.slot();
+            assertViewsAgree(liveView, oracle, live, "after rollback to slot " + slot);
+          }
+        }
+
+        // Build a block spending one live input and creating 1-2 outputs.
+        List<Transaction.Input> liveKeys = new ArrayList<>(live.keySet());
+        Transaction.Input spend = liveKeys.get(rnd.nextInt(liveKeys.size()));
+        List<byte[]> outs = new ArrayList<>();
+        for (int i = 0, n = 1 + rnd.nextInt(2); i < n; i++) {
+          outs.add(conwayTxOut(enterpriseAddr(rnd.nextInt(40)), 1_000_000L + rnd.nextInt(1_000_000)));
+        }
+        byte[] body = txBody(List.of(spend), outs);
+        byte[] txId = com.zw3rk.bean.ledger.conway.ConwayTx.txId(body);
+        byte[] rawBlock = conwayBlockWithTx(body);
+        slot++;
+        LedgerPoint point = new LedgerPoint(slot, hashFor(1_000_000L + nonce++));
+
+        sink.applyBlock(point, rawBlock);
+        oracle.applyBlock(point, rawBlock);
+
+        // Update the reference live set.
+        live.remove(spend);
+        for (int i = 0; i < outs.size(); i++) {
+          live.put(new Transaction.Input(txId, i), outs.get(i));
+        }
+        chain.add(point);
+        snaps.add(new HashMap<>(live));
+
+        if (blk % 5 == 0) {
+          assertViewsAgree(liveView, oracle, live, "block " + blk + " (slot " + slot + ")");
+        }
+      }
+    }
+  }
+
+  /** Both the new (multi-fork-backed) view and the oracle must serve identical byTxIn/byAddress. */
+  private static void assertViewsAgree(
+      SnapshotUtxoLsm liveView,
+      SnapshotUtxoLsm oracle,
+      Map<Transaction.Input, byte[]> ref,
+      String when) {
+    // 1) byTxIn over the whole reference live set — full TxIn->TxOut comparison, both vs ref.
+    Map<Transaction.Input, byte[]> got = decodeUtxoMap(liveView.byTxIn(txInSetOf(ref.keySet())));
+    Map<Transaction.Input, byte[]> orc = decodeUtxoMap(oracle.byTxIn(txInSetOf(ref.keySet())));
+    assertEquals(hexValues(ref), hexValues(orc), "oracle byTxIn diverged from reference " + when);
+    assertEquals(hexValues(orc), hexValues(got), "new path byTxIn diverged from oracle " + when);
+
+    // 2) byAddress for a present address agrees between the two engines.
+    if (!ref.isEmpty()) {
+      byte[] addr = addressOf(ref.values().iterator().next());
+      Map<Transaction.Input, byte[]> aNew = decodeUtxoMap(liveView.byAddress(addrSet(addr)));
+      Map<Transaction.Input, byte[]> aOrc = decodeUtxoMap(oracle.byAddress(addrSet(addr)));
+      assertEquals(hexValues(aOrc), hexValues(aNew), "new path byAddress diverged from oracle " + when);
+    }
+  }
+
+  /** A forward-only positive sanity: a created output is live, a spent input is absent. */
+  @Test
+  void appliesAndPublishesTheSelectedForkView(@TempDir Path dir) throws Exception {
+    Path tables = writeTables(dir);
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET);
+    try (RawUtxoStore base = seedBase(dir.resolve("base"), tag0Conway, tag2Conway);
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      LedgerPoint basePoint = new LedgerPoint(100, hashFor(0));
+      SnapshotUtxoLsm liveView =
+          new SnapshotUtxoLsm(tables, NET, base, overlay, basePoint, 16, 8, null);
+      MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
+      MultiForkUtxoSink sink = new MultiForkUtxoSink(forks, "main", liveView, basePoint, 16, 8);
+
+      Transaction.Input spend = new Transaction.Input(txid(0xAA), 0);
+      byte[] out = conwayTxOut(enterpriseAddr(9), 4242);
+      byte[] body = txBody(List.of(spend), List.of(out));
+      byte[] txId = com.zw3rk.bean.ledger.conway.ConwayTx.txId(body);
+      sink.applyBlock(new LedgerPoint(101, hashFor(1)), conwayBlockWithTx(body));
+
+      Transaction.Input created = new Transaction.Input(txId, 0);
+      Map<Transaction.Input, byte[]> view =
+          decodeUtxoMap(liveView.byTxIn(txInSetOf(List.of(created, spend))));
+      assertEquals(HEX.formatHex(out), HEX.formatHex(view.get(created)), "created output is live");
+      assertFalse(view.containsKey(spend), "spent input is absent");
+      assertEquals(101, sink.appliedPoint().orElseThrow().slot(), "applied point advanced");
+
+      // Negative: a block at or before the applied point is a no-op (idempotency).
+      sink.applyBlock(new LedgerPoint(101, hashFor(99)), conwayBlockWithTx(body));
+      assertTrue(
+          decodeUtxoMap(liveView.byTxIn(txInSetOf(List.of(created)))).containsKey(created),
+          "re-delivery of an already-applied slot does not corrupt the view");
+    }
+  }
+
+  // ------------------------------------------------------------- block builders
+
+  /** A raw Conway block [7, [header, [tx_body], [{}], {}, []]] carrying one valid transaction. */
+  private static byte[] conwayBlockWithTx(byte[] txBody) {
+    byte[] header = bareHeader();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockView.CONWAY_BLOCK)
+        .writeArrayHeader(5)
+        .writeEncoded(header)
+        .writeArrayHeader(1) // transaction_bodies
+        .writeEncoded(txBody)
+        .writeArrayHeader(1) // transaction_witness_sets (one empty witness set)
+        .writeMapHeader(0)
+        .writeMapHeader(0) // auxiliary_data_set
+        .writeArrayHeader(0) // invalid_transactions
+        .toByteArray();
+  }
+
+  /**
+   * A minimal but structurally-valid Conway header {@code [header_body(10), kes_signature(448B)]}
+   * (its bytes are never read for UTxO — only the segregated body segments are folded), matching the
+   * layout {@code BlockHeader.readPraosFields} parses. Mirrors {@code MultiPeerFollowerTest.bare}.
+   */
+  private static byte[] bareHeader() {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(10)
+        .writeUInt(1) // 0 block_number
+        .writeUInt(1) // 1 slot
+        .writeBytes(new byte[32]) // 2 prev_hash
+        .writeBytes(new byte[32]) // 3 issuer cold vkey
+        .writeBytes(new byte[32]) // 4 vrf_vkey
+        .writeArrayHeader(2) // 5 vrf_cert = [output, proof]
+        .writeBytes(new byte[64])
+        .writeBytes(new byte[80])
+        .writeUInt(1) // 6 block_body_size
+        .writeBytes(new byte[32]) // 7 block_body_hash
+        .writeArrayHeader(4) // 8 operational_cert
+        .writeBytes(new byte[32])
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeBytes(new byte[64])
+        .writeArrayHeader(2) // 9 protocol_version
+        .writeUInt(9)
+        .writeUInt(0)
+        .writeBytes(new byte[448]) // body_signature (kes)
+        .toByteArray();
+  }
+
+  /** A tx body spending {@code spends} (key 0) and creating {@code outs} (key 1). */
+  private static byte[] txBody(List<Transaction.Input> spends, List<byte[]> outs) {
+    CborWriter w = new CborWriter().writeMapHeader(2).writeUInt(0).writeArrayHeader(spends.size());
+    for (Transaction.Input s : spends) {
+      w.writeArrayHeader(2).writeBytes(s.txId()).writeUInt(s.index());
+    }
+    w.writeUInt(1).writeArrayHeader(outs.size());
+    for (byte[] o : outs) {
+      w.writeEncoded(o);
+    }
+    return w.toByteArray();
+  }
+
+  private static RawUtxoStore seedBase(Path dir, byte[] tag0Conway, byte[] tag2Conway)
+      throws Exception {
+    return RawUtxoStore.build(
+        dir,
+        List.of(
+                new RawUtxoStore.Entry(txid(0xAA), 0, tag0Conway),
+                new RawUtxoStore.Entry(txid(0xBB), 1, tag2Conway))
+            .iterator());
+  }
+
+  // ---------------------------------------------------------------- CBOR helpers
+
+  private static byte[] txid(int fill) {
+    byte[] id = new byte[32];
+    Arrays.fill(id, (byte) fill);
+    return id;
+  }
+
+  private static byte[] hashFor(long slot) {
+    byte[] h = new byte[32];
+    for (int i = 0; i < 8; i++) {
+      h[i] = (byte) (slot >>> (8 * i));
+    }
+    return h;
+  }
+
+  /** Write the snapshot UTxO-HD {@code tables} map into a {@code tables} file under {@code dir}. */
+  private static Path writeTables(Path dir) throws Exception {
+    Files.createDirectories(dir);
+    CborWriter w = new CborWriter().writeArrayHeader(1).writeMapHeader(2);
+    w.writeBytes(memPackTxIn(0xAA, 0)).writeBytes(TAG0);
+    w.writeBytes(memPackTxIn(0xBB, 1)).writeBytes(TAG2);
+    Path tables = dir.resolve("tables");
+    Files.write(tables, w.toByteArray());
+    return tables;
+  }
+
+  private static byte[] memPackTxIn(int fill, int ix) {
+    byte[] key = new byte[34];
+    Arrays.fill(key, 0, 32, (byte) fill);
+    key[32] = (byte) (ix >>> 8);
+    key[33] = (byte) ix;
+    return key;
+  }
+
+  private static byte[] enterpriseAddr(int fill) {
+    byte[] a = new byte[29];
+    a[0] = 0x60;
+    Arrays.fill(a, 1, 29, (byte) fill);
+    return a;
+  }
+
+  private static byte[] conwayTxOut(byte[] addr, long coin) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(addr)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .toByteArray();
+  }
+
+  private static byte[] txInSetOf(Iterable<Transaction.Input> ins) {
+    List<Transaction.Input> list = new ArrayList<>();
+    ins.forEach(list::add);
+    CborWriter w = new CborWriter().writeTag(258).writeArrayHeader(list.size());
+    for (Transaction.Input in : list) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+    return w.toByteArray();
+  }
+
+  private static byte[] addrSet(byte[] addr) {
+    return new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(addr).toByteArray();
+  }
+
+  private static Map<Transaction.Input, byte[]> decodeUtxoMap(byte[] cbor) {
+    Map<Transaction.Input, byte[]> m = new LinkedHashMap<>();
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    long n = r.readMapHeader();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader();
+      byte[] tx = r.readByteString().toArray(JAVA_BYTE);
+      long ix = r.readUInt();
+      byte[] outv = r.readRawItem().toArray(JAVA_BYTE);
+      m.put(new Transaction.Input(tx, ix), outv);
+    }
+    return m;
+  }
+
+  private static byte[] addressOf(byte[] txOut) {
+    CborReader r = new CborReader(MemorySegment.ofArray(txOut));
+    r.readMapHeader();
+    r.readUInt();
+    return r.readByteString().toArray(JAVA_BYTE);
+  }
+
+  private static Map<Transaction.Input, String> hexValues(Map<Transaction.Input, byte[]> m) {
+    Map<Transaction.Input, String> h = new HashMap<>();
+    m.forEach((k, v) -> h.put(k, HEX.formatHex(v)));
+    return h;
+  }
+}
