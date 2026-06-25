@@ -8,9 +8,9 @@ Date: 2026-06-25
 
 ## Core Runtime
 
-- [ ] Add `LiveIndex` and make `InMemoryIndex` implement it.
-- [ ] Change `IndexIngestor` to depend on `LiveIndex`.
-- [ ] Add `IndexBackend`, `BackendFactory`, and backend capability metadata.
+- [x] Add `LiveIndex` and make `InMemoryIndex` implement it.
+- [x] Change `IndexIngestor` to depend on `LiveIndex`.
+- [x] Add `IndexBackend`, `BackendFactory`, and backend capability metadata.
 - [ ] Add snapshot backend factory.
 - [ ] Add LSM backend factory.
 - [ ] Add `LayeredLsmIndex` for read-only LSM base plus rollback-aware live overlay.

@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.index.ingest;
 
-import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.LiveIndex;
 import java.util.Objects;
 
 /**
@@ -28,14 +28,14 @@ import java.util.Objects;
  */
 public final class IndexIngestor {
 
-  private final InMemoryIndex index;
+  private final LiveIndex index;
   private final ChainEventBus bus; // nullable: republishes applied events to reactive consumers
 
-  public IndexIngestor(InMemoryIndex index) {
+  public IndexIngestor(LiveIndex index) {
     this(index, null);
   }
 
-  public IndexIngestor(InMemoryIndex index, ChainEventBus bus) {
+  public IndexIngestor(LiveIndex index, ChainEventBus bus) {
     this.index = Objects.requireNonNull(index, "index");
     this.bus = bus;
   }
@@ -55,7 +55,7 @@ public final class IndexIngestor {
     }
   }
 
-  public InMemoryIndex index() {
+  public LiveIndex index() {
     return index;
   }
 }
