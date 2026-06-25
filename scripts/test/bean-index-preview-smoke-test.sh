@@ -87,6 +87,73 @@ projection.0.path=projections/handle.cbor
 EOF
 cp "$lsm/bean-index-lsm.properties" "$lsm/projections/bean-index-projections.properties"
 
+immutable="$TMP/immutabledb"
+snapshot="$TMP/snapshot"
+fake_bin="$TMP/fake-bean-index"
+mkdir -p "$immutable" "$snapshot"
+cat >"$fake_bin" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$fake_bin"
+todo_hash_before="$(hash_file "$ROOT/lode/plan/configurable-backend-bean-index-todos.md")"
+OUT_DIR="$TMP/preflight-pass" \
+LSM_DIR="$lsm" \
+IMMUTABLEDB="$immutable" \
+SNAPSHOT_DIR="$snapshot" \
+BEAN_INDEX_BIN="$fake_bin" \
+PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
+PUBLIC_MATCHES_PATH="/matches/addr_test1qpz" \
+PREFLIGHT_REQUIRE_FREE_PORTS=0 \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" preflight >/dev/null
+grep -F 'verdict=pass' "$TMP/preflight-pass/preflight.properties" >/dev/null
+grep -F 'PREFLIGHT_REQUIRE_FREE_PORTS=0' "$TMP/preflight-pass/preflight/preflight.tsv" >/dev/null
+[ ! -d "$TMP/preflight-pass/runtime" ] || { echo "preflight must not start runtimes" >&2; exit 1; }
+todo_hash_after="$(hash_file "$ROOT/lode/plan/configurable-backend-bean-index-todos.md")"
+[ "$todo_hash_after" = "$todo_hash_before" ] || { echo "preflight must not edit todo file" >&2; exit 1; }
+
+if OUT_DIR="$TMP/preflight-missing-snapshot" \
+  LSM_DIR="$lsm" \
+  IMMUTABLEDB="$immutable" \
+  SNAPSHOT_DIR="$TMP/missing-snapshot" \
+  BEAN_INDEX_BIN="$fake_bin" \
+  PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
+  PUBLIC_MATCHES_PATH="/matches/addr_test1qpz" \
+  PREFLIGHT_REQUIRE_FREE_PORTS=0 \
+    "$ROOT/scripts/bean-index-preview-smoke.sh" preflight >/dev/null 2>&1; then
+  echo "preflight must fail when required snapshot dir is missing" >&2
+  exit 1
+fi
+grep -F 'verdict=fail' "$TMP/preflight-missing-snapshot/preflight.properties" >/dev/null
+
+if OUT_DIR="$TMP/preflight-no-public" \
+  LSM_DIR="$lsm" \
+  IMMUTABLEDB="$immutable" \
+  SNAPSHOT_DIR="$snapshot" \
+  BEAN_INDEX_BIN="$fake_bin" \
+  PREFLIGHT_REQUIRE_FREE_PORTS=0 \
+    "$ROOT/scripts/bean-index-preview-smoke.sh" preflight >/dev/null 2>&1; then
+  echo "preflight must fail when public URL is required but missing" >&2
+  exit 1
+fi
+grep -F 'Public base URL' "$TMP/preflight-no-public/preflight/preflight.tsv" >/dev/null
+
+if OUT_DIR="$TMP/preflight-duplicate-port" \
+  LSM_DIR="$lsm" \
+  IMMUTABLEDB="$immutable" \
+  SNAPSHOT_DIR="$snapshot" \
+  BEAN_INDEX_BIN="$fake_bin" \
+  PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
+  PUBLIC_MATCHES_PATH="/matches/addr_test1qpz" \
+  LSM_KUPO_PORT=1542 \
+  SNAPSHOT_KUPO_PORT=1542 \
+  PREFLIGHT_REQUIRE_FREE_PORTS=0 \
+    "$ROOT/scripts/bean-index-preview-smoke.sh" preflight >/dev/null 2>&1; then
+  echo "preflight must fail when LSM and snapshot ports overlap" >&2
+  exit 1
+fi
+grep -F 'Distinct LSM/snapshot ports' "$TMP/preflight-duplicate-port/preflight/preflight.tsv" >/dev/null
+
 OUT_DIR="$TMP/generation-pass" LSM_DIR="$lsm" \
   "$ROOT/scripts/bean-index-preview-smoke.sh" inspect-generation >/dev/null
 grep -F 'verdict=pass' "$TMP/generation-pass/generation/projection-consistency.properties" >/dev/null
@@ -106,7 +173,16 @@ OUT_DIR="$TMP/generation-fail" LSM_DIR="$lsm" \
 grep -F 'verdict=fail' "$TMP/generation-fail/generation/projection-consistency.properties" >/dev/null
 
 evidence="$TMP/evidence-pass"
-mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,public-lsm-comparison,post-cutover,rollback}
+mkdir -p "$evidence"/{preflight,generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,public-lsm-comparison,post-cutover,rollback}
+cat >"$evidence/preflight.properties" <<'EOF'
+verdict=pass
+failures=0
+warnings=1
+rows=1
+EOF
+cat >"$evidence/preflight/preflight.tsv" <<'EOF'
+PASS	Required command: curl	/usr/bin/curl	available
+EOF
 cat >"$evidence/generation/manifest-evidence.properties" <<'EOF'
 manifest.sha256=abc
 schemaVersion=1
@@ -347,6 +423,13 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/generation/manifest-evidence.properties.bak" "$evidence/generation/manifest-evidence.properties"
+
+sed -i.bak 's/verdict=pass/verdict=fail/' "$evidence/preflight.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when preflight verdict fails" >&2
+  exit 1
+fi
+mv "$evidence/preflight.properties.bak" "$evidence/preflight.properties"
 
 sed -i.bak 's|--immutabledb=/srv/bean-index/fg/preview-fg.db ||' "$evidence/runtime/lsm.command"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then

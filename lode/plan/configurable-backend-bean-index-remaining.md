@@ -296,6 +296,14 @@ export IMMUTABLEDB=/srv/bean-index/fg/preview-fg.db
 export PUBLIC_BASE_URL=https://preview.idx.kalxas.com
 ```
 
+Run a non-mutating preflight before starting generation, runtimes, live-follow, or cutover work:
+
+```sh
+scripts/bean-index-preview-smoke.sh preflight
+```
+
+The final evidence validator requires `preflight.properties` to pass.
+
 If full `GET /matches` is too large for the public smoke timeout, set `PUBLIC_MATCHES_PATH` to
 a narrower `/matches/<pattern>` before `public-smoke`, `public-baseline`, and `public-after`.
 `public-after` must also run with fresh direct LSM route evidence in the same `OUT_DIR`; validation

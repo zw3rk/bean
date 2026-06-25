@@ -70,6 +70,11 @@ BUILD_SERVICE="${BUILD_SERVICE:-bean-index-lsm-build-$NETWORK.service}"
 REPORT_FILE="${REPORT_FILE:-$ROOT/lode/reports/$(date -u +%Y-%m-%d)-preview-lsm-smoke.md}"
 ALLOW_OUTSIDE_LODE_REPORT="${ALLOW_OUTSIDE_LODE_REPORT:-0}"
 FETCH_BLOCK_DRY_RUN="${FETCH_BLOCK_DRY_RUN:-0}"
+PREFLIGHT_REQUIRE_GENERATION="${PREFLIGHT_REQUIRE_GENERATION:-1}"
+PREFLIGHT_REQUIRE_SNAPSHOT="${PREFLIGHT_REQUIRE_SNAPSHOT:-1}"
+PREFLIGHT_REQUIRE_PUBLIC="${PREFLIGHT_REQUIRE_PUBLIC:-1}"
+PREFLIGHT_REQUIRE_RELAY="${PREFLIGHT_REQUIRE_RELAY:-0}"
+PREFLIGHT_REQUIRE_FREE_PORTS="${PREFLIGHT_REQUIRE_FREE_PORTS:-1}"
 
 usage() {
   cat <<'EOF'
@@ -78,6 +83,7 @@ Usage:
 
 Commands:
   all                  Inspect LSM generation, probe LSM direct ports, optionally compare snapshot.
+  preflight            Check local operator prerequisites before preview smoke/cutover evidence.
   inspect-generation   Capture manifest, projection, file shape, and hash evidence for LSM_DIR.
   smoke-direct         Probe configured LSM ports and write route bodies/statuses/shapes.
   compare-snapshot     Probe LSM and snapshot ports, then compare statuses, JSON shapes, and counts.
@@ -118,6 +124,7 @@ Important environment:
   PUBLIC_BASE_URL      Public URL used by caddy-commands, for example https://preview.example/v1
   PUBLIC_*_PATH        Override public matches/CNT/DEX paths. Defaults mirror direct paths with
                        /rich prefixed for CNT and DEX.
+  PREFLIGHT_REQUIRE_*  Toggle strict preflight checks. Generation/snapshot/public/free-ports default 1.
   CADDY_HOST           Optional SSH host for generated caddy validate/reload smoke commands.
 
 Notes:
@@ -137,6 +144,109 @@ mkdir_out() {
 
 has_cmd() {
   command -v "$1" >/dev/null 2>&1
+}
+
+PREFLIGHT_FAILS=0
+PREFLIGHT_WARNINGS=0
+
+preflight_row() {
+  local status="$1" item="$2" evidence="$3" note="$4"
+  printf '%s\t%s\t%s\t%s\n' "$status" "$item" "$evidence" "$note" >>"$OUT_DIR/preflight/preflight.tsv"
+}
+
+preflight_pass() {
+  preflight_row PASS "$1" "$2" "$3"
+}
+
+preflight_warn() {
+  PREFLIGHT_WARNINGS=$((PREFLIGHT_WARNINGS + 1))
+  preflight_row WARN "$1" "$2" "$3"
+}
+
+preflight_fail() {
+  PREFLIGHT_FAILS=$((PREFLIGHT_FAILS + 1))
+  preflight_row FAIL "$1" "$2" "$3"
+}
+
+preflight_require_cmd() {
+  local cmd="$1"
+  if has_cmd "$cmd"; then
+    preflight_pass "Required command: $cmd" "$(command -v "$cmd")" "available"
+  else
+    preflight_fail "Required command: $cmd" "$cmd" "not found on PATH"
+  fi
+}
+
+preflight_optional_cmd() {
+  local cmd="$1" reason="$2"
+  if has_cmd "$cmd"; then
+    preflight_pass "Optional command: $cmd" "$(command -v "$cmd")" "$reason"
+  else
+    preflight_warn "Optional command: $cmd" "$cmd" "$reason; check skipped"
+  fi
+}
+
+preflight_existing_dir() {
+  local item="$1" dir="$2"
+  if [ -d "$dir" ]; then
+    preflight_pass "$item" "$dir" "directory exists"
+  else
+    preflight_fail "$item" "$dir" "missing directory"
+  fi
+}
+
+preflight_existing_file() {
+  local item="$1" file="$2"
+  if [ -s "$file" ]; then
+    preflight_pass "$item" "$file" "file exists and is non-empty"
+  else
+    preflight_fail "$item" "$file" "missing or empty"
+  fi
+}
+
+preflight_port_value() {
+  local item="$1" value="$2"
+  if [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -gt 0 ] && [ "$value" -le 65535 ]; then
+    preflight_pass "$item" "$value" "valid TCP port"
+  else
+    preflight_fail "$item" "$value" "expected integer 1..65535"
+  fi
+}
+
+preflight_check_ports() {
+  local ports=(
+    "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
+    "$SNAPSHOT_KUPO_PORT" "$SNAPSHOT_OGMIOS_PORT" "$SNAPSHOT_OGMIOS_WS_PORT" "$SNAPSHOT_UTXORPC_PORT" "$SNAPSHOT_RICH_PORT"
+  )
+  local names=(
+    LSM_KUPO_PORT LSM_OGMIOS_PORT LSM_OGMIOS_WS_PORT LSM_UTXORPC_PORT LSM_RICH_PORT
+    SNAPSHOT_KUPO_PORT SNAPSHOT_OGMIOS_PORT SNAPSHOT_OGMIOS_WS_PORT SNAPSHOT_UTXORPC_PORT SNAPSHOT_RICH_PORT
+  )
+  local i j
+  for ((i = 0; i < ${#ports[@]}; i++)); do
+    preflight_port_value "${names[$i]}" "${ports[$i]}"
+    for ((j = i + 1; j < ${#ports[@]}; j++)); do
+      if [ "${ports[$i]}" = "${ports[$j]}" ]; then
+        preflight_fail "Distinct LSM/snapshot ports" "${ports[$i]}" "${names[$i]} overlaps ${names[$j]}"
+      fi
+    done
+  done
+
+  if [ "$PREFLIGHT_REQUIRE_FREE_PORTS" = "1" ]; then
+    if has_cmd nc; then
+      for ((i = 0; i < ${#ports[@]}; i++)); do
+        if nc -z 127.0.0.1 "${ports[$i]}" >/dev/null 2>&1; then
+          preflight_fail "Free alternate runtime port: ${names[$i]}" "${ports[$i]}" "port is already listening"
+        else
+          preflight_pass "Free alternate runtime port: ${names[$i]}" "${ports[$i]}" "port is free"
+        fi
+      done
+    else
+      preflight_warn "Free alternate runtime ports" "nc" "nc unavailable"
+    fi
+  else
+    preflight_warn "Free alternate runtime ports" "PREFLIGHT_REQUIRE_FREE_PORTS=0" "free-port checks disabled"
+  fi
 }
 
 sha256_file() {
@@ -190,6 +300,11 @@ append_env_report() {
     printf 'report_file=%s\n' "$REPORT_FILE"
     printf 'allow_outside_lode_report=%s\n' "$ALLOW_OUTSIDE_LODE_REPORT"
     printf 'fetch_block_dry_run=%s\n' "$FETCH_BLOCK_DRY_RUN"
+    printf 'preflight_require_generation=%s\n' "$PREFLIGHT_REQUIRE_GENERATION"
+    printf 'preflight_require_snapshot=%s\n' "$PREFLIGHT_REQUIRE_SNAPSHOT"
+    printf 'preflight_require_public=%s\n' "$PREFLIGHT_REQUIRE_PUBLIC"
+    printf 'preflight_require_relay=%s\n' "$PREFLIGHT_REQUIRE_RELAY"
+    printf 'preflight_require_free_ports=%s\n' "$PREFLIGHT_REQUIRE_FREE_PORTS"
     printf 'lsm_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
       "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
     printf 'snapshot_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
@@ -1280,6 +1395,11 @@ validate_evidence() {
     printf '|---|---|---|---|\n'
   } >"$OUT_DIR/todo-evidence.md"
 
+  validate_property_pass "Run preview smoke preflight before generation, runtime, and cutover evidence capture." \
+    "$OUT_DIR/preflight.properties" verdict || fail=1
+  validate_file_exists "Run preview smoke preflight before generation, runtime, and cutover evidence capture." \
+    "$OUT_DIR/preflight/preflight.tsv" || fail=1
+
   validate_file_exists "Build a complete preview LSM generation." \
     "$OUT_DIR/generation/manifest-evidence.properties" || fail=1
   validate_property_nonempty "Validate generation manifest schema/network/tip fields in final evidence validation." \
@@ -1792,6 +1912,7 @@ write_lode_report() {
       printf '\n'
     fi
     printf '## Key Artifacts\n\n'
+    printf -- "- Preflight: \`%s\`\n" "$OUT_DIR/preflight.properties"
     printf -- "- Manifest evidence: \`%s\`\n" "$OUT_DIR/generation/manifest-evidence.properties"
     printf -- "- Projection consistency: \`%s\`\n" "$OUT_DIR/generation/projection-consistency.properties"
     printf -- "- LSM route captures: \`%s\`\n" "$OUT_DIR/lsm/statuses.tsv"
@@ -1846,6 +1967,125 @@ caddy_commands() {
   log "Wrote public-route Caddy smoke commands to $out"
 }
 
+preflight() {
+  mkdir_out
+  local dir="$OUT_DIR/preflight"
+  mkdir -p "$dir"
+  : >"$dir/preflight.tsv"
+  PREFLIGHT_FAILS=0
+  PREFLIGHT_WARNINGS=0
+  append_env_report "$dir/environment.properties"
+
+  preflight_require_cmd curl
+  preflight_require_cmd jq
+  preflight_require_cmd awk
+  preflight_require_cmd sed
+  preflight_require_cmd find
+  preflight_require_cmd xxd
+  if has_cmd sha256sum || has_cmd shasum; then
+    preflight_pass "Required SHA-256 command" "sha256sum|shasum" "available"
+  else
+    preflight_fail "Required SHA-256 command" "sha256sum|shasum" "not found on PATH"
+  fi
+  preflight_optional_cmd nc "used to verify alternate runtime ports are free"
+
+  if [ -x "$BEAN_INDEX_BIN" ]; then
+    preflight_pass "bean-index launcher" "$BEAN_INDEX_BIN" "executable"
+    if has_cmd java; then
+      preflight_pass "Java runtime for bean-index launcher" "$(command -v java)" "available"
+    else
+      preflight_fail "Java runtime for bean-index launcher" "java" "not found on PATH"
+    fi
+  elif has_cmd gradle; then
+    preflight_warn "bean-index launcher" "$BEAN_INDEX_BIN" "not executable; gradle fallback is available"
+  else
+    preflight_fail "bean-index launcher" "$BEAN_INDEX_BIN" "not executable and gradle fallback is unavailable"
+  fi
+
+  preflight_existing_file "Todo file" "$TODO_FILE"
+  if mkdir -p "$OUT_DIR/preflight-write-test" 2>/dev/null; then
+    rmdir "$OUT_DIR/preflight-write-test" 2>/dev/null || true
+    preflight_pass "Writable OUT_DIR" "$OUT_DIR" "can create files"
+  else
+    preflight_fail "Writable OUT_DIR" "$OUT_DIR" "cannot create files"
+  fi
+
+  if [ "$PREFLIGHT_REQUIRE_GENERATION" = "1" ]; then
+    preflight_existing_dir "LSM generation directory" "$LSM_DIR"
+    preflight_existing_file "LSM manifest" "$LSM_DIR/bean-index-lsm.properties"
+    preflight_existing_file "LSM projection manifest" "$LSM_DIR/projections/bean-index-projections.properties"
+    preflight_existing_dir "ImmutableDB path" "$IMMUTABLEDB"
+  else
+    preflight_warn "LSM generation prerequisites" "PREFLIGHT_REQUIRE_GENERATION=0" "generation path checks disabled"
+  fi
+
+  if [ "$PREFLIGHT_REQUIRE_SNAPSHOT" = "1" ]; then
+    if [ -n "$SNAPSHOT_DIR" ]; then
+      preflight_existing_dir "Snapshot comparison directory" "$SNAPSHOT_DIR"
+    else
+      preflight_fail "Snapshot comparison directory" "SNAPSHOT_DIR" "required but unset"
+    fi
+  else
+    preflight_warn "Snapshot comparison directory" "PREFLIGHT_REQUIRE_SNAPSHOT=0" "snapshot path check disabled"
+  fi
+
+  if [ "$PREFLIGHT_REQUIRE_PUBLIC" = "1" ]; then
+    if [[ "$PUBLIC_BASE_URL" =~ ^https?:// ]]; then
+      preflight_pass "Public base URL" "$PUBLIC_BASE_URL" "configured"
+    else
+      preflight_fail "Public base URL" "${PUBLIC_BASE_URL:-unset}" "expected http(s) URL"
+    fi
+    if [ "$PUBLIC_MATCHES_PATH" = "/matches" ]; then
+      preflight_warn "Public matches path" "$PUBLIC_MATCHES_PATH" "full matches route can be large; consider PUBLIC_MATCHES_PATH=/matches/<pattern>"
+    else
+      preflight_pass "Public matches path" "$PUBLIC_MATCHES_PATH" "customized"
+    fi
+  else
+    preflight_warn "Public base URL" "PREFLIGHT_REQUIRE_PUBLIC=0" "public URL check disabled"
+  fi
+
+  if [ "$PREFLIGHT_REQUIRE_RELAY" = "1" ]; then
+    if [ -n "$RELAY_HOST" ]; then
+      preflight_pass "Relay host" "$RELAY_HOST:$RELAY_PORT" "configured"
+    else
+      preflight_fail "Relay host" "RELAY_HOST" "required but unset"
+    fi
+  else
+    preflight_warn "Relay host" "PREFLIGHT_REQUIRE_RELAY=0" "relay host check disabled"
+  fi
+
+  preflight_check_ports
+
+  if has_cmd systemctl; then
+    preflight_pass "Optional build service manager" "$(command -v systemctl)" "available"
+  else
+    preflight_warn "Optional build service manager" "systemctl" "needed only for start-build-service"
+  fi
+  if has_cmd sudo; then
+    preflight_pass "Optional privilege command" "$(command -v sudo)" "available"
+  else
+    preflight_warn "Optional privilege command" "sudo" "needed only for start-build-service"
+  fi
+
+  {
+    if [ "$PREFLIGHT_FAILS" -eq 0 ]; then
+      printf 'verdict=pass\n'
+    else
+      printf 'verdict=fail\n'
+    fi
+    printf 'failures=%s\n' "$PREFLIGHT_FAILS"
+    printf 'warnings=%s\n' "$PREFLIGHT_WARNINGS"
+    printf 'rows=%s\n' "$(wc -l <"$dir/preflight.tsv" | tr -d ' ')"
+  } >"$OUT_DIR/preflight.properties"
+  write_report_index
+  if [ "$PREFLIGHT_FAILS" -eq 0 ]; then
+    log "Preflight passed with $PREFLIGHT_WARNINGS warning(s)"
+    return 0
+  fi
+  warn "Preflight failed with $PREFLIGHT_FAILS failure(s); see $dir/preflight.tsv"
+  return 1
+}
+
 start_build_service() {
   mkdir_out
   local out="$OUT_DIR/build-service-start.txt"
@@ -1891,6 +2131,7 @@ run_all() {
 cmd="${1:-all}"
 case "$cmd" in
   all) run_all ;;
+  preflight) preflight ;;
   inspect-generation) inspect_generation; write_report_index ;;
   smoke-direct) smoke_direct ;;
   compare-snapshot) compare_snapshot ;;
