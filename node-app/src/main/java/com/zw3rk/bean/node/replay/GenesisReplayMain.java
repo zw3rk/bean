@@ -186,16 +186,28 @@ public final class GenesisReplayMain {
       // gov-tracker stays the fallback when no table is vendored.
       EpochCostModelTable exactTable =
           network != null ? EpochCostModelTable.forNetwork(network) : null;
+      // Opt-in concurrent phase-2 evaluation (-Dcardano.bean.phase2.parallel=N). Unset/0 keeps the
+      // sequential path (today's exact behaviour). N>0 offloads each script tx's CEK evaluation to
+      // a
+      // fixed pool of N workers — sound because the soak replays SETTLED history (each verdict is a
+      // pure function of the tx + its frozen resolved UTxO + the per-epoch cost model + the PV, and
+      // the fold advances state on the chain's recorded is_valid, never bean's recomputed verdict).
+      // Only the EXACT-table source is parallelised (it needs no governance fold); the gov-tracker
+      // and static paths stay sequential.
+      int phase2Parallel = Integer.getInteger("cardano.bean.phase2.parallel", 0);
       if (exactTable != null) {
-        phase2Soak = new Phase2GenesisSoak(staticFallback, exactTable::forSlot, slotTime, 200);
+        phase2Soak =
+            new Phase2GenesisSoak(
+                staticFallback, exactTable::forSlot, slotTime, 200, phase2Parallel);
         System.out.printf(
             "[phase2] enabled — EXACT per-epoch cost models (vendored koios %s, epochs %d-%d,"
-                + " %d change points), SlotTime=%s%n",
+                + " %d change points), SlotTime=%s, eval=%s%n",
             network,
             exactTable.firstEpoch(),
             exactTable.lastEpoch(),
             exactTable.segmentCount(),
-            network != null ? network : "raw-slot (no --network)");
+            network != null ? network : "raw-slot (no --network)",
+            phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else if (perEpoch) {
         // ADR-0027 Incr 2.5 — per-epoch cost models: fold the live-follow governance state machine
         // from genesis so each block is phase-2'd against the cost model active at its epoch
@@ -347,6 +359,9 @@ public final class GenesisReplayMain {
     // fails the run — it violates the enforce-safety property the from-genesis soak gates.
     long dangerous = 0;
     if (phase2Soak != null) {
+      // Drain the worker pool (no-op when sequential) so every submitted phase-2 task has completed
+      // BEFORE the summary reads the counters.
+      phase2Soak.close();
       phase2Soak.printSummary();
       dangerous = phase2Soak.dangerous();
     }

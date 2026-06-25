@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
@@ -38,6 +39,10 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * The {@code --phase2} hook of the from-genesis validating replay (ADR-0027, Incr 1). As {@link
@@ -111,7 +116,29 @@ import java.util.Map;
  * carried here. (Incr 1 keeps this on-heap; the off-heap genesis-scale store is a later increment —
  * ADR-0027.)
  *
- * <p><b>Not thread-safe.</b> A replay is a sequential fold; feed blocks from the one replay thread.
+ * <p><b>Threading.</b> The fold itself is single-threaded — feed blocks from the one replay thread;
+ * {@link #observeChunk}/{@link #checkConwayBlock} are not safe to call concurrently. The
+ * <em>per-redeemer phase-2 evaluation</em>, however, is optionally offloaded to a worker pool
+ * (constructor {@code parallelism > 0}, wired from {@code -Dcardano.bean.phase2.parallel=N}), so
+ * the from-genesis soak stops being single-thread-CPU-bound on the CEK machine. This is sound
+ * because the soak replays <b>settled</b> history: each redeemer's phase-2 verdict is a pure
+ * function of {@code (tx, witnessSet, the entries it resolves from the UTxO, the per-epoch cost
+ * model, the protocol version)}, and the fold advances the UTxO on the <b>chain's recorded {@code
+ * is_valid}</b> — never on bean's recomputed verdict. So evaluations are independent. In parallel
+ * mode {@link #checkConwayBlock} captures, sequentially, a <b>frozen immutable snapshot</b> of
+ * exactly the UTxO entries the tx resolves ({@code inputs ∪ referenceInputs ∪ collateral}) into a
+ * {@link Phase2Task}, submits the task, and races ahead applying outputs — so the task never
+ * observes the still-evolving working/carried map. The divergence counters are {@link LongAdder}s
+ * (order-independent totals, concurrency-safe); the ordered fold counters (e.g. {@code
+ * conwayBlocks}) stay on the fold thread. The default ({@code parallelism == 0}) is the original,
+ * byte-for-byte sequential behaviour. Call {@link #close()} before reading the summary so every
+ * submitted task has completed.
+ *
+ * <p>The phase-2 eval path is verified thread-safe: {@code Phase2Validator.evaluateScripts} +
+ * {@code CekMachine.evaluateWithinBudget} are static and stateless (the {@code CostModel} is a
+ * per-eval instance; {@code DeepStack.run} spawns a fresh thread; the CEK stepper allocates a fresh
+ * stack per call), and the native crypto (blst / libsodium) allocates a per-call {@code
+ * Arena.ofConfined()} over a read-only {@code Arena.global()} symbol lookup — no shared scratch.
  */
 public final class Phase2GenesisSoak {
 
@@ -163,6 +190,16 @@ public final class Phase2GenesisSoak {
   private final int progressEvery;
 
   /**
+   * The worker pool for concurrent phase-2 evaluation, or {@code null} for the (default) sequential
+   * path. When non-null, {@link #checkConwayBlock} submits an immutable {@link Phase2Task} per
+   * script tx instead of evaluating inline. A {@link ThreadPoolExecutor} with a bounded queue and a
+   * {@link ThreadPoolExecutor.CallerRunsPolicy}: when the queue fills, the fold thread runs the
+   * task itself — natural backpressure that bounds memory and preserves correctness. {@link
+   * #close()} drains it before the summary reads the counters.
+   */
+  private final ThreadPoolExecutor pool;
+
+  /**
    * The carried full-output UTxO: {@code (txId, index) -> resolved entry}. Populated from every
    * segwit-era block's outputs (Shelley onward) and consumed as inputs are spent, so a Conway
    * script tx resolves any prior segwit output. Distinct from {@link GenesisReplayMain}'s coin-only
@@ -171,13 +208,18 @@ public final class Phase2GenesisSoak {
   private final Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
 
   // ── running tally ────────────────────────────────────────────────────────
+  // conwayBlocks is incremented only on the fold thread (ordered, never by a worker), so a plain
+  // long is correct. The remaining tallies may be incremented by worker threads in parallel mode,
+  // so they are LongAdders: lock-free, concurrency-safe, and their final sum is order-independent
+  // (every script tx contributes exactly once, regardless of which thread evaluates it).
   private long conwayBlocks;
-  private long conwayScriptTxs;
-  private long redeemersEvaluated;
-  private long matched;
-  private long dangerous; // bean VALID, chain is_valid=false — MUST be 0
-  private long safeDirection; // bean INVALID, chain is_valid=true
-  private long threw; // phase-2 evaluation threw (counted as a divergence to investigate)
+  private final LongAdder conwayScriptTxs = new LongAdder();
+  private final LongAdder redeemersEvaluated = new LongAdder();
+  private final LongAdder matched = new LongAdder();
+  private final LongAdder dangerous =
+      new LongAdder(); // bean VALID, chain is_valid=false — MUST be 0
+  private final LongAdder safeDirection = new LongAdder(); // bean INVALID, chain is_valid=true
+  private final LongAdder threw = new LongAdder(); // phase-2 evaluation threw (a divergence)
 
   /**
    * The static-cost-model constructor (the Incr 1/G2 fallback + the unit fixture).
@@ -229,16 +271,31 @@ public final class Phase2GenesisSoak {
    */
   public Phase2GenesisSoak(
       ProtocolParams pparams, PerEpochCostModel perEpoch, SlotTime slotTime, int progressEvery) {
-    this(pparams, null, perEpoch, slotTime, progressEvery);
+    this(pparams, null, perEpoch, slotTime, progressEvery, 0);
   }
 
   /**
-   * The full constructor: the {@code tracker} drives the from-genesis governance fold (the
-   * gov-derived fallback), the {@code perEpoch} lookup selects the model per slot. When the exact
-   * vendored table is the source, {@code tracker} is {@code null} (no fold) and {@code perEpoch} is
-   * the table. A regression passes a {@code null} tracker and a deterministic {@code perEpoch} to
-   * assert the per-epoch selection in isolation. Package-visible — production callers use the
-   * public constructors.
+   * As {@link #Phase2GenesisSoak(ProtocolParams, PerEpochCostModel, SlotTime, int)} (the byte-exact
+   * vendored-table source) but with optional <b>concurrent phase-2 evaluation</b>: {@code
+   * parallelism > 0} offloads each script tx's evaluation to a fixed pool of {@code parallelism}
+   * workers (see {@link #pool}); {@code 0} keeps the sequential path. The production driver wires
+   * this from {@code -Dcardano.bean.phase2.parallel=N}. {@link #close()} must be called before the
+   * summary is read.
+   */
+  public Phase2GenesisSoak(
+      ProtocolParams pparams,
+      PerEpochCostModel perEpoch,
+      SlotTime slotTime,
+      int progressEvery,
+      int parallelism) {
+    this(pparams, null, perEpoch, slotTime, progressEvery, parallelism);
+  }
+
+  /**
+   * The 5-arg full constructor (the original signature): {@code tracker} drives the from-genesis
+   * governance fold, {@code perEpoch} selects the model per slot — sequential evaluation. Retained
+   * unchanged so every existing caller/test compiles and behaves byte-for-byte as before.
+   * Package-visible.
    */
   Phase2GenesisSoak(
       ProtocolParams pparams,
@@ -246,11 +303,56 @@ public final class Phase2GenesisSoak {
       PerEpochCostModel perEpoch,
       SlotTime slotTime,
       int progressEvery) {
+    this(pparams, tracker, perEpoch, slotTime, progressEvery, 0);
+  }
+
+  /**
+   * The full constructor: the {@code tracker} drives the from-genesis governance fold (the
+   * gov-derived fallback), the {@code perEpoch} lookup selects the model per slot. When the exact
+   * vendored table is the source, {@code tracker} is {@code null} (no fold) and {@code perEpoch} is
+   * the table. A regression passes a {@code null} tracker and a deterministic {@code perEpoch} to
+   * assert the per-epoch selection in isolation. {@code parallelism > 0} offloads phase-2
+   * evaluation to that many worker threads (see {@link #pool}); {@code 0} is the sequential path
+   * (the default for every other constructor). Package-visible — production callers use the public
+   * constructors.
+   */
+  Phase2GenesisSoak(
+      ProtocolParams pparams,
+      Phase2CostModelTracker tracker,
+      PerEpochCostModel perEpoch,
+      SlotTime slotTime,
+      int progressEvery,
+      int parallelism) {
     this.pparams = pparams;
     this.tracker = tracker;
     this.perEpoch = perEpoch;
     this.slotTime = slotTime;
     this.progressEvery = progressEvery;
+    this.pool = parallelism > 0 ? newPool(parallelism) : null;
+  }
+
+  /**
+   * A fixed-size worker pool with a bounded queue (depth {@code 8 × parallelism}) and {@link
+   * ThreadPoolExecutor.CallerRunsPolicy}. The bound + caller-runs give backpressure: once the queue
+   * is full the fold thread runs the task inline, so the in-flight task count — and thus the
+   * frozen-snapshot memory held by pending tasks — is bounded by the queue depth, never the chain's
+   * script-tx count. Daemon threads so a crash never wedges JVM shutdown.
+   */
+  private static ThreadPoolExecutor newPool(int parallelism) {
+    ThreadPoolExecutor p =
+        new ThreadPoolExecutor(
+            parallelism,
+            parallelism,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(Math.max(1, parallelism * 8)),
+            r -> {
+              Thread t = new Thread(r, "phase2-eval");
+              t.setDaemon(true);
+              return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy());
+    return p;
   }
 
   /**
@@ -409,10 +511,29 @@ public final class Phase2GenesisSoak {
     boolean printed = false;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (bt.witnessSet().hasPlutus()) {
-        conwayScriptTxs++;
-        redeemersEvaluated += bt.witnessSet().redeemers().size();
-        evaluate(bt, working, epochParams, protocolMajor);
-        if (progressEvery > 0 && conwayScriptTxs % progressEvery == 0 && !printed) {
+        conwayScriptTxs.increment();
+        redeemersEvaluated.add(bt.witnessSet().redeemers().size());
+        if (pool == null) {
+          // Sequential (default): evaluate inline against the live working view, exactly as before.
+          evaluate(bt, working, epochParams, protocolMajor);
+        } else {
+          // Parallel: freeze — NOW, on the fold thread — exactly the UTxO entries this tx resolves
+          // (inputs ∪ referenceInputs ∪ collateral) from the still-evolving working view, into an
+          // immutable Phase2Task. The frozen snapshot makes the task independent of the fold, which
+          // races ahead applying outputs below. CallerRunsPolicy gives backpressure when the queue
+          // fills (the fold thread runs the task itself), bounding in-flight memory.
+          Phase2Task task =
+              new Phase2Task(
+                  bt.tx(),
+                  bt.witnessSet(),
+                  epochParams,
+                  protocolMajor,
+                  bt.valid(),
+                  freezeResolved(bt.tx(), working));
+          pool.execute(() -> runTask(task));
+        }
+        long n = conwayScriptTxs.sum();
+        if (progressEvery > 0 && n % progressEvery == 0 && !printed) {
           printTally();
           printed = true;
         }
@@ -435,42 +556,127 @@ public final class Phase2GenesisSoak {
   }
 
   /**
-   * Evaluate one script-bearing tx's phase-2 through the production {@link Phase2Validator} against
-   * {@code epochParams} (the cost model active at the block's epoch) at {@code protocolMajor} (the
-   * block's header protocol version, which selects the V1/V2 cost-model variant — FIX 2) and
-   * classify the verdict vs the chain's {@code is_valid} flag.
+   * Evaluate one script-bearing tx's phase-2 inline (the sequential path) through the production
+   * {@link Phase2Validator} against {@code epochParams} (the cost model active at the block's
+   * epoch) at {@code protocolMajor} (the block's header protocol version, which selects the V1/V2
+   * cost-model variant — FIX 2) and classify the verdict vs the chain's {@code is_valid} flag. The
+   * live {@code working} view is the resolution source (an intra-block spend resolves directly).
    */
   private void evaluate(
       ConwayBlockBody.BlockTransaction bt,
       Map<Transaction.Input, UtxoEntry> working,
       ProtocolParams epochParams,
       int protocolMajor) {
-    String id = HEX.formatHex(bt.tx().txId());
+    classify(bt.tx(), bt.witnessSet(), epochParams, protocolMajor, bt.valid(), working);
+  }
+
+  /**
+   * Run one frozen {@link Phase2Task} on a worker thread (the parallel path). Identical phase-2
+   * computation + classification as the inline {@link #evaluate}, but resolving from the task's
+   * <b>frozen</b> UTxO snapshot rather than the live working view — so it is independent of the
+   * fold thread, which has raced ahead. Updates the {@link LongAdder} divergence counters
+   * (concurrency- safe, order-independent).
+   */
+  private void runTask(Phase2Task task) {
+    classify(
+        task.tx(),
+        task.witnessSet(),
+        task.epochParams(),
+        task.protocolMajor(),
+        task.chainValid(),
+        task.frozenUtxo());
+  }
+
+  /**
+   * The shared phase-2 evaluation + divergence classification, used by both the inline (sequential)
+   * and worker (parallel) paths. Pure with respect to the soak's mutable carried UTxO — it only
+   * reads {@code utxoView} and bumps the {@link LongAdder} tallies — so it is safe to run on a
+   * worker thread.
+   */
+  private void classify(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams epochParams,
+      int protocolMajor,
+      boolean chainValid,
+      Map<Transaction.Input, UtxoEntry> utxoView) {
+    String id = HEX.formatHex(tx.txId());
     try {
       Phase2Validator.Result r =
           Phase2Validator.evaluateScripts(
-              bt.tx(), bt.witnessSet(), epochParams, working, slotTime, protocolMajor);
-      if (r.valid() == bt.valid()) {
-        matched++;
+              tx, witnessSet, epochParams, utxoView, slotTime, protocolMajor);
+      if (r.valid() == chainValid) {
+        matched.increment();
         return;
       }
-      if (r.valid() && !bt.valid()) {
+      if (r.valid() && !chainValid) {
         // DANGEROUS: bean would accept a tx the chain rejected. The safety property — MUST be 0.
-        dangerous++;
+        dangerous.increment();
         System.err.printf("[phase2] ⛔ DANGEROUS %s: bean VALID but is_valid=false%n", id);
       } else {
         // SAFE-DIRECTION: bean rejects a tx the chain accepted (conservative).
-        safeDirection++;
+        safeDirection.increment();
         System.err.printf(
             "[phase2] ⚠ SAFE-DIRECTION %s: bean INVALID but is_valid=true%s%n",
             id, r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors()));
       }
     } catch (RuntimeException e) {
-      threw++;
+      threw.increment();
       System.err.printf(
-          "[phase2] ⚠ THREW %s: phase-2 evaluation threw %s (is_valid=%s)%n", id, e, bt.valid());
+          "[phase2] ⚠ THREW %s: phase-2 evaluation threw %s (is_valid=%s)%n", id, e, chainValid);
     }
   }
+
+  /**
+   * Freeze, into a small immutable map, exactly the UTxO entries a tx's phase-2 will resolve: its
+   * spent {@code inputs}, its {@code referenceInputs} (reference scripts / read-only inputs), and
+   * its {@code collateral} inputs — captured from the current {@code working} view (which already
+   * reflects intra-block outputs produced by earlier txs in the same block). A superset is harmless
+   * (the validator only looks up the keys it needs), so we include all three. Capturing now, on the
+   * fold thread, decouples the worker from the still-evolving {@code working}/{@code utxo} maps.
+   * {@link UtxoEntry} and {@link Transaction.Input} are immutable records, so storing the
+   * references is a safe freeze (no defensive deep copy needed).
+   */
+  private static Map<Transaction.Input, UtxoEntry> freezeResolved(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> working) {
+    Map<Transaction.Input, UtxoEntry> frozen = new HashMap<>();
+    freezeKeys(tx.inputs(), working, frozen);
+    freezeKeys(tx.referenceInputs(), working, frozen);
+    freezeKeys(tx.collateral().inputs(), working, frozen);
+    return frozen;
+  }
+
+  /**
+   * Copy the {@code working} entry for each input into {@code frozen} (skipping unresolved keys).
+   */
+  private static void freezeKeys(
+      List<Transaction.Input> ins,
+      Map<Transaction.Input, UtxoEntry> working,
+      Map<Transaction.Input, UtxoEntry> frozen) {
+    for (Transaction.Input in : ins) {
+      UtxoEntry e = working.get(in);
+      if (e != null) {
+        frozen.put(in, e);
+      }
+    }
+  }
+
+  /**
+   * An immutable, self-contained unit of phase-2 work (the parallel path): everything a worker
+   * needs to recompute one script tx's verdict and classify it vs the chain's recorded {@code
+   * is_valid}, with <b>no reference to the fold's mutable state</b>. {@code frozenUtxo} is the
+   * snapshot of the exact entries the tx resolves, captured on the fold thread before it advanced.
+   * The {@code tx} / {@code witnessSet} are the decoded, already-immutable ledger records; {@code
+   * epochParams} is the per-epoch cost model (shared, read-only); {@code chainValid} is the block's
+   * {@code is_valid}.
+   */
+  private record Phase2Task(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams epochParams,
+      int protocolMajor,
+      boolean chainValid,
+      Map<Transaction.Input, UtxoEntry> frozenUtxo) {}
 
   /** Carry a non-Conway segwit block's UTxO transition (consume inputs, produce outputs). */
   private void applyOutputsAndConsume(ConwayBlockBody body) {
@@ -493,39 +699,64 @@ public final class Phase2GenesisSoak {
     }
   }
 
+  /**
+   * Drain the worker pool (parallel mode) so every submitted phase-2 task has completed before the
+   * counters are read. A no-op in sequential mode. Idempotent. The driver calls this after the last
+   * chunk, before {@link #printSummary}; the equivalence regression calls it before its assertions.
+   * (In a progress {@link #printTally} mid-run the parallel counters are necessarily approximate —
+   * tasks are still in flight — but after {@code close()} they are exact.)
+   */
+  public void close() {
+    if (pool == null) {
+      return;
+    }
+    pool.shutdown();
+    try {
+      // Generous bound: the from-genesis soak runs for hours; a clean drain should be near-instant
+      // once submission stops, but never block shutdown forever on a wedged eval.
+      if (!pool.awaitTermination(1, TimeUnit.HOURS)) {
+        pool.shutdownNow();
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      pool.shutdownNow();
+    }
+  }
+
   /** Print the running tally line. */
   public void printTally() {
     System.out.printf(
         "    [phase2] conwayBlocks=%d scriptTxs=%d redeemers=%d match=%d dangerous=%d"
             + " safeDir=%d threw=%d carriedUtxo=%d%n",
         conwayBlocks,
-        conwayScriptTxs,
-        redeemersEvaluated,
-        matched,
-        dangerous,
-        safeDirection,
-        threw,
+        conwayScriptTxs.sum(),
+        redeemersEvaluated.sum(),
+        matched.sum(),
+        dangerous.sum(),
+        safeDirection.sum(),
+        threw.sum(),
         utxo.size());
   }
 
   /** Print the final phase-2 summary. */
   public void printSummary() {
+    long dangerousN = dangerous.sum();
     System.out.printf(
         "[phase2] summary: conwayBlocks=%d conwayScriptTxs=%d redeemersEvaluated=%d"
             + " match=%d dangerous=%d safeDirection=%d threw=%d%n",
         conwayBlocks,
-        conwayScriptTxs,
-        redeemersEvaluated,
-        matched,
-        dangerous,
-        safeDirection,
-        threw);
-    long divergences = dangerous + safeDirection + threw;
-    if (dangerous != 0) {
+        conwayScriptTxs.sum(),
+        redeemersEvaluated.sum(),
+        matched.sum(),
+        dangerousN,
+        safeDirection.sum(),
+        threw.sum());
+    long divergences = dangerousN + safeDirection.sum() + threw.sum();
+    if (dangerousN != 0) {
       System.err.printf(
           "[phase2] ⛔ FAILED — %d DANGEROUS divergence(s) (bean VALID, chain rejected) — the"
               + " enforce-safety property is violated%n",
-          dangerous);
+          dangerousN);
     } else if (divergences != 0) {
       System.out.printf(
           "[phase2] OK (safety) — 0 dangerous; %d non-dangerous divergence(s) to investigate%n",
@@ -536,36 +767,37 @@ public final class Phase2GenesisSoak {
   }
 
   // ── accessors (the gate predicate + the test assertions) ───────────────────
+  // Sum the LongAdders on read. Call close() first in parallel mode so all tasks have completed.
 
   public long conwayBlocks() {
     return conwayBlocks;
   }
 
   public long conwayScriptTxs() {
-    return conwayScriptTxs;
+    return conwayScriptTxs.sum();
   }
 
   public long redeemersEvaluated() {
-    return redeemersEvaluated;
+    return redeemersEvaluated.sum();
   }
 
   public long matched() {
-    return matched;
+    return matched.sum();
   }
 
   /** Bean VALID but chain {@code is_valid=false} — the safety violation; MUST be 0. */
   public long dangerous() {
-    return dangerous;
+    return dangerous.sum();
   }
 
   /** Bean INVALID but chain {@code is_valid=true} — conservative (safe-direction). */
   public long safeDirection() {
-    return safeDirection;
+    return safeDirection.sum();
   }
 
   /** Phase-2 evaluation that threw (counted as a divergence to investigate). */
   public long threw() {
-    return threw;
+    return threw.sum();
   }
 
   /** Seed one full-output UTxO entry — for tests + pre-Conway carry. */
