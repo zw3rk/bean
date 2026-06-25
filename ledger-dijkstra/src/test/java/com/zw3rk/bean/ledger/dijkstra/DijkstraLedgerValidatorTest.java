@@ -888,4 +888,52 @@ final class DijkstraLedgerValidatorTest {
     assertThrows(
         RuntimeException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
   }
+
+  // ---- deferred witness-set novelties — recognised + explicitly deferred (increment 2/7) --------
+
+  /** A native_script script_require_guard arm = [6, credential] = [6, [1, script_hash]]. */
+  private static byte[] scriptRequireGuard(byte[] scriptHash) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(6) // script_require_guard tag
+        .writeArrayHeader(2) // credential = [1, script_hash]
+        .writeUInt(1)
+        .writeBytes(scriptHash)
+        .toByteArray();
+  }
+
+  @Test
+  void defersTransactionWhoseWitnessSetCarriesScriptRequireGuardArm() {
+    // (deferred, recognised) A witness set carrying the Dijkstra script_require_guard native arm
+    // (tag 6) cannot be typed by the reused Conway decoder (it knows native-script tags 0-5). The
+    // validator must DEFER the whole tx with an EXPLICIT reason naming the recognised novelty — not
+    // mis-validate or fail opaquely. (Full native guard-script satisfaction against the body guards
+    // set is phase-2.) The Conway-shape is otherwise valid, so the deferral is the sole outcome.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] inputTxId = filled(32, 0xAB);
+    byte[] address = filled(29, 0x00);
+    byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
+    // a witness set with a single native_scripts entry = the script_require_guard arm
+    byte[] rawWits =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(1) // native_scripts
+            .writeArrayHeader(1)
+            .writeEncoded(scriptRequireGuard(filled(28, 0xAA)))
+            .toByteArray();
+    byte[] tx = standaloneTx(rawBody, rawWits);
+
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        e.getMessage().contains("deferred") && e.getMessage().contains("script_require_guard"),
+        "expected an explicit script_require_guard deferral, was: " + e.getMessage());
+  }
 }
