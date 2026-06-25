@@ -63,6 +63,68 @@ public final class CostModelFromFlat {
   static final long MAX_BOUND = Long.MAX_VALUE;
 
   /**
+   * The structural <em>shape</em> template a flat vector is folded onto — the vendored upstream
+   * builtin-semantics-variant JSON ({@code IntersectMBO/plutus} @ {@code 252301c}; see {@code
+   * resources/cost-model/README.md}). The flat vector carries only the numeric coefficients; the
+   * cost-function <em>shape</em> (the JSON {@code type} tags + leaf structure) is fixed per
+   * semantics variant and supplied entirely by these resources.
+   *
+   * <p><strong>Which variant a Plutus language version uses is protocol-version dependent</strong>
+   * (upstream {@code PlutusLedgerApi.V{1,2}.EvaluationContext}'s {@code toSemVar}): {@code pv <
+   * changPV(9) → A}; {@code changPV ≤ pv < vanRossemPV(11) → B}; {@code pv ≥ vanRossemPV → D}.
+   * PlutusV3 always uses variant E (the conformance / default oracle shape). The variants differ
+   * only in a handful of cost-function {@code type} tags (e.g. {@code multiplyInteger},
+   * {@code verifyEd25519Signature} between A and B; the legacy integer-division builtins
+   * {@code divideInteger}/{@code modInteger}/{@code remainderInteger} between B and D) — the
+   * <em>leaf names</em>, hence the on-chain wire order, are identical, so the same flat vector folds
+   * onto any of them and only the applied cost <em>function</em> changes.
+   */
+  public enum CostModelTemplate {
+    /** Pre-Chang (PV&lt;9): PlutusV1 (Alonzo+) / PlutusV2 (Babbage+) original shape. */
+    VARIANT_A("/cost-model/builtinCostModelA.json", "/cost-model/cekMachineCostsA.json"),
+    /** Chang→vanRossem (9≤PV&lt;11): the PlutusV1/V2 shape on Conway PV9/PV10. */
+    VARIANT_B("/cost-model/builtinCostModelB.json", "/cost-model/cekMachineCostsE.json"),
+    /** vanRossem+ (PV≥11): the PlutusV1/V2 shape on Conway PV11. */
+    VARIANT_D("/cost-model/builtinCostModelD.json", "/cost-model/cekMachineCostsE.json"),
+    /** PlutusV3 (always): the variant-E shape — bijection with the V3 ParamName order. */
+    VARIANT_E("/cost-model/builtinCostModelE.json", "/cost-model/cekMachineCostsE.json");
+
+    private final String builtinsResource;
+    private final String machineResource;
+
+    CostModelTemplate(String builtinsResource, String machineResource) {
+      this.builtinsResource = builtinsResource;
+      this.machineResource = machineResource;
+    }
+
+    /**
+     * The builtin-semantics-variant template a {@code language} script uses at protocol-major
+     * version {@code protocolMajor} — mirrors upstream {@code toSemVar}. PlutusV3 is variant E
+     * regardless; V1/V2 step A→B→D at the Chang (9) and vanRossem (11) boundaries.
+     */
+    public static CostModelTemplate forLanguageAndProtocol(
+        CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
+      if (language == CostModelParamOrder.PlutusLanguage.PLUTUS_V3) {
+        return VARIANT_E; // V3's ParamName order is a total bijection with variant E.
+      }
+      // V1/V2: upstream PlutusLedgerApi.V{1,2}.EvaluationContext toSemVar.
+      if (protocolMajor < CHANG_PV) {
+        return VARIANT_A;
+      }
+      if (protocolMajor < VAN_ROSSEM_PV) {
+        return VARIANT_B;
+      }
+      return VARIANT_D;
+    }
+  }
+
+  /** Chang HF major protocol version (Conway / PlutusV3 activation) — upstream {@code changPV}. */
+  public static final int CHANG_PV = 9;
+
+  /** vanRossem HF major protocol version (intra-Conway) — upstream {@code vanRossemPV}. */
+  public static final int VAN_ROSSEM_PV = 11;
+
+  /**
    * The two reconstructed cost-model halves: the CEK machine step costs and the per-builtin cost
    * functions. Together they are everything {@link CostModel} needs to charge an evaluation; A4
    * wires them into the CEK machine in place of the static variant-E defaults.
@@ -83,7 +145,22 @@ public final class CostModelFromFlat {
    * @return the reconstructed CEK machine costs + per-builtin cost functions
    */
   public static CostModelParts fromFlatList(PlutusLanguage language, long[] flatValues) {
-    NestedModel nested = reconstructNested(language, flatValues);
+    // The variant-E default (PlutusV3 shape) — byte-identical to bean's pre-G4 behaviour, so
+    // conformance + the V3 deployed path are unchanged. Callers that know the protocol-major
+    // version (the consensus-correct V1/V2 path) use the overload below.
+    return fromFlatList(language, flatValues, CostModelTemplate.VARIANT_E);
+  }
+
+  /**
+   * Build a cost model from an on-chain flat vector, folding it onto the explicit {@code template}
+   * shape (G4). For PlutusV1/V2 the structural shape is protocol-version dependent (variant A/B/D);
+   * the caller selects the template via {@link CostModelTemplate#forLanguageAndProtocol}. The flat
+   * vector supplies only coefficients — the {@code type} tags + leaf structure are the template's —
+   * so the same vector folds correctly onto whichever variant the deployed protocol version uses.
+   */
+  public static CostModelParts fromFlatList(
+      PlutusLanguage language, long[] flatValues, CostModelTemplate template) {
+    NestedModel nested = reconstructNested(language, flatValues, template);
     // Reuse the proven parse path — feed the reconstructed nested objects through the same
     // load/fromJson code the vendored JSON goes through, so there is no second cost-shape encoder.
     return new CostModelParts(
@@ -100,19 +177,35 @@ public final class CostModelFromFlat {
    */
   record NestedModel(Map<String, Object> machine, Map<String, Object> builtins) {}
 
-  /** Rebuild the nested {@code cekMachineCosts} + per-builtin objects from a flat vector. */
+  /**
+   * Rebuild the nested {@code cekMachineCosts} + per-builtin objects from a flat vector, using the
+   * variant-E (PlutusV3) shape — the default that preserves bean's pre-G4 behaviour.
+   */
   static NestedModel reconstructNested(PlutusLanguage language, long[] flatValues) {
+    return reconstructNested(language, flatValues, CostModelTemplate.VARIANT_E);
+  }
+
+  /**
+   * Rebuild the nested cost-model objects from a flat vector, folding onto {@code template}'s shape.
+   *
+   * <p>The {@code template} JSON supplies the structural shapes (the {@code type} tags + leaf
+   * structure); the flat vector supplies the coefficients. For PlutusV3 the variant-E leaves form a
+   * total bijection with the V3 ParamName order (byte-exact, asserted by {@code
+   * CostModelFromFlatTest}). For PlutusV1/V2 the A/B/D templates have the legacy integer-division
+   * shape whose leaf names exactly match the V1/V2 ParamName order (verified: 0 missing / 0 surplus
+   * builtin leaves) — so the deployed V1/V2 vector folds on with <em>no maxBound padding</em> for
+   * any cost-bearing leaf (the G4 fix; the variant-E template lacked those 10 division leaves and
+   * padded them with {@code maxBound} → a false "budget exhausted").
+   */
+  static NestedModel reconstructNested(
+      PlutusLanguage language, long[] flatValues, CostModelTemplate template) {
     long[] values = flatValues.clone(); // never trust a caller-owned array (rule: defensive copy)
     Map<String, Long> byName = tagWithParamNames(language, values);
 
-    // The vendored variant-E JSON supplies the structural shapes (the `type` tags) for the PV11
-    // PlutusV3 model. V1/V2 reuse the same template; their 10 legacy integer-division leaves lack a
-    // variant-E counterpart (see cost-model-param-order.md), so those on-chain values go unused —
-    // byte-exactness is asserted only for V3, a total bijection with the variant-E leaves.
     Map<String, Object> machineTemplate =
-        MiniJson.parseObject(readResource("/cost-model/cekMachineCostsE.json"));
+        MiniJson.parseObject(readResource(template.machineResource));
     Map<String, Object> builtinsTemplate =
-        MiniJson.parseObject(readResource("/cost-model/builtinCostModelE.json"));
+        MiniJson.parseObject(readResource(template.builtinsResource));
 
     return new NestedModel(
         fillMachine(machineTemplate, byName), fillBuiltins(builtinsTemplate, byName));
@@ -131,11 +224,24 @@ public final class CostModelFromFlat {
    * @return a vector of length {@code CostModelParamOrder.count(language)}
    */
   public static long[] flattenVariantE(PlutusLanguage language) {
+    return flatten(language, CostModelTemplate.VARIANT_E);
+  }
+
+  /**
+   * Flatten a {@code template}'s leaves into a vector in {@code language}'s canonical order — the
+   * inverse of {@link #fromFlatList}. The round-trip cross-check's witness for every (language,
+   * template) pair whose param-order leaf names are a bijection with the template's leaves: {@code
+   * fromFlatList(L, flatten(L, t), t)} must rebuild {@code t} byte-exactly. For the V1/V2 A/B/D
+   * templates this bijection holds (0 missing / 0 surplus builtin leaves), so no leaf is lost to
+   * {@link #MAX_BOUND}.
+   *
+   * @return a vector of length {@code CostModelParamOrder.count(language)}
+   */
+  public static long[] flatten(PlutusLanguage language, CostModelTemplate template) {
     Map<String, Long> leafValues = new LinkedHashMap<>();
-    collectMachineLeaves(
-        MiniJson.parseObject(readResource("/cost-model/cekMachineCostsE.json")), leafValues);
+    collectMachineLeaves(MiniJson.parseObject(readResource(template.machineResource)), leafValues);
     collectBuiltinLeaves(
-        MiniJson.parseObject(readResource("/cost-model/builtinCostModelE.json")), leafValues);
+        MiniJson.parseObject(readResource(template.builtinsResource)), leafValues);
 
     List<String> names = CostModelParamOrder.names(language);
     long[] out = new long[names.size()];

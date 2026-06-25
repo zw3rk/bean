@@ -50,6 +50,14 @@ interface CostingFun {
             }
             case "linear_in_x" -> linear(args, 0);
             case "linear_in_y" -> linear(args, 1);
+            // linear_in_y2: linear in arg index 1 (y), identical arithmetic to linear_in_y. The JSON
+            // carries an extra `minimum` field (the legacy subtracted_sizes leaf the PlutusV1/V2
+            // ParamName order keeps) which upstream PARSES BUT IGNORES — `ModelTwoArgumentsLinearInY2
+            // (ModelSubtractedSizes intercept slope _)` runs `scaleLinearly intercept slope costs2`
+            // (Core.hs @252301c; metatheory `convertRawModel (LinearInY2 (mkLF intercept slope) _) =
+            // linearCostIn 1 intercept slope`). The vanRossem-era (PV11/variant-D) V1/V2 cost shape
+            // for modInteger/remainderInteger memory.
+            case "linear_in_y2" -> linear(args, 1);
             case "linear_in_z" -> linear(args, 2);
             case "linear_in_u" -> linear(args, 3);
             case "quadratic_in_x" -> quadratic(args, 0);

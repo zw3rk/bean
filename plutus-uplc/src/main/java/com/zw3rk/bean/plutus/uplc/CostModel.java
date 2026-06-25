@@ -152,6 +152,22 @@ public final class CostModel {
   }
 
   /**
+   * As {@link #fromFlatList(CostModelParamOrder.PlutusLanguage, long[])}, but folding the flat
+   * vector onto an explicit structural {@code template} (G4). PlutusV1/V2's cost-function shape is
+   * protocol-version dependent (variant A/B/D — see {@link CostModelFromFlat.CostModelTemplate});
+   * the caller selects it with {@link CostModelFromFlat.CostModelTemplate#forLanguageAndProtocol}.
+   * The flat vector carries only coefficients, so the same vector reconstructs correctly under
+   * whichever variant the deployed protocol version dictates — with no {@code maxBound} padding of
+   * the legacy integer-division leaves that the variant-E template lacked.
+   */
+  public static CostModelFromFlat.CostModelParts fromFlatList(
+      CostModelParamOrder.PlutusLanguage language,
+      long[] flatValues,
+      CostModelFromFlat.CostModelTemplate template) {
+    return CostModelFromFlat.fromFlatList(language, flatValues, template);
+  }
+
+  /**
    * Add {@code delta} to the running budget; in restricting mode, abort if either CPU or memory now
    * exceeds the ceiling (the node fails on either).
    */

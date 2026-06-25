@@ -154,18 +154,74 @@ final class CostModelFromFlatTest {
         "surplus values beyond the V3 order leaked into the model");
   }
 
-  // ── 3. V1/V2 build without error (legacy-division leaves not byte-exact) ────
+  // ── 3. V1/V2 build without error (variant-E template: legacy-division leaves NOT byte-exact) ─
 
   @Test
   void v1AndV2BuildWithoutError() {
-    // V1/V2 use the legacy integer-division *shape*; their 10 division leaves have no variant-E
-    // counterpart (documented), so we only assert they BUILD — not that they equal variant-E.
+    // Under the variant-E template, V1/V2's 10 legacy integer-division leaves have no counterpart
+    // (they were removed in V3), so we only assert the model BUILDS — not that it is byte-exact.
+    // The G4 byte-exact path uses the A/B/D templates instead (below).
     for (PlutusLanguage l : List.of(PlutusLanguage.PLUTUS_V1, PlutusLanguage.PLUTUS_V2)) {
       long[] vec = CostModelFromFlat.flattenVariantE(l);
       assertEquals(CostModelParamOrder.count(l), vec.length, l + " vector length");
       CostModelParts parts = assertDoesNotThrow(() -> CostModel.fromFlatList(l, vec), l + " build");
       assertNotNull(parts.machine(), l + " machine");
       assertNotNull(parts.builtins(), l + " builtins");
+    }
+  }
+
+  // ── 3b. V1/V2 byte-exact round-trip onto the A/B/D templates (the G4 gate) ──
+
+  @Test
+  void v1AndV2RoundTripRebuildEachVariantByteExact() {
+    // The G4 correctness gate: the V1/V2 ParamName order is a bijection with each of the variant
+    // A/B/D builtin templates' leaves (verified upstream: 0 missing / 0 surplus). So flattening a
+    // variant template into a V1/V2-ordered vector and rebuilding from it — onto the SAME template —
+    // must reproduce that template byte-exactly, with NO maxBound padding for any cost-bearing leaf.
+    // This is what makes the deployed V1/V2 cost model byte-exact (unlike the variant-E fallback,
+    // which padded the 10 legacy integer-division leaves with maxBound → false "budget exhausted").
+    for (PlutusLanguage l : List.of(PlutusLanguage.PLUTUS_V1, PlutusLanguage.PLUTUS_V2)) {
+      for (CostModelFromFlat.CostModelTemplate t :
+          List.of(
+              CostModelFromFlat.CostModelTemplate.VARIANT_A,
+              CostModelFromFlat.CostModelTemplate.VARIANT_B,
+              CostModelFromFlat.CostModelTemplate.VARIANT_D)) {
+        long[] vec = CostModelFromFlat.flatten(l, t);
+        assertEquals(CostModelParamOrder.count(l), vec.length, l + "/" + t + " vector length");
+
+        CostModelFromFlat.NestedModel rebuilt = CostModelFromFlat.reconstructNested(l, vec, t);
+        Map<String, Object> builtinsTemplate =
+            normalizeNumbers(MiniJson.parseObject(read(templateBuiltinsResource(t))));
+        assertEquals(
+            builtinsTemplate,
+            normalizeNumbers(rebuilt.builtins()),
+            () -> l + " rebuilt builtin model diverges from " + t + " template");
+
+        // No cost-bearing leaf may be maxBound — the bug the variant-E fallback exhibited.
+        assertNoMaxBound(rebuilt.builtins(), l + "/" + t);
+      }
+    }
+  }
+
+  /** The resource each template's builtin shape is vendored from — for the byte-exact comparison. */
+  private static String templateBuiltinsResource(CostModelFromFlat.CostModelTemplate t) {
+    return switch (t) {
+      case VARIANT_A -> "/cost-model/builtinCostModelA.json";
+      case VARIANT_B -> "/cost-model/builtinCostModelB.json";
+      case VARIANT_D -> "/cost-model/builtinCostModelD.json";
+      case VARIANT_E -> "/cost-model/builtinCostModelE.json";
+    };
+  }
+
+  /** Recursively assert no leaf in a reconstructed builtin model is {@code Long.MAX_VALUE}. */
+  private static void assertNoMaxBound(Object node, String where) {
+    if (node instanceof Map<?, ?> m) {
+      for (var e : m.entrySet()) {
+        assertNoMaxBound(e.getValue(), where + "." + e.getKey());
+      }
+    } else if (node instanceof Number n) {
+      org.junit.jupiter.api.Assertions.assertNotEquals(
+          CostModelFromFlat.MAX_BOUND, n.longValue(), () -> "maxBound leaf at " + where);
     }
   }
 
