@@ -1,0 +1,125 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.dijkstra;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.conway.Credential;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * The decoded Dijkstra {@code required_top_level_guards} (sub_transaction_body key 24) — a {@code
+ * sub_transaction_body}-only field naming the top-level guard credentials this sub-transaction
+ * requires, each with the {@code plutus_data} datum its (Plutus) guard consumes. Per the pinned CDDL
+ * (@ {@link PinnedCddl#COMMIT}):
+ *
+ * <pre>
+ *   required_top_level_guards = {+ credential =&gt; plutus_data/ nil}
+ *   credential                = [0, addr_keyhash] / [1, script_hash]
+ * </pre>
+ *
+ * <p>This record preserves wire order in a list of {@link Entry}; each entry's datum is the raw
+ * {@code plutus_data} CBOR, or {@link Optional#empty()} when the wire carries {@code nil}.
+ *
+ * <h2>Phase-1 datum-consistency — {@code validateGuardDatums} (cardano-ledger Dijkstra
+ * {@code Rules/SubUtxow.hs} @ {@link PinnedCddl#COMMIT})</h2>
+ *
+ * {@code validateGuardDatums} (failure {@code SubMalformedGuardDatums}) is a pure phase-1 structural
+ * check on this map: a <em>key-hash</em> credential or a <em>native-script</em> credential must
+ * carry <b>no</b> datum ({@code SNothing}); a <em>Plutus-script</em> credential must carry a datum
+ * ({@code SJust}). Distinguishing native-script from Plutus-script needs the provided-scripts map,
+ * which a guarding-script (Plutus) sub-transaction supplies and which bean <em>defers</em>
+ * (recognise → guarding redeemer / Plutus). The one branch bean can decide with no state is the
+ * <b>key-hash</b> credential: its datum must be nil. {@link #malformedKeyHashGuardDatums()} surfaces
+ * the key-hash credentials that violate it (a non-nil datum), so {@link DijkstraLedgerValidator}
+ * raises the {@code SubMalformedGuardDatums} subset bean can enforce; the script-credential branch
+ * (native-vs-Plutus) remains deferred with the rest of the Plutus guard path.
+ */
+public record RequiredTopLevelGuards(List<Entry> entries) {
+
+  /** One {@code credential =&gt; plutus_data/nil} entry; {@code datum} empty when the wire is nil. */
+  public record Entry(Credential credential, Optional<byte[]> datum) {
+
+    /** Defensive copy of the raw datum CBOR. */
+    public Entry {
+      datum = datum.map(byte[]::clone);
+    }
+  }
+
+  /** Defensive copy so the entry list cannot be mutated after construction. */
+  public RequiredTopLevelGuards {
+    entries = List.copyOf(entries);
+  }
+
+  /**
+   * The key-hash guard credentials carrying a (forbidden) non-nil datum — the {@code
+   * SubMalformedGuardDatums} offenders bean can decide with no external state. A key-hash credential
+   * must have a nil datum (it is not a Plutus script, so it consumes no datum). Empty when every
+   * key-hash entry is well-formed.
+   */
+  public List<Credential> malformedKeyHashGuardDatums() {
+    List<Credential> bad = new ArrayList<>();
+    for (Entry e : entries) {
+      if (!e.credential().isScript() && e.datum().isPresent()) {
+        bad.add(e.credential());
+      }
+    }
+    return bad;
+  }
+
+  /**
+   * Decode the raw {@code required_top_level_guards} value CBOR (the bytes {@link
+   * DijkstraTransaction#requiredTopLevelGuards()} preserves) into the typed form. The value is a
+   * non-empty map from a {@code credential} ({@code [type, hash]}) to {@code plutus_data} or {@code
+   * nil}. An empty map is rejected (the CDDL {@code {+ ...}}).
+   */
+  public static RequiredTopLevelGuards decode(byte[] rawGuards) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawGuards));
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    List<Entry> entries = new ArrayList<>();
+    long i = 0;
+    while (indef ? !r.tryReadBreak() : i < n) {
+      i++;
+      Credential credential = decodeCredential(r);
+      Optional<byte[]> datum;
+      if (r.peekMajorType() == 7) {
+        r.readNull(); // plutus_data = nil
+        datum = Optional.empty();
+      } else {
+        datum = Optional.of(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+      entries.add(new Entry(credential, datum));
+    }
+    if (entries.isEmpty()) {
+      throw new IllegalStateException(
+          "required_top_level_guards (body key 24) must be a non-empty map");
+    }
+    return new RequiredTopLevelGuards(entries);
+  }
+
+  /** credential = [0, addr_keyhash] / [1, script_hash]. */
+  private static Credential decodeCredential(CborReader r) {
+    r.readArrayHeader(); // [type, hash]
+    long type = r.readUInt();
+    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return new Credential(type == 1, hash);
+  }
+}
