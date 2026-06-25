@@ -16,7 +16,7 @@ declare -A RANK=(
   [testkit]=1 [crypto-ffi-sodium]=1 [network-mux]=1 [ledger-api]=1
   [network-protocols]=2 [plutus-uplc]=2
   [ledger-byron]=3 [ledger-conway]=3
-  [storage]=4 [bean-wallet]=4
+  [storage]=4 [bean-wallet]=4 [ledger-dijkstra]=4
   [consensus]=5
   [node-app]=6
   [bean-index]=6
