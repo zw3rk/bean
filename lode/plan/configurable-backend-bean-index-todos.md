@@ -10,6 +10,10 @@ Date: 2026-06-25
 Detailed remaining-work plan:
 [`configurable-backend-bean-index-remaining.md`](configurable-backend-bean-index-remaining.md).
 
+Scope note: the original backend plan explicitly keeps RocksDB out of this LSM rollout.
+Workstream 3 is therefore tracked as a follow-on backend-ready implementation queue, not as a
+prerequisite for switching `bean-index` from snapshot runtime paths to the configurable LSM backend.
+
 ## In Progress
 
 - [x] Refactor `bean-index` around a shared runtime with backend selection.
@@ -74,6 +78,12 @@ Detailed remaining-work plan:
 - [x] Add runtime test that LSM backend opens with a complete listed projection bundle.
 - [x] Add runtime test that loaded projections subscribe to live follow.
 - [x] Add rollback test that restored projections apply a live block and roll back to base snapshot state.
+- [ ] Create or identify a small ImmutableDB fixture suitable for exercising `--backend=lsm --build`.
+- [ ] Run `bean-index --backend=lsm --build --lsm-dir=<tmp> --immutabledb=<fixture> --network=<net>` against the fixture.
+- [ ] Inspect the generated `<lsm-dir>/bean-index-lsm.properties` manifest for backend schema, network, tip, and projection entries.
+- [ ] Inspect the generated `<lsm-dir>/projections/bean-index-projections.properties` manifest for all projection hashes and matching tips.
+- [ ] Decode or open each generated projection bundle file and confirm it is non-empty and versioned.
+- [ ] Add an automated regression test or documented fixture smoke test proving build mode writes index and projections at one tip.
 - [ ] Verify `--backend=lsm --build` writes a complete projection bundle and manifest at one tip.
 - [x] Verify `--backend=lsm` fails before serving when projection bundle is absent or inconsistent.
 
@@ -114,13 +124,27 @@ Detailed remaining-work plan:
 
 ## Workstream 3: RocksDB Backend
 
+Planning and dependency gate:
+
 - [ ] Confirm RocksDB JNI dependency policy for this repository.
+- [ ] Check whether existing dependency governance allows GPL-compatible native RocksDB artifacts.
+- [ ] Check Gradle dependency locking or version catalog impact for adding RocksDB JNI.
 - [ ] Decide how RocksDB native artifacts are packaged in development and distribution bundles.
+- [ ] Decide whether RocksDB is distributed through the application bundle, Nix package inputs, or both.
+- [ ] Verify Linux and Darwin native library availability for supported development machines.
 - [ ] Update native-access governance checks if RocksDB JNI requires native access.
+
+Backend shape and CLI gate:
+
+- [ ] Write an ADR or lode note confirming RocksDB is a follow-on backend enabled by the storage SPI.
+- [ ] Define production-readiness criteria for removing the experimental RocksDB gate.
 - [ ] Add `RocksDbIndex implements LiveIndex`.
 - [ ] Add `RocksDbBackendFactory implements BackendFactory`.
 - [ ] Add CLI selection for `--backend=rocksdb --rocksdb-dir=<dir>`.
 - [ ] Require `--experimental-rocksdb` until production soak is complete.
+
+Physical schema:
+
 - [ ] Define RocksDB column family for matches.
 - [ ] Define RocksDB column family for `spentAt`.
 - [ ] Define RocksDB column families for secondary indexes.
@@ -128,35 +152,63 @@ Detailed remaining-work plan:
 - [ ] Define RocksDB column families for asset supply and first mint.
 - [ ] Define RocksDB column family for rollback journal.
 - [ ] Define RocksDB column family or manifest file for tip/backend metadata.
+
+Write path:
+
+- [ ] Map every `IndexMutation` variant to one RocksDB `WriteBatch` operation group.
 - [ ] Implement RocksDB mutation applier using `WriteBatch`.
+- [ ] Record per-block inverse operations before applying each block.
 - [ ] Implement RocksDB rollback journal inverse-op storage per block.
 - [ ] Enforce bounded rollback depth in RocksDB backend.
 - [ ] Fail closed on RocksDB rollback below retained window.
+
+Open and recovery path:
+
 - [ ] Implement RocksDB reopen/open-existing path.
 - [ ] Add corrupt/missing manifest checks for RocksDB backend.
+- [ ] Add tip consistency checks between manifest, journal, and query column families.
+
+Tests and docs:
+
 - [ ] Add runtime factory selection test for RocksDB with ephemeral ports.
 - [ ] Add query surface parity tests against `InMemoryIndex`.
 - [ ] Add rollback parity tests against `InMemoryIndex`.
 - [ ] Add restart test proving RocksDB preserves tip and query state.
+- [ ] Add negative test for missing `--experimental-rocksdb`.
+- [ ] Add negative test for rollback below RocksDB retained window.
 - [ ] Update operational docs for RocksDB backend.
 - [ ] Update distribution packaging if RocksDB native libraries are bundled.
 - [ ] Verify snapshot and LSM CLI behavior does not regress.
 
 ## Workstream 4: Deployment Module Update
 
+- [x] Search this checkout for `modules/bean-index.nix`.
+- [x] Confirm no local `modules/bean-index.nix` or `bean-index.nix` deployment module is present in this repository.
 - [ ] Locate the deployment repository that owns `modules/bean-index.nix`.
 - [ ] Check `zw3rk/infra` for the deployment repository copy of `modules/bean-index.nix`.
+
+Module options:
+
 - [ ] Add module option for backend selection.
 - [ ] Add module option for LSM directory.
 - [ ] Add module option for snapshot directory.
 - [ ] Add module option for ImmutableDB directory.
 - [ ] Add module option for missing-projection development bypass.
+
+Defaults:
+
 - [ ] Set default `BEAN_BACKEND=lsm`.
 - [ ] Set default `BEAN_LSM_DIR=/srv/bean-index/lsm/$BEAN_NET/current`.
 - [ ] Set default `BEAN_IMMUTABLEDB=/srv/bean-index/fg/$BEAN_NET-fg.db`.
+
+Command generation:
+
 - [ ] Generate runtime command with `--backend="$BEAN_BACKEND"`.
 - [ ] Generate LSM runtime flags `--lsm-dir` and `--immutabledb`.
 - [ ] Generate snapshot rollback flags `--backend=snapshot --snapshot="$BEAN_SNAPSHOT_DIR"`.
+
+Compatibility and safety:
+
 - [ ] Preserve existing public ports.
 - [ ] Preserve existing public domains.
 - [ ] Preserve existing service user and permissions.
@@ -167,19 +219,36 @@ Detailed remaining-work plan:
 - [ ] Add service pre-start validation for ImmutableDB when configured.
 - [ ] Reject `--allow-missing-projections` unless an explicit development flag is set.
 - [ ] Ensure build jobs publish LSM generations through atomic `current` symlink update.
+
+Docs and module tests:
+
 - [ ] Document snapshot rollback procedure.
 - [ ] Add Nix eval checks for preview, preprod, and mainnet.
 - [ ] Add generated-command test for LSM mode.
 - [ ] Add generated-command test for snapshot rollback mode.
+
+Deployment verification:
+
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 
 ## Workstream 5: Preview Smoke And Cutover
 
+Generation:
+
 - [ ] Build a complete preview LSM generation.
 - [ ] Confirm preview LSM generation includes a projection bundle.
+- [ ] Record preview LSM manifest tip and projection manifest hashes before runtime start.
+
+Side-by-side runtime:
+
 - [ ] Start LSM runtime on alternate local ports.
 - [ ] Start or keep snapshot runtime on comparison ports.
+- [ ] Capture exact LSM runtime command and environment variables.
+- [ ] Capture exact snapshot comparison command and environment variables.
+
+Route smoke:
+
 - [ ] Capture `GET /health` output from LSM runtime.
 - [ ] Capture `GET /matches` output from LSM runtime.
 - [ ] Capture `GET /rich/cnt/tokens?limit=0` output from LSM runtime.
@@ -191,14 +260,24 @@ Detailed remaining-work plan:
 - [ ] Compare selected route counts where they are expected to match.
 - [ ] Verify LSM tip is at or newer than the base LSM tip.
 - [ ] Verify DEX routes are available and not disabled or 404.
+
+Restart:
+
 - [ ] Restart LSM runtime.
 - [ ] Repeat smoke checks after restart.
+- [ ] Confirm restart reuses the same LSM manifest and projection bundle without rebuild.
+
+Live follow and rollback:
+
 - [ ] Exercise live follow for at least one block.
 - [ ] Verify a followed block advances the served tip.
 - [ ] Verify a followed block is available through volatile block store reads.
 - [ ] Exercise rollback inside the live window if a safe synthetic or observed rollback path is available.
 - [ ] Verify rollback reverts live overlay state.
 - [ ] Verify rollback reverts projection state.
+
+Cutover:
+
 - [ ] Switch preview public service to LSM.
 - [ ] Keep snapshot service and data intact after cutover.
 - [ ] Repeat restart, live-follow, and rollback-window checks after cutover.
