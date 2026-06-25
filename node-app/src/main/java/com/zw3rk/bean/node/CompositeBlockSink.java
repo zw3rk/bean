@@ -60,4 +60,20 @@ public final class CompositeBlockSink implements BlockSink {
     }
     return Optional.ofNullable(earliest);
   }
+
+  /**
+   * Fan the realign out to every sink, so each one ahead of {@code resumePoint} rewinds and the
+   * re-followed window is re-applied to all of them (#74). Returns {@code true} if <em>any</em>
+   * sink had to rewind (was ahead of the durable chain-store tip) — so the follow loop logs that a
+   * gapped view was healed. Evaluated for every sink (no short-circuit), so a single rewinding sink
+   * does not mask the others' realign.
+   */
+  @Override
+  public boolean realignTo(LedgerPoint resumePoint) {
+    boolean rewound = false;
+    for (BlockSink s : sinks) {
+      rewound |= s.realignTo(resumePoint);
+    }
+    return rewound;
+  }
 }

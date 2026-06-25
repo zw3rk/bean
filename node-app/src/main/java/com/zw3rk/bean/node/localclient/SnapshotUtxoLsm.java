@@ -384,6 +384,48 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     return currentPoint;
   }
 
+  /**
+   * Rewind the overlay's <b>applied point</b> back to {@code resumePoint} so a re-followed window
+   * is actually re-applied rather than silently skipped (#74). On a restart the durable chain-store
+   * tip can lag the overlay's persisted point — the volatile (&lt;k) blocks above the chain store's
+   * tip were lost while the overlay checkpoint ran ahead. {@link
+   * com.zw3rk.bean.node.NodeFollower} then correctly re-follows from the EARLIER (by slot)
+   * point, but {@link #apply}'s idempotency guard would skip every block whose slot is ≤ the
+   * overlay's (ahead) {@link #currentPoint} — so the outputs created in that window are never
+   * re-added (a real 10,000-ADA funding UTxO went missing from {@code query utxo} this way,
+   * root-caused live on magic-164, 2026-06-25).
+   *
+   * <p>Realigning drops the volatile layers above {@code resumePoint} ({@link
+   * LedgerHandle#truncateTo}, a chain walk — no value-undo) and resets {@link #currentPoint} to it,
+   * so re-applying the window's blocks is not skipped. The durable settled runs are left untouched:
+   * re-applying a window block re-{@code put}s its creates and re-tombstones its spends, both
+   * idempotent in the LSM, so the runs converge to the same state. <b>This only ever moves the
+   * applied point BACKWARD</b> — realigning to a point at or above the current tip is a no-op (it
+   * must never advance forward, which would re-open the very gap it closes).
+   *
+   * @return {@code true} if the overlay had to rewind (it was ahead of {@code resumePoint}), so the
+   *     caller can log that a gapped overlay was healed; {@code false} when nothing changed.
+   */
+  @Override
+  public synchronized boolean realignTo(LedgerPoint resumePoint) {
+    LedgerPoint at = currentPoint;
+    if (resumePoint == null || at == null || resumePoint.slot() >= at.slot()) {
+      return false; // never advance forward — only rewind a point that raced ahead
+    }
+    head = head.truncateTo(resumePoint.slot()); // drop the volatile layers above the resume point
+    while (!volatilePoints.isEmpty() && volatilePoints.peekLast().slot() > resumePoint.slot()) {
+      volatilePoints.removeLast();
+    }
+    currentPoint = resumePoint;
+    // The settled point cannot exceed the live point any more than it did; if it raced ahead of the
+    // resume point too (it was folded+flushed past the chain store's durable tip), pull it back so
+    // the next flush re-folds from the resume point rather than believing it is already settled.
+    if (settledPoint != null && settledPoint.slot() > resumePoint.slot()) {
+      settledPoint = resumePoint;
+    }
+    return true;
+  }
+
   /** The durable resume point — the highest block flushed into the overlay's runs (or the base). */
   public LedgerPoint resumePoint() {
     return settledPoint;

@@ -43,4 +43,18 @@ public interface BlockSink {
   default Optional<LedgerPoint> appliedPoint() {
     return Optional.empty();
   }
+
+  /**
+   * Rewind this sink's applied point back to {@code resumePoint} so a re-followed window is
+   * actually re-applied rather than silently skipped (#74). The follow loop calls this on resume
+   * <b>only</b> when the sink's applied point is ahead of the durable chain-store tip — the
+   * cross-restart invariant violation where the overlay checkpoint raced ahead while the chain
+   * store's volatile (&lt;k) blocks were lost. Implementations must move the point only
+   * <em>backward</em> (never forward) and must keep re-application idempotent. Returns {@code true}
+   * if a rewind happened (so the loop can log that a gapped view was healed); the default no-op
+   * sink returns {@code false}.
+   */
+  default boolean realignTo(LedgerPoint resumePoint) {
+    return false;
+  }
 }
