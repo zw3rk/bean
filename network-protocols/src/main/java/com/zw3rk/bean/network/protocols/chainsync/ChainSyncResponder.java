@@ -39,8 +39,8 @@ import java.util.Optional;
  * serves the header bytes directly (CBOR-in-CBOR wrapping handled by the codec), N2C wraps the
  * whole block in CBOR-in-CBOR. Both wait for the chain to grow <b>event-driven</b> via {@link
  * ChainReader#awaitNextHeader} (no polling); previously the N2C server re-implemented a 50ms poll
- * (the S18 TODO). Run {@link #run} on its own (virtual) thread; it returns when the peer says it is
- * done or the channel closes.
+ * (the old S18 item). Run {@link #run} on its own (virtual) thread; it returns when the peer says
+ * it is done or the channel closes.
  */
 public final class ChainSyncResponder {
 
