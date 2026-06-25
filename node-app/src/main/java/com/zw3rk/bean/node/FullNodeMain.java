@@ -430,6 +430,9 @@ public final class FullNodeMain {
     // re-following from the snapshot. Serve query tip from the followed chain; with a snapshot, its
     // real pparams + (kept-current) UTxO.
     final LiveUtxo snapshotUtxo;
+    // Whether the durable LSM overlay runs were reopened from a prior run's checkpoint (vs created
+    // fresh). Drives the snapshot-less stale-overlay reset below. False when there is no overlay.
+    boolean overlayResumed = false;
     if (rawUtxo == null) {
       snapshotUtxo = null;
     } else {
@@ -439,14 +442,21 @@ public final class FullNodeMain {
       // when a prior run left its checkpoint (the point file), else start it fresh over the base.
       Path overlayDir = dbDir.resolve("utxo-overlay-lsm");
       Path lsmPointFile = dbDir.resolve("utxo-overlay-lsm-point");
+      // Reopen the durable overlay runs when a prior run left its checkpoint (the point file). This
+      // flag — distinct from the (post-load) currentPoint — is what tells the resume reconciliation
+      // below that pre-existing durable runs are in play: a from-genesis "resume @0" over stale
+      // runs
+      // must reset them, not re-follow on top (see the snapshot-less reset branch).
+      overlayResumed = Files.isRegularFile(lsmPointFile);
       LsmUtxoStore lsmOverlay =
-          Files.isRegularFile(lsmPointFile)
+          overlayResumed
               ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
               : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
       // The LSM base point is the snapshot's base, or genesis (origin) for a snapshot-less net so
       // the overlay tracks from slot 0. (basePoint stays null without a snapshot — the
       // snapshot-only
-      // resume/rebuild branches below are guarded on basePoint != null and correctly skip genesis.)
+      // resume/rebuild branch below is guarded on basePoint != null; the from-genesis case has its
+      // own reset branch.)
       LedgerPoint lsmBase = tablesFile != null ? basePoint : GENESIS_POINT;
       snapshotUtxo =
           new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
@@ -588,6 +598,32 @@ public final class FullNodeMain {
                 basePoint.slot());
           }
         }
+      }
+    }
+
+    // Snapshot-less (from-genesis) net (e.g. magic-164): there is no snapshot base to rebuild over,
+    // so the analogous reset returns the overlay to GENESIS and the follow re-advances it from slot
+    // 0. We MUST do this whenever the reopened durable runs cannot be reconciled with the chain
+    // store — otherwise the follow re-runs from genesis ON TOP of stale durable runs left ahead by
+    // realign churn (#74 rewinds only the in-memory currentPoint; the flushed runs stay at their
+    // highest-flushed slot holding ~1.96M Present entries the re-followed chain never creates).
+    // That
+    // was THE cause of magic-164 `query utxo` serving a mostly-off-chain UTxO set after a restart.
+    // The reconcilability rule is the pure GenesisOverlayResume decision (unit-tested in
+    // isolation).
+    // (A never-flushed fresh overlay never enters this branch — overlayResumed is false.)
+    if (snapshotUtxo != null && basePoint == null && overlayResumed) {
+      LedgerPoint resume = snapshotUtxo.currentPoint();
+      Optional<LedgerPoint> tip = chainDb.tip().map(b -> new LedgerPoint(b.slotNo(), b.hash()));
+      if (GenesisOverlayResume.mustResetToGenesis(Optional.ofNullable(resume), tip)) {
+        System.err.printf(
+            "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) is inconsistent"
+                + " with the chain store (%s); resetting the overlay to genesis so it rebuilds"
+                + " cleanly from slot 0 (avoids serving a stale, off-chain UTxO set — magic-164"
+                + " 2026-06-25)%n",
+            resume == null ? -1 : resume.slot(),
+            tip.map(t -> "tip slot " + t.slot()).orElse("empty"));
+        snapshotUtxo.reset(GENESIS_POINT);
       }
     }
 
