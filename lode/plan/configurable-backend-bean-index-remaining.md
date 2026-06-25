@@ -273,6 +273,8 @@ Operator harness:
   live-follow tip advancement, rollback evidence templates, and generated public-route Caddy smoke
   commands. Its `validate-evidence` subcommand maps the captured artifacts back to the remaining
   todo items and fails closed when required evidence is missing, contradictory, or still template-only.
+  Its `public-baseline`/`public-after` commands compare public route status, shape, and counts across
+  cutover, and `write-lode-report` writes an OKF report only after validation passes.
 - Regression coverage:
   [`../../scripts/test/bean-index-preview-smoke-test.sh`](../../scripts/test/bean-index-preview-smoke-test.sh)
   checks that generated public smoke commands use the Caddy-prefixed `/rich`, `/utxorpc`, and

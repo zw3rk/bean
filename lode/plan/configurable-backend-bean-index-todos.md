@@ -238,6 +238,8 @@ Deployment verification:
 - [x] Add pass/fail comparison verdicts for LSM vs snapshot status, JSON shape, and selected count checks.
 - [x] Add before/after restart manifest and projection hash equality evidence.
 - [x] Add public-route smoke capture and validation, not only generated operator commands.
+- [x] Add public before/after baseline comparison for cutover domain and route stability.
+- [x] Add validated OKF lode report generation for preview smoke evidence.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

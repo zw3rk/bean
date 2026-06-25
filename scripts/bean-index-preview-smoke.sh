@@ -63,6 +63,8 @@ DEX_POOLS_PATH="${DEX_POOLS_PATH:-/dex/pools}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 CADDY_HOST="${CADDY_HOST:-}"
 BUILD_SERVICE="${BUILD_SERVICE:-bean-index-lsm-build-$NETWORK.service}"
+REPORT_FILE="${REPORT_FILE:-$ROOT/lode/reports/$(date -u +%Y-%m-%d)-preview-lsm-smoke.md}"
+ALLOW_OUTSIDE_LODE_REPORT="${ALLOW_OUTSIDE_LODE_REPORT:-0}"
 
 usage() {
   cat <<'EOF'
@@ -81,8 +83,11 @@ Commands:
   wait-live-follow     Poll the LSM Ogmios direct port until the served tip advances.
   rollback-template    Write a rollback evidence template for operator-completed rollback proof.
   public-smoke         Probe public Caddy routes and write route bodies/statuses/shapes.
+  public-baseline      Probe public Caddy routes before cutover.
+  public-after         Probe public Caddy routes after cutover and compare with baseline.
   caddy-commands       Write public-route Caddy smoke commands for operator execution.
   validate-evidence    Validate OUT_DIR artifacts against the remaining preview todo evidence needs.
+  write-lode-report    Validate evidence and write an OKF report under lode/reports.
   start-build-service  Explicitly start the systemd LSM build service with sudo systemctl start.
   help                 Show this help.
 
@@ -163,6 +168,8 @@ append_env_report() {
     printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
     printf 'caddy_host=%s\n' "$CADDY_HOST"
     printf 'build_service=%s\n' "$BUILD_SERVICE"
+    printf 'report_file=%s\n' "$REPORT_FILE"
+    printf 'allow_outside_lode_report=%s\n' "$ALLOW_OUTSIDE_LODE_REPORT"
     printf 'lsm_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
       "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
     printf 'snapshot_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
@@ -925,6 +932,41 @@ validate_property_pass() {
   return 1
 }
 
+validate_report_location() {
+  local item="$1"
+  case "$OUT_DIR" in
+    "$ROOT"/lode/reports/preview-lsm-smoke/*)
+      validation_row PASS "$item" "$OUT_DIR" "evidence bundle is under lode/reports/preview-lsm-smoke"
+      return 0
+      ;;
+    *)
+      if [ "$ALLOW_OUTSIDE_LODE_REPORT" = "1" ]; then
+        validation_row PASS "$item" "$OUT_DIR" "outside lode allowed by ALLOW_OUTSIDE_LODE_REPORT=1"
+        return 0
+      fi
+      validation_row FAIL "$item" "$OUT_DIR" "evidence bundle is not under lode/reports/preview-lsm-smoke"
+      return 1
+      ;;
+  esac
+}
+
+write_todo_finalization() {
+  local out="$OUT_DIR/todo-finalization.md"
+  local pass fail
+  pass="$(awk -F'\t' '$1 == "PASS" {count++} END {print count + 0}' "$OUT_DIR/todo-evidence.tsv" 2>/dev/null || printf 0)"
+  fail="$(awk -F'\t' '$1 == "FAIL" {count++} END {print count + 0}' "$OUT_DIR/todo-evidence.tsv" 2>/dev/null || printf 0)"
+  {
+    printf '# Preview LSM Todo Finalization\n\n'
+    printf -- "- PASS evidence rows: \`%s\`\n" "$pass"
+    printf -- "- FAIL evidence rows: \`%s\`\n\n" "$fail"
+    printf '## Evidence Table\n\n'
+    printf "%s\n\n" "See [\`todo-evidence.md\`](todo-evidence.md)."
+    printf '## Current Open Todo Lines\n\n'
+    grep -nE '\[ \]' "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" \
+      | sed 's/^/- /' || true
+  } >"$out"
+}
+
 validate_evidence() {
   mkdir_out
   local fail=0
@@ -1033,6 +1075,10 @@ validate_evidence() {
   validate_property_pass "Verify rollback reverts projection state." \
     "$OUT_DIR/rollback-evidence.properties" projection_reverted || fail=1
 
+  validate_property_pass "Verify public cutover does not change public ports or domains." \
+    "$OUT_DIR/public-comparison/public-verdict.properties" status.verdict || fail=1
+  validate_property_pass "Verify public cutover does not change public ports or domains." \
+    "$OUT_DIR/public-comparison/public-verdict.properties" shape.verdict || fail=1
   validate_status_200 "Verify public cutover does not change public ports or domains." \
     "$OUT_DIR/public/statuses.tsv" public-kupo-health || fail=1
   validate_status_200 "Verify public cutover does not change public ports or domains." \
@@ -1047,7 +1093,9 @@ validate_evidence() {
     "$OUT_DIR/restart-evidence.properties" || fail=1
   validate_file_exists "Record preview smoke results in lode/reports/." \
     "$OUT_DIR/README.md" || fail=1
+  validate_report_location "Record preview smoke results in lode/reports/." || fail=1
 
+  write_todo_finalization
   write_report_index
   if [ "$fail" -eq 0 ]; then
     log "Evidence validation passed: $OUT_DIR/todo-evidence.md"
@@ -1057,24 +1105,129 @@ validate_evidence() {
   return "$fail"
 }
 
-public_smoke() {
+public_probe() {
+  local name="$1"
   [ -n "$PUBLIC_BASE_URL" ] || die "PUBLIC_BASE_URL is required for public-smoke"
   mkdir_out
-  local dir="$OUT_DIR/public"
+  local dir="$OUT_DIR/$name"
   mkdir -p "$dir"
   : >"$dir/statuses.tsv"
   : >"$dir/counts.tsv"
   append_env_report "$dir/environment.properties"
-  curl_capture public-kupo-health GET "$PUBLIC_BASE_URL/health" "" "$dir"
-  curl_capture public-kupo-matches GET "$PUBLIC_BASE_URL/matches" "" "$dir"
-  curl_capture public-rich-cnt-tokens GET "$PUBLIC_BASE_URL/rich/cnt/tokens?limit=0" "" "$dir"
-  curl_capture public-rich-dex-pools GET "$PUBLIC_BASE_URL/rich/dex/pools" "" "$dir"
-  curl_capture public-ogmios-tip POST "$PUBLIC_BASE_URL/ogmios" \
+  curl_capture "$name-kupo-health" GET "$PUBLIC_BASE_URL/health" "" "$dir"
+  curl_capture "$name-kupo-matches" GET "$PUBLIC_BASE_URL/matches" "" "$dir"
+  curl_capture "$name-rich-cnt-tokens" GET "$PUBLIC_BASE_URL/rich/cnt/tokens?limit=0" "" "$dir"
+  curl_capture "$name-rich-dex-pools" GET "$PUBLIC_BASE_URL/rich/dex/pools" "" "$dir"
+  curl_capture "$name-ogmios-tip" POST "$PUBLIC_BASE_URL/ogmios" \
     '{"jsonrpc":"2.0","method":"queryNetwork/tip","params":{},"id":"preview-lsm-public-smoke"}' "$dir"
-  curl_capture public-utxorpc-readtip POST \
+  curl_capture "$name-utxorpc-readtip" POST \
     "$PUBLIC_BASE_URL/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip" '{}' "$dir"
   log "Captured public smoke to $dir"
+}
+
+compare_public_probe_dirs() {
+  local before="$OUT_DIR/public-before" after="$OUT_DIR/public-after" out="$OUT_DIR/public-comparison"
+  local label after_label before_status after_status before_shape after_shape before_count after_count
+  local status_fail=0 shape_fail=0 count_fail=0
+  mkdir -p "$out"
+  : >"$out/status-comparison.tsv"
+  : >"$out/shape-comparison.tsv"
+  : >"$out/count-comparison.tsv"
+
+  while IFS=$'\t' read -r label _ before_status _; do
+    after_label="${label/public-before-/public-after-}"
+    after_status="$(awk -F'\t' -v l="$after_label" '$1 == l {print $3}' "$after/statuses.tsv" | tail -n 1)"
+    printf '%s\t%s\t%s\t%s\n' "$label" "$before_status" "$after_label" "${after_status:-missing}" \
+      >>"$out/status-comparison.tsv"
+    if [ -z "$after_status" ] || [ "$before_status" != "$after_status" ]; then
+      status_fail=1
+    fi
+
+    before_shape="$before/$(printf '%s' "$label" | tr '/:?&= ' '_______').shape.json"
+    after_shape="$after/$(printf '%s' "$after_label" | tr '/:?&= ' '_______').shape.json"
+    if [ -f "$before_shape" ] && [ -f "$after_shape" ] && diff -u "$before_shape" "$after_shape" >"$out/$label.shape.diff"; then
+      printf '%s\tshape-match\n' "$label" >>"$out/shape-comparison.tsv"
+      rm -f "$out/$label.shape.diff"
+    else
+      printf '%s\tshape-diff\t%s\n' "$label" "$out/$label.shape.diff" >>"$out/shape-comparison.tsv"
+      shape_fail=1
+    fi
+
+    before_count="$(awk -F'\t' -v l="$label" '$1 == l {print $2}' "$before/counts.tsv" | tail -n 1)"
+    after_count="$(awk -F'\t' -v l="$after_label" '$1 == l {print $2}' "$after/counts.tsv" | tail -n 1)"
+    printf '%s\t%s\t%s\t%s\n' "$label" "${before_count:-n/a}" "$after_label" "${after_count:-n/a}" \
+      >>"$out/count-comparison.tsv"
+    if [[ "${before_count:-n/a}" =~ ^[0-9]+$ ]] && [[ "${after_count:-n/a}" =~ ^[0-9]+$ ]] \
+        && [ "$before_count" != "$after_count" ]; then
+      count_fail=1
+    fi
+  done <"$before/statuses.tsv"
+
+  {
+    if [ "$status_fail" -eq 0 ]; then printf 'status.verdict=pass\n'; else printf 'status.verdict=fail\n'; fi
+    if [ "$shape_fail" -eq 0 ]; then printf 'shape.verdict=pass\n'; else printf 'shape.verdict=fail\n'; fi
+    if [ "$count_fail" -eq 0 ]; then printf 'count.verdict=pass\n'; else printf 'count.verdict=fail\n'; fi
+    printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
+  } >"$out/public-verdict.properties"
+}
+
+public_smoke() {
+  public_probe public
   write_report_index
+}
+
+public_baseline() {
+  public_probe public-before
+  write_report_index
+}
+
+public_after() {
+  public_probe public-after
+  compare_public_probe_dirs
+  write_report_index
+}
+
+write_lode_report() {
+  if ! validate_evidence; then
+    die "refusing to write final lode report because evidence validation failed"
+  fi
+  mkdir -p "$(dirname "$REPORT_FILE")"
+  {
+    printf '%s\n' '---'
+    printf '%s\n' 'type: Report'
+    printf '%s\n' 'title: "Preview bean-index LSM smoke"'
+    printf '%s\n' '---'
+    printf '\n# Preview bean-index LSM Smoke\n\n'
+    printf 'Date: %s\n\n' "$(date -u +%Y-%m-%d)"
+    printf "Evidence directory: \`%s\`\n\n" "$OUT_DIR"
+    printf "Network: \`%s\`\n\n" "$NETWORK"
+    printf "LSM directory: \`%s\`\n\n" "$LSM_DIR"
+    printf "ImmutableDB: \`%s\`\n\n" "$IMMUTABLEDB"
+    printf '## Validation\n\n'
+    printf 'The evidence validator passed for every mapped preview smoke todo item.\n\n'
+    if [ -f "$OUT_DIR/todo-evidence.md" ]; then
+      sed -n '1,240p' "$OUT_DIR/todo-evidence.md"
+      printf '\n'
+    fi
+    printf '## Finalization\n\n'
+    if [ -f "$OUT_DIR/todo-finalization.md" ]; then
+      sed -n '1,160p' "$OUT_DIR/todo-finalization.md"
+      printf '\n'
+    fi
+    printf '## Key Artifacts\n\n'
+    printf -- "- Manifest evidence: \`%s\`\n" "$OUT_DIR/generation/manifest-evidence.properties"
+    printf -- "- Projection consistency: \`%s\`\n" "$OUT_DIR/generation/projection-consistency.properties"
+    printf -- "- LSM route captures: \`%s\`\n" "$OUT_DIR/lsm/statuses.tsv"
+    printf -- "- Snapshot route captures: \`%s\`\n" "$OUT_DIR/snapshot/statuses.tsv"
+    printf -- "- Comparison verdicts: \`%s\`\n" "$OUT_DIR/comparison/comparison-verdict.properties"
+    printf -- "- Restart evidence: \`%s\`\n" "$OUT_DIR/restart-evidence.properties"
+    printf -- "- Live-follow evidence: \`%s\`\n" "$OUT_DIR/live-follow-evidence.properties"
+    printf -- "- Rollback evidence: \`%s\`\n" "$OUT_DIR/rollback-evidence.properties"
+    printf -- "- Public baseline comparison: \`%s\`\n" "$OUT_DIR/public-comparison/public-verdict.properties"
+    printf -- "- Public route captures: \`%s\`\n" "$OUT_DIR/public/statuses.tsv"
+    printf -- "- Todo finalization: \`%s\`\n" "$OUT_DIR/todo-finalization.md"
+  } >"$REPORT_FILE"
+  log "Wrote lode report to $REPORT_FILE"
 }
 
 caddy_commands() {
@@ -1127,6 +1280,11 @@ write_report_index() {
   mkdir_out
   local index="$OUT_DIR/README.md"
   {
+    printf '%s\n' '---'
+    printf '%s\n' 'type: Report'
+    printf '%s\n' 'title: "Preview LSM smoke evidence bundle"'
+    printf '%s\n' '---'
+    printf '\n'
     printf '# Preview LSM Smoke Report\n\n'
     printf "%s\n" "- timestamp: \`$TIMESTAMP\`"
     printf "%s\n" "- network: \`$NETWORK\`"
@@ -1161,8 +1319,11 @@ case "$cmd" in
   wait-live-follow) wait_live_follow ;;
   rollback-template) rollback_template ;;
   public-smoke) public_smoke ;;
+  public-baseline) public_baseline ;;
+  public-after) public_after ;;
   caddy-commands) caddy_commands; write_report_index ;;
   validate-evidence) validate_evidence ;;
+  write-lode-report) write_lode_report ;;
   start-build-service) start_build_service; write_report_index ;;
   help|-h|--help) usage ;;
   *) usage >&2; die "unknown command: $cmd" ;;

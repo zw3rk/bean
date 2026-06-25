@@ -23,6 +23,7 @@ grep -F 'limit=0' "$cmd" >/dev/null
 grep -F 'https://preview.idx.kalxas.com/rich/dex/pools' "$cmd" >/dev/null
 grep -F 'https://preview.idx.kalxas.com/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip' "$cmd" >/dev/null
 grep -F 'https://preview.idx.kalxas.com/ogmios' "$cmd" >/dev/null
+head -1 "$TMP/report/README.md" | grep -F -- '---' >/dev/null
 
 if grep -F 'https://preview.idx.kalxas.com/cnt/tokens' "$cmd" >/dev/null; then
   echo "public CNT route must include /rich prefix" >&2
@@ -65,7 +66,7 @@ OUT_DIR="$TMP/generation-fail" LSM_DIR="$lsm" \
 grep -F 'verdict=fail' "$TMP/generation-fail/generation/projection-consistency.properties" >/dev/null
 
 evidence="$TMP/evidence-pass"
-mkdir -p "$evidence"/{generation,lsm,snapshot,runtime,comparison,lsm-after,public}
+mkdir -p "$evidence"/{generation,lsm,snapshot,runtime,comparison,lsm-after,public,public-comparison}
 cat >"$evidence/generation/manifest-evidence.properties" <<'EOF'
 manifest.sha256=abc
 tipSlot=100
@@ -139,6 +140,11 @@ public-rich-cnt-tokens	GET	200	https://preview.idx.kalxas.com/rich/cnt/tokens?li
 public-rich-dex-pools	GET	200	https://preview.idx.kalxas.com/rich/dex/pools
 public-ogmios-tip	POST	200	https://preview.idx.kalxas.com/ogmios
 EOF
+cat >"$evidence/public-comparison/public-verdict.properties" <<'EOF'
+status.verdict=pass
+shape.verdict=pass
+count.verdict=pass
+EOF
 cat >"$evidence/port-overlap.properties" <<'EOF'
 verdict=pass
 EOF
@@ -147,13 +153,21 @@ verdict=pass
 EOF
 printf '# report\n' >"$evidence/README.md"
 
-if ! OUT_DIR="$evidence" "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null; then
+if ! OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null; then
   cat "$evidence/todo-evidence.md" >&2
   exit 1
 fi
 
+REPORT_FILE="$TMP/final-report.md" \
+OUT_DIR="$evidence" \
+ALLOW_OUTSIDE_LODE_REPORT=1 \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" write-lode-report >/dev/null
+head -1 "$TMP/final-report.md" | grep -F -- '---' >/dev/null
+grep -F 'The evidence validator passed' "$TMP/final-report.md" >/dev/null
+grep -F 'todo-finalization.md' "$TMP/final-report.md" >/dev/null
+
 sed -i.bak 's/shape.verdict=pass/shape.verdict=fail/' "$evidence/comparison/comparison-verdict.properties"
-if OUT_DIR="$evidence" "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
   echo "validate-evidence must fail when shape verdict fails" >&2
   exit 1
 fi
