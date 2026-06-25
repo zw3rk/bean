@@ -603,27 +603,51 @@ public final class FullNodeMain {
 
     // Snapshot-less (from-genesis) net (e.g. magic-164): there is no snapshot base to rebuild over,
     // so the analogous reset returns the overlay to GENESIS and the follow re-advances it from slot
-    // 0. We MUST do this whenever the reopened durable runs cannot be reconciled with the chain
-    // store — otherwise the follow re-runs from genesis ON TOP of stale durable runs left ahead by
-    // realign churn (#74 rewinds only the in-memory currentPoint; the flushed runs stay at their
-    // highest-flushed slot holding ~1.96M Present entries the re-followed chain never creates).
-    // That
-    // was THE cause of magic-164 `query utxo` serving a mostly-off-chain UTxO set after a restart.
+    // 0. We reset ONLY on a genuine divergence — a checkpoint that is NOT on the chain the local
+    // store holds (an empty/wiped store under a non-genesis checkpoint, or an abandoned fork at the
+    // checkpoint's slot). A benign checkpoint-lag — the overlay checkpoint trails the chain-store
+    // tip but the store DOES hold a block at the checkpoint's (slot, hash) — must NOT reset: that
+    // is
+    // the normal non-clean-shutdown case (live: checkpoint slot 2330685 vs chain-store tip
+    // 2331687),
+    // and resetting on it forced a full from-genesis re-follow on EVERY restart that never
+    // completed
+    // before the next drop, so query utxo served almost nothing (magic-164, 2026-06-26). On a
+    // benign
+    // lag the follow instead resumes at the checkpoint and re-applies the small lag-gap forward
+    // from
+    // the local chain store (a fast catch-up). The overlay-AHEAD case is already reconciled by the
+    // #74 realign heal on the first connection, so this is the rare genuine-divergence path only.
     // The reconcilability rule is the pure GenesisOverlayResume decision (unit-tested in
-    // isolation).
+    // isolation),
+    // with onChain wired to a chain-store membership lookup (slot + hash match a stored block).
     // (A never-flushed fresh overlay never enters this branch — overlayResumed is false.)
     if (snapshotUtxo != null && basePoint == null && overlayResumed) {
       LedgerPoint resume = snapshotUtxo.currentPoint();
       Optional<LedgerPoint> tip = chainDb.tip().map(b -> new LedgerPoint(b.slotNo(), b.hash()));
-      if (GenesisOverlayResume.mustResetToGenesis(Optional.ofNullable(resume), tip)) {
+      // A point is on the chain store's chain iff the store holds a block at its hash whose slot
+      // matches — spanning the volatile + immutable stores (ChainDb.get). A pure read; no mutation.
+      java.util.function.Predicate<LedgerPoint> onChain =
+          p -> chainDb.get(p.hash()).filter(b -> b.slotNo() == p.slot()).isPresent();
+      if (GenesisOverlayResume.mustResetToGenesis(Optional.ofNullable(resume), tip, onChain)) {
         System.err.printf(
-            "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) is inconsistent"
-                + " with the chain store (%s); resetting the overlay to genesis so it rebuilds"
-                + " cleanly from slot 0 (avoids serving a stale, off-chain UTxO set — magic-164"
-                + " 2026-06-25)%n",
+            "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) diverges from the"
+                + " chain store (%s) — its checkpoint is not on the chain we hold; resetting the"
+                + " overlay to genesis so it rebuilds cleanly from slot 0 (avoids serving a stale,"
+                + " off-chain UTxO set — magic-164 2026-06-25)%n",
             resume == null ? -1 : resume.slot(),
             tip.map(t -> "tip slot " + t.slot()).orElse("empty"));
         snapshotUtxo.reset(GENESIS_POINT);
+      } else if (resume != null
+          && resume.slot() != 0
+          && tip.map(t -> t.slot() > resume.slot()).orElse(false)) {
+        // A benign lag: log that we resume over the existing runs (no rebuild) so an operator can
+        // tell this apart from the genuine-divergence reset above in the logs.
+        System.out.printf(
+            "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) lags the chain"
+                + " store (tip slot %d) but is on-chain — resuming over the existing runs and"
+                + " re-applying the lag-gap from local storage (no from-genesis rebuild)%n",
+            resume.slot(), tip.get().slot());
       }
     }
 
@@ -688,6 +712,40 @@ public final class FullNodeMain {
                 }
               }
             });
+
+    // Periodic UTxO-overlay checkpoint: persist the live overlay on the follow cadence, not only at
+    // shutdown. Without this the on-disk checkpoint trails the chain-store tip by however far the
+    // overlay advanced since the last clean exit — so after a non-clean shutdown the lag-gap a
+    // restart must re-apply grows unbounded (on a from-genesis net it could span the whole chain).
+    // Checkpointing every minute keeps the lag (and hence any restart catch-up) small. persist() is
+    // synchronized against apply(), so it serializes safely with the follow loop's block-apply; it
+    // folds + flushes + compacts + checkpoints, which is why this runs on its own cadence rather
+    // than per block. Skipped when there is no overlay (a pure relay with no UTxO view).
+    final LiveUtxo overlayForCheckpoint = snapshotUtxo;
+    if (overlayForCheckpoint != null) {
+      Thread.ofVirtual()
+          .name("overlay-checkpoint")
+          .start(
+              () -> {
+                while (running.get()) {
+                  try {
+                    Thread.sleep(60_000);
+                  } catch (InterruptedException e) {
+                    return;
+                  }
+                  if (!running.get()) {
+                    return; // a shutdown raced in; the shutdown hook does the final persist
+                  }
+                  try {
+                    overlayForCheckpoint.persist();
+                  } catch (RuntimeException e) {
+                    // Defensive: a transient flush failure must never kill the follow — log + retry
+                    // on the next tick. The shutdown hook persists again on exit as a backstop.
+                    System.err.println("periodic UTxO-overlay checkpoint failed: " + e);
+                  }
+                }
+              });
+    }
 
     // Optional history truncation (ADR-0020): prune settled segments older than the retention
     // window
