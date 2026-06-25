@@ -29,13 +29,174 @@ Detailed remaining-work plan:
 
 - [x] Ensure handle, DEX pool, DEX trade, ledger projection, and anchor archive are wired by the shared runtime.
 - [x] Run one anchor reconcile immediately after projection seeding when archive output is configured.
-- [ ] Persist LSM projection snapshots under `<lsm-dir>/projections/`.
 - [x] Add a versioned LSM manifest and runtime fail-closed checks.
 
-## Follow-Ups
+## Workstream 1: LSM Projection Snapshot Persistence
 
-- [ ] Extract `BlockProjector` mutation stream from `InMemoryIndex` and `OffHeapIndex`.
-- [ ] Add RocksDB backend using only the storage SPI.
+- [ ] Define `ProjectionSnapshot` metadata with `name`, `version`, `tip`, `contentHash`, and `path`.
+- [ ] Choose the projection file format: deterministic CBOR if practical, otherwise stable project-local JSON.
+- [ ] Include projection format version inside each projection file.
+- [ ] Add `HandleIndex` export API for current state and rollback baseline.
+- [ ] Add `HandleIndex` import API for current state and rollback baseline.
+- [ ] Add `DexPoolTracker` export API for latest pools and retained rollback baseline.
+- [ ] Add `DexPoolTracker` import API for latest pools and retained rollback baseline.
+- [ ] Add `DexTradeTracker` export API for volume, trades, OHLC state, and rollback baseline.
+- [ ] Add `DexTradeTracker` import API for volume, trades, OHLC state, and rollback baseline.
+- [ ] Add `LedgerProjection` export API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
+- [ ] Add `LedgerProjection` import API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
+- [ ] Add projection snapshot writer under `<lsm-dir>/projections/`.
+- [ ] Add projection snapshot reader under `<lsm-dir>/projections/`.
+- [ ] Extend `LsmBackendFactory.writeManifest` to list projection names, versions, hashes, and tips.
+- [ ] Write LSM projection snapshots only after index compaction succeeds.
+- [ ] Write the LSM manifest last through a temp file and atomic move.
+- [ ] Update LSM build mode to create all projection trackers before from-genesis fold.
+- [ ] Update LSM build mode to feed each decoded block to the index and projection trackers in one pass.
+- [ ] Update LSM runtime to load projection snapshots before subscribing projections to the live `ChainEventBus`.
+- [ ] Update LSM runtime to verify each projection tip equals the LSM base tip.
+- [ ] Update LSM runtime to pass loaded projections into shared runtime assembly.
+- [ ] Keep `--allow-missing-projections` as the only development bypass for missing projection bundles.
+- [ ] Add unit tests for each projection snapshot codec round-trip.
+- [ ] Add unit tests proving snapshot files are deterministic for identical projection state.
+- [ ] Add manifest validation tests for missing projection files.
+- [ ] Add manifest validation tests for corrupt projection files.
+- [ ] Add manifest validation tests for version-incompatible projection files.
+- [ ] Add manifest validation tests for hash-mismatched projection files.
+- [ ] Add manifest validation tests for tip-mismatched projection files.
+- [ ] Add runtime test that LSM backend opens with a complete projection bundle.
+- [ ] Add runtime test that loaded projections subscribe to live follow.
+- [ ] Add rollback test that restored projections apply a live block and roll back to base snapshot state.
+- [ ] Verify `--backend=lsm --build` writes a complete projection bundle and manifest at one tip.
+- [ ] Verify `--backend=lsm` fails before serving when projection bundle is absent or inconsistent.
+
+## Workstream 2: Shared `BlockProjector` Mutation Stream
+
+- [ ] Add a sealed `IndexMutation` hierarchy in `bean-index`.
+- [ ] Add `IndexMutation.PutTx`.
+- [ ] Add `IndexMutation.PutMetadata`.
+- [ ] Add `IndexMutation.PutDatum`.
+- [ ] Add `IndexMutation.PutScript`.
+- [ ] Add `IndexMutation.CreateOutput`.
+- [ ] Add `IndexMutation.SpendOutput`.
+- [ ] Add `IndexMutation.ApplyMint`.
+- [ ] Add `BlockProjector.project(IngestBlock)` returning an ordered immutable mutation list.
+- [ ] Move valid transaction input/output/mint projection logic into `BlockProjector`.
+- [ ] Move phase-2-failed collateral spend and collateral-return projection logic into `BlockProjector`.
+- [ ] Move sorted-input spend ordering into `BlockProjector`.
+- [ ] Move spend redeemer attribution into `BlockProjector`.
+- [ ] Move witness datum indexing into `BlockProjector`.
+- [ ] Move witness script indexing into `BlockProjector`.
+- [ ] Move inline datum hashing into `BlockProjector`.
+- [ ] Move reference script indexing into `BlockProjector`.
+- [ ] Move collateral return output index handling into `BlockProjector`.
+- [ ] Add `InMemoryIndex.applyMutation(BlockUndo, IndexMutation)`.
+- [ ] Change `InMemoryIndex.apply(IngestBlock)` to consume `BlockProjector` mutations.
+- [ ] Add `OffHeapIndex.applyMutation(IndexMutation)`.
+- [ ] Change `OffHeapIndex.apply(IngestBlock)` to consume `BlockProjector` mutations.
+- [ ] Change `LayeredLsmIndex` tombstone pre-scan to use `SpendOutput` mutations.
+- [ ] Remove duplicated transaction-folding methods from `InMemoryIndex`.
+- [ ] Remove duplicated transaction-folding methods from `OffHeapIndex`.
+- [ ] Keep `BlockProjector` storage-free except for existing domain values.
+- [ ] Add projector unit test for exact mutation order in valid transactions.
+- [ ] Add projector unit test for phase-2-failed collateral-only spend and collateral-return create.
+- [ ] Add projector unit test for redeemer input-index attribution.
+- [ ] Re-run existing real-block `InMemoryIndex` vs `OffHeapIndex` differential tests.
+- [ ] Add regression test that `LayeredLsmIndex` tombstones still patch base spends after projector extraction.
+- [ ] Verify no semantic folding logic remains duplicated between `InMemoryIndex` and `OffHeapIndex`.
+
+## Workstream 3: RocksDB Backend
+
+- [ ] Confirm RocksDB JNI dependency policy for this repository.
+- [ ] Decide how RocksDB native artifacts are packaged in development and distribution bundles.
+- [ ] Update native-access governance checks if RocksDB JNI requires native access.
+- [ ] Add `RocksDbIndex implements LiveIndex`.
+- [ ] Add `RocksDbBackendFactory implements BackendFactory`.
+- [ ] Add CLI selection for `--backend=rocksdb --rocksdb-dir=<dir>`.
+- [ ] Require `--experimental-rocksdb` until production soak is complete.
+- [ ] Define RocksDB column family for matches.
+- [ ] Define RocksDB column family for `spentAt`.
+- [ ] Define RocksDB column families for secondary indexes.
+- [ ] Define RocksDB column families for tx, datum, script, and metadata side tables.
+- [ ] Define RocksDB column families for asset supply and first mint.
+- [ ] Define RocksDB column family for rollback journal.
+- [ ] Define RocksDB column family or manifest file for tip/backend metadata.
+- [ ] Implement RocksDB mutation applier using `WriteBatch`.
+- [ ] Implement RocksDB rollback journal inverse-op storage per block.
+- [ ] Enforce bounded rollback depth in RocksDB backend.
+- [ ] Fail closed on RocksDB rollback below retained window.
+- [ ] Implement RocksDB reopen/open-existing path.
+- [ ] Add corrupt/missing manifest checks for RocksDB backend.
+- [ ] Add runtime factory selection test for RocksDB with ephemeral ports.
+- [ ] Add query surface parity tests against `InMemoryIndex`.
+- [ ] Add rollback parity tests against `InMemoryIndex`.
+- [ ] Add restart test proving RocksDB preserves tip and query state.
+- [ ] Update operational docs for RocksDB backend.
+- [ ] Update distribution packaging if RocksDB native libraries are bundled.
+- [ ] Verify snapshot and LSM CLI behavior does not regress.
+
+## Workstream 4: Deployment Module Update
+
+- [ ] Locate the deployment repository that owns `modules/bean-index.nix`.
+- [ ] Add module option for backend selection.
+- [ ] Add module option for LSM directory.
+- [ ] Add module option for snapshot directory.
+- [ ] Add module option for ImmutableDB directory.
+- [ ] Add module option for missing-projection development bypass.
+- [ ] Set default `BEAN_BACKEND=lsm`.
+- [ ] Set default `BEAN_LSM_DIR=/srv/bean-index/lsm/$BEAN_NET/current`.
+- [ ] Set default `BEAN_IMMUTABLEDB=/srv/bean-index/fg/$BEAN_NET-fg.db`.
+- [ ] Generate runtime command with `--backend="$BEAN_BACKEND"`.
+- [ ] Generate LSM runtime flags `--lsm-dir` and `--immutabledb`.
+- [ ] Generate snapshot rollback flags `--backend=snapshot --snapshot="$BEAN_SNAPSHOT_DIR"`.
+- [ ] Preserve existing public ports.
+- [ ] Preserve existing public domains.
+- [ ] Preserve existing service user and permissions.
+- [ ] Preserve existing firewall rules.
+- [ ] Preserve existing restart policy.
+- [ ] Add service pre-start validation for LSM dir in LSM mode.
+- [ ] Add service pre-start validation for snapshot dir in snapshot mode.
+- [ ] Add service pre-start validation for ImmutableDB when configured.
+- [ ] Reject `--allow-missing-projections` unless an explicit development flag is set.
+- [ ] Ensure build jobs publish LSM generations through atomic `current` symlink update.
+- [ ] Document snapshot rollback procedure.
+- [ ] Add Nix eval checks for preview, preprod, and mainnet.
+- [ ] Add generated-command test for LSM mode.
+- [ ] Add generated-command test for snapshot rollback mode.
+- [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
+- [ ] Verify public cutover does not change public ports or domains.
+
+## Workstream 5: Preview Smoke And Cutover
+
+- [ ] Build a complete preview LSM generation.
+- [ ] Confirm preview LSM generation includes a projection bundle.
+- [ ] Start LSM runtime on alternate local ports.
+- [ ] Start or keep snapshot runtime on comparison ports.
+- [ ] Capture `GET /health` output from LSM runtime.
+- [ ] Capture `GET /matches` output from LSM runtime.
+- [ ] Capture `GET /rich/cnt/tokens?limit=0` output from LSM runtime.
+- [ ] Capture `GET /rich/dex/pools` output from LSM runtime.
+- [ ] Capture UtxoRPC `ReadTip` output from LSM runtime.
+- [ ] Capture Ogmios `queryNetwork/tip` or existing equivalent from LSM runtime.
+- [ ] Compare LSM and snapshot route response statuses.
+- [ ] Compare LSM and snapshot JSON shapes.
+- [ ] Compare selected route counts where they are expected to match.
+- [ ] Verify LSM tip is at or newer than the base LSM tip.
+- [ ] Verify DEX routes are available and not disabled or 404.
+- [ ] Restart LSM runtime.
+- [ ] Repeat smoke checks after restart.
+- [ ] Exercise live follow for at least one block.
+- [ ] Verify a followed block advances the served tip.
+- [ ] Verify a followed block is available through volatile block store reads.
+- [ ] Exercise rollback inside the live window if a safe synthetic or observed rollback path is available.
+- [ ] Verify rollback reverts live overlay state.
+- [ ] Verify rollback reverts projection state.
+- [ ] Switch preview public service to LSM.
+- [ ] Keep snapshot service and data intact after cutover.
+- [ ] Repeat restart, live-follow, and rollback-window checks after cutover.
+- [ ] Record preview smoke results in `lode/reports/`.
+
+## Verification Tasks
+
 - [x] Update packaged bean-index distribution docs for snapshot and LSM backend commands.
-- [ ] Update `modules/bean-index.nix` launcher defaults to `BEAN_BACKEND=lsm` when that module is present in the deployment repo.
-- [ ] Run preview smoke checks against `/health`, `/matches`, CNT token routes, DEX routes, UtxoRPC, and Ogmios.
+- [ ] Run `nix develop -c gradle :bean-index:test` after each implementation workstream.
+- [ ] Run `nix develop -c make verify-rules` after each implementation workstream.
+- [ ] Run `nix develop -c make docs-check` after each documentation or lode update.
