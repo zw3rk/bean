@@ -48,3 +48,6 @@ new_sqlite_classes = ["ChainHubDO"]
 [vars]
 CLICKHOUSE_URL = "https://intel.kalxas.com/clickhouse"
 CLICKHOUSE_USER = "sentry_ro"
+# The cron's known-script registry writer (#73). CLICKHOUSE_WRITE_PASSWORD is a secret:
+# `wrangler secret put CLICKHOUSE_WRITE_PASSWORD`. Unset ⇒ the cron skips registry writes.
+CLICKHOUSE_WRITE_USER = "sentry_anchor"

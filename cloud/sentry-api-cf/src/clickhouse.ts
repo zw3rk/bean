@@ -40,3 +40,30 @@ export async function query(env: ClickhouseEnv, sql: string): Promise<unknown> {
   const payload = (await resp.json()) as { data?: unknown };
   return payload.data ?? payload;
 }
+
+/** The slice of env the WRITE path needs (the sentry_anchor user — INSERT only, on the few tables it
+ * is granted). Kept separate from the read user so the read path stays provably read-only. */
+export interface WriteEnv {
+  CLICKHOUSE_URL: string;
+  CLICKHOUSE_WRITE_USER: string;
+  CLICKHOUSE_WRITE_PASSWORD: string;
+}
+
+/** Run an INSERT against ClickHouse over HTTP as the WRITE user (sentry_anchor). Separate from query()
+ * so the read path can never write. Bounded by a timeout; throws on non-2xx so callers can swallow it
+ * (the cron treats registry writes as best-effort). */
+export async function insert(env: WriteEnv, sql: string): Promise<void> {
+  const base = env.CLICKHOUSE_URL.endsWith("/") ? env.CLICKHOUSE_URL : env.CLICKHOUSE_URL + "/";
+  const resp = await fetch(base, {
+    method: "POST",
+    headers: {
+      "X-ClickHouse-User": env.CLICKHOUSE_WRITE_USER,
+      "X-ClickHouse-Key": env.CLICKHOUSE_WRITE_PASSWORD,
+    },
+    body: sql,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) {
+    throw new Error(`clickhouse insert ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  }
+}

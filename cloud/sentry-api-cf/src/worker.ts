@@ -23,7 +23,7 @@
 
 import { chainBlocksSql, chainForksSql, clampMinutes, settleDepthSql, validateNetwork } from "./chain-sql.ts";
 import type { ChainBlockRow, ChainResponse, ForkBranchRow } from "./chain-types.ts";
-import { query } from "./clickhouse.ts";
+import { query, insert } from "./clickhouse.ts";
 import {
   diffusionSql,
   doubleSpendsSql,
@@ -33,6 +33,7 @@ import {
   poolsSql,
   propagationRecentSql,
   propagationSensorsSql,
+  scriptsSql,
   sensorsSql,
   txValidationRejectsSql,
   txValidationSummarySql,
@@ -52,6 +53,10 @@ export interface Env {
   CLICKHOUSE_URL: string;
   CLICKHOUSE_USER: string;
   CLICKHOUSE_PASSWORD: string;
+  // Write user (sentry_anchor) for the cron's known-script registry population (#73). CLICKHOUSE_WRITE_USER
+  // is a [vars] entry; CLICKHOUSE_WRITE_PASSWORD a secret. UNSET ⇒ the cron skips registry writes.
+  CLICKHOUSE_WRITE_USER?: string;
+  CLICKHOUSE_WRITE_PASSWORD?: string;
   CHAIN_HUB_DO: DurableObjectNamespace; // per-network live-chain SSE/WS hub (one DO id per network)
   // Optional reject-alerting (ADR-0025 #89): when both are set, the cron posts new deep-validator
   // rejects to Telegram. Set via `wrangler secret put TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
@@ -118,6 +123,13 @@ export default {
   // window slightly exceeds the cron interval so nothing is missed; a rare duplicate is acceptable
   // for an alert (a content-addressed dedupe would need KV state — deferred).
   async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    // Build our own known-script registry from recent block bodies (#73) — best-effort, independent of
+    // alerting. Runs every cron tick; ReplacingMergeTree dedupes hashes re-observed across ticks.
+    try {
+      await populateScriptRegistry(env);
+    } catch {
+      /* registry population is best-effort — never fail the cron on it */
+    }
     if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return; // alerting not configured
     const mins = Number(env.ALERT_WINDOW_MINUTES ?? "6") || 6;
     const rows = (await query(
@@ -154,6 +166,69 @@ async function telegram(env: Env, text: string): Promise<void> {
   }
 }
 
+/** Populate the known-script registry (#73): per network, take the most-recent distinct block hashes,
+ * fetch each body from the coordinator (R2, edge-cached), decode every tx's witness scripts, and upsert
+ * the distinct (network, hash, type) into sentry.script_registry. Bounded per tick; ReplacingMergeTree
+ * dedupes across ticks. Best-effort — a missing body / undecodable block / write failure is skipped. */
+async function populateScriptRegistry(env: Env): Promise<void> {
+  if (!env.CLICKHOUSE_WRITE_USER || !env.CLICKHOUSE_WRITE_PASSWORD) return; // writer not configured
+  const writeEnv = {
+    CLICKHOUSE_URL: env.CLICKHOUSE_URL,
+    CLICKHOUSE_WRITE_USER: env.CLICKHOUSE_WRITE_USER,
+    CLICKHOUSE_WRITE_PASSWORD: env.CLICKHOUSE_WRITE_PASSWORD,
+  };
+  const seen = new Map<string, { network: string; hash: string; type: string }>(); // dedupe within the tick
+  for (const network of ["preview", "preprod", "mainnet"]) {
+    let rows: Array<{ h: string }>;
+    try {
+      rows = (await query(
+        env,
+        `SELECT JSONExtractString(payload, 'block_hash') AS h, max(observed_at) AS t
+         FROM sentry.events
+         WHERE event_kind = 'block_header_seen' AND network = '${network}'
+           AND observed_at > now() - INTERVAL 30 MINUTE
+         GROUP BY h ORDER BY t DESC LIMIT 6`,
+      )) as Array<{ h: string }>;
+    } catch {
+      continue; // skip a network whose query fails
+    }
+    for (const { h } of rows) {
+      if (!/^[0-9a-f]{64}$/.test(h)) continue;
+      let bytes: Uint8Array;
+      try {
+        const body = await fetch(`${COORDINATOR_URL}/v1/bodies/${network}/block/${h}`);
+        if (!body.ok) continue;
+        bytes = new Uint8Array(await body.arrayBuffer());
+      } catch {
+        continue;
+      }
+      let txCount: number;
+      try {
+        txCount = decodeBlockContents(bytes).txCount;
+      } catch {
+        continue; // non-Conway era / undecodable
+      }
+      for (let i = 0; i < txCount; i++) {
+        try {
+          for (const s of decodeTxDetail(bytes, i).scripts) {
+            seen.set(`${network}:${s.hash}`, { network, hash: s.hash, type: s.type });
+          }
+        } catch {
+          /* skip an undecodable tx */
+        }
+      }
+    }
+  }
+  if (seen.size === 0) return;
+  const values = [...seen.values()]
+    .map((s) => `('${s.network}','${s.hash}','${s.type}',now())`)
+    .join(",");
+  await insert(
+    writeEnv,
+    `INSERT INTO sentry.script_registry (network, script_hash, script_type, last_seen) VALUES ${values}`,
+  );
+}
+
 async function handle(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const p = url.pathname;
@@ -180,6 +255,9 @@ async function handle(req: Request, env: Env): Promise<Response> {
       if (p === "/v1/sensors") return json(await query(env, sensorsSql(net)));
 
       if (p === "/v1/pools") return json(await query(env, poolsSql(net)));
+
+      // Our own known-script registry (#73): observed witness scripts + any curated label.
+      if (p === "/v1/scripts") return json(await query(env, scriptsSql(net)));
 
       if (p === "/v1/validation") return json(await query(env, validationSql(net)));
 

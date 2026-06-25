@@ -78,6 +78,26 @@ export function poolsSql(net?: string): string {
   );
 }
 
+/** Our own known-script registry (#73): the witness scripts the sentry has actually observed on-chain
+ *  (script_registry, auto-populated by the cron from recent block bodies) LEFT JOINed to any human label
+ *  we have curated (script_label). `label` is '' until curated — the registry is built from observation,
+ *  not an external API. Sub-aggregate first, then join, so ClickHouse 24.3 accepts it (no argMax-in-join). */
+export function scriptsSql(net?: string): string {
+  return (
+    `SELECT r.hash AS hash, r.type AS type, toString(r.last_seen) AS last_seen,
+                    coalesce(l.label, '') AS label, coalesce(l.category, '') AS category
+             FROM (
+               SELECT script_hash AS hash, any(script_type) AS type, max(last_seen) AS last_seen
+               FROM sentry.script_registry FINAL
+               WHERE 1${netClause(net, "AND")}
+               GROUP BY script_hash
+             ) r
+             LEFT JOIN (SELECT script_hash, label, category FROM sentry.script_label FINAL) l
+               ON l.script_hash = r.hash
+             ORDER BY r.last_seen DESC LIMIT 500`
+  );
+}
+
 /** Per-sensor activity — the capture fleet on this network (the `sensors` panel + the world-map). */
 export function sensorsSql(net?: string): string {
   return (

@@ -449,6 +449,23 @@
         });
       }
 
+      // Load our own known-script registry (#73): window.__scriptRegistry maps an observed script hash to
+      // its curated human label, so the tx-detail panel names recognized contracts. The registry is built
+      // from observation (the cron) and labels are curated by us — not pulled from an external API.
+      // Refreshed every 5 min; absence just means no labels (the hashes still show).
+      async function loadScriptRegistry() {
+        try {
+          const rows = await (await fetch(API + "/v1/scripts")).json();
+          const reg = {};
+          for (const s of rows) if (s.label) reg[s.hash] = s.label;
+          window.__scriptRegistry = reg;
+        } catch {
+          /* registry labels are an enhancement — never block the UI on them */
+        }
+      }
+      loadScriptRegistry();
+      setInterval(loadScriptRegistry, 300000);
+
       connect();
     </script>
   </body>
