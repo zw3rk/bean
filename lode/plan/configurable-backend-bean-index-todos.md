@@ -400,6 +400,54 @@ Cutover:
 - [ ] Repeat restart, live-follow, and rollback-window checks after cutover.
 - [ ] Record preview smoke results in `lode/reports/`.
 
+Public cutover micro-task queue:
+
+- [ ] Confirm the remote preview service is still serving snapshot mode before changing it.
+- [ ] Confirm the remote preview host has passwordless operator access for the required service and deployment commands.
+- [ ] Confirm the remote preview host has enough free disk for preview bean `ImmutableDb` plus the LSM generation.
+- [ ] Record current remote snapshot service state, command line, unit fragment path, and active snapshot directory.
+- [ ] Record current public `/health` status and served tip before the cutover.
+- [ ] Create or use a clean external infra worktree so unrelated local infra changes are not deployed.
+- [ ] Record the infra revision that contains the LSM backend defaults.
+- [ ] Verify generated preview service command in that clean infra worktree contains `--backend=lsm`, `--lsm-dir`, and `--immutabledb`.
+- [ ] Verify generated preview service command in snapshot rollback mode still contains `--backend=snapshot` and a snapshot directory.
+- [ ] Deploy the clean infra revision to `idx` without including unrelated local infra changes.
+- [ ] Convert or build `/srv/bean-index/fg/preview-fg.db` from the remote preview cardano-node immutable chunks.
+- [ ] Verify `/srv/bean-index/fg/preview-fg.db` is a bean `ImmutableDb`, not a cardano-node chunk directory.
+- [ ] Start the preview LSM build service or equivalent `bean-index --backend=lsm --build` command.
+- [ ] Monitor the LSM build service to completion and capture its journal/status evidence.
+- [ ] Verify `/srv/bean-index/lsm/preview/current` points at a complete LSM generation.
+- [ ] Verify the remote LSM manifest network, schema version, tip, and projection bundle hashes.
+- [ ] Verify the remote LSM projection bundle exists and every projection tip matches the LSM base tip.
+- [ ] Record the exact public cutover command, service state, and infra/application revisions with `scripts/bean-index-preview-smoke.sh record-public-cutover`.
+- [ ] Restart `bean-index-preview.service` onto the LSM backend.
+- [ ] Verify the restarted preview service command line contains `--backend=lsm`, the expected LSM dir, and the expected bean `ImmutableDb`.
+- [ ] Verify `bean-index-preview.service` reaches active/running state after the restart.
+- [ ] Verify the old snapshot directory and rollback configuration still exist after restart.
+- [ ] Capture post-cutover public `/health` and served tip from `https://preview.idx.kalxas.com`.
+- [ ] Capture post-cutover public `/matches` evidence with the configured narrow `PUBLIC_MATCHES_PATH`.
+- [ ] Capture post-cutover public `/rich/cnt/tokens?limit=0` evidence.
+- [ ] Capture post-cutover public `/rich/dex/pools` evidence.
+- [ ] Capture post-cutover public Ogmios tip evidence.
+- [ ] Capture post-cutover public UtxoRPC `ReadTip` evidence.
+- [ ] Capture post-cutover direct LSM route evidence that `public-after` can compare against.
+- [ ] Run `scripts/bean-index-preview-smoke.sh public-after` with the shared `OUT_DIR`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh public-smoke` with the shared `OUT_DIR`.
+- [ ] Restart or confirm the snapshot comparison runtime on alternate ports after cutover.
+- [ ] Run `scripts/bean-index-preview-smoke.sh snapshot-after` with the shared `OUT_DIR`.
+- [ ] Re-run post-cutover LSM restart evidence and confirm manifest/projection hashes are unchanged.
+- [ ] Re-run post-cutover live-follow evidence and capture an advanced live tip.
+- [ ] Re-run post-cutover UtxoRPC `FetchBlock` evidence for the followed block and verify the hash matches.
+- [ ] Re-run post-cutover rollback-window evidence using the controlled rollback driver or approved synthetic fixture.
+- [ ] Confirm post-cutover rollback evidence includes before/after tip, overlay, projection, event log, and properties artifacts.
+- [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` with the shared `OUT_DIR`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` with the shared `OUT_DIR`.
+- [ ] Fix every failed validation item by recapturing evidence or correcting the harness, then re-run validation.
+- [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` only after validation and report generation pass.
+- [ ] Run `nix develop -c make docs-check` after the final lode report and todo updates.
+- [ ] Commit the final validated cutover evidence, report, and todo updates.
+
 ## Verification Tasks
 
 - [x] Update packaged bean-index distribution docs for snapshot and LSM backend commands.
