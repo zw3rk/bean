@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
@@ -46,15 +47,20 @@ import org.junit.jupiter.api.Test;
  * at epoch 1337 and bean false-rejected the leader's block 4,411,744.
  *
  * <p><b>On-chain witness</b> (Preview, Koios): credential {@code 104b7df2…}'s {@code
- * TreasuryWithdrawals} action (deposit {@code 100,000,000,000}, proposed epoch 1303) expired epoch
- * 1334 and was dropped — deposit refunded — epoch 1335. It is the single post-snapshot refund bean
- * missed, exactly accounting for the σ gap {@code 100,000,015,258 ≈ 100,000,000,000}.
+ * TreasuryWithdrawals} action (deposit {@code 100,000,000,000}, proposed epoch 1303; {@code
+ * gasExpiresAfter = 1303 + govActionLifetime(30) = 1333}) is removed — and its deposit returned —
+ * when {@code gasExpiresAfter < currentEpoch} (cardano-ledger {@code Ratify.hs}), i.e. <b>entering
+ * epoch 1334</b>. It is the single post-snapshot return bean missed, exactly accounting for the σ
+ * gap {@code 100,000,271,293 ≈ 100,000,000,000}. (Koios {@code expired_epoch=1334} matches the
+ * ledger removal; its {@code dropped_epoch=1335} is a db-sync reward-visibility lag.) The {@code
+ * …RealSnapshotIT} (integrationTest) reproduces this on the actual snapshot.
  *
  * <p><b>Synthetic ground truth</b> (no oracle, per CLAUDE.md): one delegator D1→pool A with a known
  * UTxO + reward and a known proposal deposit makes the per-pool σ hand-computable. cardano-ledger's
- * EPOCH order is SNAP (freeze mark) <em>then</em> the gov deposit return, so a refund processed
- * entering epoch E lands in the mark frozen entering E+1 — asserted below (this ordering is why the
- * live gap appeared in σ(1337) but not σ(1336)).
+ * EPOCH order is SNAP (freeze the mark) <em>then</em> the gov deposit return ({@code Epoch.hs}), so
+ * a return processed entering epoch E is reflected in the <em>next</em> mark, not the one frozen at
+ * the same boundary — asserted below (the deposit lands in σ only after the boundary it is returned
+ * at).
  */
 final class Regression_158_gov_deposit_refund_sigma {
 
@@ -230,5 +236,159 @@ final class Regression_158_gov_deposit_refund_sigma {
     s.tickEpoch(); // enter 102 — must NOT refund again (already removed)
     s.tickEpoch(); // enter 103 — still no double refund
     assertEquals(1105L, s.liveDelegatedStake(POOL_A_HEX), "deposit refunded exactly once");
+  }
+
+  // ---- negative / edge / reversibility coverage (rules 4, 8) -----------------------------------
+
+  /**
+   * A proposal whose return account is not a valid reward account is skipped (no return, no crash).
+   */
+  @Test
+  void aMalformedReturnAccountIsSkipped() {
+    LedgerState s = scenario();
+    var id = new Governance.GovActionId(filled(32, 0x05), 0);
+    byte[] notARewardAccount =
+        filled(29, 0x11); // type nibble 1, not 14/15 ⇒ rewardAccountCredential null
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, notARewardAccount, new Governance.GovAction.InfoAction())),
+        Map.of(id, 100L));
+    s.tickEpoch(); // enter 101 — would expire, but the return account is unusable
+    assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "malformed return account: no return");
+  }
+
+  /** A seeded proposal with no recorded expiry is not scheduled for a return (defensive). */
+  @Test
+  void aSeededProposalWithoutExpiryIsSkipped() {
+    LedgerState s = scenario();
+    var id = new Governance.GovActionId(filled(32, 0x06), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of()); // no expiresAfter entry for this id
+    for (int i = 0; i < 5; i++) {
+      s.tickEpoch();
+    }
+    assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "no expiry ⇒ no return");
+  }
+
+  /**
+   * A live-tabled proposal is not tracked when govActionLifetime is unseeded (cannot date its
+   * expiry).
+   */
+  @Test
+  void aLiveTabledProposalIsNotTrackedWhenLifetimeUnseeded() {
+    LedgerState s = scenario(); // seedGovActionLifetime NOT called ⇒ lifetime = -1 (unseeded)
+    s.applyTransaction(tableProposal(0x07, 0x11, 1000L));
+    for (int i = 0; i < 5; i++) {
+      s.tickEpoch();
+    }
+    assertEquals(
+        105L, s.liveDelegatedStake(POOL_A_HEX), "unseeded lifetime ⇒ live proposal untracked");
+  }
+
+  /** Two actions tabled in one tx are each tracked and each returned at expiry. */
+  @Test
+  void multipleProposalsInOneTxAreEachReturned() {
+    LedgerState s = scenario();
+    s.seedGovActionLifetime(1);
+    s.applyTransaction(tableTwoProposals(0x08, 1000L)); // two InfoActions, both returning to D1
+    s.tickEpoch(); // enter 101 — not yet expired (expiresAfter 101)
+    s.tickEpoch(); // enter 102 — both expire, both return
+    assertEquals(
+        105L + 2000L,
+        s.liveDelegatedStake(POOL_A_HEX),
+        "both deposits in the tx are returned (5 + 2×1000)");
+  }
+
+  /** A script-credential return account (CIP-19 type 15) is credited like a key credential. */
+  @Test
+  void aScriptCredentialReturnAccountIsCredited() {
+    LedgerState s = scenario();
+    var id = new Governance.GovActionId(filled(32, 0x09), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                7000L, rewardAccountScript(0x22), new Governance.GovAction.InfoAction())),
+        Map.of(id, 100L));
+    Credential scriptCred = Credential.scriptHash(filled(28, 0x22));
+    assertEquals(0L, s.rewardBalanceOf(scriptCred), "script cred starts with no reward");
+    s.tickEpoch(); // enter 101 — return to the script credential
+    assertEquals(
+        7000L, s.rewardBalanceOf(scriptCred), "deposit returned to the script return credential");
+  }
+
+  /** A boundary deposit return is reversible: a rollback across the boundary undoes it. */
+  @Test
+  void aDepositReturnIsReversibleOnRollback() {
+    LedgerState s = scenario();
+    s.enableJournal(10);
+    var id = new Governance.GovActionId(filled(32, 0x0A), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of(id, 100L));
+
+    s.beginBlock(new LedgerPoint(101L, filled(32, 0x65)));
+    s.tickEpoch(); // enter 101 — the return fires inside this block
+    s.commitBlock();
+    assertEquals(1105L, s.liveDelegatedStake(POOL_A_HEX), "returned within the block");
+
+    s.rollbackTo(new LedgerPoint(0L, filled(32, 0x00))); // undo the block
+    assertEquals(
+        105L,
+        s.liveDelegatedStake(POOL_A_HEX),
+        "rollback undoes the deposit return (reward + tracking)");
+
+    // …and re-applying the same boundary returns it again (the proposal was re-tabled by the undo).
+    s.beginBlock(new LedgerPoint(101L, filled(32, 0x65)));
+    s.tickEpoch();
+    s.commitBlock();
+    assertEquals(
+        1105L, s.liveDelegatedStake(POOL_A_HEX), "re-applied boundary returns the deposit again");
+  }
+
+  /** Two InfoAction proposals in one tx, both returning to D1's reward account. */
+  private static Transaction tableTwoProposals(int txByte, long deposit) {
+    var proposal =
+        new Governance.ProposalProcedure(
+            deposit, rewardAccount(0x11), new Governance.GovAction.InfoAction());
+    return new Transaction(
+        filled(32, txByte),
+        List.of(),
+        List.of(),
+        0L,
+        0L,
+        0L,
+        com.zw3rk.bean.ledger.conway.Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        0L,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(List.of(proposal, proposal), Map.of()));
+  }
+
+  /**
+   * The testnet <em>script</em> reward account (CIP-19 type 15) of {@code scriptHash(stakeByte)}.
+   */
+  private static byte[] rewardAccountScript(int stakeByte) {
+    byte[] a = new byte[29];
+    a[0] = (byte) 0xF0; // type 15 (stake script), network 0 (testnet)
+    Arrays.fill(a, 1, 29, (byte) stakeByte);
+    return a;
   }
 }
