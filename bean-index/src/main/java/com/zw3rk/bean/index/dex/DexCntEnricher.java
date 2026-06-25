@@ -1,0 +1,127 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * Folds captured blocks into the rows the public ClickHouse cache wants (ADR-0028 P3.T3.2): per
+ * block, every touched pool's decoded {@link PoolState} (→ {@code sentry.dex_pool_state}) and each
+ * net swap (→ {@code sentry.dex_swap}), reusing the same decoders ({@link Pools}/{@link Swaps}) as
+ * the authoritative bean-index trackers. Swaps need the pool's previous state, so this is stateful
+ * (forward-only — the central pipeline dedups via the ReplacingMergeTree/append tables, and the
+ * forktracker owns fork resolution; no rollback here).
+ *
+ * <p>The row renderers emit ClickHouse <b>JSONEachRow</b> lines; every value is a hex string, an
+ * enum name, {@code lovelace}, a pair key, or an integer, so no JSON escaping is required. The live
+ * service (Box A) calls {@link #enrich} per captured block and inserts the rendered rows — that
+ * wiring + the INSERT are the operator-deployed step; the fold + rendering here are pure + tested.
+ */
+public final class DexCntEnricher {
+
+  private final DexRegistry registry;
+  private final Map<String, PoolState> prevPool =
+      new HashMap<>(); // poolId -> last state (for swaps)
+
+  public DexCntEnricher() {
+    this(DexRegistry.mainnet());
+  }
+
+  public DexCntEnricher(DexRegistry registry) {
+    this.registry = Objects.requireNonNull(registry, "registry");
+  }
+
+  /** A block's DEX rows: every touched pool's state + each net swap. */
+  public record BlockDexRows(List<PoolState> pools, List<DexTrade> swaps) {}
+
+  /** Fold one block into its pool-state + swap rows. */
+  public BlockDexRows enrich(IngestBlock block) {
+    Map<String, PoolState> pools = Pools.latestPerPool(block, registry);
+    List<PoolState> poolRows = new ArrayList<>(pools.values());
+    List<DexTrade> swaps = new ArrayList<>();
+    pools.forEach(
+        (poolId, current) -> {
+          PoolState previous = prevPool.put(poolId, current);
+          if (previous != null) {
+            Swaps.fromDelta(previous, current).ifPresent(swaps::add);
+          }
+        });
+    return new BlockDexRows(poolRows, swaps);
+  }
+
+  /** A {@code sentry.dex_pool_state} JSONEachRow line. */
+  public static String poolStateRow(String network, PoolState p) {
+    StringBuilder b = new StringBuilder("{");
+    field(b, "network", network).append(',');
+    field(b, "dex", p.dex().name()).append(',');
+    field(b, "pool_id", p.poolId()).append(',');
+    field(b, "asset_a", side(p.assetA())).append(',');
+    num(b, "reserve_a", p.reserveA()).append(',');
+    field(b, "asset_b", side(p.assetB())).append(',');
+    num(b, "reserve_b", p.reserveB()).append(',');
+    num(b, "fee_numerator", p.feeNumerator()).append(',');
+    num(b, "fee_denominator", p.feeDenominator()).append(',');
+    num(b, "slot_no", p.slot()).append(',');
+    num(b, "block_no", p.blockNo()).append(',');
+    field(b, "tx_id", p.txId());
+    return b.append('}').toString();
+  }
+
+  /** A {@code sentry.dex_swap} JSONEachRow line. */
+  public static String swapRow(String network, DexTrade t) {
+    StringBuilder b = new StringBuilder("{");
+    field(b, "network", network).append(',');
+    field(b, "dex", t.dex().name()).append(',');
+    field(b, "pool_id", t.poolId()).append(',');
+    field(b, "pair", DexTradeTracker.pairKey(t)).append(',');
+    field(b, "asset_in", side(t.assetIn())).append(',');
+    num(b, "amount_in", t.amountIn()).append(',');
+    field(b, "asset_out", side(t.assetOut())).append(',');
+    num(b, "amount_out", t.amountOut()).append(',');
+    num(b, "ada_volume", t.adaVolume().orElse(BigInteger.ZERO)).append(',');
+    num(b, "slot_no", t.slot()).append(',');
+    num(b, "block_no", t.blockNo()).append(',');
+    field(b, "tx_id", t.txId());
+    return b.append('}').toString();
+  }
+
+  private static StringBuilder field(StringBuilder b, String key, String value) {
+    return b.append('"').append(key).append("\":\"").append(value).append('"');
+  }
+
+  private static StringBuilder num(StringBuilder b, String key, Object value) {
+    return b.append('"').append(key).append("\":").append(value);
+  }
+
+  private static String side(Optional<AssetId> s) {
+    return s.map(
+            a ->
+                HexFormat.of().formatHex(a.policyId())
+                    + "."
+                    + HexFormat.of().formatHex(a.assetName()))
+        .orElse("lovelace");
+  }
+}

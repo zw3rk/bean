@@ -1,0 +1,84 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** Enricher fold: blocks → per-block pool-state + swap rows, rendered as ClickHouse JSONEachRow. */
+final class DexCntEnricherTest {
+
+  private static final byte[] TOKEN = tokenPolicy();
+
+  private static byte[] tokenPolicy() {
+    byte[] p = new byte[28];
+    p[0] = (byte) 0xCC;
+    return p;
+  }
+
+  private static IngestBlock poolBlock(
+      long slot, int hashFill, long blockNo, int txid, long ada, long min) {
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                new AssetId(MinswapV1.POOL_NFT_POLICY, "p".getBytes(UTF_8)),
+                BigInteger.ONE,
+                new AssetId(TOKEN, "MIN".getBytes(UTF_8)),
+                BigInteger.valueOf(min)));
+    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  @Test
+  void foldsPoolStatesAndSwapsThenRendersRows() {
+    DexCntEnricher e = new DexCntEnricher();
+
+    DexCntEnricher.BlockDexRows r1 = e.enrich(poolBlock(100, 0xA1, 1, 0x10, 1000, 100));
+    assertEquals(1, r1.pools().size(), "one pool state");
+    assertTrue(r1.swaps().isEmpty(), "no swap on first sighting");
+
+    DexCntEnricher.BlockDexRows r2 = e.enrich(poolBlock(200, 0xB2, 2, 0x20, 1100, 91));
+    assertEquals(1, r2.pools().size());
+    assertEquals(1, r2.swaps().size(), "reserves moved → one net swap");
+
+    String poolRow = DexCntEnricher.poolStateRow("preview", r2.pools().get(0));
+    assertTrue(poolRow.contains("\"network\":\"preview\""));
+    assertTrue(poolRow.contains("\"dex\":\"MINSWAP_V1\""));
+    assertTrue(poolRow.contains("\"asset_a\":\"lovelace\""), "ADA side rendered as lovelace");
+    assertTrue(poolRow.contains("\"reserve_a\":1100"), "ADA reserve = coin");
+    assertTrue(poolRow.contains("\"fee_numerator\":3"));
+
+    String swapRow = DexCntEnricher.swapRow("preview", r2.swaps().get(0));
+    assertTrue(swapRow.contains("\"ada_volume\":100"), "100 ADA volume");
+    assertTrue(swapRow.contains("\"pair\":\""), "canonical pair key present");
+    assertTrue(swapRow.contains("\"dex\":\"MINSWAP_V1\""));
+  }
+}
