@@ -126,6 +126,7 @@ export interface TxSummary {
   inputs: number;
   outputs: number;
   fee: number; // lovelace
+  sizeBytes: number; // tx_body bytes + its witness_set bytes (the bulk of the on-wire tx size)
   // Witness-set "peek" — element counts only (we never decode the scripts/data themselves).
   nativeScripts: number; // key 1
   plutusScripts: number; // keys 3/6/7 (Plutus v1/v2/v3) summed
@@ -167,6 +168,7 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
   // transaction_bodies → per-tx in/out/fee (a definite OR indefinite-length array of tx_body maps).
   const txs: TxSummary[] = [];
   r.eachCollection(() => {
+    const start = r.p; // tx_body byte span — added to its witness span below for the per-tx size
     let inputs = 0;
     let outputs = 0;
     let fee = 0;
@@ -178,7 +180,7 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
       else if (key === 2) fee = r.head().val; // fee (coin)
       else r.skip(); // any other field's value
     });
-    txs.push({ inputs, outputs, fee, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 });
+    txs.push({ inputs, outputs, fee, sizeBytes: r.p - start, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 });
   });
   const txCount = txs.length;
 
@@ -187,6 +189,7 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
   try {
     let wi = 0;
     r.eachCollection(() => {
+      const wstart = r.p; // witness_set byte span — added to this tx's size
       let nativeScripts = 0;
       let plutusScripts = 0;
       let datums = 0;
@@ -204,6 +207,7 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
         txs[wi].plutusScripts = plutusScripts;
         txs[wi].datums = datums;
         txs[wi].redeemers = redeemers;
+        txs[wi].sizeBytes += r.p - wstart;
       }
       wi++;
     });

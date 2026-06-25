@@ -85,7 +85,7 @@ test("decodeBlockContents reads era, body size, tx count, and per-tx in/out/fee 
   assert.equal(c.era, 7);
   assert.equal(c.bodySize, 1234);
   assert.equal(c.txCount, 2);
-  assert.deepEqual(c.txs, [
+  assert.deepEqual(c.txs.map(({ sizeBytes, ...t }) => t), [
     { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
     { inputs: 3, outputs: 2, fee: 700, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
   ]);
@@ -94,14 +94,14 @@ test("decodeBlockContents reads era, body size, tx count, and per-tx in/out/fee 
 test("decodeBlockContents handles a zero-tx block", () => {
   const c = decodeBlockContents(new Uint8Array(tag24(block(99, arr()))));
   assert.equal(c.txCount, 0);
-  assert.deepEqual(c.txs, []);
+  assert.deepEqual(c.txs.map(({ sizeBytes, ...t }) => t), []);
   assert.equal(c.bodySize, 99);
 });
 
 test("decodeBlockContents skips unrelated tx_body fields (e.g. key 3 ttl) without losing alignment", () => {
   const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(170000)], [U(3), U(999)]); // +ttl
   const c = decodeBlockContents(new Uint8Array(tag24(block(50, arr(tx)))));
-  assert.deepEqual(c.txs, [
+  assert.deepEqual(c.txs.map(({ sizeBytes, ...t }) => t), [
     { inputs: 1, outputs: 1, fee: 170000, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
   ]);
 });
@@ -113,7 +113,7 @@ test("decodeBlockContents counts witness native/plutus scripts, datums, redeemer
   // 2 native + 1 plutus_v1 + 1 plutus_v2 scripts (→ plutusScripts 2), 3 datums, 2 redeemers (Conway map).
   const wset = witnessSet({ native: 2, plutusV1: 1, plutusV2: 1, datums: 3, redeemers: 2 });
   const c = decodeBlockContents(new Uint8Array(tag24(block(1234, arr(tx), arr(wset)))));
-  assert.deepEqual(c.txs, [
+  assert.deepEqual(c.txs.map(({ sizeBytes, ...t }) => t), [
     { inputs: 1, outputs: 1, fee: 500, nativeScripts: 2, plutusScripts: 2, datums: 3, redeemers: 2 },
   ]);
 });
@@ -124,7 +124,7 @@ test("decodeBlockContents keeps tx↔witness alignment across txs (a script tx +
   const ws0 = witnessSet({ plutusV2: 1, redeemers: 1 }); // tx0 spends a script
   const ws1 = witnessSet({}); // tx1 is a plain payment — empty witness set
   const c = decodeBlockContents(new Uint8Array(tag24(block(50, arr(tx0, tx1), arr(ws0, ws1)))));
-  assert.deepEqual(c.txs, [
+  assert.deepEqual(c.txs.map(({ sizeBytes, ...t }) => t), [
     { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 1, datums: 0, redeemers: 1 },
     { inputs: 2, outputs: 1, fee: 700, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
   ]);
@@ -137,7 +137,7 @@ test("decodeBlockContents keeps tx in/out/fee even when a witness set is malform
   const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
   const brokenWs = [...major(4, 1), ...major(5, 1), ...U(1), 0x1c]; // [ {1: <reserved ai 28 — unsupported>} ]
   const c = decodeBlockContents(new Uint8Array(tag24(block(50, arr(tx), brokenWs))));
-  assert.deepEqual(c.txs, [
+  assert.deepEqual(c.txs.map(({ sizeBytes, ...t }) => t), [
     { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
   ]);
 });
@@ -154,7 +154,7 @@ test("decodeBlockContents reads INDEFINITE-length transaction_bodies + witness_s
   assert.equal(c.era, 7);
   assert.equal(c.bodySize, 1234);
   assert.equal(c.txCount, 2);
-  assert.deepEqual(c.txs, [
+  assert.deepEqual(c.txs.map(({ sizeBytes, ...t }) => t), [
     { inputs: 1, outputs: 1, fee: 500, nativeScripts: 0, plutusScripts: 1, datums: 0, redeemers: 1 },
     { inputs: 2, outputs: 1, fee: 700, nativeScripts: 0, plutusScripts: 0, datums: 0, redeemers: 0 },
   ]);
@@ -173,6 +173,25 @@ test("decodeBlockContents decodes real mainnet block 13,593,799 (indefinite tx_b
   assert.deepEqual([c.txs[1].inputs, c.txs[1].outputs, c.txs[1].fee], [4, 4, 646367]);
   assert.deepEqual([c.txs[2].inputs, c.txs[2].outputs, c.txs[2].fee], [1, 2, 168493]);
   assert.deepEqual([c.txs[26].inputs, c.txs[26].outputs, c.txs[26].fee], [2, 2, 186363]);
+});
+
+// ── #67: per-transaction size (tx_body bytes + witness_set bytes) ──────────────────────────────────
+
+test("decodeBlockContents reports per-tx size = tx_body bytes + witness_set bytes (#67)", () => {
+  const txBody = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
+  const ws = witnessSet({ plutusV2: 1, redeemers: 1 });
+  const c = decodeBlockContents(new Uint8Array(tag24(block(99, arr(txBody), arr(ws)))));
+  // exact: the decoder consumes exactly the tx_body map + the witness_set map bytes.
+  assert.equal(c.txs[0].sizeBytes, txBody.length + ws.length);
+  assert.ok(txBody.length > 0 && ws.length > 0);
+});
+
+test("per-tx sizes sum to a sensible fraction of the real block body (#67 on block 13,593,799)", () => {
+  const hex = readFileSync(new URL("./fixtures/block62.hex", import.meta.url), "utf8").trim();
+  const c = decodeBlockContents(Uint8Array.from(hex.match(/../g)!.map((h) => parseInt(h, 16))));
+  const total = c.txs.reduce((a, t) => a + t.sizeBytes, 0);
+  // the body is mostly tx_bodies + witness_sets (+ a little aux/array overhead) → a large fraction.
+  assert.ok(total > 20000 && total <= c.bodySize, `total tx bytes ${total} vs bodySize ${c.bodySize}`);
 });
 
 test("decodeBlockContents throws on truncated input (the caller reports not-decodable)", () => {
