@@ -952,7 +952,20 @@ After completing this template, also create rollback-evidence.properties with:
 rollback_observed=pass
 overlay_reverted=pass
 projection_reverted=pass
+rollback_source=synthetic|observed
+rollback_from_slot=<positive integer>
+rollback_to_slot=<positive integer>
 ```
+
+Also capture these non-empty files under rollback/:
+
+- before-tip.json
+- after-tip.json
+- before-overlay.json
+- after-overlay.json
+- before-projection.json
+- after-projection.json
+- event.log
 
 ## Before rollback
 
@@ -1074,6 +1087,27 @@ validate_file_contains() {
   fi
   validation_row FAIL "$item" "$file" "missing $text"
   return 1
+}
+
+validate_rollback_bundle() {
+  local item="$1" root="$2"
+  local props="$root/rollback-evidence.properties"
+  local dir="$root/rollback"
+  local fail=0
+  validate_property_pass "$item" "$props" rollback_observed || fail=1
+  validate_property_pass "$item" "$props" overlay_reverted || fail=1
+  validate_property_pass "$item" "$props" projection_reverted || fail=1
+  validate_property_nonempty "$item" "$props" rollback_source || fail=1
+  validate_property_positive_int "$item" "$props" rollback_from_slot || fail=1
+  validate_property_positive_int "$item" "$props" rollback_to_slot || fail=1
+  validate_file_exists "$item" "$dir/before-tip.json" || fail=1
+  validate_file_exists "$item" "$dir/after-tip.json" || fail=1
+  validate_file_exists "$item" "$dir/before-overlay.json" || fail=1
+  validate_file_exists "$item" "$dir/after-overlay.json" || fail=1
+  validate_file_exists "$item" "$dir/before-projection.json" || fail=1
+  validate_file_exists "$item" "$dir/after-projection.json" || fail=1
+  validate_file_exists "$item" "$dir/event.log" || fail=1
+  return "$fail"
 }
 
 validate_status_label_present() {
@@ -1392,12 +1426,20 @@ validate_evidence() {
     "$OUT_DIR/live-follow-evidence.properties" verdict || fail=1
   validate_fetchblock_live || fail=1
 
-  validate_property_pass "Exercise rollback inside the live window if a safe synthetic or observed rollback path is available." \
-    "$OUT_DIR/rollback-evidence.properties" rollback_observed || fail=1
+  validate_rollback_bundle "Exercise rollback inside the live window if a safe synthetic or observed rollback path is available." \
+    "$OUT_DIR" || fail=1
   validate_property_pass "Verify rollback reverts live overlay state." \
     "$OUT_DIR/rollback-evidence.properties" overlay_reverted || fail=1
+  validate_file_exists "Verify rollback reverts live overlay state." \
+    "$OUT_DIR/rollback/before-overlay.json" || fail=1
+  validate_file_exists "Verify rollback reverts live overlay state." \
+    "$OUT_DIR/rollback/after-overlay.json" || fail=1
   validate_property_pass "Verify rollback reverts projection state." \
     "$OUT_DIR/rollback-evidence.properties" projection_reverted || fail=1
+  validate_file_exists "Verify rollback reverts projection state." \
+    "$OUT_DIR/rollback/before-projection.json" || fail=1
+  validate_file_exists "Verify rollback reverts projection state." \
+    "$OUT_DIR/rollback/after-projection.json" || fail=1
 
   validate_property_pass "Verify public cutover does not change public ports or domains." \
     "$OUT_DIR/public-comparison/public-verdict.properties" status.verdict || fail=1
@@ -1480,12 +1522,8 @@ validate_evidence() {
     "$OUT_DIR/post-cutover/live-follow-after.json" \
     "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.body" \
     "Require post-cutover FetchBlock hash to match post-cutover live-follow tip." || fail=1
-  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
-    "$OUT_DIR/post-cutover/rollback-evidence.properties" rollback_observed || fail=1
-  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
-    "$OUT_DIR/post-cutover/rollback-evidence.properties" overlay_reverted || fail=1
-  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
-    "$OUT_DIR/post-cutover/rollback-evidence.properties" projection_reverted || fail=1
+  validate_rollback_bundle "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover" || fail=1
   validate_file_exists "Record preview smoke results in lode/reports/." \
     "$OUT_DIR/README.md" || fail=1
   validate_report_location "Record preview smoke results in lode/reports/." || fail=1
@@ -1691,12 +1729,15 @@ finalize_post_cutover() {
   [ -f "$OUT_DIR/lsm-utxorpc-fetchblock.properties" ] || die "post-cutover FetchBlock properties are required"
   [ -s "$OUT_DIR/lsm-utxorpc-fetchblock.body" ] || die "post-cutover FetchBlock body is required"
   [ -f "$OUT_DIR/rollback-evidence.properties" ] || die "post-cutover rollback-evidence.properties is required"
+  [ -d "$OUT_DIR/rollback" ] || die "post-cutover rollback artifact directory is required"
   cp "$OUT_DIR/restart-evidence.properties" "$dir/restart-evidence.properties"
   cp "$OUT_DIR/live-follow-evidence.properties" "$dir/live-follow-evidence.properties"
   cp "$OUT_DIR/live-follow-after.json" "$dir/live-follow-after.json"
   cp "$OUT_DIR/lsm-utxorpc-fetchblock.properties" "$dir/lsm-utxorpc-fetchblock.properties"
   cp "$OUT_DIR/lsm-utxorpc-fetchblock.body" "$dir/lsm-utxorpc-fetchblock.body"
   cp "$OUT_DIR/rollback-evidence.properties" "$dir/rollback-evidence.properties"
+  rm -rf "$dir/rollback"
+  cp -R "$OUT_DIR/rollback" "$dir/rollback"
   cp "$OUT_DIR/public-after/statuses.tsv" "$dir/public-after.statuses.tsv"
   {
     printf 'verdict=pass\n'

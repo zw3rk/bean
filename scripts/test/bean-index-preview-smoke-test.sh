@@ -106,7 +106,7 @@ OUT_DIR="$TMP/generation-fail" LSM_DIR="$lsm" \
 grep -F 'verdict=fail' "$TMP/generation-fail/generation/projection-consistency.properties" >/dev/null
 
 evidence="$TMP/evidence-pass"
-mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,public-lsm-comparison,post-cutover}
+mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,public-lsm-comparison,post-cutover,rollback}
 cat >"$evidence/generation/manifest-evidence.properties" <<'EOF'
 manifest.sha256=abc
 schemaVersion=1
@@ -206,7 +206,20 @@ cat >"$evidence/rollback-evidence.properties" <<'EOF'
 rollback_observed=pass
 overlay_reverted=pass
 projection_reverted=pass
+rollback_source=synthetic
+rollback_from_slot=102
+rollback_to_slot=101
 EOF
+for rollback_file in \
+  before-tip.json \
+  after-tip.json \
+  before-overlay.json \
+  after-overlay.json \
+  before-projection.json \
+  after-projection.json \
+  event.log; do
+  printf '{"sample":"%s"}\n' "$rollback_file" >"$evidence/rollback/$rollback_file"
+done
 cat >"$evidence/public/statuses.tsv" <<'EOF'
 public-kupo-health	GET	200	https://preview.idx.kalxas.com/health
 public-kupo-matches	GET	200	https://preview.idx.kalxas.com/matches
@@ -253,6 +266,7 @@ cp "$evidence/live-follow-after.json" "$evidence/post-cutover/live-follow-after.
 cp "$evidence/lsm-utxorpc-fetchblock.properties" "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
 cp "$evidence/lsm-utxorpc-fetchblock.body" "$evidence/post-cutover/lsm-utxorpc-fetchblock.body"
 cp "$evidence/rollback-evidence.properties" "$evidence/post-cutover/rollback-evidence.properties"
+cp -R "$evidence/rollback" "$evidence/post-cutover/rollback"
 cat >"$evidence/port-overlap.properties" <<'EOF'
 verdict=pass
 EOF
@@ -368,6 +382,13 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/public-lsm-comparison/public-lsm-verdict.properties.bak" "$evidence/public-lsm-comparison/public-lsm-verdict.properties"
+
+mv "$evidence/rollback/after-overlay.json" "$evidence/rollback/after-overlay.json.tmp"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail without rollback overlay artifact" >&2
+  exit 1
+fi
+mv "$evidence/rollback/after-overlay.json.tmp" "$evidence/rollback/after-overlay.json"
 
 sed -i.bak 's/hash=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/hash=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/' "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then

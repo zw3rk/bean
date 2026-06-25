@@ -427,7 +427,10 @@ requires the public post-cutover statuses, shapes, and served tip to match the d
 
 11. Exercise rollback inside the live window. Preview cutover is blocked until either a safe
     synthetic rollback or an observed rollback has evidence proving overlay and projection state
-    return to the pre-rollback values.
+    return to the pre-rollback values. Store the required rollback bundle under `rollback/`:
+    `before-tip.json`, `after-tip.json`, `before-overlay.json`, `after-overlay.json`,
+    `before-projection.json`, `after-projection.json`, and `event.log`, with matching
+    `rollback-evidence.properties` slot/source fields.
 
 12. Switch preview public service to LSM using the deployment module default. Do not remove snapshot
     data.

@@ -262,6 +262,7 @@ Deployment verification:
 - [x] Document rollback evidence as mandatory for preview cutover completion.
 - [x] Add configurable public smoke paths so large `/matches` probes can use narrower patterns.
 - [x] Require post-cutover public route evidence to match direct LSM route evidence.
+- [x] Require rollback evidence bundles with before/after overlay and projection samples.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 
