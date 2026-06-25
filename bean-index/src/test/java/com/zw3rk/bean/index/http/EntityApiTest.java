@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.InMemoryIndex;
@@ -26,7 +27,11 @@ import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.cnt.Cip26Cache;
+import com.zw3rk.bean.index.cnt.Cip26Entry;
+import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,10 +45,11 @@ final class EntityApiTest {
   private final byte[] addrB = Fixtures.baseAddress(0x03, 0x04);
   private final AssetId bean = Fixtures.asset(0x0A, "BEAN");
   private EntityApi api;
+  private InMemoryIndex index;
 
   @BeforeEach
   void setUp() {
-    InMemoryIndex index = new InMemoryIndex();
+    index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
             Fixtures.point(100, 0xA1),
@@ -105,6 +111,80 @@ final class EntityApiTest {
     assertTrue(json.contains("\"holder_count\":1"));
     assertTrue(json.contains("\"first_mint_slot\":100"));
     assertTrue(json.contains(HEX.formatHex(addrB)), "holder by address hex");
+  }
+
+  @Test
+  void assetMetadataFromCip26Registry() {
+    Cip26Cache cip26 = new Cip26Cache((Cip26Cache.Source) a -> java.util.Optional.empty());
+    cip26.put(
+        bean,
+        new Cip26Entry(
+            Cip26Registry.subjectOf(bean),
+            "Bean Token",
+            "BEAN",
+            6,
+            "https://bean",
+            "the bean",
+            null));
+    String json = new EntityApi(index, null, cip26).asset(bean);
+    assertTrue(json.contains("\"registry\""), "CIP-26 registry block present");
+    assertTrue(json.contains("\"ticker\":\"BEAN\""));
+    assertTrue(json.contains("\"decimals\":6"), "decimals come from the off-chain registry");
+    assertTrue(json.contains("\"has_logo\":false"));
+  }
+
+  @Test
+  void assetWithoutAnyMetadataIsEmpty() {
+    // No CIP-26 cache, and the fixture mint carries no aux/datum ⇒ metadata is an empty object,
+    // but the endpoint still serves the on-chain stats.
+    String json = api.asset(bean);
+    assertTrue(json.contains("\"metadata\":{}"), "no sources ⇒ empty metadata");
+    assertTrue(json.contains("\"total_supply\":7"), "stats still present");
+  }
+
+  @Test
+  void assetMetadataFromOnchainCip25() {
+    byte[] policy = Fixtures.hash28(0x0A);
+    byte[] name = "BEAN".getBytes(StandardCharsets.UTF_8);
+    AssetId nft = new AssetId(policy, name);
+    byte[] aux =
+        new CborWriter()
+            .writeTag(259)
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeMapHeader(1)
+            .writeUInt(721)
+            .writeMapHeader(2)
+            .writeBytes(policy)
+            .writeMapHeader(1)
+            .writeBytes(name)
+            .writeMapHeader(2)
+            .writeText("name")
+            .writeText("BeanNFT #1")
+            .writeText("image")
+            .writeText("ipfs://QmHash")
+            .writeText("version")
+            .writeUInt(2)
+            .toByteArray();
+    InMemoryIndex idx = new InMemoryIndex();
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x10,
+                        List.of(),
+                        List.of(Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(nft, 1))),
+                        Fixtures.oneAsset(nft, 1)),
+                    Fixtures.emptyWits(),
+                    aux,
+                    true))));
+    String json = new EntityApi(idx).asset(nft);
+    assertTrue(json.contains("\"cip25\""), "on-chain CIP-25 block present");
+    assertTrue(json.contains("BeanNFT #1"), "CIP-25 name surfaced");
+    assertTrue(json.contains("ipfs://QmHash"), "CIP-25 image surfaced");
   }
 
   @Test

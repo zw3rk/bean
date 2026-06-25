@@ -26,6 +26,10 @@ import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.cnt.Cip25;
+import com.zw3rk.bean.index.cnt.Cip25Metadata;
+import com.zw3rk.bean.index.cnt.Cip26Cache;
+import com.zw3rk.bean.index.cnt.Cip68;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -38,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -55,15 +60,21 @@ public final class EntityApi {
   private final QueryIndex index;
   private final HandleResolver handles;
   private final HandleIndex handleIndex; // nullable: historical $handle resolution (Workstream F)
+  private final Cip26Cache cip26; // nullable: off-chain CIP-26 registry overlay (ticker/decimals)
 
   public EntityApi(QueryIndex index) {
-    this(index, null);
+    this(index, null, null);
   }
 
   public EntityApi(QueryIndex index, HandleIndex handleIndex) {
+    this(index, handleIndex, null);
+  }
+
+  public EntityApi(QueryIndex index, HandleIndex handleIndex, Cip26Cache cip26) {
     this.index = Objects.requireNonNull(index, "index");
     this.handles = new HandleResolver(index);
     this.handleIndex = handleIndex;
+    this.cip26 = cip26;
   }
 
   /** Address entity: unspent balance (ada + assets), utxo/tx counts, tx list, stake address. */
@@ -183,11 +194,76 @@ public final class EntityApi {
             .str("fingerprint", stats.fingerprint())
             .num("total_supply", stats.totalSupply())
             .num("holder_count", stats.holderCount())
-            .raw("holders", holders.build());
+            .raw("holders", holders.build())
+            .raw("metadata", assetMetadata(id, stats.firstMintSlot()));
     return (stats.firstMintSlot().isPresent()
             ? o.num("first_mint_slot", stats.firstMintSlot().getAsLong())
             : o.nul("first_mint_slot"))
         .build();
+  }
+
+  /**
+   * The asset's metadata, layered by provenance — only sources that have data appear: {@code
+   * registry} (off-chain CIP-26: ticker/decimals/name/…), {@code cip68} (on-chain datum-based,
+   * mutable), {@code cip25} (on-chain mint metadata at the first-mint tx). Best-effort and never
+   * blocks — CIP-26 is a non-blocking cache read, the on-chain sources read the index.
+   */
+  private String assetMetadata(AssetId id, OptionalLong firstMintSlot) {
+    Json.Obj meta = Json.obj();
+
+    // Off-chain CIP-26 registry overlay (ticker/decimals — the ledger has no decimals concept).
+    if (cip26 != null) {
+      cip26
+          .lookup(id)
+          .ifPresent(
+              e -> {
+                Json.Obj r = Json.obj();
+                e.tickerOpt().ifPresent(t -> r.str("ticker", t));
+                e.decimalsOpt().ifPresent(d -> r.num("decimals", d));
+                e.nameOpt().ifPresent(n -> r.str("name", n));
+                if (e.description() != null) {
+                  r.str("description", e.description());
+                }
+                if (e.url() != null) {
+                  r.str("url", e.url());
+                }
+                meta.raw("registry", r.bool("has_logo", e.logoBase64() != null).build());
+              });
+    }
+
+    // On-chain CIP-68 datum metadata (resolved via the reference NFT's live UTxO; mutable).
+    Cip68.resolve(index, id)
+        .ifPresent(
+            m -> {
+              Json.Obj c = Json.obj();
+              m.nameOpt().ifPresent(n -> c.str("name", n));
+              m.imageOpt().ifPresent(i -> c.str("image", i));
+              if (m.description() != null) {
+                c.str("description", m.description());
+              }
+              meta.raw("cip68", c.build());
+            });
+
+    // On-chain CIP-25 mint metadata (label 721 in the first-mint tx's auxiliary data).
+    if (firstMintSlot.isPresent()) {
+      for (var entry : index.metadata(firstMintSlot.getAsLong())) {
+        if (entry.bytes().length == 0) {
+          continue; // a mint tx with no auxiliary data carries no CIP-25
+        }
+        Optional<Cip25Metadata> found = Cip25.find(entry.bytes(), id.policyId(), id.assetName());
+        if (found.isPresent()) {
+          Cip25Metadata m = found.get();
+          Json.Obj c = Json.obj();
+          m.nameOpt().ifPresent(n -> c.str("name", n));
+          m.imageOpt().ifPresent(i -> c.str("image", i));
+          m.mediaTypeOpt().ifPresent(mt -> c.str("media_type", mt));
+          m.descriptionOpt().ifPresent(d -> c.str("description", d));
+          meta.raw("cip25", c.build());
+          break;
+        }
+      }
+    }
+    return meta.build();
   }
 
   /** Policy entity: the distinct assets minted/seen under a policy and their supplies. */
