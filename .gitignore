@@ -58,7 +58,7 @@ node-app/db/
 artifacts/
 
 # Generated forge-latency figures (make forge-graph → reports/bean-real-forges.{pdf,png})
-reports/
+/reports/
 
 # Deployable bundles (make dist)
 /dist/

@@ -16,5 +16,6 @@ title: "reports/ index"
 - [Phase-2 finish (HE-C4/C5/C6) — what was provable offline, what is the live residue](2026-06-24-phase2-finish-offline-oracles.md)
 - [Hand-off — CNT/DEX analytics (2026-06-25)](2026-06-25-cnt-dex-handoff.md)
 - [From-genesis phase-2 soak — preprod (ADR-0027 / G2)](2026-06-25-from-genesis-phase2-soak-preprod.md)
+- [Kalxas sentry web interfaces security audit](2026-06-25-kalxas-sentry-web-security-audit.md)
 - [Sentry observatory — tx-detail intelligence, our own script registry, deep-validator verdict quality](2026-06-25-observatory-enrichment-registry.md)
 - [Session report — 2026-06-25](2026-06-25-session-report.md)
