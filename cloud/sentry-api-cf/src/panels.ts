@@ -197,8 +197,11 @@ export function txValidationSummarySql(net?: string): string {
 
 /** Deep dry-run validator — the recent rejects (the `tx-validation` rejects half). */
 export function txValidationRejectsSql(net?: string): string {
+  // reject_class is the validator's OWN authoritative classification (#74): 'genuine' = all inputs
+  // resolved + a rule failed (a real would-reject); anything else ('unresolved_input', …) is UTxO-lag /
+  // volatile noise. settled = reorg-proof. The SPA categorizes on these, not by parsing the reason text.
   return (
-    `SELECT network, tx_id, tip_slot, reject_reason
+    `SELECT network, tx_id, tip_slot, reject_reason, reject_class, settled
              FROM sentry.tx_validation_result FINAL
              WHERE result = 'reject'${netClause(net, "AND")} ORDER BY validated_at DESC LIMIT 25`
   );
