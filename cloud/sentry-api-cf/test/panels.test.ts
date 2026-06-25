@@ -11,6 +11,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cntTokenSql,
+  cntTokensSql,
+  dexOhlcSql,
+  dexPoolsSql,
+  dexVolumeSql,
   diffusionSql,
   doubleSpendsSql,
   fetchPanels,
@@ -190,4 +195,45 @@ test("fetchPanels returns only the kept panels (waterfall/forks/fork-tree retire
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+// ── DEX / CNT analytics builders (ADR-0028) ───────────────────────────────────────────────────────
+
+test("dexPoolsSql reads the latest pool state (FINAL) from dex_pool_state", () => {
+  const sql = dexPoolsSql();
+  assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
+  assert.match(sql, /toString\(reserve_a\) AS reserve_a/);
+  assert.match(sql, /ORDER BY reserve_a DESC/);
+});
+
+test("dexPoolsSql scopes by network when given", () => {
+  assert.match(dexPoolsSql("preview"), /WHERE network = 'preview'/);
+});
+
+test("dexVolumeSql sums 7-day ADA volume + trades per pair", () => {
+  const sql = dexVolumeSql();
+  assert.match(sql, /FROM sentry\.dex_volume_daily/);
+  assert.match(sql, /day >= today\(\) - 7/);
+  assert.match(sql, /GROUP BY network, pair ORDER BY sum\(ada_volume\) DESC/);
+});
+
+test("dexOhlcSql buckets dex_swap into OHLC candles with a float price", () => {
+  const sql = dexOhlcSql("ada|cc.4d494e", 3600, "preview");
+  assert.match(sql, /intDiv\(slot_no, 3600\) \* 3600 AS bucket/);
+  assert.match(sql, /argMin\(price, slot_no\) AS open/);
+  assert.match(sql, /argMax\(price, slot_no\) AS close/);
+  assert.match(sql, /WHERE pair = 'ada\|cc\.4d494e'/);
+  assert.match(sql, /AND network = 'preview'/);
+});
+
+test("cntTokensSql ranks the token registry by holders then supply", () => {
+  const sql = cntTokensSql();
+  assert.match(sql, /FROM sentry\.cnt_asset FINAL/);
+  assert.match(sql, /ORDER BY holder_count DESC, supply DESC/);
+});
+
+test("cntTokenSql selects one asset by policy + name", () => {
+  const sql = cntTokenSql("a".repeat(56), "4d494e");
+  assert.match(sql, /WHERE policy_id = 'a{56}' AND asset_name = '4d494e'/);
+  assert.match(sql, /LIMIT 1/);
 });

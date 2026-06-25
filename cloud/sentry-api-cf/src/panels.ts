@@ -162,6 +162,66 @@ export function doubleSpendsSql(net?: string): string {
   );
 }
 
+// ── DEX / CNT analytics panels (ADR-0028; bean-cnt-dex-analytics.md P3.T3.3) ─────────────────────────
+// Read the enricher-fed derived cache (UInt256 reserves/amounts → toString for safe JSON). The pair /
+// policy / name params are validated in worker.ts (hex + the pair separators) before they reach SQL.
+
+/** Latest state of every DEX pool (FINAL dedups the ReplacingMergeTree); the `/v1/dex/pools` panel. */
+export function dexPoolsSql(net?: string): string {
+  return (
+    `SELECT network, dex, pool_id, asset_a, toString(reserve_a) AS reserve_a,
+            asset_b, toString(reserve_b) AS reserve_b, fee_numerator, fee_denominator,
+            slot_no, block_no, tx_id
+     FROM sentry.dex_pool_state FINAL${netClause(net, "WHERE")}
+     ORDER BY reserve_a DESC LIMIT 200`
+  );
+}
+
+/** 7-day ADA volume + trade count per pair (the `/v1/dex/volume` panel). */
+export function dexVolumeSql(net?: string): string {
+  return (
+    `SELECT network, pair, toString(sum(ada_volume)) AS ada_volume, sum(trades) AS trades
+     FROM sentry.dex_volume_daily WHERE day >= today() - 7${netClause(net, "AND")}
+     GROUP BY network, pair ORDER BY sum(ada_volume) DESC LIMIT 100`
+  );
+}
+
+/** OHLC candles for a pair over `intervalSlots`, computed from dex_swap (the `/v1/dex/ohlc` panel). */
+export function dexOhlcSql(pair: string, intervalSlots: number, net?: string): string {
+  return (
+    `SELECT intDiv(slot_no, ${intervalSlots}) * ${intervalSlots} AS bucket,
+            argMin(price, slot_no) AS open, max(price) AS high, min(price) AS low,
+            argMax(price, slot_no) AS close, toString(sum(ada_volume)) AS volume_ada, count() AS trades
+     FROM (
+       SELECT slot_no, ada_volume,
+              if(asset_in = 'lovelace', toFloat64(amount_in) / toFloat64(amount_out),
+                 toFloat64(amount_out) / toFloat64(amount_in)) AS price
+       FROM sentry.dex_swap WHERE pair = '${pair}'${netClause(net, "AND")})
+     GROUP BY bucket ORDER BY bucket`
+  );
+}
+
+/** Top tokens by holders then supply (the `/v1/cnt/tokens` leaderboard). */
+export function cntTokensSql(net?: string): string {
+  return (
+    `SELECT network, policy_id, asset_name, fingerprint, toString(supply) AS supply,
+            holder_count, first_mint_slot, ticker, decimals, name
+     FROM sentry.cnt_asset FINAL${netClause(net, "WHERE")}
+     ORDER BY holder_count DESC, supply DESC LIMIT 100`
+  );
+}
+
+/** One token's registry row (the `/v1/cnt/token` entity); policyId + assetName validated upstream. */
+export function cntTokenSql(policyId: string, assetName: string, net?: string): string {
+  return (
+    `SELECT network, policy_id, asset_name, fingerprint, toString(supply) AS supply,
+            holder_count, first_mint_slot, ticker, decimals, name
+     FROM sentry.cnt_asset FINAL
+     WHERE policy_id = '${policyId}' AND asset_name = '${assetName}'${netClause(net, "AND")}
+     LIMIT 1`
+  );
+}
+
 /** Real competing forks — branches that produced a loser, latest per (anchor, role) (the `fork-tree`). */
 export function forkTreeSql(net?: string): string {
   // Real competing forks only — those that produced a loser (the forktracker re-records a winner each
