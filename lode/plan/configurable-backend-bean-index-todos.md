@@ -13,6 +13,7 @@ Detailed remaining-work plan:
 ## In Progress
 
 - [x] Refactor `bean-index` around a shared runtime with backend selection.
+- [x] Finish `HandleIndex` settled snapshot export/import tests and verification.
 
 ## Core Runtime
 
@@ -38,9 +39,9 @@ Detailed remaining-work plan:
 - [x] Choose the projection manifest format: Java properties with deterministic relative paths and SHA-256 entries.
 - [ ] Choose the projection state file format: deterministic CBOR if practical, otherwise stable project-local JSON.
 - [ ] Include projection format version inside each projection file.
-- [ ] Add `HandleIndex` export API for current state and rollback baseline.
-- [ ] Add `HandleIndex` import API for current state and rollback baseline.
-- [ ] Ensure `HandleIndex` import derives current holders from restored handle histories.
+- [x] Add `HandleIndex` export API for current state and rollback baseline.
+- [x] Add `HandleIndex` import API for current state and rollback baseline.
+- [x] Ensure `HandleIndex` import derives current holders from restored handle histories.
 - [ ] Add `DexPoolTracker` export API for latest pools and retained rollback baseline.
 - [ ] Add `DexPoolTracker` import API for latest pools and retained rollback baseline.
 - [ ] Add `DexTradeTracker` export API for volume, trades, OHLC state, and rollback baseline.

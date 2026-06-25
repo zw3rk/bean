@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -58,6 +59,24 @@ public final class HandleIndex {
     @Override
     public byte[] address() {
       return address.clone();
+    }
+  }
+
+  /** Settled export state. Rollback undo entries are intentionally not part of the snapshot. */
+  public record Snapshot(List<byte[]> policies, IndexPoint tip, Map<String, List<Move>> history) {
+    public Snapshot {
+      Objects.requireNonNull(policies, "policies");
+      Objects.requireNonNull(history, "history");
+      policies = policies.stream().map(byte[]::clone).toList();
+      Map<String, List<Move>> copy = new LinkedHashMap<>();
+      history.forEach(
+          (handle, moves) -> copy.put(AdaHandle.normalize(handle), List.copyOf(moves)));
+      history = Collections.unmodifiableMap(copy);
+    }
+
+    @Override
+    public List<byte[]> policies() {
+      return policies.stream().map(byte[]::clone).toList();
     }
   }
 
@@ -225,6 +244,41 @@ public final class HandleIndex {
     return Optional.ofNullable(tip);
   }
 
+  /**
+   * Export a settled baseline snapshot. The undo log is deliberately excluded; live rollback
+   * history starts fresh after {@link #restore(Snapshot)}.
+   */
+  public Snapshot snapshot() {
+    Map<String, List<Move>> copy = new LinkedHashMap<>();
+    history.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey())
+        .forEach(e -> copy.put(e.getKey(), List.copyOf(e.getValue())));
+    return new Snapshot(policies(), tip, copy);
+  }
+
+  /** Restore a settled baseline snapshot and clear the live rollback journal. */
+  public void restore(Snapshot snapshot) {
+    Objects.requireNonNull(snapshot, "snapshot");
+    if (!samePolicies(snapshot.policies(), policies)) {
+      throw new IllegalArgumentException("handle snapshot policies do not match this index");
+    }
+    holder.clear();
+    history.clear();
+    snapshot.history().entrySet().stream()
+        .sorted(Map.Entry.comparingByKey())
+        .forEach(
+            e -> {
+              if (e.getValue().isEmpty()) {
+                return;
+              }
+              List<Move> moves = new ArrayList<>(e.getValue());
+              history.put(e.getKey(), moves);
+              holder.put(e.getKey(), moves.get(moves.size() - 1).address());
+            });
+    undoLog.clear();
+    tip = snapshot.tip();
+  }
+
   /** The address that held {@code handle} at {@code slot} (the latest move at or before it). */
   public Optional<byte[]> resolveAt(String handle, long slot) {
     List<Move> moves = history.get(AdaHandle.normalize(handle));
@@ -257,6 +311,18 @@ public final class HandleIndex {
   /** The number of distinct handles tracked. */
   public int handleCount() {
     return holder.size();
+  }
+
+  private static boolean samePolicies(List<byte[]> a, List<byte[]> b) {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (int i = 0; i < a.size(); i++) {
+      if (!Arrays.equals(a.get(i), b.get(i))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** A block's inverse-op journal + the tip to restore. */

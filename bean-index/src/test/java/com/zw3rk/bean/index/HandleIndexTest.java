@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.cnt.AdaHandle;
@@ -167,6 +168,51 @@ final class HandleIndexTest {
     assertArrayEquals(
         addrA, idx.resolveAt("cardano", 5_000).orElseThrow(), "seeded holder at the snapshot slot");
     assertArrayEquals(addrB, idx.resolveAt("cardano", 6_000).orElseThrow());
+  }
+
+  @Test
+  void snapshotRoundTripsHandleHistoryAndCurrentHolders() {
+    HandleIndex idx = new HandleIndex(policy);
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrA, cardano));
+    idx.apply(moveBlock(200, 0xB2, 0x11, addrB, cardano));
+
+    HandleIndex restored = new HandleIndex(policy);
+    restored.restore(idx.snapshot());
+
+    assertEquals(idx.tip(), restored.tip());
+    assertEquals(idx.handleCount(), restored.handleCount());
+    assertArrayEquals(addrA, restored.resolveAt("cardano", 100).orElseThrow());
+    assertArrayEquals(addrB, restored.resolveAt("cardano", 200).orElseThrow());
+    assertArrayEquals(addrB, restored.resolveCurrent("cardano").orElseThrow());
+    assertEquals(2, restored.historyOf("cardano").size());
+  }
+
+  @Test
+  void restoredSnapshotStartsWithEmptyRollbackJournal() {
+    HandleIndex idx = new HandleIndex(policy);
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrA, cardano));
+    idx.apply(moveBlock(200, 0xB2, 0x11, addrB, cardano));
+    IndexPoint baseline = idx.tip().orElseThrow();
+
+    HandleIndex restored = new HandleIndex(policy);
+    restored.restore(idx.snapshot());
+    restored.apply(moveBlock(300, 0xC3, 0x12, addrC, cardano));
+
+    restored.rollbackTo(baseline);
+    assertArrayEquals(addrB, restored.resolveCurrent("cardano").orElseThrow());
+    assertThrows(
+        IllegalArgumentException.class, () -> restored.rollbackTo(Fixtures.point(100, 0xA1)));
+    assertArrayEquals(addrB, restored.resolveCurrent("cardano").orElseThrow());
+  }
+
+  @Test
+  void restoreRejectsSnapshotsForDifferentPolicies() {
+    HandleIndex idx = new HandleIndex(policy);
+    idx.apply(mintBlock(100, 0xA1, 0x10, addrA, cardano));
+
+    HandleIndex restored = new HandleIndex(AdaHandle.demiPolicy());
+
+    assertThrows(IllegalArgumentException.class, () -> restored.restore(idx.snapshot()));
   }
 
   @Test
