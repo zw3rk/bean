@@ -102,7 +102,7 @@ test("doubleSpendsSql splits fork-contention vs adversarial over tx_double_spend
   assert.match(sql, /AS adversarial/);
 });
 
-test("mempoolSql reads recent tx_id_seen/tx_body_seen from sentry.events, scoped + bounded (#61)", () => {
+test("mempoolSql returns observed txs that are not yet in captured non-loser blocks (#61)", () => {
   const sql = mempoolSql("preview");
   assert.match(sql, /FROM sentry\.events/);
   assert.match(sql, /event_kind IN \('tx_id_seen', 'tx_body_seen'\)/);
@@ -110,6 +110,17 @@ test("mempoolSql reads recent tx_id_seen/tx_body_seen from sentry.events, scoped
   assert.match(sql, /AND network = 'preview'/);
   assert.match(sql, /JSONExtractString\(payload, 'tx_id'\) AS tx_id/);
   assert.match(sql, /GROUP BY tx_id/);
+  assert.match(sql, /recent_blocks AS/);
+  assert.match(sql, /event_kind = 'block_header_seen'/);
+  assert.match(sql, /INTERVAL 120 MINUTE/);
+  assert.match(sql, /loser_blocks AS/);
+  assert.match(sql, /FROM sentry\.fork_branch/);
+  assert.match(sql, /role = 'loser'/);
+  assert.match(sql, /FROM sentry\.block_contents/);
+  assert.match(sql, /arrayJoin\(tx_ids\) AS tx_id/);
+  assert.match(sql, /block_hash IN \(SELECT block_hash FROM recent_blocks\)/);
+  assert.match(sql, /block_hash NOT IN \(SELECT block_hash FROM loser_blocks\)/);
+  assert.match(sql, /WHERE tx_id NOT IN \(SELECT tx_id FROM included\)/);
   assert.match(sql, /ORDER BY last_seen DESC\s+LIMIT 25/);
 });
 

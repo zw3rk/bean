@@ -320,22 +320,51 @@ export function forkCountSql(net?: string): string {
  * adversarial double-spend count.
  */
 /**
- * The "known mempool" (#61) — txs the capture fleet saw announced (`tx_id_seen`) or fetched
- * (`tx_body_seen`) in the last 30 min, one row per tx id (newest first). A tx drops off as it stops
- * being re-announced (≈ confirmed or expired). This is NOT a node's mempool dump — it's what the
- * sensors observe flowing on the wire (a sparse sample), which is the sentry's honest live-mempool view.
+ * The observed-unconfirmed mempool (#61): txs the capture fleet saw announced (`tx_id_seen`) or fetched
+ * (`tx_body_seen`) recently, minus txs already present in captured, non-loser block contents for this
+ * network. This is still not a full node mempool dump: it is the fleet's sparse wire-observation view,
+ * with confirmed/reorg-loser noise removed as far as the captured block feed can prove it.
  */
 export function mempoolSql(net?: string): string {
-  return `SELECT JSONExtractString(payload, 'tx_id') AS tx_id,
-                 max(observed_at) AS last_seen,
-                 toUInt32(max(JSONExtractUInt(payload, 'tx_size_bytes'))) AS size_bytes,
-                 toUInt16(uniqExact(sensor_id)) AS sensors,
-                 max(event_kind = 'tx_body_seen') AS have_body
-          FROM sentry.events
-          WHERE event_kind IN ('tx_id_seen', 'tx_body_seen')
-            AND observed_at > now() - INTERVAL 30 MINUTE${netClause(net, "AND")}
-            AND JSONExtractString(payload, 'tx_id') != ''
-          GROUP BY tx_id
+  const scoped = netClause(net, "AND");
+  return `WITH
+            observed AS (
+              SELECT JSONExtractString(payload, 'tx_id') AS tx_id,
+                     min(observed_at) AS first_seen,
+                     max(observed_at) AS last_seen,
+                     toUInt32(max(JSONExtractUInt(payload, 'tx_size_bytes'))) AS size_bytes,
+                     toUInt16(uniqExact(sensor_id)) AS sensors,
+                     max(event_kind = 'tx_body_seen') AS have_body
+              FROM sentry.events
+              WHERE event_kind IN ('tx_id_seen', 'tx_body_seen')
+                AND observed_at > now() - INTERVAL 30 MINUTE${scoped}
+                AND JSONExtractString(payload, 'tx_id') != ''
+              GROUP BY tx_id
+            ),
+            recent_blocks AS (
+              SELECT DISTINCT JSONExtractString(payload, 'block_hash') AS block_hash
+              FROM sentry.events
+              WHERE event_kind = 'block_header_seen'
+                AND observed_at > now() - INTERVAL 120 MINUTE${scoped}
+                AND JSONExtractString(payload, 'block_hash') != ''
+            ),
+            loser_blocks AS (
+              SELECT DISTINCT arrayJoin(block_hashes) AS block_hash
+              FROM sentry.fork_branch
+              WHERE role = 'loser'${scoped}
+            ),
+            included AS (
+              SELECT DISTINCT tx_id
+              FROM (
+                SELECT block_hash, arrayJoin(tx_ids) AS tx_id
+                FROM sentry.block_contents
+                WHERE block_hash IN (SELECT block_hash FROM recent_blocks)
+                  AND block_hash NOT IN (SELECT block_hash FROM loser_blocks)
+              )
+            )
+          SELECT tx_id, first_seen, last_seen, size_bytes, sensors, have_body
+          FROM observed
+          WHERE tx_id NOT IN (SELECT tx_id FROM included)
           ORDER BY last_seen DESC
           LIMIT 25`;
 }
@@ -364,6 +393,6 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
     doubleSpends,
     txValidation: { summary: txSummary, rejects: txRejects },
     forkCount, // [{ forks }] — distinct orphaned tips in ~the last day (the hero "forks are rare" stat)
-    mempool, // [{ tx_id, last_seen, size_bytes, sensors, have_body }] — the live "known mempool" (#61)
+    mempool, // [{ tx_id, first_seen, last_seen, size_bytes, sensors, have_body }] — observed-unconfirmed (#61)
   };
 }
