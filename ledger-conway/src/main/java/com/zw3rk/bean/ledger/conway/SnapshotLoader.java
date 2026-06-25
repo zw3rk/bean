@@ -187,6 +187,24 @@ public final class SnapshotLoader {
     return r.readUInt(); // idx 24: committeeMinSize
   }
 
+  /**
+   * The {@code govActionLifetime} protocol parameter (Conway PParams positional array index 26) —
+   * the number of epochs a tabled governance action stays active before it expires (and its deposit
+   * is returned). #158: {@code LedgerState} uses it to schedule the deposit return of a proposal
+   * tabled by the followed chain. Defaults to a conservative 30 for an array that stops short (a
+   * minimal/test pparams), matching the genesis-replay loader.
+   */
+  public static long loadGovActionLifetime(byte[] pparamsArray) {
+    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
+    if (r.readArrayHeader() <= 26) {
+      return 30L;
+    }
+    for (int i = 0; i < 26; i++) {
+      r.skipValue();
+    }
+    return r.readUInt(); // idx 26: govActionLifetime
+  }
+
   /** Extract the Conway protocol parameters from the snapshot {@code state} bytes. */
   public static ProtocolParams loadProtocolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));

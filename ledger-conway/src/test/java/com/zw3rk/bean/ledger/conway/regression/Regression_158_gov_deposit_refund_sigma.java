@@ -1,0 +1,234 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway.regression;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Regression for <b>#158</b> — the σ false-reject root cause. A governance action's <b>deposit is
+ * refunded to its return account</b> when the action is removed at an epoch boundary
+ * (enacted/expired/dropped); that credits the return credential's reward balance and so raises its
+ * pool's σ. bean tracked proposals for RATIFY but <em>never returned the deposit</em>, so a
+ * delegator who tabled a gov action and let it expire was under-counted by the deposit ({@code
+ * govActionDeposit} = 100,000 ADA on early Preview). pool1397kpa7's σ fell ~100k short of canonical
+ * at epoch 1337 and bean false-rejected the leader's block 4,411,744.
+ *
+ * <p><b>On-chain witness</b> (Preview, Koios): credential {@code 104b7df2…}'s {@code
+ * TreasuryWithdrawals} action (deposit {@code 100,000,000,000}, proposed epoch 1303) expired epoch
+ * 1334 and was dropped — deposit refunded — epoch 1335. It is the single post-snapshot refund bean
+ * missed, exactly accounting for the σ gap {@code 100,000,015,258 ≈ 100,000,000,000}.
+ *
+ * <p><b>Synthetic ground truth</b> (no oracle, per CLAUDE.md): one delegator D1→pool A with a known
+ * UTxO + reward and a known proposal deposit makes the per-pool σ hand-computable. cardano-ledger's
+ * EPOCH order is SNAP (freeze mark) <em>then</em> the gov deposit return, so a refund processed
+ * entering epoch E lands in the mark frozen entering E+1 — asserted below (this ordering is why the
+ * live gap appeared in σ(1337) but not σ(1336)).
+ */
+final class Regression_158_gov_deposit_refund_sigma {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static Credential key(int b) {
+    return Credential.keyHash(filled(28, b));
+  }
+
+  private static final byte[] POOL_A = filled(28, 0xAA);
+  private static final String POOL_A_HEX = HexFormat.of().formatHex(POOL_A);
+
+  /** A CIP-19 base address whose staking credential is {@code key(stakeByte)}. */
+  private static byte[] baseAddress(int stakeByte) {
+    byte[] a = new byte[57];
+    a[0] = 0x00;
+    Arrays.fill(a, 1, 29, (byte) 0x11); // payment (irrelevant to stake)
+    Arrays.fill(a, 29, 57, (byte) stakeByte);
+    return a;
+  }
+
+  /** The testnet stake-key reward account (CIP-19 type 14) of {@code key(stakeByte)}. */
+  private static byte[] rewardAccount(int stakeByte) {
+    byte[] a = new byte[29];
+    a[0] = (byte) 0xE0; // type 14 (stake key), network 0 (testnet)
+    Arrays.fill(a, 1, 29, (byte) stakeByte);
+    return a;
+  }
+
+  private static Transaction produce(int txByte, int stakeByte, long coin) {
+    return new Transaction(
+        filled(32, txByte),
+        List.of(),
+        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
+        0L);
+  }
+
+  /** A tx whose only effect is tabling one gov action with {@code deposit}, returning to D1. */
+  private static Transaction tableProposal(int txByte, int returnAcctByte, long deposit) {
+    return new Transaction(
+        filled(32, txByte),
+        List.of(),
+        List.of(),
+        0L,
+        0L,
+        0L,
+        com.zw3rk.bean.ledger.conway.Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        0L,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(
+            List.of(
+                new Governance.ProposalProcedure(
+                    deposit, rewardAccount(returnAcctByte), new Governance.GovAction.InfoAction())),
+            Map.of()));
+  }
+
+  private static PoolParameters pp(int rewardAcctByte) {
+    return new PoolParameters(
+        1_000L, 340L, Ratio.of(1, 50), key(rewardAcctByte), List.of(key(0x77)));
+  }
+
+  /** D1=key(0x11) registered + delegated to pool A; UTxO 100, reward 5; currentEpoch seeded 100. */
+  private static LedgerState scenario() {
+    LedgerState s = new LedgerState();
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(key(0x11)),
+            List.of(),
+            List.of(new PoolRegistration(POOL_A, filled(32, 0xBA), pp(0x91))),
+            List.of()));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(new PoolDelegation(key(0x11), POOL_A)),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()));
+    s.applyTransaction(produce(0xA1, 0x11, 100L));
+    s.seedRewards(Map.of(key(0x11), 5L));
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    s.seedSnapshots(empty, empty, empty, 100L);
+    return s;
+  }
+
+  private static long sigmaOf(LedgerState s, byte[] poolId) {
+    return s.poolDistributionForEpoch(s.currentEpoch() + 1).orElseThrow().pools().stream()
+        .filter(p -> Arrays.equals(p.poolId(), poolId))
+        .mapToLong(PoolDistribution.PoolStake::stakeNumerator)
+        .findFirst()
+        .orElse(0L);
+  }
+
+  @Test
+  void expiredSeededProposalDepositIsRefundedToTheReturnAccountSigma() {
+    LedgerState s = scenario();
+    // D1 tabled a gov action with a 1000 deposit; it expires after epoch 100 (removed entering
+    // 101).
+    var id = new Governance.GovActionId(filled(32, 0x01), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of(id, 100L));
+
+    // Before any boundary: σ has only D1's UTxO + reward = 105 (no refund yet).
+    assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "pre-boundary: utxo 100 + reward 5");
+
+    // Enter epoch 101: SNAP freezes the mark (still 105), THEN the deposit returns (101 > 100).
+    s.tickEpoch();
+    assertEquals(
+        1105L,
+        s.liveDelegatedStake(POOL_A_HEX),
+        "expired proposal's deposit refunded to D1's reward (5 + 1000)");
+
+    // The refund propagates into the NEXT frozen mark (SNAP-before-return ordering).
+    s.tickEpoch();
+    assertEquals(1105L, sigmaOf(s, POOL_A), "refunded deposit is in the frozen σ");
+  }
+
+  @Test
+  void aProposalNotYetExpiredIsNotRefunded() {
+    LedgerState s = scenario();
+    var id = new Governance.GovActionId(filled(32, 0x02), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of(id, 200L)); // expires after epoch 200
+    s.tickEpoch(); // enter epoch 101 — 101 is not > 200, no refund
+    assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "unexpired proposal: no refund");
+  }
+
+  @Test
+  void aProposalTabledLiveIsRefundedWhenItExpires() {
+    LedgerState s = scenario();
+    s.seedGovActionLifetime(1); // a gov action expires after proposedEpoch + 1
+    // currentEpoch is 100 (seeded). Table a proposal returning to D1 with deposit 1000.
+    s.applyTransaction(tableProposal(0x03, 0x11, 1000L)); // expiresAfter = 100 + 1 = 101
+    s.tickEpoch(); // enter epoch 101 — 101 is not > 101, no refund yet
+    assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "live-tabled proposal not yet expired");
+    s.tickEpoch(); // enter epoch 102 — 102 > 101, refund
+    assertEquals(
+        1105L, s.liveDelegatedStake(POOL_A_HEX), "live-tabled proposal refunded after expiry");
+  }
+
+  @Test
+  void aRefundedDepositIsNotRefundedTwice() {
+    LedgerState s = scenario();
+    var id = new Governance.GovActionId(filled(32, 0x04), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of(id, 100L));
+    s.tickEpoch(); // enter 101 — refund once
+    s.tickEpoch(); // enter 102 — must NOT refund again (already removed)
+    s.tickEpoch(); // enter 103 — still no double refund
+    assertEquals(1105L, s.liveDelegatedStake(POOL_A_HEX), "deposit refunded exactly once");
+  }
+}

@@ -129,6 +129,31 @@ public final class LedgerState {
   private final Map<String, Long> blocksPrevEpoch = new HashMap<>();
 
   /**
+   * #158 — tracked governance-action deposits awaiting return. When a gov action is removed at an
+   * epoch boundary, its {@code govActionDeposit} is returned to its return account's reward balance
+   * — raising that credential's active stake (the σ <em>reward</em> half). cardano-ledger does this
+   * in the EPOCH rule <em>after</em> SNAP, so a return processed entering epoch {@code E} lands in
+   * the mark frozen entering {@code E+1} (this is why the live gap appeared in σ(1337) but not
+   * σ(1336)). Keyed by {@link Governance.GovActionId}; seeded from the bootstrap gov state ({@link
+   * #seedProposalDeposits}) and extended as the followed chain tables proposals ({@link
+   * #applyTransaction}). Only the <b>expiry</b> removal is implemented — the dominant case on a
+   * low-governance chain; an enacted/pruned action is currently returned at its expiry epoch (a few
+   * epochs late) until recurring RATIFY enact is wired (see {@link
+   * #refundExpiredProposalDeposits}).
+   */
+  private record ProposalDeposit(long deposit, Credential returnCredential, long expiresAfter) {}
+
+  private final Map<Governance.GovActionId, ProposalDeposit> proposalDeposits = new HashMap<>();
+
+  /**
+   * {@code govActionLifetime} (deployed pparam idx 26): a tabled gov action expires after {@code
+   * proposedEpoch + govActionLifetime}. {@code -1} = unseeded — a proposal tabled live is then not
+   * tracked for a deposit return (the seeded ones, which carry their own {@code expiresAfter},
+   * still are). Seeded from the bootstrap pparams via {@link #seedGovActionLifetime}.
+   */
+  private long govActionLifetime = -1;
+
+  /**
    * The bounded per-block undo log (plan item 4): {@code 0} disables journaling (seeding / fresh
    * chain / unit tests); a positive {@code k} keeps the last {@code k} blocks' inverse closures so
    * a reorg within {@code k} undoes precisely. Mirrors {@link LedgerDb}'s bounded diff history.
@@ -325,9 +350,11 @@ public final class LedgerState {
     }
   }
 
-  /** #166 diagnostic: log every produce/consume of ONE watched staking credential (hex). Off by default. */
-  private static final String WATCH_CRED =
-      System.getProperty("cardano.bean.stake.watchcred", "");
+  /**
+   * #166 diagnostic: log every produce/consume of ONE watched staking credential (hex). Off by
+   * default.
+   */
+  private static final String WATCH_CRED = System.getProperty("cardano.bean.stake.watchcred", "");
 
   private void watch(String op, Credential cred, Transaction.Input ref, long coin) {
     if (!WATCH_CRED.isEmpty() && HEX.formatHex(cred.hash()).equals(WATCH_CRED)) {
@@ -416,6 +443,25 @@ public final class LedgerState {
         long prior = rewardBalances.getOrDefault(c, 0L);
         if (prior != 0L) {
           mergeReward(c, -prior); // empty the account (post-withdrawal balance is 0)
+        }
+      }
+    }
+    // #158: each gov action this tx tables locks a deposit that is RETURNED to its return account
+    // when the action is removed at a later epoch boundary. Track it (id = (txId, index)) so the
+    // boundary can credit the return account's reward balance — the σ reward half. The action
+    // expires after currentEpoch + govActionLifetime; skip when the lifetime is unseeded (the
+    // seeded proposals carry their own expiry, so this only governs live-tabled ones).
+    if (govActionLifetime >= 0 && currentEpoch() >= 0) {
+      List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
+      for (int i = 0; i < proposals.size(); i++) {
+        Governance.ProposalProcedure p = proposals.get(i);
+        Credential returnCred = Addresses.rewardAccountCredential(p.rewardAccount());
+        if (returnCred != null) {
+          registerProposalDeposit(
+              new Governance.GovActionId(tx.txId(), i),
+              p.deposit(),
+              returnCred,
+              currentEpoch() + govActionLifetime);
         }
       }
     }
@@ -672,6 +718,67 @@ public final class LedgerState {
   }
 
   /**
+   * #158 — seed the tracked governance-action deposits from the bootstrap gov state ({@code
+   * SnapshotGovStateLoader}): each tabled proposal's deposit + return account, keyed by its {@link
+   * Governance.GovActionId}, with the expiry epoch the snapshot recorded. At each subsequent epoch
+   * boundary an expired action's deposit is returned to its return account's reward balance ({@link
+   * #refundExpiredProposalDeposits}). Without this, a delegator that tabled a gov action and let it
+   * expire stays under-counted by the deposit until a re-snapshot — the #158 σ false-reject (a
+   * 100,000-ADA TreasuryWithdrawals deposit refunded to credential {@code 104b7df2…} entering
+   * Preview epoch 1335 that bean dropped, sinking pool1397kpa7's σ below the leader threshold at
+   * epoch 1337).
+   *
+   * @param tabled proposals tabled at bootstrap (deposit + return reward account), by action id
+   * @param expiresAfter each action's expiry epoch (it is removed entering {@code expiresAfter +
+   *     1})
+   */
+  public void seedProposalDeposits(
+      Map<Governance.GovActionId, Governance.ProposalProcedure> tabled,
+      Map<Governance.GovActionId, Long> expiresAfter) {
+    for (Map.Entry<Governance.GovActionId, Governance.ProposalProcedure> e : tabled.entrySet()) {
+      Long exp = expiresAfter.get(e.getKey());
+      if (exp == null) {
+        continue; // no recorded expiry — cannot schedule a return; skip (defensive)
+      }
+      Credential returnCred = Addresses.rewardAccountCredential(e.getValue().rewardAccount());
+      if (returnCred == null) {
+        continue; // malformed return account — no reward credit possible
+      }
+      proposalDeposits.put(
+          e.getKey(), new ProposalDeposit(e.getValue().deposit(), returnCred, exp));
+    }
+  }
+
+  /**
+   * #158 — seed {@code govActionLifetime} (deployed pparam idx 26) so a proposal tabled by the
+   * followed chain can be scheduled to expire ({@code proposedEpoch + govActionLifetime}). Until
+   * seeded, live-tabled proposals are not tracked for a deposit return.
+   */
+  public void seedGovActionLifetime(long lifetime) {
+    this.govActionLifetime = lifetime;
+  }
+
+  /**
+   * #158 — track a gov action tabled by the followed chain (the fold-path counterpart to {@link
+   * #seedProposalDeposits}): its deposit is returned to {@code returnCredential}'s reward balance
+   * when it expires entering {@code expiresAfter + 1}. Reversible — a reorg that drops the tabling
+   * tx drops the tracked deposit.
+   */
+  private void registerProposalDeposit(
+      Governance.GovActionId id, long deposit, Credential returnCredential, long expiresAfter) {
+    ProposalDeposit prior = proposalDeposits.get(id);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            proposalDeposits.remove(id);
+          } else {
+            proposalDeposits.put(id, prior);
+          }
+        });
+    proposalDeposits.put(id, new ProposalDeposit(deposit, returnCredential, expiresAfter));
+  }
+
+  /**
    * Seed the live <b>delegation map</b> (staking credential → pool id) from the bootstrap
    * snapshot's accounts ({@code SnapshotLoader#loadAccounts}, the DState {@code poolDelegation}
    * field). <b>Required for leadership past the snapshot epoch+1:</b> {@link #freezeLiveSnapshot}
@@ -829,6 +936,35 @@ public final class LedgerState {
     recordedRotate(freezeLiveSnapshot());
     rotateBlocks(); // this epoch's block counts become nesBprev for the next reward calculation
     reapRetiredPools(snapshots.currentEpoch()); // POOLREAP: drop pools retiring at ≤ the new epoch
+    // #158: return expired gov-action deposits to their return accounts (the EPOCH rule runs this
+    // AFTER SNAP, so the credit lands in the NEXT mark — not the one just frozen above).
+    refundExpiredProposalDeposits(snapshots.currentEpoch());
+  }
+
+  /**
+   * #158 — return the deposits of gov actions that expired entering {@code newEpoch} to their
+   * return accounts' reward balances, and drop them from tracking. An action expires when {@code
+   * newEpoch > expiresAfter} (cardano-ledger removes it when {@code currentEpoch >
+   * gasExpiresAfter}). Called from {@link #tickEpoch} after SNAP/POOLREAP — mirroring the
+   * EPOCH-rule order so the return is reflected in the next frozen mark, never the one frozen at
+   * this same boundary. Reversible.
+   */
+  private void refundExpiredProposalDeposits(long newEpoch) {
+    if (proposalDeposits.isEmpty()) {
+      return;
+    }
+    List<Governance.GovActionId> expired = new ArrayList<>();
+    for (Map.Entry<Governance.GovActionId, ProposalDeposit> e : proposalDeposits.entrySet()) {
+      if (newEpoch > e.getValue().expiresAfter()) {
+        expired.add(e.getKey());
+      }
+    }
+    for (Governance.GovActionId id : expired) {
+      ProposalDeposit pd = proposalDeposits.get(id);
+      recordUndo(() -> proposalDeposits.put(id, pd)); // reversible: re-table on rollback
+      proposalDeposits.remove(id);
+      mergeReward(pd.returnCredential(), pd.deposit()); // return the deposit (reward half of σ)
+    }
   }
 
   /** Roll the per-pool block counts at the boundary: {@code nesBprev ← nesBcur; nesBcur ← {}}. */

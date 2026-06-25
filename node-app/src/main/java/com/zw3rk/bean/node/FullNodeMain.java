@@ -1411,6 +1411,29 @@ public final class FullNodeMain {
               });
       ls.seedRewards(rewardBalances);
       ls.seedDelegations(delegations);
+      // #158: seed the tabled governance actions' deposits (+ their expiry) and govActionLifetime
+      // so
+      // the epoch boundary RETURNS an expired action's deposit to its return account's reward
+      // balance
+      // — the σ reward half. Without this a delegator that tabled a gov action and let it expire is
+      // under-counted by the deposit (a 100k-ADA TreasuryWithdrawals refund bean dropped sank
+      // pool1397kpa7's σ below threshold at Preview epoch 1337 → false-rejected block 4,411,744).
+      // Best-effort: a gov-state decode hiccup degrades the deposit-return only (σ reverts to the
+      // pre-fix undercount for this run), never the whole tracker.
+      try {
+        var govSeed =
+            SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+        ls.seedProposalDeposits(govSeed.govState().tabledProposals(), govSeed.expiresAfter());
+        ls.seedGovActionLifetime(
+            SnapshotLoader.loadGovActionLifetime(
+                SnapshotLoader.rawProtocolParams(snapshotStateBytes)));
+        System.out.printf(
+            "🏛️  seeded %d tabled gov-action deposits for boundary return%n",
+            govSeed.govState().tabledProposals().size());
+      } catch (RuntimeException e) {
+        System.err.println(
+            "gov-action deposit returns unavailable (σ may undercount proposers): " + e);
+      }
       snapshotUtxo.forEachLiveOutput(ls::seedUtxo); // incremental stake: one-time O(n) UTxO scan
       System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
       return new LedgerStateTracker(
