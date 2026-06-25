@@ -29,13 +29,14 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Optional;
+import java.util.Properties;
 
 /** Builds the production LSM backend: read-only base plus live rollback-aware overlay. */
 public final class LsmBackendFactory implements BackendFactory {
 
   public static final String MANIFEST = "bean-index-lsm.properties";
+  public static final String PROJECTIONS_MANIFEST = "bean-index-projections.properties";
   public static final String PROJECTIONS_DIR = "projections";
   private static final int SCHEMA_VERSION = 1;
   private static final HexFormat HEX = HexFormat.of();
@@ -60,8 +61,7 @@ public final class LsmBackendFactory implements BackendFactory {
               + base.matchCount()
               + "; baseTip="
               + baseTip);
-      return new SimpleIndexBackend(
-          live, null, BackendCapabilities.lsm(), baseTip, seed, live);
+      return new SimpleIndexBackend(live, null, BackendCapabilities.lsm(), baseTip, seed, live);
     } catch (Exception e) {
       base.close();
       throw e;
@@ -90,14 +90,13 @@ public final class LsmBackendFactory implements BackendFactory {
     p.setProperty("tipHash", tip.hashHex());
     writeProjectionSnapshots(p, snapshots);
     writePropertiesAtomically(
-        dir.resolve(PROJECTIONS_DIR).resolve(MANIFEST),
+        dir.resolve(PROJECTIONS_DIR).resolve(PROJECTIONS_MANIFEST),
         p,
         "bean-index LSM projection bundle manifest");
     writePropertiesAtomically(dir.resolve(MANIFEST), p, "bean-index LSM backend manifest");
   }
 
-  private static void writeProjectionSnapshots(
-      Properties p, List<ProjectionSnapshot> snapshots) {
+  private static void writeProjectionSnapshots(Properties p, List<ProjectionSnapshot> snapshots) {
     p.setProperty("projection.count", Integer.toString(snapshots.size()));
     for (int i = 0; i < snapshots.size(); i++) {
       ProjectionSnapshot s = snapshots.get(i);

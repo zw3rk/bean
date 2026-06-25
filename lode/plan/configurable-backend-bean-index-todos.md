@@ -80,10 +80,11 @@ prerequisite for switching `bean-index` from snapshot runtime paths to the confi
 - [x] Add rollback test that restored projections apply a live block and roll back to base snapshot state.
 - [ ] Create or identify a small ImmutableDB fixture suitable for exercising `--backend=lsm --build`.
 - [ ] Run `bean-index --backend=lsm --build --lsm-dir=<tmp> --immutabledb=<fixture> --network=<net>` against the fixture.
-- [ ] Inspect the generated `<lsm-dir>/bean-index-lsm.properties` manifest for backend schema, network, tip, and projection entries.
-- [ ] Inspect the generated `<lsm-dir>/projections/bean-index-projections.properties` manifest for all projection hashes and matching tips.
-- [ ] Decode or open each generated projection bundle file and confirm it is non-empty and versioned.
-- [ ] Add an automated regression test or documented fixture smoke test proving build mode writes index and projections at one tip.
+- [x] Inspect the generated `<lsm-dir>/bean-index-lsm.properties` manifest for backend schema, network, tip, and projection entries.
+- [x] Inspect the generated `<lsm-dir>/projections/bean-index-projections.properties` manifest for all projection hashes and matching tips.
+- [x] Decode or open each generated projection bundle file and confirm it is non-empty and versioned.
+- [x] Add an automated regression test proving build finalization writes index and projections at one tip.
+- [x] Add negative regression test that mismatched base/projection tips fail before manifest publish.
 - [ ] Verify `--backend=lsm --build` writes a complete projection bundle and manifest at one tip.
 - [x] Verify `--backend=lsm` fails before serving when projection bundle is absent or inconsistent.
 
@@ -286,6 +287,6 @@ Cutover:
 ## Verification Tasks
 
 - [x] Update packaged bean-index distribution docs for snapshot and LSM backend commands.
-- [ ] Run `nix develop -c gradle :bean-index:test` after each implementation workstream.
-- [ ] Run `nix develop -c make verify-rules` after each implementation workstream.
-- [ ] Run `nix develop -c make docs-check` after each documentation or lode update.
+- [x] Run `nix develop -c gradle :bean-index:test` after each implementation workstream.
+- [x] Run `nix develop -c make verify-rules` after each implementation workstream.
+- [x] Run `nix develop -c make docs-check` after each documentation or lode update.

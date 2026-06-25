@@ -28,6 +28,7 @@ import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.LsmBackendFactory;
 import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
+import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
@@ -116,13 +117,15 @@ public final class BeanIndexMain {
           System.out.print(memoryIndex.memoryReport().format());
         }
       } else if (index.tip().isEmpty()) {
-        System.out.println("[bean-index] no backend seed/--immutabledb given; serving an empty index");
+        System.out.println(
+            "[bean-index] no backend seed/--immutabledb given; serving an empty index");
       }
 
       InMemoryBlockStore tipBlocks = null;
       if (opts.get("--relay-host") != null) {
         tipBlocks = new InMemoryBlockStore(10_000);
-        blockStore = blockStore == null ? tipBlocks : new CompositeBlockStore(blockStore, tipBlocks);
+        blockStore =
+            blockStore == null ? tipBlocks : new CompositeBlockStore(blockStore, tipBlocks);
       }
 
       TxSubmitter submitter = submitterFor(opts);
@@ -331,33 +334,60 @@ public final class BeanIndexMain {
               },
               MultiEraBlockDecoder.allEras(),
               null);
-      System.out.println("[bean-index] backfill done (" + applied + " blocks); compacting LSM runs…");
+      System.out.println(
+          "[bean-index] backfill done (" + applied + " blocks); compacting LSM runs…");
       long compactStart = System.nanoTime();
       index.compact();
       System.out.printf(
           "[bean-index] compaction done in %.1f min%n", (System.nanoTime() - compactStart) / 60e9);
-      IndexPoint tip =
-          index.tip()
-              .orElseThrow(() -> new IllegalStateException("cannot write LSM manifest without tip"));
-      List<com.zw3rk.bean.index.backend.ProjectionSnapshot> snapshots =
-          ProjectionBundleStore.writeBundle(
-              lsmDir.resolve(LsmBackendFactory.PROJECTIONS_DIR),
-              new ProjectionBundleStore.Bundle(
-                  handleIndex.snapshot(),
-                  dexPools.snapshot(),
-                  dexTrades.snapshot(),
-                  ledgerProjection.snapshot()));
-      LsmBackendFactory.writeManifest(
-          lsmDir, network, dbPath, tip, snapshots);
+      LsmBuildArtifacts artifacts =
+          writeLsmBuildArtifacts(
+              lsmDir, network, dbPath, index, handleIndex, dexPools, dexTrades, ledgerProjection);
       System.out.println(
           "[bean-index] folded "
               + applied
               + " blocks into LSM; matches="
               + index.matchCount()
               + "; tip="
-              + index.tip());
+              + artifacts.tip());
       System.out.print(index.memoryReport().format());
     }
+  }
+
+  record LsmBuildArtifacts(IndexPoint tip, List<ProjectionSnapshot> projectionSnapshots) {}
+
+  static LsmBuildArtifacts writeLsmBuildArtifacts(
+      Path lsmDir,
+      String network,
+      String immutableDb,
+      OffHeapIndex index,
+      HandleIndex handleIndex,
+      DexPoolTracker dexPools,
+      DexTradeTracker dexTrades,
+      LedgerProjection ledgerProjection)
+      throws IOException {
+    IndexPoint tip =
+        index
+            .tip()
+            .orElseThrow(() -> new IllegalStateException("cannot write LSM manifest without tip"));
+    ProjectionBundleStore.Bundle bundle =
+        new ProjectionBundleStore.Bundle(
+            handleIndex.snapshot(),
+            dexPools.snapshot(),
+            dexTrades.snapshot(),
+            ledgerProjection.snapshot());
+    if (!tip.equals(bundle.tip())) {
+      throw new IllegalStateException(
+          "cannot write LSM manifest: base tip "
+              + tip
+              + " does not match projection tip "
+              + bundle.tip());
+    }
+    List<ProjectionSnapshot> snapshots =
+        ProjectionBundleStore.writeBundle(
+            lsmDir.resolve(LsmBackendFactory.PROJECTIONS_DIR), bundle);
+    LsmBackendFactory.writeManifest(lsmDir, network, immutableDb, tip, snapshots);
+    return new LsmBuildArtifacts(tip, snapshots);
   }
 
   private static void subscribeHandleIndex(ChainEventBus bus, HandleIndex handleIndex) {
@@ -400,7 +430,9 @@ public final class BeanIndexMain {
       String network)
       throws IOException {
     String snapshotDir = opts.get("--snapshot");
-    if ("snapshot".equals(opts.get("--backend")) && snapshotDir != null && projection.tip().isEmpty()) {
+    if ("snapshot".equals(opts.get("--backend"))
+        && snapshotDir != null
+        && projection.tip().isEmpty()) {
       index
           .tip()
           .ifPresent(
@@ -436,8 +468,7 @@ public final class BeanIndexMain {
         archiveJob.reconcile(projection, network, now);
       } catch (RuntimeException e) {
         System.err.println(
-            "[bean-index] initial anchor archive reconcile failed (will retry): "
-                + e.getMessage());
+            "[bean-index] initial anchor archive reconcile failed (will retry): " + e.getMessage());
       }
       long reconcileSec =
           Long.parseLong(opts.getOrDefault("--anchor-reconcile-interval-sec", "3600"));
@@ -566,9 +597,7 @@ public final class BeanIndexMain {
       return start(index, blockStore, submitter, ports, handleIndex, null);
     }
 
-    /**
-     * As above, with optional confirmed DEX trackers for the rich API's {@code /dex/*} routes.
-     */
+    /** As above, with optional confirmed DEX trackers for the rich API's {@code /dex/*} routes. */
     public static Servers start(
         QueryIndex index,
         BlockStore blockStore,
@@ -580,9 +609,7 @@ public final class BeanIndexMain {
       return start(index, blockStore, submitter, ports, handleIndex, null, dexApi);
     }
 
-    /**
-     * As above, with optional ledger projection and confirmed DEX trackers.
-     */
+    /** As above, with optional ledger projection and confirmed DEX trackers. */
     public static Servers start(
         QueryIndex index,
         BlockStore blockStore,
