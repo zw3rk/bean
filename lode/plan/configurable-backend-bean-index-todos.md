@@ -251,6 +251,15 @@ Deployment verification:
 - [x] Validate projection manifest paths, hashes, and tips, not just main manifest entries.
 - [x] Require distinct post-cutover restart, live-follow, and rollback evidence.
 - [x] Add evidence-backed command to mark preview smoke todos complete after validation passes.
+- [x] Require all public smoke routes in final public cutover validation.
+- [x] Require snapshot-after count verdict in snapshot intact validation.
+- [x] Require post-cutover `FetchBlock` hash to match post-cutover live-follow tip.
+- [x] Validate captured runtime commands contain required backend flags.
+- [x] Require side-by-side PID/keep-started evidence, not just verdict pass.
+- [x] Validate generation manifest schema/network/tip fields in final evidence validation.
+- [x] Document a shared `OUT_DIR` for multi-step preview smoke evidence capture.
+- [x] Add a stop command for runtimes started by the preview smoke harness.
+- [x] Document rollback evidence as mandatory for preview cutover completion.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

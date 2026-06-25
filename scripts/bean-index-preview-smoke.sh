@@ -81,6 +81,8 @@ Commands:
   start-lsm            Start a local LSM runtime on configured LSM_* ports and capture command/env.
   start-snapshot       Start a local snapshot runtime on configured SNAPSHOT_* ports.
   start-side-by-side   Start LSM and snapshot runtimes on alternate ports, then compare probes.
+  stop-started-runtimes
+                       Stop runtimes whose pid files were captured under OUT_DIR/runtime.
   restart-lsm          Start LSM, smoke it, stop it, start it again, and compare manifest hashes/tips.
   wait-live-follow     Poll the LSM Ogmios direct port until the served tip advances.
   fetch-tip-block      Fetch the current LSM Ogmios tip block through UtxoRPC FetchBlock.
@@ -729,6 +731,22 @@ stop_pid_file() {
   fi
 }
 
+stop_started_runtimes() {
+  mkdir_out
+  local runtime_dir="$OUT_DIR/runtime"
+  local pid_file count=0
+  [ -d "$runtime_dir" ] || die "no runtime pid directory found: $runtime_dir"
+  shopt -s nullglob
+  for pid_file in "$runtime_dir"/*.pid; do
+    stop_pid_file "$pid_file"
+    count=$((count + 1))
+  done
+  shopt -u nullglob
+  [ "$count" -gt 0 ] || die "no runtime pid files found under $runtime_dir"
+  printf 'verdict=pass\nstopped_pid_files=%s\n' "$count" >"$OUT_DIR/runtime/stop-evidence.properties"
+  write_report_index
+}
+
 restart_lsm() {
   mkdir_out
   inspect_generation
@@ -1028,6 +1046,28 @@ validate_property_positive_int() {
   return 1
 }
 
+validate_property_nonempty() {
+  local item="$1" file="$2" key="$3"
+  local value
+  value="$(prop_from_file "$file" "$key")"
+  if [ -n "$value" ] && [ "$value" != "null" ]; then
+    validation_row PASS "$item" "$file" "$key=$value"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "$key=${value:-missing}"
+  return 1
+}
+
+validate_file_contains() {
+  local item="$1" file="$2" text="$3"
+  if [ -f "$file" ] && grep -F -- "$text" "$file" >/dev/null; then
+    validation_row PASS "$item" "$file" "contains $text"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "missing $text"
+  return 1
+}
+
 validate_status_label_present() {
   local item="$1" file="$2" label="$3"
   if [ -f "$file" ] && awk -F'\t' -v l="$label" '$1 == l {found=1} END {exit found ? 0 : 1}' "$file"; then
@@ -1050,10 +1090,13 @@ validate_comparison_label_present() {
 
 validate_fetchblock_live() {
   local item="Verify a followed block is available through volatile block store reads."
-  local props="$OUT_DIR/lsm-utxorpc-fetchblock.properties"
-  local after="$OUT_DIR/live-follow-after.json"
+  local props="${1:-$OUT_DIR/lsm-utxorpc-fetchblock.properties}"
+  local after="${2:-$OUT_DIR/live-follow-after.json}"
+  local body="${3:-$OUT_DIR/lsm-utxorpc-fetchblock.body}"
+  local item_override="${4:-}"
   local hash expected_hash
-  validate_file_exists "$item" "$OUT_DIR/lsm-utxorpc-fetchblock.body" || return 1
+  [ -n "$item_override" ] && item="$item_override"
+  validate_file_exists "$item" "$body" || return 1
   validate_property_pass "$item" "$props" verdict || return 1
   validate_property_equals "$item" "$props" mode live || return 1
   hash="$(prop_from_file "$props" hash)"
@@ -1197,6 +1240,14 @@ validate_evidence() {
 
   validate_file_exists "Build a complete preview LSM generation." \
     "$OUT_DIR/generation/manifest-evidence.properties" || fail=1
+  validate_property_nonempty "Validate generation manifest schema/network/tip fields in final evidence validation." \
+    "$OUT_DIR/generation/manifest-evidence.properties" schemaVersion || fail=1
+  validate_property_equals "Validate generation manifest schema/network/tip fields in final evidence validation." \
+    "$OUT_DIR/generation/manifest-evidence.properties" network "$NETWORK" || fail=1
+  validate_property_positive_int "Validate generation manifest schema/network/tip fields in final evidence validation." \
+    "$OUT_DIR/generation/manifest-evidence.properties" tipSlot || fail=1
+  validate_property_nonempty "Validate generation manifest schema/network/tip fields in final evidence validation." \
+    "$OUT_DIR/generation/manifest-evidence.properties" tipHash || fail=1
   validate_file_exists "Confirm preview LSM generation includes a projection bundle." \
     "$OUT_DIR/generation/projection-file-sha256.tsv" || fail=1
   validate_property_pass "Confirm preview LSM generation includes a projection bundle." \
@@ -1216,12 +1267,32 @@ validate_evidence() {
     "$OUT_DIR/port-overlap.properties" verdict || fail=1
   validate_property_pass "Verify preview can run LSM and snapshot services side by side on alternate ports." \
     "$OUT_DIR/side-by-side.properties" verdict || fail=1
+  validate_property_positive_int "Require side-by-side PID/keep-started evidence, not just verdict pass." \
+    "$OUT_DIR/side-by-side.properties" lsm_pid || fail=1
+  validate_property_positive_int "Require side-by-side PID/keep-started evidence, not just verdict pass." \
+    "$OUT_DIR/side-by-side.properties" snapshot_pid || fail=1
+  validate_property_equals "Require side-by-side PID/keep-started evidence, not just verdict pass." \
+    "$OUT_DIR/side-by-side.properties" keep_started true || fail=1
   validate_file_exists "Capture exact LSM runtime command and environment variables." \
     "$OUT_DIR/runtime/lsm.command" || fail=1
+  validate_file_contains "Validate captured runtime commands contain required backend flags." \
+    "$OUT_DIR/runtime/lsm.command" "--backend=lsm" || fail=1
+  validate_file_contains "Validate captured runtime commands contain required backend flags." \
+    "$OUT_DIR/runtime/lsm.command" "--lsm-dir=" || fail=1
+  validate_file_contains "Validate captured runtime commands contain required backend flags." \
+    "$OUT_DIR/runtime/lsm.command" "--immutabledb=" || fail=1
+  validate_file_contains "Validate captured runtime commands contain required backend flags." \
+    "$OUT_DIR/runtime/lsm.command" "--network=$NETWORK" || fail=1
   validate_file_exists "Capture exact LSM runtime command and environment variables." \
     "$OUT_DIR/runtime/lsm.environment.properties" || fail=1
   validate_file_exists "Capture exact snapshot comparison command and environment variables." \
     "$OUT_DIR/runtime/snapshot.command" || fail=1
+  validate_file_contains "Validate captured runtime commands contain required backend flags." \
+    "$OUT_DIR/runtime/snapshot.command" "--backend=snapshot" || fail=1
+  validate_file_contains "Validate captured runtime commands contain required backend flags." \
+    "$OUT_DIR/runtime/snapshot.command" "--snapshot=" || fail=1
+  validate_file_contains "Validate captured runtime commands contain required backend flags." \
+    "$OUT_DIR/runtime/snapshot.command" "--network=$NETWORK" || fail=1
   validate_file_exists "Capture exact snapshot comparison command and environment variables." \
     "$OUT_DIR/runtime/snapshot.environment.properties" || fail=1
 
@@ -1356,12 +1427,16 @@ validate_evidence() {
     "$OUT_DIR/public-after/statuses.tsv" public-after-utxorpc-readtip || fail=1
   validate_status_200 "Verify public cutover does not change public ports or domains." \
     "$OUT_DIR/public/statuses.tsv" public-kupo-health || fail=1
+  validate_status_200 "Require all public smoke routes in final public cutover validation." \
+    "$OUT_DIR/public/statuses.tsv" public-kupo-matches || fail=1
   validate_status_200 "Verify public cutover does not change public ports or domains." \
     "$OUT_DIR/public/statuses.tsv" public-rich-cnt-tokens || fail=1
   validate_status_200 "Verify public cutover does not change public ports or domains." \
     "$OUT_DIR/public/statuses.tsv" public-rich-dex-pools || fail=1
   validate_status_200 "Switch preview public service to LSM." \
     "$OUT_DIR/public/statuses.tsv" public-ogmios-tip || fail=1
+  validate_status_200 "Require all public smoke routes in final public cutover validation." \
+    "$OUT_DIR/public/statuses.tsv" public-utxorpc-readtip || fail=1
   validate_file_exists "Keep snapshot service and data intact after cutover." \
     "$OUT_DIR/snapshot/statuses.tsv" || fail=1
   validate_file_exists "Keep snapshot service and data intact after cutover." \
@@ -1370,6 +1445,8 @@ validate_evidence() {
     "$OUT_DIR/snapshot-intact/snapshot-intact.properties" status.verdict || fail=1
   validate_property_pass "Keep snapshot service and data intact after cutover." \
     "$OUT_DIR/snapshot-intact/snapshot-intact.properties" shape.verdict || fail=1
+  validate_property_pass "Require snapshot-after count verdict in snapshot intact validation." \
+    "$OUT_DIR/snapshot-intact/snapshot-intact.properties" count.verdict || fail=1
   validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
     "$OUT_DIR/post-cutover/evidence.properties" verdict || fail=1
   validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
@@ -1384,6 +1461,11 @@ validate_evidence() {
     "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.properties" verdict || fail=1
   validate_property_equals "Repeat restart, live-follow, and rollback-window checks after cutover." \
     "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.properties" mode live || fail=1
+  validate_fetchblock_live \
+    "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.properties" \
+    "$OUT_DIR/post-cutover/live-follow-after.json" \
+    "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.body" \
+    "Require post-cutover FetchBlock hash to match post-cutover live-follow tip." || fail=1
   validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
     "$OUT_DIR/post-cutover/rollback-evidence.properties" rollback_observed || fail=1
   validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
@@ -1538,11 +1620,13 @@ finalize_post_cutover() {
   [ -f "$OUT_DIR/public-after/statuses.tsv" ] || die "public-after evidence is required before finalize-post-cutover"
   [ -f "$OUT_DIR/restart-evidence.properties" ] || die "post-cutover restart-evidence.properties is required"
   [ -f "$OUT_DIR/live-follow-evidence.properties" ] || die "post-cutover live-follow-evidence.properties is required"
+  [ -f "$OUT_DIR/live-follow-after.json" ] || die "post-cutover live-follow-after.json is required"
   [ -f "$OUT_DIR/lsm-utxorpc-fetchblock.properties" ] || die "post-cutover FetchBlock properties are required"
   [ -s "$OUT_DIR/lsm-utxorpc-fetchblock.body" ] || die "post-cutover FetchBlock body is required"
   [ -f "$OUT_DIR/rollback-evidence.properties" ] || die "post-cutover rollback-evidence.properties is required"
   cp "$OUT_DIR/restart-evidence.properties" "$dir/restart-evidence.properties"
   cp "$OUT_DIR/live-follow-evidence.properties" "$dir/live-follow-evidence.properties"
+  cp "$OUT_DIR/live-follow-after.json" "$dir/live-follow-after.json"
   cp "$OUT_DIR/lsm-utxorpc-fetchblock.properties" "$dir/lsm-utxorpc-fetchblock.properties"
   cp "$OUT_DIR/lsm-utxorpc-fetchblock.body" "$dir/lsm-utxorpc-fetchblock.body"
   cp "$OUT_DIR/rollback-evidence.properties" "$dir/rollback-evidence.properties"
@@ -1702,6 +1786,7 @@ case "$cmd" in
   start-lsm) start_lsm ;;
   start-snapshot) start_snapshot ;;
   start-side-by-side) start_side_by_side ;;
+  stop-started-runtimes) stop_started_runtimes ;;
   restart-lsm) restart_lsm ;;
   wait-live-follow) wait_live_follow ;;
   fetch-tip-block) fetch_tip_block ;;

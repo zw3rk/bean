@@ -16,9 +16,10 @@ runtime wiring.
 
 ## Current Open Items
 
-- Run preview smoke checks before service cutover.
+- Run the remaining preview smoke and cutover checklist in
+  [`configurable-backend-bean-index-todos.md`](configurable-backend-bean-index-todos.md).
 - Cut preview public traffic to the LSM backend only after side-by-side, restart, live-follow, and
-  rollback-window evidence is recorded.
+  rollback-window evidence is recorded in one validated evidence bundle.
 
 Completed since this remaining-work plan was created:
 
@@ -283,6 +284,18 @@ Operator harness:
   `/ogmios` routes rather than direct backend paths, that projection bundle hashes/tips are validated,
   and that positive and negative evidence-validation cases behave correctly.
 
+Use one evidence directory for the whole preview run. Every command below should inherit the same
+`OUT_DIR`, otherwise evidence is split across timestamped directories and final validation will fail:
+
+```sh
+export TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+export OUT_DIR="$PWD/lode/reports/preview-lsm-smoke/$TIMESTAMP"
+export NETWORK=preview
+export LSM_DIR=/srv/bean-index/lsm/preview/current
+export IMMUTABLEDB=/srv/bean-index/fg/preview-fg.db
+export PUBLIC_BASE_URL=https://preview.idx.kalxas.com
+```
+
 **Smoke Matrix:**
 
 | Surface | Check |
@@ -407,9 +420,9 @@ Operator harness:
       `scripts/bean-index-preview-smoke.sh wait-live-follow` to capture UtxoRPC `FetchBlock`
       evidence for the followed block through the volatile block store surface.
 
-11. Exercise rollback inside the live window when a safe synthetic or observed rollback path is
-    available. Record before/after output proving overlay and projection state return to the
-    pre-rollback values.
+11. Exercise rollback inside the live window. Preview cutover is blocked until either a safe
+    synthetic rollback or an observed rollback has evidence proving overlay and projection state
+    return to the pre-rollback values.
 
 12. Switch preview public service to LSM using the deployment module default. Do not remove snapshot
     data.
@@ -422,6 +435,11 @@ Operator harness:
     service evidence and compare it with the pre-cutover snapshot baseline.
 
 15. Record the complete evidence bundle in a new report under `lode/reports/`.
+    When `scripts/bean-index-preview-smoke.sh write-lode-report` succeeds, run
+    `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR`.
+
+16. If the harness started alternate-port runtimes, stop them with
+    `scripts/bean-index-preview-smoke.sh stop-started-runtimes` after evidence capture is complete.
 
 **Acceptance Criteria:**
 

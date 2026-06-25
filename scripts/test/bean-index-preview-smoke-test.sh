@@ -37,6 +37,22 @@ fi
 
 echo "bean-index-preview-smoke public route generation ok"
 
+stop_evidence="$TMP/stop-runtimes"
+mkdir -p "$stop_evidence/runtime"
+sleep 60 &
+stop_pid="$!"
+printf '%s\n' "$stop_pid" >"$stop_evidence/runtime/fake.pid"
+OUT_DIR="$stop_evidence" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
+grep -F 'verdict=pass' "$stop_evidence/runtime/stop-evidence.properties" >/dev/null
+set +e
+wait "$stop_pid"
+stop_rc="$?"
+set -e
+if [ "$stop_rc" -eq 0 ]; then
+  echo "stop-started-runtimes did not stop captured pid" >&2
+  exit 1
+fi
+
 lsm="$TMP/lsm"
 mkdir -p "$lsm/projections"
 printf 'handle-state\n' >"$lsm/projections/handle.cbor"
@@ -78,8 +94,10 @@ evidence="$TMP/evidence-pass"
 mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,post-cutover}
 cat >"$evidence/generation/manifest-evidence.properties" <<'EOF'
 manifest.sha256=abc
+schemaVersion=1
+network=preview
 tipSlot=100
-tipHash=aa
+tipHash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 EOF
 cat >"$evidence/generation/projection-file-sha256.tsv" <<'EOF'
 abc	10	ok	projections/handle.cbor
@@ -120,9 +138,9 @@ EOF
 cat >"$evidence/lsm/dex-route-evidence.txt" <<'EOF'
 verdict=pass
 EOF
-printf 'bean-index --backend=lsm\n' >"$evidence/runtime/lsm.command"
+printf 'bean-index --backend=lsm --lsm-dir=/srv/bean-index/lsm/preview/current --immutabledb=/srv/bean-index/fg/preview-fg.db --network=preview\n' >"$evidence/runtime/lsm.command"
 printf 'BEAN_JAVA_OPTS=-Xmx8g\n' >"$evidence/runtime/lsm.environment.properties"
-printf 'bean-index --backend=snapshot\n' >"$evidence/runtime/snapshot.command"
+printf 'bean-index --backend=snapshot --snapshot=/srv/bean-index/snapshots/preview/current --network=preview\n' >"$evidence/runtime/snapshot.command"
 printf 'BEAN_JAVA_OPTS=-Xmx8g\n' >"$evidence/runtime/snapshot.environment.properties"
 cat >"$evidence/comparison/status-comparison.tsv" <<'EOF'
 lsm-kupo-health	200	snapshot-kupo-health	200
@@ -176,9 +194,11 @@ projection_reverted=pass
 EOF
 cat >"$evidence/public/statuses.tsv" <<'EOF'
 public-kupo-health	GET	200	https://preview.idx.kalxas.com/health
+public-kupo-matches	GET	200	https://preview.idx.kalxas.com/matches
 public-rich-cnt-tokens	GET	200	https://preview.idx.kalxas.com/rich/cnt/tokens?limit=0
 public-rich-dex-pools	GET	200	https://preview.idx.kalxas.com/rich/dex/pools
 public-ogmios-tip	POST	200	https://preview.idx.kalxas.com/ogmios
+public-utxorpc-readtip	POST	200	https://preview.idx.kalxas.com/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip
 EOF
 cat >"$evidence/public-before/statuses.tsv" <<'EOF'
 public-before-kupo-health	GET	200	https://preview.idx.kalxas.com/health
@@ -207,6 +227,7 @@ verdict=pass
 EOF
 cp "$evidence/restart-evidence.properties" "$evidence/post-cutover/restart-evidence.properties"
 cp "$evidence/live-follow-evidence.properties" "$evidence/post-cutover/live-follow-evidence.properties"
+cp "$evidence/live-follow-after.json" "$evidence/post-cutover/live-follow-after.json"
 cp "$evidence/lsm-utxorpc-fetchblock.properties" "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
 cp "$evidence/lsm-utxorpc-fetchblock.body" "$evidence/post-cutover/lsm-utxorpc-fetchblock.body"
 cp "$evidence/rollback-evidence.properties" "$evidence/post-cutover/rollback-evidence.properties"
@@ -215,6 +236,9 @@ verdict=pass
 EOF
 cat >"$evidence/side-by-side.properties" <<'EOF'
 verdict=pass
+lsm_pid=123
+snapshot_pid=456
+keep_started=true
 EOF
 printf '# report\n' >"$evidence/README.md"
 
@@ -280,6 +304,48 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/comparison/comparison-verdict.properties.bak" "$evidence/comparison/comparison-verdict.properties"
+
+sed -i.bak 's/schemaVersion=1/schemaVersion=/' "$evidence/generation/manifest-evidence.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when manifest schemaVersion is missing" >&2
+  exit 1
+fi
+mv "$evidence/generation/manifest-evidence.properties.bak" "$evidence/generation/manifest-evidence.properties"
+
+sed -i.bak 's|--immutabledb=/srv/bean-index/fg/preview-fg.db ||' "$evidence/runtime/lsm.command"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when LSM runtime command misses immutabledb" >&2
+  exit 1
+fi
+mv "$evidence/runtime/lsm.command.bak" "$evidence/runtime/lsm.command"
+
+sed -i.bak 's/keep_started=true/keep_started=false/' "$evidence/side-by-side.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when side-by-side keep_started is not true" >&2
+  exit 1
+fi
+mv "$evidence/side-by-side.properties.bak" "$evidence/side-by-side.properties"
+
+sed -i.bak $'s/public-utxorpc-readtip\tPOST\t200/public-utxorpc-readtip\tPOST\t500/' "$evidence/public/statuses.tsv"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when public UtxoRPC smoke fails" >&2
+  exit 1
+fi
+mv "$evidence/public/statuses.tsv.bak" "$evidence/public/statuses.tsv"
+
+sed -i.bak 's/count.verdict=pass/count.verdict=fail/' "$evidence/snapshot-intact/snapshot-intact.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when snapshot intact count verdict fails" >&2
+  exit 1
+fi
+mv "$evidence/snapshot-intact/snapshot-intact.properties.bak" "$evidence/snapshot-intact/snapshot-intact.properties"
+
+sed -i.bak 's/hash=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/hash=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/' "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when post-cutover FetchBlock hash does not match tip" >&2
+  exit 1
+fi
+mv "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties.bak" "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
 
 mv "$evidence/post-cutover/evidence.properties" "$evidence/post-cutover/evidence.properties.tmp"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
