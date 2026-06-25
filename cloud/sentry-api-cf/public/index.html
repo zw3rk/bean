@@ -46,7 +46,8 @@
       #forkstat.has { color:var(--warn); }
       /* The chain renders at NATURAL width (bigger blocks) and scrolls horizontally; a fixed height
          scales it to fill the hero, and chain-stream.js auto-scrolls to the newest (rightmost) block. */
-      #chain { overflow-x:auto; overflow-y:hidden; min-height:300px; }
+      #chain { overflow-x:auto; overflow-y:hidden; min-height:300px; scrollbar-width:none; -ms-overflow-style:none; }
+      #chain::-webkit-scrollbar { display:none; height:0; } /* scrollable, but no irritating horizontal bar */
       #chain svg { height:300px; width:auto; display:block; }
       #chain .l { color:var(--dim); padding:130px 8px; display:inline-block; }
       #chain g[data-hash] { will-change:transform,opacity; cursor:pointer; }
@@ -133,10 +134,8 @@
         <h2>block propagation — header first-seen spread across the sensor fleet</h2>
         <div class="big" id="diffusion"><span class="l">loading…</span></div>
       </section>
-      <section class="panel"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
-      <section class="panel"><h2>pools — block production</h2><table id="pools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
-      <section class="panel"><h2>capture fleet (sensors)</h2><table id="sensors"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>
         <div id="map">
           <!-- real equirectangular (plate carrée) Natural Earth 110m land; dots overlay with the same
@@ -220,10 +219,8 @@
           ? `<table><tbody>` + tvRejects.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
           : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects — every captured tx a correct node would accept at the tip</div>` : "");
         document.getElementById("txvalidation").innerHTML = sumHtml + rejHtml;
-        rows("pools", ["pool", "net", "blocks"], pools.slice(0, 12),
-          (p) => [`<td>${p.ticker ? `<span class="tk">${p.ticker}</span>` : `<span class="hash">${short(p.pool_id)}</span>`}</td>`, `<td>${p.network}</td>`, `<td class="num">${num(p.blocks)}</td>`]);
-        rows("sensors", ["sensor", "events", "nets"], sensors.slice(0, 12),
-          (s) => [`<td>${s.sensor_id}</td>`, `<td class="num">${num(s.events)}</td>`, `<td class="num">${s.networks}</td>`]);
+        // (The pools "block production" + "capture fleet" tables were removed — low value. `pools` still
+        // feeds window.__poolBy above for block-maker names; `sensors` still feeds the world-map dots below.)
 
         // sensor world-map: dots over the continents (same equirectangular projection as the SVG).
         const maxEv = Math.max(1, ...sensors.map((s) => Number(s.events)));
@@ -261,12 +258,14 @@
       const netselEl = document.getElementById("netsel");
       const statusEl = document.getElementById("chain-status");
       const chainEl = document.getElementById("chain");
-      let net = "preview"; // default; corrected to a live network once the first `networks` arrives
+      let net = "mainnet"; // default network on load; corrected to a live one if mainnet is ever absent
       let handle = null;
 
       /** Render the selector chips from the global `networks` overview; highlight the active one. */
+      const NET_ORDER = { preview: 0, preprod: 1, mainnet: 2 }; // fixed left→right order
       function renderNetsel(networks) {
-        const list = networks || [];
+        const list = (networks || []).slice().sort(
+          (a, b) => (NET_ORDER[a.network] ?? 99) - (NET_ORDER[b.network] ?? 99) || a.network.localeCompare(b.network));
         if (list.length && !list.some((n) => n.network === net)) net = list[0].network; // pick a live one
         netselEl.innerHTML = list
           .map((n) => `<button class="chip${n.network === net ? " on" : ""}" data-net="${n.network}">${n.network}<span class="c">${window.num(n.events)}</span></button>`)

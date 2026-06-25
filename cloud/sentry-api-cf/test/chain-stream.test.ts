@@ -16,7 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planTransitions, baselineGeom } from "../public/chain-stream.js";
+import { planTransitions, baselineGeom, isFollowingTip } from "../public/chain-stream.js";
 import { blockX, laneY } from "../public/chain-render.js";
 import type { ChainLayout, PlacedBlock } from "../src/chain-types.ts";
 
@@ -209,4 +209,31 @@ test("to-coordinates match blockX/laneY on the next layout (shared baseline)", (
   // lane +1 is ABOVE centre → smaller y than a spine block at the same height.
   const a = moveFor(moves, "a");
   assert.ok(c.toY! < a.toY!, "lane +1 sits above the spine (smaller y)");
+});
+
+// ── #64: isFollowingTip — the "snap to newest vs hold the viewport" decision (pure scroll geometry) ─
+
+test("isFollowingTip: pinned to the right edge → following", () => {
+  assert.equal(isFollowingTip(1000, 700, 300), true); // gap 1000-700-300 = 0 ≤ slack
+});
+
+test("isFollowingTip: within slack of the edge → still following", () => {
+  assert.equal(isFollowingTip(1000, 660, 300, 48), true); // gap 40 ≤ 48
+});
+
+test("isFollowingTip: content fits (no scroll) → following", () => {
+  assert.equal(isFollowingTip(300, 0, 300), true); // gap 0
+});
+
+test("isFollowingTip: slack boundary is inclusive, one px past is not", () => {
+  assert.equal(isFollowingTip(1000, 652, 300, 48), true); // gap exactly 48
+  assert.equal(isFollowingTip(1000, 651, 300, 48), false); // gap 49 > 48
+});
+
+test("isFollowingTip: scrolled back beyond slack → NOT following (hold viewport)", () => {
+  assert.equal(isFollowingTip(1000, 400, 300, 48), false); // gap 300
+});
+
+test("isFollowingTip: scrolled to the far left → NOT following", () => {
+  assert.equal(isFollowingTip(1000, 0, 300), false); // gap 700
 });

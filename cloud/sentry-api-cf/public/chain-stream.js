@@ -199,6 +199,12 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
 
   /** Apply a layout: first one renders fresh; later ones diff-animate against what's on screen. */
   function applyLayout(layout, diff) {
+    // Hold the viewport (#64): snap to the newest block ONLY when the user is already near the right edge
+    // (following the tip). If they've scrolled back to inspect older blocks, a freshly-arrived block must
+    // not yank them right — preserve scrollLeft (re-rendering innerHTML would otherwise reset it). New
+    // blocks are appended on the right, so the older blocks under inspection stay at the same x.
+    const following = isFollowingTip(mountEl.scrollWidth, mountEl.scrollLeft, mountEl.clientWidth);
+    const keepLeft = mountEl.scrollLeft;
     if (firstRender || !lastLayout) {
       mountEl.innerHTML = renderChainSvg(layout, { tickerOf });
       firstRender = false;
@@ -207,7 +213,8 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
       animateUpdate(mountEl, lastLayout, layout, diff || clientDiff(lastLayout, layout), tickerOf);
     }
     lastLayout = layout;
-    scrollToNewest();
+    if (following) scrollToNewest();
+    else mountEl.scrollLeft = keepLeft;
     onStatus("live");
   }
 
@@ -260,11 +267,24 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
      *  tickers appear immediately rather than waiting for the next pushed block. */
     rerender() {
       if (lastLayout) {
+        const following = isFollowingTip(mountEl.scrollWidth, mountEl.scrollLeft, mountEl.clientWidth);
+        const keepLeft = mountEl.scrollLeft;
         mountEl.innerHTML = renderChainSvg(lastLayout, { tickerOf });
-        scrollToNewest();
+        if (following) scrollToNewest();
+        else mountEl.scrollLeft = keepLeft;
       }
     },
   };
+}
+
+/**
+ * Is the chain scrolled to (near) the right edge — i.e. is the user following the tip? `slack` px of
+ * tolerance so "basically at the end" still auto-follows new blocks. Pure → unit-testable without a DOM.
+ * Used to decide whether a freshly-arrived block snaps to newest or holds the user's scroll position (#64).
+ * @param {number} scrollWidth @param {number} scrollLeft @param {number} clientWidth @param {number} [slack]
+ */
+export function isFollowingTip(scrollWidth, scrollLeft, clientWidth, slack = 48) {
+  return scrollWidth - scrollLeft - clientWidth <= slack;
 }
 
 /** A client-side ChainDiff (added/demoted/promoted) from two layouts — for the reorg flash on a refresh. */
