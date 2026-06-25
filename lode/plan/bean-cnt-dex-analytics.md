@@ -1,6 +1,20 @@
 # bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 
-**Status:** planned (2026-06-25). **Owner:** TBD. **Tracking:** todos T0.1–T5.x (this doc).
+**Status:** P0–P2 + harness + ADR + analytics **built & tested** (2026-06-25); P3–P4 productionization
+**built + gated** (operator deploys / live-runs). **Tracking:** todos T0.1–T5.x (this doc).
+
+> **Done (verified, on branch `worktree-swift-soaring-phoenix`):**
+> - **P0** token entity+metadata (CIP-25/26/68), CIP-26 fail-closed cache, token leaderboard.
+> - **P1** DexRegistry/DexDef (Minswap v1/v2), pool decoder, rollback-aware `DexPoolTracker`, `DexApi`.
+> - **P2** swap reconstruction (`Swaps`), `DexTradeTracker` (volume), `Ohlc`, served via `DexApi`.
+> - **XC** golden-vector harness + differential-oracle doc; **ADR-0028**.
+> - **P5** cross-pool arbitrage detector (advanced analytics). More DEX defs = mechanical (research + DexDef).
+> - **P3** ClickHouse `dex_*`/`cnt_*` schema; `DexCntEnricher` (block→rows, tested); cf-worker `/v1/dex/*`
+>   + `/v1/cnt/*` (node-test green); observatory CNT/DEX panels. *Deploy (ClickHouse Box A / Cloudflare)
+>   is operator-run.*
+> - **P4** `PendingOrderDetector` + `PendingOrders` (stream-event + reconcile), tested. *The live mempool
+>   feed (SSE push + consumed-output set) is gated on the sentry inbound fix
+>   ([[sentry-mempool-capture-inbound]]); per-order V2 intent decode needs a live-datum check.*
 
 Derive Cardano Native Token (CNT) and DEX analytics — *which* tokens, price, trades,
 volume, liquidity/TVL — from data cardano-bean already captures and folds. This is a
