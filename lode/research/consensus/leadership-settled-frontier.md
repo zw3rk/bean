@@ -20,11 +20,24 @@ A live diagnostic + Koios cross-check overturned the original hypothesis (and a 
    the tip, so the mid-history stake change (during epoch 1334) is never applied → σ stuck at the
    pre-drop 3.09 B (2× high) → leadership false-rejects a canonical block (BEAN3 @ 115524522) → wedge.
    A fresh fold is immune.
-3. **Wedge cause #2 — per-pool marginal leader-value (#158).** Even a fresh fold with the *correct* σ
-   still false-rejects two consecutive canonical epoch-1337 blocks (4411743 pool1mzgwayk @ 115598696;
-   4411744 pool1397kpa7 @ 115598723) on "leader value not below the σ threshold." Since the per-pool
-   σ *and* threshold are correct (Koios-verified), the error is in the **leader value** or the
-   **NonIntegral threshold precision** (`1−(1−f)^σ`), biting only *marginal wins*. NOT a σ/delegation bug.
+3. **Wedge cause #2 — per-pool stake UNDER-COUNT (#158).** A fresh fold still false-rejects two
+   consecutive canonical epoch-1337 blocks (4411743 pool1mzgwayk @ 115598696; 4411744 pool1397kpa7 @
+   115598723) on "leader value not below the σ threshold." **UPDATE 2026-06-25 — proven, supersedes the
+   "leader-value / NonIntegral precision" guess below.** From the captured reject diag
+   (`/tmp/bean-local-A6.log`: `σ=11186900733243/1669149916092820 f=1/20
+   leaderValue=0x16a47ab2…fc30f8`) + 80-digit arithmetic + Koios:
+   - The **threshold stack is bit-exact and exonerated** — `taylorExpCmp` is a line-exact port of
+     cardano-ledger `NonIntegral.hs`, `FixedPoint` is exact `Data.Fixed E34` (10³⁴ floor-`div`),
+     leaderValue is crypto-verified (HeaderValidator checks vrfOutput vs the VRF proof first), and
+     **exact real-number arithmetic AGREES bean should reject _given its σ_** (p=0.000345497 >
+     thr=0.000343717). So it is **NOT** the leader value and **NOT** NonIntegral precision.
+   - It **IS** a σ/stake bug: bean's epoch-1337 leadership snapshot **under-counts** pool1397kpa7 by
+     ~100k ADA (bean 11,186,900,733,243 vs Koios `active_stake(1337)` 11,286,901,004,536). σ: bean
+     0.0067022 < break-even σ* 0.0067369 < Koios 0.0067613 → Koios LEADS (canonical), bean rejects.
+   - **Same root as the −189.7k total residual** — the total active stake is short 189,712,292,332
+     lovelace and this one pool is **53 %** of it. The pool's Koios active_stake creeps +4–7k/epoch
+     1333→1336 then **jumps +104k at 1337** (a delegation activating) that bean's `mark/set/go` freeze
+     drops (#35 family). The fix is in the snapshot freeze, **not** the reward calculator.
 
 The σ-settled frontier (below) is correct and still wanted, but is **orthogonal** to both — it does not
 fix the resume desync or the marginal leader-value reject. Interim to keep the producer up:
