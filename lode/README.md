@@ -138,6 +138,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-24-phase2-finish-offline-oracles.md](reports/2026-06-24-phase2-finish-offline-oracles.md) — Phase-2 finish (HE-C4/C5/C6) — what was provable offline, what is the live residue
 - [reports/2026-06-25-cnt-dex-handoff.md](reports/2026-06-25-cnt-dex-handoff.md) — Hand-off — CNT/DEX analytics (2026-06-25)
 - [reports/2026-06-25-from-genesis-phase2-soak-preprod.md](reports/2026-06-25-from-genesis-phase2-soak-preprod.md) — From-genesis phase-2 soak — preprod (ADR-0027 / G2)
+- [reports/2026-06-25-kalxas-sentry-web-security-audit.md](reports/2026-06-25-kalxas-sentry-web-security-audit.md) — Kalxas sentry web interfaces security audit
 - [reports/2026-06-25-observatory-enrichment-registry.md](reports/2026-06-25-observatory-enrichment-registry.md) — Sentry observatory — tx-detail intelligence, our own script registry, deep-validator verdict quality
 - [reports/2026-06-25-session-report.md](reports/2026-06-25-session-report.md) — Session report — 2026-06-25
 - [research/bean-sentry/code-review.md](research/bean-sentry/code-review.md) — Sentry stack — critical code review
@@ -161,6 +162,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/g1-nonce-soak-2026-06-15.md](research/consensus/g1-nonce-soak-2026-06-15.md) — G1/G3 soak result — header validation across the epoch boundary (2026-06-15)
 - [research/consensus/g1c-rewards-block-count-seed.md](research/consensus/g1c-rewards-block-count-seed.md) — G1c-rewards-live — the σ-drift root cause: bootstrap discards `nesBcur` (2026-06-16)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
+- [research/consensus/leadership-settled-frontier.md](research/consensus/leadership-settled-frontier.md) — Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)
 - [research/consensus/restart-refold-fork.md](research/consensus/restart-refold-fork.md) — Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)
 - [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
@@ -184,6 +186,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ledger/poolrelays-followed-certs.md](research/ledger/poolrelays-followed-certs.md) — `poolRelays` stale: not updated from followed pool re-registration certs (#38)
 - [research/ledger/reward-decentralization.md](research/ledger/reward-decentralization.md) — The decentralization parameter in the epoch reward η
 - [research/ledger/rewards.md](research/ledger/rewards.md) — Conway epoch rewards (verified bit-exact)
+- [research/ledger/sigma-undercount-158-rca.md](research/ledger/sigma-undercount-158-rca.md) — The σ under-count that false-rejects marginal canonical blocks (#158)
 - [research/ledger/snapshot-format.md](research/ledger/snapshot-format.md) — Conway ledger snapshot — format, acquisition, decode (M2)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
