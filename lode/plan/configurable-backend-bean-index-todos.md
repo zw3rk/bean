@@ -273,8 +273,8 @@ Deployment verification:
 - [x] Include Ogmios and UtxoRPC tips in LSM base-tip validation.
 - [x] Validate rollback source enum and rollback slot direction.
 - [x] Capture exact public cutover command, revision, or service state before public-after validation.
-- [ ] Support recording an already-running snapshot comparison runtime or require harness-started snapshot in final docs.
-- [ ] Require final OKF lode report artifact before marking the report todo complete.
+- [x] Support recording an already-running snapshot comparison runtime or require harness-started snapshot in final docs.
+- [x] Require final OKF lode report artifact before marking the report todo complete.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

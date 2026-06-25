@@ -1385,6 +1385,37 @@ validate_report_location() {
   esac
 }
 
+require_lode_report_artifact() {
+  local item="Require final OKF lode report artifact before marking the report todo complete."
+  if [ ! -s "$REPORT_FILE" ]; then
+    validation_row FAIL "$item" "$REPORT_FILE" "missing or empty final report"
+    write_todo_finalization
+    die "final lode report is required before completing validated todos: $REPORT_FILE"
+  fi
+  case "$REPORT_FILE" in
+    "$ROOT"/lode/reports/*)
+      ;;
+    *)
+      if [ "$ALLOW_OUTSIDE_LODE_REPORT" != "1" ]; then
+        validation_row FAIL "$item" "$REPORT_FILE" "report is not under lode/reports"
+        write_todo_finalization
+        die "final lode report must be under lode/reports unless ALLOW_OUTSIDE_LODE_REPORT=1"
+      fi
+      ;;
+  esac
+  if ! head -1 "$REPORT_FILE" | grep -Fx -- '---' >/dev/null; then
+    validation_row FAIL "$item" "$REPORT_FILE" "missing OKF front matter"
+    write_todo_finalization
+    die "final lode report does not start with OKF front matter: $REPORT_FILE"
+  fi
+  if ! grep -Fx 'type: Report' "$REPORT_FILE" >/dev/null; then
+    validation_row FAIL "$item" "$REPORT_FILE" "missing type: Report"
+    write_todo_finalization
+    die "final lode report is missing type: Report: $REPORT_FILE"
+  fi
+  validation_row PASS "$item" "$REPORT_FILE" "final OKF report exists"
+}
+
 write_todo_finalization() {
   local out="$OUT_DIR/todo-finalization.md"
   local pass fail
@@ -1473,6 +1504,7 @@ mark_todo_done() {
 
 complete_validated_todos() {
   validate_evidence
+  require_lode_report_artifact
   local item
   while IFS= read -r item; do
     [ -n "$item" ] || continue

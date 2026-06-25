@@ -706,9 +706,22 @@ fi
 grep -F -- '- [ ] Build a complete preview LSM generation.' "$bad_todo" >/dev/null
 mv "$evidence/comparison/comparison-verdict.properties.bak" "$evidence/comparison/comparison-verdict.properties"
 
+missing_report_todo="$TMP/missing-report-todos.md"
+cp "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" "$missing_report_todo"
+if TODO_FILE="$missing_report_todo" \
+    REPORT_FILE="$TMP/missing-final-report.md" \
+    OUT_DIR="$evidence" \
+    ALLOW_OUTSIDE_LODE_REPORT=1 \
+    "$ROOT/scripts/bean-index-preview-smoke.sh" complete-validated-todos >/dev/null 2>&1; then
+  echo "complete-validated-todos must fail before the final lode report exists" >&2
+  exit 1
+fi
+grep -F -- "- [ ] Record preview smoke results in \`lode/reports/\`." "$missing_report_todo" >/dev/null
+
 todo_fixture="$TMP/todos.md"
 cp "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" "$todo_fixture"
 TODO_FILE="$todo_fixture" \
+REPORT_FILE="$TMP/final-report.md" \
 OUT_DIR="$evidence" \
 ALLOW_OUTSIDE_LODE_REPORT=1 \
   "$ROOT/scripts/bean-index-preview-smoke.sh" complete-validated-todos >/dev/null

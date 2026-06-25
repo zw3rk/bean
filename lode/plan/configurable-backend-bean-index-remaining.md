@@ -388,9 +388,10 @@ requires the public post-cutover statuses, shapes, and served tip to match the d
      --rich-port=1543
    ```
 
-5. Start or keep a snapshot comparison runtime. If the deployed preview service is still snapshot
-   mode, record its current environment and use that as the comparison. Otherwise start a manual
-   snapshot runtime on another alternate port set:
+5. Start the snapshot comparison runtime through `start-side-by-side` or `start-snapshot` so the
+   evidence bundle includes `runtime/snapshot.command`, `runtime/snapshot.environment.properties`,
+   snapshot route captures, and comparison verdicts. Final validation does not accept an
+   undocumented already-running snapshot process. Use another alternate port set:
 
    ```sh
    snap_root=/home/angerman/cardano-bean/db/preview/db/ledger
@@ -472,7 +473,9 @@ requires the public post-cutover statuses, shapes, and served tip to match the d
 
 15. Record the complete evidence bundle in a new report under `lode/reports/`.
     When `scripts/bean-index-preview-smoke.sh write-lode-report` succeeds, run
-    `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR`.
+    `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR` and
+    `REPORT_FILE`. Todo completion refuses to mark the report item complete until the final OKF
+    report file exists.
 
 16. If the harness started alternate-port runtimes, stop them with
     `scripts/bean-index-preview-smoke.sh stop-started-runtimes` after evidence capture is complete.
