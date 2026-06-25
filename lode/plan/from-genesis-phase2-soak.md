@@ -37,22 +37,23 @@ cost model sourced explicitly. Two options, staged:
 
 ## Increments
 
-- [ ] **Incr 1 — Conway-first scaffolding.** A `--phase2` mode on `GenesisReplayMain`
-      (which already carries the full from-genesis UTxO): on **Conway** blocks, for
-      each script-bearing tx, resolve inputs from the carried UTxO, seed the deployed
-      **V3** cost model statically (a Conway snapshot's pparams — the A6/preprod
-      approach), build the `ScriptContext` with the network `SlotTime` (the
-      `8b228174` fix), evaluate via `Phase2Validator`, and compare the recomputed
-      `is_valid` to the block's flag (classify dangerous / safe-direction). **Test:**
-      +/- on the hook (a script-bearing fixture → match / divergence-logged);
-      **acceptance:** 0 dangerous over the full Conway portion of the preprod (and
-      preview) immutable — a multi-epoch span (this is the from-genesis run reaching
-      Conway, so it traverses every prior era's UTxO too).
-- [ ] **Incr 2 — Conway multi-epoch soak.** Run Incr 1 over the **full Conway
-      portion** of the preprod + preview immutables (many epoch boundaries). Tally
-      (dangerous / safe-direction / 0). Expect **0** (V3 is byte-exact on A6). Emit
-      a CI-able artifact (the result + the block/script counts so "0 divergences"
-      is never ambiguous about script density). Make it a `make` target.
+- [x] **Incr 1 — Conway-first scaffolding. DONE (master `e32b07d3`).** `--phase2` mode on
+      `GenesisReplayMain` + `Phase2GenesisSoak`: per Conway script tx, resolve from the
+      carried UTxO, static V3 cost model, `SlotTime` (`8b228174`), `Phase2Validator`,
+      compare to `is_valid`. +/- fixture test. The soak then caught + fixed an all-era
+      decode bug (`BlockView` is Conway-only → crashed on Shelley) with a regression.
+- [x] **Incr 2 — full from-genesis Conway soak (preprod). DONE 2026-06-25.** `make
+      genesis-phase2` over all 5853 preprod chunks (6.0M txs, 3h34m): phase-1 **0
+      violations**; phase-2 **0 dangerous / 0 threw** over 3.47M redeemers (2.27M Conway
+      script txs), **79.1% byte-exact**, 20.9% safe-direction. The safe-direction residual
+      is **cost-model only** (not ScriptContext): V2 = the variant-E fallback (Incr 4),
+      V3 = the STATIC snapshot cost model vs the per-epoch evolved model. Report:
+      ../reports/2026-06-25-from-genesis-phase2-soak-preprod.md.
+- [ ] **Incr 2.5 — per-epoch cost-model tracking.** The G2 V3 residual is the static-seed
+      limitation: track `cost_models` across Conway boundaries (the `GovernanceEnactor`
+      path the live follow already uses) so each block is phase-2'd against the cost model
+      active at its epoch (PV9→10→11 + gov). Re-run G2 → expect the V3 safe-direction to
+      collapse toward 0. This + Incr 4 are the two levers to a clean (0/0) Conway result.
 - [ ] **Incr 3 — era backfill (V2 Babbage, V1 Alonzo).** Extend the driver across
       the era boundaries: per-era cost-model set (V1 from Alonzo's pparams, V2 from
       Babbage's) and the V1/V2 `ScriptContext` shape. This is expected to **surface
