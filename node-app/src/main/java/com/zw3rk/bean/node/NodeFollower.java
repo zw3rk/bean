@@ -225,6 +225,16 @@ public final class NodeFollower {
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
     String peerId = host + ":" + port;
     RttTracker rttTracker = new RttTracker();
+    // Whether this is the FIRST connection of the process (vs an in-process reconnect after a relay
+    // drop). The cross-restart overlay reconciliation — the #74 realign heal that rewinds an
+    // overlay
+    // whose persisted checkpoint raced ahead of the durable chain-store tip — is a START-OF-PROCESS
+    // concern: it reconciles state two prior runs left inconsistent. It must run ONCE, not on every
+    // reconnect. Re-running it per reconnect rewound the LIVE, correctly-advanced overlay backward
+    // whenever the chain-store tip transiently dipped below it mid-rebuild, so a from-genesis
+    // overlay rebuild never completed against a relay that drops every few minutes — the overlay
+    // reset once but the follow "resumed from slot 0" on every reconnect (magic-164, 2026-06-25).
+    boolean firstConnection = true;
     while (running.getAsBoolean()) {
       // Per-connection progress, logged on disconnect: how long this connection lived and how many
       // blocks it followed. Post-fix, each reconnect should make FORWARD progress (a positive count
@@ -297,9 +307,9 @@ public final class NodeFollower {
         // starts ahead of the (now live) overlay point.
         Optional<LedgerPoint> overlayApplied =
             ledger != null ? ledger.appliedPoint() : Optional.empty();
-        Point start = resumeStart(chainDbTip, overlayApplied, fallbackStart);
         Point overlayPoint =
             overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(fallbackStart);
+        Point start = resumeFor(firstConnection, chainDbTip, overlayApplied, fallbackStart);
         if (chainDbTip != null
             && overlayPoint != null
             && !overlayPoint.isOrigin()
@@ -326,11 +336,20 @@ public final class NodeFollower {
         // this way, root-caused live on magic-164, 2026-06-25). LOUDLY surface the invariant
         // violation, then HEAL it: rewind the overlay's applied point to the resume point so the
         // re-followed window is genuinely re-applied (LSM puts/tombstones are idempotent).
-        if (ledger != null
-            && chainDbTip != null
-            && overlayPoint != null
-            && !overlayPoint.isOrigin()
-            && overlayPoint.slotNo() > chainDbTip.slotNo()) {
+        //
+        // ONLY on the first connection of the process: this reconciles a cross-RESTART
+        // inconsistency
+        // (the overlay checkpoint of a PRIOR run persisted past blocks this run's chain store
+        // lost).
+        // Within one process the overlay's live currentPoint advances per applied block and is
+        // always
+        // ≤ the chain we have followed, so a reconnect must NOT re-run this heal — re-running it
+        // rewound the LIVE, correctly-rebuilt overlay backward whenever the chain-store tip dipped
+        // below it mid-rebuild (e.g. a relay rollback the overlay's post-flush window declined),
+        // making a from-genesis rebuild "resume from slot 0" on every relay drop and never finish
+        // (magic-164, 2026-06-25). After the first connection the overlay's currentPoint is the
+        // authority and a reconnect resumes FORWARD from it (resumeFor above).
+        if (ledger != null && shouldRealignOverlay(firstConnection, chainDbTip, overlayPoint)) {
           // #75 — the same loud, operator-facing warning the startup banner emits (one wording).
           System.err.println(
               UtxoOverlayHealth.check(
@@ -362,6 +381,9 @@ public final class NodeFollower {
             overlayApplied.isPresent() ? "live@" : "cold@",
             overlayPoint == null ? -1 : overlayPoint.slotNo(),
             chainDbTip == null ? "empty" : "slot " + chainDbTip.slotNo());
+        // The cross-restart overlay reconciliation above has now had its one chance; every later
+        // (in-process) reconnect resumes purely from the live overlay point and never rewinds it.
+        firstConnection = false;
         ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
         if (!(intersect instanceof ChainSyncMessage.IntersectFound) && !start.isOrigin()) {
           intersect = chainSync.findIntersect(List.of(Point.ORIGIN));
@@ -944,6 +966,66 @@ public final class NodeFollower {
     }
     // Start no later than the overlay: the earlier slot wins, so a behind overlay catches up.
     return overlayPoint.slotNo() < chainDbTip.slotNo() ? overlayPoint : chainDbTip;
+  }
+
+  /**
+   * Whether the #74 cross-restart overlay heal (rewind the overlay's applied point back to the
+   * durable chain-store tip, so the re-followed window is genuinely re-applied) should run for this
+   * connection.
+   *
+   * <p>It runs only when (a) this is the <b>first</b> connection of the process — the heal
+   * reconciles an inconsistency two prior runs left behind (the overlay checkpoint of an earlier
+   * run persisted past blocks this run's chain store lost), so it is a start-of-process concern —
+   * and (b) the overlay's applied point is genuinely <b>ahead</b> of the chain-store tip (a real,
+   * non-origin gap). On an in-process reconnect the overlay's live {@code currentPoint} advanced
+   * monotonically as blocks were applied and is the authority for the resume; re-running the heal
+   * then rewound the correctly-advanced overlay backward whenever the chain-store tip transiently
+   * dipped below it mid-rebuild (e.g. a relay rollback the overlay's post-flush window declined),
+   * making a from-genesis overlay rebuild "resume from slot 0" on every relay drop and never
+   * complete (magic-164, 2026-06-25). Pure / unit-testable.
+   *
+   * @param firstConnection whether this is the process's first connection (vs a reconnect)
+   * @param chainDbTip the durable chain-store tip, or {@code null} when the store is empty
+   * @param overlayPoint the overlay's live applied point, or {@code null}/origin when none
+   */
+  public static boolean shouldRealignOverlay(
+      boolean firstConnection, Point chainDbTip, Point overlayPoint) {
+    return firstConnection
+        && chainDbTip != null
+        && overlayPoint != null
+        && !overlayPoint.isOrigin()
+        && overlayPoint.slotNo() > chainDbTip.slotNo();
+  }
+
+  /**
+   * Where the follow re-anchors a connection. On the process's <b>first</b> connection this is the
+   * no-gap startup resume ({@link #resumeStart}): the earlier of the chain-store tip and the
+   * overlay's applied point, so the follow never starts ahead of the overlay and a behind overlay
+   * is caught up from its own point. On an in-process <b>reconnect</b> the overlay's <em>live</em>
+   * applied point is the sole authority — resume from it directly, <b>never</b> min'd back down by
+   * a chain-store tip that may have transiently dipped below it (a relay rollback, or the durable
+   * tip lagging the live in-memory overlay). Min'ing it down rewound the rebuild below where the
+   * overlay actually was on every relay drop, so a from-genesis overlay rebuild looped "resuming
+   * from slot 0/479" forever and never reached the tip (magic-164, 2026-06-25). The overlay's apply
+   * is idempotent (a block at or below {@code currentPoint} is skipped), so re-sent blocks are
+   * harmless. Falls back to the startup resume when the overlay has applied nothing yet (a cold
+   * reconnect with an empty sink). Pure / unit-testable.
+   *
+   * @param firstConnection whether this is the process's first connection (vs a reconnect)
+   * @param chainDbTip the durable chain-store tip, or {@code null} when the store is empty
+   * @param overlayApplied the overlay's live applied point, or empty when nothing applied yet
+   * @param coldStart the startup snapshot/genesis point (the cold-start fallback)
+   */
+  public static Point resumeFor(
+      boolean firstConnection,
+      Point chainDbTip,
+      Optional<LedgerPoint> overlayApplied,
+      Point coldStart) {
+    if (firstConnection || overlayApplied.isEmpty()) {
+      return resumeStart(chainDbTip, overlayApplied, coldStart);
+    }
+    LedgerPoint live = overlayApplied.get();
+    return Point.at(live.slot(), live.hash()); // reconnect: the live overlay point, forward only
   }
 
   /**
