@@ -52,6 +52,15 @@ public final class Phase2Validator {
    *
    * @return the result: whether all scripts passed, errors, budget used, failed indices
    */
+  /**
+   * The protocol-major version assumed when a caller does not supply one — the current deployed
+   * Conway tip (vanRossem, PV11). It selects the PlutusV1/V2 cost-model semantics variant (A/B/D —
+   * see {@link CostModelFromFlat.CostModelTemplate}); V3 is variant-E at every protocol version, so
+   * this only matters for V1/V2 scripts (legacy integer-division shape) when replaying pre-PV11
+   * history, where the from-genesis driver passes the per-block protocol version explicitly.
+   */
+  public static final int DEFAULT_PROTOCOL_MAJOR = CostModelFromFlat.VAN_ROSSEM_PV;
+
   public static Result evaluateScripts(
       Transaction tx,
       WitnessSet witnessSet,
@@ -71,6 +80,23 @@ public final class Phase2Validator {
       ProtocolParams pparams,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime) {
+    return evaluateScripts(tx, witnessSet, pparams, utxo, slotTime, DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  /**
+   * As above, with the {@code protocolMajor} version that selects the PlutusV1/V2 cost-model
+   * semantics variant (the consensus-correct path for replaying multi-era history — G4). For the
+   * live Conway tip this is the current deployed protocol version; the from-genesis phase-2 driver
+   * passes each block's protocol version so a V1 (Alonzo, variant A) or V2 (Babbage→Conway,
+   * variant A→B→D) script is costed under exactly the shape its protocol version dictated.
+   */
+  public static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor) {
 
     // Collect the witness-set Plutus scripts. (A redeemer's validator may instead be a *reference*
     // script resolved from the UTxO, so allScripts being empty does NOT mean "no phase-2".)
@@ -134,7 +160,7 @@ public final class Phase2Validator {
         // language when the active pparams carry one; else fall back to the default variant-E model
         // (today's behaviour). The cost model → execution budget is consensus-critical, so a script
         // must be costed with exactly the model the deployed protocol version dictates (A4).
-        CostModel cost = costModelFor(script.language(), pparams, declared);
+        CostModel cost = costModelFor(script.language(), pparams, declared, protocolMajor);
         CekMachine.EvalResult result = CekMachine.evaluateWithinBudget(applied, cost);
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
@@ -158,41 +184,62 @@ public final class Phase2Validator {
   }
 
   /**
-   * Build the restricting-mode {@link CostModel} a script of {@code language} must be costed with,
-   * bounded by the redeemer's declared {@code limit}.
-   *
-   * <p>If the active protocol parameters carry a deployed cost model for the script's Plutus
-   * language (the on-chain {@code cost_models} vector), the model is reconstructed from it (A3's
-   * {@link CostModel#fromFlatList}) — the consensus-correct path. If absent or empty — {@code
-   * pparams} is {@code null} (the public {@code evaluateScripts} overloads accept a null pparams),
-   * pre-Conway snapshots, or pparams that never carried cost models — it falls back to the default
-   * variant-E model, byte-identical to bean's behaviour before A4. Variant-E <em>is</em> the PV11
-   * PlutusV3 shape, so on the current protocol version both paths charge identically.
+   * As {@link #costModelFor(WitnessSet.PlutusScript.Language, ProtocolParams, ExBudget, int)} at the
+   * {@link #DEFAULT_PROTOCOL_MAJOR} (the current deployed Conway tip). Retained for callers/tests
+   * that do not track the protocol version.
    */
   static CostModel costModelFor(
       WitnessSet.PlutusScript.Language language, ProtocolParams pparams, ExBudget limit) {
+    return costModelFor(language, pparams, limit, DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  /**
+   * Build the restricting-mode {@link CostModel} a script of {@code language} must be costed with at
+   * protocol-major version {@code protocolMajor}, bounded by the redeemer's declared {@code limit}.
+   *
+   * <p>If the active protocol parameters carry a deployed cost model for the script's Plutus
+   * language (the on-chain {@code cost_models} vector), the model is reconstructed from it — the
+   * consensus-correct path, for <em>all</em> Plutus versions (G4). The flat vector is folded onto
+   * the structural shape the deployed protocol version dictates: PlutusV3 → variant-E (a 350↔350
+   * bijection); PlutusV1/V2 → the legacy integer-division shape, variant A/B/D selected by {@code
+   * protocolMajor} ({@code <9 → A}, {@code 9–10 → B}, {@code ≥11 → D}) — mirroring upstream {@code
+   * PlutusLedgerApi.V{1,2}.EvaluationContext.toSemVar}. The V1/V2 templates carry the 10 legacy
+   * integer-division leaves ({@code divideInteger}/{@code modInteger}/{@code quotientInteger}/{@code
+   * remainderInteger}), so the deployed vector folds on with <strong>no {@code maxBound} padding</strong> —
+   * fixing the variant-E fallback's tiny over-budget that false-"budget exhausted" a real V1/V2
+   * division script (observed live at Preview slot 115548977; from-genesis preprod soak's ~16k
+   * safe-direction V2 divergences — see ADR-0027).
+   *
+   * <p>Only when the model is absent — {@code pparams} is {@code null} (some callers pass null),
+   * pre-Conway snapshots, or pparams that never carried cost models — does it fall back to the
+   * default variant-E model (byte-identical to bean's pre-A4 behaviour; V3-shaped, the safe last
+   * resort).
+   */
+  static CostModel costModelFor(
+      WitnessSet.PlutusScript.Language language,
+      ProtocolParams pparams,
+      ExBudget limit,
+      int protocolMajor) {
     int langId = costModelLanguageId(language);
-    // A null pparams (or no deployed cost models) keeps the pre-A4 variant-E default — the eval
-    // path used pparams only for the cost model, and several callers pass null.
+    // A null pparams (or no deployed cost models) keeps the variant-E default — several callers
+    // pass null, and the eval path uses pparams only for the cost model.
     Optional<long[]> deployed =
         pparams == null ? Optional.empty() : pparams.costModels().forLanguage(langId);
-    // Use the DEPLOYED cost model ONLY for PlutusV3. variant-E is the PV11/V3 cost-function shape,
-    // and CostModel.fromFlatList uses it as the template — a byte-exact bijection for V3 (350↔350),
-    // but for V1/V2 it lacks the 10 legacy integer-division leaves (divide/mod/quotient/remainder),
-    // which fromFlatList then pads with maxBound. A V1/V2 script using one of those builtins would
-    // spend cpu=Long.MAX_VALUE → a FALSE "budget exhausted" → a false phase-2 reject of a valid tx,
-    // and (via the collateral path) a false phase-1 reject that HALTS an enforce follower — observed
-    // live at Preview slot 115548977 on real V2 SPEND txs. Until the V1/V2 legacy-division shape is
-    // vendored, fall back to variant-E for V1/V2 (the safe pre-A4 behaviour: not byte-exact, but
-    // finite — no maxBound). Regression: Regression_v2_costmodel_maxbound_false_exhaust.
-    if (deployed.isEmpty() || langId != CostModels.PLUTUS_V3) {
-      return new CostModel(limit); // variant-E default (V1/V2, or no deployed model)
+    if (deployed.isEmpty()) {
+      return new CostModel(limit); // variant-E default (no deployed model)
     }
     CostModelParamOrder.PlutusLanguage order =
         CostModelParamOrder.PlutusLanguage.forId(langId)
             .orElseThrow(
                 () -> new IllegalStateException("no param order for language id " + langId));
-    CostModelFromFlat.CostModelParts parts = CostModel.fromFlatList(order, deployed.get());
+    // Select the structural template the deployed protocol version dictates (V3=E always; V1/V2
+    // step A→B→D at the Chang/vanRossem boundaries). The flat vector supplies coefficients; the
+    // template supplies the cost-function shape — and the V1/V2 templates DO carry the legacy
+    // integer-division leaves, so there is no maxBound padding (the G4 fix).
+    CostModelFromFlat.CostModelTemplate template =
+        CostModelFromFlat.CostModelTemplate.forLanguageAndProtocol(order, protocolMajor);
+    CostModelFromFlat.CostModelParts parts =
+        CostModel.fromFlatList(order, deployed.get(), template);
     return new CostModel(parts, limit);
   }
 

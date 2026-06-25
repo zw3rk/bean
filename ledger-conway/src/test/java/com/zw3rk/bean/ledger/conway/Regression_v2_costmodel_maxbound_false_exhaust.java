@@ -47,8 +47,15 @@ import org.junit.jupiter.api.Test;
  * path) a false phase-1 reject that HALTS an enforce follower. Observed live at Preview slot
  * 115548977 on real V2 SPEND txs (the contiguous-traffic HE-C5 run, A6).
  *
- * <p>Fix: {@code Phase2Validator.costModelFor} uses the deployed model ONLY for V3 (byte-exact);
- * V1/V2 fall back to variant-E (finite division cost — not byte-exact, but no maxBound).
+ * <p>Original fix (A4): {@code Phase2Validator.costModelFor} used the deployed model ONLY for V3;
+ * V1/V2 fell back to variant-E (finite division cost — not byte-exact, but no maxBound).
+ *
+ * <p><b>G4 supersedes the fallback:</b> {@code costModelFor} now folds the deployed V1/V2 vector
+ * onto the protocol-version-correct legacy-division template (variant A/B/D), so V1/V2 is byte-exact
+ * — no maxBound. This regression still guards the <em>minus</em> case (the raw variant-E template
+ * default-overload DOES still maxBound-pad), and now asserts the deployed V2 model is used (finite,
+ * non-maxBound) rather than the variant-E fallback. The byte-exact assertion lives in {@code
+ * Regression_v1v2_costmodel_deployed_byte_exact}.
  */
 final class Regression_v2_costmodel_maxbound_false_exhaust {
 
@@ -87,16 +94,17 @@ final class Regression_v2_costmodel_maxbound_false_exhaust {
   }
 
   @Test
-  void costModelForV2FallsBackToVariantE_noFalseExhaust() {
-    // The plus case (the fix): costModelFor(V2, deployed pparams) must return variant-E (finite
-    // division cost), NOT the maxBound-padded V2 model — so a V2 division script evaluates fine.
+  void costModelForV2UsesDeployedModel_noFalseExhaust() {
+    // The plus case (G4): costModelFor(V2, deployed pparams) must fold the deployed V2 vector onto
+    // the legacy-division template (variant A/B/D), giving a FINITE division cost — NOT the
+    // maxBound-padded variant-E shape — so a V2 division script evaluates fine.
     CostModel v2 =
         Phase2Validator.costModelFor(
             WitnessSet.PlutusScript.Language.V2, pparamsWithDeployedV2(), CEILING);
     CekMachine.EvalResult r =
         assertDoesNotThrow(
             () -> CekMachine.evaluateWithBudget(divTerm(), v2),
-            "V2 division must cost a finite amount (variant-E fallback), not maxBound");
+            "V2 division must cost a finite amount (deployed legacy-division model), not maxBound");
     assertTrue(
         r.budget().cpu() > 0 && r.budget().cpu() < 1_000_000_000L,
         "finite, reasonable division cost; was " + r.budget().cpu());
