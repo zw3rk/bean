@@ -314,6 +314,45 @@ public final class NodeFollower {
                   + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).%n",
               overlayPoint.slotNo(), chainDbTip.slotNo());
         }
+        // #74 — the OTHER divergence: the overlay raced AHEAD of the durable chain-store tip. On a
+        // restart the overlay checkpoint can persist further than the chain store, whose volatile
+        // (<k) blocks above its durable tip were lost. resumeStart already returns the EARLIER
+        // point
+        // (the chain store), so the follow re-fetches the window (chainStoreTip, overlayPoint] —
+        // but
+        // SnapshotUtxoLsm.apply's idempotency guard would SILENTLY SKIP re-applying every block in
+        // that window (its slot ≤ the overlay's ahead currentPoint), so the UTxOs created there are
+        // never re-added — a permanent gap in `query utxo` (a real 10,000-ADA funding UTxO vanished
+        // this way, root-caused live on magic-164, 2026-06-25). LOUDLY surface the invariant
+        // violation, then HEAL it: rewind the overlay's applied point to the resume point so the
+        // re-followed window is genuinely re-applied (LSM puts/tombstones are idempotent).
+        if (ledger != null
+            && chainDbTip != null
+            && overlayPoint != null
+            && !overlayPoint.isOrigin()
+            && overlayPoint.slotNo() > chainDbTip.slotNo()) {
+          // #75 — the same loud, operator-facing warning the startup banner emits (one wording).
+          System.err.println(
+              UtxoOverlayHealth.check(
+                      java.util.OptionalLong.of(overlayPoint.slotNo()),
+                      java.util.OptionalLong.of(chainDbTip.slotNo()))
+                  .message());
+          boolean healed =
+              ledger.realignTo(new LedgerPoint(chainDbTip.slotNo(), chainDbTip.hash()));
+          System.err.printf(
+              healed
+                  ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be re-applied"
+                      + " (gapped view healed in place; no wipe/re-sync needed).%n"
+                  : "  UTxO overlay already at/behind slot %d — nothing to realign.%n",
+              chainDbTip.slotNo(),
+              chainDbTip.slotNo(),
+              overlayPoint.slotNo());
+          // Recompute the resume after the realign: the overlay is now at the chain-store tip, so
+          // resumeStart yields that tip and the window is re-followed forward (no gap).
+          overlayApplied = ledger.appliedPoint();
+          start = resumeStart(chainDbTip, overlayApplied, fallbackStart);
+          overlayPoint = overlayApplied.map(lp -> Point.at(lp.slot(), lp.hash())).orElse(start);
+        }
         // Resume diagnostic: where this connection picks up, and why. "live@" means the overlay's
         // live applied point drove it (forward resume); "cold@" means the startup snapshot point
         // (a cold start). Lets an operator see that a reconnect resumes forward, not rewinds.
