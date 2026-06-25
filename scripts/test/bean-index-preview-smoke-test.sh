@@ -313,6 +313,34 @@ grep -F -- "--backend=snapshot" "$side_by_side/runtime/snapshot.command" >/dev/n
 OUT_DIR="$side_by_side" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
 grep -F 'verdict=pass' "$side_by_side/runtime/stop-evidence.properties" >/dev/null
 
+read -r restart_kupo restart_ogmios restart_ogmios_ws restart_utxorpc restart_rich _ _ _ _ _ <<<"$(pick_ports)"
+restart_evidence="$TMP/restart-lsm"
+OUT_DIR="$restart_evidence" \
+LSM_DIR="$lsm" \
+IMMUTABLEDB="$immutable" \
+BEAN_INDEX_BIN="$fake_bin" \
+FAKE_NODE_BIN="$NODE_BIN" \
+FAKE_BEAN_INDEX_SERVE=1 \
+WAIT_TIMEOUT=15 \
+WAIT_INTERVAL=1 \
+LSM_KUPO_PORT="$restart_kupo" \
+LSM_OGMIOS_PORT="$restart_ogmios" \
+LSM_OGMIOS_WS_PORT="$restart_ogmios_ws" \
+LSM_UTXORPC_PORT="$restart_utxorpc" \
+LSM_RICH_PORT="$restart_rich" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" restart-lsm >/dev/null
+grep -F 'manifest_same_after_restart=pass' "$restart_evidence/restart-evidence.properties" >/dev/null
+grep -F 'projection_bundle_same_after_restart=pass' "$restart_evidence/restart-evidence.properties" >/dev/null
+grep -F 'rebuild_requested=false' "$restart_evidence/restart-evidence.properties" >/dev/null
+grep -F 'lsm-after-kupo-health	GET	200' "$restart_evidence/lsm-after/statuses.tsv" >/dev/null
+grep -F 'lsm-after-kupo-matches	GET	200' "$restart_evidence/lsm-after/statuses.tsv" >/dev/null
+grep -F 'lsm-after-rich-cnt-tokens	GET	200' "$restart_evidence/lsm-after/statuses.tsv" >/dev/null
+grep -F 'lsm-after-rich-dex-pools	GET	200' "$restart_evidence/lsm-after/statuses.tsv" >/dev/null
+grep -F 'lsm-after-ogmios-tip	POST	200' "$restart_evidence/lsm-after/statuses.tsv" >/dev/null
+grep -F 'lsm-after-utxorpc-readtip	POST	200' "$restart_evidence/lsm-after/statuses.tsv" >/dev/null
+grep -F -- "--backend=lsm" "$restart_evidence/runtime/lsm-before.command" >/dev/null
+grep -F -- "--backend=lsm" "$restart_evidence/runtime/lsm-after.command" >/dev/null
+
 OUT_DIR="$TMP/generation-pass" LSM_DIR="$lsm" \
   "$ROOT/scripts/bean-index-preview-smoke.sh" inspect-generation >/dev/null
 grep -F 'verdict=pass' "$TMP/generation-pass/generation/projection-consistency.properties" >/dev/null

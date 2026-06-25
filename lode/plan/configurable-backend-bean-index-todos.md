@@ -265,6 +265,7 @@ Deployment verification:
 - [x] Require rollback evidence bundles with before/after overlay and projection samples.
 - [x] Add preflight evidence for preview smoke prerequisites before runtime/cutover steps.
 - [x] Add an end-to-end stub runtime regression for side-by-side LSM/snapshot smoke capture.
+- [x] Add an end-to-end stub runtime regression for LSM restart evidence capture.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

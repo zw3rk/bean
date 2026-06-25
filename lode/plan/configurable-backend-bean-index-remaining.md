@@ -306,6 +306,8 @@ The final evidence validator requires `preflight.properties` to pass.
 
 The local regression suite exercises `start-side-by-side` against stub LSM and snapshot runtimes, so
 operator failures in this phase should reflect real preview inputs rather than untested harness flow.
+It also exercises `restart-lsm` against a stub LSM runtime and asserts after-restart route captures
+plus manifest/projection hash stability.
 
 If full `GET /matches` is too large for the public smoke timeout, set `PUBLIC_MATCHES_PATH` to
 a narrower `/matches/<pattern>` before `public-smoke`, `public-baseline`, and `public-after`.
