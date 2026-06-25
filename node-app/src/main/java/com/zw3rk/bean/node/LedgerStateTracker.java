@@ -108,6 +108,9 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     }
   }
 
+  /** #166 diagnostic: confirm the overlay-gap rebuild seam (tracker SKIP vs APPLY). Off by default. */
+  private static final boolean RESUME_DIAG = Boolean.getBoolean("cardano.bean.tracker.resumediag");
+
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     BlockView block = BlockView.decode(rawBlock);
@@ -116,7 +119,14 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     }
     // Idempotent per point: ignore a block at or before the point we've already folded.
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
+      if (RESUME_DIAG) {
+        System.err.printf(
+            "[tracker] SKIP slot %d (currentPoint=%d)%n", point.slot(), currentPoint.slot());
+      }
       return;
+    }
+    if (RESUME_DIAG && currentPoint == null) {
+      System.err.printf("[tracker] FIRST APPLY at slot %d%n", point.slot());
     }
     // Open this block's undo frame, then cross any epoch boundary it passes BEFORE folding it (the
     // new mark is frozen from the prior epoch's final state, matching the ledger's TICK), then fold

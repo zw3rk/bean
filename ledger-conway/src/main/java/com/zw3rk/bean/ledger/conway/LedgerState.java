@@ -325,6 +325,18 @@ public final class LedgerState {
     }
   }
 
+  /** #166 diagnostic: log every produce/consume of ONE watched staking credential (hex). Off by default. */
+  private static final String WATCH_CRED =
+      System.getProperty("cardano.bean.stake.watchcred", "");
+
+  private void watch(String op, Credential cred, Transaction.Input ref, long coin) {
+    if (!WATCH_CRED.isEmpty() && HEX.formatHex(cred.hash()).equals(WATCH_CRED)) {
+      System.err.printf(
+          "[stake-watch] %s ref=%s#%d coin=%d -> stakeOf=%d%n",
+          op, HEX.formatHex(ref.txId()), ref.index(), coin, stake.stakeOf(cred));
+    }
+  }
+
   private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
     Credential cred = Addresses.stakeCredentialOf(address);
     if (cred == null) {
@@ -338,6 +350,7 @@ public final class LedgerState {
           stake.setIndex(ref, priorEntry);
         });
     stake.produce(ref, address, coin);
+    watch("PRODUCE", cred, ref, coin);
   }
 
   private void recordedConsume(Transaction.Input ref) {
@@ -352,6 +365,7 @@ public final class LedgerState {
           stake.setIndex(ref, entry);
         });
     stake.consume(ref);
+    watch("CONSUME", entry.credential(), ref, entry.coin());
   }
 
   private void setPots(Pots next) {
