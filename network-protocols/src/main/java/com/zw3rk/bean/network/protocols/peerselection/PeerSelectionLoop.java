@@ -93,7 +93,12 @@ public final class PeerSelectionLoop {
   private final MutablePeerMetrics metrics;
 
   // --- control-thread-only state ---
-  private PeerSelectionTargets targets;
+  // volatile: {@link #setTargets} may be called from another thread (e.g. a memory-pressure
+  // governor
+  // shedding connections); the immutable record is published safely and the control thread reads
+  // the
+  // latest each tick, converging established/active toward it. Advisory — eventual is fine.
+  private volatile PeerSelectionTargets targets;
   private final Set<PeerAddress> known = new LinkedHashSet<>();
   private final Set<PeerAddress> established = new LinkedHashSet<>();
   private final Set<PeerAddress> active = new LinkedHashSet<>();
@@ -189,7 +194,10 @@ public final class PeerSelectionLoop {
   }
 
   /**
-   * Replace the targets (the churn loop / deadline↔sync switch hook). Call on the control thread.
+   * Replace the targets (the churn loop / deadline↔sync switch hook, and the memory-pressure
+   * governor that sheds/restores connections). The field is {@code volatile}, so this is safe from
+   * any thread; the control thread reads the new targets on its next tick and converges
+   * established/active to them.
    */
   public void setTargets(PeerSelectionTargets newTargets) {
     this.targets = newTargets;

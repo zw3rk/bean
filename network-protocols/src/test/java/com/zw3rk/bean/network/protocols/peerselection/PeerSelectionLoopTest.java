@@ -202,6 +202,23 @@ final class PeerSelectionLoopTest {
   }
 
   @Test
+  void shedsEstablishedWhenTargetLowered() {
+    // The memory-pressure governor's mechanism: lowering the established/active target makes the
+    // loop
+    // disconnect the excess peers (cutting native socket-I/O memory), converging down to the new
+    // cap.
+    FakeCm cm = new FakeCm(Set.of(), List.of());
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(6, 6, 6), peers(1, 2, 3, 4, 5, 6));
+    loop.runUntilSettled(100);
+    assertEquals(6, loop.establishedPeers().size());
+
+    loop.setTargets(targets(6, 2, 2)); // governor sheds to 2 under pressure
+    loop.runUntilSettled(100);
+    assertEquals(2, loop.establishedPeers().size(), "lowering the target disconnects the excess");
+    assertEquals(2, loop.activePeers().size());
+  }
+
+  @Test
   void peerShareGrowsKnownSet() {
     // PS-1: peer-shared (discovered) addresses must be routable/public to be admitted, so the
     // shared set uses public IPs; the roots stay on the private test range (roots are operator-

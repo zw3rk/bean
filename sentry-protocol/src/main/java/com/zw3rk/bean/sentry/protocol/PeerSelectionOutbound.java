@@ -44,6 +44,10 @@ public final class PeerSelectionOutbound implements AutoCloseable {
 
   private final Network network;
   private final PeerSelectionLoop loop;
+  private final int
+      maxActive; // the configured active target — the ceiling setActiveTarget restores to
+  private final int
+      knownTarget; // discovery-pool size — kept wide while shedding so restore is fast
   private final AtomicBoolean started = new AtomicBoolean(false);
   private volatile Thread runner;
 
@@ -131,6 +135,8 @@ public final class PeerSelectionOutbound implements AutoCloseable {
     int active =
         Math.min(100, Math.max(1, targetPeers)); // active ≤ MAX_ACTIVE; hot = capture slots
     int known = Math.min(10_000, Math.max(64, active * 8)); // a wide discovery pool, known ≥ active
+    this.maxActive = active;
+    this.knownTarget = known;
     // established == active (no warm-but-not-capturing tier); big-ledger targets = 0 (no ledger).
     // root target 0 — the seeds are passed as LOCAL roots below (a permanent bootstrap anchor,
     // never
@@ -164,6 +170,23 @@ public final class PeerSelectionOutbound implements AutoCloseable {
   /** All discovered candidates (the pool) — for the heartbeat. */
   public int knownPeers() {
     return loop.knownPeers().size();
+  }
+
+  /** The configured active ceiling — what {@link #setActiveTarget} restores toward. */
+  public int maxActiveTarget() {
+    return maxActive;
+  }
+
+  /**
+   * Set the active/established connection target (the memory-pressure governor sheds/restores
+   * here). Clamped to {@code [1, maxActiveTarget()]}; the discovery pool ({@code known}) is left
+   * wide so a restore reconnects quickly from already-known peers. Lowering it makes the loop
+   * disconnect the excess established peers on its next ticks — directly shrinking the native
+   * socket-I/O memory.
+   */
+  public void setActiveTarget(int activeTarget) {
+    int a = Math.max(1, Math.min(maxActive, activeTarget));
+    loop.setTargets(new PeerSelectionTargets(0, knownTarget, a, a, 0, 0, 0));
   }
 
   public Network network() {

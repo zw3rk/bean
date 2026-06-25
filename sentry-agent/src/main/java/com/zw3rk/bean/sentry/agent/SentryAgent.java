@@ -322,6 +322,18 @@ public final class SentryAgent implements AutoCloseable {
     }
     Thread.ofVirtual().name("sentry-uploader").start(this::uploadLoop);
     new MemoryWatch().start(); // arm the on-pressure class-histogram (OOM diagnostics)
+    // Dynamic connection scaling: shed outbound peers when this machine's RSS climbs toward the
+    // OOM ceiling, restore on recovery — per-machine + reactive (the OOMs are transient spikes, and
+    // every region runs the same connection count). Only the PeerSelectionOutbound path is
+    // scalable.
+    List<PeerSelectionOutbound> scalable =
+        groups.stream().map(g -> g.outbound).filter(o -> o != null).toList();
+    long memLimit = MemoryWatch.effectiveMemoryLimitBytes();
+    if (!scalable.isEmpty() && memLimit > 0) {
+      new MemoryGovernor(memLimit, 3, scalable).start();
+      System.err.printf(
+          "🧮 sentry: memory governor armed (limit=%dMiB, floor=3/net)%n", memLimit >> 20);
+    }
     Thread.ofVirtual().name("sentry-heartbeat").start(this::heartbeatLoop);
     if (bodyCoordinator != null) {
       bodyCoordinator.start(500); // drain the claim+PUT queue

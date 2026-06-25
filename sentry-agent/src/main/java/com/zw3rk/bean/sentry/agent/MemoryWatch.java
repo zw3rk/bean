@@ -44,9 +44,12 @@ import javax.management.ObjectName;
 public final class MemoryWatch {
 
   private static final int PRESSURE_FRACTION_PERCENT = 85; // old-gen heap pressure
-  // Process RSS vs the memory limit. NOT 90%: on a fly microVM the kernel OOM-kills the JVM when its
-  // *anon* RSS is only ~73% of MemTotal (page cache + the fly init + the raw-TCP proxies consume the
-  // rest), so a 90% trip never fires before the wall (proven: ord died at java-rss 152 / MemTotal 207
+  // Process RSS vs the memory limit. NOT 90%: on a fly microVM the kernel OOM-kills the JVM when
+  // its
+  // *anon* RSS is only ~73% of MemTotal (page cache + the fly init + the raw-TCP proxies consume
+  // the
+  // rest), so a 90% trip never fires before the wall (proven: ord died at java-rss 152 / MemTotal
+  // 207
   // with no dump). Fire at 65% with a faster poll so the NMT/histogram dump lands BEFORE the kill.
   private static final int RSS_PRESSURE_PERCENT = 65;
   private static final long RSS_POLL_MILLIS = 10_000;
@@ -221,7 +224,7 @@ public final class MemoryWatch {
     return fallback;
   }
 
-  private static String readProcSelfStatus() {
+  static String readProcSelfStatus() {
     try {
       return java.nio.file.Files.readString(java.nio.file.Path.of("/proc/self/status"));
     } catch (Exception notLinux) {
