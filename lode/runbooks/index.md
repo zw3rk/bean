@@ -20,6 +20,7 @@ title: "runbooks/ index"
 - [Runbook — block-propagation parity (bean vs cardano-node + locli)](perf-diff-parity.md)
 - [Runbook — diagnosing a phase-2 (Plutus) divergence](phase2-divergence-forensics.md)
 - [Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd](preprod-vanrossem-fork-soak.md)
+- [Preview LSM rollback driver](preview-lsm-rollback-driver.md)
 - [Preview pool & wallet registry](preview-pool-registry.md)
 - [Runbook — register a Preview stake pool → hand off to the forge](preview-spo-production.md)
 - [Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)](sbc-deployment.md)

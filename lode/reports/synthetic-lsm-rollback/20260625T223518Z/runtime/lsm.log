@@ -1,0 +1,5 @@
+[bean-index] opened LSM backend /tmp/bean-index-synthetic-rollback-fixture/lsm; matches=1; baseTip=Optional[IndexPoint[slot=1000, hash=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a]]
+[bean-index] following 127.0.0.1:31551 (magic 2)
+[bean-index] backend=lsm; settledTip=Optional[IndexPoint[slot=1000, hash=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a]]; projections=seeded
+[bean-index] serving Kupo http://127.0.0.1:31542, Ogmios JSON-RPC :31537 (+ WebSocket firehose :31538), UtxoRPC (Connect JSON+proto) :31552, rich entity API http://127.0.0.1:31543
+[bean-index] submitTransaction disabled (set --n2c-socket=… to enable); live N2N follow on

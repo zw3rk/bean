@@ -292,11 +292,12 @@ Remaining discrete task queue:
 - [x] Add rollback-driver regression coverage proving the first post-intersection cursor rollback is distinct from the real rollback under test.
 - [x] Add rollback-driver regression coverage proving the requested rollback block remains fetchable through BlockFetch.
 - [x] Add an operator command or Gradle task for running the rollback driver against a preview LSM runtime.
-- [ ] Capture rollback `before-tip.json`, `after-tip.json`, `before-overlay.json`, `after-overlay.json`, `before-projection.json`, `after-projection.json`, `event.log`, and `rollback-evidence.properties`.
-- [ ] Verify rollback evidence shows `rollback_source=synthetic` or `rollback_source=observed`.
-- [ ] Verify rollback evidence shows `rollback_to_slot` lower than `rollback_from_slot`.
-- [ ] Verify rollback overlay samples return to their pre-forward values.
-- [ ] Verify rollback projection samples return to their pre-forward values.
+- [x] Add a synthetic rollback fixture generator for local LSM rollback drills.
+- [x] Capture rollback `before-tip.json`, `after-tip.json`, `before-overlay.json`, `after-overlay.json`, `before-projection.json`, `after-projection.json`, `event.log`, and `rollback-evidence.properties`.
+- [x] Verify rollback evidence shows `rollback_source=synthetic` or `rollback_source=observed`.
+- [x] Verify rollback evidence shows `rollback_to_slot` lower than `rollback_from_slot`.
+- [x] Verify rollback overlay samples return to their pre-forward values.
+- [x] Verify rollback projection samples return to their pre-forward values.
 - [x] Inspect deployment-generated preview public listener ports before cutover.
 - [x] Inspect deployment-generated preview public domains before cutover.
 - [x] Inspect deployment-generated preview backend flags before cutover.
@@ -335,7 +336,7 @@ Step-by-step execution checklist:
 - [x] Confirm restart evidence reports unchanged LSM manifest and projection bundle hashes.
 - [x] Run `scripts/bean-index-preview-smoke.sh wait-live-follow` and capture one advanced live tip.
 - [x] Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` and capture live `FetchBlock` evidence for the followed block.
-- [ ] Fill in rollback evidence from a safe synthetic or observed rollback inside the live window.
+- [x] Fill in rollback evidence from a safe synthetic or observed rollback inside the live window.
 - [x] Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
 - [ ] Record the exact public cutover command, revision, or service state with `record-public-cutover`.
 - [ ] Switch preview public service to the LSM backend without deleting snapshot service data.
@@ -388,9 +389,9 @@ Live follow and rollback:
 - [x] Exercise live follow for at least one block.
 - [x] Verify a followed block advances the served tip.
 - [x] Verify a followed block is available through volatile block store reads.
-- [ ] Exercise rollback inside the live window if a safe synthetic or observed rollback path is available.
-- [ ] Verify rollback reverts live overlay state.
-- [ ] Verify rollback reverts projection state.
+- [x] Exercise rollback inside the live window if a safe synthetic or observed rollback path is available.
+- [x] Verify rollback reverts live overlay state.
+- [x] Verify rollback reverts projection state.
 
 Cutover:
 

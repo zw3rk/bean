@@ -1,0 +1,1 @@
+BEAN_JAVA_OPTS=-Xmx1g bean-index --backend=lsm --lsm-dir=/tmp/bean-index-synthetic-rollback-fixture/lsm --network=preview --relay-host=127.0.0.1 --relay-port=31551 --relay-magic=2 --kupo-port=31542 --ogmios-port=31537 --ogmios-ws-port=31538 --utxorpc-port=31552 --rich-port=31543

@@ -266,6 +266,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/perf-diff-parity.md](runbooks/perf-diff-parity.md) — Runbook — block-propagation parity (bean vs cardano-node + locli)
 - [runbooks/phase2-divergence-forensics.md](runbooks/phase2-divergence-forensics.md) — Runbook — diagnosing a phase-2 (Plutus) divergence
 - [runbooks/preprod-vanrossem-fork-soak.md](runbooks/preprod-vanrossem-fork-soak.md) — Runbook — cross-fork soak: bean through the van Rossem (PV10→11) hard fork on PreProd
+- [runbooks/preview-lsm-rollback-driver.md](runbooks/preview-lsm-rollback-driver.md) — Preview LSM rollback driver
 - [runbooks/preview-pool-registry.md](runbooks/preview-pool-registry.md) — Preview pool & wallet registry
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)

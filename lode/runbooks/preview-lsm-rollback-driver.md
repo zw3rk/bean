@@ -44,6 +44,20 @@ nix develop -c gradle :bean-index:rollbackDriver \
   -ProllbackDriverArgs="--lsm-dir=$LSM_DIR --immutabledb=$IMMUTABLEDB --relay-magic=2 --port=3051 --forward-count=1 --rollback-delay-ms=5000 --event-log=$OUT_DIR/rollback/event.log"
 ```
 
+For local synthetic rollback drills, first build a tiny LSM base plus matching driver store:
+
+```sh
+nix develop -c gradle :bean-index:rollbackFixture \
+  -ProllbackFixtureArgs="--out-dir=/tmp/bean-index-synthetic-rollback-fixture --block-fixture=node-app/src/test/resources/block/preview-conway-block-txs.cbor --network=preview --force"
+```
+
+Then run the driver with:
+
+```sh
+nix develop -c gradle :bean-index:rollbackDriver \
+  -ProllbackDriverArgs="--lsm-dir=/tmp/bean-index-synthetic-rollback-fixture/lsm --immutabledb=/tmp/bean-index-synthetic-rollback-fixture/driver-immutable --relay-magic=2 --port=3051 --forward-count=1 --rollback-delay-ms=30000 --event-log=$OUT_DIR/rollback/event.log"
+```
+
 The driver reads the LSM manifest tip from `bean-index-lsm.properties`, confirms
 that block exists in the bean `ImmutableDb`, serves that block plus the requested
 number of later blocks, and emits this ChainSync sequence:

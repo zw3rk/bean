@@ -1,0 +1,8 @@
+[rollback-driver] listening on port 31551
+[rollback-driver] rollback point slot 1000
+[rollback-driver] forward count 1
+[rollback-driver] 2026-06-25T22:35:20.298894Z	intersect	blockNo=1	slot=1000	hash=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
+[rollback-driver] 2026-06-25T22:35:20.307879Z	cursor-rollback	blockNo=1	slot=1000	hash=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
+[rollback-driver] 2026-06-25T22:35:20.310127Z	roll-forward	blockNo=2	slot=112320102	hash=8956fc8f23e1f25ff775e8497f9e42d13fab58217cfc92c786dcd6bf60e20f1f
+[rollback-driver] 2026-06-25T22:35:50.642913Z	roll-backward	blockNo=1	slot=1000	hash=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
+[rollback-driver] 2026-06-25T22:35:50.646774Z	await-after-rollback	blockNo=1	slot=1000	hash=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a

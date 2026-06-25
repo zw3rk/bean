@@ -105,3 +105,14 @@ tasks.register<JavaExec>("rollbackDriver") {
         args((project.property("rollbackDriverArgs") as String).split(" "))
     }
 }
+
+tasks.register<JavaExec>("rollbackFixture") {
+    group = "application"
+    description = "Build a tiny synthetic LSM + driver ImmutableDB for local rollback evidence drills."
+    mainClass.set("com.zw3rk.bean.index.rollback.SyntheticRollbackFixtureMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("rollbackFixtureArgs")) {
+        args((project.property("rollbackFixtureArgs") as String).split(" "))
+    }
+}
