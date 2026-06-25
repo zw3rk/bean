@@ -155,6 +155,17 @@ public final class ForgeLoop {
   /** Short pool-id label (Blake2b-224(issuerColdVkey) hex prefix) for the forge-decision logs. */
   private final String poolLabel;
 
+  // M9 T2.6 (Leios): the Leios certificate to embed in the next forged Dijkstra ranking block, if
+  // any. Given the slot being forged, this supplies the encoded leios_certificate bytes for body
+  // segment 4 when a quorum certificate is ready AND still within its inclusion deadline; empty ⇒
+  // the segment is CBOR null (0xf6), the pre-Leios behaviour. Set once at producer wiring (default
+  // always-empty); a LongFunction so consensus takes no upward dependency on the node's aggregator.
+  // The producer recomputes/clears it each slot (deadline-gated), so ForgeLoop just splices what it
+  // gets. The certified_eb header bit is tracked producer-side (LeiosRbFields); on-wire header
+  // placement is M9.1-gated, so for now the cert rides body segment 4 and the body-hash binds it.
+  private volatile java.util.function.LongFunction<Optional<byte[]>> leiosCertForSlot =
+      slot -> Optional.empty();
+
   /**
    * @param initialKesKey the hot KES key at its first period (internal period 0, i.e. absolute
    *     {@code opcert.kesPeriod()}), as freshly generated for {@code opcert}.
@@ -249,6 +260,17 @@ public final class ForgeLoop {
    */
   public void setLeaderVrfCache(LeaderVrfCache cache) {
     this.leaderVrfCache = cache == null ? LeaderVrfCache.NONE : cache;
+  }
+
+  /**
+   * M9 T2.6: install the Leios-certificate source consulted on each Dijkstra forge. Given the slot
+   * being forged, it returns the encoded {@code leios_certificate} bytes to embed as body segment 4
+   * (when a quorum cert for an earlier EB is ready and still within its inclusion deadline), or empty
+   * for a CBOR-null segment (the pre-Leios behaviour). The body hash binds the chosen segment either
+   * way. Set once at wiring; default always-empty.
+   */
+  public void setLeiosCertSource(java.util.function.LongFunction<Optional<byte[]>> source) {
+    this.leiosCertForSlot = source;
   }
 
   /**
@@ -347,18 +369,25 @@ public final class ForgeLoop {
     //    eras — it just commits to whichever block_body_hash this era computes.
     byte[] bodyHash;
     long bodySize;
+    // M9 T2.6: the leios_cert body segment (4) — a quorum LeiosCertificate when one is ready for an
+    // earlier EB (and within its inclusion deadline), else CBOR null. Resolved once so the body-hash
+    // and the assembled block (below) commit to the identical segment bytes. peras_cert (5) stays
+    // null (Peras is separate; not part of T2).
+    byte[] nullCert = new CborWriter().writeNull().toByteArray();
+    byte[] leiosCertSegment =
+        forgeDijkstra ? leiosCertForSlot.apply(slot).orElse(nullCert) : nullCert;
     if (forgeDijkstra) {
       // Dijkstra arm-8 ranking block: the four Conway body segments + two StrictMaybe certificate
-      // segments (leios_cert, peras_cert). A no-EB block carries no certs, so both are CBOR null
-      // (0xf6). The block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
-      byte[] nullCert = new CborWriter().writeNull().toByteArray();
+      // segments (leios_cert, peras_cert). A no-cert block carries CBOR null (0xf6) for leios_cert;
+      // a CertRB carries the encoded LeiosCertificate. peras_cert is always null here. The
+      // block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
       List<byte[]> segments =
           List.of(
               body.transactionBodies(),
               body.transactionWitnessSets(),
               body.auxiliaryDataSet(),
               body.invalidTransactions(),
-              nullCert,
+              leiosCertSegment,
               nullCert);
       bodyHash = DijkstraBlock.bodyHash(segments);
       bodySize = 0;
@@ -410,7 +439,8 @@ public final class ForgeLoop {
     byte[] cardanoBlock;
     byte[] block;
     if (forgeDijkstra) {
-      byte[] nullCert = new CborWriter().writeNull().toByteArray();
+      // Splice the SAME leios_cert segment the body-hash committed to above (T2.6), so the assembled
+      // block's recomputed body hash matches the forged header byte-for-byte.
       cardanoBlock =
           DijkstraBlock.encode(
               header,
@@ -418,7 +448,7 @@ public final class ForgeLoop {
               body.transactionWitnessSets(),
               body.auxiliaryDataSet(),
               body.invalidTransactions(),
-              nullCert,
+              leiosCertSegment,
               nullCert);
       block =
           cardanoBlock; // the arm-8 block is its own bare form (DijkstraBlock.decode accepts it)
