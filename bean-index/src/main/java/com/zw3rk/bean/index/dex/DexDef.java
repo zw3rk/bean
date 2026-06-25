@@ -57,26 +57,30 @@ public interface DexDef {
    */
   boolean isSystemAsset(AssetId asset);
 
-  /** The pool's trading fee — a protocol constant (V1) or read from the pool datum (V2). */
-  Fee feeOf(Match poolUtxo);
+  /**
+   * The pool's trading fee — a protocol constant (V1) or read from the inline pool datum bytes (V2;
+   * {@code null} when the pool UTxO carries no inline datum).
+   */
+  Fee feeOf(byte[] inlineDatum);
 
   /** A trading fee as numerator/denominator (e.g. 3/1000 = 0.3%). */
   record Fee(int numerator, int denominator) {}
 
   /**
-   * Decode a pool UTxO to its {@link PoolState}: the pool id from the identity NFT, the two
-   * reserves from the UTxO <b>value</b> (the non-system assets; an ADA side, if any, is the coin),
-   * and the fee from {@link #feeOf}. Empty unless {@code poolUtxo} is a well-formed two-asset pool
-   * of this DEX. Reserves are sorted deterministically (ADA first, else by asset id) so {@code
-   * assetA} is stable across blocks.
+   * Decode a pool from its raw UTxO pieces: the pool id from the identity NFT in {@code value}, the
+   * two reserves from {@code value} (the non-system assets; an ADA side, if any, is {@code coin}),
+   * and the fee from {@link #feeOf}. Empty unless this is a well-formed two-asset pool of this DEX.
+   * Reserves are sorted deterministically (ADA first, else by asset id) so {@code assetA} is stable
+   * across blocks. This raw form lets a fold read block outputs directly (no index Match needed).
    */
-  default Optional<PoolState> decodePool(Match poolUtxo, long slot, long blockNo) {
-    Optional<String> id = poolIdOf(poolUtxo.assets());
+  default Optional<PoolState> decodePool(
+      MultiAsset value, long coin, byte[] inlineDatum, long slot, long blockNo, String txId) {
+    Optional<String> id = poolIdOf(value);
     if (id.isEmpty()) {
       return Optional.empty();
     }
     List<Map.Entry<AssetId, BigInteger>> tokens =
-        poolUtxo.assets().quantities().entrySet().stream()
+        value.quantities().entrySet().stream()
             .filter(e -> e.getValue().signum() > 0 && !isSystemAsset(e.getKey()))
             .sorted(
                 Comparator.comparing((Map.Entry<AssetId, BigInteger> e) -> e.getKey().toString()))
@@ -92,13 +96,13 @@ public interface DexDef {
       rb = tokens.get(1).getValue();
     } else if (tokens.size() == 1) {
       a = Optional.empty(); // the other side is ADA (the coin)
-      ra = BigInteger.valueOf(poolUtxo.coin());
+      ra = BigInteger.valueOf(coin);
       b = Optional.of(tokens.get(0).getKey());
       rb = tokens.get(0).getValue();
     } else {
       return Optional.empty();
     }
-    Fee fee = feeOf(poolUtxo);
+    Fee fee = feeOf(inlineDatum);
     return Optional.of(
         new PoolState(
             dex(),
@@ -111,6 +115,14 @@ public interface DexDef {
             fee.denominator(),
             slot,
             blockNo,
-            poolUtxo.ref().txIdHex()));
+            txId));
+  }
+
+  /** Convenience: decode a pool from an index {@link Match}. */
+  default Optional<PoolState> decodePool(Match poolUtxo, long slot, long blockNo) {
+    byte[] inline =
+        poolUtxo.datum().kind() == Match.DatumRef.Kind.INLINE ? poolUtxo.datum().inline() : null;
+    return decodePool(
+        poolUtxo.assets(), poolUtxo.coin(), inline, slot, blockNo, poolUtxo.ref().txIdHex());
   }
 }

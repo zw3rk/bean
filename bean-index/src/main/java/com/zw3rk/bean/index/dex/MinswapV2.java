@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.index.dex;
 
-import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -88,12 +87,11 @@ public final class MinswapV2 implements DexDef {
   }
 
   @Override
-  public Fee feeOf(Match poolUtxo) {
+  public Fee feeOf(byte[] inlineDatum) {
     int numerator = DEFAULT_FEE_NUMERATOR;
-    Match.DatumRef datum = poolUtxo.datum();
-    if (datum.kind() == Match.DatumRef.Kind.INLINE) {
+    if (inlineDatum != null) {
       try {
-        PlutusData d = PlutusData.decode(datum.inline());
+        PlutusData d = PlutusData.decode(inlineDatum);
         if (d instanceof PlutusData.Constr c
             && c.fields().size() > FEE_FIELD_INDEX
             && c.fields().get(FEE_FIELD_INDEX) instanceof PlutusData.DataInt fee) {

@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.index.dex;
 
-import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.util.Arrays;
@@ -74,7 +73,7 @@ public final class MinswapV1 implements DexDef {
   }
 
   @Override
-  public Fee feeOf(Match poolUtxo) {
+  public Fee feeOf(byte[] inlineDatum) {
     return new Fee(FEE_NUMERATOR, FEE_DENOMINATOR); // V1 fee is a 0.3% protocol constant
   }
 }
