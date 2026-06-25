@@ -223,13 +223,22 @@
 
         const tvSummary = (txval && txval.summary) || [];
         const tvRejects = (txval && txval.rejects) || [];
+        // A reject is "already-resolved" (expected noise) if the captured tx was included (its inputs are
+        // spent → "input not found") or its TTL passed ("tx expired") by the time it was validated against
+        // the later tip — NOT a genuinely-invalid tx. Only the rest are "flagged" (a real would-reject). (#74)
+        const isStale = (reason) => /^input not found|^tx expired/i.test(reason || "");
+        const flagged = tvRejects.filter((r) => !isStale(r.reject_reason));
+        const stale = tvRejects.length - flagged.length;
         const sumHtml = tvSummary.length
-          ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> accept · <span style="${Number(s.rejects) > 0 ? "color:var(--bad)" : "color:var(--dim)"}">${num(s.rejects)}</span> reject`).join(" &nbsp;·&nbsp; ") + `</div>`
+          ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> accept · ${num(s.rejects)} reject`).join(" &nbsp;·&nbsp; ") + `</div>`
           : `<span class="l">deep tx-validation not active yet — the dry-run validator (ADR-0025) isn't deployed, so there are no verdicts. This means "no producer yet", not "0 txs would be rejected".</span>`;
-        const rejHtml = tvRejects.length
-          ? `<table><tbody>` + tvRejects.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
-          : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects — every captured tx a correct node would accept at the tip</div>` : "");
-        document.getElementById("txvalidation").innerHTML = sumHtml + rejHtml;
+        const noteHtml = tvRejects.length
+          ? `<div class="meta" style="margin-top:6px">${num(stale)} already-resolved (included/expired — expected) · ${flagged.length ? `<span style="color:var(--bad)">${flagged.length} flagged</span>` : `<span style="color:var(--accent)">✓ 0 flagged (no captured tx a node would reject for a real reason)</span>`}</div>`
+          : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects yet</div>` : "");
+        const rejHtml = flagged.length
+          ? `<table><tbody>` + flagged.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
+          : "";
+        document.getElementById("txvalidation").innerHTML = sumHtml + noteHtml + rejHtml;
 
         // known mempool (#61): recent txs the fleet saw announced/fetched — the sentry's live mempool view.
         const mem = data.mempool || [];
