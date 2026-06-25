@@ -241,6 +241,14 @@ Deployment verification:
 - [x] Add public before/after baseline comparison for cutover domain and route stability.
 - [x] Add validated OKF lode report generation for preview smoke evidence.
 - [x] Add UtxoRPC `FetchBlock` capture for the followed live block to prove volatile block-store reads.
+- [x] Add explicit public URL comparison evidence for public port/domain stability.
+- [x] Add post-cutover snapshot comparison evidence to prove snapshot service/data stays intact.
+- [x] Require live, hash-matched UtxoRPC `FetchBlock` evidence in final validation.
+- [x] Require non-zero selected count comparison coverage in LSM-vs-snapshot validation.
+- [x] Require expected route coverage in LSM-vs-snapshot comparison validation.
+- [x] Require after-restart smoke statuses for every expected LSM route.
+- [x] Require public before/after artifacts for cutover validation.
+- [x] Validate projection manifest paths, hashes, and tips, not just main manifest entries.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

@@ -87,6 +87,7 @@ Commands:
   public-smoke         Probe public Caddy routes and write route bodies/statuses/shapes.
   public-baseline      Probe public Caddy routes before cutover.
   public-after         Probe public Caddy routes after cutover and compare with baseline.
+  snapshot-after       Probe snapshot comparison ports after cutover and compare with baseline.
   caddy-commands       Write public-route Caddy smoke commands for operator execution.
   validate-evidence    Validate OUT_DIR artifacts against the remaining preview todo evidence needs.
   write-lode-report    Validate evidence and write an OKF report under lode/reports.
@@ -248,9 +249,10 @@ prop_value() {
 
 verify_projection_bundle() {
   local dir="$1" manifest="$2"
-  local out="$dir/projection-consistency.tsv"
-  local props="$dir/projection-consistency.properties"
-  local fail=0 count base_slot base_hash i prefix name path expected_hash actual_hash tip_slot tip_hash file
+  local report_prefix="${3:-projection-consistency}"
+  local out="$dir/$report_prefix.tsv"
+  local props="$dir/$report_prefix.properties"
+  local fail=0 count base_slot base_hash i entry_prefix name path expected_hash actual_hash tip_slot tip_hash file
   : >"$out"
 
   if [ ! -f "$manifest" ]; then
@@ -268,12 +270,12 @@ verify_projection_bundle() {
   fi
 
   for ((i = 0; i < count; i++)); do
-    prefix="projection.$i."
-    name="$(prop_value "$manifest" "${prefix}name")"
-    path="$(prop_value "$manifest" "${prefix}path")"
-    expected_hash="$(prop_value "$manifest" "${prefix}sha256")"
-    tip_slot="$(prop_value "$manifest" "${prefix}tipSlot")"
-    tip_hash="$(prop_value "$manifest" "${prefix}tipHash")"
+    entry_prefix="projection.$i."
+    name="$(prop_value "$manifest" "${entry_prefix}name")"
+    path="$(prop_value "$manifest" "${entry_prefix}path")"
+    expected_hash="$(prop_value "$manifest" "${entry_prefix}sha256")"
+    tip_slot="$(prop_value "$manifest" "${entry_prefix}tipSlot")"
+    tip_hash="$(prop_value "$manifest" "${entry_prefix}tipHash")"
     file="$LSM_DIR/$path"
 
     if [ -z "$name" ] || [ -z "$path" ] || [ -z "$expected_hash" ]; then
@@ -377,7 +379,10 @@ inspect_generation() {
     done <"$dir/projection-files.txt" >"$dir/projection-file-sha256.tsv"
   fi
 
-  verify_projection_bundle "$dir" "$manifest"
+  verify_projection_bundle "$dir" "$manifest" projection-consistency
+  if [ -f "$projection_manifest" ]; then
+    verify_projection_bundle "$dir" "$projection_manifest" projection-manifest-consistency
+  fi
 
   log "Wrote generation evidence to $dir"
 }
@@ -993,6 +998,71 @@ validate_property_pass() {
   return 1
 }
 
+validate_property_equals() {
+  local item="$1" file="$2" key="$3" expected="$4"
+  local value
+  value="$(prop_from_file "$file" "$key")"
+  if [ "$value" = "$expected" ]; then
+    validation_row PASS "$item" "$file" "$key=$expected"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "$key=${value:-missing}, expected=$expected"
+  return 1
+}
+
+validate_property_positive_int() {
+  local item="$1" file="$2" key="$3"
+  local value
+  value="$(prop_from_file "$file" "$key")"
+  if [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -gt 0 ]; then
+    validation_row PASS "$item" "$file" "$key=$value"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "$key=${value:-missing}, expected positive integer"
+  return 1
+}
+
+validate_status_label_present() {
+  local item="$1" file="$2" label="$3"
+  if [ -f "$file" ] && awk -F'\t' -v l="$label" '$1 == l {found=1} END {exit found ? 0 : 1}' "$file"; then
+    validation_row PASS "$item" "$file" "$label present"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "$label missing"
+  return 1
+}
+
+validate_comparison_label_present() {
+  local item="$1" file="$2" label="$3"
+  if [ -f "$file" ] && awk -F'\t' -v l="$label" '$1 == l {found=1} END {exit found ? 0 : 1}' "$file"; then
+    validation_row PASS "$item" "$file" "$label compared"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "$label comparison missing"
+  return 1
+}
+
+validate_fetchblock_live() {
+  local item="Verify a followed block is available through volatile block store reads."
+  local props="$OUT_DIR/lsm-utxorpc-fetchblock.properties"
+  local after="$OUT_DIR/live-follow-after.json"
+  local hash expected_hash
+  validate_file_exists "$item" "$OUT_DIR/lsm-utxorpc-fetchblock.body" || return 1
+  validate_property_pass "$item" "$props" verdict || return 1
+  validate_property_equals "$item" "$props" mode live || return 1
+  hash="$(prop_from_file "$props" hash)"
+  expected_hash=""
+  if [ -f "$after" ]; then
+    expected_hash="$(jq -r '.result.id // .result.hash // .tip.hash // empty' "$after")"
+  fi
+  if [ -n "$expected_hash" ] && [ "$hash" = "$expected_hash" ]; then
+    validation_row PASS "$item" "$props" "hash matches live-follow-after.json"
+    return 0
+  fi
+  validation_row FAIL "$item" "$props" "hash=${hash:-missing}, expected=${expected_hash:-missing}"
+  return 1
+}
+
 validate_report_location() {
   local item="$1"
   case "$OUT_DIR" in
@@ -1044,6 +1114,8 @@ validate_evidence() {
     "$OUT_DIR/generation/projection-file-sha256.tsv" || fail=1
   validate_property_pass "Confirm preview LSM generation includes a projection bundle." \
     "$OUT_DIR/generation/projection-consistency.properties" verdict || fail=1
+  validate_property_pass "Validate projection manifest paths, hashes, and tips, not just main manifest entries." \
+    "$OUT_DIR/generation/projection-manifest-consistency.properties" verdict || fail=1
   validate_file_exists "Record preview LSM manifest tip and projection manifest hashes before runtime start." \
     "$OUT_DIR/generation/manifest-evidence.properties" || fail=1
   validate_file_exists "Record preview LSM manifest tip and projection manifest hashes before runtime start." \
@@ -1081,6 +1153,18 @@ validate_evidence() {
 
   validate_file_exists "Compare LSM and snapshot route response statuses." \
     "$OUT_DIR/comparison/status-comparison.tsv" || fail=1
+  validate_comparison_label_present "Require expected route coverage in LSM-vs-snapshot comparison validation." \
+    "$OUT_DIR/comparison/status-comparison.tsv" lsm-kupo-health || fail=1
+  validate_comparison_label_present "Require expected route coverage in LSM-vs-snapshot comparison validation." \
+    "$OUT_DIR/comparison/status-comparison.tsv" lsm-kupo-matches || fail=1
+  validate_comparison_label_present "Require expected route coverage in LSM-vs-snapshot comparison validation." \
+    "$OUT_DIR/comparison/status-comparison.tsv" lsm-rich-cnt-tokens || fail=1
+  validate_comparison_label_present "Require expected route coverage in LSM-vs-snapshot comparison validation." \
+    "$OUT_DIR/comparison/status-comparison.tsv" lsm-rich-dex-pools || fail=1
+  validate_comparison_label_present "Require expected route coverage in LSM-vs-snapshot comparison validation." \
+    "$OUT_DIR/comparison/status-comparison.tsv" lsm-ogmios-tip || fail=1
+  validate_comparison_label_present "Require expected route coverage in LSM-vs-snapshot comparison validation." \
+    "$OUT_DIR/comparison/status-comparison.tsv" lsm-utxorpc-readtip || fail=1
   validate_property_pass "Compare LSM and snapshot route response statuses." \
     "$OUT_DIR/comparison/comparison-verdict.properties" status.verdict || fail=1
   validate_file_exists "Compare LSM and snapshot JSON shapes." \
@@ -1100,6 +1184,8 @@ validate_evidence() {
     "$OUT_DIR/comparison/count-comparison.tsv" || fail=1
   validate_property_pass "Compare selected route counts where they are expected to match." \
     "$OUT_DIR/comparison/comparison-verdict.properties" count.verdict || fail=1
+  validate_property_positive_int "Require non-zero selected count comparison coverage in LSM-vs-snapshot validation." \
+    "$OUT_DIR/comparison/comparison-verdict.properties" count.compared || fail=1
   validate_property_pass "Verify LSM tip is at or newer than the base LSM tip." \
     "$OUT_DIR/lsm/tip-vs-manifest.properties" verdict || fail=1
   validate_property_pass "Verify DEX routes are available and not disabled or 404." \
@@ -1109,6 +1195,18 @@ validate_evidence() {
     "$OUT_DIR/restart-evidence.properties" || fail=1
   validate_file_exists "Repeat smoke checks after restart." \
     "$OUT_DIR/lsm-after/statuses.tsv" || fail=1
+  validate_status_200 "Require after-restart smoke statuses for every expected LSM route." \
+    "$OUT_DIR/lsm-after/statuses.tsv" lsm-after-kupo-health || fail=1
+  validate_status_200 "Require after-restart smoke statuses for every expected LSM route." \
+    "$OUT_DIR/lsm-after/statuses.tsv" lsm-after-kupo-matches || fail=1
+  validate_status_200 "Require after-restart smoke statuses for every expected LSM route." \
+    "$OUT_DIR/lsm-after/statuses.tsv" lsm-after-rich-cnt-tokens || fail=1
+  validate_status_200 "Require after-restart smoke statuses for every expected LSM route." \
+    "$OUT_DIR/lsm-after/statuses.tsv" lsm-after-rich-dex-pools || fail=1
+  validate_status_200 "Require after-restart smoke statuses for every expected LSM route." \
+    "$OUT_DIR/lsm-after/statuses.tsv" lsm-after-ogmios-tip || fail=1
+  validate_status_200 "Require after-restart smoke statuses for every expected LSM route." \
+    "$OUT_DIR/lsm-after/statuses.tsv" lsm-after-utxorpc-readtip || fail=1
   if [ "$(prop_from_file "$OUT_DIR/restart-evidence.properties" rebuild_requested)" = "false" ]; then
     validation_row PASS "Confirm restart reuses the same LSM manifest and projection bundle without rebuild." \
       "$OUT_DIR/restart-evidence.properties" "rebuild_requested=false"
@@ -1126,10 +1224,7 @@ validate_evidence() {
     "$OUT_DIR/live-follow-evidence.properties" verdict || fail=1
   validate_property_pass "Verify a followed block advances the served tip." \
     "$OUT_DIR/live-follow-evidence.properties" verdict || fail=1
-  validate_file_exists "Verify a followed block is available through volatile block store reads." \
-    "$OUT_DIR/lsm-utxorpc-fetchblock.body" || fail=1
-  validate_property_pass "Verify a followed block is available through volatile block store reads." \
-    "$OUT_DIR/lsm-utxorpc-fetchblock.properties" verdict || fail=1
+  validate_fetchblock_live || fail=1
 
   validate_property_pass "Exercise rollback inside the live window if a safe synthetic or observed rollback path is available." \
     "$OUT_DIR/rollback-evidence.properties" rollback_observed || fail=1
@@ -1142,6 +1237,36 @@ validate_evidence() {
     "$OUT_DIR/public-comparison/public-verdict.properties" status.verdict || fail=1
   validate_property_pass "Verify public cutover does not change public ports or domains." \
     "$OUT_DIR/public-comparison/public-verdict.properties" shape.verdict || fail=1
+  validate_property_pass "Verify public cutover does not change public ports or domains." \
+    "$OUT_DIR/public-comparison/public-verdict.properties" url.verdict || fail=1
+  validate_file_exists "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-before/statuses.tsv" || fail=1
+  validate_file_exists "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-after/statuses.tsv" || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-before/statuses.tsv" public-before-kupo-health || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-before/statuses.tsv" public-before-kupo-matches || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-before/statuses.tsv" public-before-rich-cnt-tokens || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-before/statuses.tsv" public-before-rich-dex-pools || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-before/statuses.tsv" public-before-ogmios-tip || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-before/statuses.tsv" public-before-utxorpc-readtip || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-after/statuses.tsv" public-after-kupo-health || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-after/statuses.tsv" public-after-kupo-matches || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-after/statuses.tsv" public-after-rich-cnt-tokens || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-after/statuses.tsv" public-after-rich-dex-pools || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-after/statuses.tsv" public-after-ogmios-tip || fail=1
+  validate_status_200 "Require public before/after artifacts for cutover validation." \
+    "$OUT_DIR/public-after/statuses.tsv" public-after-utxorpc-readtip || fail=1
   validate_status_200 "Verify public cutover does not change public ports or domains." \
     "$OUT_DIR/public/statuses.tsv" public-kupo-health || fail=1
   validate_status_200 "Verify public cutover does not change public ports or domains." \
@@ -1152,6 +1277,12 @@ validate_evidence() {
     "$OUT_DIR/public/statuses.tsv" public-ogmios-tip || fail=1
   validate_file_exists "Keep snapshot service and data intact after cutover." \
     "$OUT_DIR/snapshot/statuses.tsv" || fail=1
+  validate_file_exists "Keep snapshot service and data intact after cutover." \
+    "$OUT_DIR/snapshot-after/statuses.tsv" || fail=1
+  validate_property_pass "Keep snapshot service and data intact after cutover." \
+    "$OUT_DIR/snapshot-intact/snapshot-intact.properties" status.verdict || fail=1
+  validate_property_pass "Keep snapshot service and data intact after cutover." \
+    "$OUT_DIR/snapshot-intact/snapshot-intact.properties" shape.verdict || fail=1
   validate_file_exists "Repeat restart, live-follow, and rollback-window checks after cutover." \
     "$OUT_DIR/restart-evidence.properties" || fail=1
   validate_file_exists "Record preview smoke results in lode/reports/." \
@@ -1190,15 +1321,71 @@ public_probe() {
 
 compare_public_probe_dirs() {
   local before="$OUT_DIR/public-before" after="$OUT_DIR/public-after" out="$OUT_DIR/public-comparison"
+  local label after_label before_status after_status before_url after_url before_shape after_shape before_count after_count
+  local status_fail=0 shape_fail=0 count_fail=0 url_fail=0
+  mkdir -p "$out"
+  : >"$out/status-comparison.tsv"
+  : >"$out/url-comparison.tsv"
+  : >"$out/shape-comparison.tsv"
+  : >"$out/count-comparison.tsv"
+
+  while IFS=$'\t' read -r label _ before_status before_url; do
+    after_label="${label/public-before-/public-after-}"
+    after_status="$(awk -F'\t' -v l="$after_label" '$1 == l {print $3}' "$after/statuses.tsv" | tail -n 1)"
+    after_url="$(awk -F'\t' -v l="$after_label" '$1 == l {print $4}' "$after/statuses.tsv" | tail -n 1)"
+    printf '%s\t%s\t%s\t%s\n' "$label" "$before_status" "$after_label" "${after_status:-missing}" \
+      >>"$out/status-comparison.tsv"
+    if [ -z "$after_status" ] || [ "$before_status" != "$after_status" ]; then
+      status_fail=1
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$label" "$before_url" "$after_label" "${after_url:-missing}" \
+      >>"$out/url-comparison.tsv"
+    if [ -z "$after_url" ] || [ "$before_url" != "$after_url" ]; then
+      url_fail=1
+    fi
+
+    before_shape="$before/$(printf '%s' "$label" | tr '/:?&= ' '_______').shape.json"
+    after_shape="$after/$(printf '%s' "$after_label" | tr '/:?&= ' '_______').shape.json"
+    if [ -f "$before_shape" ] && [ -f "$after_shape" ] && diff -u "$before_shape" "$after_shape" >"$out/$label.shape.diff"; then
+      printf '%s\tshape-match\n' "$label" >>"$out/shape-comparison.tsv"
+      rm -f "$out/$label.shape.diff"
+    else
+      printf '%s\tshape-diff\t%s\n' "$label" "$out/$label.shape.diff" >>"$out/shape-comparison.tsv"
+      shape_fail=1
+    fi
+
+    before_count="$(awk -F'\t' -v l="$label" '$1 == l {print $2}' "$before/counts.tsv" | tail -n 1)"
+    after_count="$(awk -F'\t' -v l="$after_label" '$1 == l {print $2}' "$after/counts.tsv" | tail -n 1)"
+    printf '%s\t%s\t%s\t%s\n' "$label" "${before_count:-n/a}" "$after_label" "${after_count:-n/a}" \
+      >>"$out/count-comparison.tsv"
+    if [[ "${before_count:-n/a}" =~ ^[0-9]+$ ]] && [[ "${after_count:-n/a}" =~ ^[0-9]+$ ]] \
+        && [ "$before_count" != "$after_count" ]; then
+      count_fail=1
+    fi
+  done <"$before/statuses.tsv"
+
+  {
+    if [ "$status_fail" -eq 0 ]; then printf 'status.verdict=pass\n'; else printf 'status.verdict=fail\n'; fi
+    if [ "$shape_fail" -eq 0 ]; then printf 'shape.verdict=pass\n'; else printf 'shape.verdict=fail\n'; fi
+    if [ "$count_fail" -eq 0 ]; then printf 'count.verdict=pass\n'; else printf 'count.verdict=fail\n'; fi
+    if [ "$url_fail" -eq 0 ]; then printf 'url.verdict=pass\n'; else printf 'url.verdict=fail\n'; fi
+    printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
+  } >"$out/public-verdict.properties"
+}
+
+compare_snapshot_intact() {
+  local before="$OUT_DIR/snapshot" after="$OUT_DIR/snapshot-after" out="$OUT_DIR/snapshot-intact"
   local label after_label before_status after_status before_shape after_shape before_count after_count
   local status_fail=0 shape_fail=0 count_fail=0
+  [ -f "$before/statuses.tsv" ] || die "snapshot baseline is required before snapshot-after"
+  [ -f "$after/statuses.tsv" ] || die "snapshot-after statuses are missing"
   mkdir -p "$out"
   : >"$out/status-comparison.tsv"
   : >"$out/shape-comparison.tsv"
   : >"$out/count-comparison.tsv"
 
   while IFS=$'\t' read -r label _ before_status _; do
-    after_label="${label/public-before-/public-after-}"
+    after_label="${label/snapshot-/snapshot-after-}"
     after_status="$(awk -F'\t' -v l="$after_label" '$1 == l {print $3}' "$after/statuses.tsv" | tail -n 1)"
     printf '%s\t%s\t%s\t%s\n' "$label" "$before_status" "$after_label" "${after_status:-missing}" \
       >>"$out/status-comparison.tsv"
@@ -1230,8 +1417,13 @@ compare_public_probe_dirs() {
     if [ "$status_fail" -eq 0 ]; then printf 'status.verdict=pass\n'; else printf 'status.verdict=fail\n'; fi
     if [ "$shape_fail" -eq 0 ]; then printf 'shape.verdict=pass\n'; else printf 'shape.verdict=fail\n'; fi
     if [ "$count_fail" -eq 0 ]; then printf 'count.verdict=pass\n'; else printf 'count.verdict=fail\n'; fi
-    printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
-  } >"$out/public-verdict.properties"
+  } >"$out/snapshot-intact.properties"
+}
+
+snapshot_after() {
+  probe_target snapshot-after "$SNAPSHOT_KUPO_PORT" "$SNAPSHOT_OGMIOS_PORT" "$SNAPSHOT_UTXORPC_PORT" "$SNAPSHOT_RICH_PORT"
+  compare_snapshot_intact
+  write_report_index
 }
 
 public_smoke() {
@@ -1282,6 +1474,8 @@ write_lode_report() {
     printf -- "- Projection consistency: \`%s\`\n" "$OUT_DIR/generation/projection-consistency.properties"
     printf -- "- LSM route captures: \`%s\`\n" "$OUT_DIR/lsm/statuses.tsv"
     printf -- "- Snapshot route captures: \`%s\`\n" "$OUT_DIR/snapshot/statuses.tsv"
+    printf -- "- Snapshot after-cutover captures: \`%s\`\n" "$OUT_DIR/snapshot-after/statuses.tsv"
+    printf -- "- Snapshot intact verdicts: \`%s\`\n" "$OUT_DIR/snapshot-intact/snapshot-intact.properties"
     printf -- "- Comparison verdicts: \`%s\`\n" "$OUT_DIR/comparison/comparison-verdict.properties"
     printf -- "- Restart evidence: \`%s\`\n" "$OUT_DIR/restart-evidence.properties"
     printf -- "- Live-follow evidence: \`%s\`\n" "$OUT_DIR/live-follow-evidence.properties"
@@ -1385,6 +1579,7 @@ case "$cmd" in
   public-smoke) public_smoke ;;
   public-baseline) public_baseline ;;
   public-after) public_after ;;
+  snapshot-after) snapshot_after ;;
   caddy-commands) caddy_commands; write_report_index ;;
   validate-evidence) validate_evidence ;;
   write-lode-report) write_lode_report ;;

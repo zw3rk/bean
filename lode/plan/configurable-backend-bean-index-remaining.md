@@ -273,8 +273,10 @@ Operator harness:
   live-follow tip advancement, rollback evidence templates, and generated public-route Caddy smoke
   commands. Its `validate-evidence` subcommand maps the captured artifacts back to the remaining
   todo items and fails closed when required evidence is missing, contradictory, or still template-only.
-  Its `public-baseline`/`public-after` commands compare public route status, shape, and counts across
-  cutover, and `write-lode-report` writes an OKF report only after validation passes.
+  Its `public-baseline`/`public-after` commands compare public route status, shape, counts, and exact
+  URLs across cutover. Its `snapshot-after` command proves the snapshot comparison service still
+  answers with the same status/shape/count evidence after cutover, and `write-lode-report` writes an
+  OKF report only after validation passes.
 - Regression coverage:
   [`../../scripts/test/bean-index-preview-smoke-test.sh`](../../scripts/test/bean-index-preview-smoke-test.sh)
   checks that generated public smoke commands use the Caddy-prefixed `/rich`, `/utxorpc`, and
@@ -315,7 +317,7 @@ Operator harness:
    gen="$(readlink -f /srv/bean-index/lsm/preview/current)"
    find "$gen" -maxdepth 2 -type f | sort
    find "$gen/projections" -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum
-   sed -n '1,220p' "$gen/manifest.properties"
+   sed -n '1,220p' "$gen/bean-index-lsm.properties"
    ```
 
 4. Start the LSM runtime on alternate local ports. Use ports that do not overlap the public preview
@@ -414,7 +416,10 @@ Operator harness:
 
 13. Repeat restart, live-follow, and rollback-window checks after public cutover.
 
-14. Record the complete evidence bundle in a new report under `lode/reports/`.
+14. Run `scripts/bean-index-preview-smoke.sh snapshot-after` to capture post-cutover snapshot
+    service evidence and compare it with the pre-cutover snapshot baseline.
+
+15. Record the complete evidence bundle in a new report under `lode/reports/`.
 
 **Acceptance Criteria:**
 
