@@ -239,7 +239,41 @@ a **pre-freeze prototype**; the CIP-faithful BLS path is the end state. See
   a quorum** that certifies an EB (cross-checked against a node oracle). Owner-gated activation, like
   M3.x.
 
-### M9.4 — Leios block production *(SPO; owner-gated)* — ◑ aggregation + **EB-forge logic** landed (`EbCertifier`, `EbForge` — byte-budgeted EB packing + RB-header announcement) + producer-side mini-protocol servers; **live RB block-body assembly + KES over the Dijkstra header + byte-for-byte interop gated** on the testnet CDDL/node
+### M9.4 — Leios block production *(SPO; owner-gated)* — ◑ aggregation + **EB-forge logic** landed (`EbCertifier`, `EbForge` — byte-budgeted EB packing + RB-header announcement) + producer-side mini-protocol servers; **M9 T2 producer wiring (tasks #53–#58) LANDED** (see below); **live RB block-body assembly + KES over the Dijkstra header + byte-for-byte interop gated** on the testnet CDDL/node
+
+> **T2 — EB production + BLS voting + certificate quorum + cert-on-chain (tasks #53–#58, LANDED, offline-gated).**
+> The producer-side wiring is complete and offline-proven (the "synthesize soaks" directive); a live
+> multi-bean devnet run (magic-42) is the operational confirmation, owner-gated.
+> - **T2.1 EB production (#53):** `Mempool.ebTxRefs()` (ordered `EndorserBlock.TxRef` snapshot —
+>   `Blake2b-256(rawBody)` + size, mempool order) + `LeiosProducerNotifier` (node-app) — on a forge
+>   tick forges the EB via `EbForge.forge(mempool.ebTxRefs(), maxEbTxBytes)` and publishes it.
+> - **T2.2 committee from stake (#54):** `LeiosStakeLoader` (consensus) builds a `LeiosRegistry` via
+>   `FaCommittee.select` from the active pool-stake map binding each pool's BLS voting key (pools
+>   without a key are excluded).
+> - **T2.3 EB diffusion (#55):** `LeiosProducerStore` (network-protocols) — the CIP-faithful producer
+>   store-and-forward; the `LeiosBlockNotifyServer`/`LeiosFetchServer`/`LeiosVotesServer` serve off
+>   it. Loopback-proven: a follower receives the announcement and fetches the EB body byte-identical
+>   (`LeiosProducerStoreTest`). (Vote diffusion uses the dedicated CIP `LeiosVotes` protocol, not the
+>   demo `LeiosNotify [4]`.)
+> - **T2.4 vote loop (#56):** `LeiosVotingLoop` (consensus) — on an EB announcement, after the
+>   `3·L_hdr` equivocation window opens, an on-committee pool votes once (via `LeiosVoter.vote`); the
+>   vote verifies under `BlsVote.verifyPersistentVote`.
+> - **T2.5 cert quorum (#57):** `LeiosCertificateAggregator` (node-app) feeds received votes to
+>   `EbCertifier`/`FaEbCertifier`; on quorum finalises a `LeiosCertificate` that verifies under
+>   `EbCertVerifier`.
+> - **T2.6 cert on-chain (#58, the gate):** `ForgeLoop.setLeiosCertSource(...)` threads the latest
+>   cert into the forged Dijkstra RB — replaces the null `leios_cert` (body segment 4) with the encoded
+>   certificate when present + within the inclusion deadline, recomputes the body hash, and serves the
+>   same bytes in the assembled block. Absent/expired ⇒ null segment (unchanged). The on-chain cert
+>   verifies under `EbCertVerifier`.
+> - **Gate (offline, first-class):** `LeiosT2ProductionIT` synthesises the full loop with **3 simulated
+>   beans** — produce EB → diffuse over a real loopback mux → vote → quorum cert → forge a Dijkstra RB
+>   carrying the cert → verify. Deferred (gated): a **live magic-42 multi-bean run**; on-wire header
+>   `certified_eb`/`announced_eb` placement (M9.1 header-codec gated — the cert rides body segment 4
+>   and the body hash binds it); the **non-persistent (sortition) producer path** end-to-end (the
+>   `forRegistry` aggregator + `FaEbCertifier` exist and are unit-tested, but the IT exercises the
+>   persistent-only committee).
+
 **Goal:** bean forges Leios artifacts a stock node adopts byte-for-byte (the M3.5 analogue).
 1. **Forge EB:** when VRF-elected, forge a Praos RB **and** an EB (references for mempool txs up to
    `S_EB-tx`); set `announced_eb`/`announced_eb_size` in the RB header.
