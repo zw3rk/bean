@@ -233,6 +233,11 @@ Docs and module tests:
 Deployment verification:
 
 - [x] Add an operator smoke harness for preview LSM generation, side-by-side runtime capture, route checks, restart evidence, and public-route cutover checks.
+- [x] Add an evidence validator that maps preview smoke artifacts to the remaining todo items.
+- [x] Add manifest/projection bundle consistency checks to the preview smoke harness.
+- [x] Add pass/fail comparison verdicts for LSM vs snapshot status, JSON shape, and selected count checks.
+- [x] Add before/after restart manifest and projection hash equality evidence.
+- [x] Add public-route smoke capture and validation, not only generated operator commands.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

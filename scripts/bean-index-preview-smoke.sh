@@ -76,10 +76,13 @@ Commands:
   compare-snapshot     Probe LSM and snapshot ports, then compare statuses, JSON shapes, and counts.
   start-lsm            Start a local LSM runtime on configured LSM_* ports and capture command/env.
   start-snapshot       Start a local snapshot runtime on configured SNAPSHOT_* ports.
+  start-side-by-side   Start LSM and snapshot runtimes on alternate ports, then compare probes.
   restart-lsm          Start LSM, smoke it, stop it, start it again, and compare manifest hashes/tips.
   wait-live-follow     Poll the LSM Ogmios direct port until the served tip advances.
   rollback-template    Write a rollback evidence template for operator-completed rollback proof.
+  public-smoke         Probe public Caddy routes and write route bodies/statuses/shapes.
   caddy-commands       Write public-route Caddy smoke commands for operator execution.
+  validate-evidence    Validate OUT_DIR artifacts against the remaining preview todo evidence needs.
   start-build-service  Explicitly start the systemd LSM build service with sudo systemctl start.
   help                 Show this help.
 
@@ -147,6 +150,19 @@ append_env_report() {
     printf 'relay_host=%s\n' "$RELAY_HOST"
     printf 'relay_port=%s\n' "$RELAY_PORT"
     printf 'relay_magic=%s\n' "$RELAY_MAGIC"
+    printf 'allow_missing_projections=%s\n' "$ALLOW_MISSING_PROJECTIONS"
+    printf 'lsm_extra_args=%s\n' "$LSM_EXTRA_ARGS"
+    printf 'snapshot_extra_args=%s\n' "$SNAPSHOT_EXTRA_ARGS"
+    printf 'curl_connect_timeout=%s\n' "$CURL_CONNECT_TIMEOUT"
+    printf 'curl_timeout=%s\n' "$CURL_TIMEOUT"
+    printf 'wait_timeout=%s\n' "$WAIT_TIMEOUT"
+    printf 'wait_interval=%s\n' "$WAIT_INTERVAL"
+    printf 'matches_path=%s\n' "$MATCHES_PATH"
+    printf 'tokens_path=%s\n' "$TOKENS_PATH"
+    printf 'dex_pools_path=%s\n' "$DEX_POOLS_PATH"
+    printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
+    printf 'caddy_host=%s\n' "$CADDY_HOST"
+    printf 'build_service=%s\n' "$BUILD_SERVICE"
     printf 'lsm_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
       "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
     printf 'snapshot_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
@@ -189,9 +205,103 @@ json_count() {
   fi
 }
 
+check_port_overlap() {
+  local out="$OUT_DIR/port-overlap.properties"
+  local ports=(
+    "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
+    "$SNAPSHOT_KUPO_PORT" "$SNAPSHOT_OGMIOS_PORT" "$SNAPSHOT_OGMIOS_WS_PORT" "$SNAPSHOT_UTXORPC_PORT" "$SNAPSHOT_RICH_PORT"
+  )
+  local i j verdict="pass" reason=""
+  for ((i = 0; i < ${#ports[@]}; i++)); do
+    for ((j = i + 1; j < ${#ports[@]}; j++)); do
+      if [ "${ports[$i]}" = "${ports[$j]}" ]; then
+        verdict="fail"
+        reason="duplicate-port-${ports[$i]}"
+      fi
+    done
+  done
+  {
+    printf 'verdict=%s\n' "$verdict"
+    printf 'reason=%s\n' "$reason"
+    printf 'lsm_ports=%s,%s,%s,%s,%s\n' \
+      "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
+    printf 'snapshot_ports=%s,%s,%s,%s,%s\n' \
+      "$SNAPSHOT_KUPO_PORT" "$SNAPSHOT_OGMIOS_PORT" "$SNAPSHOT_OGMIOS_WS_PORT" "$SNAPSHOT_UTXORPC_PORT" "$SNAPSHOT_RICH_PORT"
+  } >"$out"
+  [ "$verdict" = "pass" ] || die "LSM and snapshot port sets overlap: $reason"
+}
+
 prop_value() {
   local file="$1" key="$2"
   awk -F= -v k="$key" '$1 == k {print substr($0, index($0, "=") + 1)}' "$file" | tail -n 1
+}
+
+verify_projection_bundle() {
+  local dir="$1" manifest="$2"
+  local out="$dir/projection-consistency.tsv"
+  local props="$dir/projection-consistency.properties"
+  local fail=0 count base_slot base_hash i prefix name path expected_hash actual_hash tip_slot tip_hash file
+  : >"$out"
+
+  if [ ! -f "$manifest" ]; then
+    printf 'verdict=fail\nreason=missing-manifest\n' >"$props"
+    return 0
+  fi
+
+  count="$(prop_value "$manifest" projection.count)"
+  base_slot="$(prop_value "$manifest" tipSlot)"
+  base_hash="$(prop_value "$manifest" tipHash)"
+  if ! [[ "$count" =~ ^[0-9]+$ ]] || [ "$count" -le 0 ]; then
+    printf 'projection.count\t%s\tfail\tmust be a positive integer\n' "${count:-missing}" >>"$out"
+    printf 'verdict=fail\nreason=invalid-projection-count\nprojection.count=%s\n' "${count:-}" >"$props"
+    return 0
+  fi
+
+  for ((i = 0; i < count; i++)); do
+    prefix="projection.$i."
+    name="$(prop_value "$manifest" "${prefix}name")"
+    path="$(prop_value "$manifest" "${prefix}path")"
+    expected_hash="$(prop_value "$manifest" "${prefix}sha256")"
+    tip_slot="$(prop_value "$manifest" "${prefix}tipSlot")"
+    tip_hash="$(prop_value "$manifest" "${prefix}tipHash")"
+    file="$LSM_DIR/$path"
+
+    if [ -z "$name" ] || [ -z "$path" ] || [ -z "$expected_hash" ]; then
+      printf '%s\t%s\tfail\tmissing manifest fields\n' "$i" "${name:-unknown}" >>"$out"
+      fail=1
+      continue
+    fi
+    if [ ! -s "$file" ]; then
+      printf '%s\t%s\tfail\tmissing-or-empty %s\n' "$i" "$name" "$path" >>"$out"
+      fail=1
+      continue
+    fi
+    actual_hash="$(sha256_file "$file")"
+    if [ "$actual_hash" != "$expected_hash" ]; then
+      printf '%s\t%s\tfail\thash expected=%s actual=%s path=%s\n' \
+        "$i" "$name" "$expected_hash" "$actual_hash" "$path" >>"$out"
+      fail=1
+      continue
+    fi
+    if [ "$tip_slot" != "$base_slot" ] || [ "$tip_hash" != "$base_hash" ]; then
+      printf '%s\t%s\tfail\ttip expected=%s/%s actual=%s/%s\n' \
+        "$i" "$name" "$base_slot" "$base_hash" "$tip_slot" "$tip_hash" >>"$out"
+      fail=1
+      continue
+    fi
+    printf '%s\t%s\tpass\t%s\n' "$i" "$name" "$path" >>"$out"
+  done
+
+  {
+    if [ "$fail" -eq 0 ]; then
+      printf 'verdict=pass\n'
+    else
+      printf 'verdict=fail\n'
+    fi
+    printf 'projection.count=%s\n' "$count"
+    printf 'base.tipSlot=%s\n' "$base_slot"
+    printf 'base.tipHash=%s\n' "$base_hash"
+  } >"$props"
 }
 
 inspect_generation() {
@@ -256,6 +366,8 @@ inspect_generation() {
       printf '%s\t%s\t%s\t%s\n' "$(sha256_file "$file")" "$size" "$status" "${file#"$LSM_DIR"/}"
     done <"$dir/projection-files.txt" >"$dir/projection-file-sha256.tsv"
   fi
+
+  verify_projection_bundle "$dir" "$manifest"
 
   log "Wrote generation evidence to $dir"
 }
@@ -405,6 +517,7 @@ compare_snapshot() {
 compare_probe_dirs() {
   local left="$1" right="$2" out="$3"
   local label right_label left_status right_status left_shape right_shape left_count right_count
+  local status_fail=0 shape_fail=0 count_fail=0 compared_counts=0
   mkdir -p "$out"
   : >"$out/status-comparison.tsv"
   : >"$out/shape-comparison.tsv"
@@ -415,6 +528,9 @@ compare_probe_dirs() {
     right_status="$(awk -F'\t' -v l="$right_label" '$1 == l {print $3}' "$right/statuses.tsv" | tail -n 1)"
     printf '%s\t%s\t%s\t%s\n' "$label" "$left_status" "$right_label" "${right_status:-missing}" \
       >>"$out/status-comparison.tsv"
+    if [ -z "$right_status" ] || [ "$left_status" != "$right_status" ]; then
+      status_fail=1
+    fi
 
     left_shape="$left/$(printf '%s' "$label" | tr '/:?&= ' '_______').shape.json"
     right_shape="$right/$(printf '%s' "$right_label" | tr '/:?&= ' '_______').shape.json"
@@ -423,13 +539,27 @@ compare_probe_dirs() {
       rm -f "$out/$label.shape.diff"
     else
       printf '%s\tshape-diff\t%s\n' "$label" "$out/$label.shape.diff" >>"$out/shape-comparison.tsv"
+      shape_fail=1
     fi
 
     left_count="$(awk -F'\t' -v l="$label" '$1 == l {print $2}' "$left/counts.tsv" | tail -n 1)"
     right_count="$(awk -F'\t' -v l="$right_label" '$1 == l {print $2}' "$right/counts.tsv" | tail -n 1)"
     printf '%s\t%s\t%s\t%s\n' "$label" "${left_count:-n/a}" "$right_label" "${right_count:-n/a}" \
       >>"$out/count-comparison.tsv"
+    if [[ "${left_count:-n/a}" =~ ^[0-9]+$ ]] && [[ "${right_count:-n/a}" =~ ^[0-9]+$ ]]; then
+      compared_counts=$((compared_counts + 1))
+      if [ "$left_count" != "$right_count" ]; then
+        count_fail=1
+      fi
+    fi
   done <"$left/statuses.tsv"
+
+  {
+    if [ "$status_fail" -eq 0 ]; then printf 'status.verdict=pass\n'; else printf 'status.verdict=fail\n'; fi
+    if [ "$shape_fail" -eq 0 ]; then printf 'shape.verdict=pass\n'; else printf 'shape.verdict=fail\n'; fi
+    if [ "$count_fail" -eq 0 ]; then printf 'count.verdict=pass\n'; else printf 'count.verdict=fail\n'; fi
+    printf 'count.compared=%s\n' "$compared_counts"
+  } >"$out/comparison-verdict.properties"
 }
 
 build_index_args_lsm() {
@@ -542,6 +672,29 @@ start_snapshot() {
   write_report_index
 }
 
+start_side_by_side() {
+  mkdir_out
+  check_port_overlap
+  build_index_args_lsm
+  build_runtime_command
+  start_runtime lsm "$LSM_KUPO_PORT"
+  build_index_args_snapshot
+  build_runtime_command
+  start_runtime snapshot "$SNAPSHOT_KUPO_PORT"
+  probe_target lsm "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
+  verify_lsm_tip
+  verify_dex_available "$OUT_DIR/lsm/statuses.tsv" "$OUT_DIR/lsm/dex-route-evidence.txt"
+  probe_target snapshot "$SNAPSHOT_KUPO_PORT" "$SNAPSHOT_OGMIOS_PORT" "$SNAPSHOT_UTXORPC_PORT" "$SNAPSHOT_RICH_PORT"
+  compare_probe_dirs "$OUT_DIR/lsm" "$OUT_DIR/snapshot" "$OUT_DIR/comparison"
+  {
+    printf 'verdict=pass\n'
+    printf 'lsm_pid=%s\n' "$(cat "$OUT_DIR/runtime/lsm.pid")"
+    printf 'snapshot_pid=%s\n' "$(cat "$OUT_DIR/runtime/snapshot.pid")"
+    printf 'keep_started=true\n'
+  } >"$OUT_DIR/side-by-side.properties"
+  write_report_index
+}
+
 stop_pid_file() {
   local pid_file="$1" pid
   [ -f "$pid_file" ] || return 0
@@ -558,16 +711,17 @@ stop_pid_file() {
 restart_lsm() {
   mkdir_out
   inspect_generation
+  record_restart_point before
   build_index_args_lsm
   build_runtime_command
   start_runtime lsm-before "$LSM_KUPO_PORT"
   probe_target lsm-before "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
   stop_pid_file "$OUT_DIR/runtime/lsm-before.pid"
-  inspect_generation
   build_index_args_lsm
   build_runtime_command
   start_runtime lsm-after "$LSM_KUPO_PORT"
   probe_target lsm-after "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
+  record_restart_point after
   restart_evidence
   if [ "${KEEP_STARTED:-0}" != "1" ]; then
     stop_pid_file "$OUT_DIR/runtime/lsm-after.pid"
@@ -575,18 +729,62 @@ restart_lsm() {
   write_report_index
 }
 
-restart_evidence() {
-  local out="$OUT_DIR/restart-evidence.properties"
+record_restart_point() {
+  local label="$1"
+  local out="$OUT_DIR/restart-$label.properties"
+  local projection_hashes="$OUT_DIR/restart-$label-projection-files.tsv"
   local manifest="$LSM_DIR/bean-index-lsm.properties"
   local projection_manifest="$LSM_DIR/projections/bean-index-projections.properties"
+  if [ -d "$LSM_DIR/projections" ]; then
+    find "$LSM_DIR/projections" -maxdepth 1 -type f -print | sort | while IFS= read -r file; do
+      printf '%s\t%s\n' "$(sha256_file "$file")" "${file#"$LSM_DIR"/}"
+    done >"$projection_hashes"
+  fi
   {
+    printf 'timestamp=%s\n' "$(date -u +%FT%TZ)"
     if [ -f "$manifest" ]; then
-      printf 'manifest.sha256.after_restart=%s\n' "$(sha256_file "$manifest")"
-      printf 'manifest.tipSlot.after_restart=%s\n' "$(prop_value "$manifest" tipSlot)"
-      printf 'manifest.tipHash.after_restart=%s\n' "$(prop_value "$manifest" tipHash)"
+      printf 'manifest.sha256=%s\n' "$(sha256_file "$manifest")"
+      printf 'manifest.tipSlot=%s\n' "$(prop_value "$manifest" tipSlot)"
+      printf 'manifest.tipHash=%s\n' "$(prop_value "$manifest" tipHash)"
     fi
     if [ -f "$projection_manifest" ]; then
-      printf 'projection_manifest.sha256.after_restart=%s\n' "$(sha256_file "$projection_manifest")"
+      printf 'projection_manifest.sha256=%s\n' "$(sha256_file "$projection_manifest")"
+    fi
+    if [ -f "$projection_hashes" ]; then
+      sha256_file "$projection_hashes" \
+        | awk '{print "projection_file_sha256_tsv.sha256=" $1}'
+    fi
+  } >"$out"
+}
+
+restart_evidence() {
+  local out="$OUT_DIR/restart-evidence.properties"
+  local before="$OUT_DIR/restart-before.properties"
+  local after="$OUT_DIR/restart-after.properties"
+  local manifest_before manifest_after projection_before projection_after files_before files_after
+  manifest_before="$(prop_from_file "$before" manifest.sha256)"
+  manifest_after="$(prop_from_file "$after" manifest.sha256)"
+  projection_before="$(prop_from_file "$before" projection_manifest.sha256)"
+  projection_after="$(prop_from_file "$after" projection_manifest.sha256)"
+  files_before="$(prop_from_file "$before" projection_file_sha256_tsv.sha256)"
+  files_after="$(prop_from_file "$after" projection_file_sha256_tsv.sha256)"
+  {
+    printf 'manifest.sha256.before_restart=%s\n' "$manifest_before"
+    printf 'manifest.sha256.after_restart=%s\n' "$manifest_after"
+    printf 'projection_manifest.sha256.before_restart=%s\n' "$projection_before"
+    printf 'projection_manifest.sha256.after_restart=%s\n' "$projection_after"
+    printf 'projection_files.sha256.before_restart=%s\n' "$files_before"
+    printf 'projection_files.sha256.after_restart=%s\n' "$files_after"
+    if [ -n "$manifest_before" ] && [ "$manifest_before" = "$manifest_after" ]; then
+      printf 'manifest_same_after_restart=pass\n'
+    else
+      printf 'manifest_same_after_restart=fail\n'
+    fi
+    if [ -n "$projection_before" ] && [ "$projection_before" = "$projection_after" ] \
+        && [ -n "$files_before" ] && [ "$files_before" = "$files_after" ]; then
+      printf 'projection_bundle_same_after_restart=pass\n'
+    else
+      printf 'projection_bundle_same_after_restart=fail\n'
     fi
     if [ -f "$OUT_DIR/lsm-before/tip-evidence.properties" ]; then
       awk -F= '{print "before." $1 "=" $2}' "$OUT_DIR/lsm-before/tip-evidence.properties"
@@ -636,12 +834,20 @@ wait_live_follow() {
 
 rollback_template() {
   mkdir_out
-  cat >"$OUT_DIR/rollback-evidence.md" <<EOF
+  cat >"$OUT_DIR/rollback-evidence.md" <<'EOF'
 # Preview LSM Rollback Evidence
 
 Date:
 Operator:
 Runtime command:
+
+After completing this template, also create rollback-evidence.properties with:
+
+```properties
+rollback_observed=pass
+overlay_reverted=pass
+projection_reverted=pass
+```
 
 ## Before rollback
 
@@ -664,6 +870,210 @@ Runtime command:
 - Notes:
 EOF
   log "Wrote rollback evidence template to $OUT_DIR/rollback-evidence.md"
+  write_report_index
+}
+
+status_for() {
+  local file="$1" label="$2"
+  [ -f "$file" ] || return 0
+  awk -F'\t' -v l="$label" '$1 == l {print $3}' "$file" | tail -n 1
+}
+
+prop_from_file() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 0
+  awk -F= -v k="$key" '$1 == k {print substr($0, index($0, "=") + 1)}' "$file" | tail -n 1
+}
+
+validation_row() {
+  local verdict="$1" item="$2" evidence="$3" note="$4"
+  printf '%s\t%s\t%s\t%s\n' "$verdict" "$item" "$evidence" "$note" >>"$OUT_DIR/todo-evidence.tsv"
+  printf "| %s | %s | \`%s\` | %s |\n" "$verdict" "$item" "$evidence" "$note" >>"$OUT_DIR/todo-evidence.md"
+}
+
+validate_status_200() {
+  local item="$1" file="$2" label="$3"
+  local status
+  status="$(status_for "$file" "$label")"
+  if [ "$status" = "200" ]; then
+    validation_row PASS "$item" "$file" "$label returned 200"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "$label status=${status:-missing}"
+  return 1
+}
+
+validate_file_exists() {
+  local item="$1" file="$2"
+  if [ -s "$file" ]; then
+    validation_row PASS "$item" "$file" "file exists and is non-empty"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "missing or empty"
+  return 1
+}
+
+validate_property_pass() {
+  local item="$1" file="$2" key="$3"
+  local value
+  value="$(prop_from_file "$file" "$key")"
+  if [ "$value" = "pass" ]; then
+    validation_row PASS "$item" "$file" "$key=pass"
+    return 0
+  fi
+  validation_row FAIL "$item" "$file" "$key=${value:-missing}"
+  return 1
+}
+
+validate_evidence() {
+  mkdir_out
+  local fail=0
+  : >"$OUT_DIR/todo-evidence.tsv"
+  {
+    printf '# Preview LSM Todo Evidence\n\n'
+    printf '| Verdict | Todo item | Evidence | Note |\n'
+    printf '|---|---|---|---|\n'
+  } >"$OUT_DIR/todo-evidence.md"
+
+  validate_file_exists "Build a complete preview LSM generation." \
+    "$OUT_DIR/generation/manifest-evidence.properties" || fail=1
+  validate_file_exists "Confirm preview LSM generation includes a projection bundle." \
+    "$OUT_DIR/generation/projection-file-sha256.tsv" || fail=1
+  validate_property_pass "Confirm preview LSM generation includes a projection bundle." \
+    "$OUT_DIR/generation/projection-consistency.properties" verdict || fail=1
+  validate_file_exists "Record preview LSM manifest tip and projection manifest hashes before runtime start." \
+    "$OUT_DIR/generation/manifest-evidence.properties" || fail=1
+  validate_file_exists "Record preview LSM manifest tip and projection manifest hashes before runtime start." \
+    "$OUT_DIR/generation/projection-manifest-evidence.properties" || fail=1
+
+  validate_file_exists "Start LSM runtime on alternate local ports." \
+    "$OUT_DIR/lsm/statuses.tsv" || fail=1
+  validate_file_exists "Start or keep snapshot runtime on comparison ports." \
+    "$OUT_DIR/snapshot/statuses.tsv" || fail=1
+  validate_property_pass "Verify preview can run LSM and snapshot services side by side on alternate ports." \
+    "$OUT_DIR/port-overlap.properties" verdict || fail=1
+  validate_property_pass "Verify preview can run LSM and snapshot services side by side on alternate ports." \
+    "$OUT_DIR/side-by-side.properties" verdict || fail=1
+  validate_file_exists "Capture exact LSM runtime command and environment variables." \
+    "$OUT_DIR/runtime/lsm.command" || fail=1
+  validate_file_exists "Capture exact LSM runtime command and environment variables." \
+    "$OUT_DIR/runtime/lsm.environment.properties" || fail=1
+  validate_file_exists "Capture exact snapshot comparison command and environment variables." \
+    "$OUT_DIR/runtime/snapshot.command" || fail=1
+  validate_file_exists "Capture exact snapshot comparison command and environment variables." \
+    "$OUT_DIR/runtime/snapshot.environment.properties" || fail=1
+
+  validate_status_200 "Capture GET /health output from LSM runtime." \
+    "$OUT_DIR/lsm/statuses.tsv" lsm-kupo-health || fail=1
+  validate_status_200 "Capture GET /matches output from LSM runtime." \
+    "$OUT_DIR/lsm/statuses.tsv" lsm-kupo-matches || fail=1
+  validate_status_200 "Capture GET /rich/cnt/tokens?limit=0 output from LSM runtime." \
+    "$OUT_DIR/lsm/statuses.tsv" lsm-rich-cnt-tokens || fail=1
+  validate_status_200 "Capture GET /rich/dex/pools output from LSM runtime." \
+    "$OUT_DIR/lsm/statuses.tsv" lsm-rich-dex-pools || fail=1
+  validate_status_200 "Capture UtxoRPC ReadTip output from LSM runtime." \
+    "$OUT_DIR/lsm/statuses.tsv" lsm-utxorpc-readtip || fail=1
+  validate_status_200 "Capture Ogmios queryNetwork/tip output from LSM runtime." \
+    "$OUT_DIR/lsm/statuses.tsv" lsm-ogmios-tip || fail=1
+
+  validate_file_exists "Compare LSM and snapshot route response statuses." \
+    "$OUT_DIR/comparison/status-comparison.tsv" || fail=1
+  validate_property_pass "Compare LSM and snapshot route response statuses." \
+    "$OUT_DIR/comparison/comparison-verdict.properties" status.verdict || fail=1
+  validate_file_exists "Compare LSM and snapshot JSON shapes." \
+    "$OUT_DIR/comparison/shape-comparison.tsv" || fail=1
+  validate_property_pass "Compare LSM and snapshot JSON shapes." \
+    "$OUT_DIR/comparison/comparison-verdict.properties" shape.verdict || fail=1
+  if [ -f "$OUT_DIR/comparison/shape-comparison.tsv" ] \
+      && grep -q $'\tshape-diff' "$OUT_DIR/comparison/shape-comparison.tsv"; then
+    validation_row FAIL "Compare LSM and snapshot JSON shapes." \
+      "$OUT_DIR/comparison/shape-comparison.tsv" "shape-diff present"
+    fail=1
+  elif [ -f "$OUT_DIR/comparison/shape-comparison.tsv" ]; then
+    validation_row PASS "Compare LSM and snapshot JSON shapes." \
+      "$OUT_DIR/comparison/shape-comparison.tsv" "no shape-diff entries"
+  fi
+  validate_file_exists "Compare selected route counts where they are expected to match." \
+    "$OUT_DIR/comparison/count-comparison.tsv" || fail=1
+  validate_property_pass "Compare selected route counts where they are expected to match." \
+    "$OUT_DIR/comparison/comparison-verdict.properties" count.verdict || fail=1
+  validate_property_pass "Verify LSM tip is at or newer than the base LSM tip." \
+    "$OUT_DIR/lsm/tip-vs-manifest.properties" verdict || fail=1
+  validate_property_pass "Verify DEX routes are available and not disabled or 404." \
+    "$OUT_DIR/lsm/dex-route-evidence.txt" verdict || fail=1
+
+  validate_file_exists "Restart LSM runtime." \
+    "$OUT_DIR/restart-evidence.properties" || fail=1
+  validate_file_exists "Repeat smoke checks after restart." \
+    "$OUT_DIR/lsm-after/statuses.tsv" || fail=1
+  if [ "$(prop_from_file "$OUT_DIR/restart-evidence.properties" rebuild_requested)" = "false" ]; then
+    validation_row PASS "Confirm restart reuses the same LSM manifest and projection bundle without rebuild." \
+      "$OUT_DIR/restart-evidence.properties" "rebuild_requested=false"
+  else
+    validation_row FAIL "Confirm restart reuses the same LSM manifest and projection bundle without rebuild." \
+      "$OUT_DIR/restart-evidence.properties" "rebuild_requested is not false"
+    fail=1
+  fi
+  validate_property_pass "Confirm restart reuses the same LSM manifest and projection bundle without rebuild." \
+    "$OUT_DIR/restart-evidence.properties" manifest_same_after_restart || fail=1
+  validate_property_pass "Confirm restart reuses the same LSM manifest and projection bundle without rebuild." \
+    "$OUT_DIR/restart-evidence.properties" projection_bundle_same_after_restart || fail=1
+
+  validate_property_pass "Exercise live follow for at least one block." \
+    "$OUT_DIR/live-follow-evidence.properties" verdict || fail=1
+  validate_property_pass "Verify a followed block advances the served tip." \
+    "$OUT_DIR/live-follow-evidence.properties" verdict || fail=1
+  validate_file_exists "Verify a followed block is available through volatile block store reads." \
+    "$OUT_DIR/lsm-utxorpc-fetchblock.body" || fail=1
+
+  validate_property_pass "Exercise rollback inside the live window if a safe synthetic or observed rollback path is available." \
+    "$OUT_DIR/rollback-evidence.properties" rollback_observed || fail=1
+  validate_property_pass "Verify rollback reverts live overlay state." \
+    "$OUT_DIR/rollback-evidence.properties" overlay_reverted || fail=1
+  validate_property_pass "Verify rollback reverts projection state." \
+    "$OUT_DIR/rollback-evidence.properties" projection_reverted || fail=1
+
+  validate_status_200 "Verify public cutover does not change public ports or domains." \
+    "$OUT_DIR/public/statuses.tsv" public-kupo-health || fail=1
+  validate_status_200 "Verify public cutover does not change public ports or domains." \
+    "$OUT_DIR/public/statuses.tsv" public-rich-cnt-tokens || fail=1
+  validate_status_200 "Verify public cutover does not change public ports or domains." \
+    "$OUT_DIR/public/statuses.tsv" public-rich-dex-pools || fail=1
+  validate_status_200 "Switch preview public service to LSM." \
+    "$OUT_DIR/public/statuses.tsv" public-ogmios-tip || fail=1
+  validate_file_exists "Keep snapshot service and data intact after cutover." \
+    "$OUT_DIR/snapshot/statuses.tsv" || fail=1
+  validate_file_exists "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/restart-evidence.properties" || fail=1
+  validate_file_exists "Record preview smoke results in lode/reports/." \
+    "$OUT_DIR/README.md" || fail=1
+
+  write_report_index
+  if [ "$fail" -eq 0 ]; then
+    log "Evidence validation passed: $OUT_DIR/todo-evidence.md"
+  else
+    warn "Evidence validation failed: $OUT_DIR/todo-evidence.md"
+  fi
+  return "$fail"
+}
+
+public_smoke() {
+  [ -n "$PUBLIC_BASE_URL" ] || die "PUBLIC_BASE_URL is required for public-smoke"
+  mkdir_out
+  local dir="$OUT_DIR/public"
+  mkdir -p "$dir"
+  : >"$dir/statuses.tsv"
+  : >"$dir/counts.tsv"
+  append_env_report "$dir/environment.properties"
+  curl_capture public-kupo-health GET "$PUBLIC_BASE_URL/health" "" "$dir"
+  curl_capture public-kupo-matches GET "$PUBLIC_BASE_URL/matches" "" "$dir"
+  curl_capture public-rich-cnt-tokens GET "$PUBLIC_BASE_URL/rich/cnt/tokens?limit=0" "" "$dir"
+  curl_capture public-rich-dex-pools GET "$PUBLIC_BASE_URL/rich/dex/pools" "" "$dir"
+  curl_capture public-ogmios-tip POST "$PUBLIC_BASE_URL/ogmios" \
+    '{"jsonrpc":"2.0","method":"queryNetwork/tip","params":{},"id":"preview-lsm-public-smoke"}' "$dir"
+  curl_capture public-utxorpc-readtip POST \
+    "$PUBLIC_BASE_URL/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip" '{}' "$dir"
+  log "Captured public smoke to $dir"
   write_report_index
 }
 
@@ -746,10 +1156,13 @@ case "$cmd" in
   compare-snapshot) compare_snapshot ;;
   start-lsm) start_lsm ;;
   start-snapshot) start_snapshot ;;
+  start-side-by-side) start_side_by_side ;;
   restart-lsm) restart_lsm ;;
   wait-live-follow) wait_live_follow ;;
   rollback-template) rollback_template ;;
+  public-smoke) public_smoke ;;
   caddy-commands) caddy_commands; write_report_index ;;
+  validate-evidence) validate_evidence ;;
   start-build-service) start_build_service; write_report_index ;;
   help|-h|--help) usage ;;
   *) usage >&2; die "unknown command: $cmd" ;;

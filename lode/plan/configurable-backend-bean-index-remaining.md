@@ -271,11 +271,13 @@ Operator harness:
 - [`../../scripts/bean-index-preview-smoke.sh`](../../scripts/bean-index-preview-smoke.sh) captures
   generation evidence, direct-port smoke outputs, snapshot comparison evidence, restart evidence,
   live-follow tip advancement, rollback evidence templates, and generated public-route Caddy smoke
-  commands.
+  commands. Its `validate-evidence` subcommand maps the captured artifacts back to the remaining
+  todo items and fails closed when required evidence is missing, contradictory, or still template-only.
 - Regression coverage:
   [`../../scripts/test/bean-index-preview-smoke-test.sh`](../../scripts/test/bean-index-preview-smoke-test.sh)
   checks that generated public smoke commands use the Caddy-prefixed `/rich`, `/utxorpc`, and
-  `/ogmios` routes rather than direct backend paths.
+  `/ogmios` routes rather than direct backend paths, that projection bundle hashes/tips are validated,
+  and that positive and negative evidence-validation cases behave correctly.
 
 **Smoke Matrix:**
 
