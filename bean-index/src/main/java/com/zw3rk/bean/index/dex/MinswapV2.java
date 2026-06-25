@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.math.BigInteger;
@@ -45,6 +47,8 @@ public final class MinswapV2 implements DexDef {
   static final String ORDER_CRED_HEX = "c3e28c36c3447315ba5a56f33da6a6ddc1770a876a8d9f0cb3a97c4c";
 
   public static final int FEE_DENOMINATOR = 10_000;
+  static final int DEFAULT_FEE_NUMERATOR = 30; // 0.3% — used if the datum's fee can't be read
+  private static final int FEE_FIELD_INDEX = 6; // baseFeeANumerator in the V2 pool datum
 
   @Override
   public Dex dex() {
@@ -76,5 +80,29 @@ public final class MinswapV2 implements DexDef {
   @Override
   public boolean isOrderAddress(byte[] address) {
     return CardanoAddress.paymentCredentialHex(address).map(ORDER_CRED_HEX::equals).orElse(false);
+  }
+
+  @Override
+  public boolean isSystemAsset(AssetId asset) {
+    return Arrays.equals(asset.policyId(), AUTHEN_POLICY); // covers MSP/MSF/MSGS + LP (one policy)
+  }
+
+  @Override
+  public Fee feeOf(Match poolUtxo) {
+    int numerator = DEFAULT_FEE_NUMERATOR;
+    Match.DatumRef datum = poolUtxo.datum();
+    if (datum.kind() == Match.DatumRef.Kind.INLINE) {
+      try {
+        PlutusData d = PlutusData.decode(datum.inline());
+        if (d instanceof PlutusData.Constr c
+            && c.fields().size() > FEE_FIELD_INDEX
+            && c.fields().get(FEE_FIELD_INDEX) instanceof PlutusData.DataInt fee) {
+          numerator = fee.value().intValueExact(); // baseFeeANumerator
+        }
+      } catch (RuntimeException e) {
+        // malformed datum ⇒ fall back to the default fee (fail-soft, never throws into the fold)
+      }
+    }
+    return new Fee(numerator, FEE_DENOMINATOR);
   }
 }

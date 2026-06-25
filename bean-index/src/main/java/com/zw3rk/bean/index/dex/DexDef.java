@@ -16,7 +16,13 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import java.math.BigInteger;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -44,4 +50,67 @@ public interface DexDef {
 
   /** Whether {@code address} is one of this DEX's order/batcher script addresses. */
   boolean isOrderAddress(byte[] address);
+
+  /**
+   * Whether {@code asset} is one of this DEX's system assets (pool-identity NFT / LP token /
+   * factory) — excluded when reading the pool's two reserves out of the UTxO value.
+   */
+  boolean isSystemAsset(AssetId asset);
+
+  /** The pool's trading fee — a protocol constant (V1) or read from the pool datum (V2). */
+  Fee feeOf(Match poolUtxo);
+
+  /** A trading fee as numerator/denominator (e.g. 3/1000 = 0.3%). */
+  record Fee(int numerator, int denominator) {}
+
+  /**
+   * Decode a pool UTxO to its {@link PoolState}: the pool id from the identity NFT, the two
+   * reserves from the UTxO <b>value</b> (the non-system assets; an ADA side, if any, is the coin),
+   * and the fee from {@link #feeOf}. Empty unless {@code poolUtxo} is a well-formed two-asset pool
+   * of this DEX. Reserves are sorted deterministically (ADA first, else by asset id) so {@code
+   * assetA} is stable across blocks.
+   */
+  default Optional<PoolState> decodePool(Match poolUtxo, long slot, long blockNo) {
+    Optional<String> id = poolIdOf(poolUtxo.assets());
+    if (id.isEmpty()) {
+      return Optional.empty();
+    }
+    List<Map.Entry<AssetId, BigInteger>> tokens =
+        poolUtxo.assets().quantities().entrySet().stream()
+            .filter(e -> e.getValue().signum() > 0 && !isSystemAsset(e.getKey()))
+            .sorted(
+                Comparator.comparing((Map.Entry<AssetId, BigInteger> e) -> e.getKey().toString()))
+            .toList();
+    Optional<AssetId> a;
+    BigInteger ra;
+    Optional<AssetId> b;
+    BigInteger rb;
+    if (tokens.size() == 2) {
+      a = Optional.of(tokens.get(0).getKey());
+      ra = tokens.get(0).getValue();
+      b = Optional.of(tokens.get(1).getKey());
+      rb = tokens.get(1).getValue();
+    } else if (tokens.size() == 1) {
+      a = Optional.empty(); // the other side is ADA (the coin)
+      ra = BigInteger.valueOf(poolUtxo.coin());
+      b = Optional.of(tokens.get(0).getKey());
+      rb = tokens.get(0).getValue();
+    } else {
+      return Optional.empty();
+    }
+    Fee fee = feeOf(poolUtxo);
+    return Optional.of(
+        new PoolState(
+            dex(),
+            id.get(),
+            a,
+            ra,
+            b,
+            rb,
+            fee.numerator(),
+            fee.denominator(),
+            slot,
+            blockNo,
+            poolUtxo.ref().txIdHex()));
+  }
 }
