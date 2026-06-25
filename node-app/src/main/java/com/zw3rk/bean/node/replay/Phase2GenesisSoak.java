@@ -64,16 +64,27 @@ import java.util.Map;
  *       too, but it does not break the enforce-safety property.
  * </ul>
  *
- * <p><b>Cost model (per epoch — ADR-0027 Incr 2.5).</b> Conway's {@code cost_models} evolved across
+ * <p><b>Cost model (per epoch — ADR-0027 G2.5/G4).</b> Conway's {@code cost_models} evolved across
  * the era (PV9→PV10→PV11 + governance {@code ParameterChange} actions), so a single static model
- * mis-budgets script txs at earlier epochs (safe-direction divergences). When a {@link
- * Phase2CostModelTracker} is wired, the soak phase-2-evaluates each block against the cost model
- * <b>active at that block's epoch</b>: the tracker folds the same governance state machine the live
- * follow uses (seeded self-contained from the genesis files, the V3 model from {@code
- * conway-genesis.json} / a snapshot) across the replay's blocks, and exposes the enacted {@link
- * ProtocolParams} per epoch. Absent a tracker (the unit fixture, or {@code --phase2} without
- * genesis files) the soak falls back to a single static model — the Incr 1/G2 behavior, which a
- * {@code cost_models}-change inside the span surfaces as a safe-direction divergence.
+ * mis-budgets script txs at earlier epochs (safe-direction divergences). The soak phase-2-evaluates
+ * each block against the cost model <b>active at that block's epoch</b>, sourced — in priority
+ * order — from:
+ *
+ * <ol>
+ *   <li><b>The EXACT vendored table</b> ({@link EpochCostModelTable}) — the captured on-chain
+ *       {@code cost_models} per epoch (koios ground truth). This is byte-exact: it carries the
+ *       precise hard-fork-introduced coefficient changes the gov-derivation could not reconstruct,
+ *       so the safe-direction residual collapses to ~0. Preferred for the historical replay.
+ *   <li><b>The gov-derived {@link Phase2CostModelTracker}</b> — the fallback when no exact table is
+ *       vendored for the network: it folds the same governance state machine the live follow uses
+ *       (seeded self-contained from the genesis files, the V3 model from {@code
+ *       conway-genesis.json} / a snapshot) across the replay's blocks, exposing the enacted {@link
+ *       ProtocolParams} per epoch. Approximate for historical blocks (it misses changes not
+ *       reconstructable from the genesis seed).
+ *   <li><b>A single static model</b> — when neither is wired (the unit fixture, or {@code --phase2}
+ *       without a table or genesis files): the Incr 1/G2 behavior, where a {@code
+ *       cost_models}-change inside the span surfaces as a safe-direction divergence.
+ * </ol>
  *
  * <p><b>Per-block protocol version (G4 — FIX 2).</b> The PlutusV1/V2 cost-model <em>shape</em> is
  * protocol-version-dependent (variant A pre-Chang, B on Conway PV9/PV10, D on PV11 — B↔D differ on
@@ -176,7 +187,9 @@ public final class Phase2GenesisSoak {
    * @param progressEvery print a running tally every N script-bearing Conway blocks (0 = silent)
    */
   public Phase2GenesisSoak(ProtocolParams pparams, SlotTime slotTime, int progressEvery) {
-    this(pparams, null, slotTime, progressEvery);
+    // Delegate to the full 5-arg constructor (no tracker, no per-epoch source) — passing `null` to
+    // either 4-arg overload would be ambiguous between the tracker and the per-epoch-source forms.
+    this(pparams, (Phase2CostModelTracker) null, (PerEpochCostModel) null, slotTime, progressEvery);
   }
 
   /**
@@ -200,10 +213,32 @@ public final class Phase2GenesisSoak {
   }
 
   /**
-   * The full constructor: the {@code tracker} drives the from-genesis governance fold (production),
-   * the {@code perEpoch} lookup selects the model per slot. A regression passes a {@code null}
-   * tracker (no fold) and a deterministic {@code perEpoch} to assert the per-epoch selection in
-   * isolation. Package-visible — production callers use the public constructors.
+   * The EXACT per-epoch-cost-model constructor (ADR-0027 G2.5/G4 — the byte-exact source): the soak
+   * phase-2-evaluates each Conway block against the cost model {@code perEpoch} selects for the
+   * block's epoch, with <b>no governance fold</b> — {@code perEpoch} is the vendored {@link
+   * EpochCostModelTable}, the captured on-chain {@code cost_models} per epoch (ground truth). This
+   * is preferred over the gov-derived {@link Phase2CostModelTracker} for the historical replay,
+   * which only <em>approximates</em> the per-epoch models. The header is still decoded per block
+   * (slot + protocol version) so the FIX-2 V1/V2 variant is per-block-PV-correct.
+   *
+   * @param pparams the static fallback for any block whose epoch is unresolvable (may be {@code
+   *     null})
+   * @param perEpoch the exact per-epoch cost-model source (the vendored table)
+   * @param slotTime the network slot→POSIX conversion, or {@code null} for the legacy raw-slot path
+   * @param progressEvery print a running tally every N script-bearing Conway blocks (0 = silent)
+   */
+  public Phase2GenesisSoak(
+      ProtocolParams pparams, PerEpochCostModel perEpoch, SlotTime slotTime, int progressEvery) {
+    this(pparams, null, perEpoch, slotTime, progressEvery);
+  }
+
+  /**
+   * The full constructor: the {@code tracker} drives the from-genesis governance fold (the
+   * gov-derived fallback), the {@code perEpoch} lookup selects the model per slot. When the exact
+   * vendored table is the source, {@code tracker} is {@code null} (no fold) and {@code perEpoch} is
+   * the table. A regression passes a {@code null} tracker and a deterministic {@code perEpoch} to
+   * assert the per-epoch selection in isolation. Package-visible — production callers use the
+   * public constructors.
    */
   Phase2GenesisSoak(
       ProtocolParams pparams,
@@ -233,21 +268,26 @@ public final class Phase2GenesisSoak {
       if (arm < 2) {
         continue; // Byron — not script-bearing; its coin-only carry stays in GenesisReplayMain.
       }
-      // Per-epoch cost-model tracking (ADR-0027 Incr 2.5): fold the SAME governance/staking state
-      // machine the live follow uses across EVERY segwit-era block (Shelley onward), in chain order,
-      // so the recurring enactment advances cost_models at each Conway epoch boundary BEFORE the
-      // block at that boundary is phase-2'd. The block's slot drives both the gov-fold's point and
-      // the per-block epoch the soak selects a cost model for.
+      // Per-epoch cost-model selection (ADR-0027 G2.5/G4): the soak phase-2-evaluates each Conway
+      // block against the cost model active at its EPOCH, and at its header PROTOCOL VERSION (the
+      // FIX-2 V1/V2 variant). Both need the block's slot + protocol version, which come from the
+      // era header — so the header is decoded here whenever a per-epoch source is wired (either the
+      // EXACT vendored koios cost-model table, the byte-exact source, OR the gov-derived
+      // Phase2CostModelTracker). When neither is wired (the unit fixtures, which feed minimal
+      // headerless blocks) we keep the static cost model + the PV-11 default — the Incr-1/G2
+      // behavior.
       //
-      // The era header is decoded once here (when the tracker is wired — production) for BOTH the
-      // gov-fold point AND the per-block protocol version (FIX 2). When no tracker is wired (the
-      // unit fixtures, which feed minimal headerless blocks) we keep the static cost model + the
-      // PV-11 default — exactly the Incr-1/G2 behavior; production always wires the tracker, so the
-      // real header drives both.
+      // When the gov-derived TRACKER is wired (the fallback path, no exact table), it additionally
+      // folds the SAME governance/staking state machine the live follow uses across EVERY
+      // segwit-era
+      // block (Shelley onward), in chain order, so the recurring enactment advances its derived
+      // cost_models at each Conway epoch boundary BEFORE the block at that boundary is phase-2'd.
+      // The
+      // exact table needs no fold — it selects the captured on-chain flats directly by epoch.
       byte[] raw = slice.raw().toArray(ValueLayout.JAVA_BYTE);
       long slot = -1;
       int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
-      if (tracker != null) {
+      if (perEpoch != null) {
         byte[] header = SegwitBlock.decode(raw).header();
         if (arm >= 6) { // Babbage(6)/Conway(7): a Praos header carrying protocol_version
           BlockHeader h = BlockHeader.decodeConway(header);
@@ -261,7 +301,10 @@ public final class Phase2GenesisSoak {
         } else {
           slot = TPraosHeader.decode(header).slot(); // the pre-Babbage segwit eras (no phase-2 yet)
         }
-        tracker.applyBlock(new LedgerPoint(slot, Blake2b.hash256(header)), raw);
+        // Only the gov-derived tracker needs the per-block fold; the exact table is a pure lookup.
+        if (tracker != null) {
+          tracker.applyBlock(new LedgerPoint(slot, Blake2b.hash256(header)), raw);
+        }
       }
       // All-era body decode: BlockView only populates bodySegments() for Conway, so the earlier
       // segwit eras (Shelley→Babbage) — which the from-genesis stream traverses — need the segments

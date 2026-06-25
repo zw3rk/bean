@@ -106,14 +106,17 @@ public final class GenesisReplayMain {
       System.exit(2);
       return;
     }
-    // --phase2 needs a V3 cost-model source: either the per-epoch tracker's genesis files (the Incr
-    // 2.5 self-contained path, --shelley/alonzo/conway-genesis) OR a static --conway-snapshot. The
-    // tracker may ALSO take --conway-snapshot as the cost-model base override (snapshot wins).
+    // --phase2 needs a cost-model source, in priority order: the EXACT vendored per-epoch table for
+    // the network (ADR-0027 G2.5/G4 — just needs --network), OR the gov-derived tracker's genesis
+    // files (--shelley/alonzo/conway-genesis), OR a static --conway-snapshot. The tracker may ALSO
+    // take --conway-snapshot as the cost-model base override (snapshot wins).
     boolean perEpoch = shelleyGenesis != null && alonzoGenesis != null && conwayGenesis != null;
-    if (phase2 && !perEpoch && conwaySnapshot == null) {
+    boolean hasExactTable = network != null && EpochCostModelTable.forNetwork(network) != null;
+    if (phase2 && !hasExactTable && !perEpoch && conwaySnapshot == null) {
       System.err.println(
-          "--phase2 requires either the genesis files (--shelley-genesis --alonzo-genesis"
-              + " --conway-genesis, per-epoch cost models) or --conway-snapshot (static)");
+          "--phase2 requires a cost-model source: a vendored exact per-epoch table (--network with"
+              + " a vendored table, e.g. preprod), OR the genesis files (--shelley-genesis"
+              + " --alonzo-genesis --conway-genesis), OR --conway-snapshot (static)");
       System.exit(2);
       return;
     }
@@ -172,7 +175,28 @@ public final class GenesisReplayMain {
           snapshotState != null ? SnapshotLoader.rawProtocolParams(snapshotState) : null;
       ProtocolParams staticFallback =
           snapshotState != null ? SnapshotLoader.loadProtocolParams(snapshotState) : null;
-      if (perEpoch) {
+      // ADR-0027 G2.5/G4 — prefer the EXACT vendored per-epoch cost-model table (the captured
+      // on-chain cost_models per epoch, koios ground truth) when one is vendored for this network.
+      // It is byte-exact — it carries the hard-fork-introduced coefficient changes the gov-derived
+      // tracker only approximates (preprod e180: V3 251→297; e289: V1/V2/V3 grow ahead of the pv11
+      // HF) — so the soak's safe-direction residual collapses to ~0, and it needs NO governance
+      // fold
+      // (a pure per-epoch lookup). The block header still drives the per-block PV (the FIX-2 V1/V2
+      // variant). This is a SOAK-HARNESS source only; the production follow path is untouched. The
+      // gov-tracker stays the fallback when no table is vendored.
+      EpochCostModelTable exactTable =
+          network != null ? EpochCostModelTable.forNetwork(network) : null;
+      if (exactTable != null) {
+        phase2Soak = new Phase2GenesisSoak(staticFallback, exactTable::forSlot, slotTime, 200);
+        System.out.printf(
+            "[phase2] enabled — EXACT per-epoch cost models (vendored koios %s, epochs %d-%d,"
+                + " %d change points), SlotTime=%s%n",
+            network,
+            exactTable.firstEpoch(),
+            exactTable.lastEpoch(),
+            exactTable.segmentCount(),
+            network != null ? network : "raw-slot (no --network)");
+      } else if (perEpoch) {
         // ADR-0027 Incr 2.5 — per-epoch cost models: fold the live-follow governance state machine
         // from genesis so each block is phase-2'd against the cost model active at its epoch
         // (PV9→10→11 + governance cost_models ParameterChange). The V3 base is the snapshot's

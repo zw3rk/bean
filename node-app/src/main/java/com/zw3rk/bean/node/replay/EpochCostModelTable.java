@@ -1,0 +1,259 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.replay;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.node.localclient.ConwayDefaults;
+import com.zw3rk.bean.node.mithril.MithrilJson;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The <b>exact</b> on-chain {@code cost_models} per Conway epoch, vendored from koios {@code
+ * epoch_params} (ground truth) — the byte-exact per-epoch cost-model source for the from-genesis
+ * phase-2 soak (ADR-0027 G2.5/G4).
+ *
+ * <p><b>Why this exists.</b> {@link Phase2CostModelTracker} folds the live-follow governance state
+ * machine from genesis to <em>derive</em> the per-epoch {@code cost_models}, seeding V3 from {@code
+ * conway-genesis.json} and V1/V2 from a snapshot's deployed vectors. That derivation is
+ * <em>approximate</em> for historical blocks: it misses {@code cost_models} changes the governance
+ * fold cannot reconstruct from the genesis seed — the hard-fork-introduced coefficient additions
+ * (preprod e289: V1 166→332, V2 175→332, V3 297→350, the vanRossem builtins deployed under pv10
+ * ahead of the pv11 hard fork) and the intra-pv9 V3 growth (e180: V3 251→297). The soak's residual
+ * safe-direction divergences (V2 53975 / V1 4039 / V3 2687, all the safe direction, 0 dangerous,
+ * mem exact, a systematic small cpu over-charge) are <em>purely</em> this historical-value
+ * mismatch. Feeding the soak the <b>exact captured on-chain flats per epoch</b> removes it.
+ *
+ * <p><b>This is a SOAK-HARNESS concern, not a production one.</b> The live-follow path ({@code
+ * FullNodeMain}) follows the tip and tracks the tip's current {@code cost_models} via governance,
+ * so it is already byte-exact; this table only supplies the exact <em>historical</em> values the
+ * settled-history replay needs. It does not touch the production path.
+ *
+ * <p><b>The selection.</b> Each block's epoch (from its slot, via the network {@link
+ * EpochSchedule}) selects the {@code cost_models} active at that epoch; the cost vectors are
+ * overlaid onto the deployed-Conway base ({@link ConwayDefaults}) via a {@code cost_models} {@link
+ * Enact} {@code ParameterChange} (the same overlay {@link
+ * Phase2CostModelTracker#baseWithV3CostModel} builds), re-parsed into the {@link ProtocolParams}
+ * the soak passes to {@code Phase2Validator.evaluateScripts}. The cost-function <em>shape</em>
+ * (variant A/B/D/E) is still selected per-block by the header protocol version (FIX 2) inside
+ * {@code Phase2Validator}; this table supplies only the exact per-epoch <em>coefficients</em> that
+ * fold onto that shape.
+ *
+ * <p><b>Run-length form.</b> {@code cost_models} change rarely (3 distinct sets across all of
+ * preprod Conway), so the vendored file stores only the change points — each carries the full
+ * V1/V2/V3 and applies from {@code effectiveFromEpoch} through {@code throughEpoch} inclusive. The
+ * table pre-computes one {@link ProtocolParams} per change point and binary-search-free selects by
+ * epoch (the segments are few and ascending).
+ *
+ * <p><b>Immutable + thread-confined.</b> The pre-computed segments are immutable; {@link #forSlot}
+ * is a pure lookup. A replay is a sequential fold, but the table is safe to share.
+ */
+public final class EpochCostModelTable {
+
+  /** The classpath resource of the vendored preprod per-epoch cost models. */
+  public static final String PREPROD_RESOURCE = "/cost-model/preprod-epoch-cost-models.json";
+
+  /** One run-length segment: the {@link ProtocolParams} active across an inclusive epoch range. */
+  private record Segment(long fromEpoch, long throughEpoch, ProtocolParams params) {}
+
+  private final EpochSchedule epochs;
+
+  /** The pre-computed segments, ascending by {@code fromEpoch}. */
+  private final List<Segment> segments;
+
+  private EpochCostModelTable(EpochSchedule epochs, List<Segment> segments) {
+    this.epochs = epochs;
+    this.segments = List.copyOf(segments);
+  }
+
+  /**
+   * Load the vendored exact per-epoch cost-model table for {@code network} from the classpath, or
+   * {@code null} if no table is vendored for that network. Today only {@code preprod} is vendored
+   * (the from-genesis soak network); other networks return {@code null} so the caller falls back to
+   * the {@link Phase2CostModelTracker} gov-derived path.
+   */
+  public static EpochCostModelTable forNetwork(String network) {
+    String resource = resourceFor(network);
+    if (resource == null) {
+      return null;
+    }
+    try (InputStream in = EpochCostModelTable.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        return null; // not vendored on the classpath
+      }
+      String json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+      return parse(network, json);
+    } catch (IOException e) {
+      throw new UncheckedIOException("reading vendored cost-model table " + resource, e);
+    }
+  }
+
+  /** The vendored classpath resource for a network, or {@code null} if none is vendored. */
+  private static String resourceFor(String network) {
+    return "preprod".equals(network) ? PREPROD_RESOURCE : null;
+  }
+
+  /**
+   * Parse a vendored cost-model table JSON (the {@code preprod-epoch-cost-models.json} shape) for
+   * {@code network}: the {@code epochCostModels} array of {@code {effectiveFromEpoch, throughEpoch,
+   * costModels:{PlutusV1,PlutusV2,PlutusV3}}} run-length segments. Package-visible for the
+   * regression (which feeds a fixture JSON).
+   */
+  static EpochCostModelTable parse(String network, String json) {
+    Object root = MithrilJson.parse(json);
+    if (!(root instanceof Map<?, ?> m) || !(m.get("epochCostModels") instanceof List<?> entries)) {
+      throw new IllegalArgumentException("cost-model table: missing 'epochCostModels' array");
+    }
+    EpochSchedule schedule = EpochSchedule.forNetwork(network);
+    List<Segment> out = new ArrayList<>();
+    for (Object entryObj : entries) {
+      if (!(entryObj instanceof Map<?, ?> entry)) {
+        throw new IllegalArgumentException(
+            "cost-model table: 'epochCostModels' entry is not an object");
+      }
+      long fromEpoch = longField(entry, "effectiveFromEpoch");
+      long throughEpoch = longField(entry, "throughEpoch");
+      if (!(entry.get("costModels") instanceof Map<?, ?> cm)) {
+        throw new IllegalArgumentException(
+            "cost-model table: entry effectiveFromEpoch=" + fromEpoch + " has no 'costModels' map");
+      }
+      out.add(new Segment(fromEpoch, throughEpoch, paramsFor(cm)));
+    }
+    if (out.isEmpty()) {
+      throw new IllegalArgumentException("cost-model table: 'epochCostModels' is empty");
+    }
+    // Verify the segments are ascending + non-overlapping so the per-epoch lookup is unambiguous.
+    for (int i = 1; i < out.size(); i++) {
+      if (out.get(i).fromEpoch() <= out.get(i - 1).fromEpoch()) {
+        throw new IllegalArgumentException(
+            "cost-model table: 'epochCostModels' must be ascending by effectiveFromEpoch");
+      }
+    }
+    return new EpochCostModelTable(schedule, out);
+  }
+
+  /**
+   * Build the {@link ProtocolParams} carrying one segment's exact V1/V2/V3 cost models, overlaid
+   * onto the deployed-Conway base ({@link ConwayDefaults}) via a {@code cost_models} {@link Enact}
+   * {@code ParameterChange} — the same overlay {@link Phase2CostModelTracker#baseWithV3CostModel}
+   * uses, so the re-parsed {@link CostModels} carry exactly the captured on-chain flats.
+   */
+  private static ProtocolParams paramsFor(Map<?, ?> costModelsJson) {
+    // Build the cost_models map in ascending language order (V1, V2, V3) — canonical map order.
+    Map<Integer, long[]> models = new LinkedHashMap<>();
+    putIfPresent(models, costModelsJson, "PlutusV1", CostModels.PLUTUS_V1);
+    putIfPresent(models, costModelsJson, "PlutusV2", CostModels.PLUTUS_V2);
+    putIfPresent(models, costModelsJson, "PlutusV3", CostModels.PLUTUS_V3);
+    if (models.isEmpty()) {
+      throw new IllegalArgumentException("cost-model table: a segment has no Plutus cost vectors");
+    }
+    CostModels cm = new CostModels(models);
+    // Overlay onto the deployed-Conway base via a protocol_param_update {18: cost_models}; key 18
+    // maps to the PParams array's positional idx 15 (Enact.arrayIndexForUpdateKey), then re-parse
+    // back to a ProtocolParams — the same round-trip the soak's gov-tracker path takes.
+    byte[] ppUpdate =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(18)
+            .writeEncoded(Phase2CostModelTracker.encodeCostModels(cm))
+            .toByteArray();
+    byte[] base = Enact.applyParameterChange(ConwayDefaults.pparams(), ppUpdate);
+    return SnapshotLoader.protocolParamsFromArray(base);
+  }
+
+  /** Read the named language's integer vector from the costModels JSON into {@code models}. */
+  private static void putIfPresent(
+      Map<Integer, long[]> models, Map<?, ?> costModelsJson, String name, int langId) {
+    Object v = costModelsJson.get(name);
+    if (v == null) {
+      return; // a language absent at this epoch (e.g. V3 before Conway) — skip it
+    }
+    if (!(v instanceof List<?> list)) {
+      throw new IllegalArgumentException("cost-model table: '" + name + "' is not an array");
+    }
+    long[] flat = new long[list.size()];
+    for (int i = 0; i < flat.length; i++) {
+      if (!(list.get(i) instanceof Number n)) {
+        throw new IllegalArgumentException(
+            "cost-model table: '" + name + "' has a non-integer at " + i);
+      }
+      flat[i] = n.longValue();
+    }
+    models.put(langId, flat);
+  }
+
+  private static long longField(Map<?, ?> m, String key) {
+    if (!(m.get(key) instanceof Number n)) {
+      throw new IllegalArgumentException("cost-model table: missing integer field '" + key + "'");
+    }
+    return n.longValue();
+  }
+
+  /**
+   * The {@link ProtocolParams} (carrying the exact on-chain {@code cost_models}) active at the
+   * epoch the absolute {@code slot} falls in — the soak's per-slot selection ({@link
+   * Phase2GenesisSoak.PerEpochCostModel}).
+   *
+   * <p>A slot whose epoch is before the first vendored segment maps to the first segment (the
+   * Conway-start cost model — the earliest a phase-2 script can appear); after the last segment,
+   * the last segment (the cost model stays in force until the next change, which is the captured
+   * tip).
+   */
+  public ProtocolParams forSlot(long slot) {
+    return forEpoch(epochs.epochOf(slot));
+  }
+
+  /** The {@link ProtocolParams} active at {@code epoch} (the run-length segment containing it). */
+  public ProtocolParams forEpoch(long epoch) {
+    Segment selected = segments.getFirst();
+    for (Segment s : segments) {
+      if (s.fromEpoch() <= epoch) {
+        selected = s; // segments are ascending; keep the last whose fromEpoch ≤ epoch
+      } else {
+        break;
+      }
+    }
+    return selected.params();
+  }
+
+  /** The number of run-length segments (change points) in the table — for diagnostics/tests. */
+  public int segmentCount() {
+    return segments.size();
+  }
+
+  /**
+   * The inclusive epoch range covered by the table (first segment's start → last segment's end).
+   */
+  public long firstEpoch() {
+    return segments.getFirst().fromEpoch();
+  }
+
+  public long lastEpoch() {
+    return segments.getLast().throughEpoch();
+  }
+}
