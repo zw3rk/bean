@@ -611,25 +611,55 @@ public final class FullNodeMain {
       // matches — spanning the volatile + immutable stores (ChainDb.get). A pure read; no mutation.
       java.util.function.Predicate<LedgerPoint> onChain =
           p -> chainDb.get(p.hash()).filter(b -> b.slotNo() == p.slot()).isPresent();
-      if (GenesisOverlayResume.mustResetToGenesis(Optional.ofNullable(resume), tip, onChain)) {
-        System.err.printf(
-            "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) diverges from the"
-                + " chain store (%s) — its checkpoint is not on the chain we hold; resetting the"
-                + " overlay to genesis so it rebuilds cleanly from slot 0 (avoids serving a stale,"
-                + " off-chain UTxO set — magic-164 2026-06-25)%n",
-            resume == null ? -1 : resume.slot(),
-            tip.map(t -> "tip slot " + t.slot()).orElse("empty"));
-        snapshotUtxo.reset(GENESIS_POINT);
-      } else if (resume != null
-          && resume.slot() != 0
-          && tip.map(t -> t.slot() > resume.slot()).orElse(false)) {
-        // A benign lag: log that we resume over the existing runs (no rebuild) so an operator can
-        // tell this apart from the genuine-divergence reset above in the logs.
-        System.out.printf(
-            "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) lags the chain"
-                + " store (tip slot %d) but is on-chain — resuming over the existing runs and"
-                + " re-applying the lag-gap from local storage (no from-genesis rebuild)%n",
-            resume.slot(), tip.get().slot());
+      switch (GenesisOverlayResume.decide(Optional.ofNullable(resume), tip, onChain)) {
+        case RESET_TO_GENESIS -> {
+          // A genuine divergence (a fork, or an ahead checkpoint over an empty/wiped store): the
+          // checkpoint is on a chain the local store does not hold and there is no tip to realign
+          // onto. Reset to genesis so the overlay rebuilds cleanly from slot 0 (avoids serving a
+          // stale, off-chain UTxO set — magic-164 2026-06-25).
+          System.err.printf(
+              "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) diverges from the"
+                  + " chain store (%s) — its checkpoint is not on the chain we hold; resetting the"
+                  + " overlay to genesis so it rebuilds cleanly from slot 0 (avoids serving a"
+                  + " stale, off-chain UTxO set — magic-164 2026-06-25)%n",
+              resume == null ? -1 : resume.slot(),
+              tip.map(t -> "tip slot " + t.slot()).orElse("empty"));
+          snapshotUtxo.reset(GENESIS_POINT);
+        }
+        case REALIGN_TO_TIP -> {
+          // #84 — the benign volatile-lost restart: the overlay checkpoint #83's periodic persist
+          // wrote at the live tip is AHEAD of the chain store's durable tip (a non-clean restart
+          // dropped the store's <k blocks), but both sit on the SAME chain. Realign the overlay
+          // DOWN to the chain-store tip (the #74 rewind primitive) — discarding only the ahead part
+          // (tip, checkpoint] (which the follow re-fetches forward) and PRESERVING the runs ≤ tip —
+          // instead of resetting to genesis (which forced a never-finishing from-genesis rebuild on
+          // every restart; live: checkpoint slot 2391390 vs chain-store tip 2343292, magic-164
+          // 2026-06-26). tip is necessarily present here (REALIGN_TO_TIP requires a non-empty tip).
+          LedgerPoint to = tip.orElseThrow();
+          boolean rewound = snapshotUtxo.realignTo(to);
+          System.out.printf(
+              "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) is ahead of the"
+                  + " chain store (tip slot %d) but on the same chain — %s to the tip and"
+                  + " re-following the (tip, checkpoint] window forward (no from-genesis"
+                  + " rebuild)%n",
+              resume == null ? -1 : resume.slot(),
+              to.slot(),
+              rewound ? "realigned the overlay" : "the overlay was already at/behind the tip");
+        }
+        case RESUME -> {
+          if (resume != null
+              && resume.slot() != 0
+              && tip.map(t -> t.slot() > resume.slot()).orElse(false)) {
+            // A benign lag (checkpoint below the tip, on-chain): log that we resume over the
+            // existing runs (no rebuild) so an operator can tell this apart from the realign/reset
+            // paths in the logs.
+            System.out.printf(
+                "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) lags the chain"
+                    + " store (tip slot %d) but is on-chain — resuming over the existing runs and"
+                    + " re-applying the lag-gap from local storage (no from-genesis rebuild)%n",
+                resume.slot(), tip.get().slot());
+          }
+        }
       }
     }
 
