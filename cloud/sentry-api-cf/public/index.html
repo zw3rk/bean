@@ -72,12 +72,21 @@
       #blockdetail .bd-full .bar { height:9px; background:var(--line); border-radius:5px; overflow:hidden; }
       #blockdetail .bd-full .bar span { display:block; height:100%; background:var(--accent); transition:width .4s; }
       #blockdetail .bd-txs { margin-top:9px; display:flex; flex-direction:column; gap:1px; max-height:190px; overflow-y:auto; }
-      #blockdetail .bd-tx { display:flex; gap:12px; font-size:12px; padding:3px 0; border-bottom:1px solid var(--line); }
+      #blockdetail .bd-tx { display:flex; gap:12px; font-size:12px; padding:3px 0; border-bottom:1px solid var(--line); cursor:pointer; }
+      #blockdetail .bd-tx:hover { background:#18222e; }
+      #blockdetail .bd-tx .x { color:var(--dim); width:12px; }
       #blockdetail .bd-tx .i { color:var(--dim); width:46px; }
       #blockdetail .bd-tx .io { flex:1; }
       #blockdetail .bd-tx .wit { color:var(--warn); font-size:11px; white-space:nowrap; }
       #blockdetail .bd-tx .sz { color:var(--dim); font-variant-numeric:tabular-nums; font-size:11px; }
       #blockdetail .bd-tx .fee { color:var(--dim); font-variant-numeric:tabular-nums; }
+      #blockdetail .bd-tx-detail { padding:4px 0 9px 22px; font-size:11px; }
+      #blockdetail .bd-tx-detail .ds { margin:6px 0; }
+      #blockdetail .bd-tx-detail .dl { color:var(--dim); text-transform:uppercase; letter-spacing:.5px; font-size:10px; margin-bottom:3px; }
+      #blockdetail .bd-tx-detail .dr { display:flex; gap:10px; padding:1px 0; }
+      #blockdetail .bd-tx-detail .da { color:var(--fg); word-break:break-all; }
+      #blockdetail .bd-tx-detail .dv { margin-left:auto; color:var(--accent); white-space:nowrap; font-variant-numeric:tabular-nums; }
+      #blockdetail .bd-tx-detail .as { color:var(--warn); }
 
       /* ── the secondary panel grid ─────────────────────────────────────────────────────────────── */
       main { padding:24px; display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; max-width:1480px; }
@@ -215,7 +224,7 @@
         const tvRejects = (txval && txval.rejects) || [];
         const sumHtml = tvSummary.length
           ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> accept · <span style="${Number(s.rejects) > 0 ? "color:var(--bad)" : "color:var(--dim)"}">${num(s.rejects)}</span> reject`).join(" &nbsp;·&nbsp; ") + `</div>`
-          : `<span class="l">no tx verdicts yet (deep validator warming up)</span>`;
+          : `<span class="l">deep tx-validation not active yet — the dry-run validator (ADR-0025) isn't deployed, so there are no verdicts. This means "no producer yet", not "0 txs would be rejected".</span>`;
         const rejHtml = tvRejects.length
           ? `<table><tbody>` + tvRejects.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
           : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects — every captured tx a correct node would accept at the tip</div>` : "");
@@ -364,12 +373,48 @@
             `<div class="bar"><span style="width:${full}%"></span></div></div>`;
           const txs = (j.txs || []).length
             ? `<div class="bd-txs">` + j.txs.map((t, i) =>
-                `<div class="bd-tx"><span class="i">tx ${i}</span><span class="io">${t.inputs} in → ${t.outputs} out</span>${wit(t)}<span class="sz">${fmtSize(t.sizeBytes)}</span><span class="fee">${(t.fee / 1e6).toFixed(2)} ₳</span></div>`).join("") + `</div>`
+                `<div class="bd-txrow" data-tx="${i}"><div class="bd-tx"><span class="x">▸</span><span class="i">tx ${i}</span><span class="io">${t.inputs} in → ${t.outputs} out</span>${wit(t)}<span class="sz">${fmtSize(t.sizeBytes)}</span><span class="fee">${(t.fee / 1e6).toFixed(2)} ₳</span></div><div class="bd-tx-detail" hidden></div></div>`).join("") + `</div>`
             : `<div class="l" style="margin-top:8px">empty block — 0 transactions</div>`;
           el.innerHTML = head + txs;
+          wireTxExpand(el, hash);
         } catch {
           el.innerHTML = `<span class="l">contents unavailable</span>`;
         }
+      }
+
+      // Expand a tx row → fetch + show its deep detail (output addr→value flows, input refs, redeemers).
+      const PURPOSE = ["spend", "mint", "cert", "reward", "vote", "propose"];
+      const adaOf = (c) => (Number(c) / 1e6).toFixed(6).replace(/\.?0+$/, "") + " ₳";
+      const shortAddr = (a) => (a && a.length > 30 ? a.slice(0, 20) + "…" + a.slice(-8) : a || "—");
+      function renderTxDetail(d) {
+        if (!d || d.decoded === false) return `<div class="l">tx detail unavailable for this block</div>`;
+        const outs = (d.outs || []).map((o) =>
+          `<div class="dr"><span class="da">${shortAddr(o.addr)}</span><span class="dv">${adaOf(o.coin)}${o.assets ? ` <span class="as">+${o.assets} asset${o.assets > 1 ? "s" : ""}</span>` : ""}</span></div>`).join("");
+        const ins = (d.ins || []).map((r) => `<div class="dr"><span class="da hash">${r}</span></div>`).join("");
+        const reds = (d.reds || []).map((r) =>
+          `<div class="dr"><span class="da">⚙ ${PURPOSE[r.purpose] || ("tag " + r.purpose)}</span><span class="dv">${(r.mem / 1e6).toFixed(2)}M mem · ${(r.cpu / 1e9).toFixed(2)}B cpu</span></div>`).join("");
+        return (outs ? `<div class="ds"><div class="dl">outputs — recipient → value</div>${outs}</div>` : "") +
+          (ins ? `<div class="ds"><div class="dl">inputs — refs only (amounts live in the spent UTxOs)</div>${ins}</div>` : "") +
+          (reds ? `<div class="ds"><div class="dl">redeemers — script purpose + execution budget</div>${reds}</div>` : "") +
+          (!outs && !ins && !reds ? `<div class="l">no decodable detail</div>` : "");
+      }
+      function wireTxExpand(container, hash) {
+        container.querySelectorAll(".bd-txrow").forEach((row) => {
+          const headEl = row.querySelector(".bd-tx");
+          const det = row.querySelector(".bd-tx-detail");
+          const caret = row.querySelector(".x");
+          headEl.onclick = async () => {
+            if (!det.hidden) { det.hidden = true; caret.textContent = "▸"; return; }
+            det.hidden = false; caret.textContent = "▾";
+            if (det.dataset.loaded) return;
+            det.dataset.loaded = "1";
+            det.innerHTML = `<div class="l">loading…</div>`;
+            try {
+              const r = await fetch(API + "/v1/tx-detail?network=" + encodeURIComponent(net) + "&hash=" + hash + "&tx=" + row.dataset.tx);
+              det.innerHTML = renderTxDetail(await r.json());
+            } catch { det.innerHTML = `<div class="l">tx detail unavailable</div>`; }
+          };
+        });
       }
 
       connect();

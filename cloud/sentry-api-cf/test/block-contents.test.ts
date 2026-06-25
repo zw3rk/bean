@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { decodeBlockContents } from "../src/block-contents.ts";
+import { decodeBlockContents, decodeTxDetail } from "../src/block-contents.ts";
 
 // ── a tiny DEFINITE-length CBOR encoder, only for building test blocks ─────────────────────────────
 const U = (n: number): number[] => {
@@ -192,6 +192,42 @@ test("per-tx sizes sum to a sensible fraction of the real block body (#67 on blo
   const total = c.txs.reduce((a, t) => a + t.sizeBytes, 0);
   // the body is mostly tx_bodies + witness_sets (+ a little aux/array overhead) → a large fraction.
   assert.ok(total > 20000 && total <= c.bodySize, `total tx bytes ${total} vs bodySize ${c.bodySize}`);
+});
+
+// ── #68: decodeTxDetail — input refs, output addr+value, redeemers (the "expand a tx" view) ─────────
+
+test("decodeTxDetail reads input refs, output addr+value, and redeemers (#68)", () => {
+  const tx = map([U(0), set(txIn(), txIn())], [U(1), arr(txOut(), txOut())], [U(2), U(500)]);
+  const ws = witnessSet({ redeemers: 1 }); // 1 Conway-map redeemer: key [tag 0, idx 0], ex_units [1,1]
+  const d = decodeTxDetail(new Uint8Array(tag24(block(1234, arr(tx), arr(ws)))), 0);
+  assert.equal(d.index, 0);
+  assert.deepEqual(d.ins, ["1111#0", "1111#0"]); // both txIn() fixtures are tx_id 0x1111, index 0
+  assert.equal(d.outs.length, 2);
+  assert.ok(d.outs[0].addr.startsWith("addr1"), d.outs[0].addr); // addr header 0x11 → mainnet nibble
+  assert.equal(d.outs[0].coin, 1_000_000);
+  assert.equal(d.outs[0].assets, 0);
+  assert.deepEqual(d.reds, [{ purpose: 0, mem: 1, cpu: 1 }]);
+});
+
+test("decodeTxDetail counts multiasset entries in an output value (#68)", () => {
+  // output value = [coin, { policy => { asset1: 5, asset2: 7 } }] → 2 asset entries.
+  const txOutMA = arr(bstr(2), arr(U(1_000_000), map([bstr(4), map([bstr(3), U(5)], [bstr(3), U(7)])])));
+  const tx = map([U(0), set(txIn())], [U(1), arr(txOutMA)], [U(2), U(500)]);
+  const d = decodeTxDetail(new Uint8Array(tag24(block(1, arr(tx), arr(witnessSet({}))))), 0);
+  assert.equal(d.outs[0].coin, 1_000_000);
+  assert.equal(d.outs[0].assets, 2);
+});
+
+test("decodeTxDetail on real mainnet block 13,593,799 — a script tx's flows + redeemers (#68)", () => {
+  const hex = readFileSync(new URL("./fixtures/block62.hex", import.meta.url), "utf8").trim();
+  const bytes = Uint8Array.from(hex.match(/../g)!.map((h) => parseInt(h, 16)));
+  const d = decodeTxDetail(bytes, 1); // tx1: 4 inputs, 4 outputs, 4 redeemers (a Plutus spend)
+  assert.equal(d.index, 1);
+  assert.equal(d.ins.length, 4);
+  assert.equal(d.outs.length, 4);
+  assert.ok(d.outs.every((o) => o.addr.startsWith("addr1") && o.coin > 0), JSON.stringify(d.outs));
+  assert.equal(d.reds.length, 4);
+  assert.ok(d.reds.every((rd) => rd.cpu > 0 && rd.mem > 0), JSON.stringify(d.reds));
 });
 
 test("decodeBlockContents throws on truncated input (the caller reports not-decodable)", () => {

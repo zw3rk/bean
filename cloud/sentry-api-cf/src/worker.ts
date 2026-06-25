@@ -43,7 +43,7 @@ import {
 // the per-network live-chain streaming hub).
 export { ChainHubDO } from "./chain-hub-do.ts";
 import { authMatches } from "./chain-hub-do.ts";
-import { decodeBlockContents } from "./block-contents.ts";
+import { decodeBlockContents, decodeTxDetail } from "./block-contents.ts";
 
 /** Where raw block/tx bodies live (R2-backed, public + immutable): GET /v1/bodies/<net>/block/<hash>. */
 const COORDINATOR_URL = "https://coordinator.kalxas.com";
@@ -276,6 +276,37 @@ async function handle(req: Request, env: Env): Promise<Response> {
         } catch {
           // Stored but a shape we can't walk (a non-Conway era, say) — still report it exists + its size.
           return json({ available: true, decoded: false, sizeBytes: bytes.length });
+        }
+      }
+
+      // Look INSIDE one transaction: the same cached body, decoded for ONE tx's deep detail (input refs,
+      // output addr+value, redeemers) — fetched when the user expands a tx row in the block detail (#68).
+      if (p === "/v1/tx-detail") {
+        let network: string;
+        try {
+          network = validateNetwork(url.searchParams.get("network") ?? "");
+        } catch {
+          return json({ error: "bad network" }, 400);
+        }
+        const hash = (url.searchParams.get("hash") ?? "").toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(hash)) return json({ error: "bad hash" }, 400);
+        const tx = Number(url.searchParams.get("tx") ?? "");
+        if (!Number.isInteger(tx) || tx < 0 || tx > 100000) return json({ error: "bad tx" }, 400);
+        const body = await fetch(`${COORDINATOR_URL}/v1/bodies/${network}/block/${hash}`);
+        if (body.status === 404) return json({ available: false });
+        if (!body.ok) return json({ error: `coordinator ${body.status}` }, 502);
+        const bytes = new Uint8Array(await body.arrayBuffer());
+        try {
+          const detail = decodeTxDetail(bytes, tx);
+          return new Response(JSON.stringify({ available: true, decoded: true, ...detail }), {
+            headers: {
+              "content-type": "application/json",
+              "access-control-allow-origin": "*",
+              "cache-control": "public, max-age=86400, immutable",
+            },
+          });
+        } catch {
+          return json({ available: true, decoded: false });
         }
       }
 

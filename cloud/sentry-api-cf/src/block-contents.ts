@@ -13,7 +13,9 @@
 //   witness_set = { 1: native_scripts, 3/6/7: plutus v1/v2/v3, 4: datums, 5: redeemers } — counted per tx
 // Cardano sets are CBOR-tagged 258 (an array wrapped in tag 258) — handled in arrayLen()/countAndSkip().
 
-/** A bounded, definite-length-only CBOR reader. Throws on indefinite lengths / shapes we don't expect. */
+import { encodeAddress, toHex } from "./bech32.ts";
+
+/** A bounded CBOR reader (definite + indefinite lengths). Throws on truncation / reserved ai 28-30. */
 class Reader {
   private readonly view: DataView;
   constructor(
@@ -119,6 +121,142 @@ class Reader {
     if (h.maj === 5) return this.each(h, () => { this.skip(); this.skip(); }); // map: count pairs
     return this.each(h, () => this.skip()); // array / set-array: count items
   }
+
+  // ── deep-detail readers (the "expand a tx" view, #68) — read VALUES rather than just counting ──────
+
+  /** Read a byte string → its bytes (definite, or chunked-indefinite concatenated). */
+  bytes(): Uint8Array {
+    let h = this.head();
+    if (h.maj === 6) h = this.head(); // unwrap a tag (rare for byte strings here)
+    if (h.indef) {
+      const chunks: Uint8Array[] = [];
+      this.each(h, () => chunks.push(this.bytes()));
+      const out = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0));
+      let o = 0;
+      for (const c of chunks) { out.set(c, o); o += c.length; }
+      return out;
+    }
+    const start = this.p;
+    this.p += h.val;
+    return this.b.subarray(start, start + h.val);
+  }
+
+  /** Inputs → short "txid#index" references (the spent UTxOs' amounts are NOT in the block). */
+  readInputRefs(): string[] {
+    const refs: string[] = [];
+    this.eachCollection(() => {
+      this.head(); // input = [tx_id, index] array head
+      const txid = toHex(this.bytes());
+      const index = this.head().val;
+      refs.push((txid.length > 16 ? txid.slice(0, 8) + "…" + txid.slice(-6) : txid) + "#" + index);
+    });
+    return refs;
+  }
+
+  /** One output value → {coin, assets}: a bare coin (uint), or [coin, multiasset] (count the asset entries). */
+  private readValue(): { coin: number; assets: number } {
+    const h = this.head();
+    if (h.maj !== 4 && h.maj !== 5) return { coin: h.val, assets: 0 }; // bare coin
+    let coin = 0;
+    let assets = 0;
+    let i = 0;
+    this.each(h, () => {
+      if (i === 0) {
+        coin = this.head().val;
+      } else {
+        const mh = this.head(); // multiasset = { policy => { asset => amount } }
+        this.each(mh, () => {
+          this.skip(); // policy id
+          const ih = this.head();
+          assets += this.each(ih, () => { this.skip(); this.skip(); });
+        });
+      }
+      i++;
+    });
+    return { coin, assets };
+  }
+
+  /** One transaction output → {addr (bech32), coin, assets}. Array-form (legacy) or map-form (Babbage). */
+  private readOutput(): { addr: string; coin: number; assets: number } {
+    const h = this.head();
+    let addrBytes = new Uint8Array(0);
+    let coin = 0;
+    let assets = 0;
+    if (h.maj === 5) {
+      this.each(h, () => {
+        const k = this.head().val;
+        if (k === 0) addrBytes = this.bytes();
+        else if (k === 1) ({ coin, assets } = this.readValue());
+        else this.skip();
+      });
+    } else {
+      let i = 0;
+      this.each(h, () => {
+        if (i === 0) addrBytes = this.bytes();
+        else if (i === 1) ({ coin, assets } = this.readValue());
+        else this.skip();
+        i++;
+      });
+    }
+    return { addr: encodeAddress(addrBytes), coin, assets };
+  }
+
+  /** Outputs → [{addr, coin, assets}]. */
+  readOutputs(): { addr: string; coin: number; assets: number }[] {
+    const outs: { addr: string; coin: number; assets: number }[] = [];
+    this.eachCollection(() => outs.push(this.readOutput()));
+    return outs;
+  }
+
+  /** Redeemers → [{purpose, mem, cpu}]. Conway map `{ [tag,index] => [data,[mem,cpu]] }` or Babbage array. */
+  readRedeemers(): { purpose: number; mem: number; cpu: number }[] {
+    const reds: { purpose: number; mem: number; cpu: number }[] = [];
+    let h = this.head();
+    if (h.maj === 6) h = this.head();
+    const exUnits = (): { mem: number; cpu: number } => {
+      let mem = 0;
+      let cpu = 0;
+      let ei = 0;
+      const eh = this.head();
+      this.each(eh, () => {
+        if (ei === 0) mem = this.head().val;
+        else if (ei === 1) cpu = this.head().val;
+        else this.skip();
+        ei++;
+      });
+      return { mem, cpu };
+    };
+    if (h.maj === 5) {
+      this.each(h, () => {
+        let purpose = 0;
+        let ki = 0;
+        const kh = this.head(); // key = [tag, index]
+        this.each(kh, () => { if (ki === 0) purpose = this.head().val; else this.skip(); ki++; });
+        let mem = 0;
+        let cpu = 0;
+        let vi = 0;
+        const vh = this.head(); // value = [data, ex_units]
+        this.each(vh, () => { if (vi === 1) ({ mem, cpu } = exUnits()); else this.skip(); vi++; });
+        reds.push({ purpose, mem, cpu });
+      });
+    } else {
+      this.each(h, () => {
+        let purpose = 0;
+        let mem = 0;
+        let cpu = 0;
+        let ri = 0;
+        const rh = this.head(); // [tag, index, data, ex_units]
+        this.each(rh, () => {
+          if (ri === 0) purpose = this.head().val;
+          else if (ri === 3) ({ mem, cpu } = exUnits());
+          else this.skip();
+          ri++;
+        });
+        reds.push({ purpose, mem, cpu });
+      });
+    }
+    return reds;
+  }
 }
 
 /** One transaction's shape — the counts we show without decoding addresses/values. */
@@ -216,4 +354,71 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
   }
 
   return { era, bodySize, txCount, txs };
+}
+
+/** The deep "expand a tx" detail for ONE transaction — decoded on demand (the summary stays small). */
+export interface TxDetail {
+  index: number;
+  ins: string[]; // input references "txid#index" (amounts live in the spent UTxOs, not the block)
+  outs: { addr: string; coin: number; assets: number }[]; // recipient (bech32), lovelace, # asset entries
+  reds: { purpose: number; mem: number; cpu: number }[]; // redeemers: tag (0 spend/1 mint/2 cert/3 reward/4 vote/5 propose) + ex-units
+}
+
+/**
+ * Decode ONE transaction's deep detail (input refs, output addr+value, redeemers) from a stored block
+ * body. Re-walks the block, reading tx[txIndex]'s detail and skipping the rest — isolated from
+ * decodeBlockContents so a deep-decode edge case can never break the summary. Throws on a shape it
+ * cannot read (the caller turns that into a graceful "detail unavailable").
+ */
+export function decodeTxDetail(bytes: Uint8Array, txIndex: number): TxDetail {
+  const r = new Reader(bytes);
+  let h = r.head();
+  if (h.maj === 6) h = r.head(); // strip tag24(bstr)
+  r.head(); // block = [era, blockdata]
+  r.head(); // era
+  r.head(); // blockdata = [header, tx_bodies, witnesses, aux, invalid]
+  r.head(); // header array
+  const hbLen = r.head().val;
+  for (let i = 0; i < hbLen; i++) r.skip(); // header_body fields
+  r.skip(); // kes_signature
+
+  // tx_bodies: read tx[txIndex]'s inputs + outputs, skip the others.
+  let ins: string[] = [];
+  let outs: TxDetail["outs"] = [];
+  let ti = 0;
+  r.eachCollection(() => {
+    if (ti === txIndex) {
+      r.eachCollection(() => {
+        const key = r.head().val;
+        if (key === 0) ins = r.readInputRefs();
+        else if (key === 1) outs = r.readOutputs();
+        else r.skip();
+      });
+    } else {
+      r.eachCollection(() => { r.head(); r.skip(); }); // skip this tx_body (key + value per pair)
+    }
+    ti++;
+  });
+
+  // transaction_witness_sets: read witness[txIndex]'s redeemers (key 5), skip the rest. Best-effort.
+  let reds: TxDetail["reds"] = [];
+  try {
+    let wi = 0;
+    r.eachCollection(() => {
+      if (wi === txIndex) {
+        r.eachCollection(() => {
+          const key = r.head().val;
+          if (key === 5) reds = r.readRedeemers();
+          else r.skip();
+        });
+      } else {
+        r.eachCollection(() => { r.head(); r.skip(); });
+      }
+      wi++;
+    });
+  } catch {
+    /* redeemers are a best-effort enrichment — the in/out flow stays valid */
+  }
+
+  return { index: txIndex, ins, outs, reds };
 }
