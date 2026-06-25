@@ -6,6 +6,7 @@ title: "Configurable backend bean index remaining work"
 # Configurable Backend Bean Index Remaining Work
 
 Date: 2026-06-25
+Updated: 2026-06-26
 
 This plan expands the open items from
 [`configurable-backend-bean-index-todos.md`](configurable-backend-bean-index-todos.md) into
@@ -15,16 +16,25 @@ runtime wiring.
 
 ## Current Open Items
 
-- Persist real LSM projection snapshots under `<lsm-dir>/projections/`.
-- Extract a shared `BlockProjector` mutation stream from `InMemoryIndex` and `OffHeapIndex`.
-- Add RocksDB as a backend-only implementation behind the storage SPI.
-- Update deployment module defaults when `modules/bean-index.nix` is present in the deployment repo.
 - Run preview smoke checks before service cutover.
+- Cut preview public traffic to the LSM backend only after side-by-side, restart, live-follow, and
+  rollback-window evidence is recorded.
+
+Completed since this remaining-work plan was created:
+
+- LSM projection snapshots and manifest validation are implemented.
+- Shared `BlockProjector` mutation extraction is implemented.
+- Experimental RocksDB backend is implemented behind `--experimental-rocksdb`.
+- The external deployment module in `/Users/angerman/Projects/zw3rk/infra` defaults services to LSM,
+  retains snapshot rollback, adds generated-command checks, and adds operator-started LSM generation
+  build services.
 
 ## Workstream 1: Projection Snapshot Persistence
 
 **Goal:** LSM build and runtime must carry consistent handle, DEX, and ledger projection state at the
 same tip as the LSM base index.
+
+**Status:** Complete on this branch. Retained here as design and acceptance history.
 
 **Scope:**
 
@@ -81,6 +91,8 @@ same tip as the LSM base index.
 **Goal:** `InMemoryIndex`, `OffHeapIndex`, and future backends consume identical ordered mutations so
 backend differences remain storage-only.
 
+**Status:** Complete on this branch. Retained here as design and acceptance history.
+
 **Scope:**
 
 - Extract block-folding semantics into `BlockProjector`.
@@ -132,6 +144,9 @@ backend differences remain storage-only.
 ## Workstream 3: RocksDB Backend
 
 **Goal:** Add RocksDB as a backend-only storage implementation without changing runtime assembly.
+
+**Status:** Complete as an experimental backend on this branch. It remains gated by
+`--experimental-rocksdb` until production soak and packaging validation are complete.
 
 **Prerequisites:**
 
@@ -187,10 +202,15 @@ backend differences remain storage-only.
 
 **Goal:** Production launchers should default to LSM while retaining snapshot rollback mode.
 
-**Blocker:** `modules/bean-index.nix` is not present in this repository. Apply this work in the
-deployment repo that owns the module. Local deployment docs point to `zw3rk/infra` as the place to
-update the existing `bean-index.nix` module; this checkout only contains the application and bundle
-machinery.
+**Status:** Complete in external repository `/Users/angerman/Projects/zw3rk/infra`.
+
+Commits:
+
+- `b959471 feat(bean-index): default services to lsm backend`
+- `bd12677 test(bean-index): check generated backend commands`
+
+The main repository report is
+[`../reports/2026-06-26-bean-index-lsm-infra.md`](../reports/2026-06-26-bean-index-lsm-infra.md).
 
 **Target Defaults:**
 
@@ -261,20 +281,123 @@ bean-index \
 
 **Implementation Steps:**
 
-1. Build preview LSM generation.
-2. Start LSM runtime on alternate local ports.
-3. Start or keep snapshot runtime on existing comparison ports.
-4. Capture route outputs from both runtimes.
-5. Compare:
-   - response status
-   - JSON shape
-   - selected counts where expected to match
-   - tip monotonicity
-   - DEX route availability
-6. Restart LSM runtime and repeat smoke checks.
-7. Exercise live follow for at least one block.
-8. Switch preview public service to LSM.
-9. Keep snapshot service/data intact until restart/live-follow/rollback checks pass after cutover.
+1. Confirm the preview ImmutableDB exists:
+
+   ```sh
+   test -d /srv/bean-index/fg/preview-fg.db
+   ```
+
+2. Build and publish a preview LSM generation through the operator service:
+
+   ```sh
+   sudo systemctl start bean-index-lsm-build-preview
+   readlink -f /srv/bean-index/lsm/preview/current
+   ```
+
+3. Record generation evidence:
+
+   ```sh
+   gen="$(readlink -f /srv/bean-index/lsm/preview/current)"
+   find "$gen" -maxdepth 2 -type f | sort
+   find "$gen/projections" -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum
+   sed -n '1,220p' "$gen/manifest.properties"
+   ```
+
+4. Start the LSM runtime on alternate local ports. Use ports that do not overlap the public preview
+   service:
+
+   ```sh
+   cd /home/angerman/cardano-bean
+   bundle="$(find dist -maxdepth 1 -type d -name 'cardano-bean-index-*' | sort | tail -1)"
+   export BEAN_JAVA_OPTS="-Xmx8g"
+   bash "$bundle/bin/bean-index" \
+     --backend=lsm \
+     --lsm-dir=/srv/bean-index/lsm/preview/current \
+     --immutabledb=/srv/bean-index/fg/preview-fg.db \
+     --network=preview \
+     --relay-host=preview-node.play.dev.cardano.org \
+     --relay-port=3001 \
+     --relay-magic=2 \
+     --kupo-port=1542 \
+     --ogmios-port=1537 \
+     --ogmios-ws-port=1538 \
+     --utxorpc-port=50151 \
+     --rich-port=1543
+   ```
+
+5. Start or keep a snapshot comparison runtime. If the deployed preview service is still snapshot
+   mode, record its current environment and use that as the comparison. Otherwise start a manual
+   snapshot runtime on another alternate port set:
+
+   ```sh
+   snap_root=/home/angerman/cardano-bean/db/preview/db/ledger
+   snap="$(for d in "$snap_root"/*/; do [ -f "$d/state" ] && echo "$d"; done \
+     | awk -F/ '{print $(NF-1), $0}' | sort -n | tail -1 | cut -d' ' -f2-)"
+   bash "$bundle/bin/bean-index" \
+     --backend=snapshot \
+     --snapshot="${snap%/}" \
+     --network=preview \
+     --relay-host=preview-node.play.dev.cardano.org \
+     --relay-port=3001 \
+     --relay-magic=2 \
+     --kupo-port=1642 \
+     --ogmios-port=1637 \
+     --ogmios-ws-port=1638 \
+     --utxorpc-port=50161 \
+     --rich-port=1643
+   ```
+
+6. Capture LSM direct-port smoke output:
+
+   ```sh
+   mkdir -p lsm-smoke-preview
+   curl -fsS http://127.0.0.1:1542/health | tee lsm-smoke-preview/kupo-health.json
+   curl -fsS http://127.0.0.1:1542/matches | tee lsm-smoke-preview/kupo-matches.json
+   curl -fsS 'http://127.0.0.1:1543/cnt/tokens?limit=0' | tee lsm-smoke-preview/rich-cnt-tokens.json
+   curl -fsS http://127.0.0.1:1543/dex/pools | tee lsm-smoke-preview/rich-dex-pools.json
+   curl -fsS -H 'Content-Type: application/json' \
+     -d '{}' \
+     http://127.0.0.1:50151/utxorpc.v1alpha.sync.SyncService/ReadTip \
+     | tee lsm-smoke-preview/utxorpc-readtip.json
+   curl -fsS -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","method":"queryNetwork/tip","id":1}' \
+     http://127.0.0.1:1537/ \
+     | tee lsm-smoke-preview/ogmios-tip.json
+   ```
+
+   Note: public Caddy routes use `/rich/cnt/tokens` and `/rich/dex/pools`; direct Rich server ports
+   use `/cnt/tokens` and `/dex/pools`.
+
+7. Capture the same status/body files from the snapshot comparison runtime.
+
+8. Compare:
+
+   - HTTP response status for every checked route.
+   - JSON top-level shape for every checked route.
+   - Selected counts where snapshot and LSM are expected to match.
+   - LSM served tip is at or newer than the LSM manifest tip.
+   - DEX route is available and returns a list or explicit empty result, not 404.
+
+9. Restart the LSM runtime and repeat the direct-port smoke checks. Confirm the runtime reuses the
+   same `readlink -f /srv/bean-index/lsm/preview/current` and manifest hash.
+
+10. Exercise live follow for at least one block:
+
+    - Record Ogmios or UtxoRPC tip before waiting.
+    - Wait for a followed preview block.
+    - Record tip again and confirm slot advancement.
+    - Fetch or read the followed block through the volatile block store surface when available.
+
+11. Exercise rollback inside the live window when a safe synthetic or observed rollback path is
+    available. Record before/after output proving overlay and projection state return to the
+    pre-rollback values.
+
+12. Switch preview public service to LSM using the deployment module default. Do not remove snapshot
+    data.
+
+13. Repeat restart, live-follow, and rollback-window checks after public cutover.
+
+14. Record the complete evidence bundle in a new report under `lode/reports/`.
 
 **Acceptance Criteria:**
 
@@ -284,13 +407,18 @@ bean-index \
 
 ## Suggested Commit Sequence
 
+Completed:
+
 1. `feat(bean-index): persist lsm projection snapshots`
 2. `test(bean-index): validate lsm projection bundle compatibility`
 3. `refactor(bean-index): extract block projector mutations`
 4. `test(bean-index): pin projector parity across backends`
 5. `feat(bean-index): add rocksdb backend`
 6. `ops(bean-index): default deployment module to lsm`
-7. `docs(bean-index): record preview lsm smoke results`
+
+Remaining:
+
+1. `docs(bean-index): record preview lsm smoke results`
 
 ## Verification Checklist
 
@@ -305,8 +433,11 @@ nix develop -c make docs-check
 Run before preview cutover:
 
 ```sh
-curl -fsS http://127.0.0.1:<rich-port>/health
+curl -fsS http://127.0.0.1:<kupo-port>/health
 curl -fsS http://127.0.0.1:<kupo-port>/matches
-curl -fsS 'http://127.0.0.1:<rich-port>/rich/cnt/tokens?limit=0'
-curl -fsS http://127.0.0.1:<rich-port>/rich/dex/pools
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"queryNetwork/tip","id":1}' \
+  http://127.0.0.1:<ogmios-port>/
+curl -fsS 'http://127.0.0.1:<rich-port>/cnt/tokens?limit=0'
+curl -fsS http://127.0.0.1:<rich-port>/dex/pools
 ```
