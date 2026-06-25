@@ -17,7 +17,11 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
@@ -25,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -59,12 +64,16 @@ import java.util.Map;
  *       too, but it does not break the enforce-safety property.
  * </ul>
  *
- * <p><b>Cost model.</b> Incr 1 seeds the deployed <b>V3</b> cost model <em>statically</em> from a
- * Conway snapshot's {@link ProtocolParams} (the A6/preprod windowed approach, which reached 0
- * divergences) — passed straight into {@link Phase2Validator#evaluateScripts}. A {@code
- * cost_models}-change governance action inside the replayed span is the only thing the static seed
- * misses; that would surface here as a divergence (a finding), and tracking {@code cost_models} via
- * the governance enactor across boundaries is the Incr 2/3 refinement.
+ * <p><b>Cost model (per epoch — ADR-0027 Incr 2.5).</b> Conway's {@code cost_models} evolved across
+ * the era (PV9→PV10→PV11 + governance {@code ParameterChange} actions), so a single static model
+ * mis-budgets script txs at earlier epochs (safe-direction divergences). When a {@link
+ * Phase2CostModelTracker} is wired, the soak phase-2-evaluates each block against the cost model
+ * <b>active at that block's epoch</b>: the tracker folds the same governance state machine the live
+ * follow uses (seeded self-contained from the genesis files, the V3 model from {@code
+ * conway-genesis.json} / a snapshot) across the replay's blocks, and exposes the enacted {@link
+ * ProtocolParams} per epoch. Absent a tracker (the unit fixture, or {@code --phase2} without
+ * genesis files) the soak falls back to a single static model — the Incr 1/G2 behavior, which a
+ * {@code cost_models}-change inside the span surfaces as a safe-direction divergence.
  *
  * <p><b>SlotTime.</b> The network {@link SlotTime} (the {@code 8b228174} validRange→POSIX fix) is
  * passed to the validator so the {@code ScriptContext} validity interval is built in POSIX time —
@@ -90,8 +99,41 @@ public final class Phase2GenesisSoak {
   /** Conway's arm in the {@code cardanoBlock} union (= 7). */
   private static final int CONWAY_ARM = Era.CONWAY.blockArm();
 
-  /** The deployed V3 cost-model pparams seeded statically from a Conway snapshot. */
+  /**
+   * The per-epoch cost-model source for the soak (ADR-0027 Incr 2.5): the {@link ProtocolParams} —
+   * including the {@code cost_models} — to phase-2-evaluate a Conway block at {@code slot} against.
+   * Implemented in production by {@link Phase2CostModelTracker} (which folds the live-follow
+   * governance state machine from genesis and re-parses the enacted pparams per epoch); a
+   * regression supplies a deterministic implementation to assert the per-epoch selection.
+   */
+  @FunctionalInterface
+  public interface PerEpochCostModel {
+    /** The cost model active at the epoch the absolute {@code slot} falls in. */
+    ProtocolParams forSlot(long slot);
+  }
+
+  /**
+   * The static fallback cost-model pparams (the Incr 1/G2 behavior). Used when no {@link #perEpoch}
+   * source is wired (the unit fixture, or {@code --phase2} without genesis files), and when {@link
+   * #checkConwayBlock(ConwayBlockBody)} is driven without an epoch.
+   */
   private final ProtocolParams pparams;
+
+  /**
+   * The from-genesis governance fold that advances {@code cost_models} across Conway epoch
+   * boundaries (ADR-0027 Incr 2.5), or {@code null} for the static fallback. When wired, {@link
+   * #observeChunk} folds <em>every</em> segwit-era block into it (in chain order) so the recurring
+   * enactment has run by the time each Conway block is phase-2'd.
+   */
+  private final Phase2CostModelTracker tracker;
+
+  /**
+   * The per-epoch cost-model lookup the soak selects with (ADR-0027 Incr 2.5), or {@code null} for
+   * the static fallback. In production it is the {@link #tracker}'s {@link
+   * Phase2CostModelTracker#forSlot}; a regression injects a deterministic lookup to assert the
+   * per-epoch selection without driving a full from-genesis enactment.
+   */
+  private final PerEpochCostModel perEpoch;
 
   /** The network slot→POSIX conversion for the ScriptContext validity interval. */
   private final SlotTime slotTime;
@@ -117,12 +159,51 @@ public final class Phase2GenesisSoak {
   private long threw; // phase-2 evaluation threw (counted as a divergence to investigate)
 
   /**
-   * @param pparams the deployed V3 cost-model protocol parameters (from a Conway snapshot)
+   * The static-cost-model constructor (the Incr 1/G2 fallback + the unit fixture).
+   *
+   * @param pparams the static fallback cost-model protocol parameters (from a Conway snapshot)
    * @param slotTime the network slot→POSIX conversion, or {@code null} for the legacy raw-slot path
    * @param progressEvery print a running tally every N script-bearing Conway blocks (0 = silent)
    */
   public Phase2GenesisSoak(ProtocolParams pparams, SlotTime slotTime, int progressEvery) {
+    this(pparams, null, slotTime, progressEvery);
+  }
+
+  /**
+   * The per-epoch-cost-model constructor (ADR-0027 Incr 2.5): the soak folds every segwit block
+   * into {@code tracker} and phase-2-evaluates each Conway block against the cost model active at
+   * its epoch (the tracker's per-slot lookup). {@code pparams} stays the static fallback for any
+   * block whose epoch is unresolvable (and for {@link #checkConwayBlock(ConwayBlockBody)} without
+   * an epoch).
+   *
+   * @param pparams the static fallback cost-model protocol parameters (may be {@code null})
+   * @param tracker the per-epoch cost-model source, or {@code null} for the static fallback
+   * @param slotTime the network slot→POSIX conversion, or {@code null} for the legacy raw-slot path
+   * @param progressEvery print a running tally every N script-bearing Conway blocks (0 = silent)
+   */
+  public Phase2GenesisSoak(
+      ProtocolParams pparams,
+      Phase2CostModelTracker tracker,
+      SlotTime slotTime,
+      int progressEvery) {
+    this(pparams, tracker, tracker == null ? null : tracker::forSlot, slotTime, progressEvery);
+  }
+
+  /**
+   * The full constructor: the {@code tracker} drives the from-genesis governance fold (production),
+   * the {@code perEpoch} lookup selects the model per slot. A regression passes a {@code null}
+   * tracker (no fold) and a deterministic {@code perEpoch} to assert the per-epoch selection in
+   * isolation. Package-visible — production callers use the public constructors.
+   */
+  Phase2GenesisSoak(
+      ProtocolParams pparams,
+      Phase2CostModelTracker tracker,
+      PerEpochCostModel perEpoch,
+      SlotTime slotTime,
+      int progressEvery) {
     this.pparams = pparams;
+    this.tracker = tracker;
+    this.perEpoch = perEpoch;
     this.slotTime = slotTime;
     this.progressEvery = progressEvery;
   }
@@ -142,13 +223,28 @@ public final class Phase2GenesisSoak {
       if (arm < 2) {
         continue; // Byron — not script-bearing; its coin-only carry stays in GenesisReplayMain.
       }
+      // Per-epoch cost-model tracking (ADR-0027 Incr 2.5): fold the SAME governance/staking state
+      // machine the live follow uses across EVERY segwit-era block (Shelley onward), in chain
+      // order,
+      // so the recurring enactment advances cost_models at each Conway epoch boundary BEFORE the
+      // block at that boundary is phase-2'd. The block's slot drives both the gov-fold's point and
+      // the per-block epoch the soak selects a cost model for.
+      byte[] raw = slice.raw().toArray(ValueLayout.JAVA_BYTE);
+      long slot = -1;
+      if (tracker != null) {
+        LedgerPoint point = pointOf(arm, raw);
+        slot = point.slot();
+        tracker.applyBlock(point, raw);
+      }
       // All-era body decode: BlockView only populates bodySegments() for Conway, so the earlier
       // segwit eras (Shelley→Babbage) — which the from-genesis stream traverses — need the segments
       // read directly from the cardanoBlock. ConwayBlockBody.decode is era-agnostic given those
       // segments (preConway selects the lenient value domain for Shelley→Babbage).
       ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < CONWAY_ARM);
       if (arm == CONWAY_ARM) {
-        checkConwayBlock(body);
+        // Select the cost model active at this block's epoch (per-epoch lookup), else the static
+        // fallback (slot < 0 when no per-epoch source is wired).
+        checkConwayBlock(body, paramsForBlock(slot));
       } else {
         // Earlier segwit era (Shelley→Babbage): no phase-2 yet (Incr 3 backfill), but carry its
         // outputs so a later Conway script tx can resolve an input produced here.
@@ -158,12 +254,37 @@ public final class Phase2GenesisSoak {
   }
 
   /**
+   * The {@link ProtocolParams} (including the {@code cost_models}) to phase-2-evaluate a Conway
+   * block at {@code slot} against: the per-epoch source's model for the block's epoch when wired,
+   * else the static fallback {@link #pparams}. {@code slot < 0} (no per-epoch source) ⇒ the static
+   * fallback. Package-visible so a regression can assert the per-epoch selection.
+   */
+  ProtocolParams paramsForBlock(long slot) {
+    if (perEpoch == null || slot < 0) {
+      return pparams;
+    }
+    return perEpoch.forSlot(slot);
+  }
+
+  /**
+   * The block's {@link LedgerPoint}: slot from the era's header decode, hash = Blake2b-256(header)
+   * — mirrors {@link GenesisStakingReplayMain}. Babbage(6)/Conway(7) carry a Praos header; the
+   * earlier segwit eras a TPraos header.
+   */
+  private static LedgerPoint pointOf(int arm, byte[] raw) {
+    byte[] header = SegwitBlock.decode(raw).header();
+    long slot =
+        arm >= 6 ? BlockHeader.decodeConway(header).slot() : TPraosHeader.decode(header).slot();
+    return new LedgerPoint(slot, Blake2b.hash256(header));
+  }
+
+  /**
    * The all-era segwit body segments {@code [bodies, witnessSets, aux, invalid?]} — the {@code
    * cardanoBlock} block-array items after the header. {@link
-   * com.zw3rk.bean.network.protocols.blockfetch.BlockView#bodySegments()} only populates these
-   * for Conway (it is the current-era block-fetch view); reading them directly here works for every
-   * segwit era (Shelley→Conway). Mirrors {@link MultiEraReplay}'s decode. {@code block} must be a
-   * segwit block (arm ≥ 2).
+   * com.zw3rk.bean.network.protocols.blockfetch.BlockView#bodySegments()} only populates
+   * these for Conway (it is the current-era block-fetch view); reading them directly here works for
+   * every segwit era (Shelley→Conway). Mirrors {@link MultiEraReplay}'s decode. {@code block} must
+   * be a segwit block (arm ≥ 2).
    */
   private static List<byte[]> bodySegments(MemorySegment block) {
     CborReader r = new CborReader(block);
@@ -181,11 +302,33 @@ public final class Phase2GenesisSoak {
   }
 
   /**
-   * Phase-2 cross-check + UTxO carry for one Conway block. Package-private so a test can drive the
-   * hook on a constructed {@link ConwayBlockBody} (the production CBOR-decode path is exercised by
-   * {@link #observeChunk}). Increments {@link #conwayBlocks} as {@code observeChunk} would.
+   * Phase-2 cross-check + UTxO carry for one Conway block, against the static fallback cost model.
+   * Package-private so a test can drive the hook on a constructed {@link ConwayBlockBody} (the
+   * production CBOR-decode path is exercised by {@link #observeChunk}). Increments {@link
+   * #conwayBlocks} as {@code observeChunk} would.
    */
   void checkConwayBlock(ConwayBlockBody body) {
+    checkConwayBlock(body, pparams);
+  }
+
+  /**
+   * Phase-2 cross-check for one Conway block at absolute {@code slot}, selecting the cost model
+   * <em>exactly as</em> {@link #observeChunk} does — {@link #paramsForBlock}(slot). Package-visible
+   * so a regression can assert the per-epoch selection (a block in the pre-boundary epoch is
+   * evaluated against the old cost model, one in the post-boundary epoch against the new one) on
+   * constructed fixtures, without driving a full from-genesis enactment.
+   */
+  void checkConwayBlockAtSlot(ConwayBlockBody body, long slot) {
+    checkConwayBlock(body, paramsForBlock(slot));
+  }
+
+  /**
+   * Phase-2 cross-check + UTxO carry for one Conway block, against {@code epochParams} — the cost
+   * model active at the block's epoch (ADR-0027 Incr 2.5). {@link #observeChunk} passes the
+   * per-epoch model from the {@link Phase2CostModelTracker}; the no-arg overload passes the static
+   * fallback. Package-private so a regression can assert the per-epoch selection.
+   */
+  void checkConwayBlock(ConwayBlockBody body, ProtocolParams epochParams) {
     conwayBlocks++;
     // Evolve a working view across the block so an intra-block Plutus spend resolves (the same move
     // as BlockValidator.phase2Divergences). OverlayUtxoMap overlays the carried map without
@@ -197,7 +340,7 @@ public final class Phase2GenesisSoak {
       if (bt.witnessSet().hasPlutus()) {
         conwayScriptTxs++;
         redeemersEvaluated += bt.witnessSet().redeemers().size();
-        evaluate(bt, working);
+        evaluate(bt, working, epochParams);
         if (progressEvery > 0 && conwayScriptTxs % progressEvery == 0 && !printed) {
           printTally();
           printed = true;
@@ -221,15 +364,18 @@ public final class Phase2GenesisSoak {
   }
 
   /**
-   * Evaluate one script-bearing tx's phase-2 through the production {@link Phase2Validator} and
-   * classify the verdict vs the chain's {@code is_valid} flag.
+   * Evaluate one script-bearing tx's phase-2 through the production {@link Phase2Validator} against
+   * {@code epochParams} (the cost model active at the block's epoch) and classify the verdict vs
+   * the chain's {@code is_valid} flag.
    */
   private void evaluate(
-      ConwayBlockBody.BlockTransaction bt, Map<Transaction.Input, UtxoEntry> working) {
+      ConwayBlockBody.BlockTransaction bt,
+      Map<Transaction.Input, UtxoEntry> working,
+      ProtocolParams epochParams) {
     String id = HEX.formatHex(bt.tx().txId());
     try {
       Phase2Validator.Result r =
-          Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), pparams, working, slotTime);
+          Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), epochParams, working, slotTime);
       if (r.valid() == bt.valid()) {
         matched++;
         return;

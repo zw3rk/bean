@@ -74,6 +74,10 @@ public final class GenesisReplayMain {
     boolean phase2 = false;
     Path conwaySnapshot = null;
     String network = null;
+    Path shelleyGenesis = null;
+    Path alonzoGenesis = null;
+    Path conwayGenesis = null;
+    long conwayProtocolMajor = 10; // deployed-Conway PV at the Conway boundary (override per net)
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[++i]);
@@ -85,6 +89,10 @@ public final class GenesisReplayMain {
         case "--phase2" -> phase2 = true;
         case "--conway-snapshot" -> conwaySnapshot = Path.of(args[++i]);
         case "--network" -> network = args[++i];
+        case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
+        case "--alonzo-genesis" -> alonzoGenesis = Path.of(args[++i]);
+        case "--conway-genesis" -> conwayGenesis = Path.of(args[++i]);
+        case "--conway-pv" -> conwayProtocolMajor = Long.parseLong(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -92,12 +100,20 @@ public final class GenesisReplayMain {
       System.err.println(
           "usage: GenesisReplayMain --immutable <dir> --byron-genesis <file>"
               + " [--chunks N] [--key-deposit n] [--progress N]"
-              + " [--phase2 --conway-snapshot <dir> --network <net>]");
+              + " [--phase2 --network <net>"
+              + " (--shelley-genesis <f> --alonzo-genesis <f> --conway-genesis <f> [--conway-pv N]"
+              + " | --conway-snapshot <dir>)]");
       System.exit(2);
       return;
     }
-    if (phase2 && conwaySnapshot == null) {
-      System.err.println("--phase2 requires --conway-snapshot <dir> (seeds the V3 cost model)");
+    // --phase2 needs a V3 cost-model source: either the per-epoch tracker's genesis files (the Incr
+    // 2.5 self-contained path, --shelley/alonzo/conway-genesis) OR a static --conway-snapshot. The
+    // tracker may ALSO take --conway-snapshot as the cost-model base override (snapshot wins).
+    boolean perEpoch = shelleyGenesis != null && alonzoGenesis != null && conwayGenesis != null;
+    if (phase2 && !perEpoch && conwaySnapshot == null) {
+      System.err.println(
+          "--phase2 requires either the genesis files (--shelley-genesis --alonzo-genesis"
+              + " --conway-genesis, per-epoch cost models) or --conway-snapshot (static)");
       System.exit(2);
       return;
     }
@@ -142,19 +158,47 @@ public final class GenesisReplayMain {
         genesis.protocolMagic(),
         maxChunks == Integer.MAX_VALUE ? "all chunks" : maxChunks + " chunks");
 
-    // ADR-0027 Incr 1 — the optional from-genesis phase-2 cross-check. Seed the deployed V3 cost
-    // model STATICALLY from the Conway snapshot's pparams (the A6/preprod windowed approach), and
-    // the network SlotTime so the ScriptContext validity interval is built in POSIX time (the
-    // 8b228174 fix). The soak observes each chunk's Conway blocks AFTER the coin-only fold applies.
+    // ADR-0027 Incr 1/2.5 — the optional from-genesis phase-2 cross-check + the network SlotTime so
+    // the ScriptContext validity interval is built in POSIX time (the 8b228174 fix). The soak
+    // observes each chunk's Conway blocks AFTER the coin-only fold applies.
     Phase2GenesisSoak phase2Soak = null;
     if (phase2) {
-      ProtocolParams v3Pparams =
-          SnapshotLoader.loadProtocolParams(Files.readAllBytes(conwaySnapshot.resolve("state")));
       SlotTime slotTime = network != null ? SlotTime.forNetwork(network) : null;
-      phase2Soak = new Phase2GenesisSoak(v3Pparams, slotTime, 200);
-      System.out.printf(
-          "[phase2] enabled — V3 cost model from %s, SlotTime=%s%n",
-          conwaySnapshot, network != null ? network : "raw-slot (no --network)");
+      // A static fallback cost model from the snapshot, when one is supplied — also serves as the
+      // tracker's cost-model base override.
+      byte[] snapshotState =
+          conwaySnapshot != null ? Files.readAllBytes(conwaySnapshot.resolve("state")) : null;
+      byte[] snapshotPParams =
+          snapshotState != null ? SnapshotLoader.rawProtocolParams(snapshotState) : null;
+      ProtocolParams staticFallback =
+          snapshotState != null ? SnapshotLoader.loadProtocolParams(snapshotState) : null;
+      if (perEpoch) {
+        // ADR-0027 Incr 2.5 — per-epoch cost models: fold the live-follow governance state machine
+        // from genesis so each block is phase-2'd against the cost model active at its epoch
+        // (PV9→10→11 + governance cost_models ParameterChange). The V3 base is the snapshot's
+        // pparams (when given) else conway-genesis' plutusV3CostModel.
+        Phase2CostModelTracker tracker =
+            Phase2CostModelTracker.fromGenesis(
+                Files.readString(shelleyGenesis),
+                Files.readString(byronGenesis),
+                Files.readString(alonzoGenesis),
+                Files.readString(conwayGenesis),
+                network,
+                conwayProtocolMajor,
+                snapshotPParams);
+        phase2Soak = new Phase2GenesisSoak(staticFallback, tracker, slotTime, 200);
+        System.out.printf(
+            "[phase2] enabled — PER-EPOCH cost models (gov-tracked from genesis, V3 base from %s),"
+                + " SlotTime=%s%n",
+            snapshotPParams != null ? "snapshot" : "conway-genesis plutusV3CostModel",
+            network != null ? network : "raw-slot (no --network)");
+      } else {
+        // Static V3 cost model from the snapshot (the A6/preprod windowed approach, Incr 1/G2).
+        phase2Soak = new Phase2GenesisSoak(staticFallback, slotTime, 200);
+        System.out.printf(
+            "[phase2] enabled — STATIC V3 cost model from %s, SlotTime=%s%n",
+            conwaySnapshot, network != null ? network : "raw-slot (no --network)");
+      }
     }
 
     long start = System.nanoTime();
