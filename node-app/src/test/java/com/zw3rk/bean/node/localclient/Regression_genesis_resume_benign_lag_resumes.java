@@ -241,18 +241,26 @@ final class Regression_genesis_resume_benign_lag_resumes {
   }
 
   /**
-   * A checkpoint AHEAD of the chain-store tip with no on-chain block (the store does not hold it)
-   * is also a genuine divergence and resets — the overlay-ahead case here is the residual one #74's
-   * realign did not reconcile (e.g. the store was wiped while the overlay raced ahead).
+   * A checkpoint AHEAD of a NON-EMPTY chain-store tip on the same chain (#84): the benign
+   * volatile-lost restart — #83's periodic persist checkpointed the overlay at its live tip, then a
+   * non-clean restart dropped the chain store's &lt;k blocks so its durable tip now lags the
+   * checkpoint. This must REALIGN the overlay down to the tip and re-follow the gap forward, NOT
+   * reset to genesis (which on {@code leios-m8} HEAD forced a full from-genesis rebuild on every
+   * restart). The residual ahead-over-an-EMPTY-store case still resets (see {@link
+   * Regression_genesis_resume_ahead_realigns#aheadCheckpointOverEmptyStoreStillResets}).
    */
   @Test
-  void aheadCheckpointNotOnChainResetsToGenesis() {
+  void aheadCheckpointOnTheSameChainRealignsToTip() {
     LedgerPoint overlayAhead = new LedgerPoint(5_000L, new byte[] {0x13, (byte) 0x88});
     LedgerPoint chainStoreTip = new LedgerPoint(1_000L, new byte[] {0x03, (byte) 0xE8});
-    Predicate<LedgerPoint> onChain = p -> p.equals(chainStoreTip); // ahead point absent from store
-    assertTrue(
+    Predicate<LedgerPoint> onChain = p -> p.equals(chainStoreTip); // store holds the tip, not ahead
+    assertEquals(
+        GenesisOverlayResume.Action.REALIGN_TO_TIP,
+        GenesisOverlayResume.decide(Optional.of(overlayAhead), Optional.of(chainStoreTip), onChain),
+        "a checkpoint ahead of a non-empty tip on the same chain → realign to the tip, not reset");
+    assertFalse(
         GenesisOverlayResume.mustResetToGenesis(
             Optional.of(overlayAhead), Optional.of(chainStoreTip), onChain),
-        "a checkpoint ahead of the tip and not on-chain → genuine divergence → reset");
+        "an ahead-on-the-same-chain checkpoint realigns, so it does not reset to genesis");
   }
 }
