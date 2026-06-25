@@ -12,6 +12,7 @@ External repository: `/Users/angerman/Projects/zw3rk/infra`
 Commit:
 
 - `b959471 feat(bean-index): default services to lsm backend`
+- `bd12677 test(bean-index): check generated backend commands`
 
 ## Summary
 
@@ -32,6 +33,11 @@ The service command now emits backend-specific flags:
 
 - LSM mode: `--backend="$BEAN_BACKEND" --lsm-dir="$BEAN_LSM_DIR" --immutabledb="$BEAN_IMMUTABLEDB"`
 - Snapshot mode: `--backend=snapshot --snapshot=<latest snapshot under BEAN_SNAPSHOT_DIR>`
+
+Added operator-started build services named `bean-index-lsm-build-<net>`. Each service builds a
+new LSM generation under `/srv/bean-index/lsm/<net>/generations/<timestamp>` from the configured
+ImmutableDB, then atomically publishes it by moving a prepared `.current.next` symlink into
+`/srv/bean-index/lsm/<net>/current`.
 
 ## Snapshot Rollback
 
@@ -69,3 +75,17 @@ nix eval --impure --json --expr 'let flake = builtins.getFlake "path:/Users/ange
 Verified the development-only missing-projection bypass assertion rejects
 `services.bean-index.allowMissingProjections = true` unless
 `services.bean-index.developmentAllowMissingProjections = true`.
+
+Built generated-command checks:
+
+```bash
+nix build .#checks.x86_64-linux.bean-index-generated-command-lsm --no-link -L
+nix build .#checks.x86_64-linux.bean-index-generated-command-snapshot --no-link -L
+```
+
+Evaluated preview build-service wiring:
+
+- `ExecStart=/nix/store/...-bean-index-lsm-build/bin/bean-index-lsm-build`
+- `Type=oneshot`
+- `BEAN_LSM_ROOT=/srv/bean-index/lsm`
+- `BEAN_IMMUTABLEDB=/srv/bean-index/fg/preview-fg.db`

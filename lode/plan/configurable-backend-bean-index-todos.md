@@ -221,14 +221,14 @@ Compatibility and safety:
 - [x] Add service pre-start validation for snapshot dir in snapshot mode.
 - [x] Add service pre-start validation for ImmutableDB when configured.
 - [x] Reject `--allow-missing-projections` unless an explicit development flag is set.
-- [ ] Ensure build jobs publish LSM generations through atomic `current` symlink update.
+- [x] Ensure build jobs publish LSM generations through atomic `current` symlink update.
 
 Docs and module tests:
 
 - [x] Document snapshot rollback procedure.
 - [x] Add Nix eval checks for preview, preprod, and mainnet.
-- [ ] Add generated-command test for LSM mode.
-- [ ] Add generated-command test for snapshot rollback mode.
+- [x] Add generated-command test for LSM mode.
+- [x] Add generated-command test for snapshot rollback mode.
 
 Deployment verification:
 
