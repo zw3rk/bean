@@ -645,6 +645,68 @@ public final class FullNodeMain {
                             result.divergences().size(),
                             top);
                       }
+                      // #166: when a credential is watched, diff its incremental-tracked outRefs
+                      // against the off-heap UTxO's. off-heap-only = a missing produce (σ under);
+                      // incremental-only = a stale/extra consume (σ over). Names the exact output.
+                      String watch = System.getProperty("cardano.bean.stake.watchcred", "");
+                      if (!watch.isEmpty()) {
+                        java.util.Map<String, Long> off = new java.util.HashMap<>();
+                        utxoForCheck.forEachLiveOutput(
+                            (in, addr, coin) -> {
+                              var c =
+                                  com.zw3rk.bean.ledger.conway.Addresses.stakeCredentialOf(
+                                      addr);
+                              if (c != null
+                                  && java.util.HexFormat.of().formatHex(c.hash()).equals(watch)) {
+                                off.put(
+                                    java.util.HexFormat.of().formatHex(in.txId())
+                                        + "#"
+                                        + in.index(),
+                                    coin);
+                              }
+                            });
+                        java.util.Map<String, Long> inc = new java.util.HashMap<>();
+                        lstForCheck
+                            .incrementalStakeIndex()
+                            .forEach(
+                                (in, ref) -> {
+                                  if (java.util.HexFormat.of()
+                                      .formatHex(ref.credential().hash())
+                                      .equals(watch)) {
+                                    inc.put(
+                                        java.util.HexFormat.of().formatHex(in.txId())
+                                            + "#"
+                                            + in.index(),
+                                        ref.coin());
+                                  }
+                                });
+                        var missing =
+                            off.entrySet().stream()
+                                .filter(e -> !inc.containsKey(e.getKey()))
+                                .toList();
+                        var extra =
+                            inc.entrySet().stream()
+                                .filter(e -> !off.containsKey(e.getKey()))
+                                .toList();
+                        System.out.printf(
+                            "[outref-diff] epoch %d cred %s: offheap=%d incr=%d MISSING=%d"
+                                + " EXTRA=%d%n",
+                            epoch, watch, off.size(), inc.size(), missing.size(), extra.size());
+                        missing.stream()
+                            .limit(12)
+                            .forEach(
+                                e ->
+                                    System.out.printf(
+                                        "[outref-diff]   MISSING %s coin=%d%n",
+                                        e.getKey(), e.getValue()));
+                        extra.stream()
+                            .limit(12)
+                            .forEach(
+                                e ->
+                                    System.out.printf(
+                                        "[outref-diff]   EXTRA %s coin=%d%n",
+                                        e.getKey(), e.getValue()));
+                      }
                     } catch (InterruptedException e) {
                       Thread.currentThread().interrupt();
                     } catch (RuntimeException e) {

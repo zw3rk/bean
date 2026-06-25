@@ -252,6 +252,18 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   }
 
   /**
+   * #166 diagnostic: a consistent snapshot of the incremental stake's per-output index ({@code
+   * outRef → (credential, coin)}), for the outRef-level σ-consistency probe (diff vs the off-heap
+   * UTxO's outRefs to name the exact missing-produce / extra-consume). Defensive copy under the
+   * monitor.
+   */
+  public synchronized java.util.Map<
+          Transaction.Input, com.zw3rk.bean.ledger.conway.IncrementalStake.StakeRef>
+      incrementalStakeIndex() {
+    return new java.util.HashMap<>(ledgerState.incrementalStakeIndex());
+  }
+
+  /**
    * #149 data-flow frontier: the highest epoch whose leadership σ is settled + immutable.
    *
    * <p>{@code poolDistributionForEpoch} serves the {@code set} for {@code current} and the {@code

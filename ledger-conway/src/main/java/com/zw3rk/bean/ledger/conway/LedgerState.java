@@ -465,6 +465,14 @@ public final class LedgerState {
   }
 
   /**
+   * #166 diagnostic: a read-only view of the incremental stake's per-output index ({@code outRef →
+   * (credential, coin)}), for the outRef-level σ-consistency probe.
+   */
+  public Map<Transaction.Input, IncrementalStake.StakeRef> incrementalStakeIndex() {
+    return stake.indexView();
+  }
+
+  /**
    * A staking credential's frozen active stake (UTxO coin + reward balance) from the {@code set}
    * snapshot — the per-epoch distribution governance ratification weights DRep/SPO votes by (the
    * same {@code set} snapshot {@link #poolDistributionForEpoch} aggregates for the SPO side). Using

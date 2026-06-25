@@ -139,6 +139,32 @@ false-reject — which, under the per-header leadership check, escalates to a ne
 wedge (#149). The [σ-settled frontier](../consensus/leadership-settled-frontier.md) bounds *when*
 leadership is asserted but is **orthogonal**: it does not fix the under-count itself.
 
+## Update — live re-fold (2026-06-25): the drift is **systematic**, not one credential
+
+A live re-fold on darwin-2 (a separate `--snapshot dl1333` follower, capped heap, `stake-watch`
++ `-Dcardano.bean.stake.check=true` + `-Dcardano.bean.header.diag=true`) reproduced the
+4411744 false-reject **exactly** (bean σ numerator `11,186,900,733,243` vs canonical
+`11,286,901,004,536`) — and revealed the bug is **broader than this RCA first scoped**:
+
+- **The original credential `104b7df2…` now folds correctly.** Its `stake-watch` produce/consume
+  trace is arithmetically self-consistent and reaches the right value — the σ commits since this
+  RCA (#159 `StakeConsistencyCheck`, #160 withdrawals) fixed *it*. Yet 4411744 still rejects.
+- **`StakeConsistencyCheck` exposes a systematic under-count:** the incremental per-credential UTxO
+  stake is **below** the off-heap UTxO by `netDelta = -10,549,810,059,344` (~-10.5M ADA) across
+  **75 credentials** at epoch 1337, and it **grows each epoch** (1334: -4.4M / 38 creds → 1337:
+  -10.5M / 75). All deltas are negative (under-count). Top diverger `key:e74663eb… Δ=-4.08M`.
+- So pool1397kpa7's ~100k shortfall is **one pool caught by a far broader incremental-vs-off-heap
+  fold asymmetry** — the single-credential framing above is the symptom, not the whole bug.
+
+**Ruled out** (against the code + the re-fold): mass tx-decode-skips (only 2 in the whole re-fold);
+reference inputs (both fold paths consume `inputs()` only — `reference_inputs` decode separately);
+a coin-codec difference (`tx.outputs()` and the off-heap's `decodeTxOutEntry` both route through the
+same `ConwayOutputCodec.decodeOutput`/`decodeValue`). The incremental (`LedgerState.applyTransaction`
+→ `IncrementalStake`) and the off-heap (`SnapshotUtxoLsm`, the `StakeConsistencyCheck` reference) are
+*code-identical* in the relevant logic yet diverge — so it is a subtle fold/seed asymmetry. The
+next step is an **outRef-level diff** (the incremental's tracked outRefs per credential vs the
+off-heap's) to name the exact missing-produce / extra-consume, then the minimal fix.
+
 ## Fix (in progress — #166) + validation (#168)
 
 - **Pin the mechanism:** the exact epoch-1335 ~100k tx and the produce/consume/undo path in

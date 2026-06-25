@@ -102,6 +102,15 @@ public final class IncrementalStake {
     return Collections.unmodifiableMap(byCredential);
   }
 
+  /**
+   * A read-only view of the per-output stake index ({@code outRef → (credential, coin)}). #166
+   * diagnostic: lets a consistency probe diff the incremental's tracked outRefs for a credential
+   * against the off-heap UTxO's, naming the exact missing-produce / extra-consume.
+   */
+  public Map<Transaction.Input, StakeRef> indexView() {
+    return Collections.unmodifiableMap(index);
+  }
+
   /** The number of distinct staking credentials currently controlling UTxO stake. */
   public int credentialCount() {
     return byCredential.size();
