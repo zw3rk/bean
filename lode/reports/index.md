@@ -14,3 +14,5 @@ title: "reports/ index"
 - [HE-C5 — windowed phase-2 is_valid differential (A6)](2026-06-24-hec5-windowed-phase2-differential.md)
 - [HE-D6 reject-side differential — live result](2026-06-24-hed6-reject-differential-live.md)
 - [Phase-2 finish (HE-C4/C5/C6) — what was provable offline, what is the live residue](2026-06-24-phase2-finish-offline-oracles.md)
+- [Session report — sentry OOM fix, mempool diagnosis, CNT/DEX analytics built+integrated](2026-06-25-session-report.md)
+- [CNT/DEX analytics hand-off — done / operator-gated deploy / external-gated mempool](2026-06-25-cnt-dex-handoff.md)
