@@ -266,6 +266,17 @@ bean-index \
 - Deployment module or equivalent manual service command available.
 - Snapshot backend still available for comparison.
 
+Operator harness:
+
+- [`../../scripts/bean-index-preview-smoke.sh`](../../scripts/bean-index-preview-smoke.sh) captures
+  generation evidence, direct-port smoke outputs, snapshot comparison evidence, restart evidence,
+  live-follow tip advancement, rollback evidence templates, and generated public-route Caddy smoke
+  commands.
+- Regression coverage:
+  [`../../scripts/test/bean-index-preview-smoke-test.sh`](../../scripts/test/bean-index-preview-smoke-test.sh)
+  checks that generated public smoke commands use the Caddy-prefixed `/rich`, `/utxorpc`, and
+  `/ogmios` routes rather than direct backend paths.
+
 **Smoke Matrix:**
 
 | Surface | Check |

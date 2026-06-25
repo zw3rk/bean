@@ -232,6 +232,7 @@ Docs and module tests:
 
 Deployment verification:
 
+- [x] Add an operator smoke harness for preview LSM generation, side-by-side runtime capture, route checks, restart evidence, and public-route cutover checks.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 
