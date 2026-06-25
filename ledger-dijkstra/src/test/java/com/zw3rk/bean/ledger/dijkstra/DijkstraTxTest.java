@@ -618,6 +618,42 @@ final class DijkstraTxTest {
   }
 
   @Test
+  void decodesRequiredTopLevelGuardsTyped() {
+    // required_top_level_guards = {+ credential => plutus_data/nil} (sub_transaction_body key 24).
+    // The typed view exposes each credential and its datum (Optional, empty for nil), and surfaces
+    // the SubMalformedGuardDatums offenders (a key-hash credential with a non-nil datum).
+    byte[] keyHashCred = filled(28, 0x24); // [0, addr_keyhash] — key-hash credential
+    byte[] scriptCred = filled(28, 0x42); // [1, script_hash] — script credential
+    // a sub_transaction_body {0: inputs, 1: outputs, 24: required_top_level_guards}
+    byte[] subBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(1)
+            .writeArrayHeader(0) // outputs
+            .writeUInt(24) // required_top_level_guards
+            .writeMapHeader(2)
+            .writeArrayHeader(2) // credential = [0, key-hash] -> nil datum (well-formed)
+            .writeUInt(0)
+            .writeBytes(keyHashCred)
+            .writeNull()
+            .writeArrayHeader(2) // credential = [1, script-hash] -> a datum (deferred: native/Plutus)
+            .writeUInt(1)
+            .writeBytes(scriptCred)
+            .writeUInt(7) // plutus_data placeholder (a big_int)
+            .toByteArray();
+    DijkstraTransaction body = DijkstraTx.decodeBody(subBody, true);
+    assertTrue(body.requiredTopLevelGuardsDecoded().isPresent());
+    RequiredTopLevelGuards g = body.requiredTopLevelGuardsDecoded().get();
+    assertEquals(2, g.entries().size());
+    assertTrue(g.entries().get(0).datum().isEmpty(), "key-hash entry carries nil datum");
+    assertTrue(g.entries().get(1).datum().isPresent(), "script entry carries a datum");
+    // the key-hash entry is well-formed (nil datum), so there are no SubMalformedGuardDatums.
+    assertEquals(0, g.malformedKeyHashGuardDatums().size());
+  }
+
+  @Test
   void rejectsSubTransactionBodyCarryingFee() {
     // A sub_transaction_body is a strict subset that NEVER carries a fee (key 2) — the fee is the
     // parent's, accounted at the aggregate. A sub-tx body with a fee is rejected at decode so bean

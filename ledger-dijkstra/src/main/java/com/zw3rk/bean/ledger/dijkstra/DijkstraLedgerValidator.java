@@ -230,6 +230,9 @@ public final class DijkstraLedgerValidator {
       // a sub-tx body's 25/26 are validated per level (network check + structural interval),
       // exactly like the top-level body (cardano-ledger applies these rules to every level)
       validateDirectDepositsAndIntervals(sub.body());
+      // a sub-tx body's 24 (required_top_level_guards) gets the SubMalformedGuardDatums subset bean
+      // can decide with no state (a key-hash guard credential must carry a nil datum).
+      validateRequiredTopLevelGuardDatums(sub.body());
       WitnessSet subWits = requireTypedSubWitnessSet(sub);
       Transaction subConway = withGuards(sub.body());
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
@@ -531,6 +534,40 @@ public final class DijkstraLedgerValidator {
     // bounds not both nil); the balance-bound check itself is state-dependent and deferred (see the
     // Javadoc). We decode here so a malformed interval is rejected as part of phase-1.
     body.accountBalanceIntervalsDecoded();
+  }
+
+  /**
+   * Validate a sub-transaction body's {@code required_top_level_guards} (key 24) — the {@code
+   * SubMalformedGuardDatums} subset bean can decide with no external state (cardano-ledger Dijkstra
+   * {@code Rules/SubUtxow.hs} {@code validateGuardDatums} @ {@link PinnedCddl#COMMIT}).
+   *
+   * <p>{@code validateGuardDatums} requires a key-hash <em>or</em> native-script guard credential to
+   * carry <b>no</b> datum, and a Plutus-script guard credential to carry one. Distinguishing
+   * native-script from Plutus-script needs the provided-scripts map (a Plutus guard path bean
+   * already <em>defers</em> via the witness-set novelty recognition), so bean enforces only the one
+   * branch decidable from the body alone: a <b>key-hash</b> guard credential must carry a nil datum.
+   * A key-hash entry with a non-nil datum is {@code SubMalformedGuardDatums} — rejected here. The
+   * script-credential branch (native-vs-Plutus) stays with the deferred Plutus guard path.
+   *
+   * <p>// CLAUDE: adapt on CDDL freeze — when the provided-scripts / Plutus guard path lands, extend
+   * this to the full {@code validateGuardDatums} (native-script ⇒ nil, Plutus-script ⇒ datum) by
+   * resolving each script-hash credential's language from the provided scripts.
+   */
+  private void validateRequiredTopLevelGuardDatums(DijkstraTransaction body) {
+    body.requiredTopLevelGuardsDecoded()
+        .ifPresent(
+            guards -> {
+              List<com.zw3rk.bean.ledger.conway.Credential> bad =
+                  guards.malformedKeyHashGuardDatums();
+              if (!bad.isEmpty()) {
+                throw new ValidationException(
+                    "required_top_level_guards key-hash credential carries a forbidden datum"
+                        + " (SubMalformedGuardDatums; "
+                        + bad.size()
+                        + " offending credential(s)) in sub-tx "
+                        + idHex(body));
+              }
+            });
   }
 
   /**

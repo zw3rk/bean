@@ -682,6 +682,115 @@ final class DijkstraLedgerValidatorTest {
         "expected a cross-level double-spend rejection, was: " + e.getMessage());
   }
 
+  // ---- required_top_level_guards (sub-tx body key 24) — SubMalformedGuardDatums subset ----------
+
+  /**
+   * A {@code sub_transaction_body} {0: inputs, 1: outputs, 24: required_top_level_guards} where key
+   * 24 holds one {@code credential => plutus_data/nil} entry (the credential + the raw datum value
+   * CBOR, or {@code null} for nil). Keys stay in ascending wire order (0,1,24).
+   */
+  private static byte[] subTransactionBodyWithGuardDatum(
+      byte[] inputTxId,
+      long index,
+      byte[] address,
+      long coin,
+      int credentialType,
+      byte[] credHash,
+      byte[] datumValueOrNull) {
+    CborWriter w =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0) // inputs
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputTxId)
+            .writeUInt(index)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(address)
+            .writeUInt(1)
+            .writeUInt(coin)
+            .writeUInt(24) // required_top_level_guards = { credential => plutus_data/nil }
+            .writeMapHeader(1)
+            .writeArrayHeader(2) // credential = [type, hash]
+            .writeUInt(credentialType)
+            .writeBytes(credHash);
+    if (datumValueOrNull == null) {
+      w.writeNull();
+    } else {
+      w.writeEncoded(datumValueOrNull);
+    }
+    return w.toByteArray();
+  }
+
+  @Test
+  void appliesSubTransactionWhoseKeyHashGuardCarriesNilDatum() {
+    // (+) A sub-tx's required_top_level_guards (key 24) names a KEY-HASH credential with a NIL datum
+    // — well-formed (a key-hash guard is not a Plutus script, so it consumes no datum). The
+    // aggregate conserves and each level is self-witnessed, so the tx PASSES.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] address = filled(29, 0x00);
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2);
+
+    byte[] subBody =
+        subTransactionBodyWithGuardDatum(subIn, 0, address, 500_000, 0, filled(28, 0x24), null);
+    byte[] subBodyId = Blake2b.hash256(subBody);
+    byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId));
+
+    byte[] rawBody = bodyWithSubTransaction(parentIn, 0, address, 800_000, 200_000, subTx);
+    byte[] parentId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        new Transaction.Input(parentIn, 0), new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY));
+    utxo.put(new Transaction.Input(subIn, 0), new UtxoEntry(500_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void rejectsSubTransactionWhoseKeyHashGuardCarriesADatum() {
+    // (-) A sub-tx's required_top_level_guards names a KEY-HASH credential with a NON-NIL datum.
+    // That is SubMalformedGuardDatums (validateGuardDatums: a key-hash guard must carry no datum) —
+    // the one branch bean can decide with no state. Everything else is valid, so the malformed datum
+    // is the sole reason for rejection.
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    byte[] address = filled(29, 0x00);
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2);
+
+    byte[] datum = new CborWriter().writeUInt(7).toByteArray(); // a non-nil plutus_data (big_int)
+    byte[] subBody =
+        subTransactionBodyWithGuardDatum(subIn, 0, address, 500_000, 0, filled(28, 0x24), datum);
+    byte[] subBodyId = Blake2b.hash256(subBody);
+    byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId));
+
+    byte[] rawBody = bodyWithSubTransaction(parentIn, 0, address, 800_000, 200_000, subTx);
+    byte[] parentId = Blake2b.hash256(rawBody);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
+
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        new Transaction.Input(parentIn, 0), new UtxoEntry(1_000_000, payCred, MultiAsset.EMPTY));
+    utxo.put(new Transaction.Input(subIn, 0), new UtxoEntry(500_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
+    ValidationException e =
+        assertThrows(
+            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    assertTrue(
+        e.getMessage().contains("SubMalformedGuardDatums"),
+        "expected a SubMalformedGuardDatums rejection, was: " + e.getMessage());
+  }
+
   // ---- direct_deposits (body key 25) — Dijkstra increment 4 -----------------
 
   /**
