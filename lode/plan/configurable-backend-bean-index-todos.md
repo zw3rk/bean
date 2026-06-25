@@ -57,14 +57,14 @@ Detailed remaining-work plan:
 - [x] Add projection snapshot writer under `<lsm-dir>/projections/`.
 - [x] Add projection snapshot reader under `<lsm-dir>/projections/`.
 - [x] Extend `LsmBackendFactory.writeManifest` to list projection names, versions, hashes, and tips.
-- [ ] Write LSM projection snapshots only after index compaction succeeds.
-- [ ] Write the LSM manifest last through a temp file and atomic move.
-- [ ] Update LSM build mode to create all projection trackers before from-genesis fold.
-- [ ] Update LSM build mode to feed each decoded block to the index and projection trackers in one pass.
-- [ ] Update LSM runtime to load projection snapshots before subscribing projections to the live `ChainEventBus`.
-- [ ] Update LSM runtime to verify each projection tip equals the LSM base tip.
-- [ ] Update LSM runtime to pass loaded projections into shared runtime assembly.
-- [ ] Keep `--allow-missing-projections` as the only development bypass for missing projection bundles.
+- [x] Write LSM projection snapshots only after index compaction succeeds.
+- [x] Write the LSM manifest last through a temp file and atomic move.
+- [x] Update LSM build mode to create all projection trackers before from-genesis fold.
+- [x] Update LSM build mode to feed each decoded block to the index and projection trackers in one pass.
+- [x] Update LSM runtime to load projection snapshots before subscribing projections to the live `ChainEventBus`.
+- [x] Update LSM runtime to verify each projection tip equals the LSM base tip.
+- [x] Update LSM runtime to pass loaded projections into shared runtime assembly.
+- [x] Keep `--allow-missing-projections` as the only development bypass for missing projection bundles.
 - [x] Add unit tests for each projection snapshot codec round-trip.
 - [x] Add unit tests proving snapshot files are deterministic for identical projection state.
 - [x] Add manifest validation tests for missing projection files.

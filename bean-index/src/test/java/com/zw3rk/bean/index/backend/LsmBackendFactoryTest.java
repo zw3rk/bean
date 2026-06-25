@@ -63,13 +63,19 @@ final class LsmBackendFactoryTest {
   }
 
   @Test
-  void opensWhenManifestMatchesBaseTip(@TempDir Path dir) throws Exception {
+  void rejectsEmptyProjectionBundleUnlessDevelopmentOverrideIsSet(@TempDir Path dir)
+      throws Exception {
     buildBase(dir);
     LsmBackendFactory.writeManifest(dir, "preview", "/immutable", Fixtures.point(100, 0xA1));
 
+    assertThrows(
+        IllegalStateException.class,
+        () -> new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString())));
+
     try (IndexBackend backend =
-        new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString()))) {
-      assertTrue(backend.projections().complete());
+        new LsmBackendFactory()
+            .open(Map.of("--lsm-dir", dir.toString(), "--allow-missing-projections", ""))) {
+      assertTrue(backend.projections().bundle().isEmpty());
       assertEquals(Fixtures.point(100, 0xA1), backend.settledTip().orElseThrow());
     }
   }
@@ -78,16 +84,17 @@ final class LsmBackendFactoryTest {
   void opensWhenListedProjectionSnapshotMatchesManifest(@TempDir Path dir) throws Exception {
     buildBase(dir);
     Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
-    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
-    ProjectionSnapshot snapshot =
-        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    List<ProjectionSnapshot> snapshots =
+        ProjectionBundleStore.writeBundle(projections, ProjectionBundleStoreTest.bundle());
     LsmBackendFactory.writeManifest(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), snapshots);
 
     try (IndexBackend backend =
         new LsmBackendFactory().open(Map.of("--lsm-dir", dir.toString()))) {
       assertTrue(backend.projections().complete());
-      assertEquals(List.of(snapshot), backend.projections().snapshots());
+      assertEquals(snapshots, backend.projections().snapshots());
+      assertTrue(backend.projections().bundle().isPresent());
+      assertEquals(Fixtures.point(100, 0xA1), backend.projections().bundle().orElseThrow().tip());
     }
   }
 
@@ -95,12 +102,11 @@ final class LsmBackendFactoryTest {
   void rejectsMissingListedProjectionSnapshot(@TempDir Path dir) throws Exception {
     buildBase(dir);
     Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
-    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
-    ProjectionSnapshot snapshot =
-        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    List<ProjectionSnapshot> snapshots =
+        ProjectionBundleStore.writeBundle(projections, ProjectionBundleStoreTest.bundle());
     LsmBackendFactory.writeManifest(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
-    Files.delete(handle);
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), snapshots);
+    Files.delete(snapshots.get(0).resolveUnder(projections));
 
     assertThrows(
         IllegalStateException.class,
@@ -111,12 +117,11 @@ final class LsmBackendFactoryTest {
   void rejectsHashMismatchedProjectionSnapshot(@TempDir Path dir) throws Exception {
     buildBase(dir);
     Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
-    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
-    ProjectionSnapshot snapshot =
-        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    List<ProjectionSnapshot> snapshots =
+        ProjectionBundleStore.writeBundle(projections, ProjectionBundleStoreTest.bundle());
     LsmBackendFactory.writeManifest(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
-    Files.write(handle, new byte[] {9});
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), snapshots);
+    Files.write(snapshots.get(0).resolveUnder(projections), new byte[] {9});
 
     assertThrows(
         IllegalStateException.class,
@@ -127,11 +132,10 @@ final class LsmBackendFactoryTest {
   void rejectsVersionIncompatibleProjectionSnapshot(@TempDir Path dir) throws Exception {
     buildBase(dir);
     Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
-    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
-    ProjectionSnapshot snapshot =
-        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(100, 0xA1), handle);
+    List<ProjectionSnapshot> snapshots =
+        ProjectionBundleStore.writeBundle(projections, ProjectionBundleStoreTest.bundle());
     LsmBackendFactory.writeManifest(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), snapshots);
     rewriteManifestProperty(dir.resolve(LsmBackendFactory.MANIFEST), "projection.0.version", "0");
 
     assertThrows(
@@ -143,11 +147,20 @@ final class LsmBackendFactoryTest {
   void rejectsTipMismatchedProjectionSnapshot(@TempDir Path dir) throws Exception {
     buildBase(dir);
     Path projections = Files.createDirectories(dir.resolve(LsmBackendFactory.PROJECTIONS_DIR));
-    Path handle = Files.write(projections.resolve("handle.cbor"), new byte[] {1, 2, 3});
-    ProjectionSnapshot snapshot =
-        ProjectionSnapshot.forFile("handle", 1, Fixtures.point(200, 0xB2), handle);
+    List<ProjectionSnapshot> snapshots =
+        new java.util.ArrayList<>(
+            ProjectionBundleStore.writeBundle(projections, ProjectionBundleStoreTest.bundle()));
+    ProjectionSnapshot first = snapshots.get(0);
+    snapshots.set(
+        0,
+        new ProjectionSnapshot(
+            first.name(),
+            first.version(),
+            Fixtures.point(200, 0xB2),
+            first.contentHash(),
+            first.path()));
     LsmBackendFactory.writeManifest(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), List.of(snapshot));
+        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), snapshots);
 
     assertThrows(
         IllegalStateException.class,

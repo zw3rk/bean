@@ -119,7 +119,7 @@ final class ProjectionBundleStoreTest {
     assertThrows(IllegalStateException.class, () -> ProjectionBundleStore.readHandle(file));
   }
 
-  private static ProjectionBundleStore.Bundle bundle() {
+  static ProjectionBundleStore.Bundle bundle() {
     IndexPoint tip = tip();
     HandleIndex.Snapshot handles =
         new HandleIndex.Snapshot(

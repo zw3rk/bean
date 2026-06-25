@@ -24,12 +24,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Properties;
+import java.util.Optional;
 
 /** Builds the production LSM backend: read-only base plus live rollback-aware overlay. */
 public final class LsmBackendFactory implements BackendFactory {
@@ -88,12 +89,11 @@ public final class LsmBackendFactory implements BackendFactory {
     p.setProperty("tipSlot", Long.toString(tip.slot()));
     p.setProperty("tipHash", tip.hashHex());
     writeProjectionSnapshots(p, snapshots);
-    try (OutputStream out = Files.newOutputStream(dir.resolve(MANIFEST))) {
-      p.store(out, "bean-index LSM backend manifest");
-    }
-    try (OutputStream out = Files.newOutputStream(dir.resolve(PROJECTIONS_DIR).resolve(MANIFEST))) {
-      p.store(out, "bean-index LSM projection bundle manifest");
-    }
+    writePropertiesAtomically(
+        dir.resolve(PROJECTIONS_DIR).resolve(MANIFEST),
+        p,
+        "bean-index LSM projection bundle manifest");
+    writePropertiesAtomically(dir.resolve(MANIFEST), p, "bean-index LSM backend manifest");
   }
 
   private static void writeProjectionSnapshots(
@@ -149,6 +149,15 @@ public final class LsmBackendFactory implements BackendFactory {
       }
     }
     List<ProjectionSnapshot> snapshots = readProjectionSnapshots(p);
+    if (snapshots.isEmpty()) {
+      if (allowMissing) {
+        System.out.println(
+            "[bean-index] WARNING: LSM projection bundle empty; continuing due to"
+                + " --allow-missing-projections");
+        return ProjectionSeed.EMPTY;
+      }
+      throw new IllegalStateException("LSM projection bundle is empty in " + manifest);
+    }
     for (ProjectionSnapshot snapshot : snapshots) {
       if (baseTip.isPresent() && !baseTip.get().equals(snapshot.tip())) {
         throw new IllegalStateException(
@@ -161,7 +170,17 @@ public final class LsmBackendFactory implements BackendFactory {
       }
       snapshot.validateFile(projections);
     }
-    return new ProjectionSeed(true, snapshots);
+    ProjectionBundleStore.Bundle bundle = ProjectionBundleStore.readBundle(projections, snapshots);
+    return new ProjectionSeed(true, snapshots, Optional.of(bundle));
+  }
+
+  private static void writePropertiesAtomically(Path target, Properties properties, String comment)
+      throws IOException {
+    Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+    try (OutputStream out = Files.newOutputStream(tmp)) {
+      properties.store(out, comment);
+    }
+    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
   }
 
   private static List<ProjectionSnapshot> readProjectionSnapshots(Properties p) {

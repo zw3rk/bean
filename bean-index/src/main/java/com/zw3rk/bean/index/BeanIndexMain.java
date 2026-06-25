@@ -26,6 +26,8 @@ import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
 import com.zw3rk.bean.index.backend.BackendFactory;
 import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.LsmBackendFactory;
+import com.zw3rk.bean.index.backend.ProjectionBundleStore;
+import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
@@ -52,6 +54,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -91,9 +94,12 @@ public final class BeanIndexMain {
     ChainEventBus archiveBus = new ChainEventBus();
     try (IndexBackend backend = backendFactory.open(opts)) {
       LiveIndex index = backend.liveIndex();
+      ProjectionSeed projectionSeed = backend.projections();
       IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
 
-      HandleIndex handleIndex = wireHandleIndex(archiveBus);
+      HandleIndex handleIndex = new HandleIndex();
+      projectionSeed.bundle().ifPresent(bundle -> handleIndex.restore(bundle.handles()));
+      subscribeHandleIndex(archiveBus, handleIndex);
       seedHandleIndexFromSnapshot(opts, handleIndex, index);
 
       DexRegistry dexRegistry = DexRegistry.forNetwork(network);
@@ -101,10 +107,18 @@ public final class BeanIndexMain {
           new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
       DexTradeTracker dexTrades =
           new DexTradeTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+      projectionSeed
+          .bundle()
+          .ifPresent(
+              bundle -> {
+                dexPools.restore(bundle.dexPools());
+                dexTrades.restore(bundle.dexTrades());
+              });
       dexPools.subscribe(archiveBus);
       dexTrades.subscribe(archiveBus);
 
       LedgerProjection ledgerProjection = new LedgerProjection();
+      projectionSeed.bundle().ifPresent(bundle -> ledgerProjection.restore(bundle.ledger()));
       wireLedgerAndAnchorProjection(opts, archiveBus, ledgerProjection, index, network);
 
       ImmutableDb db = null;
@@ -274,10 +288,29 @@ public final class BeanIndexMain {
       throw new IllegalArgumentException("--backend=lsm --build requires --lsm-dir=<dir>");
     }
     Path lsmDir = Path.of(dir);
+    String network = opts.getOrDefault("--network", "preview");
     try (ImmutableDb db = new ImmutableDb(Path.of(dbPath));
         OffHeapIndex index = new OffHeapIndex(lsmDir)) {
+      HandleIndex handleIndex = new HandleIndex();
+      DexRegistry dexRegistry = DexRegistry.forNetwork(network);
+      DexPoolTracker dexPools =
+          new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+      DexTradeTracker dexTrades =
+          new DexTradeTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+      LedgerProjection ledgerProjection = new LedgerProjection();
       System.out.println("[bean-index] LSM from-genesis fold → " + lsmDir);
-      long applied = ImmutableDbBackfill.run(db, index::apply, MultiEraBlockDecoder.allEras(), null);
+      long applied =
+          ImmutableDbBackfill.run(
+              db,
+              block -> {
+                index.apply(block);
+                handleIndex.apply(block);
+                dexPools.apply(block);
+                dexTrades.apply(block);
+                ledgerProjection.apply(block);
+              },
+              MultiEraBlockDecoder.allEras(),
+              null);
       System.out.println("[bean-index] backfill done (" + applied + " blocks); compacting LSM runs…");
       long compactStart = System.nanoTime();
       index.compact();
@@ -286,8 +319,16 @@ public final class BeanIndexMain {
       IndexPoint tip =
           index.tip()
               .orElseThrow(() -> new IllegalStateException("cannot write LSM manifest without tip"));
+      List<com.zw3rk.bean.index.backend.ProjectionSnapshot> snapshots =
+          ProjectionBundleStore.writeBundle(
+              lsmDir.resolve(LsmBackendFactory.PROJECTIONS_DIR),
+              new ProjectionBundleStore.Bundle(
+                  handleIndex.snapshot(),
+                  dexPools.snapshot(),
+                  dexTrades.snapshot(),
+                  ledgerProjection.snapshot()));
       LsmBackendFactory.writeManifest(
-          lsmDir, opts.getOrDefault("--network", "preview"), dbPath, tip);
+          lsmDir, network, dbPath, tip, snapshots);
       System.out.println(
           "[bean-index] folded "
               + applied
@@ -299,8 +340,7 @@ public final class BeanIndexMain {
     }
   }
 
-  private static HandleIndex wireHandleIndex(ChainEventBus bus) {
-    HandleIndex handleIndex = new HandleIndex();
+  private static void subscribeHandleIndex(ChainEventBus bus, HandleIndex handleIndex) {
     bus.subscribe(
         event -> {
           switch (event) {
@@ -309,12 +349,14 @@ public final class BeanIndexMain {
             case ChainEvent.RollBackwardToOrigin ignored -> handleIndex.rollbackToOrigin();
           }
         });
-    return handleIndex;
   }
 
   private static void seedHandleIndexFromSnapshot(
       Map<String, String> opts, HandleIndex handleIndex, LiveIndex index) {
     if (!"snapshot".equals(opts.get("--backend")) || opts.get("--snapshot") == null) {
+      return;
+    }
+    if (handleIndex.tip().isPresent()) {
       return;
     }
     index
