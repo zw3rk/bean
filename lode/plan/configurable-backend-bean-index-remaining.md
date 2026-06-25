@@ -296,6 +296,11 @@ export IMMUTABLEDB=/srv/bean-index/fg/preview-fg.db
 export PUBLIC_BASE_URL=https://preview.idx.kalxas.com
 ```
 
+If full `GET /matches` is too large for the public smoke timeout, set `PUBLIC_MATCHES_PATH` to
+a narrower `/matches/<pattern>` before `public-smoke`, `public-baseline`, and `public-after`.
+`public-after` must also run with fresh direct LSM route evidence in the same `OUT_DIR`; validation
+requires the public post-cutover statuses, shapes, and served tip to match the direct LSM evidence.
+
 **Smoke Matrix:**
 
 | Surface | Check |

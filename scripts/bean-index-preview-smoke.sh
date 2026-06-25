@@ -60,6 +60,9 @@ WAIT_INTERVAL="${WAIT_INTERVAL:-2}"
 MATCHES_PATH="${MATCHES_PATH:-/matches}"
 TOKENS_PATH="${TOKENS_PATH:-/cnt/tokens?limit=0}"
 DEX_POOLS_PATH="${DEX_POOLS_PATH:-/dex/pools}"
+PUBLIC_MATCHES_PATH="${PUBLIC_MATCHES_PATH:-$MATCHES_PATH}"
+PUBLIC_TOKENS_PATH="${PUBLIC_TOKENS_PATH:-/rich$TOKENS_PATH}"
+PUBLIC_DEX_POOLS_PATH="${PUBLIC_DEX_POOLS_PATH:-/rich$DEX_POOLS_PATH}"
 
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 CADDY_HOST="${CADDY_HOST:-}"
@@ -113,12 +116,14 @@ Important environment:
   SNAPSHOT_*_PORT      Comparison snapshot ports. Defaults: kupo 1642, ogmios 1637, ws 1638, utxorpc 50161, rich 1643
   SNAPSHOT_ENABLED     Set to 1 for all/smoke-direct to also compare snapshot.
   PUBLIC_BASE_URL      Public URL used by caddy-commands, for example https://preview.example/v1
+  PUBLIC_*_PATH        Override public matches/CNT/DEX paths. Defaults mirror direct paths with
+                       /rich prefixed for CNT and DEX.
   CADDY_HOST           Optional SSH host for generated caddy validate/reload smoke commands.
 
 Notes:
   - This script does not modify the todo list and does not perform public cutover.
   - GET /matches can be large because bean-index has no limit parameter for that route. Override
-    MATCHES_PATH to target a narrower Kupo pattern when needed.
+    MATCHES_PATH or PUBLIC_MATCHES_PATH to target a narrower Kupo pattern when needed.
 EOF
 }
 
@@ -176,6 +181,9 @@ append_env_report() {
     printf 'matches_path=%s\n' "$MATCHES_PATH"
     printf 'tokens_path=%s\n' "$TOKENS_PATH"
     printf 'dex_pools_path=%s\n' "$DEX_POOLS_PATH"
+    printf 'public_matches_path=%s\n' "$PUBLIC_MATCHES_PATH"
+    printf 'public_tokens_path=%s\n' "$PUBLIC_TOKENS_PATH"
+    printf 'public_dex_pools_path=%s\n' "$PUBLIC_DEX_POOLS_PATH"
     printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
     printf 'caddy_host=%s\n' "$CADDY_HOST"
     printf 'build_service=%s\n' "$BUILD_SERVICE"
@@ -1437,6 +1445,12 @@ validate_evidence() {
     "$OUT_DIR/public/statuses.tsv" public-ogmios-tip || fail=1
   validate_status_200 "Require all public smoke routes in final public cutover validation." \
     "$OUT_DIR/public/statuses.tsv" public-utxorpc-readtip || fail=1
+  validate_property_pass "Switch preview public service to LSM." \
+    "$OUT_DIR/public-lsm-comparison/public-lsm-verdict.properties" status.verdict || fail=1
+  validate_property_pass "Switch preview public service to LSM." \
+    "$OUT_DIR/public-lsm-comparison/public-lsm-verdict.properties" shape.verdict || fail=1
+  validate_property_pass "Switch preview public service to LSM." \
+    "$OUT_DIR/public-lsm-comparison/public-lsm-verdict.properties" tip.verdict || fail=1
   validate_file_exists "Keep snapshot service and data intact after cutover." \
     "$OUT_DIR/snapshot/statuses.tsv" || fail=1
   validate_file_exists "Keep snapshot service and data intact after cutover." \
@@ -1496,13 +1510,14 @@ public_probe() {
   : >"$dir/counts.tsv"
   append_env_report "$dir/environment.properties"
   curl_capture "$name-kupo-health" GET "$PUBLIC_BASE_URL/health" "" "$dir"
-  curl_capture "$name-kupo-matches" GET "$PUBLIC_BASE_URL/matches" "" "$dir"
-  curl_capture "$name-rich-cnt-tokens" GET "$PUBLIC_BASE_URL/rich/cnt/tokens?limit=0" "" "$dir"
-  curl_capture "$name-rich-dex-pools" GET "$PUBLIC_BASE_URL/rich/dex/pools" "" "$dir"
+  curl_capture "$name-kupo-matches" GET "$PUBLIC_BASE_URL$PUBLIC_MATCHES_PATH" "" "$dir"
+  curl_capture "$name-rich-cnt-tokens" GET "$PUBLIC_BASE_URL$PUBLIC_TOKENS_PATH" "" "$dir"
+  curl_capture "$name-rich-dex-pools" GET "$PUBLIC_BASE_URL$PUBLIC_DEX_POOLS_PATH" "" "$dir"
   curl_capture "$name-ogmios-tip" POST "$PUBLIC_BASE_URL/ogmios" \
     '{"jsonrpc":"2.0","method":"queryNetwork/tip","params":{},"id":"preview-lsm-public-smoke"}' "$dir"
   curl_capture "$name-utxorpc-readtip" POST \
     "$PUBLIC_BASE_URL/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip" '{}' "$dir"
+  extract_tip "$dir" "$name"
   log "Captured public smoke to $dir"
 }
 
@@ -1558,6 +1573,58 @@ compare_public_probe_dirs() {
     if [ "$url_fail" -eq 0 ]; then printf 'url.verdict=pass\n'; else printf 'url.verdict=fail\n'; fi
     printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
   } >"$out/public-verdict.properties"
+}
+
+compare_public_to_lsm() {
+  local public_dir="$OUT_DIR/public-after" lsm_dir="$OUT_DIR/lsm-after" out="$OUT_DIR/public-lsm-comparison"
+  local label lsm_label public_status lsm_status public_shape lsm_shape public_tip lsm_tip
+  local status_fail=0 shape_fail=0 tip_fail=0 lsm_prefix="lsm-after"
+  [ -f "$public_dir/statuses.tsv" ] || die "public-after evidence is required before public-vs-LSM comparison"
+  if [ ! -f "$lsm_dir/statuses.tsv" ]; then
+    lsm_dir="$OUT_DIR/lsm"
+    lsm_prefix="lsm"
+  fi
+  [ -f "$lsm_dir/statuses.tsv" ] || die "direct LSM evidence is required before public-vs-LSM comparison"
+  mkdir -p "$out"
+  : >"$out/status-comparison.tsv"
+  : >"$out/shape-comparison.tsv"
+
+  while IFS=$'\t' read -r label _ public_status _; do
+    lsm_label="${label/public-after-/$lsm_prefix-}"
+    lsm_status="$(awk -F'\t' -v l="$lsm_label" '$1 == l {print $3}' "$lsm_dir/statuses.tsv" | tail -n 1)"
+    printf '%s\t%s\t%s\t%s\n' "$label" "$public_status" "$lsm_label" "${lsm_status:-missing}" \
+      >>"$out/status-comparison.tsv"
+    if [ -z "$lsm_status" ] || [ "$public_status" != "$lsm_status" ]; then
+      status_fail=1
+    fi
+
+    public_shape="$public_dir/$(printf '%s' "$label" | tr '/:?&= ' '_______').shape.json"
+    lsm_shape="$lsm_dir/$(printf '%s' "$lsm_label" | tr '/:?&= ' '_______').shape.json"
+    if [ -f "$public_shape" ] && [ -f "$lsm_shape" ] && diff -u "$public_shape" "$lsm_shape" >"$out/$label.shape.diff"; then
+      printf '%s\tshape-match\n' "$label" >>"$out/shape-comparison.tsv"
+      rm -f "$out/$label.shape.diff"
+    else
+      printf '%s\tshape-diff\t%s\n' "$label" "$out/$label.shape.diff" >>"$out/shape-comparison.tsv"
+      shape_fail=1
+    fi
+  done <"$public_dir/statuses.tsv"
+
+  public_tip="$(prop_from_file "$public_dir/tip-evidence.properties" ogmios.tip.slot)"
+  lsm_tip="$(prop_from_file "$lsm_dir/tip-evidence.properties" ogmios.tip.slot)"
+  if [[ "$public_tip" =~ ^[0-9]+$ ]] && [[ "$lsm_tip" =~ ^[0-9]+$ ]] && [ "$public_tip" -ge "$lsm_tip" ]; then
+    tip_fail=0
+  else
+    tip_fail=1
+  fi
+
+  {
+    if [ "$status_fail" -eq 0 ]; then printf 'status.verdict=pass\n'; else printf 'status.verdict=fail\n'; fi
+    if [ "$shape_fail" -eq 0 ]; then printf 'shape.verdict=pass\n'; else printf 'shape.verdict=fail\n'; fi
+    if [ "$tip_fail" -eq 0 ]; then printf 'tip.verdict=pass\n'; else printf 'tip.verdict=fail\n'; fi
+    printf 'public.ogmios.tip.slot=%s\n' "$public_tip"
+    printf 'lsm.ogmios.tip.slot=%s\n' "$lsm_tip"
+    printf 'lsm_evidence_dir=%s\n' "$lsm_dir"
+  } >"$out/public-lsm-verdict.properties"
 }
 
 compare_snapshot_intact() {
@@ -1652,6 +1719,7 @@ public_baseline() {
 public_after() {
   public_probe public-after
   compare_public_probe_dirs
+  compare_public_to_lsm
   write_report_index
 }
 
@@ -1694,6 +1762,7 @@ write_lode_report() {
     printf -- "- Live-follow evidence: \`%s\`\n" "$OUT_DIR/live-follow-evidence.properties"
     printf -- "- Rollback evidence: \`%s\`\n" "$OUT_DIR/rollback-evidence.properties"
     printf -- "- Public baseline comparison: \`%s\`\n" "$OUT_DIR/public-comparison/public-verdict.properties"
+    printf -- "- Public vs direct LSM comparison: \`%s\`\n" "$OUT_DIR/public-lsm-comparison/public-lsm-verdict.properties"
     printf -- "- Public route captures: \`%s\`\n" "$OUT_DIR/public/statuses.tsv"
     printf -- "- Post-cutover evidence: \`%s\`\n" "$OUT_DIR/post-cutover/evidence.properties"
     printf -- "- Todo finalization: \`%s\`\n" "$OUT_DIR/todo-finalization.md"
@@ -1704,6 +1773,7 @@ write_lode_report() {
 caddy_commands() {
   mkdir_out
   local out="$OUT_DIR/caddy-smoke-commands.sh"
+  append_env_report "$OUT_DIR/caddy-environment.properties"
   {
     printf '#!/usr/bin/env bash\n'
     printf 'set -euo pipefail\n\n'
@@ -1716,9 +1786,9 @@ caddy_commands() {
     fi
     if [ -n "$PUBLIC_BASE_URL" ]; then
       printf 'curl -fsS %q | tee public-health.json\n' "$PUBLIC_BASE_URL/health"
-      printf 'curl -fsS %q | tee public-matches.json\n' "$PUBLIC_BASE_URL/matches"
-      printf 'curl -fsS %q | tee public-rich-cnt-tokens.json\n' "$PUBLIC_BASE_URL/rich/cnt/tokens?limit=0"
-      printf 'curl -fsS %q | tee public-rich-dex-pools.json\n' "$PUBLIC_BASE_URL/rich/dex/pools"
+      printf 'curl -fsS %q | tee public-matches.json\n' "$PUBLIC_BASE_URL$PUBLIC_MATCHES_PATH"
+      printf 'curl -fsS %q | tee public-rich-cnt-tokens.json\n' "$PUBLIC_BASE_URL$PUBLIC_TOKENS_PATH"
+      printf 'curl -fsS %q | tee public-rich-dex-pools.json\n' "$PUBLIC_BASE_URL$PUBLIC_DEX_POOLS_PATH"
       printf 'curl -fsS -H %q -d %q %q | tee public-utxorpc-readtip.json\n' \
         'Content-Type: application/json' \
         '{}' \

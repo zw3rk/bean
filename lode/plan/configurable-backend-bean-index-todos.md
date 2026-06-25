@@ -260,6 +260,8 @@ Deployment verification:
 - [x] Document a shared `OUT_DIR` for multi-step preview smoke evidence capture.
 - [x] Add a stop command for runtimes started by the preview smoke harness.
 - [x] Document rollback evidence as mandatory for preview cutover completion.
+- [x] Add configurable public smoke paths so large `/matches` probes can use narrower patterns.
+- [x] Require post-cutover public route evidence to match direct LSM route evidence.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

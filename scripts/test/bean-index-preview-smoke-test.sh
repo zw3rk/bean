@@ -35,6 +35,21 @@ if grep -F 'https://preview.idx.kalxas.com/dex/pools' "$cmd" >/dev/null; then
   exit 1
 fi
 
+OUT_DIR="$TMP/report-overrides" \
+PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
+PUBLIC_MATCHES_PATH="/matches/addr_test1qpz" \
+PUBLIC_TOKENS_PATH="/rich/cnt/tokens?ranking=top_supply&limit=1" \
+PUBLIC_DEX_POOLS_PATH="/rich/dex/pools?limit=1" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" caddy-commands >/dev/null
+
+override_cmd="$TMP/report-overrides/caddy-smoke-commands.sh"
+grep -F 'https://preview.idx.kalxas.com/matches/addr_test1qpz' "$override_cmd" >/dev/null
+grep -F 'https://preview.idx.kalxas.com/rich/cnt/tokens' "$override_cmd" >/dev/null
+grep -F 'https://preview.idx.kalxas.com/rich/dex/pools' "$override_cmd" >/dev/null
+grep -F 'public_matches_path=/matches/addr_test1qpz' "$TMP/report-overrides/caddy-environment.properties" >/dev/null
+grep -F 'public_tokens_path=/rich/cnt/tokens?ranking=top_supply&limit=1' "$TMP/report-overrides/caddy-environment.properties" >/dev/null
+grep -F 'public_dex_pools_path=/rich/dex/pools?limit=1' "$TMP/report-overrides/caddy-environment.properties" >/dev/null
+
 echo "bean-index-preview-smoke public route generation ok"
 
 stop_evidence="$TMP/stop-runtimes"
@@ -91,7 +106,7 @@ OUT_DIR="$TMP/generation-fail" LSM_DIR="$lsm" \
 grep -F 'verdict=fail' "$TMP/generation-fail/generation/projection-consistency.properties" >/dev/null
 
 evidence="$TMP/evidence-pass"
-mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,post-cutover}
+mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,public-lsm-comparison,post-cutover}
 cat >"$evidence/generation/manifest-evidence.properties" <<'EOF'
 manifest.sha256=abc
 schemaVersion=1
@@ -222,6 +237,13 @@ shape.verdict=pass
 count.verdict=pass
 url.verdict=pass
 EOF
+cat >"$evidence/public-lsm-comparison/public-lsm-verdict.properties" <<'EOF'
+status.verdict=pass
+shape.verdict=pass
+tip.verdict=pass
+public.ogmios.tip.slot=101
+lsm.ogmios.tip.slot=101
+EOF
 cat >"$evidence/post-cutover/evidence.properties" <<'EOF'
 verdict=pass
 EOF
@@ -339,6 +361,13 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/snapshot-intact/snapshot-intact.properties.bak" "$evidence/snapshot-intact/snapshot-intact.properties"
+
+sed -i.bak 's/tip.verdict=pass/tip.verdict=fail/' "$evidence/public-lsm-comparison/public-lsm-verdict.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when public post-cutover evidence does not match direct LSM" >&2
+  exit 1
+fi
+mv "$evidence/public-lsm-comparison/public-lsm-verdict.properties.bak" "$evidence/public-lsm-comparison/public-lsm-verdict.properties"
 
 sed -i.bak 's/hash=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/hash=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/' "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
