@@ -268,7 +268,7 @@ Deployment verification:
 - [x] Add an end-to-end stub runtime regression for LSM restart evidence capture.
 - [x] Add regression coverage for post-cutover finalization evidence capture.
 - [x] Reject projection manifest paths outside the LSM generation projection bundle.
-- [ ] Require captured JSON route bodies and shapes in final evidence validation.
+- [x] Require captured JSON route bodies and shapes in final evidence validation.
 - [x] Record side-by-side runtime liveness after probes and validate it.
 - [x] Include Ogmios and UtxoRPC tips in LSM base-tip validation.
 - [x] Validate rollback source enum and rollback slot direction.

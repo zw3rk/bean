@@ -321,6 +321,8 @@ the LSM manifest tip fails validation.
 Before `public-after`, record the actual cutover command, revision, or service state change with
 `scripts/bean-index-preview-smoke.sh record-public-cutover`; final validation requires
 `public-cutover.properties`.
+Every required 200 route capture must include a non-empty valid JSON body and generated shape file,
+so stale hand-written `statuses.tsv` evidence is not sufficient.
 
 If full `GET /matches` is too large for the public smoke timeout, set `PUBLIC_MATCHES_PATH` to
 a narrower `/matches/<pattern>` before `public-smoke`, `public-baseline`, and `public-after`.

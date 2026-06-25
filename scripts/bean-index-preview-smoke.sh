@@ -1162,6 +1162,10 @@ status_for() {
   awk -F'\t' -v l="$label" '$1 == l {print $3}' "$file" | tail -n 1
 }
 
+capture_safe_label() {
+  printf '%s' "$1" | tr '/:?&= ' '_______'
+}
+
 prop_from_file() {
   local file="$1" key="$2"
   [ -f "$file" ] || return 0
@@ -1176,14 +1180,40 @@ validation_row() {
 
 validate_status_200() {
   local item="$1" file="$2" label="$3"
-  local status
+  local status dir safe body shape
   status="$(status_for "$file" "$label")"
-  if [ "$status" = "200" ]; then
-    validation_row PASS "$item" "$file" "$label returned 200"
-    return 0
+  if [ "$status" != "200" ]; then
+    validation_row FAIL "$item" "$file" "$label status=${status:-missing}"
+    return 1
   fi
-  validation_row FAIL "$item" "$file" "$label status=${status:-missing}"
-  return 1
+  validation_row PASS "$item" "$file" "$label returned 200"
+
+  dir="$(dirname "$file")"
+  safe="$(capture_safe_label "$label")"
+  body="$dir/$safe.body"
+  shape="$dir/$safe.shape.json"
+  if [ ! -s "$body" ]; then
+    validation_row FAIL "Require captured JSON route bodies and shapes in final evidence validation." \
+      "$body" "$label body missing or empty"
+    return 1
+  fi
+  if ! jq -e . "$body" >/dev/null 2>&1; then
+    validation_row FAIL "Require captured JSON route bodies and shapes in final evidence validation." \
+      "$body" "$label body is not valid JSON"
+    return 1
+  fi
+  if [ ! -s "$shape" ]; then
+    validation_row FAIL "Require captured JSON route bodies and shapes in final evidence validation." \
+      "$shape" "$label shape missing or empty"
+    return 1
+  fi
+  if grep -Fx 'non-json-or-jq-unavailable' "$shape" >/dev/null 2>&1; then
+    validation_row FAIL "Require captured JSON route bodies and shapes in final evidence validation." \
+      "$shape" "$label shape was not generated from JSON"
+    return 1
+  fi
+  validation_row PASS "Require captured JSON route bodies and shapes in final evidence validation." \
+    "$body" "$label body and shape are valid JSON evidence"
 }
 
 validate_file_exists() {

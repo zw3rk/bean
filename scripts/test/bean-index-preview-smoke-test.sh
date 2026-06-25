@@ -9,6 +9,17 @@ hash_file() {
   sha256sum "$1" | awk '{print $1}'
 }
 
+safe_label() {
+  printf '%s' "$1" | tr '/:?&= ' '_______'
+}
+
+write_json_capture() {
+  local dir="$1" label="$2" body="$3" safe
+  safe="$(safe_label "$label")"
+  printf '%s\n' "$body" >"$dir/$safe.body"
+  printf '{"type":"object"}\n' >"$dir/$safe.shape.json"
+}
+
 NODE_BIN="${NODE_BIN:-}"
 if [ -z "$NODE_BIN" ]; then
   if command -v node >/dev/null 2>&1; then
@@ -470,6 +481,15 @@ lsm-rich-dex-pools	GET	200	http://127.0.0.1:1543/dex/pools
 lsm-utxorpc-readtip	POST	200	http://127.0.0.1:50151/utxorpc.v1alpha.sync.SyncService/ReadTip
 lsm-ogmios-tip	POST	200	http://127.0.0.1:1537/
 EOF
+for label in \
+  lsm-kupo-health \
+  lsm-kupo-matches \
+  lsm-rich-cnt-tokens \
+  lsm-rich-dex-pools \
+  lsm-utxorpc-readtip \
+  lsm-ogmios-tip; do
+  write_json_capture "$evidence/lsm" "$label" '{"ok":true}'
+done
 cat >"$evidence/snapshot/statuses.tsv" <<'EOF'
 snapshot-kupo-health	GET	200	http://127.0.0.1:1642/health
 EOF
@@ -524,6 +544,15 @@ lsm-after-rich-dex-pools	GET	200	http://127.0.0.1:1543/dex/pools
 lsm-after-ogmios-tip	POST	200	http://127.0.0.1:1537/
 lsm-after-utxorpc-readtip	POST	200	http://127.0.0.1:50151/utxorpc.v1alpha.sync.SyncService/ReadTip
 EOF
+for label in \
+  lsm-after-kupo-health \
+  lsm-after-kupo-matches \
+  lsm-after-rich-cnt-tokens \
+  lsm-after-rich-dex-pools \
+  lsm-after-ogmios-tip \
+  lsm-after-utxorpc-readtip; do
+  write_json_capture "$evidence/lsm-after" "$label" '{"ok":true}'
+done
 cat >"$evidence/live-follow-evidence.properties" <<'EOF'
 verdict=pass
 EOF
@@ -562,6 +591,15 @@ public-rich-dex-pools	GET	200	https://preview.idx.kalxas.com/rich/dex/pools
 public-ogmios-tip	POST	200	https://preview.idx.kalxas.com/ogmios
 public-utxorpc-readtip	POST	200	https://preview.idx.kalxas.com/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip
 EOF
+for label in \
+  public-kupo-health \
+  public-kupo-matches \
+  public-rich-cnt-tokens \
+  public-rich-dex-pools \
+  public-ogmios-tip \
+  public-utxorpc-readtip; do
+  write_json_capture "$evidence/public" "$label" '{"ok":true}'
+done
 cat >"$evidence/public-before/statuses.tsv" <<'EOF'
 public-before-kupo-health	GET	200	https://preview.idx.kalxas.com/health
 public-before-kupo-matches	GET	200	https://preview.idx.kalxas.com/matches
@@ -570,6 +608,15 @@ public-before-rich-dex-pools	GET	200	https://preview.idx.kalxas.com/rich/dex/poo
 public-before-ogmios-tip	POST	200	https://preview.idx.kalxas.com/ogmios
 public-before-utxorpc-readtip	POST	200	https://preview.idx.kalxas.com/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip
 EOF
+for label in \
+  public-before-kupo-health \
+  public-before-kupo-matches \
+  public-before-rich-cnt-tokens \
+  public-before-rich-dex-pools \
+  public-before-ogmios-tip \
+  public-before-utxorpc-readtip; do
+  write_json_capture "$evidence/public-before" "$label" '{"ok":true}'
+done
 cat >"$evidence/public-after/statuses.tsv" <<'EOF'
 public-after-kupo-health	GET	200	https://preview.idx.kalxas.com/health
 public-after-kupo-matches	GET	200	https://preview.idx.kalxas.com/matches
@@ -578,6 +625,15 @@ public-after-rich-dex-pools	GET	200	https://preview.idx.kalxas.com/rich/dex/pool
 public-after-ogmios-tip	POST	200	https://preview.idx.kalxas.com/ogmios
 public-after-utxorpc-readtip	POST	200	https://preview.idx.kalxas.com/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip
 EOF
+for label in \
+  public-after-kupo-health \
+  public-after-kupo-matches \
+  public-after-rich-cnt-tokens \
+  public-after-rich-dex-pools \
+  public-after-ogmios-tip \
+  public-after-utxorpc-readtip; do
+  write_json_capture "$evidence/public-after" "$label" '{"ok":true}'
+done
 cat >"$evidence/public-comparison/public-verdict.properties" <<'EOF'
 status.verdict=pass
 shape.verdict=pass
@@ -730,6 +786,27 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/public/statuses.tsv.bak" "$evidence/public/statuses.tsv"
+
+missing_body="$evidence/lsm/$(safe_label lsm-kupo-health).body"
+mv "$missing_body" "$missing_body.tmp"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when a required route body is missing" >&2
+  exit 1
+fi
+mv "$missing_body.tmp" "$missing_body"
+
+non_json_body="$evidence/public/$(safe_label public-rich-dex-pools).body"
+non_json_shape="$evidence/public/$(safe_label public-rich-dex-pools).shape.json"
+cp "$non_json_body" "$non_json_body.bak"
+cp "$non_json_shape" "$non_json_shape.bak"
+printf 'not-json\n' >"$non_json_body"
+printf 'non-json-or-jq-unavailable\n' >"$non_json_shape"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when a required route body is not JSON" >&2
+  exit 1
+fi
+mv "$non_json_body.bak" "$non_json_body"
+mv "$non_json_shape.bak" "$non_json_shape"
 
 sed -i.bak 's/count.verdict=pass/count.verdict=fail/' "$evidence/snapshot-intact/snapshot-intact.properties"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
