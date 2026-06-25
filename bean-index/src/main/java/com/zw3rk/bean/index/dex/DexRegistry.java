@@ -1,0 +1,55 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * The set of {@link DexDef}s the analytics layer recognises (ADR-0028) — a data-driven registry, so
+ * adding a DEX is adding a {@link DexDef} to the list. Matching is by the pool's identity NFT in
+ * the UTxO value (pools) or the order script's payment credential (orders), both stateless.
+ */
+public final class DexRegistry {
+
+  private final List<DexDef> defs;
+
+  public DexRegistry(List<DexDef> defs) {
+    this.defs = List.copyOf(Objects.requireNonNull(defs, "defs"));
+  }
+
+  /** The mainnet registry (Minswap V1 + V2 today; more DEXs land in P5). */
+  public static DexRegistry mainnet() {
+    return new DexRegistry(List.of(new MinswapV1(), new MinswapV2()));
+  }
+
+  public List<DexDef> defs() {
+    return defs;
+  }
+
+  /** The DEX whose pool this UTxO {@code value} is, if any (first match wins). */
+  public Optional<DexDef> poolDexOf(MultiAsset value) {
+    return defs.stream().filter(d -> d.poolIdOf(value).isPresent()).findFirst();
+  }
+
+  /** The DEX whose order/batcher script {@code address} is, if any. */
+  public Optional<DexDef> orderDexOf(byte[] address) {
+    return defs.stream().filter(d -> d.isOrderAddress(address)).findFirst();
+  }
+}
