@@ -72,10 +72,10 @@ Detailed remaining-work plan:
 - [x] Add manifest validation tests for version-incompatible projection files.
 - [x] Add manifest validation tests for tip-mismatched projection files.
 - [x] Add runtime test that LSM backend opens with a complete listed projection bundle.
-- [ ] Add runtime test that loaded projections subscribe to live follow.
-- [ ] Add rollback test that restored projections apply a live block and roll back to base snapshot state.
+- [x] Add runtime test that loaded projections subscribe to live follow.
+- [x] Add rollback test that restored projections apply a live block and roll back to base snapshot state.
 - [ ] Verify `--backend=lsm --build` writes a complete projection bundle and manifest at one tip.
-- [ ] Verify `--backend=lsm` fails before serving when projection bundle is absent or inconsistent.
+- [x] Verify `--backend=lsm` fails before serving when projection bundle is absent or inconsistent.
 
 ## Workstream 2: Shared `BlockProjector` Mutation Stream
 

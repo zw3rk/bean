@@ -97,29 +97,8 @@ public final class BeanIndexMain {
       ProjectionSeed projectionSeed = backend.projections();
       IndexIngestor ingestor = new IndexIngestor(index, archiveBus);
 
-      HandleIndex handleIndex = new HandleIndex();
-      projectionSeed.bundle().ifPresent(bundle -> handleIndex.restore(bundle.handles()));
-      subscribeHandleIndex(archiveBus, handleIndex);
-      seedHandleIndexFromSnapshot(opts, handleIndex, index);
-
-      DexRegistry dexRegistry = DexRegistry.forNetwork(network);
-      DexPoolTracker dexPools =
-          new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
-      DexTradeTracker dexTrades =
-          new DexTradeTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
-      projectionSeed
-          .bundle()
-          .ifPresent(
-              bundle -> {
-                dexPools.restore(bundle.dexPools());
-                dexTrades.restore(bundle.dexTrades());
-              });
-      dexPools.subscribe(archiveBus);
-      dexTrades.subscribe(archiveBus);
-
-      LedgerProjection ledgerProjection = new LedgerProjection();
-      projectionSeed.bundle().ifPresent(bundle -> ledgerProjection.restore(bundle.ledger()));
-      wireLedgerAndAnchorProjection(opts, archiveBus, ledgerProjection, index, network);
+      RuntimeProjections projections =
+          assembleRuntimeProjections(opts, archiveBus, index, network, projectionSeed);
 
       ImmutableDb db = null;
       BlockStore blockStore = backend.blockStore();
@@ -147,7 +126,6 @@ public final class BeanIndexMain {
       }
 
       TxSubmitter submitter = submitterFor(opts);
-      DexApi dexApi = new DexApi(dexPools, dexTrades);
       Servers servers =
           Servers.start(
               index,
@@ -159,9 +137,9 @@ public final class BeanIndexMain {
                   port(opts, "--ogmios-ws-port", 1338),
                   port(opts, "--utxorpc-port", 50051),
                   port(opts, "--rich-port", 1443)),
-              handleIndex,
-              ledgerProjection,
-              dexApi);
+              projections.handleIndex(),
+              projections.ledgerProjection(),
+              projections.dexApi());
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       ImmutableDb dbToClose = db;
@@ -273,6 +251,48 @@ public final class BeanIndexMain {
       case "lsm" -> new LsmBackendFactory();
       default -> throw new IllegalArgumentException("unsupported --backend=" + backend);
     };
+  }
+
+  record RuntimeProjections(
+      HandleIndex handleIndex,
+      DexPoolTracker dexPools,
+      DexTradeTracker dexTrades,
+      LedgerProjection ledgerProjection,
+      DexApi dexApi) {}
+
+  static RuntimeProjections assembleRuntimeProjections(
+      Map<String, String> opts,
+      ChainEventBus archiveBus,
+      LiveIndex index,
+      String network,
+      ProjectionSeed projectionSeed)
+      throws IOException {
+    HandleIndex handleIndex = new HandleIndex();
+    projectionSeed.bundle().ifPresent(bundle -> handleIndex.restore(bundle.handles()));
+    subscribeHandleIndex(archiveBus, handleIndex);
+    seedHandleIndexFromSnapshot(opts, handleIndex, index);
+
+    DexRegistry dexRegistry = DexRegistry.forNetwork(network);
+    DexPoolTracker dexPools =
+        new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    DexTradeTracker dexTrades =
+        new DexTradeTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    projectionSeed
+        .bundle()
+        .ifPresent(
+            bundle -> {
+              dexPools.restore(bundle.dexPools());
+              dexTrades.restore(bundle.dexTrades());
+            });
+    dexPools.subscribe(archiveBus);
+    dexTrades.subscribe(archiveBus);
+
+    LedgerProjection ledgerProjection = new LedgerProjection();
+    projectionSeed.bundle().ifPresent(bundle -> ledgerProjection.restore(bundle.ledger()));
+    wireLedgerAndAnchorProjection(opts, archiveBus, ledgerProjection, index, network);
+
+    return new RuntimeProjections(
+        handleIndex, dexPools, dexTrades, ledgerProjection, new DexApi(dexPools, dexTrades));
   }
 
   private static void runLsmBuild(Map<String, String> opts) throws Exception {
