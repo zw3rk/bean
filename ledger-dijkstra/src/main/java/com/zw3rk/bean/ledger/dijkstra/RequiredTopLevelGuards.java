@@ -27,8 +27,8 @@ import java.util.Optional;
 /**
  * The decoded Dijkstra {@code required_top_level_guards} (sub_transaction_body key 24) — a {@code
  * sub_transaction_body}-only field naming the top-level guard credentials this sub-transaction
- * requires, each with the {@code plutus_data} datum its (Plutus) guard consumes. Per the pinned CDDL
- * (@ {@link PinnedCddl#COMMIT}):
+ * requires, each with the {@code plutus_data} datum its (Plutus) guard consumes. Per the pinned
+ * CDDL (@ {@link PinnedCddl#COMMIT}):
  *
  * <pre>
  *   required_top_level_guards = {+ credential =&gt; plutus_data/ nil}
@@ -38,23 +38,26 @@ import java.util.Optional;
  * <p>This record preserves wire order in a list of {@link Entry}; each entry's datum is the raw
  * {@code plutus_data} CBOR, or {@link Optional#empty()} when the wire carries {@code nil}.
  *
- * <h2>Phase-1 datum-consistency — {@code validateGuardDatums} (cardano-ledger Dijkstra
- * {@code Rules/SubUtxow.hs} @ {@link PinnedCddl#COMMIT})</h2>
+ * <h2>Phase-1 datum-consistency — {@code validateGuardDatums} (cardano-ledger Dijkstra {@code
+ * Rules/SubUtxow.hs} @ {@link PinnedCddl#COMMIT})</h2>
  *
- * {@code validateGuardDatums} (failure {@code SubMalformedGuardDatums}) is a pure phase-1 structural
- * check on this map: a <em>key-hash</em> credential or a <em>native-script</em> credential must
- * carry <b>no</b> datum ({@code SNothing}); a <em>Plutus-script</em> credential must carry a datum
- * ({@code SJust}). Distinguishing native-script from Plutus-script needs the provided-scripts map,
- * which a guarding-script (Plutus) sub-transaction supplies and which bean <em>defers</em>
- * (recognise → guarding redeemer / Plutus). The one branch bean can decide with no state is the
- * <b>key-hash</b> credential: its datum must be nil. {@link #malformedKeyHashGuardDatums()} surfaces
- * the key-hash credentials that violate it (a non-nil datum), so {@link DijkstraLedgerValidator}
- * raises the {@code SubMalformedGuardDatums} subset bean can enforce; the script-credential branch
- * (native-vs-Plutus) remains deferred with the rest of the Plutus guard path.
+ * {@code validateGuardDatums} (failure {@code SubMalformedGuardDatums}) is a pure phase-1
+ * structural check on this map: a <em>key-hash</em> credential or a <em>native-script</em>
+ * credential must carry <b>no</b> datum ({@code SNothing}); a <em>Plutus-script</em> credential
+ * must carry a datum ({@code SJust}). Distinguishing native-script from Plutus-script needs the
+ * provided-scripts map, which a guarding-script (Plutus) sub-transaction supplies and which bean
+ * <em>defers</em> (recognise → guarding redeemer / Plutus). The one branch bean can decide with no
+ * state is the <b>key-hash</b> credential: its datum must be nil. {@link
+ * #malformedKeyHashGuardDatums()} surfaces the key-hash credentials that violate it (a non-nil
+ * datum), so {@link DijkstraLedgerValidator} raises the {@code SubMalformedGuardDatums} subset bean
+ * can enforce; the script-credential branch (native-vs-Plutus) remains deferred with the rest of
+ * the Plutus guard path.
  */
 public record RequiredTopLevelGuards(List<Entry> entries) {
 
-  /** One {@code credential =&gt; plutus_data/nil} entry; {@code datum} empty when the wire is nil. */
+  /**
+   * One {@code credential =&gt; plutus_data/nil} entry; {@code datum} empty when the wire is nil.
+   */
   public record Entry(Credential credential, Optional<byte[]> datum) {
 
     /** Defensive copy of the raw datum CBOR. */
@@ -70,9 +73,9 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
 
   /**
    * The key-hash guard credentials carrying a (forbidden) non-nil datum — the {@code
-   * SubMalformedGuardDatums} offenders bean can decide with no external state. A key-hash credential
-   * must have a nil datum (it is not a Plutus script, so it consumes no datum). Empty when every
-   * key-hash entry is well-formed.
+   * SubMalformedGuardDatums} offenders bean can decide with no external state. A key-hash
+   * credential must have a nil datum (it is not a Plutus script, so it consumes no datum). Empty
+   * when every key-hash entry is well-formed.
    */
   public List<Credential> malformedKeyHashGuardDatums() {
     List<Credential> bad = new ArrayList<>();

@@ -41,11 +41,11 @@ import java.lang.foreign.MemorySegment;
  * <p><b>Plutus V4 — no witness-set key at the pinned CDDL.</b> At {@link PinnedCddl#COMMIT} the
  * {@code transaction_witness_set} carries the <em>same</em> keys as Conway (0-7: vkey, native,
  * bootstrap, plutus_v1, plutus_data, redeemers, plutus_v2, plutus_v3) — there is <em>no</em> key 8
- * for {@code plutus_v4_script}. A {@code plutus_v4_script} appears only in the {@code script} rule's
- * arm 4 (a reference script in a {@code TxOut} or an auxiliary-data script), both of which phase-1
- * already defers (reference scripts are not eval'd; auxiliary data is preserved raw, never deeply
- * decoded). So the reused Conway witness decode (keys 0-7) is byte-correct for the Dijkstra witness
- * set as pinned, and no V4 witness-set arm needs handling here.
+ * for {@code plutus_v4_script}. A {@code plutus_v4_script} appears only in the {@code script}
+ * rule's arm 4 (a reference script in a {@code TxOut} or an auxiliary-data script), both of which
+ * phase-1 already defers (reference scripts are not eval'd; auxiliary data is preserved raw, never
+ * deeply decoded). So the reused Conway witness decode (keys 0-7) is byte-correct for the Dijkstra
+ * witness set as pinned, and no V4 witness-set arm needs handling here.
  *
  * <p>// CLAUDE: adapt on CDDL freeze — should a later Dijkstra CDDL add a {@code plutus_v4_script}
  * witness-set key (e.g. 8), add a {@code PLUTUS_V4} novelty + a scan for that key, and route it to

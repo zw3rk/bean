@@ -27,8 +27,8 @@ import org.junit.jupiter.api.Test;
  * Regression: a <em>top-level</em> {@code transaction_body} carrying key 24 ({@code
  * required_top_level_guards}) must be rejected.
  *
- * <p>Bug: the shared {@link DijkstraTx#decodeBody(byte[])} captured key 24 regardless of level, so a
- * top-level body that carried it was silently accepted (the field was surfaced as {@code
+ * <p>Bug: the shared {@link DijkstraTx#decodeBody(byte[])} captured key 24 regardless of level, so
+ * a top-level body that carried it was silently accepted (the field was surfaced as {@code
  * requiredTopLevelGuards}). The Dijkstra ledger's level-aware body decoder restricts key 24 to a
  * {@code sub_transaction_body} only ({@code SSubTx <- sTxLevel} in {@code Dijkstra/TxBody.hs} @
  * 29c7e30); a {@code transaction_body} (top level, {@code STopTx}) that carries key 24 hits the
@@ -36,8 +36,8 @@ import org.junit.jupiter.api.Test;
  * raises a decoder error — it is <b>not</b> silently skipped). Accepting it was an
  * accept-what-the-node-rejects hazard.
  *
- * <p>The CDDL @ 29c7e30 confirms the asymmetry: {@code transaction_body} lists keys
- * 0-22,23,25,26 (no 24); only {@code sub_transaction_body} lists key 24.
+ * <p>The CDDL @ 29c7e30 confirms the asymmetry: {@code transaction_body} lists keys 0-22,23,25,26
+ * (no 24); only {@code sub_transaction_body} lists key 24.
  */
 final class Regression_top_level_required_top_level_guards {
 

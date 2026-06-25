@@ -55,9 +55,12 @@ public final class DijkstraTx {
   // the field picker pattern-matches on sTxLevel). The two bodies have asymmetric key sets:
   //   - transaction_body      (top level, STopTx): keys 0-22, 23 sub_transactions, 25, 26 — NO 24.
   //   - sub_transaction_body  (sub level, SSubTx): keys 0,1,3,4,5,7,8,9,11,14,15,18,19,20,21,22,
-  //                                                24 required_top_level_guards, 25, 26 — NO 2 (fee),
-  //                                                NO 13/16/17 (collateral), NO 23 (nested sub-txs).
-  // An out-of-level key hits the upstream sparse decoder's invalidKey path (Coders.hs — an unmatched
+  //                                                24 required_top_level_guards, 25, 26 — NO 2
+  // (fee),
+  //                                                NO 13/16/17 (collateral), NO 23 (nested
+  // sub-txs).
+  // An out-of-level key hits the upstream sparse decoder's invalidKey path (Coders.hs — an
+  // unmatched
   // map key is REJECTED, not skipped), so bean rejects it too, by key PRESENCE (an explicit `2: 0`
   // is still a forbidden fee key). Otherwise bean would accept-what-the-Dijkstra-network-rejects.
   private static final int KEY_FEE = 2; // forbidden in a sub_transaction_body
@@ -151,8 +154,8 @@ public final class DijkstraTx {
    * (14/23/25/26) off, rejects certificate tags 0/1, rejects the sub-tx-only key 24 ({@code
    * required_top_level_guards}, valid only in a {@code sub_transaction_body}), and delegates the
    * Conway-shaped remainder to {@link ConwayTx#decodeBody(byte[])} (full reuse — no copy). The
-   * transaction id is Blake2b-256 of the <em>original</em> body bytes (never the re-projection handed
-   * to Conway).
+   * transaction id is Blake2b-256 of the <em>original</em> body bytes (never the re-projection
+   * handed to Conway).
    */
   public static DijkstraTransaction decodeBody(byte[] body) {
     return decodeBody(body, false);
@@ -162,10 +165,11 @@ public final class DijkstraTx {
    * Decode one Dijkstra body, level-aware. {@code isSubTransactionBody=false} decodes a top-level
    * {@code transaction_body} ({@code STopTx}); {@code true} decodes a {@code sub_transaction_body}
    * ({@code SSubTx}) — a strict subset that forbids the fee (key 2), collateral (keys 13/16/17) and
-   * nested sub-transactions (key 23), and instead permits {@code required_top_level_guards} (key 24).
-   * An out-of-level key is rejected by <em>presence</em>, matching the upstream level-aware sparse
-   * decoder ({@code Dijkstra/TxBody.hs} @ {@link PinnedCddl#COMMIT}; an unmatched key raises {@code
-   * invalidKey}, never silently skipped). The transaction id is Blake2b-256 of the original bytes.
+   * nested sub-transactions (key 23), and instead permits {@code required_top_level_guards} (key
+   * 24). An out-of-level key is rejected by <em>presence</em>, matching the upstream level-aware
+   * sparse decoder ({@code Dijkstra/TxBody.hs} @ {@link PinnedCddl#COMMIT}; an unmatched key raises
+   * {@code invalidKey}, never silently skipped). The transaction id is Blake2b-256 of the original
+   * bytes.
    */
   static DijkstraTransaction decodeBody(byte[] body, boolean isSubTransactionBody) {
     byte[] txId = Blake2b.hash256(body); // over the ORIGINAL bytes — the canonical id
@@ -202,7 +206,9 @@ public final class DijkstraTx {
               || key == KEY_COLLATERAL_RETURN
               || key == KEY_TOTAL_COLLATERAL)) {
         throw new IllegalStateException(
-            "sub_transaction_body must not carry key " + key + " (fee/collateral are the parent's)");
+            "sub_transaction_body must not carry key "
+                + key
+                + " (fee/collateral are the parent's)");
       }
       switch (key) {
         case KEY_GUARDS -> guards = Optional.of(bytes(r.readRawItem()));
