@@ -55,8 +55,49 @@ This is the gate the plan's Definition of Done requires green before bean produc
 following multiple peers; **F3** (the multi-peer soak across a deliberate peer drop + a real reorg,
 extending `make soak`) is its liveness complement.
 
+## Leg 3 — multi-fork ledger soak (ADR-0023 A4) — **synthesize first**
+
+Legs 1–2 gate the *selection decision* (which tip). Leg 3 gates the **multi-fork ledger** — the
+UTxO state the L2.3 multi-handle path ([ADR-0023](../decisions/0023-l2-versioned-ledger-handles.md)
+A1–A3) keeps per candidate and switches on a reorg. It must hold the **same UTxO** a single-chain
+rollback-replay would, with **0 false reorgs / 0 UTxO divergence** vs the canonical settled chain.
+
+Per CLAUDE.md "synthesize soaks" (mirrors the enforce-flip runbook §0.1): the canonical chain is the
+oracle, so the gate is exercised **offline at disk speed** through the **production** multi-fork path
+(`MultiForkUtxoSink` for the committed chain + `MultiForkCandidateLedger` for the eager candidates),
+with the live multi-peer hazards **injected**:
+
+- **competing concurrent candidates** — losing forks off the committed tip with different blocks,
+  applied eagerly to their own forks; the canonical (longer) chain must stay selected (a switch to a
+  non-longer fork is a **false reorg**, asserted 0), each loser's fork view independently correct;
+- **duplicate / out-of-order re-delivery** — the catch-up↔live overlap / batch re-fetch class; the
+  sink's idempotency guard must leave the view unchanged;
+- **reorg rollbacks** — roll the committed chain back and re-forward a different branch; the committed
+  view must equal the reference for the new branch.
+
+**The synthetic soak is the first-class accept-side gate:** `SyntheticMultiForkSoakIT`
+(`node-app/src/integrationTest/.../SyntheticMultiForkSoakIT.java`). A default run crosses ~18 epoch
+boundaries over 4000 blocks, building ~519 competing candidates, injecting ~726 duplicates and ~107
+rollbacks, asserting **falseReorgs=0, divergences=0**. Tunables: `-Dcardano.bean.forksoak.blocks`,
+`-Dcardano.bean.forksoak.candidates`. Run:
+
+```
+nix develop -c gradle --no-daemon :node-app:integrationTest \
+  --tests "com.zw3rk.bean.node.SyntheticMultiForkSoakIT" --console=plain
+```
+
+The **live `--peers` fork-choice soak** (the eager path enabled on a real multi-peer follow, 0 false
+reorgs / 0 UTxO divergence vs a stock node over ≥N epochs) is the **owner-gated residue** — the
+genuinely non-synthesizable real-network plumbing — same gating as Leg 2 / F3 and the M6 soak. The
+eager per-candidate path (`MultiPeerFollower.setEagerCandidateLedger`) is **opt-in / default-off**
+until that live soak is green; the default follow drives the committed UTxO through the A1 single-
+selected-chain sink (byte-identical to the pre-cutover behaviour).
+
 ## Status
 
 - Leg 1: **green** — `make fork-choice-diff` (ChainOrder + properties + multi-peer selection +
   adversarial corpus).
 - Leg 2 / F3: **owner-gated**, not yet run (same gating as the M6 soak).
+- Leg 3: synthetic gate **green** — `SyntheticMultiForkSoakIT` (0 false reorgs / 0 UTxO divergence
+  across ~18 boundaries with competing candidates + duplicates + rollbacks injected); the live
+  `--peers` soak (eager path on) is **owner-gated residue**.
