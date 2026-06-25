@@ -16,6 +16,7 @@ import {
   planResume,
   wsMessage,
   authMatches,
+  isPendingOrderEvent,
 } from "../src/chain-hub-do.ts";
 import { buildLayout } from "../src/chain-model.ts";
 import type { ChainDiff, ChainBlockRow, ChainResponse } from "../src/chain-types.ts";
@@ -124,6 +125,85 @@ test("authMatches: a mismatched bearer → false", () => {
 
 test("authMatches: the exact `Bearer <token>` → true", () => {
   assert.equal(authMatches("Bearer s3cret", "s3cret"), true);
+});
+
+// ── pending_order stream overlay ───────────────────────────────────────────────────────────────
+
+test("isPendingOrderEvent: accepts the minimal pending DEX order payload", () => {
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V2",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "2500000",
+    }),
+    true,
+  );
+});
+
+test("isPendingOrderEvent: rejects malformed pending order payloads", () => {
+  assert.equal(isPendingOrderEvent({ status: "pending" }), false);
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "unknown",
+      dex: "MINSWAP_V2",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "2500000",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V2",
+      tx_id: "not-hex",
+      output_index: 1,
+      coin: "2500000",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V2",
+      tx_id: "ab".repeat(32),
+      output_index: -1,
+      coin: "2500000",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V2",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "-1",
+    }),
+    false,
+  );
+});
+
+test("pending_order SSE frame is an unsequenced overlay event, not a chain update", () => {
+  const order = {
+    network: "mainnet",
+    status: "pending",
+    dex: "MINSWAP_V2",
+    tx_id: "ab".repeat(32),
+    output_index: 1,
+    coin: "2500000",
+  };
+  assert.equal(
+    sseFrame("pending_order", order),
+    `event: pending_order\ndata: ${JSON.stringify(order)}\n\n`,
+  );
 });
 
 // ── push-fold smoke (#20) — at the PURE level: a new block appears after a rebuild ────────────────

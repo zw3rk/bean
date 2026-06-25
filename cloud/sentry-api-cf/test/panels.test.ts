@@ -14,7 +14,9 @@ import {
   cntTokenSql,
   cntTokensSql,
   dexOhlcSql,
+  dexPairsSql,
   dexPoolsSql,
+  dexTradesSql,
   dexVolumeSql,
   diffusionSql,
   doubleSpendsSql,
@@ -214,7 +216,24 @@ test("dexVolumeSql sums 7-day ADA volume + trades per pair", () => {
   const sql = dexVolumeSql();
   assert.match(sql, /FROM sentry\.dex_volume_daily/);
   assert.match(sql, /day >= today\(\) - 7/);
-  assert.match(sql, /GROUP BY network, pair ORDER BY sum\(ada_volume\) DESC/);
+  assert.match(sql, /sum\(ada_volume\) AS volume_raw/);
+  assert.match(sql, /GROUP BY network, pair/);
+  assert.match(sql, /ORDER BY volume_raw DESC/);
+});
+
+test("dexPairsSql aggregates latest pool states per pair", () => {
+  const sql = dexPairsSql("preview");
+  assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
+  assert.match(sql, /GROUP BY network, asset_a, asset_b/);
+  assert.match(sql, /AND network = 'preview'|WHERE network = 'preview'/);
+});
+
+test("dexTradesSql returns recent swaps for a validated pair", () => {
+  const sql = dexTradesSql("ada|cc.4d494e", 25, "preview");
+  assert.match(sql, /FROM sentry\.dex_swap/);
+  assert.match(sql, /WHERE pair = 'ada\|cc\.4d494e'/);
+  assert.match(sql, /AND network = 'preview'/);
+  assert.match(sql, /ORDER BY slot_no DESC, tx_id DESC LIMIT 25/);
 });
 
 test("dexOhlcSql buckets dex_swap into OHLC candles with a float price", () => {

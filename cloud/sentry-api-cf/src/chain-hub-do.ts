@@ -119,6 +119,39 @@ export function authMatches(header: string | null, token: string | undefined): b
   return diff === 0;
 }
 
+export type PendingOrderEvent = {
+  network: string;
+  status: "pending" | "filled" | "expired";
+  dex: string;
+  tx_id: string;
+  output_index: number;
+  coin: number | string;
+};
+
+function isNonNegativeIntegerString(v: string): boolean {
+  return /^(0|[1-9][0-9]*)$/.test(v);
+}
+
+/** Minimal structural guard for the pending-order stream overlay. */
+export function isPendingOrderEvent(v: unknown): v is PendingOrderEvent {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const coin =
+    typeof o.coin === "number"
+      ? Number.isSafeInteger(o.coin) && o.coin >= 0
+      : typeof o.coin === "string" && isNonNegativeIntegerString(o.coin);
+  return (
+    typeof o.network === "string" &&
+    (o.status === "pending" || o.status === "filled" || o.status === "expired") &&
+    typeof o.dex === "string" &&
+    typeof o.tx_id === "string" &&
+    /^[0-9a-f]{64}$/.test(o.tx_id) &&
+    Number.isSafeInteger(o.output_index) &&
+    o.output_index >= 0 &&
+    coin
+  );
+}
+
 // ── the Durable Object ───────────────────────────────────────────────────────────────────────────
 
 export class ChainHubDO {
@@ -156,6 +189,7 @@ export class ChainHubDO {
   /**
    * The DO's single entrypoint. Three shapes share it:
    *   - `POST …/v1/stream/ingest`  → the ingest PUSH (#20): fold one block, rebuild, rebroadcast.
+   *   - `POST …/v1/stream/pending-order` → pending DEX order overlay event.
    *   - `Upgrade: websocket`       → the WebSocket transport (#21, Hibernation): accept + `init`.
    *   - everything else            → the SSE stream (unchanged v1 path; `EventSource` clients).
    * The Worker has already validated the network + bearer before routing here.
@@ -172,6 +206,9 @@ export class ChainHubDO {
     // already bearer-checked it; we fold + rebroadcast. Detected by method + path (never the body).
     if (req.method === "POST" && url.pathname.endsWith("/v1/stream/ingest")) {
       return this.handlePush(req);
+    }
+    if (req.method === "POST" && url.pathname.endsWith("/v1/stream/pending-order")) {
+      return this.handlePendingOrderPush(req);
     }
 
     // (#21) The WebSocket transport (Hibernation scale path). An idle WS is PARKED by the runtime so it
@@ -450,6 +487,23 @@ export class ChainHubDO {
     this.layout = next;
     if (changed(diff)) await this.emitUpdate(diff, next);
     void this.ensureAlarm(); // keep the poll alive so the window stays reconciled + bounded
+    return jsonResponse({ ok: true }, 200);
+  }
+
+  /** Broadcast one pending DEX order overlay event without folding it into confirmed chain state. */
+  private async handlePendingOrderPush(req: Request): Promise<Response> {
+    let order: PendingOrderEvent;
+    try {
+      const body = (await req.json()) as { order?: PendingOrderEvent } | PendingOrderEvent;
+      const candidate = (body as { order?: PendingOrderEvent }).order ?? (body as PendingOrderEvent);
+      if (!isPendingOrderEvent(candidate)) return jsonResponse({ error: "bad pending order" }, 400);
+      order = candidate;
+    } catch {
+      return jsonResponse({ error: "bad body" }, 400);
+    }
+    if (order.network !== this.network) return jsonResponse({ error: "wrong network" }, 400);
+    await this.emit("pending_order", order);
+    void this.ensureAlarm();
     return jsonResponse({ ok: true }, 200);
   }
 

@@ -180,9 +180,34 @@ export function dexPoolsSql(net?: string): string {
 /** 7-day ADA volume + trade count per pair (the `/v1/dex/volume` panel). */
 export function dexVolumeSql(net?: string): string {
   return (
-    `SELECT network, pair, toString(sum(ada_volume)) AS ada_volume, sum(trades) AS trades
-     FROM sentry.dex_volume_daily WHERE day >= today() - 7${netClause(net, "AND")}
-     GROUP BY network, pair ORDER BY sum(ada_volume) DESC LIMIT 100`
+    `SELECT network, pair, toString(volume_raw) AS ada_volume, trades
+     FROM (
+       SELECT network, pair, sum(ada_volume) AS volume_raw, sum(trades) AS trades
+       FROM sentry.dex_volume_daily WHERE day >= today() - 7${netClause(net, "AND")}
+       GROUP BY network, pair
+     ) ORDER BY volume_raw DESC LIMIT 100`
+  );
+}
+
+/** Latest DEX pairs aggregated from pool state (the `/v1/dex/pairs` endpoint). */
+export function dexPairsSql(net?: string): string {
+  return (
+    `SELECT network, asset_a, asset_b, count() AS pool_count,
+            toString(sum(reserve_a)) AS reserve_a, toString(sum(reserve_b)) AS reserve_b
+     FROM sentry.dex_pool_state FINAL${netClause(net, "WHERE")}
+     GROUP BY network, asset_a, asset_b ORDER BY pool_count DESC, reserve_a DESC LIMIT 200`
+  );
+}
+
+/** Recent swaps for a pair (the `/v1/dex/trades` endpoint). */
+export function dexTradesSql(pair: string, limit: number, net?: string): string {
+  return (
+    `SELECT network, dex, pool_id, pair, asset_in, toString(amount_in) AS amount_in,
+            asset_out, toString(amount_out) AS amount_out, toString(ada_volume) AS ada_volume,
+            slot_no, block_no, tx_id
+     FROM sentry.dex_swap
+     WHERE pair = '${pair}'${netClause(net, "AND")}
+     ORDER BY slot_no DESC, tx_id DESC LIMIT ${limit}`
   );
 }
 

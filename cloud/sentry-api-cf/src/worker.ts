@@ -28,7 +28,9 @@ import {
   cntTokenSql,
   cntTokensSql,
   dexOhlcSql,
+  dexPairsSql,
   dexPoolsSql,
+  dexTradesSql,
   dexVolumeSql,
   diffusionSql,
   doubleSpendsSql,
@@ -77,7 +79,8 @@ export interface Env {
 
 const CORS: Record<string, string> = {
   "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, OPTIONS",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "authorization, content-type",
 };
 
 export default {
@@ -87,13 +90,17 @@ export default {
     // here in parallel with its ClickHouse write, giving the hub sub-second, poll-free liveness. This
     // is the ONLY write path on the public API — bearer-gated (constant-time; closed when the secret
     // is unset) and routed to the per-network ChainHubDO. Handled BEFORE the GET-only gate below.
-    if (req.method === "POST" && new URL(req.url).pathname === "/v1/stream/ingest") {
+    const url = new URL(req.url);
+    if (
+      req.method === "POST" &&
+      (url.pathname === "/v1/stream/ingest" || url.pathname === "/v1/stream/pending-order")
+    ) {
       if (!authMatches(req.headers.get("Authorization"), env.STREAM_INGEST_TOKEN)) {
         return json({ error: "unauthorized" }, 401);
       }
       let network: string;
       try {
-        network = validateNetwork(new URL(req.url).searchParams.get("network") ?? "preview");
+        network = validateNetwork(url.searchParams.get("network") ?? "preview");
       } catch {
         return json({ error: "bad network" }, 400);
       }
@@ -326,7 +333,15 @@ async function handle(req: Request, env: Env): Promise<Response> {
 
       // DEX / CNT analytics (ADR-0028). Params validated here before they reach SQL.
       if (p === "/v1/dex/pools") return json(await query(env, dexPoolsSql(net)));
+      if (p === "/v1/dex/pairs") return json(await query(env, dexPairsSql(net)));
       if (p === "/v1/dex/volume") return json(await query(env, dexVolumeSql(net)));
+      if (p === "/v1/dex/trades") {
+        const pair = (url.searchParams.get("pair") ?? "").toLowerCase();
+        if (!/^[0-9a-f.|]+$/.test(pair)) return json({ error: "bad pair" }, 400);
+        const raw = parseInt(url.searchParams.get("limit") ?? "100", 10);
+        const limit = Math.max(1, Math.min(500, Number.isFinite(raw) ? raw : 100));
+        return json(await query(env, dexTradesSql(pair, limit, net)));
+      }
       if (p === "/v1/dex/ohlc") {
         const pair = (url.searchParams.get("pair") ?? "").toLowerCase();
         if (!/^[0-9a-f.|]+$/.test(pair)) return json({ error: "bad pair" }, 400);
