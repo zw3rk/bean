@@ -67,9 +67,11 @@ Order matters: deploy first so `[env]` is the live backstop **before** unsetting
 
 ## Also outstanding (not a deploy step — code bug)
 
-- **`/v1/chain` → 502 timeout** (observatory's live-chain "spine" query). ClickHouse is otherwise
-  responsive (all other `/v1/*` endpoints fast); the query in `cloud/sentry-api-cf` needs a
-  `LIMIT`/index/rewrite. Tracked for a follow-up; does not block the above.
+- **`/v1/chain` → 502 timeout** — **FIXED** on the observatory branch (2026-06-25). Root cause was not
+  the spine query but `chainForksSql`: it selected the large `block_hashes` arrays while sorting all of
+  a network's `fork_branch` rows (mainnet ~61k) by a non-key column → ~18 s → the 8 s client timeout.
+  The fix drops `block_hashes` from the chain's fork query (the fork-tree panel keeps the per-block
+  detail) → ~1 s; all three networks load fast. Lands when that branch integrates to `master`.
 
 ## Acceptance
 
