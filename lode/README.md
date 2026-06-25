@@ -82,6 +82,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0027-from-genesis-phase2-soak.md](decisions/0027-from-genesis-phase2-soak.md) — ADR-0027: From-genesis phase-2 validation soak
 - [decisions/0028-dex-cnt-analytics-architecture.md](decisions/0028-dex-cnt-analytics-architecture.md) — ADR-0028: DEX/CNT analytics architecture — bean-index authoritative, sentry public
 - [glossary.md](glossary.md) — Glossary
+- [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
 - [plan/bean-index-from-genesis.md](plan/bean-index-from-genesis.md) — bean-index — full-era indexing
 - [plan/bean-index-roadmap.md](plan/bean-index-roadmap.md) — bean-index — remaining-work roadmap
@@ -100,6 +101,10 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/certstate.md](plan/certstate.md) — Authoritative live CertState (HE-B2)
 - [plan/chain-selection-multi-peer.md](plan/chain-selection-multi-peer.md) — Phase 5 — Chain selection + multi-peer: step-by-step plan
 - [plan/cluster-perf-harness.md](plan/cluster-perf-harness.md) — Local multi-node cluster perf harness (sketch)
+- [plan/configurable-backend-bean-index-remaining.md](plan/configurable-backend-bean-index-remaining.md) — Configurable Backend Bean Index Remaining Work
+- [plan/configurable-backend-bean-index-todos.md](plan/configurable-backend-bean-index-todos.md) — Configurable Backend Bean Index Todos
+- [plan/configurable-backend-bean-index.md](plan/configurable-backend-bean-index.md) — Configurable Backend Plan For One Fully Capable Bean Index
+- [plan/configurable-backend-rocksdb-follow-on.md](plan/configurable-backend-rocksdb-follow-on.md) — RocksDB Follow-On Backend Policy
 - [plan/conway-governance-pparam-enactment.md](plan/conway-governance-pparam-enactment.md) — Plan — live protocol parameters via Conway governance enactment (the "(3)" fix)
 - [plan/dijkstra-hardfork.md](plan/dijkstra-hardfork.md) — Conway → Dijkstra hard-fork readiness — implementation plan
 - [plan/from-genesis-phase2-soak.md](plan/from-genesis-phase2-soak.md) — From-genesis phase-2 validation soak — increment plan
@@ -140,6 +145,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-25-kalxas-sentry-web-security-audit.md](reports/2026-06-25-kalxas-sentry-web-security-audit.md) — Kalxas sentry web interfaces security audit
 - [reports/2026-06-25-observatory-enrichment-registry.md](reports/2026-06-25-observatory-enrichment-registry.md) — Sentry observatory — tx-detail intelligence, our own script registry, deep-validator verdict quality
 - [reports/2026-06-25-session-report.md](reports/2026-06-25-session-report.md) — Session report — 2026-06-25
+- [reports/2026-06-25-tech-debt-sweep.md](reports/2026-06-25-tech-debt-sweep.md) — Tech-debt sweep — baseline 1896
+- [reports/2026-06-26-bean-index-lsm-infra.md](reports/2026-06-26-bean-index-lsm-infra.md) — bean-index LSM Infra Module Update
+- [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [research/bean-sentry/code-review.md](research/bean-sentry/code-review.md) — Sentry stack — critical code review
 - [research/bean-sentry/connection-reset-rca.md](research/bean-sentry/connection-reset-rca.md) — RCA — sentry outbound connection resets
 - [research/bean-sentry/coordinator-bloom-cost.md](research/bean-sentry/coordinator-bloom-cost.md) — Coordinator known-bodies bloom — rebuild cost & scaling
@@ -172,6 +180,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
 - [research/dex/differential-harness.md](research/dex/differential-harness.md) — DEX decoder — golden vectors & differential oracle
 - [research/dex/minswap.md](research/dex/minswap.md) — Minswap — on-chain identifiers & datum schemas (mainnet)
+- [research/dex/oracle-fixtures/README.md](research/dex/oracle-fixtures/README.md) — DEX Oracle Fixture Format
 - [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer

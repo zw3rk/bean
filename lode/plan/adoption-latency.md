@@ -1,0 +1,198 @@
+---
+type: Plan
+title: "Producer adoption latency — pipelined ChainSync + tip-delivery peer ranking"
+---
+
+<!--
+Copyright 2026 zw3rk pte. ltd.
+Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Producer adoption latency — keep the forge tip fresh
+
+**Status:** planned (2026-06-25). Scoped by the senior after the Preview producer's
+landed-block analysis. Not yet implemented.
+
+**One-line:** the Preview producer forges on a tip that lags the network, so a third of
+its forged blocks lose a propagation race instead of landing. Close the lag with
+**pipelined ChainSync in the multi-peer follow** + **tip-delivery-ranked peer selection**,
+and lift the landed-block rate from ~57 % toward the ~89 % Praos ceiling.
+
+## The problem — quantified (not a guess)
+
+`scripts/forge-outcomes.sh` classified **159 forged blocks** from the live Preview producer
+(darwin-2, run of 2026-06-24→25) against the canonical chain (Koios `/blocks?block_height`):
+
+| outcome | count | share | cause | fixable? |
+|---|---|---|---|---|
+| **landed** | 91 | 57 % | on the canonical chain | — |
+| height_battle | 65 | 41 % | lost a height race | mostly |
+| slot_battle | 3 | 2 % | same-slot VRF tiebreak loss | no (luck) |
+
+Splitting the 68 losses by **why** (the Δ=5 `RestrictedVRFTiebreaker` window — within Δ the
+loss is VRF-decided "luck"; beyond Δ the first-seen/longer fork wins = **we forged on a
+stale tip**):
+
+- **propagation = 53** — forge-on-stale-fork. **Fixable.** This is 33 % of *all* forges.
+- **vrf = 15** — fair VRF/luck loss. Inherent to Praos.
+
+So the tip-lag costs **~1 in 3 forges**. The achievable ceiling (remove all propagation
+losses, keep the inherent vrf+slot losses) is **~89 %** landed (141/159). That is the prize.
+
+This is **not** a validity bug (our blocks are valid — they diffuse and peers pull them; the
+winners' canonical hash *is* ours), **not** a clock problem (darwin-2 NTP offset < 15 ms),
+and **not** a diffusion-failure (7+ peers pull each forged block). It is purely *tip
+freshness at forge time*.
+
+## Root cause (grounded in the code)
+
+Two compounding factors, both in the **producer's** follow path (`MultiPeerFollower` — the
+N2N multi-peer follow that drives leadership; **not** `NodeFollower`, the single-peer path):
+
+### 1. The multi-peer follow drives ChainSync **synchronously** (one request per round-trip)
+
+`MultiPeerFollower.runPeer` (node-app/.../MultiPeerFollower.java:857-862) loops
+`message = session.requestNext(); handle(message)` — `ChainSyncClient.requestNext`
+(network-protocols/.../chainsync/ChainSyncClient.java:57) **sends one `MsgRequestNext`,
+blocks for the reply, then repeats**. One request in flight per peer.
+
+In steady state (Preview `f=0.05` ⇒ ~1 block / 20 s) one-RTT-per-block is fine
+(RTT ≈ 263 ms ≪ 20 s). The lag accrues on **recovery**: after any stall, churn re-sync, or
+burst, the producer drains the backlog **one block per round-trip**, so its tip trails the
+network for many RTTs — and if it wins a leader slot during that window, it forges on a
+stale parent → a propagation loss.
+
+The single-peer `NodeFollower` **already pipelines** (PIPELINE_DEPTH=100, the
+`sendRequestNext()`/`receiveNext()` window at NodeFollower.java:287-368). The pipelined
+client API exists (`ChainSyncClient.sendRequestNext`/`receiveNext`, ChainSyncClient.java:87,98)
+and the mux channel already carries multiple independent in-flight messages
+(network-mux/MuxChannel: ordered FIFO, no one-in-flight constraint). **The producer simply
+never adopted the pipelined pattern.**
+
+### 2. Peer selection ranks by adoption-recency, not tip-delivery latency
+
+Peers are kept "sticky" by *when they last delivered an adopted run*
+(`StickyPeers.wrap` + `MultiPeerFollower.lastServedAtMillis`, stamped on a SWITCHED adoption,
+180 s hot window) and evicted only when grossly behind (`PeerHealth`: ≥3 blocks behind for
+≥8 s, or silent ≥30 s; `minKeep=6`). **Nothing ranks peers by who delivers each new tip
+first.** A peer that is *consistently 1–2 blocks/seconds slow* (but never 3-behind/30 s-silent)
+is kept — and dragging the producer's tip 1–2 blocks back is exactly enough to lose the
+propagation race. There is **no per-peer header-arrival-latency signal** today — only
+adoption-batch timestamps and candidate-tip heights.
+
+### Corollary — the forge-veto heuristic is miscalibrated
+
+The producer's `--forge-veto` logs `tip N slots behind wall-clock` and "would SKIP" when N is
+large. But N is dominated by **normal block sparseness** (time since the last block ≈ 20 s
+avg), *not* real adoption lag — which is why 91 forges flagged "behind" still **won**.
+Enforcing this veto as-is would skip winnable forges. A real per-peer tip-delivery signal
+(below) lets the veto distinguish "fresh tip, just no recent block" (forge) from "behind the
+network's tip" (skip) — fixing the forge decision *and* unblocking a correct enforce-veto.
+
+## Design
+
+### Part A — Pipeline ChainSync in `MultiPeerFollower` (the bulk of the win)
+
+Port the proven `NodeFollower` window into the per-peer loop. Per peer:
+
+- Track `inFlight` and `target = min(DEPTH, peerTipBlockNo − ourReceivedBlockNo)` — **never
+  request past the peer's announced tip** (a request that reaches the tip returns
+  `AwaitReply` and stays pending the peer's next block).
+- Top-up: `while (inFlight < target) { session.sendRequestNext(); inFlight++; }`
+- `receiveNext()`: on `AwaitReply` → flush buffered headers, **do not decrement `inFlight`**
+  (the request is still in flight); on `RollForward`/`RollBackward` → `inFlight--`, then the
+  existing `handle()` (extend the `CandidateFragment`, batch headers, `flush()` at
+  BATCH_HEADERS=64 or peer-tip).
+- BlockFetch stays **serial** (one `fetchRange` per branch) — pipelining is ChainSync-only;
+  the win is header-arrival latency, which is what gates how fresh the producer's *candidate*
+  tip is.
+
+**Per-peer DEPTH is small, not 100.** NodeFollower's 100 suits single-peer catch-up; the
+producer follows ~16 peers, so 100×16 = 1600 in-flight requests is needless mux/heap pressure
+and risks the ChainSync channel buffer cap (462 kB; a header ~1–2 kB ⇒ ~8–16 headers fits
+comfortably). Start at **DEPTH=16 per peer**, tune by the catch-up metric. The depth need only
+cover `RTT × block-arrival-rate` during a burst.
+
+**Pipelining alone is necessary but not sufficient** — it accelerates *recovery* but does not
+help the already-at-tip case. Part B keeps the producer at the tip so it rarely needs to
+recover.
+
+### Part B — Tip-delivery-ranked peer selection
+
+- **Instrument per-peer tip-delivery latency.** In `runPeer`'s `RollForward` handler, when a
+  header advances *this peer's* tip to a new highest slot S, record `(S, now)`. A small shared
+  "first-seen-at per slot" map yields, per peer, *how often and how far behind the fastest
+  peer it delivers each new tip*. Keep an EWMA per peer: `tipLagMillis`.
+- **Rank + evict by it.** Feed `tipLagMillis` into `StickyPeers` (prefer low-lag deliverers as
+  sticky/hot) and add a `PeerHealth` verdict `EVICT_SLOW_TIP` for peers whose EWMA tip-lag
+  exceeds a threshold (e.g. > 2 s behind the field) *even if* they clear the coarse
+  3-block/30-s gates — subject to `minKeep`. This replaces "keep whoever adopted recently"
+  with "keep whoever delivers the tip fastest."
+- **Fix the forge-veto** to gate on `tipLagMillis` (am I behind the network's tip?) instead of
+  `slots-behind-wall-clock` (which conflates sparseness). Then the veto can safely move to
+  *enforce* — skip only genuinely-stale forges, never winnable fresh ones.
+
+## Increments (TDD; each shippable + independently measurable)
+
+1. **Instrument tip-delivery latency** *(measure first — validates the hypothesis, no behavior
+   change).* Per-peer header-arrival-vs-first-seen EWMA in `MultiPeerFollower`; expose a metric
+   + a `[tip-lag]` log line; surface the producer's tip-freshness distribution. This tells us
+   whether the lag is recovery-bound (→ Part A dominates) or chronic-slow-peer (→ Part B
+   dominates), sequencing the rest. +/- unit tests on the EWMA + first-seen map.
+2. **Pipeline ChainSync in `runPeer`.** The window port. **The critical correctness point is
+   the `AwaitReply` accounting** (a tip-reaching request must stay in the in-flight count) —
+   unit-test it against a scripted `ChainSyncResponder` over `MuxLoopback`, asserting the window
+   invariants (never exceed DEPTH, never exceed peer-tip distance, AwaitReply doesn't free a
+   slot). Integration test: replay an N-block backlog and assert drain ≈ `N/DEPTH` round-trips,
+   not `N`.
+3. **Tip-delivery ranking + eviction.** Composite `StickyPeers` score + `EVICT_SLOW_TIP`;
+   unit-test ranking/eviction ordering (respecting `minKeep`); soak the steady-state tip-lag
+   distribution tightening.
+4. **Forge-veto recalibration** to `tipLagMillis`; then flip veto → enforce. Regression: a
+   "fresh tip, no recent block" leader slot must FORGE; a "behind the network" slot must SKIP.
+5. **End-to-end validation.** Re-run `scripts/forge-outcomes.sh` over a fresh producer run;
+   the acceptance gate below.
+
+## Acceptance criteria (tied to the data)
+
+- **Primary:** propagation losses (forge-on-stale-fork) drop from **53/159 (33 %)** toward
+  **< 5 %**; landed rate rises **57 % → ~85–90 %** (residual = inherent vrf+slot ≈ 11 %).
+- **Secondary:** per-peer tip-delivery p50 < 1 s, p95 < 3 s; catch-up drain rate ≈
+  `DEPTH × block-rate` (not RTT-bound).
+- **Guardrails:** no rise in header-validation cost; no mux buffer overflow; total in-flight
+  bounded; no `MultiPeerFollower`/`MuxLoopback` test regressions (note: `MuxLoopbackTest.concurrentChannels`
+  is known-flaky — rerun); no churn-instability increase.
+
+## Risks / subtleties
+
+- **AwaitReply window accounting** — the #1 bug risk; a tip-reaching request stays in flight.
+  Unit-test exhaustively.
+- **Memory/mux pressure** — bound DEPTH×peers; respect the 462 kB ChainSync channel cap.
+- **Pipelining helps recovery, not steady-state-at-tip** — Part B is what keeps the producer
+  fresh; ship the instrument (Incr 1) first to confirm the recovery-vs-chronic split.
+- **Interaction with fast-eviction** (the `peer-fast-eviction` branch) — churn re-syncs (fresh
+  intersect + catch-up) themselves cause tip-lag spikes; Part B should make eviction *smarter*
+  (drop slow-tip deliverers, keep fast ones), reducing churn-induced lag — watch the churn rate.
+- **Inherent ceiling ~89 %** — the 15 vrf + 3 slot-battle losses are luck; do not chase them.
+
+## References
+
+- The proven pattern to port: `NodeFollower` pipelined ChainSync —
+  `node-app/.../NodeFollower.java:287-368` (PIPELINE_DEPTH=100, window top-up + AwaitReply skip).
+- Pipelined client API (already exists): `ChainSyncClient.sendRequestNext`/`receiveNext` —
+  `network-protocols/.../chainsync/ChainSyncClient.java:87,98`.
+- The synchronous loop to replace: `MultiPeerFollower.runPeer` :857-862, `handle()` :968-1034,
+  `flush()` :1037-1054.
+- Peer ranking/eviction seams: `node-app/.../p2p/StickyPeers.java`, `PeerHealth.java`,
+  `PeerHealthMonitor.java`; the adoption stamp `MultiPeerFollower.lastServedAtMillis` :1085;
+  `TipEvent`/`TipEvents`.
+- Fork-choice + σ-settled-frontier (the forge gate context): `MultiPeerSelection.bestPeer`,
+  `ChainSelection`, `ReorgCoordinator`, `LedgerStateTracker.leadershipSettledEpoch`.
+- Upstream design: ouroboros-network's `chainSyncClientPipelined` + pipelining decision policy —
+  bean's `NodeFollower` already mirrors it; the multi-peer port should match the same window
+  semantics. Confirm against the typed-protocols ChainSync pipelined client.
+- The measurement tooling: `scripts/forge-outcomes.sh` (landed / slot_battle / height_battle +
+  loss_kind), `scripts/forge-metrics.R` (the figure), `reports/bean-real-forges.pdf`.
+- Live data this plan is built on: 159 forges → 91 landed / 53 propagation / 15 vrf / 3 slot
+  (Preview epoch 1339, darwin-2).
