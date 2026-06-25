@@ -100,12 +100,22 @@ import java.util.Optional;
  * Dijkstra witness-set novelty the reused Conway decoder cannot type defers the whole transaction
  * (below).
  *
+ * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34 maxRefScriptSizePerBlock,
+ * 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37 refScriptCostMultiplier) affect the min-fee
+ * only when set to non-default values; at the pinned commit ({@link PinnedCddl#COMMIT}) bean reuses
+ * Conway's {@link ProtocolParams} (which does not model 34-37), so the min-fee path treats them as
+ * their defaults. When a Dijkstra protocol-parameter type lands, thread 34-37 into the ref-script
+ * min-fee tiering. (No standalone-tx phase-1 vector at the pinned commit exercises non-default
+ * tiering, so this is not a false-reject risk today.)
+ *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
- * redeemer (redeemer_tag 6) or a Plutus V4 script — makes the typed Conway witness decode {@link
- * Optional#empty()}; this increment requires each level's typed witness set to be present (a
- * Conway-typed witness set, optionally carrying a {@code script_require_guard} native arm), so such
- * a transaction is deferred (full Plutus guard evaluation is phase-2). CDDL pinned: {@link
- * PinnedCddl#COMMIT}.
+ * redeemer (redeemer_tag 6) or, in a later CDDL, a Plutus V4 witness-set key — makes the typed
+ * Conway witness decode {@link Optional#empty()}; this increment requires each level's typed witness
+ * set to be present (a Conway-typed witness set, optionally carrying a {@code script_require_guard}
+ * native arm), so such a transaction is deferred (full Plutus guard evaluation is phase-2). At the
+ * pinned CDDL the {@code transaction_witness_set} has no V4 key (keys 0-7, as Conway); a {@code
+ * plutus_v4_script} appears only in a reference / aux-data {@code script}, both phase-1-deferred.
+ * CDDL pinned: {@link PinnedCddl#COMMIT}.
  */
 public final class DijkstraLedgerValidator {
 
