@@ -88,6 +88,8 @@ Commands:
   public-baseline      Probe public Caddy routes before cutover.
   public-after         Probe public Caddy routes after cutover and compare with baseline.
   snapshot-after       Probe snapshot comparison ports after cutover and compare with baseline.
+  finalize-post-cutover
+                       Copy post-cutover restart/live/rollback artifacts into a distinct namespace.
   caddy-commands       Write public-route Caddy smoke commands for operator execution.
   validate-evidence    Validate OUT_DIR artifacts against the remaining preview todo evidence needs.
   write-lode-report    Validate evidence and write an OKF report under lode/reports.
@@ -1283,8 +1285,26 @@ validate_evidence() {
     "$OUT_DIR/snapshot-intact/snapshot-intact.properties" status.verdict || fail=1
   validate_property_pass "Keep snapshot service and data intact after cutover." \
     "$OUT_DIR/snapshot-intact/snapshot-intact.properties" shape.verdict || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/evidence.properties" verdict || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/restart-evidence.properties" manifest_same_after_restart || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/restart-evidence.properties" projection_bundle_same_after_restart || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/live-follow-evidence.properties" verdict || fail=1
   validate_file_exists "Repeat restart, live-follow, and rollback-window checks after cutover." \
-    "$OUT_DIR/restart-evidence.properties" || fail=1
+    "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.body" || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.properties" verdict || fail=1
+  validate_property_equals "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/lsm-utxorpc-fetchblock.properties" mode live || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/rollback-evidence.properties" rollback_observed || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/rollback-evidence.properties" overlay_reverted || fail=1
+  validate_property_pass "Repeat restart, live-follow, and rollback-window checks after cutover." \
+    "$OUT_DIR/post-cutover/rollback-evidence.properties" projection_reverted || fail=1
   validate_file_exists "Record preview smoke results in lode/reports/." \
     "$OUT_DIR/README.md" || fail=1
   validate_report_location "Record preview smoke results in lode/reports/." || fail=1
@@ -1426,6 +1446,30 @@ snapshot_after() {
   write_report_index
 }
 
+finalize_post_cutover() {
+  mkdir_out
+  local dir="$OUT_DIR/post-cutover"
+  mkdir -p "$dir"
+  [ -f "$OUT_DIR/public-after/statuses.tsv" ] || die "public-after evidence is required before finalize-post-cutover"
+  [ -f "$OUT_DIR/restart-evidence.properties" ] || die "post-cutover restart-evidence.properties is required"
+  [ -f "$OUT_DIR/live-follow-evidence.properties" ] || die "post-cutover live-follow-evidence.properties is required"
+  [ -f "$OUT_DIR/lsm-utxorpc-fetchblock.properties" ] || die "post-cutover FetchBlock properties are required"
+  [ -s "$OUT_DIR/lsm-utxorpc-fetchblock.body" ] || die "post-cutover FetchBlock body is required"
+  [ -f "$OUT_DIR/rollback-evidence.properties" ] || die "post-cutover rollback-evidence.properties is required"
+  cp "$OUT_DIR/restart-evidence.properties" "$dir/restart-evidence.properties"
+  cp "$OUT_DIR/live-follow-evidence.properties" "$dir/live-follow-evidence.properties"
+  cp "$OUT_DIR/lsm-utxorpc-fetchblock.properties" "$dir/lsm-utxorpc-fetchblock.properties"
+  cp "$OUT_DIR/lsm-utxorpc-fetchblock.body" "$dir/lsm-utxorpc-fetchblock.body"
+  cp "$OUT_DIR/rollback-evidence.properties" "$dir/rollback-evidence.properties"
+  cp "$OUT_DIR/public-after/statuses.tsv" "$dir/public-after.statuses.tsv"
+  {
+    printf 'verdict=pass\n'
+    printf 'timestamp=%s\n' "$(date -u +%FT%TZ)"
+    printf 'source=finalize-post-cutover\n'
+  } >"$dir/evidence.properties"
+  write_report_index
+}
+
 public_smoke() {
   public_probe public
   write_report_index
@@ -1482,6 +1526,7 @@ write_lode_report() {
     printf -- "- Rollback evidence: \`%s\`\n" "$OUT_DIR/rollback-evidence.properties"
     printf -- "- Public baseline comparison: \`%s\`\n" "$OUT_DIR/public-comparison/public-verdict.properties"
     printf -- "- Public route captures: \`%s\`\n" "$OUT_DIR/public/statuses.tsv"
+    printf -- "- Post-cutover evidence: \`%s\`\n" "$OUT_DIR/post-cutover/evidence.properties"
     printf -- "- Todo finalization: \`%s\`\n" "$OUT_DIR/todo-finalization.md"
   } >"$REPORT_FILE"
   log "Wrote lode report to $REPORT_FILE"
@@ -1580,6 +1625,7 @@ case "$cmd" in
   public-baseline) public_baseline ;;
   public-after) public_after ;;
   snapshot-after) snapshot_after ;;
+  finalize-post-cutover) finalize_post_cutover ;;
   caddy-commands) caddy_commands; write_report_index ;;
   validate-evidence) validate_evidence ;;
   write-lode-report) write_lode_report ;;

@@ -249,6 +249,7 @@ Deployment verification:
 - [x] Require after-restart smoke statuses for every expected LSM route.
 - [x] Require public before/after artifacts for cutover validation.
 - [x] Validate projection manifest paths, hashes, and tips, not just main manifest entries.
+- [x] Require distinct post-cutover restart, live-follow, and rollback evidence.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

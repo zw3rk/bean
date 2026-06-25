@@ -75,7 +75,7 @@ OUT_DIR="$TMP/generation-fail" LSM_DIR="$lsm" \
 grep -F 'verdict=fail' "$TMP/generation-fail/generation/projection-consistency.properties" >/dev/null
 
 evidence="$TMP/evidence-pass"
-mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison}
+mkdir -p "$evidence"/{generation,lsm,snapshot,snapshot-after,snapshot-intact,runtime,comparison,lsm-after,public,public-before,public-after,public-comparison,post-cutover}
 cat >"$evidence/generation/manifest-evidence.properties" <<'EOF'
 manifest.sha256=abc
 tipSlot=100
@@ -202,6 +202,14 @@ shape.verdict=pass
 count.verdict=pass
 url.verdict=pass
 EOF
+cat >"$evidence/post-cutover/evidence.properties" <<'EOF'
+verdict=pass
+EOF
+cp "$evidence/restart-evidence.properties" "$evidence/post-cutover/restart-evidence.properties"
+cp "$evidence/live-follow-evidence.properties" "$evidence/post-cutover/live-follow-evidence.properties"
+cp "$evidence/lsm-utxorpc-fetchblock.properties" "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
+cp "$evidence/lsm-utxorpc-fetchblock.body" "$evidence/post-cutover/lsm-utxorpc-fetchblock.body"
+cp "$evidence/rollback-evidence.properties" "$evidence/post-cutover/rollback-evidence.properties"
 cat >"$evidence/port-overlap.properties" <<'EOF'
 verdict=pass
 EOF
@@ -247,6 +255,13 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/comparison/comparison-verdict.properties.bak" "$evidence/comparison/comparison-verdict.properties"
+
+mv "$evidence/post-cutover/evidence.properties" "$evidence/post-cutover/evidence.properties.tmp"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail without distinct post-cutover evidence" >&2
+  exit 1
+fi
+mv "$evidence/post-cutover/evidence.properties.tmp" "$evidence/post-cutover/evidence.properties"
 
 sed -i.bak 's/url.verdict=pass/url.verdict=fail/' "$evidence/public-comparison/public-verdict.properties"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then

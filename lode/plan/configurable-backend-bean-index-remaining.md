@@ -414,7 +414,9 @@ Operator harness:
 12. Switch preview public service to LSM using the deployment module default. Do not remove snapshot
     data.
 
-13. Repeat restart, live-follow, and rollback-window checks after public cutover.
+13. Repeat restart, live-follow, and rollback-window checks after public cutover. Then run
+    `scripts/bean-index-preview-smoke.sh finalize-post-cutover` so those artifacts are copied into
+    the dedicated `post-cutover/` evidence namespace.
 
 14. Run `scripts/bean-index-preview-smoke.sh snapshot-after` to capture post-cutover snapshot
     service evidence and compare it with the pre-cutover snapshot baseline.
