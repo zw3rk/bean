@@ -1,0 +1,6 @@
+user=angerman
+sudo=ok
+ExecMainPID=163809
+ActiveState=active
+SubState=running
+FragmentPath=/etc/systemd/system/bean-index-preview.service

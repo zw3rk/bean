@@ -1,0 +1,16 @@
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/md/root    438G  283G  156G  65% /
+/dev/md/root    438G  283G  156G  65% /
+/dev/md/root    438G  283G  156G  65% /
+--dirs--
+drwxr-xr-x 4 angerman users 40 Jun 22 07:27 /home/angerman/cardano-bean/db/preview/db/ledger
+drwxr-xr-x 2 angerman users 69 Jun 22 07:27 /home/angerman/cardano-bean/db/preview/db/immutable
+drwxr-xr-x 1 root root 4 Jun 23 10:28 /srv/bean-index
+drwxr-xr-x 1 angerman root 162 Jun 25 12:10 /srv/bean-index/fg
+missing /srv/bean-index/fg/preview-fg.db
+missing /srv/bean-index/lsm
+missing /srv/bean-index/lsm/preview/current
+--latest-snapshot--
+115442514
+--chunk-tail--
+/home/angerman/cardano-bean/db/preview/db/immutable/26723.chunk

@@ -9,9 +9,14 @@
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/preview-lsm-service-eval.json
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/preview-snapshot-service-eval.json
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/public-health-before-cutover.txt
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/remote-disk-and-paths-before.txt
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/remote-precutover-verdict.properties
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/remote-preview-cmdline-before.txt
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/remote-service-state-before.txt
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/ssh-default-user-check.properties
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/ssh-default-user-check.stderr
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/ssh-default-user-check.stdout
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/ssh-root-check-fixed.txt
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/ssh-root-check.properties
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/ssh-root-check.stderr
 /Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/ssh-root-check.stdout
