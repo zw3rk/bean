@@ -56,7 +56,7 @@ cat >"$OUT/bin/bean-index" <<'LAUNCH'
 #!/usr/bin/env bash
 # bean-index — unzip-and-run launcher for the chain indexer (BeanIndexMain). Uses the bundled JDK +
 # native libs; all args pass through. Example:
-#   ./bin/bean-index --snapshot <snapshot-dir> --network mainnet --kupo-port 1442
+#   ./bin/bean-index --backend=snapshot --snapshot <snapshot-dir> --network mainnet --kupo-port 1442
 # Override the main class with BEAN_MAIN=<fqcn>. Pass JVM options (heap etc.) with BEAN_JAVA_OPTS;
 # a snapshot bootstrap holds the UTxO + index in memory, so a real host needs e.g. BEAN_JAVA_OPTS="-Xmx24g".
 set -euo pipefail
@@ -84,10 +84,10 @@ lib-native/         native libs (libsodium, blst, secp256k1)
 jdk/                Temurin JDK 25 runtime
 \`\`\`
 
-## Run (snapshot bootstrap, then live-follow a relay)
+## Run with the snapshot backend
 \`\`\`
 BEAN_JAVA_OPTS="-Xmx24g" ./bin/bean-index \\
-  --snapshot <snapshot-dir> --network mainnet \\
+  --backend=snapshot --snapshot <snapshot-dir> --network mainnet \\
   --relay-host <relay> --relay-port 3001 --relay-magic 764824073 \\
   --kupo-port 1442 --ogmios-port 1337 --utxorpc-port 50051
 \`\`\`
@@ -96,9 +96,23 @@ snapshot gives the complete current UTxO instantly; the index then serves Kupo /
 Rich and keeps current from the followed chain. See bean-index/README.md for the bootstrap
 trade-offs and the full flag set.
 
+## Build and run with the LSM backend
+\`\`\`
+./bin/bean-index \\
+  --backend=lsm --build --lsm-dir <lsm-dir> --immutabledb <immutabledb> --network mainnet
+
+BEAN_JAVA_OPTS="-Xmx24g" ./bin/bean-index \\
+  --backend=lsm --lsm-dir <lsm-dir> --immutabledb <immutabledb> --network mainnet \\
+  --relay-host <relay> --relay-port 3001 --relay-magic 764824073 \\
+  --kupo-port 1442 --ogmios-port 1337 --utxorpc-port 50051
+\`\`\`
+The LSM backend is the production path. Runtime fails closed if the LSM manifest/projection bundle
+is missing or tip-mismatched; \`--allow-missing-projections\` exists for local development only.
+
 ## Memory
-The index is in-memory today; a mainnet snapshot bootstrap needs a real heap (cap it with
-\`BEAN_JAVA_OPTS="-Xmx<N>g"\`). Off-heap backing is staged (ADR-0008 IndexSegment).
+Snapshot mode keeps the UTxO/index in memory. LSM mode serves the settled base from mmap'd sorted
+stores with a bounded live overlay; keep the first rollout heap unchanged until RSS/latency data is
+available.
 EOF
 
 echo "▶ [5/5] packaging…"

@@ -28,5 +28,6 @@ Date: 2026-06-25
 
 - [ ] Extract `BlockProjector` mutation stream from `InMemoryIndex` and `OffHeapIndex`.
 - [ ] Add RocksDB backend using only the storage SPI.
-- [ ] Update `modules/bean-index.nix` launcher defaults to `BEAN_BACKEND=lsm`.
+- [x] Update packaged bean-index distribution docs for snapshot and LSM backend commands.
+- [ ] Update `modules/bean-index.nix` launcher defaults to `BEAN_BACKEND=lsm` when that module is present in the deployment repo.
 - [ ] Run preview smoke checks against `/health`, `/matches`, CNT token routes, DEX routes, UtxoRPC, and Ogmios.
