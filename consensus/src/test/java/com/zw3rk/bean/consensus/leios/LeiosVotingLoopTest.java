@@ -1,0 +1,106 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus.leios;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.network.protocols.leios.LeiosVote;
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * T2.4 — {@link LeiosVotingLoop}: the policy gate around {@link LeiosVoter}. A committee member casts
+ * a verifiable vote for an announced EB only after the {@code 3·L_hdr} equivocation window opens, and
+ * at most once per EB (no equivocation). A non-member, or a vote attempted before the window, yields
+ * nothing.
+ */
+final class LeiosVotingLoopTest {
+
+  private static byte[] pid(int n) {
+    return new byte[] {(byte) (n >>> 24), (byte) (n >>> 16), (byte) (n >>> 8), (byte) n};
+  }
+
+  private static LeiosCommittee committee() {
+    return LeiosCommittee.select(
+        List.of(new PoolStake(pid(1), 100), new PoolStake(pid(2), 80), new PoolStake(pid(3), 60)),
+        1,
+        1);
+  }
+
+  /** L_hdr=2 ⇒ equivocation window = 6 slots. */
+  private static LeiosParams params() {
+    return new LeiosParams(2, 4, 4, 90_000, 65_536, 10_000_000, 99, 100, 3, 4);
+  }
+
+  @Test
+  void memberVotesOnceAfterTheEquivocationWindowOpens() {
+    LeiosVotingLoop loop = new LeiosVotingLoop(committee(), params());
+    byte[] poolId = pid(2);
+    BigInteger sk = BlsVote.secretKeyFromSeed(poolId);
+    byte[] eb = new byte[32];
+    byte[] eid = new byte[8];
+    long announceSlot = 100;
+
+    // Before the window (now < announce + 3*L_hdr = 106): no vote.
+    assertTrue(loop.maybeVote(poolId, sk, eid, eb, announceSlot, 105).isEmpty(), "window not open");
+
+    // At/after the window: a verifiable persistent vote.
+    Optional<LeiosVote> v = loop.maybeVote(poolId, sk, eid, eb, announceSlot, 106);
+    assertTrue(v.isPresent(), "window open ⇒ member votes");
+    LeiosVote.Persistent p = (LeiosVote.Persistent) v.get();
+    assertTrue(BlsVote.verifyPersistentVote(BlsVote.publicKey(sk), eid, eb, p.voteSignature()));
+
+    // At most one vote per EB — a second call for the same EB yields nothing.
+    assertTrue(loop.maybeVote(poolId, sk, eid, eb, announceSlot, 200).isEmpty(), "no equivocation");
+  }
+
+  @Test
+  void nonMemberNeverVotes() {
+    LeiosVotingLoop loop = new LeiosVotingLoop(committee(), params());
+    byte[] outsider = pid(99);
+    assertTrue(
+        loop.maybeVote(
+                outsider, BlsVote.secretKeyFromSeed(outsider), new byte[8], new byte[32], 10, 1000)
+            .isEmpty(),
+        "non-member does not vote even with the window open");
+  }
+
+  @Test
+  void distinctEbsEachGetAVote() {
+    LeiosVotingLoop loop = new LeiosVotingLoop(committee(), params());
+    byte[] poolId = pid(1);
+    BigInteger sk = BlsVote.secretKeyFromSeed(poolId);
+    byte[] eb1 = new byte[32];
+    byte[] eb2 = new byte[32];
+    eb2[0] = 1;
+    assertTrue(loop.maybeVote(poolId, sk, new byte[8], eb1, 0, 100).isPresent());
+    assertTrue(loop.maybeVote(poolId, sk, new byte[8], eb2, 0, 100).isPresent());
+    assertEquals(2, loop.votedCount());
+  }
+
+  @Test
+  void onCommitteeReflectsMembership() {
+    LeiosVotingLoop loop = new LeiosVotingLoop(committee(), params());
+    assertTrue(loop.onCommittee(pid(1)));
+    assertFalse(loop.onCommittee(pid(99)));
+  }
+}

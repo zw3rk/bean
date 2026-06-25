@@ -1,0 +1,108 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus.leios;
+
+import com.zw3rk.bean.network.protocols.leios.LeiosVote;
+import java.math.BigInteger;
+import java.util.HexFormat;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The committee-voting policy loop (CIP-0164 §5–6; ADR-0020, T2.4) — the gate around {@link
+ * LeiosVoter}. On an EB announcement {@code (announce_slot, eb_hash)} it casts this pool's vote
+ * <em>only</em> when all hold:
+ *
+ * <ul>
+ *   <li>this pool is on the epoch's Fait-Accompli {@link LeiosCommittee};
+ *   <li>the {@code 3·L_hdr} equivocation-detection window has elapsed ({@link
+ *       LeiosParams#votingOpen}), so the whole network has had time to spot a producer that diffused
+ *       two EBs for one slot;
+ *   <li>this loop has not already voted for that EB (at most one vote per EB — a member that signs
+ *       two votes for one EB equivocates and would be slashed/ignored).
+ * </ul>
+ *
+ * <p>The cryptographic step is {@link LeiosVoter#vote} (a verifiable persistent {@link LeiosVote});
+ * data-availability + phase-1 validation of the EB's transactions is the caller's responsibility
+ * before invoking this (the caller fetches + validates the EB, then offers it here to vote).
+ *
+ * <p><b>Mutable, confined.</b> The per-EB dedup set is the only mutable state; it is a concurrent set
+ * so the loop is safe to drive from the virtual-thread follow loop. One loop per epoch committee.
+ */
+public final class LeiosVotingLoop {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final LeiosCommittee committee;
+  private final LeiosParams params;
+
+  /** EB hashes (hex) this loop has already voted for — enforces at-most-one-vote-per-EB. */
+  private final Set<String> voted = ConcurrentHashMap.newKeySet();
+
+  public LeiosVotingLoop(LeiosCommittee committee, LeiosParams params) {
+    this.committee = committee;
+    this.params = params;
+  }
+
+  /** Whether {@code poolId} is on this epoch's voting committee. */
+  public boolean onCommittee(byte[] poolId) {
+    return committee.voterId(poolId).isPresent();
+  }
+
+  /**
+   * Cast this pool's committee vote for the EB {@code ebHash} announced at {@code announceSlot}, if
+   * the policy permits at the current slot {@code now}. Empty when this pool is not on the committee,
+   * the equivocation window has not yet opened, or this loop already voted for that EB.
+   *
+   * @param poolId this pool's id (must match the committee's pool ids)
+   * @param votingSecretKey this pool's BLS voting secret key
+   * @param electionId the election (voting round) id — the BLS signing augmentation
+   * @param ebHash the announcing RB header's hash the vote endorses
+   * @param announceSlot the slot of the RB that announced this EB
+   * @param now the current slot
+   */
+  public Optional<LeiosVote> maybeVote(
+      byte[] poolId,
+      BigInteger votingSecretKey,
+      byte[] electionId,
+      byte[] ebHash,
+      long announceSlot,
+      long now) {
+    if (!params.votingOpen(announceSlot, now)) {
+      return Optional.empty(); // still inside the 3·L_hdr equivocation-detection window
+    }
+    if (!onCommittee(poolId)) {
+      return Optional.empty(); // not a committee member this epoch
+    }
+    String key = HEX.formatHex(ebHash);
+    if (!voted.add(key)) {
+      return Optional.empty(); // already voted for this EB — do not equivocate
+    }
+    Optional<LeiosVote> vote =
+        LeiosVoter.vote(committee, poolId, votingSecretKey, electionId, ebHash);
+    if (vote.isEmpty()) {
+      voted.remove(key); // membership re-checked inside vote(); roll back the dedup mark if it fails
+    }
+    return vote;
+  }
+
+  /** The number of distinct EBs this loop has voted for. */
+  public int votedCount() {
+    return voted.size();
+  }
+}
