@@ -16,6 +16,38 @@ the M7 CDDL freeze" note here and in `dijkstra-hardfork.md`.
 `eras/dijkstra/impl/cddl/data/dijkstra.cddl`; semantics:
 `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/{Tx,TxBody,TxCert,TxOut,UTxO,PParams,Rules}.hs`.
 
+## 0. Status (2026-06-26) — increments 1–4 done; phase-1-enforceable subset complete
+
+Increments 1a (decode), 1b (single-level validation), 2 (guards), 3 (sub-tx
+aggregation) and 4 (direct_deposits + account_balance_intervals) are **all
+implemented and green** (`:ledger-dijkstra:test` = 51 tests, 0 failures). The
+golden `tx.cbor` is ported **byte-identical** to upstream @ `29c7e30` and decoded
+as a parameterised positive vector. Two `accept-what-the-node-rejects` bugs were
+found vs the level-aware upstream body decoder (`Dijkstra/TxBody.hs`; an
+out-of-level map key hits `Coders.hs` `invalidKey` → reject, not skip) and fixed
+red→green:
+
+- a **top-level** body carrying key 24 (`required_top_level_guards`, sub-tx-only)
+  was accepted → now rejected (`Regression_top_level_required_top_level_guards`);
+- a **sub-tx** body carrying an explicit `2: 0` fee (or empty collateral) was
+  accepted (the old check tested the decoded value, not key presence) → now
+  rejected by key presence (`Regression_sub_tx_forbidden_keys_by_presence`).
+
+The body decode is now **level-aware** (`DijkstraTx.decodeBody(byte[], boolean)`)
+and `SubTransaction.requireStrictSubset` was retired (subsumed). Additionally the
+`SubMalformedGuardDatums` **key-hash subset** of `validateGuardDatums`
+(`Rules/SubUtxow.hs`) is enforced (a key-hash guard credential in key 24 must
+carry a nil datum); the native-vs-Plutus script-credential branch stays with the
+deferred Plutus guard path.
+
+**Deferred (verified against the pinned CDDL, not a false-reject risk):** Plutus
+V4 — at `29c7e30` the `transaction_witness_set` has **no** V4 key (keys 0–7, as
+Conway); a `plutus_v4_script` appears only in the `script` rule arm 4 (reference /
+aux-data script), already phase-1-deferred. PParams 34–37 ref-script fee tiering —
+affects min-fee only when non-default; bean reuses Conway `ProtocolParams`
+(defaults). Guarding redeemer / guarding-script *evaluation* — phase-2/M5. All
+carry a `// CLAUDE: adapt on CDDL freeze` marker in source.
+
 ## 1. Phase-1 delta vs Conway
 
 - **Standalone tx is 3-element** `[body, wits, aux/nil]` — top-level `is_valid`
