@@ -76,6 +76,10 @@ public final class IngestMain {
     boolean chainhubOn = !chainhubUrl.isEmpty() && !chainhubToken.isEmpty();
     if (chainhubOn) {
       sinks.add(new ChainHubPushSink(chainhubUrl, chainhubToken));
+      String coordinatorUrl = props.getProperty("coordinator.url", "").trim();
+      if (!coordinatorUrl.isEmpty()) {
+        sinks.add(new PendingDexOrderPushSink(coordinatorUrl, chainhubUrl, chainhubToken));
+      }
     }
     MetadataSink metadata = new CompositeMetadataSink(sinks.toArray(new MetadataSink[0]));
     IngestServer server =

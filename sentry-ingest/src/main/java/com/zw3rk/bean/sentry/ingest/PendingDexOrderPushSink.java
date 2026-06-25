@@ -1,0 +1,175 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.sentry.ingest;
+
+import com.zw3rk.bean.index.dex.PendingOrderDetector;
+import com.zw3rk.bean.index.dex.PendingDexOrder;
+import com.zw3rk.bean.index.dex.PendingOrders;
+import com.zw3rk.bean.index.dex.DexRegistry;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.sentry.event.SentryEvent;
+import com.zw3rk.bean.sentry.event.SentryPayload;
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+/** Best-effort latency sink: mempool {@code TxBodySeen} → pending DEX order stream events. */
+public final class PendingDexOrderPushSink implements MetadataSink {
+
+  private static final int DEDUPE_MAX = 65_536;
+
+  private final HttpClient http;
+  private final String coordinatorUrl;
+  private final String chainhubUrl;
+  private final String bearer;
+  private final Map<String, Boolean> seen =
+      new LinkedHashMap<>(1024, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+          return size() > DEDUPE_MAX;
+        }
+      };
+  private final Map<String, PendingDexOrder> pending =
+      new LinkedHashMap<>(1024, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, PendingDexOrder> eldest) {
+          return size() > DEDUPE_MAX;
+        }
+      };
+
+  public PendingDexOrderPushSink(String coordinatorUrl, String chainhubUrl, String bearer) {
+    this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    this.coordinatorUrl = trimSlash(coordinatorUrl);
+    this.chainhubUrl = trimSlash(chainhubUrl);
+    this.bearer = bearer == null ? "" : bearer;
+  }
+
+  @Override
+  public void accept(SentryEvent event) {
+    if (!(event.payload() instanceof SentryPayload.TxBodySeen tx)) {
+      return;
+    }
+    if (tx.rawObjectKey() == null || tx.rawObjectKey().isBlank()) {
+      return;
+    }
+    http.sendAsync(fetchRequest(tx.rawObjectKey()), HttpResponse.BodyHandlers.ofByteArray())
+        .thenAccept(resp -> handleFetched(event.network(), tx, resp))
+        .exceptionally(t -> null);
+  }
+
+  private void handleFetched(String network, SentryPayload.TxBodySeen seenTx, HttpResponse<byte[]> resp) {
+    try {
+      if (resp.statusCode() != 200) {
+        return;
+      }
+      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(resp.body());
+      String txId = HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody()));
+      if (seenTx.txId().length > 0 && !txId.equals(HexFormat.of().formatHex(seenTx.txId()))) {
+        return; // do not stream an order for a body whose announced id disagrees
+      }
+      reconcileConsumed(network, decoded.body());
+      for (var order :
+          new PendingOrderDetector(DexRegistry.forNetwork(network)).detect(decoded.body(), txId)) {
+        String key = network + ":" + PendingOrders.key(order);
+        synchronized (seen) {
+          if (seen.putIfAbsent(key, Boolean.TRUE) != null) {
+            continue;
+          }
+        }
+        synchronized (pending) {
+          pending.put(key, order);
+        }
+        post(network, PendingOrders.eventJson(network, order));
+      }
+    } catch (RuntimeException ignored) {
+      // Best-effort latency path: malformed txs and detector failures stay in the durable event log.
+    }
+  }
+
+  private void reconcileConsumed(String network, Transaction tx) {
+    for (Transaction.Input input : tx.inputs()) {
+      String key = network + ":" + input;
+      PendingDexOrder filled;
+      synchronized (pending) {
+        filled = pending.remove(key);
+      }
+      if (filled != null) {
+        post(network, PendingOrders.eventJson(network, filled, "filled"));
+      }
+    }
+  }
+
+  private HttpRequest fetchRequest(String rawObjectKey) {
+    return HttpRequest.newBuilder(
+            URI.create(coordinatorUrl + "/v1/bodies/" + keySuffix(rawObjectKey)))
+        .timeout(Duration.ofSeconds(20))
+        .GET()
+        .build();
+  }
+
+  private void post(String network, String body) {
+    try {
+      URI uri =
+          URI.create(
+              chainhubUrl
+                  + "/v1/stream/pending-order?network="
+                  + URLEncoder.encode(network == null ? "" : network, StandardCharsets.UTF_8));
+      HttpRequest req =
+          HttpRequest.newBuilder(uri)
+              .timeout(Duration.ofSeconds(5))
+              .header("Authorization", "Bearer " + bearer)
+              .header("Content-Type", "application/json")
+              .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+              .build();
+      http.sendAsync(req, HttpResponse.BodyHandlers.discarding()).exceptionally(t -> null);
+    } catch (RuntimeException ignored) {
+      // Best-effort: never disturb ingest.
+    }
+  }
+
+  static String keySuffix(String rawObjectKey) {
+    return rawObjectKey.startsWith("raw/") ? rawObjectKey.substring("raw/".length()) : rawObjectKey;
+  }
+
+  private static String trimSlash(String s) {
+    return Optional.ofNullable(s).orElse("").replaceAll("/+$", "");
+  }
+
+  @Override
+  public void flush() {
+    // Latency-only async pushes; durable truth is the local event feed and object store.
+  }
+
+  @Override
+  public void close() {
+    try {
+      http.close();
+    } catch (RuntimeException ignored) {
+      // shutting down
+    }
+  }
+}

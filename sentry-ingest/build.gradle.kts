@@ -9,6 +9,8 @@ plugins {
 // metadata sink (both pluggable: local FS / JSONL for MVP, R2 / ClickHouse later). See
 // lode/plan/bean-sentry-infrastructure.md §2.
 dependencies {
+    implementation(project(":bean-index"))
+    implementation(project(":ledger-conway"))
     implementation(project(":sentry-event"))
 }
 

@@ -30,3 +30,12 @@ ingest.auth.token =
 # clickhouse.table = events
 # clickhouse.user =
 # clickhouse.password =
+
+# ── Observatory stream push ────────────────────────────────────────────────────────────────
+# When chainhub.url + chainhub.token are set, ingest best-effort pushes fresh block-header sightings
+# into the Cloudflare ChainHubDO for sub-second `/v1/stream` updates. If coordinator.url is also set,
+# ingest fetches raw mempool tx bodies by TxBodySeen.raw_object_key, runs the pending DEX order
+# detector, and pushes coarse pending_order overlay events to `/v1/stream/pending-order`.
+# chainhub.url = https://sentry-api.kalxas.com
+# chainhub.token =
+# coordinator.url = https://coordinator.kalxas.com
