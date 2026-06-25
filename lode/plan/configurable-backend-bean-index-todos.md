@@ -406,11 +406,11 @@ Public cutover micro-task queue:
 - [ ] Confirm the remote preview host has passwordless operator access for the required service and deployment commands.
 - [ ] Confirm the remote preview host has enough free disk for preview bean `ImmutableDb` plus the LSM generation.
 - [ ] Record current remote snapshot service state, command line, unit fragment path, and active snapshot directory.
-- [ ] Record current public `/health` status and served tip before the cutover.
-- [ ] Create or use a clean external infra worktree so unrelated local infra changes are not deployed.
-- [ ] Record the infra revision that contains the LSM backend defaults.
-- [ ] Verify generated preview service command in that clean infra worktree contains `--backend=lsm`, `--lsm-dir`, and `--immutabledb`.
-- [ ] Verify generated preview service command in snapshot rollback mode still contains `--backend=snapshot` and a snapshot directory.
+- [x] Record current public `/health` status and served tip before the cutover.
+- [x] Create or use a clean external infra worktree so unrelated local infra changes are not deployed.
+- [x] Record the infra revision that contains the LSM backend defaults.
+- [x] Verify generated preview service command in that clean infra worktree contains `--backend=lsm`, `--lsm-dir`, and `--immutabledb`.
+- [x] Verify generated preview service command in snapshot rollback mode still contains `--backend=snapshot` and a snapshot directory.
 - [ ] Deploy the clean infra revision to `idx` without including unrelated local infra changes.
 - [ ] Convert or build `/srv/bean-index/fg/preview-fg.db` from the remote preview cardano-node immutable chunks.
 - [ ] Verify `/srv/bean-index/fg/preview-fg.db` is a bean `ImmutableDb`, not a cardano-node chunk directory.

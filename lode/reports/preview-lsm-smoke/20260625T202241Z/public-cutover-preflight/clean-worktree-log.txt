@@ -1,0 +1,5 @@
+bd12677 test(bean-index): check generated backend commands
+b959471 feat(bean-index): default services to lsm backend
+12ce664 sentry-dryrun-validator: stand up the deep dry-run validator (#71, preview)
+eb5cd9c sentry-pool-dim: write pool_name from the anchor too (#65)
+689aad7 sentry-pool-dim: refresh tickers from metadata_anchor, retire Koios

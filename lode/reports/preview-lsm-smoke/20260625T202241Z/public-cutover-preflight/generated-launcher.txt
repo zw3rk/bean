@@ -1,0 +1,52 @@
+#!/nix/store/l9k32vj2aczxw62134j1x0dsh569jz2l-bash-5.2p37/bin/bash
+set -o errexit
+set -o nounset
+set -o pipefail
+
+export PATH="/nix/store/zwplch93wbpj82bp7riwaixmdx2xi0ah-coreutils-9.7/bin:/nix/store/qvgw9scl3jjy1zsjipm3ngpcq472wj7w-gawk-5.3.2/bin:/nix/store/nn27l879np49xvx6l1a8nqnqlp9apd8n-bash-interactive-5.2p37/bin:$PATH"
+
+cd "/home/angerman/cardano-bean"
+# Pick the (lexically last = newest) bundle directory. `find`+`sort` avoids ShellCheck's
+# SC2012 (parsing `ls`), which `writeShellApplication`'s shellcheck pass treats as fatal.
+bundle="$(find dist -maxdepth 1 -type d -name 'cardano-bean-index-*' | sort | tail -1)"
+bin="$bundle/bin/bean-index"
+[ -x "$bin" ] || { echo "no bean-index bundle under /home/angerman/cardano-bean/dist (run: nix develop -c bash scripts/make-dist-index.sh)" >&2; exit 1; }
+backend_args=()
+case "$BEAN_BACKEND" in
+  lsm)
+    backend_args=(--backend="$BEAN_BACKEND" --lsm-dir="$BEAN_LSM_DIR" --immutabledb="$BEAN_IMMUTABLEDB")
+    if [ "$BEAN_ALLOW_MISSING_PROJECTIONS" = "1" ]; then
+      backend_args+=(--allow-missing-projections)
+    fi
+    ;;
+  snapshot)
+    snap="$(for d in "$BEAN_SNAPSHOT_DIR"/*/; do [ -f "$d/state" ] && echo "$d"; done \
+      | awk -F/ '{print $(NF-1), $0}' | sort -n | tail -1 | cut -d' ' -f2-)"
+    [ -n "$snap" ] || { echo "no snapshot under $BEAN_SNAPSHOT_DIR (run: make snapshot NETWORK=$BEAN_NET)" >&2; exit 1; }
+    backend_args=(--backend=snapshot --snapshot="${snap%/}")
+    ;;
+  *)
+    echo "unsupported BEAN_BACKEND=$BEAN_BACKEND" >&2
+    exit 1
+    ;;
+esac
+export BEAN_JAVA_OPTS="-Xmx$BEAN_HEAP"
+# Off-chain pool-metadata anchor archive (Workstream E / Koios retirement): push verified pool
+# metadata anchors to Box A's (intelligence) ClickHouse (sentry.metadata_anchor) over the PRIVATE
+# Hetzner vSwitch (VLAN 4000, 10.0.40.1:8123) — internal LAN, OFF the public net, free server-to-
+# server traffic. Authenticates as the sentry_anchor writer (password is an agenix secret, read at
+# exec time). The archive RETAINS + retries on a sink outage (never blocks the fold), reconciles hourly.
+mkdir -p "db/$BEAN_NET/anchor-blobs"
+# Invoke via `bash` explicitly (not the bundle's `/usr/bin/env bash` shebang) so it resolves
+# against our runtimeInputs PATH rather than systemd's minimal service PATH.
+exec bash "$bin" \
+  "${backend_args[@]}" --network="$BEAN_NET" \
+  --relay-host="$BEAN_RELAY" --relay-port=3001 --relay-magic="$BEAN_MAGIC" \
+  --kupo-port="$BEAN_KUPO" --ogmios-port="$BEAN_OGMIOS" --ogmios-ws-port="$BEAN_WS" \
+  --utxorpc-port="$BEAN_UTXORPC" --rich-port="$BEAN_RICH" \
+  --anchor-archive-clickhouse="http://10.0.40.1:8123" \
+  --anchor-archive-db=sentry --anchor-archive-user=sentry_anchor \
+  --anchor-archive-password="$(cat /run/agenix/bean-index-anchor-password)" \
+  --anchor-blob-dir="/home/angerman/cardano-bean/db/$BEAN_NET/anchor-blobs" \
+  --anchor-reconcile-interval-sec=3600
+

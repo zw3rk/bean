@@ -1,0 +1,1 @@
+/nix/store/acr3m24mikg8wdyjppbvsd4hzfazdqxk-bean-index-launch/bin/bean-index-launch
