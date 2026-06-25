@@ -18,26 +18,36 @@ A7-relevant deployed-script path), then all-era backfill.
 
 | Need | Source |
 |---|---|
-| Block iteration + era tagging + UTXOW | `MultiEraReplay`, `GenesisReplayMain` |
-| Genesis-scale UTxO (off-heap) | `RawUtxoStore`/`LsmUtxoStore` + `SnapshotUtxoLsm` (the bench path), ADR-0022 |
-| UTxO state transition | `UtxoReplay` (logic) over the off-heap store |
-| pparam evolution across epochs | `GovernanceTracker`/`GovernanceEnactor` (the bench wires it) |
+| Block iteration + era tagging + UTXOW + **full UTxO carried from genesis** | **`GenesisReplayMain`** (confirmed: seeds the AVVM/Byron genesis UTxO, carries it across Byron→Shelley→… + the segwit eras, validates UTXOW + ADA conservation; pre-sized for ~12M mainnet entries; `--dump-utxo`/`utxoSize()`) — **the concrete phase-2 wiring point** |
+| UTxO scale | `GenesisReplayMain`'s UTxO map is on-heap; preprod (~4.1M entries) fits a `GENESIS_HEAP=18g` heap (the `genesis-ratify` pattern). Mainnet (~12M) → the off-heap `RawUtxoStore`/`LsmUtxo` (ADR-0022) is the eventual store; deferred until preprod/preview pass. |
 | per-PV cost model | A4 `Phase2Validator.costModelFor` + `CostModels` |
 | ScriptContext + validRange POSIX | `ScriptContextBuilder` + `SlotTime` (the `8b228174` fix) |
 | phase-2 eval + is_valid compare | `Phase2Validator.evaluateScripts` + `BlockValidator.phase2Divergences` |
 
-The **only new code** is the driver that threads these together over the
-from-genesis block stream + the per-era cost-model/ScriptContext-shape switch.
+The **only new code** is the phase-2 hook in `GenesisReplayMain`'s replay loop +
+the **cost-model sourcing**. `GenesisReplayMain` today carries only a constant
+`--key-deposit`, **not** the evolving pparams/cost_models — so phase-2 needs the
+cost model sourced explicitly. Two options, staged:
+- **First pass (Conway):** seed the deployed V3 cost model statically (from a
+  Conway snapshot's pparams, as the A6/preprod windows did with 0 divergences) — a
+  `cost_models`-change gov action inside the span is the only thing this misses,
+  which would surface as a divergence (a finding, like the gov-pparam-staleness fix).
+- **Correct:** track `cost_models` via the gov enactor across boundaries (the
+  `GovernanceTracker`/`GovernanceEnactor` path the live follow already uses).
 
 ## Increments
 
-- [ ] **Incr 1 — Conway-first scaffolding.** A `GenesisPhase2Replay` driver (or a
-      `--phase2` mode on the multi-era replay) that, over a **Conway** range of the
-      settled immutable, applies phase-1 to the off-heap UTxO and runs phase-2 (V3)
-      per script-bearing tx, comparing the recomputed `is_valid` to the chain's.
-      Wire: off-heap UTxO, `GovernanceTracker` (pparams), A4 cost model, `SlotTime`.
-      **Test:** +/- on the driver (a script-bearing fixture block → correct/halt);
-      **acceptance:** 0 dangerous over a multi-epoch Conway span (preprod or preview).
+- [ ] **Incr 1 — Conway-first scaffolding.** A `--phase2` mode on `GenesisReplayMain`
+      (which already carries the full from-genesis UTxO): on **Conway** blocks, for
+      each script-bearing tx, resolve inputs from the carried UTxO, seed the deployed
+      **V3** cost model statically (a Conway snapshot's pparams — the A6/preprod
+      approach), build the `ScriptContext` with the network `SlotTime` (the
+      `8b228174` fix), evaluate via `Phase2Validator`, and compare the recomputed
+      `is_valid` to the block's flag (classify dangerous / safe-direction). **Test:**
+      +/- on the hook (a script-bearing fixture → match / divergence-logged);
+      **acceptance:** 0 dangerous over the full Conway portion of the preprod (and
+      preview) immutable — a multi-epoch span (this is the from-genesis run reaching
+      Conway, so it traverses every prior era's UTxO too).
 - [ ] **Incr 2 — Conway multi-epoch soak.** Run Incr 1 over the **full Conway
       portion** of the preprod + preview immutables (many epoch boundaries). Tally
       (dangerous / safe-direction / 0). Expect **0** (V3 is byte-exact on A6). Emit
