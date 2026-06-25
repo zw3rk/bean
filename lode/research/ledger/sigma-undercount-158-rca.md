@@ -11,16 +11,22 @@ SPDX-License-Identifier: Apache-2.0
 
 # The σ under-count that false-rejects marginal canonical blocks (#158)
 
-**Status:** RCA **done + pinned to one credential, fully offline** (2026-06-25). Root cause located;
-fix in progress (#166), validation queued (#168). This supersedes the "leader-value / NonIntegral
-precision" hypothesis recorded earlier in
-[leadership-settled-frontier.md](../consensus/leadership-settled-frontier.md) §3 — that guess is
-**disproven** here.
+**Status:** **SOLVED + fixed + regression-tested** (2026-06-25). Root cause is **not** a UTxO/
+`IncrementalStake` drift (the earlier framing below, kept as the investigation trail) — it is a
+**governance-action deposit return that bean never credited to the reward balance**. Fix landed in
+`LedgerState` (deposit returned at the epoch boundary) + `Regression_158_gov_deposit_refund_sigma`
+(red→green). This supersedes both the "leader-value / NonIntegral precision" hypothesis
+([leadership-settled-frontier.md](../consensus/leadership-settled-frontier.md) §3) and the
+intermediate "systematic incremental-vs-off-heap UTxO under-count" hypothesis (a confound — see
+§Resolution).
 
-**One-line:** bean's **self-frozen** stake snapshot under-counts one base-address delegator by
-~100k ADA, dropping that pool's σ below the Praos leader threshold and false-rejecting its
-*canonical* block. #158 and the so-called "−189.7k reward residual" are the **same** bug — an
-`IncrementalStake` drift, not the reward calculator and not the threshold math.
+**One-line:** when a governance action is removed at an epoch boundary (it expires / is enacted), its
+`govActionDeposit` is **returned to its return account's reward balance**, raising that credential's
+σ. bean tracked proposals for RATIFY but **never returned the deposit**, so a delegator that tabled a
+gov action and let it expire was under-counted by the deposit (`govActionDeposit` = 100,000 ADA on
+early Preview) — sinking pool1397kpa7's σ ~100k below threshold at epoch 1337 and false-rejecting its
+*canonical* block 4,411,744. It is the **reward half** of σ, which is why the UTxO-only
+`StakeConsistencyCheck` never saw it and the prior UTxO hypotheses missed it.
 
 ## Symptom
 
@@ -139,43 +145,62 @@ false-reject — which, under the per-header leadership check, escalates to a ne
 wedge (#149). The [σ-settled frontier](../consensus/leadership-settled-frontier.md) bounds *when*
 leadership is asserted but is **orthogonal**: it does not fix the under-count itself.
 
-## Update — live re-fold (2026-06-25): the drift is **systematic**, not one credential
+## Investigation trail (2026-06-25): the "systematic UTxO under-count" was a confound
 
-A live re-fold on darwin-2 (a separate `--snapshot dl1333` follower, capped heap, `stake-watch`
-+ `-Dcardano.bean.stake.check=true` + `-Dcardano.bean.header.diag=true`) reproduced the
-4411744 false-reject **exactly** (bean σ numerator `11,186,900,733,243` vs canonical
-`11,286,901,004,536`) — and revealed the bug is **broader than this RCA first scoped**:
+A live re-fold on darwin-2 reproduced the 4411744 false-reject **exactly** (bean σ numerator
+`11,186,900,733,243` vs canonical `11,286,901,004,536`, gap `100,000,271,293`) and the
+`StakeConsistencyCheck` reported a "systematic" incremental-vs-off-heap UTxO Δ (≈ −10.5M ADA across
+75 creds at epoch 1337). **That Δ was a misdirection.** The check diffs the *incremental UTxO* against
+the *off-heap UTxO* — both the **UTxO half** of σ. Drilling its top diverger (`e74663eb… Δ=−4.08M`,
+tx `78a309…#0`) showed the **off-heap** was wrongly reporting a **spent** output as live (Koios
+confirms `78a309…#0` is spent); i.e. the Δ is largely an **off-heap over-report**, not an incremental
+under-count — and *neither* explains the reject, because the σ gap is on the **reward half**, which a
+UTxO-only check cannot see. (The off-heap query-utxo over-report is a separate, latent issue — it does
+not touch σ/leadership, which read the incremental — and is filed as a follow-up.)
 
-- **The original credential `104b7df2…` now folds correctly.** Its `stake-watch` produce/consume
-  trace is arithmetically self-consistent and reaches the right value — the σ commits since this
-  RCA (#159 `StakeConsistencyCheck`, #160 withdrawals) fixed *it*. Yet 4411744 still rejects.
-- **`StakeConsistencyCheck` exposes a systematic under-count:** the incremental per-credential UTxO
-  stake is **below** the off-heap UTxO by `netDelta = -10,549,810,059,344` (~-10.5M ADA) across
-  **75 credentials** at epoch 1337, and it **grows each epoch** (1334: -4.4M / 38 creds → 1337:
-  -10.5M / 75). All deltas are negative (under-count). Top diverger `key:e74663eb… Δ=-4.08M`.
-- So pool1397kpa7's ~100k shortfall is **one pool caught by a far broader incremental-vs-off-heap
-  fold asymmetry** — the single-credential framing above is the symptom, not the whole bug.
+## Resolution — a governance-action deposit return bean never credited
 
-**Ruled out** (against the code + the re-fold): mass tx-decode-skips (only 2 in the whole re-fold);
-reference inputs (both fold paths consume `inputs()` only — `reference_inputs` decode separately);
-a coin-codec difference (`tx.outputs()` and the off-heap's `decodeTxOutEntry` both route through the
-same `ConwayOutputCodec.decodeOutput`/`decodeValue`). The incremental (`LedgerState.applyTransaction`
-→ `IncrementalStake`) and the off-heap (`SnapshotUtxoLsm`, the `StakeConsistencyCheck` reference) are
-*code-identical* in the relevant logic yet diverge — so it is a subtle fold/seed asymmetry. The
-next step is an **outRef-level diff** (the incremental's tracked outRefs per credential vs the
-off-heap's) to name the exact missing-produce / extra-consume, then the minimal fix.
+Pinning the σ(1337) gap to its exact credential — **`104b7df2…`** (the *entire* pool1397kpa7 gap) —
+and splitting its σ into halves showed the UTxO half (`186,740,137,516`) was **correct** and the
+shortfall was **`~100,000,000,000` on the reward half**. That number is the *old* `govActionDeposit`
+(`1e11` = 100,000 ADA). The tell: 104b7df2's UTxOs trace to **governance proposal** txs.
 
-## Fix (in progress — #166) + validation (#168)
+**On-chain corroboration (Koios `proposal_list`, Preview):** 104b7df2's return address owns a
+`TreasuryWithdrawals` action with `deposit = 100,000,000,000`, `proposed_epoch = 1303`,
+`expired_epoch = 1334`, `dropped_epoch = 1335`. When it was **dropped (removed) in epoch 1335 the
+chain returned its 100k-ADA deposit to 104b7df2's reward account** — and it is the *only* action of
+104b7df2's removed after the dl1333 seed (epoch 1332), so bean misses exactly **one** deposit =
+exactly the gap. Arithmetic: bean UTxO `186,740,137,516` + (reward `405,059,412,350` **+ deposit
+`100,000,000,000`**) = `691,799,549,866` ≈ canonical `691,799,565,124` (residual 15,258 lovelace =
+0.015 ADA, irrelevant to the threshold).
 
-- **Pin the mechanism:** the exact epoch-1335 ~100k tx and the produce/consume/undo path in
-  `IncrementalStake` that failed to attribute it. `StakeConsistencyCheck` (#159: *live incremental ==
-  fresh UTxO re-scan*) is the lever — it flags exactly this class of drift.
-- **TDD:** extract a pure helper; a regression in `…/regression/` that is **red** against current
-  behaviour (rule 9) + positive/negative cases.
-- **Fix:** the minimal `applyTransaction` produce/consume/undo correction.
-- **Validate:** the regression + `SyntheticSigmaExactnessTest` + `StakeConsistencyCheck` green; the
-  corrected σ ≥ break-even σ\* so block 4411744 is **admitted**; the live self-frozen mark matches the
-  persisted snapshot (= Koios 11,286,901,004,536). Then leadership enforcement can flip monitor→enforce.
+**Root cause (code):** `LedgerState` had **no proposal/deposit handling**, and `RatifyLoop` computes
+`enactedIds`/`expiredIds` but **nothing returned the deposit** to the proposal's return account.
+cardano-ledger's EPOCH rule does this **after SNAP** (the deposit return is part of the gov/POOLREAP
+cleanup that follows the snapshot), so a return processed entering epoch `E` lands in the mark frozen
+entering `E+1` — which is exactly why the gap appeared in σ(1337) but **not** σ(1336).
+
+**Fix (landed):**
+- `LedgerState` tracks `proposalDeposits` (deposit + return credential + `expiresAfter`), **seeded**
+  from the bootstrap gov state (`seedProposalDeposits`, from `SnapshotGovStateLoader`) and **folded**
+  from live-tabled proposals (`applyTransaction`, `expiresAfter = currentEpoch + govActionLifetime`).
+- `tickEpoch` calls `refundExpiredProposalDeposits(newEpoch)` **after** `freezeLiveSnapshot`/POOLREAP
+  (mirroring the EPOCH-rule order): every action with `newEpoch > expiresAfter` has its deposit
+  `mergeReward`'d to its return credential and is dropped. Reversible (undo-logged for reorgs).
+- `FullNodeMain.buildLedgerStateTracker` wires the seed + `govActionLifetime`
+  (`SnapshotLoader.loadGovActionLifetime`, pparams idx 26).
+- **Scope:** only the **expiry** removal is implemented (the dominant case on a low-governance chain
+  like Preview, and the one that caused #158). An *enacted/pruned* action is currently returned at its
+  expiry epoch — a few epochs late — until recurring RATIFY enact is wired; tracked as a follow-up.
+
+**Validation (synthetic ground truth, no oracle — per CLAUDE.md):**
+`Regression_158_gov_deposit_refund_sigma` builds a delegator D1→pool A with a known UTxO + reward and
+a known proposal deposit, then asserts (a) the expired seeded deposit is returned to D1's reward
+(105 → 1105), (b) the SNAP-before-return timing (it lands in the *next* frozen mark's σ), (c) a
+live-tabled proposal is returned when it expires, and (d) no double-return. Red→green; the full
+`ledger-conway` suite (incl. `SyntheticSigmaExactnessTest`) stays green. With the deposit returned,
+104b7df2's σ reaches `691.8e9`, pool1397kpa7's σ clears the threshold, and block 4,411,744 is
+admitted — unblocking the leadership monitor→enforce flip.
 
 ## Cross-refs
 

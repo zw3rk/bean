@@ -40,7 +40,7 @@ This doc is the map. Each row links to its full RCA; read those for the mechanis
 | σ-1 | stake | **~0.9 %** sporadic, σ-too-low, a few epochs after bootstrap | bootstrap seeded `nesBprev` but **not `nesBcur`** → first boundary's block-count collapses → reward under-credit two epochs out (per-pool, ratio-changing) | `seedBlocksThisEpoch` (`2113784c`) | ✓ done | [g1c-rewards-block-count-seed](g1c-rewards-block-count-seed.md) |
 | σ-2 | stake | a whole pool **drops to σ=0** the moment it gains delegated stake | pools **delegated after the snapshot** (zero stake at snapshot, absent from `nesPd`) had no VRF key seeded into `registeredPools` → dropped from the distribution (`#35`) | seed VRF keys from the **full `psStakePools`** set, not just `nesPd` (`seedPoolVrfKeys`/`loadStakePoolVrfKeys`) | ✓ done | [poolrelays-followed-certs](../ledger/poolrelays-followed-certs.md), `BeanSigmaDriftReplayIT` |
 | σ-3 | stake | σ **over-count** for accounts that withdrew rewards | a reward **withdrawal** did not empty the withdrawn reward account in the live σ (`#160`) | apply withdrawals to σ — empty the withdrawn account (`9e0a0ec3`) | ✓ done | (#160; covered by `SyntheticSigmaExactnessTest`) |
-| σ-4 | stake | **rare** σ-too-low on a *marginal* canonical block → false-reject → `#149` wedge | `IncrementalStake` **produce/consume/undo attribution drift**: one base-address delegator under-counted ~100 k ADA (a UTxO change not attributed to its stake credential) (`#158`) | minimal `applyTransaction` produce/consume/undo correction (`#166`) | **RCA done; fix #166 in progress; validation #168 queued** | [sigma-undercount-158-rca](../ledger/sigma-undercount-158-rca.md) |
+| σ-4 | stake (**reward half**) | **rare** σ-too-low on a *marginal* canonical block → false-reject → `#149` wedge | a **governance-action deposit return** bean never credited: when an action is removed at a boundary (expired/enacted) its `govActionDeposit` (100 k ADA on early Preview) returns to its return account's reward balance; bean tracked proposals for RATIFY but never returned the deposit, so a delegator that tabled an action and let it expire was under-counted by the deposit (`#158`). **Not** a UTxO/`IncrementalStake` drift — the intermediate guess was a confound (the off-heap over-reported a *spent* output; the UTxO-only `StakeConsistencyCheck` is blind to the reward half) | return expired deposits at the boundary in `LedgerState.tickEpoch` (`refundExpiredProposalDeposits`, after SNAP), seeded from the bootstrap gov state + folded from live proposals (`#166`) | ✓ done (regression `Regression_158_gov_deposit_refund_sigma`) | [sigma-undercount-158-rca](../ledger/sigma-undercount-158-rca.md) |
 
 ## Why a sub-percent σ error mattered at all (the coupling)
 
@@ -62,23 +62,34 @@ saga is the canonical example of):
   defined so per-pool σ is known by construction; drives bean's real σ pipeline. Pinned
   σ-3 to the reward half where a live oracle gave only an ambiguous aggregate delta.
 - **`StakeConsistencyCheck`** (`#159`) — the invariant *live incremental σ == a fresh
-  UTxO re-scan*; flags exactly the σ-4 produce/consume/undo class.
+  UTxO re-scan*; covers the **UTxO half**. For σ-4 it was a **false lead** — it reported a
+  large incremental-vs-off-heap Δ that turned out to be the off-heap over-reporting a
+  *spent* output, and being UTxO-only it is **blind to the reward-half** deposit return
+  that actually caused σ-4. Lesson: split σ into its UTxO and reward halves before trusting
+  a UTxO-only invariant.
 - **`BlockCountSeedDriftIT`** — two consecutive-epoch snapshots as oracle for σ-1.
 - **`BeanSigmaDriftReplayIT`** — replays settled chunks 1329→1332 (+ a reorg-identity
   check) for σ-2.
-- For σ-4 specifically: the captured `[hdr-diag]` reject line (σ, f, leaderValue,
-  vrfOutput) + 80-digit arithmetic (to prove the reject is *correct given σ* and
-  quantify the shortfall) + `SnapshotLoader.loadStakeSnapshot` mark-vs-set per-credential
-  diff on bean's **own persisted snapshot** — strictly more decisive than a fresh node.
+- For σ-4 specifically: the captured `[hdr-diag]` reject line + 80-digit arithmetic
+  (reject is *correct given σ*; gap = `100,000,271,293`) → pin the gap to its **single
+  credential** (`104b7df2…`) → split that credential's σ into halves (UTxO correct, reward
+  short by ~`1e11` = the old `govActionDeposit`) → Koios `proposal_list` confirming
+  104b7df2 owns a 100k-ADA `TreasuryWithdrawals` action dropped (deposit returned) in epoch
+  1335. The mechanism is then proven by `Regression_158_gov_deposit_refund_sigma` (synthetic,
+  no oracle).
 
 ## Current state (2026-06-25)
 
 η, σ-1, σ-2, σ-3 are fixed and in the production bundle; the Preview producer runs
-**header + phase-1 in enforce mode** across multiple epoch boundaries, forging. The one
-**open** defect is **σ-4 (#158)** — the marginal-block false-reject — with the RCA done
-and the fix (`#166`) + validation (`#168`) the active work. Closing it is what lets
-leadership enforcement be clean on the marginal-win case (and removes the last #149
-wedge trigger).
+**header + phase-1 in enforce mode** across multiple epoch boundaries, forging. **σ-4
+(#158) is now fixed too** — `LedgerState` returns an expired governance action's deposit
+to its return account at the boundary (`refundExpiredProposalDeposits`), seeded from the
+bootstrap gov state and folded from live proposals, with `Regression_158_gov_deposit_refund_sigma`
+red→green and the full `ledger-conway` suite green. With the deposit returned, 104b7df2's
+σ reaches `691.8e9`, pool1397kpa7 clears the threshold, and block 4,411,744 is admitted —
+leadership enforcement is now clean on the marginal-win case (removing the last #149 wedge
+trigger). The one residual is a deploy/soak re-fold to confirm end-to-end, and wiring the
+deposit return on *enacted* (not just expired) actions for byte-exact timing.
 
 The σ-settled frontier ([leadership-settled-frontier](leadership-settled-frontier.md),
 #149) is **orthogonal**: it bounds *when* leadership may be asserted (and was where #158
