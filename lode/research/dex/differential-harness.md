@@ -37,5 +37,16 @@ operator-run, not part of the default suite (the same pattern as `make pluc-diff
 - Reconciliation: the sentry/ClickHouse numbers (P3) must match bean-index's authoritative numbers
   (bean-index is the oracle for the dashboard).
 
-Tolerances + exact run commands are finalised when the operator wires the oracle endpoint; until then
-the offline golden table is the gate, and real captures are appended as they are collected.
+For pool-reserve checks, generate a normalized oracle fixture from the provider API with the same row
+shape as `/v1/dex/pools` (`dex`, `pool_id`, `asset_a`, `reserve_a`, `asset_b`, `reserve_b`,
+`fee_numerator`, `fee_denominator`) and run:
+
+```sh
+scripts/dex-pool-differential.sh \
+  'https://sentry.kalxas.com/v1/dex/pools?network=mainnet' \
+  oracle-pools.json
+```
+
+The script normalizes reserves as strings and diffs by `pool_id`, so no API keys or provider-specific
+code are committed. Volume/OHLC checks remain provider-specific because each oracle exposes different
+windowing semantics; record the exact provider query and tolerance beside any appended real vector.

@@ -170,6 +170,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/json-match-test.sh
 	$(NIX) bash scripts/test/bench-compare-test.sh
 	$(NIX) bash scripts/test/perf-diff-test.sh
+	$(NIX) bash scripts/test/dex-pool-differential-test.sh
 
 format: ## 🎨 Auto-format Java (google-java-format) + nix
 	$(NIX) bash -c 'fs=$$(git ls-files "*.java"); if [ -n "$$fs" ]; then google-java-format --replace $$fs; else echo "no java files"; fi'

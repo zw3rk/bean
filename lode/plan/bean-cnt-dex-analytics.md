@@ -8,7 +8,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 **Status:** P0–P2 + harness + ADR + analytics **built & tested** (2026-06-25); P3–P4 productionization
 **built + gated** (operator deploys / live-runs). **Tracking:** todos T0.1–T5.x (this doc).
 
-> **Done (verified, on branch `worktree-swift-soaring-phoenix`):**
+> **Done (verified in `work/cnt-dex-progress`):**
 > - **P0** token entity+metadata (CIP-25/26/68), CIP-26 fail-closed cache, token leaderboard.
 > - **P1** DexRegistry/DexDef (Minswap v1/v2), pool decoder, rollback-aware `DexPoolTracker`, `DexApi`.
 > - **P2** swap reconstruction (`Swaps`), `DexTradeTracker` (volume), `Ohlc`, served via `DexApi`.
@@ -85,11 +85,12 @@ real work.
 | **Public pipeline** | sentry capture → `ClickHouseSink` → `sentry.*` schema (ReplacingMergeTree, MVs) → `cloud/sentry-api-cf` worker → observatory SPA | the public CNT/DEX dashboard home |
 | **Edge capture** | sentry forwards raw tx/block bytes + `tx_id_seen`; mempool path gated on the inbound fix ([[sentry-mempool-capture-inbound]]) | the real-time overlay feed |
 
-**Missing (the build):** per-DEX pool/order **datum extractors**; a **DEX registry**
+**Original build scope:** per-DEX pool/order **datum extractors**; a **DEX registry**
 (addresses/policies/schemas); a **pool-state tracker** + **trade decoder** folding off the
 bus; aggregation (volume/OHLC/TVL); an **asset entity** endpoint + **`/v1/dex/*`** +
 **`/v1/cnt/*`** endpoints; ClickHouse `dex_*`/`cnt_*` tables + observatory views; the
-**mempool overlay**.
+**mempool overlay**. The local implementation is now present; production proof is the live
+Box A/Box B/Cloudflare/differential sequence in §5 P3-P4 and the handoff report.
 
 ---
 
@@ -171,14 +172,18 @@ TokenStats       = { assetId, fingerprint, ticker?, decimals?, name?, supply, ho
 - **T2.4 — Serve trades/volume/OHLC.** `/dex/trades`, `/dex/volume`, `/dex/ohlc/{pair}`.
   +/- tests.
 
-### Phase 3 — Public dashboard (sentry ClickHouse + cf-worker + observatory)
+### Phase 3 — Public dashboard (Box B export + sentry ClickHouse + cf-worker + observatory)
 - **T3.1 — Reuse decoders in the enricher + ClickHouse schema.** New tables
   `sentry.dex_pool_state`, `sentry.dex_swap`, `sentry.cnt_asset` (ReplacingMergeTree;
   ORDER BY (network, pool_id/asset, slot_no); partition (network, date)) + rollup MVs
   (volume/OHLC). +/- tests on the schema + idempotent re-push.
-- **T3.2 — Enricher → ClickHouse.** Fold captured blocks → pool states + swaps + token rows
-  (idempotent). Reconcile against the bean-index authoritative numbers as a cross-check.
-- **T3.3 — cf-worker endpoints.** `/v1/dex/{pools,volume,ohlc}`, `/v1/cnt/{tokens,token}`.
+- **T3.2 — Authoritative export → ClickHouse.** Replay Box B's settled ImmutableDb with
+  `:bean-index:cntDexExport` → `dex_pool_state`, `dex_swap`, and `cnt_asset` JSONEachRow files.
+  Load those files on Box A with `config/sentry-clickhouse/load.sh ... sentry-cnt-dex`.
+  Reconcile the public cache against bean-index authority; avoid duplicate `dex_swap` loads unless
+  the target table/partition has been cleared.
+- **T3.3 — cf-worker endpoints.** `/v1/dex/{pools,pairs,trades,volume,ohlc}`,
+  `/v1/cnt/{tokens,token}`.
 - **T3.4 — Observatory dashboard.** Top tokens, price charts, volume, per-pair pages.
 
 ### Phase 4 — Mempool real-time overlay (sentry; **gated on the inbound fix**, [[sentry-mempool-capture-inbound]])

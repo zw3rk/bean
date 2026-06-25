@@ -20,7 +20,9 @@ different places also catch the fleeting/conflicting txs that never reach a bloc
 ## Procedure
 
 1. **Pick the network + port.** The sentry's inbound ports (per `cloud/sentry-fly/fly.toml`
-   `[[services]]`): preview `3001`, preprod `3002`, mainnet `3003`. Its dedicated fly IPs:
+   `[[services]]`): preview `3001`, preprod `3002`, mainnet `3000`. Mainnet uses `3000` to match the
+   ZW3RK pool's registered relay port, so the sentry IPs can be added to that DNS round-robin without
+   re-registering the relay. Its dedicated fly IPs:
    v4 `137.66.56.242`, v6 `2a09:8280:1::12f:d029:0` (anycast — a dialer reaches the nearest sentry).
 
 2. **Add the sentry as a `localRoot` peer** in your cardano-node's P2P `topology.json` (the node will
@@ -29,7 +31,7 @@ different places also catch the fleeting/conflicting txs that never reach a bloc
    {
      "localRoots": [
        {
-         "accessPoints": [ { "address": "137.66.56.242", "port": 3003 } ],
+         "accessPoints": [ { "address": "137.66.56.242", "port": 3000 } ],
          "advertise": false,
          "trustable": true,
          "valency": 1
@@ -39,7 +41,7 @@ different places also catch the fleeting/conflicting txs that never reach a bloc
      "useLedgerAfterSlot": -1
    }
    ```
-   (Match the node's network to the port — a mainnet node → 3003, preprod → 3002, preview → 3001.)
+   (Match the node's network to the port — a mainnet node → 3000, preprod → 3002, preview → 3001.)
 
 3. **Restart the node** so it picks up the topology, and watch the sentry:
    ```

@@ -3,7 +3,7 @@
 # directional: the dialer pushes, the acceptor receives, so the mempool needs inbound). See
 # cloud/sentry-fly/README.md + lode/plan/bean-sentry-componentize.md.
 #
-# MULTI-NETWORK preview + preprod + mainnet on one VM. Inbound on per-network ports (3001/3002/3003),
+# MULTI-NETWORK preview + preprod + mainnet on one VM. Inbound on per-network ports (3001/3002/3000),
 # advertised over PeerSharing via the app's dedicated IPs (allocate: `fly ips allocate-v6` free;
 # `fly ips allocate-v4` $2/mo). Watch `make sentry-fly-logs` — the heartbeat shows in=<inbound peers>.
 app = "bean-sentry-preview"
