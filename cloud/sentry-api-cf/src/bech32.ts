@@ -86,3 +86,14 @@ export function toHex(b: Uint8Array): string {
   for (const x of b) s += x.toString(16).padStart(2, "0");
   return s;
 }
+
+/**
+ * Render a Cardano native-asset name. The on-chain name is arbitrary bytes (0-32), but most are short
+ * printable ASCII (a ticker like "SUNDAE"); show those as text, otherwise hex. Empty name → "" (the
+ * policy's nameless/default asset).
+ */
+export function assetName(bytes: Uint8Array): string {
+  if (!bytes || bytes.length === 0) return "";
+  for (const b of bytes) if (b < 0x20 || b > 0x7e) return toHex(bytes); // non-printable → hex
+  return new TextDecoder().decode(bytes);
+}

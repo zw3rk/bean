@@ -13,7 +13,7 @@
 //   witness_set = { 1: native_scripts, 3/6/7: plutus v1/v2/v3, 4: datums, 5: redeemers } — counted per tx
 // Cardano sets are CBOR-tagged 258 (an array wrapped in tag 258) — handled in arrayLen()/countAndSkip().
 
-import { encodeAddress, toHex } from "./bech32.ts";
+import { encodeAddress, assetName, toHex } from "./bech32.ts";
 
 /** A bounded CBOR reader (definite + indefinite lengths). Throws on truncation / reserved ai 28-30. */
 class Reader {
@@ -153,12 +153,12 @@ class Reader {
     return refs;
   }
 
-  /** One output value → {coin, assets}: a bare coin (uint), or [coin, multiasset] (count the asset entries). */
-  private readValue(): { coin: number; assets: number } {
+  /** One output value → {coin, tokens}: a bare coin (uint), or [coin, multiasset] (the actual tokens). */
+  private readValue(): { coin: number; tokens: Token[] } {
     const h = this.head();
-    if (h.maj !== 4 && h.maj !== 5) return { coin: h.val, assets: 0 }; // bare coin
+    if (h.maj !== 4 && h.maj !== 5) return { coin: h.val, tokens: [] }; // bare coin
     let coin = 0;
-    let assets = 0;
+    const tokens: Token[] = [];
     let i = 0;
     this.each(h, () => {
       if (i === 0) {
@@ -166,51 +166,96 @@ class Reader {
       } else {
         const mh = this.head(); // multiasset = { policy => { asset => amount } }
         this.each(mh, () => {
-          this.skip(); // policy id
+          const policy = toHex(this.bytes()); // policy id (28-byte hash)
           const ih = this.head();
-          assets += this.each(ih, () => { this.skip(); this.skip(); });
+          this.each(ih, () => {
+            const name = assetName(this.bytes());
+            const amount = this.head().val;
+            if (tokens.length < 12) tokens.push({ policy, name, amount }); // cap to bound the response
+          });
         });
       }
       i++;
     });
-    return { coin, assets };
+    return { coin, tokens };
   }
 
-  /** One transaction output → {addr (bech32), coin, assets}. Array-form (legacy) or map-form (Babbage). */
-  private readOutput(): { addr: string; coin: number; assets: number } {
+  /** One transaction output → {addr (bech32), coin, tokens}. Array-form (legacy) or map-form (Babbage). */
+  private readOutput(): { addr: string; coin: number; tokens: Token[] } {
     const h = this.head();
     let addrBytes = new Uint8Array(0);
     let coin = 0;
-    let assets = 0;
+    let tokens: Token[] = [];
     if (h.maj === 5) {
       this.each(h, () => {
         const k = this.head().val;
         if (k === 0) addrBytes = this.bytes();
-        else if (k === 1) ({ coin, assets } = this.readValue());
+        else if (k === 1) ({ coin, tokens } = this.readValue());
         else this.skip();
       });
     } else {
       let i = 0;
       this.each(h, () => {
         if (i === 0) addrBytes = this.bytes();
-        else if (i === 1) ({ coin, assets } = this.readValue());
+        else if (i === 1) ({ coin, tokens } = this.readValue());
         else this.skip();
         i++;
       });
     }
-    return { addr: encodeAddress(addrBytes), coin, assets };
+    return { addr: encodeAddress(addrBytes), coin, tokens };
   }
 
-  /** Outputs → [{addr, coin, assets}]. */
-  readOutputs(): { addr: string; coin: number; assets: number }[] {
-    const outs: { addr: string; coin: number; assets: number }[] = [];
+  /** Outputs → [{addr, coin, tokens}]. */
+  readOutputs(): { addr: string; coin: number; tokens: Token[] }[] {
+    const outs: { addr: string; coin: number; tokens: Token[] }[] = [];
     this.eachCollection(() => outs.push(this.readOutput()));
     return outs;
   }
 
-  /** Redeemers → [{purpose, mem, cpu}]. Conway map `{ [tag,index] => [data,[mem,cpu]] }` or Babbage array. */
-  readRedeemers(): { purpose: number; mem: number; cpu: number }[] {
-    const reds: { purpose: number; mem: number; cpu: number }[] = [];
+  /** Mint field → minted (+) / burned (−) tokens. Like a value's multiasset, but amounts are SIGNED. */
+  readMint(): Token[] {
+    const tokens: Token[] = [];
+    let h = this.head();
+    if (h.maj === 6) h = this.head(); // unwrap a tag, just in case
+    this.each(h, () => {
+      const policy = toHex(this.bytes());
+      const ih = this.head();
+      this.each(ih, () => {
+        const name = assetName(this.bytes());
+        const a = this.head(); // maj 0 → mint (+a.val); maj 1 → burn (CBOR nint = −(a.val+1))
+        const amount = a.maj === 1 ? -(a.val + 1) : a.val;
+        if (tokens.length < 24) tokens.push({ policy, name, amount });
+      });
+    });
+    return tokens;
+  }
+
+  /** Read one plutus_data item, returning its Constr index (the contract "action"/method) or -1 if it
+   *  isn't a constructor. Constr i: tag 121+i (0-6), tag 1280+(i-7) (7+), or tag 102 = [i, [fields]]. */
+  private constrIndex(): number {
+    // PEEK the major type (don't consume) so the non-tag branch can skip() the whole item cleanly.
+    if ((this.b[this.p] >> 5) === 6) {
+      const tag = this.head().val; // consume the tag head
+      if (tag >= 121 && tag <= 127) { this.skip(); return tag - 121; } // Constr 0-6 + its [fields]
+      if (tag >= 1280 && tag <= 1400) { this.skip(); return tag - 1280 + 7; } // Constr 7+
+      if (tag === 102) { // general form: [index, [fields]]
+        this.head(); // the 2-element array head
+        const idx = this.head().val;
+        this.skip(); // the fields list
+        return idx;
+      }
+      this.skip(); // a non-Constr tag (bignum, etc.) → skip the tagged item
+      return -1;
+    }
+    this.skip(); // a plain datum (int/bytes/list/map) — no constructor
+    return -1;
+  }
+
+  /** Redeemers → [{purpose, index, action, mem, cpu}]: purpose = spend/mint/cert/… tag, index = which
+   *  input/policy it targets, action = the redeemer data's Constr index (the contract method invoked).
+   *  Conway map `{ [tag,index] => [data,[mem,cpu]] }` or Babbage array form. */
+  readRedeemers(): { purpose: number; index: number; action: number; mem: number; cpu: number }[] {
+    const reds: { purpose: number; index: number; action: number; mem: number; cpu: number }[] = [];
     let h = this.head();
     if (h.maj === 6) h = this.head();
     const exUnits = (): { mem: number; cpu: number } => {
@@ -229,30 +274,46 @@ class Reader {
     if (h.maj === 5) {
       this.each(h, () => {
         let purpose = 0;
+        let index = 0;
         let ki = 0;
         const kh = this.head(); // key = [tag, index]
-        this.each(kh, () => { if (ki === 0) purpose = this.head().val; else this.skip(); ki++; });
+        this.each(kh, () => {
+          if (ki === 0) purpose = this.head().val;
+          else if (ki === 1) index = this.head().val;
+          else this.skip();
+          ki++;
+        });
+        let action = -1;
         let mem = 0;
         let cpu = 0;
         let vi = 0;
         const vh = this.head(); // value = [data, ex_units]
-        this.each(vh, () => { if (vi === 1) ({ mem, cpu } = exUnits()); else this.skip(); vi++; });
-        reds.push({ purpose, mem, cpu });
+        this.each(vh, () => {
+          if (vi === 0) action = this.constrIndex();
+          else if (vi === 1) ({ mem, cpu } = exUnits());
+          else this.skip();
+          vi++;
+        });
+        reds.push({ purpose, index, action, mem, cpu });
       });
     } else {
       this.each(h, () => {
         let purpose = 0;
+        let index = 0;
+        let action = -1;
         let mem = 0;
         let cpu = 0;
         let ri = 0;
         const rh = this.head(); // [tag, index, data, ex_units]
         this.each(rh, () => {
           if (ri === 0) purpose = this.head().val;
+          else if (ri === 1) index = this.head().val;
+          else if (ri === 2) action = this.constrIndex();
           else if (ri === 3) ({ mem, cpu } = exUnits());
           else this.skip();
           ri++;
         });
-        reds.push({ purpose, mem, cpu });
+        reds.push({ purpose, index, action, mem, cpu });
       });
     }
     return reds;
@@ -356,12 +417,21 @@ export function decodeBlockContents(bytes: Uint8Array): BlockContents {
   return { era, bodySize, txCount, txs };
 }
 
+/** A native-asset entry — policy id (hex), asset name (text if printable else hex), and amount
+ *  (signed for mint/burn: + minted, − burned; always positive inside an output). */
+export interface Token {
+  policy: string;
+  name: string;
+  amount: number;
+}
+
 /** The deep "expand a tx" detail for ONE transaction — decoded on demand (the summary stays small). */
 export interface TxDetail {
   index: number;
   ins: string[]; // input references "txid#index" (amounts live in the spent UTxOs, not the block)
-  outs: { addr: string; coin: number; assets: number }[]; // recipient (bech32), lovelace, # asset entries
-  reds: { purpose: number; mem: number; cpu: number }[]; // redeemers: tag (0 spend/1 mint/2 cert/3 reward/4 vote/5 propose) + ex-units
+  outs: { addr: string; coin: number; tokens: Token[] }[]; // recipient (bech32), lovelace, native tokens
+  mint: Token[]; // minted (+) / burned (−) native assets (the tx body's mint field, key 9)
+  reds: { purpose: number; index: number; action: number; mem: number; cpu: number }[]; // redeemers: purpose tag (0 spend/1 mint/2 cert/3 reward/4 vote/5 propose), target index, data Constr action, ex-units
 }
 
 /**
@@ -385,6 +455,7 @@ export function decodeTxDetail(bytes: Uint8Array, txIndex: number): TxDetail {
   // tx_bodies: read tx[txIndex]'s inputs + outputs, skip the others.
   let ins: string[] = [];
   let outs: TxDetail["outs"] = [];
+  let mint: Token[] = [];
   let ti = 0;
   r.eachCollection(() => {
     if (ti === txIndex) {
@@ -392,6 +463,7 @@ export function decodeTxDetail(bytes: Uint8Array, txIndex: number): TxDetail {
         const key = r.head().val;
         if (key === 0) ins = r.readInputRefs();
         else if (key === 1) outs = r.readOutputs();
+        else if (key === 9) mint = r.readMint();
         else r.skip();
       });
     } else {
@@ -420,5 +492,5 @@ export function decodeTxDetail(bytes: Uint8Array, txIndex: number): TxDetail {
     /* redeemers are a best-effort enrichment — the in/out flow stays valid */
   }
 
-  return { index: txIndex, ins, outs, reds };
+  return { index: txIndex, ins, outs, mint, reds };
 }

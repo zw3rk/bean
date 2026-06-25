@@ -396,17 +396,23 @@
       const PURPOSE = ["spend", "mint", "cert", "reward", "vote", "propose"];
       const adaOf = (c) => (Number(c) / 1e6).toFixed(6).replace(/\.?0+$/, "") + " ₳";
       const shortAddr = (a) => (a && a.length > 30 ? a.slice(0, 20) + "…" + a.slice(-8) : a || "—");
+      const tokenLabel = (t) => `${t.name || t.policy.slice(0, 10) + "…"} ${Number(t.amount).toLocaleString()}`;
       function renderTxDetail(d) {
         if (!d || d.decoded === false) return `<div class="l">tx detail unavailable for this block</div>`;
-        const outs = (d.outs || []).map((o) =>
-          `<div class="dr"><span class="da">${shortAddr(o.addr)}</span><span class="dv">${adaOf(o.coin)}${o.assets ? ` <span class="as">+${o.assets} asset${o.assets > 1 ? "s" : ""}</span>` : ""}</span></div>`).join("");
-        const ins = (d.ins || []).map((r) => `<div class="dr"><span class="da hash">${r}</span></div>`).join("");
+        const outs = (d.outs || []).map((o) => {
+          const toks = (o.tokens || []).length ? ` <span class="as">+ ${o.tokens.map(tokenLabel).join(" · ")}</span>` : "";
+          return `<div class="dr"><span class="da">${shortAddr(o.addr)}</span><span class="dv">${adaOf(o.coin)}${toks}</span></div>`;
+        }).join("");
+        const mint = (d.mint || []).map((t) =>
+          `<div class="dr"><span class="da">${t.name || t.policy.slice(0, 10) + "…"}</span><span class="dv" style="${t.amount < 0 ? "color:var(--bad)" : "color:var(--warn)"}">${t.amount > 0 ? "+" : ""}${Number(t.amount).toLocaleString()}</span></div>`).join("");
         const reds = (d.reds || []).map((r) =>
-          `<div class="dr"><span class="da">⚙ ${PURPOSE[r.purpose] || ("tag " + r.purpose)}</span><span class="dv">${(r.mem / 1e6).toFixed(2)}M mem · ${(r.cpu / 1e9).toFixed(2)}B cpu</span></div>`).join("");
-        return (outs ? `<div class="ds"><div class="dl">outputs — recipient → value</div>${outs}</div>` : "") +
+          `<div class="dr"><span class="da">⚙ ${PURPOSE[r.purpose] || ("tag " + r.purpose)} #${r.index}${r.action >= 0 ? ` · action ${r.action}` : ""}</span><span class="dv">${(r.mem / 1e6).toFixed(2)}M mem · ${(r.cpu / 1e9).toFixed(2)}B cpu</span></div>`).join("");
+        const ins = (d.ins || []).map((r) => `<div class="dr"><span class="da hash">${r}</span></div>`).join("");
+        return (outs ? `<div class="ds"><div class="dl">outputs — recipient → value (+ tokens)</div>${outs}</div>` : "") +
+          (mint ? `<div class="ds"><div class="dl">mint / burn</div>${mint}</div>` : "") +
+          (reds ? `<div class="ds"><div class="dl">redeemers — purpose #target · action + exec budget</div>${reds}</div>` : "") +
           (ins ? `<div class="ds"><div class="dl">inputs — refs only (amounts live in the spent UTxOs)</div>${ins}</div>` : "") +
-          (reds ? `<div class="ds"><div class="dl">redeemers — script purpose + execution budget</div>${reds}</div>` : "") +
-          (!outs && !ins && !reds ? `<div class="l">no decodable detail</div>` : "");
+          (!outs && !mint && !ins && !reds ? `<div class="l">no decodable detail</div>` : "");
       }
       function wireTxExpand(container, hash) {
         container.querySelectorAll(".bd-txrow").forEach((row) => {

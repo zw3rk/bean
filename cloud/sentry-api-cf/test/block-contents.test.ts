@@ -32,6 +32,8 @@ const map = (...pairs: [number[], number[]][]): number[] => [
 ];
 const set = (...items: number[][]): number[] => [0xd9, 0x01, 0x02, ...arr(...items)]; // tag 258 + array
 const arrIndef = (...items: number[][]): number[] => [0x9f, ...items.flat(), 0xff]; // indefinite-length array
+const bname = (s: string): number[] => [...major(2, s.length), ...Array.from(s, (c) => c.charCodeAt(0))]; // asset name bytes
+const nint = (v: number): number[] => major(1, -v - 1); // CBOR negative int (burn amount): encodes -(arg+1)
 const tag24 = (item: number[]): number[] => [0xd8, 0x18, ...major(2, item.length), ...item]; // tag24(bstr)
 
 const txIn = (): number[] => arr(bstr(2), U(0)); // [tx_id, index]
@@ -205,17 +207,38 @@ test("decodeTxDetail reads input refs, output addr+value, and redeemers (#68)", 
   assert.equal(d.outs.length, 2);
   assert.ok(d.outs[0].addr.startsWith("addr1"), d.outs[0].addr); // addr header 0x11 → mainnet nibble
   assert.equal(d.outs[0].coin, 1_000_000);
-  assert.equal(d.outs[0].assets, 0);
-  assert.deepEqual(d.reds, [{ purpose: 0, mem: 1, cpu: 1 }]);
+  assert.deepEqual(d.outs[0].tokens, []); // a plain ada-only output
+  assert.deepEqual(d.mint, []); // no mint field
+  assert.deepEqual(d.reds, [{ purpose: 0, index: 0, action: -1, mem: 1, cpu: 1 }]); // U(99) data is not a Constr
 });
 
-test("decodeTxDetail counts multiasset entries in an output value (#68)", () => {
-  // output value = [coin, { policy => { asset1: 5, asset2: 7 } }] → 2 asset entries.
-  const txOutMA = arr(bstr(2), arr(U(1_000_000), map([bstr(4), map([bstr(3), U(5)], [bstr(3), U(7)])])));
+test("decodeTxDetail reads redeemer target index + data Constr action (#72)", () => {
+  const constr2 = [...major(6, 123), ...arr()]; // plutus_data tag 123 = Constr 2 (no fields)
+  const red = map([arr(U(0), U(1)), arr(constr2, arr(U(7), U(9)))]); // {[spend, idx 1] => [Constr2, [mem 7, cpu 9]]}
+  const ws = map([U(5), red]); // witness_set with just redeemers (key 5)
+  const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)]);
+  const d = decodeTxDetail(new Uint8Array(tag24(block(1, arr(tx), arr(ws)))), 0);
+  assert.deepEqual(d.reds, [{ purpose: 0, index: 1, action: 2, mem: 7, cpu: 9 }]);
+});
+
+test("decodeTxDetail decodes the actual tokens in an output value (#72)", () => {
+  // output value = [coin, { policy => { asset: 5, asset: 7 } }] → 2 real token entries.
+  const txOutMA = arr(bstr(2), arr(U(1_000_000), map([bstr(4), map([bname("BEAN"), U(5)], [bname("BEAN2"), U(7)])])));
   const tx = map([U(0), set(txIn())], [U(1), arr(txOutMA)], [U(2), U(500)]);
   const d = decodeTxDetail(new Uint8Array(tag24(block(1, arr(tx), arr(witnessSet({}))))), 0);
   assert.equal(d.outs[0].coin, 1_000_000);
-  assert.equal(d.outs[0].assets, 2);
+  assert.equal(d.outs[0].tokens.length, 2);
+  assert.deepEqual(d.outs[0].tokens[0], { policy: "11111111", name: "BEAN", amount: 5 });
+  assert.deepEqual(d.outs[0].tokens[1], { policy: "11111111", name: "BEAN2", amount: 7 });
+});
+
+test("decodeTxDetail reads the mint field — minted (+) and burned (−) tokens (#72)", () => {
+  const mint = map([bstr(4), map([bname("BEAN"), U(10)], [bname("OLD"), nint(-3)])]);
+  const tx = map([U(0), set(txIn())], [U(1), arr(txOut())], [U(2), U(500)], [U(9), mint]);
+  const d = decodeTxDetail(new Uint8Array(tag24(block(1, arr(tx), arr(witnessSet({}))))), 0);
+  assert.equal(d.mint.length, 2);
+  assert.deepEqual(d.mint[0], { policy: "11111111", name: "BEAN", amount: 10 });
+  assert.deepEqual(d.mint[1], { policy: "11111111", name: "OLD", amount: -3 });
 });
 
 test("decodeTxDetail on real mainnet block 13,593,799 — a script tx's flows + redeemers (#68)", () => {
