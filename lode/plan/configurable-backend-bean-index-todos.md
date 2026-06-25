@@ -14,6 +14,7 @@ Detailed remaining-work plan:
 
 - [x] Refactor `bean-index` around a shared runtime with backend selection.
 - [x] Finish `HandleIndex` settled snapshot export/import tests and verification.
+- [x] Finish DEX tracker settled snapshot export/import tests and verification.
 
 ## Core Runtime
 
@@ -42,11 +43,11 @@ Detailed remaining-work plan:
 - [x] Add `HandleIndex` export API for current state and rollback baseline.
 - [x] Add `HandleIndex` import API for current state and rollback baseline.
 - [x] Ensure `HandleIndex` import derives current holders from restored handle histories.
-- [ ] Add `DexPoolTracker` export API for latest pools and retained rollback baseline.
-- [ ] Add `DexPoolTracker` import API for latest pools and retained rollback baseline.
-- [ ] Add `DexTradeTracker` export API for volume, trades, OHLC state, and rollback baseline.
-- [ ] Add `DexTradeTracker` import API for volume, trades, OHLC state, and rollback baseline.
-- [ ] Include `DexTradeTracker.prevPool` in export/import so first post-restore swaps are not missed.
+- [x] Add `DexPoolTracker` export API for latest pools and retained rollback baseline.
+- [x] Add `DexPoolTracker` import API for latest pools and retained rollback baseline.
+- [x] Add `DexTradeTracker` export API for volume, trades, OHLC state, and rollback baseline.
+- [x] Add `DexTradeTracker` import API for volume, trades, OHLC state, and rollback baseline.
+- [x] Include `DexTradeTracker.prevPool` in export/import so first post-restore swaps are not missed.
 - [ ] Add `LedgerProjection` export API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
 - [ ] Add `LedgerProjection` import API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
 - [ ] Add missing `LedgerProjection` bulk getters needed for active pool VRFs, delegations, and DRep registrations.

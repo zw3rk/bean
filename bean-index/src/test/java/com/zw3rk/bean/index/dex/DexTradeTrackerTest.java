@@ -18,9 +18,11 @@ package com.zw3rk.bean.index.dex;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -90,5 +92,44 @@ final class DexTradeTrackerTest {
     // Roll back to origin: everything clears.
     t.rollbackToOrigin();
     assertTrue(t.pairs().isEmpty());
+  }
+
+  @Test
+  void snapshotPreservesPrevPoolSoFirstPostRestoreSwapIsRecorded() {
+    DexTradeTracker t = new DexTradeTracker();
+    t.apply(poolBlock(100, 0xA1, 1, 0x10, 1000, 100));
+
+    DexTradeTracker restored = new DexTradeTracker();
+    restored.restore(t.snapshot());
+    restored.apply(poolBlock(200, 0xB2, 2, 0x20, 1100, 91));
+
+    String key = restored.pairs().iterator().next();
+    assertEquals(BigInteger.valueOf(100), restored.volume(key).orElseThrow().adaVolume());
+    assertEquals(1, restored.volume(key).orElseThrow().tradeCount());
+    assertEquals(1, restored.recentTrades(key).size());
+  }
+
+  @Test
+  void snapshotRoundTripsVolumesTradesAndRestoresToSettledBaseline() {
+    DexTradeTracker t = new DexTradeTracker();
+    t.apply(poolBlock(100, 0xA1, 1, 0x10, 1000, 100));
+    t.apply(poolBlock(200, 0xB2, 2, 0x20, 1100, 91));
+    IndexPoint baseline = t.tip().orElseThrow();
+    String key = t.pairs().iterator().next();
+
+    DexTradeTracker restored = new DexTradeTracker();
+    restored.restore(t.snapshot());
+    assertEquals(t.tip(), restored.tip());
+    assertEquals(t.pairs(), restored.pairs());
+    assertEquals(t.volume(key), restored.volume(key));
+    assertEquals(t.recentTrades(key), restored.recentTrades(key));
+
+    restored.apply(poolBlock(300, 0xC3, 3, 0x30, 1250, 81));
+    restored.rollbackTo(baseline);
+    assertEquals(BigInteger.valueOf(100), restored.volume(key).orElseThrow().adaVolume());
+    assertEquals(1, restored.volume(key).orElseThrow().tradeCount());
+    assertThrows(
+        IllegalArgumentException.class, () -> restored.rollbackTo(Fixtures.point(100, 0xA1)));
+    assertEquals(BigInteger.valueOf(100), restored.volume(key).orElseThrow().adaVolume());
   }
 }

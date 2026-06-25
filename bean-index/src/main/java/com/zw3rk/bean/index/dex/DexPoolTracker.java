@@ -21,11 +21,14 @@ import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -43,6 +46,18 @@ import java.util.Optional;
  * after the index has applied). Queries return snapshots.
  */
 public final class DexPoolTracker {
+
+  /** Settled export state. Rollback undo entries are intentionally not part of the snapshot. */
+  public record Snapshot(IndexPoint tip, Map<String, PoolState> latest) {
+    public Snapshot {
+      Objects.requireNonNull(latest, "latest");
+      Map<String, PoolState> copy = new LinkedHashMap<>();
+      latest.entrySet().stream()
+          .sorted(Map.Entry.comparingByKey())
+          .forEach(e -> copy.put(e.getKey(), copyPoolState(e.getValue())));
+      latest = Collections.unmodifiableMap(copy);
+    }
+  }
 
   private final DexRegistry registry;
   private final int maxRollbackDepth;
@@ -129,6 +144,23 @@ public final class DexPoolTracker {
     return Optional.ofNullable(tip);
   }
 
+  /**
+   * Export a settled baseline snapshot. The undo log is deliberately excluded; live rollback
+   * history starts fresh after {@link #restore(Snapshot)}.
+   */
+  public Snapshot snapshot() {
+    return new Snapshot(tip, latest);
+  }
+
+  /** Restore a settled baseline snapshot and clear the live rollback journal. */
+  public void restore(Snapshot snapshot) {
+    Objects.requireNonNull(snapshot, "snapshot");
+    latest.clear();
+    snapshot.latest().forEach((poolId, state) -> latest.put(poolId, copyPoolState(state)));
+    undoLog.clear();
+    tip = snapshot.tip();
+  }
+
   /** The latest known state of {@code poolId}, if any. */
   public Optional<PoolState> latest(String poolId) {
     PoolState exact = latest.get(poolId);
@@ -145,6 +177,26 @@ public final class DexPoolTracker {
 
   public int poolCount() {
     return latest.size();
+  }
+
+  private static PoolState copyPoolState(PoolState state) {
+    Objects.requireNonNull(state, "state");
+    return new PoolState(
+        state.dex(),
+        state.poolId(),
+        copyAsset(state.assetA()),
+        state.reserveA(),
+        copyAsset(state.assetB()),
+        state.reserveB(),
+        state.feeNumerator(),
+        state.feeDenominator(),
+        state.slot(),
+        state.blockNo(),
+        state.txId());
+  }
+
+  private static Optional<AssetId> copyAsset(Optional<AssetId> asset) {
+    return asset.map(a -> new AssetId(a.policyId(), a.assetName()));
   }
 
   /** A block's worth of reversible pool-state changes (mirrors the index's undo log). */

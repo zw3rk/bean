@@ -25,9 +25,11 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -47,6 +49,39 @@ public final class DexTradeTracker {
 
   /** Recent trades retained per pair (OHLC source) — well above the rollback window. */
   static final int MAX_RECENT_PER_PAIR = 8192;
+
+  /** Settled export state. Rollback undo entries are intentionally not part of the snapshot. */
+  public record Snapshot(
+      IndexPoint tip,
+      Map<String, PoolState> prevPool,
+      Map<String, PairVolume> byPair,
+      Map<String, List<DexTrade>> recent) {
+    public Snapshot {
+      Objects.requireNonNull(prevPool, "prevPool");
+      Objects.requireNonNull(byPair, "byPair");
+      Objects.requireNonNull(recent, "recent");
+      Map<String, PoolState> prevPoolCopy = new LinkedHashMap<>();
+      prevPool.entrySet().stream()
+          .sorted(Map.Entry.comparingByKey())
+          .forEach(e -> prevPoolCopy.put(e.getKey(), copyPoolState(e.getValue())));
+      prevPool = Collections.unmodifiableMap(prevPoolCopy);
+
+      Map<String, PairVolume> byPairCopy = new LinkedHashMap<>();
+      byPair.entrySet().stream()
+          .sorted(Map.Entry.comparingByKey())
+          .forEach(e -> byPairCopy.put(e.getKey(), e.getValue()));
+      byPair = Collections.unmodifiableMap(byPairCopy);
+
+      Map<String, List<DexTrade>> recentCopy = new LinkedHashMap<>();
+      recent.entrySet().stream()
+          .sorted(Map.Entry.comparingByKey())
+          .forEach(
+              e ->
+                  recentCopy.put(
+                      e.getKey(), e.getValue().stream().map(DexTradeTracker::copyTrade).toList()));
+      recent = Collections.unmodifiableMap(recentCopy);
+    }
+  }
 
   private final DexRegistry registry;
   private final int maxRollbackDepth;
@@ -161,6 +196,50 @@ public final class DexTradeTracker {
     return Optional.ofNullable(tip);
   }
 
+  /**
+   * Export a settled baseline snapshot. The undo log is deliberately excluded; live rollback
+   * history starts fresh after {@link #restore(Snapshot)}.
+   */
+  public Snapshot snapshot() {
+    Map<String, PairVolume> volumes = new HashMap<>();
+    byPair.forEach(
+        (pair, stats) -> volumes.put(pair, new PairVolume(stats.adaVolume, stats.tradeCount)));
+    Map<String, List<DexTrade>> trades = new HashMap<>();
+    recent.forEach((pair, q) -> trades.put(pair, new ArrayList<>(q)));
+    return new Snapshot(tip, prevPool, volumes, trades);
+  }
+
+  /** Restore a settled baseline snapshot and clear the live rollback journal. */
+  public void restore(Snapshot snapshot) {
+    Objects.requireNonNull(snapshot, "snapshot");
+    prevPool.clear();
+    snapshot.prevPool().forEach((poolId, state) -> prevPool.put(poolId, copyPoolState(state)));
+
+    byPair.clear();
+    snapshot
+        .byPair()
+        .forEach(
+            (pair, volume) -> {
+              Stats stats = new Stats();
+              stats.adaVolume = volume.adaVolume();
+              stats.tradeCount = volume.tradeCount();
+              byPair.put(pair, stats);
+            });
+
+    recent.clear();
+    snapshot
+        .recent()
+        .forEach(
+            (pair, trades) -> {
+              ArrayDeque<DexTrade> q = new ArrayDeque<>();
+              trades.forEach(trade -> q.addLast(copyTrade(trade)));
+              recent.put(pair, q);
+            });
+
+    undoLog.clear();
+    tip = snapshot.tip();
+  }
+
   /** The cumulative ADA volume + trade count for a pair (by {@link #pairKey}), if any. */
   public Optional<PairVolume> volume(String pairKey) {
     Stats st = byPair.get(pairKey);
@@ -191,6 +270,40 @@ public final class DexTradeTracker {
 
   /** A pair's cumulative ADA-denominated volume + trade count. */
   public record PairVolume(BigInteger adaVolume, long tradeCount) {}
+
+  private static PoolState copyPoolState(PoolState state) {
+    Objects.requireNonNull(state, "state");
+    return new PoolState(
+        state.dex(),
+        state.poolId(),
+        copyAsset(state.assetA()),
+        state.reserveA(),
+        copyAsset(state.assetB()),
+        state.reserveB(),
+        state.feeNumerator(),
+        state.feeDenominator(),
+        state.slot(),
+        state.blockNo(),
+        state.txId());
+  }
+
+  private static DexTrade copyTrade(DexTrade trade) {
+    Objects.requireNonNull(trade, "trade");
+    return new DexTrade(
+        trade.dex(),
+        trade.poolId(),
+        copyAsset(trade.assetIn()),
+        trade.amountIn(),
+        copyAsset(trade.assetOut()),
+        trade.amountOut(),
+        trade.slot(),
+        trade.blockNo(),
+        trade.txId());
+  }
+
+  private static Optional<AssetId> copyAsset(Optional<AssetId> asset) {
+    return asset.map(a -> new AssetId(a.policyId(), a.assetName()));
+  }
 
   private static final class Stats {
     private BigInteger adaVolume = BigInteger.ZERO;

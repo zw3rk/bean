@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.dex;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
@@ -143,6 +144,30 @@ final class DexPoolTrackerTest {
     assertEquals(2, t.poolCount(), "same pool_id bytes on two DEXs remain distinct");
     assertTrue(t.allLatest().stream().anyMatch(p -> p.dex() == Dex.MINSWAP_V1));
     assertTrue(t.allLatest().stream().anyMatch(p -> p.dex() == Dex.MINSWAP_V2));
+  }
+
+  @Test
+  void snapshotRoundTripsLatestPoolsWithEmptyRollbackJournal() {
+    DexPoolTracker t = new DexPoolTracker();
+    t.apply(poolBlock(100, 0xA1, 1, 0x10, "p1", 2_000_000L, 1000));
+    t.apply(poolBlock(200, 0xB2, 2, 0x20, "p1", 3_000_000L, 1500));
+    IndexPoint baseline = t.tip().orElseThrow();
+
+    DexPoolTracker restored = new DexPoolTracker();
+    restored.restore(t.snapshot());
+    assertEquals(t.tip(), restored.tip());
+    assertEquals(t.poolCount(), restored.poolCount());
+    assertEquals(
+        BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
+
+    restored.apply(poolBlock(300, 0xC3, 3, 0x30, "p1", 4_000_000L, 1800));
+    restored.rollbackTo(baseline);
+    assertEquals(
+        BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
+    assertThrows(
+        IllegalArgumentException.class, () -> restored.rollbackTo(Fixtures.point(100, 0xA1)));
+    assertEquals(
+        BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
   }
 
   @Test
