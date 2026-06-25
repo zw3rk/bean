@@ -54,6 +54,17 @@ fi
 # Native-RSS fix (RCA 2026-06-24): MALLOC_ARENA_MAX=1 stops glibc spinning up per-thread malloc arenas
 # that inflate native RSS on this 256 MB box — free + safe, the classic glibc-in-a-small-container fix.
 export MALLOC_ARENA_MAX=1
+# jemalloc (preload if the image has it): returns the native [heap] to the OS, which glibc retains —
+# that region was ~30 MiB and climbing with connection/I/O volume (RCA 2026-06-25, smaps). Aggressive
+# decay for a small VM (return dirty/muzzy pages within ~5 s; a background thread does the reclaim).
+# Falls back silently to glibc + MALLOC_ARENA_MAX above if the .so is absent.
+for jem in /usr/lib/x86_64-linux-gnu/libjemalloc.so.2 /usr/lib/libjemalloc.so.2; do
+  if [ -e "$jem" ]; then
+    export LD_PRELOAD="$jem"
+    export MALLOC_CONF="background_thread:true,narenas:2,dirty_decay_ms:5000,muzzy_decay_ms:5000"
+    break
+  fi
+done
 # Heap: an EXPLICIT -Xmx + aggressive free-ratios. RCA (2026-06-24), proven with a live NMT + full-GC
 # histogram via jattach on a warmed sensor:
 #   * "256mb" fly = Firecracker microVM exposing only ~207 MiB (MemTotal); the kernel OOM-kills the JVM
