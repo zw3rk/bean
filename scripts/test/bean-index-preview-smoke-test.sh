@@ -231,6 +231,31 @@ head -1 "$TMP/final-report.md" | grep -F -- '---' >/dev/null
 grep -F 'The evidence validator passed' "$TMP/final-report.md" >/dev/null
 grep -F 'todo-finalization.md' "$TMP/final-report.md" >/dev/null
 
+bad_todo="$TMP/bad-todos.md"
+cp "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" "$bad_todo"
+sed -i.bak 's/count.compared=1/count.compared=0/' "$evidence/comparison/comparison-verdict.properties"
+if TODO_FILE="$bad_todo" OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 \
+    "$ROOT/scripts/bean-index-preview-smoke.sh" complete-validated-todos >/dev/null 2>&1; then
+  echo "complete-validated-todos must fail when evidence validation fails" >&2
+  exit 1
+fi
+grep -F -- '- [ ] Build a complete preview LSM generation.' "$bad_todo" >/dev/null
+mv "$evidence/comparison/comparison-verdict.properties.bak" "$evidence/comparison/comparison-verdict.properties"
+
+todo_fixture="$TMP/todos.md"
+cp "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" "$todo_fixture"
+TODO_FILE="$todo_fixture" \
+OUT_DIR="$evidence" \
+ALLOW_OUTSIDE_LODE_REPORT=1 \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" complete-validated-todos >/dev/null
+grep -F -- '- [x] Build a complete preview LSM generation.' "$todo_fixture" >/dev/null
+grep -F -- '- [x] Verify public cutover does not change public ports or domains.' "$todo_fixture" >/dev/null
+grep -F -- "- [x] Record preview smoke results in \`lode/reports/\`." "$todo_fixture" >/dev/null
+if grep -F -- '- [ ] Build a complete preview LSM generation.' "$todo_fixture" >/dev/null; then
+  echo "complete-validated-todos left validated generation todo unchecked" >&2
+  exit 1
+fi
+
 fetch_evidence="$TMP/fetch-tip"
 mkdir -p "$fetch_evidence"
 cat >"$fetch_evidence/live-follow-after.json" <<'EOF'

@@ -23,6 +23,7 @@ esac
 MAGIC="${MAGIC:-$DEFAULT_MAGIC}"
 TIMESTAMP="${TIMESTAMP:-$(ts_utc)}"
 OUT_DIR="${OUT_DIR:-$ROOT/lode/reports/preview-lsm-smoke/$TIMESTAMP}"
+TODO_FILE="${TODO_FILE:-$ROOT/lode/plan/configurable-backend-bean-index-todos.md}"
 
 LSM_DIR="${LSM_DIR:-/srv/bean-index/lsm/$NETWORK/current}"
 IMMUTABLEDB="${IMMUTABLEDB:-/srv/bean-index/fg/$NETWORK-fg.db}"
@@ -93,6 +94,8 @@ Commands:
   caddy-commands       Write public-route Caddy smoke commands for operator execution.
   validate-evidence    Validate OUT_DIR artifacts against the remaining preview todo evidence needs.
   write-lode-report    Validate evidence and write an OKF report under lode/reports.
+  complete-validated-todos
+                       Validate evidence, then mark the mapped preview smoke todos complete.
   start-build-service  Explicitly start the systemd LSM build service with sudo systemctl start.
   help                 Show this help.
 
@@ -152,6 +155,7 @@ append_env_report() {
     printf 'network=%s\n' "$NETWORK"
     printf 'magic=%s\n' "$MAGIC"
     printf 'out_dir=%s\n' "$OUT_DIR"
+    printf 'todo_file=%s\n' "$TODO_FILE"
     printf 'lsm_dir=%s\n' "$LSM_DIR"
     printf 'immutabledb=%s\n' "$IMMUTABLEDB"
     printf 'snapshot_dir=%s\n' "$SNAPSHOT_DIR"
@@ -1095,9 +1099,90 @@ write_todo_finalization() {
     printf '## Evidence Table\n\n'
     printf "%s\n\n" "See [\`todo-evidence.md\`](todo-evidence.md)."
     printf '## Current Open Todo Lines\n\n'
-    grep -nE '\[ \]' "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" \
+    grep -nE '\[ \]' "$TODO_FILE" \
       | sed 's/^/- /' || true
   } >"$out"
+}
+
+preview_smoke_todo_items() {
+  cat <<'EOF'
+Verify preview can run LSM and snapshot services side by side on alternate ports.
+Verify public cutover does not change public ports or domains.
+Build a complete preview LSM generation.
+Confirm preview LSM generation includes a projection bundle.
+Record preview LSM manifest tip and projection manifest hashes before runtime start.
+Start LSM runtime on alternate local ports.
+Start or keep snapshot runtime on comparison ports.
+Capture exact LSM runtime command and environment variables.
+Capture exact snapshot comparison command and environment variables.
+Capture `GET /health` output from LSM runtime.
+Capture `GET /matches` output from LSM runtime.
+Capture `GET /rich/cnt/tokens?limit=0` output from LSM runtime.
+Capture `GET /rich/dex/pools` output from LSM runtime.
+Capture UtxoRPC `ReadTip` output from LSM runtime.
+Capture Ogmios `queryNetwork/tip` or existing equivalent from LSM runtime.
+Compare LSM and snapshot route response statuses.
+Compare LSM and snapshot JSON shapes.
+Compare selected route counts where they are expected to match.
+Verify LSM tip is at or newer than the base LSM tip.
+Verify DEX routes are available and not disabled or 404.
+Restart LSM runtime.
+Repeat smoke checks after restart.
+Confirm restart reuses the same LSM manifest and projection bundle without rebuild.
+Exercise live follow for at least one block.
+Verify a followed block advances the served tip.
+Verify a followed block is available through volatile block store reads.
+Exercise rollback inside the live window if a safe synthetic or observed rollback path is available.
+Verify rollback reverts live overlay state.
+Verify rollback reverts projection state.
+Switch preview public service to LSM.
+Keep snapshot service and data intact after cutover.
+Repeat restart, live-follow, and rollback-window checks after cutover.
+Record preview smoke results in `lode/reports/`.
+EOF
+}
+
+mark_todo_done() {
+  local item="$1" tmp rc
+  [ -f "$TODO_FILE" ] || die "TODO_FILE does not exist: $TODO_FILE"
+  tmp="$TODO_FILE.tmp.$$"
+  set +e
+  awk -v item="$item" '
+    $0 == "- [ ] " item { $0 = "- [x] " item; changed = 1; found = 1 }
+    $0 == "- [x] " item { found = 1 }
+    { print }
+    END {
+      if (!found) exit 2
+      if (changed) exit 0
+      exit 3
+    }
+  ' "$TODO_FILE" >"$tmp"
+  rc=$?
+  set -e
+  case "$rc" in
+    0)
+      mv "$tmp" "$TODO_FILE"
+      ;;
+    3)
+      rm -f "$tmp"
+      ;;
+    *)
+      rm -f "$tmp"
+      die "todo item not found in $TODO_FILE: $item"
+      ;;
+  esac
+}
+
+complete_validated_todos() {
+  validate_evidence
+  local item
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    mark_todo_done "$item"
+  done < <(preview_smoke_todo_items)
+  write_todo_finalization
+  write_report_index
+  log "Marked validated preview smoke todos complete in $TODO_FILE"
 }
 
 validate_evidence() {
@@ -1629,6 +1714,7 @@ case "$cmd" in
   caddy-commands) caddy_commands; write_report_index ;;
   validate-evidence) validate_evidence ;;
   write-lode-report) write_lode_report ;;
+  complete-validated-todos) complete_validated_todos ;;
   start-build-service) start_build_service; write_report_index ;;
   help|-h|--help) usage ;;
   *) usage >&2; die "unknown command: $cmd" ;;
