@@ -32,13 +32,13 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
-import com.zw3rk.bean.ledger.conway.VoteTally;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.VoteTally;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.RatifyMonitor;
@@ -57,8 +57,8 @@ import java.util.function.Supplier;
  * three state-builders the recurring-RATIFY certification needs from genesis:
  *
  * <ol>
- *   <li><b>epoch boundaries</b> — crossing each one rotates the stake snapshots (mark/set/go) so the
- *       per-epoch leadership/voting distribution is frozen from the prior epoch's final state;
+ *   <li><b>epoch boundaries</b> — crossing each one rotates the stake snapshots (mark/set/go) so
+ *       the per-epoch leadership/voting distribution is frozen from the prior epoch's final state;
  *   <li><b>stake</b> — {@link MultiEraStakingReplay} folds the block's producer, UTxO/stake flow,
  *       and stake/delegation/pool certificates into the {@link LedgerState};
  *   <li><b>governance</b> — {@link GovernanceTracker} folds the Conway proposals/votes/DRep
@@ -67,8 +67,9 @@ import java.util.function.Supplier;
  *
  * <p>This is the multi-era, snapshot-free counterpart of the live-follow wiring in {@code
  * FullNodeMain}; the consensus-critical live path is left untouched. The {@link
- * com.zw3rk.bean.node.RatifyMonitor} is armed on top of the state this builds (the next step),
- * and the ImmutableDb iteration that feeds {@link #applyBlock} is the certification driver (#47).
+ * com.zw3rk.bean.node.RatifyMonitor} is armed on top of the state this builds (the next
+ * step), and the ImmutableDb iteration that feeds {@link #applyBlock} is the certification driver
+ * (#47).
  *
  * <p><b>Scope (this increment):</b> the boundary rotation here is the <em>non-reward</em> {@code
  * tickEpoch()} — it rotates the stake snapshots correctly (era-agnostic, already tested) but does
@@ -88,8 +89,10 @@ public final class GenesisStakingReplay {
   // boundary. Off by default; enable with -Dcardano.bean.ratify.explain=true to debug enactment.
   private static final boolean RATIFY_EXPLAIN = Boolean.getBoolean("cardano.bean.ratify.explain");
 
-  // Pre-Conway protocol_param_update map key → the PParamsState cli-key name (the scalar pparams the
-  // self-contained seed tracks). The early keys (0–6) are stable across Shelley→Babbage; min_pool_cost
+  // Pre-Conway protocol_param_update map key → the PParamsState cli-key name (the scalar pparams
+  // the
+  // self-contained seed tracks). The early keys (0–6) are stable across Shelley→Babbage;
+  // min_pool_cost
   // (16) + ada_per_utxo_byte (17) + the Alonzo execution params are added from Alonzo on. Only the
   // scalar pparams the seed serializes (PParamsSerializer.KEY_INDEX) need a mapping.
   private static final Map<Integer, String> PRECONWAY_UPDATE_KEY =
@@ -127,14 +130,18 @@ public final class GenesisStakingReplay {
   // The constitutional committee for RATIFY, assembled from genesis (not from a snapshot's VState):
   // the genesis cold membership (cold credential → term-expiry epoch) + acceptance quorum, plus the
   // hot-key authorizations folded from the replayed blocks (cert tags 14/15). Without the hot keys
-  // the committee cannot vote (votes are keyed by hot credential), so no committee-driven (bootstrap)
-  // enactment could ever ratify. UpdateCommittee enactments are not folded yet (they cannot enact in
+  // the committee cannot vote (votes are keyed by hot credential), so no committee-driven
+  // (bootstrap)
+  // enactment could ever ratify. UpdateCommittee enactments are not folded yet (they cannot enact
+  // in
   // the bootstrap phase; a post-bootstrap refinement).
   private Map<Credential, Long> committeeMembers = Map.of(); // cold credential → term-expiry epoch
   private Ratio committeeThreshold = Ratio.ZERO;
-  private final Map<Credential, Credential> committeeHotKeys = new HashMap<>(); // cold → authorized hot
+  private final Map<Credential, Credential> committeeHotKeys =
+      new HashMap<>(); // cold → authorized hot
 
-  // Pre-Conway pparam updates (P2): accumulate update_proposals by target epoch across the pre-Conway
+  // Pre-Conway pparam updates (P2): accumulate update_proposals by target epoch across the
+  // pre-Conway
   // replay; at each epoch boundary apply the genesis-quorum winner's scalar delta into
   // preConwayScalarUpdates (last-write-wins). The self-contained Conway seed is then finalized from
   // the genesis-derived state PLUS these updates at the first recurring-enactment boundary — so it
@@ -144,7 +151,19 @@ public final class GenesisStakingReplay {
   private final Map<String, Long> preConwayScalarUpdates = new HashMap<>();
   private long updateQuorum; // ShelleyGenesis update quorum (genesis-key threshold for adoption)
   private PParamsState seedState; // genesis-derived base seed, before pre-Conway updates
-  private boolean seedFinalized; // servedPParams finalized w/ pre-Conway updates at the 1st boundary
+  private boolean
+      seedFinalized; // servedPParams finalized w/ pre-Conway updates at the 1st boundary
+
+  // The Conway pparams base array onto which the genesis-derived scalars are overlaid (P3b). The
+  // non-scalar fields the seed does not track — cost_models (idx 15), execution prices/units,
+  // voting
+  // thresholds — come from this base; the from-genesis ratify then evolves them via enacted
+  // ParameterChange actions. Defaults to null (PParamsSerializer's built-in deployed-Conway base,
+  // whose cost_models map is EMPTY). The phase-2 cost-model tracker (ADR-0027 Incr 2.5) supplies a
+  // base carrying the deployed V3 cost model (from conway-genesis / a snapshot), so
+  // currentPParams()
+  // — re-parsed by the soak per epoch — carries the cost model active at each epoch.
+  private byte[] seedBaseArray; // null = PParamsSerializer's built-in ConwayDefaults base
 
   // Reward-bearing tick (#42): when maxSupply > 0, each boundary computes the epoch's reward update
   // (monetary expansion, pool/member rewards, treasury/reserve deltas) and credits it — so the new
@@ -212,7 +231,9 @@ public final class GenesisStakingReplay {
     }
   }
 
-  /** A sink that folds the block's committee hot-key authorizations into {@link #committeeHotKeys}. */
+  /**
+   * A sink that folds the block's committee hot-key authorizations into {@link #committeeHotKeys}.
+   */
   private MultiEraStakingReplay.CommitteeAuthSink committeeAuthSink() {
     return new MultiEraStakingReplay.CommitteeAuthSink() {
       @Override
@@ -240,7 +261,8 @@ public final class GenesisStakingReplay {
     List<CommitteeMember> members = new ArrayList<>(committeeMembers.size());
     for (Map.Entry<Credential, Long> e : committeeMembers.entrySet()) {
       boolean active = e.getValue() >= epoch; // term not yet expired
-      members.add(new CommitteeMember(Optional.ofNullable(committeeHotKeys.get(e.getKey())), active));
+      members.add(
+          new CommitteeMember(Optional.ofNullable(committeeHotKeys.get(e.getKey())), active));
     }
     return new CommitteeState(members, committeeThreshold, !members.isEmpty(), true);
   }
@@ -263,8 +285,8 @@ public final class GenesisStakingReplay {
   /**
    * Record the tabling epoch of every currently-tabled proposal (first-seen wins, so a proposal
    * keeps the epoch it was tabled in across the epochs it stays open), then prune entries for
-   * proposals no longer tabled (enacted/expired/withdrawn) so the map stays bounded. A no-op without
-   * an epoch schedule.
+   * proposals no longer tabled (enacted/expired/withdrawn) so the map stays bounded. A no-op
+   * without an epoch schedule.
    */
   private void recordProposalTabling(long slot) {
     if (epochs == null) {
@@ -298,8 +320,8 @@ public final class GenesisStakingReplay {
    * state ({@link GovernanceTracker}), per-credential stake (UTxO + rewards) and per-pool stake
    * (the {@link LedgerState} snapshot distribution), and the best-effort committee/expiry from
    * {@link #bestEffortInputs}. {@code currentPParams} is supplied by the caller (the chain's served
-   * pparams — tracked by the recurring enactment, the cert's subject). Proves RATIFY is armed from a
-   * genesis bootstrap, not a snapshot.
+   * pparams — tracked by the recurring enactment, the cert's subject). Proves RATIFY is armed from
+   * a genesis bootstrap, not a snapshot.
    */
   public RatifyMonitor ratifyMonitor(
       EpochSchedule epochSchedule,
@@ -337,10 +359,10 @@ public final class GenesisStakingReplay {
    * A pool's <em>default</em> governance vote (upstream {@code defaultStakePoolVote}): a pool that
    * does not vote on an action falls back to what its reward account is delegated to — an
    * always-abstain DRep ⇒ {@code ABSTAIN} (its stake leaves the SPO denominator), an
-   * always-no-confidence DRep ⇒ {@code NO_CONFIDENCE}, anything else (or no delegation) ⇒ {@code NO}.
-   * Without this every non-voting pool defaulted to {@code NO}, diluting the SPO yes-ratio far below
-   * the chain's (most pools delegate-to-abstain) — so no SPO-gated action (UpdateCommittee, security
-   * ParameterChange, HardForkInitiation) could be ratified.
+   * always-no-confidence DRep ⇒ {@code NO_CONFIDENCE}, anything else (or no delegation) ⇒ {@code
+   * NO}. Without this every non-voting pool defaulted to {@code NO}, diluting the SPO yes-ratio far
+   * below the chain's (most pools delegate-to-abstain) — so no SPO-gated action (UpdateCommittee,
+   * security ParameterChange, HardForkInitiation) could be ratified.
    */
   private VoteTally.DefaultVote poolDefaultVote(Credential poolId) {
     return ledgerState
@@ -365,7 +387,8 @@ public final class GenesisStakingReplay {
    * genesis and advanced by enacted {@code UpdateCommittee} actions), the per-proposal {@code
    * expiresAfter} (tracked here), and a best-effort {@code dRepExpired} (none expired — the soak
    * verifies it). The live DRep/SPO distributions are placeholders; {@code RatifyMonitor} replaces
-   * them via {@code LiveRatifyInputs.assemble} using {@code base.dRepExpired/committee/expiresAfter}.
+   * them via {@code LiveRatifyInputs.assemble} using {@code
+   * base.dRepExpired/committee/expiresAfter}.
    */
   public Inputs bestEffortInputs(long govActionLifetime, CommitteeState committee) {
     return new Inputs(
@@ -434,8 +457,8 @@ public final class GenesisStakingReplay {
    * (monetary expansion + pool/member rewards + treasury/reserve deltas) into the new mark, so the
    * per-credential stake reflects {@code UTxO + rewards} — the distribution RATIFY consumes. Seeds
    * the genesis money pots + reward parameters (rho/tau/a0/nOpt/d). Without this the tick rotates
-   * snapshots only (rewards stay zero). The reward constants are the network's {@code 1/f},
-   * epoch length, and max ADA supply.
+   * snapshots only (rewards stay zero). The reward constants are the network's {@code 1/f}, epoch
+   * length, and max ADA supply.
    */
   public void enableRewards(
       long slotCoeffInverse,
@@ -473,13 +496,14 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Enable the recurring enactment with a <b>self-contained</b> served-pparams seed derived from the
-   * genesis files (P4 of #47/#52) — no external {@code --pparams}. The seed is the Conway-boundary
-   * scalar surface built from genesis: the Shelley scalars (P1), plus the Alonzo + Conway hard-fork
-   * scalar additions (P3a), serialized to the Conway array (P3b). The Conway protocol version is
-   * supplied (the deployed PV at the seed epoch). The recurring enactment then threads it forward
-   * exactly as {@link #enableRatify}. (Explicit pre-Conway updates (P2) and the per-network voting
-   * thresholds are layered as refinements; on quiet testnets the genesis+HF defaults dominate.)
+   * Enable the recurring enactment with a <b>self-contained</b> served-pparams seed derived from
+   * the genesis files (P4 of #47/#52) — no external {@code --pparams}. The seed is the
+   * Conway-boundary scalar surface built from genesis: the Shelley scalars (P1), plus the Alonzo +
+   * Conway hard-fork scalar additions (P3a), serialized to the Conway array (P3b). The Conway
+   * protocol version is supplied (the deployed PV at the seed epoch). The recurring enactment then
+   * threads it forward exactly as {@link #enableRatify}. (Explicit pre-Conway updates (P2) and the
+   * per-network voting thresholds are layered as refinements; on quiet testnets the genesis+HF
+   * defaults dominate.)
    */
   public void enableSelfContainedRatify(
       ShelleyGenesis shelley,
@@ -487,22 +511,64 @@ public final class GenesisStakingReplay {
       String conwayGenesisJson,
       long bootstrapEpoch,
       long conwayProtocolMajor) {
+    enableSelfContainedRatify(
+        shelley, alonzoGenesisJson, conwayGenesisJson, bootstrapEpoch, conwayProtocolMajor, null);
+  }
+
+  /**
+   * As {@link #enableSelfContainedRatify(ShelleyGenesis, String, String, long, long)}, but overlays
+   * the genesis-derived scalars onto a caller-supplied Conway pparams <b>base array</b> rather than
+   * {@link PParamsSerializer}'s built-in {@link
+   * com.zw3rk.bean.node.localclient.ConwayDefaults} base. The base carries the non-scalar
+   * fields the genesis seed does not track — in particular {@code cost_models} (positional index
+   * 15). The phase-2 cost-model tracker (ADR-0027 Incr 2.5) passes a base whose idx-15 carries the
+   * deployed V3 cost model (from {@code conway-genesis.json}'s {@code plutusV3CostModel}, or a
+   * Conway snapshot's pparams), so {@link #currentPParams()} — re-parsed by {@link
+   * Phase2GenesisSoak} per epoch — reflects the cost model active at each epoch, evolving via
+   * enacted {@code cost_models} ParameterChange actions ({@link
+   * com.zw3rk.bean.ledger.conway.Enact}).
+   *
+   * @param baseArray the Conway pparams positional-array CBOR to overlay onto, or {@code null} for
+   *     the built-in deployed-Conway default (empty cost models)
+   */
+  public void enableSelfContainedRatify(
+      ShelleyGenesis shelley,
+      String alonzoGenesisJson,
+      String conwayGenesisJson,
+      long bootstrapEpoch,
+      long conwayProtocolMajor,
+      byte[] baseArray) {
     PParamsState derived =
         PParamsState.fromShelley(shelley)
             .withScalars(EraPParamDefaults.alonzoScalars(alonzoGenesisJson))
             .withScalars(EraPParamDefaults.conwayScalars(conwayGenesisJson))
             .withProtocolVersion(conwayProtocolMajor, 0);
-    // Remember the base state + the genesis update quorum: the served seed is FINALIZED at the first
+    // Remember the base state + the genesis update quorum: the served seed is FINALIZED at the
+    // first
     // recurring-enactment boundary as `derived` with the folded pre-Conway updates applied on top
     // (so it carries the deployed Babbage values, not the Shelley-genesis defaults).
     this.seedState = derived;
+    this.seedBaseArray = baseArray == null ? null : baseArray.clone();
     this.updateQuorum = shelley.updateQuorum();
-    byte[] seed = PParamsSerializer.toConwayArray(derived);
+    byte[] seed = serializeSeed(derived);
     long govActionLifetime = derived.scalar("govActionLifetime").orElse(30L);
     // The committee membership + quorum come from the same conway-genesis; the hot keys are folded
     // from the replayed blocks (a from-genesis replay has no snapshot VState to read them from).
     ConwayGenesisCommittee committee = ConwayGenesisCommittee.parse(conwayGenesisJson);
-    enableRatify(seed, committee.members(), committee.threshold(), govActionLifetime, bootstrapEpoch);
+    enableRatify(
+        seed, committee.members(), committee.threshold(), govActionLifetime, bootstrapEpoch);
+  }
+
+  /**
+   * Serialize the genesis-derived scalar state to the Conway pparams array, overlaying onto the
+   * caller-supplied {@link #seedBaseArray} (cost-model-bearing) when set, else {@link
+   * PParamsSerializer}'s built-in deployed-Conway base. Used for both the initial seed and the
+   * first-boundary finalization so a non-default base carries through unchanged.
+   */
+  private byte[] serializeSeed(PParamsState state) {
+    return seedBaseArray == null
+        ? PParamsSerializer.toConwayArray(state)
+        : PParamsSerializer.toConwayArray(state, seedBaseArray);
   }
 
   /**
@@ -517,14 +583,15 @@ public final class GenesisStakingReplay {
     // seed the deployed Babbage-era values (maxBlockBodySize, minPoolCost, …) no Conway gov action
     // changes. (External --pparams seeds have no seedState and keep their supplied value.)
     if (!seedFinalized && seedState != null) {
-      servedPParams = PParamsSerializer.toConwayArray(seedState.withScalars(preConwayScalarUpdates));
+      servedPParams = serializeSeed(seedState.withScalars(preConwayScalarUpdates));
       seedFinalized = true;
     }
     Inputs base = bestEffortInputs(ratifyGovActionLifetime, liveCommittee());
     Inputs live =
         LiveRatifyInputs.assemble(
             governance.delegationState(),
-            // Weight the DRep distribution by the SAME `set` snapshot the SPO distribution uses (and
+            // Weight the DRep distribution by the SAME `set` snapshot the SPO distribution uses
+            // (and
             // the chain uses for ratification) — not the live incremental stake — so bean's DRep
             // accepted-ratios match the chain's.
             ledgerState::setSnapshotStakeOf,
@@ -534,11 +601,13 @@ public final class GenesisStakingReplay {
             base.committee(),
             base.expiresAfter());
     // Diagnostic (-Dcardano.bean.ratify.explain): print per-tabled-proposal which RATIFY gate fails
-    // (DRep / SPO / committee ratio vs threshold, prev-action chain) — to pin down why a chain-ratified
+    // (DRep / SPO / committee ratio vs threshold, prev-action chain) — to pin down why a
+    // chain-ratified
     // proposal is not ratified by bean. Read-only; off unless the flag is set.
     if (RATIFY_EXPLAIN && !governance.govState().tabledProposals().isEmpty()) {
       System.out.printf(
-          "[ratify-explain] epoch %d delegations=%d registeredDReps=%d dRepDist=%d totalDRepStake=%d%n",
+          "[ratify-explain] epoch %d delegations=%d registeredDReps=%d dRepDist=%d"
+              + " totalDRepStake=%d%n",
           epoch,
           governance.delegationState().delegations().size(),
           governance.delegationState().registeredDReps().size(),
@@ -575,15 +644,19 @@ public final class GenesisStakingReplay {
     // committee expires at its term-end and no later committee-gated action (ParameterChange /
     // HardForkInitiation) can be ratified — the post-bootstrap enactment gap.
     for (GovActionId id : outcome.enactedIds()) {
-      governance.govState().proposal(id).map(p -> p.action()).ifPresent(this::foldIfUpdateCommittee);
+      governance
+          .govState()
+          .proposal(id)
+          .map(p -> p.action())
+          .ifPresent(this::foldIfUpdateCommittee);
     }
   }
 
   /**
-   * Apply an enacted {@code UpdateCommittee} to the tracked committee: drop the {@code removed} cold
-   * credentials, add/refresh the {@code added} members (cold credential → term-end epoch), and set
-   * the new quorum threshold. A no-op for any other action. The new members' hot-key authorizations
-   * are folded separately from the replayed {@code auth_committee_hot} certs.
+   * Apply an enacted {@code UpdateCommittee} to the tracked committee: drop the {@code removed}
+   * cold credentials, add/refresh the {@code added} members (cold credential → term-end epoch), and
+   * set the new quorum threshold. A no-op for any other action. The new members' hot-key
+   * authorizations are folded separately from the replayed {@code auth_committee_hot} certs.
    */
   void foldIfUpdateCommittee(GovAction action) {
     if (!(action instanceof GovAction.UpdateCommittee uc)) {
@@ -598,11 +671,14 @@ public final class GenesisStakingReplay {
     }
     committeeMembers = Map.copyOf(members);
     committeeThreshold =
-        Ratio.of(uc.quorum().numerator().longValueExact(), uc.quorum().denominator().longValueExact());
+        Ratio.of(
+            uc.quorum().numerator().longValueExact(), uc.quorum().denominator().longValueExact());
   }
 
-  /** The served protocol parameters after recurring enactment (a defensive copy), or null if the
-   * tick is disabled. After each boundary this reflects every enacted ParameterChange. */
+  /**
+   * The served protocol parameters after recurring enactment (a defensive copy), or null if the
+   * tick is disabled. After each boundary this reflects every enacted ParameterChange.
+   */
   public byte[] currentPParams() {
     return servedPParams == null ? null : servedPParams.clone();
   }
