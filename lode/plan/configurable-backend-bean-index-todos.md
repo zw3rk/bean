@@ -78,14 +78,14 @@ prerequisite for switching `bean-index` from snapshot runtime paths to the confi
 - [x] Add runtime test that LSM backend opens with a complete listed projection bundle.
 - [x] Add runtime test that loaded projections subscribe to live follow.
 - [x] Add rollback test that restored projections apply a live block and roll back to base snapshot state.
-- [ ] Create or identify a small ImmutableDB fixture suitable for exercising `--backend=lsm --build`.
-- [ ] Run `bean-index --backend=lsm --build --lsm-dir=<tmp> --immutabledb=<fixture> --network=<net>` against the fixture.
+- [x] Create or identify a small ImmutableDB fixture suitable for exercising `--backend=lsm --build`.
+- [x] Run `bean-index --backend=lsm --build --lsm-dir=<tmp> --immutabledb=<fixture> --network=<net>` against the fixture.
 - [x] Inspect the generated `<lsm-dir>/bean-index-lsm.properties` manifest for backend schema, network, tip, and projection entries.
 - [x] Inspect the generated `<lsm-dir>/projections/bean-index-projections.properties` manifest for all projection hashes and matching tips.
 - [x] Decode or open each generated projection bundle file and confirm it is non-empty and versioned.
 - [x] Add an automated regression test proving build finalization writes index and projections at one tip.
 - [x] Add negative regression test that mismatched base/projection tips fail before manifest publish.
-- [ ] Verify `--backend=lsm --build` writes a complete projection bundle and manifest at one tip.
+- [x] Verify `--backend=lsm --build` writes a complete projection bundle and manifest at one tip.
 - [x] Verify `--backend=lsm` fails before serving when projection bundle is absent or inconsistent.
 
 ## Workstream 2: Shared `BlockProjector` Mutation Stream

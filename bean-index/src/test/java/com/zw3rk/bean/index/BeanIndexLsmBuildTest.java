@@ -28,6 +28,7 @@ import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -39,6 +40,55 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class BeanIndexLsmBuildTest {
+
+  @Test
+  void lsmBuildCliWritesProjectionBundleAtBuiltTip(@TempDir Path dir) throws Exception {
+    Path immutable = dir.resolve("immutable");
+    byte[] block = Files.readAllBytes(txBlockFixture());
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      db.append(1, 1000, Fixtures.hash32(0x5A), new byte[] {1}, block);
+    }
+
+    Path lsm = dir.resolve("lsm");
+    BeanIndexMain.main(
+        new String[] {
+          "--backend=lsm",
+          "--build",
+          "--lsm-dir=" + lsm,
+          "--immutabledb=" + immutable,
+          "--network=preview"
+        });
+
+    Properties rootManifest = loadProperties(lsm.resolve(LsmBackendFactory.MANIFEST));
+    Path projectionDir = lsm.resolve(LsmBackendFactory.PROJECTIONS_DIR);
+    Properties projectionManifest =
+        loadProperties(projectionDir.resolve(LsmBackendFactory.PROJECTIONS_MANIFEST));
+    assertEquals("preview", rootManifest.getProperty("network"));
+    assertEquals(immutable.toString(), rootManifest.getProperty("immutableDb"));
+    assertEquals("1000", rootManifest.getProperty("tipSlot"));
+    assertEquals("4", rootManifest.getProperty("projection.count"));
+    assertEquals(rootManifest.getProperty("tipSlot"), projectionManifest.getProperty("tipSlot"));
+
+    List<ProjectionSnapshot> snapshots =
+        List.of(
+            snapshot(rootManifest, 0),
+            snapshot(rootManifest, 1),
+            snapshot(rootManifest, 2),
+            snapshot(rootManifest, 3));
+    for (ProjectionSnapshot snapshot : snapshots) {
+      assertEquals(Fixtures.point(1000, 0x5A), snapshot.tip());
+      assertTrue(Files.size(snapshot.resolveUnder(projectionDir)) > 0);
+    }
+    assertEquals(
+        Fixtures.point(1000, 0x5A),
+        ProjectionBundleStore.readBundle(projectionDir, snapshots).tip());
+
+    try (IndexBackend backend = new LsmBackendFactory().open(Map.of("--lsm-dir", lsm.toString()))) {
+      assertTrue(backend.projections().complete());
+      assertEquals(Fixtures.point(1000, 0x5A), backend.settledTip().orElseThrow());
+      assertTrue(backend.liveIndex().matchCount() > 0);
+    }
+  }
 
   @Test
   void writesCompleteProjectionBundleAndManifestAtBaseTip(@TempDir Path dir) throws Exception {
@@ -161,5 +211,18 @@ final class BeanIndexLsmBuildTest {
 
   private static IndexPoint blockTip() {
     return Fixtures.point(100, 0xA1);
+  }
+
+  private static Path txBlockFixture() {
+    Path rootRelative = Path.of("node-app/src/test/resources/block/preview-conway-block-txs.cbor");
+    if (Files.isRegularFile(rootRelative)) {
+      return rootRelative;
+    }
+    Path moduleRelative =
+        Path.of("../node-app/src/test/resources/block/preview-conway-block-txs.cbor");
+    if (Files.isRegularFile(moduleRelative)) {
+      return moduleRelative;
+    }
+    throw new IllegalStateException("missing preview-conway-block-txs.cbor fixture");
   }
 }
