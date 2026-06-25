@@ -187,46 +187,46 @@ Tests and docs:
 - [x] Search this checkout for `modules/bean-index.nix`.
 - [x] Confirm no local `modules/bean-index.nix` or `bean-index.nix` deployment module is present in this repository.
 - [x] Locate the deployment repository that owns `modules/bean-index.nix`.
-- [ ] Check `zw3rk/infra` for the deployment repository copy of `modules/bean-index.nix`.
+- [x] Check `zw3rk/infra` for the deployment repository copy of `modules/bean-index.nix`.
 - [x] Record local evidence that Workstream 4 must be completed in the external deployment repo.
 
 Module options:
 
-- [ ] Add module option for backend selection.
-- [ ] Add module option for LSM directory.
-- [ ] Add module option for snapshot directory.
-- [ ] Add module option for ImmutableDB directory.
-- [ ] Add module option for missing-projection development bypass.
+- [x] Add module option for backend selection.
+- [x] Add module option for LSM directory.
+- [x] Add module option for snapshot directory.
+- [x] Add module option for ImmutableDB directory.
+- [x] Add module option for missing-projection development bypass.
 
 Defaults:
 
-- [ ] Set default `BEAN_BACKEND=lsm`.
-- [ ] Set default `BEAN_LSM_DIR=/srv/bean-index/lsm/$BEAN_NET/current`.
-- [ ] Set default `BEAN_IMMUTABLEDB=/srv/bean-index/fg/$BEAN_NET-fg.db`.
+- [x] Set default `BEAN_BACKEND=lsm`.
+- [x] Set default `BEAN_LSM_DIR=/srv/bean-index/lsm/$BEAN_NET/current`.
+- [x] Set default `BEAN_IMMUTABLEDB=/srv/bean-index/fg/$BEAN_NET-fg.db`.
 
 Command generation:
 
-- [ ] Generate runtime command with `--backend="$BEAN_BACKEND"`.
-- [ ] Generate LSM runtime flags `--lsm-dir` and `--immutabledb`.
-- [ ] Generate snapshot rollback flags `--backend=snapshot --snapshot="$BEAN_SNAPSHOT_DIR"`.
+- [x] Generate runtime command with `--backend="$BEAN_BACKEND"`.
+- [x] Generate LSM runtime flags `--lsm-dir` and `--immutabledb`.
+- [x] Generate snapshot rollback flags `--backend=snapshot --snapshot="$BEAN_SNAPSHOT_DIR"`.
 
 Compatibility and safety:
 
-- [ ] Preserve existing public ports.
-- [ ] Preserve existing public domains.
-- [ ] Preserve existing service user and permissions.
-- [ ] Preserve existing firewall rules.
-- [ ] Preserve existing restart policy.
-- [ ] Add service pre-start validation for LSM dir in LSM mode.
-- [ ] Add service pre-start validation for snapshot dir in snapshot mode.
-- [ ] Add service pre-start validation for ImmutableDB when configured.
-- [ ] Reject `--allow-missing-projections` unless an explicit development flag is set.
+- [x] Preserve existing public ports.
+- [x] Preserve existing public domains.
+- [x] Preserve existing service user and permissions.
+- [x] Preserve existing firewall rules.
+- [x] Preserve existing restart policy.
+- [x] Add service pre-start validation for LSM dir in LSM mode.
+- [x] Add service pre-start validation for snapshot dir in snapshot mode.
+- [x] Add service pre-start validation for ImmutableDB when configured.
+- [x] Reject `--allow-missing-projections` unless an explicit development flag is set.
 - [ ] Ensure build jobs publish LSM generations through atomic `current` symlink update.
 
 Docs and module tests:
 
-- [ ] Document snapshot rollback procedure.
-- [ ] Add Nix eval checks for preview, preprod, and mainnet.
+- [x] Document snapshot rollback procedure.
+- [x] Add Nix eval checks for preview, preprod, and mainnet.
 - [ ] Add generated-command test for LSM mode.
 - [ ] Add generated-command test for snapshot rollback mode.
 
