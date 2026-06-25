@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Configurable backend plan for one fully capable bean index"
+---
+
 # Configurable Backend Plan For One Fully Capable Bean Index
 
 Date: 2026-06-25

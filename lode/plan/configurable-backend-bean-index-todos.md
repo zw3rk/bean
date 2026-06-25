@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "Configurable backend bean index todos"
+---
+
 # Configurable Backend Bean Index Todos
 
 Date: 2026-06-25
