@@ -96,6 +96,72 @@ Checked on 2026-06-26 against Maven Central `org.rocksdb:rocksdbjni:10.10.1`:
 This verifies native library availability in the artifact for the supported Linux/Darwin rollout
 families, but it does not replace a packaged-distribution smoke on the actual production hosts.
 
+## Physical Schema
+
+RocksDB must preserve the same read surface as `QueryIndex`. Use fixed binary keys with unsigned
+big-endian numeric components so range scans stay stable across restarts.
+
+Common keys:
+
+- `refKey = txId(32) || outputIndex(u64be)`
+- `pointKey = slot(u64be) || hashLen(u32be) || hash`
+- `assetKey = policyId(28) || assetNameLen(u32be) || assetName`
+- credential keys use the existing ledger `Credential` shape encoded with an explicit type tag.
+
+Column families:
+
+- `meta`: schema version, backend name, current tip, retained rollback floor, configured rollback
+  depth, and codec versions.
+- `matches`: `refKey -> Match` create record without spend data.
+- `spentAt`: `refKey -> Match.Spend`.
+- `byAddress`: `address || refKey -> empty`.
+- `byPaymentCred`: `credentialKey || refKey -> empty`.
+- `byStakeCred`: `credentialKey || refKey -> empty`.
+- `byAsset`: `assetKey || refKey -> empty`.
+- `byPolicy`: `policyId || refKey -> empty`.
+- `byCreatingTx`: `txId || refKey -> empty`.
+- `bySpendingTx`: `spendingTxId || refKey -> empty`.
+- `txById`: `txId -> TxRecord`.
+- `datumByHash`: `datumHash -> datumBytes`.
+- `scriptByHash`: `scriptHash -> ScriptEntry`.
+- `metadataBySlot`: `slot(u64be) || txId -> MetadataEntry`.
+- `assetSupply`: `assetKey -> signed BigInteger`.
+- `assetFirstMint`: `assetKey -> slot(u64be)`.
+- `rollbackJournal`: `pointKey -> BlockUndo`, where the value stores inverse ops in application
+  order so rollback can replay them in reverse.
+
+Query mapping:
+
+- `getMatch` reads `matches`, then patches `spentAt` when present.
+- Address/payment/stake/asset/policy/created/spent queries range-scan the relevant secondary family,
+  decode the trailing `refKey`, then resolve through `getMatch`.
+- `spentBy` scans `bySpendingTx`.
+- `metadata(slot)` scans the slot prefix in `metadataBySlot`.
+- `mintedAssets()` scans keys in `assetSupply`.
+
+## Mutation Mapping
+
+Each applied block builds one RocksDB `WriteBatch`. The batch includes the rollback journal entry and
+all state mutations, then updates `meta.currentTip` atomically.
+
+- `PutTx`: journal the previous `txById[txId]` value or absence; put the new `TxRecord`.
+- `PutMetadata`: journal absence for `metadataBySlot[slot || txId]`; put the metadata entry.
+- `PutDatum`: if absent, journal absence and put `datumByHash[hash]`; if present, no-op.
+- `PutScript`: if absent, journal absence and put `scriptByHash[hash]`; if present, no-op.
+- `CreateOutput`: journal absence and put `matches[refKey]`; add rows to `byCreatingTx`,
+  `byAddress`, optional payment/stake credential families, and all asset/policy families.
+- `SpendOutput`: if `matches[refKey]` exists and `spentAt[refKey]` is absent, journal absence and
+  put `spentAt[refKey]`; add `bySpendingTx[spendingTxId || refKey]`. If the created output is not in
+  this index or is already spent, no-op, matching `InMemoryIndex`.
+- `ApplyMint`: read and journal previous `assetSupply[assetKey]`; write the new supply or delete the
+  key if it returns to zero. If the quantity is positive and first mint is absent, journal absence and
+  put `assetFirstMint[assetKey]`.
+
+Rollback loads journal entries after the target point and applies inverse ops in reverse point order.
+Rollback below the retained journal floor fails closed. Crash recovery opens `meta.currentTip`,
+verifies the journal contains the current tip unless the database is at origin, and refuses to serve
+if metadata and journal state disagree.
+
 ## Production-Readiness Gate
 
 Remove `--experimental-rocksdb` only after all of these are true:

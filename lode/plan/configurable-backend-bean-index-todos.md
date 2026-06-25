@@ -146,19 +146,19 @@ Backend shape and CLI gate:
 
 Physical schema:
 
-- [ ] Define RocksDB column family for matches.
-- [ ] Define RocksDB column family for `spentAt`.
-- [ ] Define RocksDB column families for secondary indexes.
-- [ ] Define RocksDB column families for tx, datum, script, and metadata side tables.
-- [ ] Define RocksDB column families for asset supply and first mint.
-- [ ] Define RocksDB column family for rollback journal.
-- [ ] Define RocksDB column family or manifest file for tip/backend metadata.
+- [x] Define RocksDB column family for matches.
+- [x] Define RocksDB column family for `spentAt`.
+- [x] Define RocksDB column families for secondary indexes.
+- [x] Define RocksDB column families for tx, datum, script, and metadata side tables.
+- [x] Define RocksDB column families for asset supply and first mint.
+- [x] Define RocksDB column family for rollback journal.
+- [x] Define RocksDB column family or manifest file for tip/backend metadata.
 
 Write path:
 
-- [ ] Map every `IndexMutation` variant to one RocksDB `WriteBatch` operation group.
+- [x] Map every `IndexMutation` variant to one RocksDB `WriteBatch` operation group.
 - [ ] Implement RocksDB mutation applier using `WriteBatch`.
-- [ ] Record per-block inverse operations before applying each block.
+- [x] Record per-block inverse operations before applying each block.
 - [ ] Implement RocksDB rollback journal inverse-op storage per block.
 - [ ] Enforce bounded rollback depth in RocksDB backend.
 - [ ] Fail closed on RocksDB rollback below retained window.
