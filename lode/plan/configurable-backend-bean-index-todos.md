@@ -270,7 +270,7 @@ Deployment verification:
 - [x] Reject projection manifest paths outside the LSM generation projection bundle.
 - [ ] Require captured JSON route bodies and shapes in final evidence validation.
 - [x] Record side-by-side runtime liveness after probes and validate it.
-- [ ] Include Ogmios and UtxoRPC tips in LSM base-tip validation.
+- [x] Include Ogmios and UtxoRPC tips in LSM base-tip validation.
 - [x] Validate rollback source enum and rollback slot direction.
 - [ ] Capture exact public cutover command, revision, or service state before public-after validation.
 - [ ] Support recording an already-running snapshot comparison runtime or require harness-started snapshot in final docs.

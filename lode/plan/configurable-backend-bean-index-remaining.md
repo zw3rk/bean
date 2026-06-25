@@ -316,6 +316,8 @@ requires `rollback_source=synthetic|observed` with `rollback_to_slot` lower than
 `rollback_from_slot`.
 Side-by-side validation also requires the captured LSM and snapshot runtime PIDs to still be alive
 after route probing completes.
+LSM base-tip validation checks Kupo, Ogmios, and UtxoRPC tip evidence; any served tip source below
+the LSM manifest tip fails validation.
 
 If full `GET /matches` is too large for the public smoke timeout, set `PUBLIC_MATCHES_PATH` to
 a narrower `/matches/<pattern>` before `public-smoke`, `public-baseline`, and `public-after`.

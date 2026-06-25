@@ -145,6 +145,10 @@ for (const arg of process.argv.slice(2)) {
 }
 
 const tipHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const tipSlot = Number(process.env.FAKE_TIP_SLOT || "101");
+const kupoSlot = Number(process.env.FAKE_KUPO_SLOT || tipSlot);
+const ogmiosSlot = Number(process.env.FAKE_OGMIOS_SLOT || tipSlot);
+const utxorpcSlot = Number(process.env.FAKE_UTXORPC_SLOT || tipSlot);
 
 function send(res, status, body, contentType = "application/json") {
   const encoded = Buffer.from(contentType === "application/json" ? JSON.stringify(body) : body);
@@ -161,7 +165,7 @@ function serverFor(kind) {
     req.on("end", () => {
       if (kind === "kupo" && req.method === "GET") {
         if (req.url === "/health") {
-          send(res, 200, { most_recent_checkpoint: 101, connection_status: "connected" });
+          send(res, 200, { most_recent_checkpoint: kupoSlot, connection_status: "connected" });
         } else if (req.url.startsWith("/matches")) {
           send(res, 200, [{ transaction_id: "tx1", output_index: 0 }]);
         } else if (req.url === "/metrics") {
@@ -172,9 +176,9 @@ function serverFor(kind) {
       } else if (kind === "ogmios" && req.method === "GET" && req.url === "/health") {
         send(res, 200, { status: "ok" });
       } else if (kind === "ogmios" && req.method === "POST") {
-        send(res, 200, { jsonrpc: "2.0", result: { slot: 101, id: tipHash }, id: "stub" });
+        send(res, 200, { jsonrpc: "2.0", result: { slot: ogmiosSlot, id: tipHash }, id: "stub" });
       } else if (kind === "utxorpc" && req.method === "POST") {
-        send(res, 200, { tip: { slot: 101, hash: tipHash } });
+        send(res, 200, { tip: { slot: utxorpcSlot, hash: tipHash } });
       } else if (kind === "rich" && req.method === "GET" && req.url.startsWith("/cnt/tokens")) {
         send(res, 200, []);
       } else if (kind === "rich" && req.method === "GET" && req.url.startsWith("/dex/pools")) {
@@ -314,6 +318,37 @@ grep -F -- "--backend=lsm" "$side_by_side/runtime/lsm.command" >/dev/null
 grep -F -- "--backend=snapshot" "$side_by_side/runtime/snapshot.command" >/dev/null
 OUT_DIR="$side_by_side" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
 grep -F 'verdict=pass' "$side_by_side/runtime/stop-evidence.properties" >/dev/null
+
+read -r low_tip_lsm_kupo low_tip_lsm_ogmios low_tip_lsm_ogmios_ws low_tip_lsm_utxorpc low_tip_lsm_rich low_tip_snapshot_kupo low_tip_snapshot_ogmios low_tip_snapshot_ogmios_ws low_tip_snapshot_utxorpc low_tip_snapshot_rich <<<"$(pick_ports)"
+low_tip="$TMP/low-ogmios-tip"
+OUT_DIR="$low_tip" \
+LSM_DIR="$lsm" \
+IMMUTABLEDB="$immutable" \
+SNAPSHOT_DIR="$snapshot" \
+BEAN_INDEX_BIN="$fake_bin" \
+FAKE_NODE_BIN="$NODE_BIN" \
+FAKE_BEAN_INDEX_SERVE=1 \
+FAKE_KUPO_SLOT=101 \
+FAKE_OGMIOS_SLOT=90 \
+FAKE_UTXORPC_SLOT=101 \
+WAIT_TIMEOUT=15 \
+WAIT_INTERVAL=1 \
+LSM_KUPO_PORT="$low_tip_lsm_kupo" \
+LSM_OGMIOS_PORT="$low_tip_lsm_ogmios" \
+LSM_OGMIOS_WS_PORT="$low_tip_lsm_ogmios_ws" \
+LSM_UTXORPC_PORT="$low_tip_lsm_utxorpc" \
+LSM_RICH_PORT="$low_tip_lsm_rich" \
+SNAPSHOT_KUPO_PORT="$low_tip_snapshot_kupo" \
+SNAPSHOT_OGMIOS_PORT="$low_tip_snapshot_ogmios" \
+SNAPSHOT_OGMIOS_WS_PORT="$low_tip_snapshot_ogmios_ws" \
+SNAPSHOT_UTXORPC_PORT="$low_tip_snapshot_utxorpc" \
+SNAPSHOT_RICH_PORT="$low_tip_snapshot_rich" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" start-side-by-side >/dev/null
+grep -F 'served.kupo.most_recent_checkpoint=101' "$low_tip/lsm/tip-vs-manifest.properties" >/dev/null
+grep -F 'served.ogmios.tip.slot=90' "$low_tip/lsm/tip-vs-manifest.properties" >/dev/null
+grep -F 'served.utxorpc.tip.slot=101' "$low_tip/lsm/tip-vs-manifest.properties" >/dev/null
+grep -F 'verdict=fail' "$low_tip/lsm/tip-vs-manifest.properties" >/dev/null
+OUT_DIR="$low_tip" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
 
 read -r restart_kupo restart_ogmios restart_ogmios_ws restart_utxorpc restart_rich _ _ _ _ _ <<<"$(pick_ports)"
 restart_evidence="$TMP/restart-lsm"

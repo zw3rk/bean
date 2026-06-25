@@ -620,20 +620,38 @@ smoke_direct() {
 verify_lsm_tip() {
   local manifest="$LSM_DIR/bean-index-lsm.properties"
   local evidence="$OUT_DIR/lsm/tip-vs-manifest.properties"
-  local base_slot served_slot verdict
+  local tip_file="$OUT_DIR/lsm/tip-evidence.properties"
+  local base_slot kupo_slot ogmios_slot utxorpc_slot served_slot verdict checked failed
   base_slot=""
-  served_slot=""
-  verdict="unknown"
+  kupo_slot=""
+  ogmios_slot=""
+  utxorpc_slot=""
+  checked=0
+  failed=0
   [ -f "$manifest" ] && base_slot="$(prop_value "$manifest" tipSlot)"
-  if [ -f "$OUT_DIR/lsm/tip-evidence.properties" ]; then
-    served_slot="$(awk -F= '$1 == "kupo.most_recent_checkpoint" {print $2}' "$OUT_DIR/lsm/tip-evidence.properties" | tail -n 1)"
+  if [ -f "$tip_file" ]; then
+    kupo_slot="$(prop_from_file "$tip_file" kupo.most_recent_checkpoint)"
+    ogmios_slot="$(prop_from_file "$tip_file" ogmios.tip.slot)"
+    utxorpc_slot="$(prop_from_file "$tip_file" utxorpc.tip.slot)"
   fi
-  if [ -n "$base_slot" ] && [ -n "$served_slot" ] && [ "$served_slot" != "null" ]; then
-    if [ "$served_slot" -ge "$base_slot" ]; then verdict="pass"; else verdict="fail"; fi
+  if [[ "$base_slot" =~ ^[0-9]+$ ]]; then
+    for served_slot in "$kupo_slot" "$ogmios_slot" "$utxorpc_slot"; do
+      if [[ "$served_slot" =~ ^[0-9]+$ ]]; then
+        checked=$((checked + 1))
+        [ "$served_slot" -ge "$base_slot" ] || failed=1
+      fi
+    done
+  fi
+  verdict="unknown"
+  if [ "$checked" -gt 0 ]; then
+    if [ "$failed" -eq 0 ]; then verdict="pass"; else verdict="fail"; fi
   fi
   {
     printf 'manifest.tipSlot=%s\n' "$base_slot"
-    printf 'served.kupo.most_recent_checkpoint=%s\n' "$served_slot"
+    printf 'served.kupo.most_recent_checkpoint=%s\n' "$kupo_slot"
+    printf 'served.ogmios.tip.slot=%s\n' "$ogmios_slot"
+    printf 'served.utxorpc.tip.slot=%s\n' "$utxorpc_slot"
+    printf 'served.tip_sources_checked=%s\n' "$checked"
     printf 'verdict=%s\n' "$verdict"
   } >"$evidence"
 }
