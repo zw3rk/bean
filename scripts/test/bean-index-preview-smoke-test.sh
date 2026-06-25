@@ -129,6 +129,9 @@ cat >"$evidence/live-follow-evidence.properties" <<'EOF'
 verdict=pass
 EOF
 printf 'block\n' >"$evidence/lsm-utxorpc-fetchblock.body"
+cat >"$evidence/lsm-utxorpc-fetchblock.properties" <<'EOF'
+verdict=pass
+EOF
 cat >"$evidence/rollback-evidence.properties" <<'EOF'
 rollback_observed=pass
 overlay_reverted=pass
@@ -165,6 +168,17 @@ ALLOW_OUTSIDE_LODE_REPORT=1 \
 head -1 "$TMP/final-report.md" | grep -F -- '---' >/dev/null
 grep -F 'The evidence validator passed' "$TMP/final-report.md" >/dev/null
 grep -F 'todo-finalization.md' "$TMP/final-report.md" >/dev/null
+
+fetch_evidence="$TMP/fetch-tip"
+mkdir -p "$fetch_evidence"
+cat >"$fetch_evidence/live-follow-after.json" <<'EOF'
+{"result":{"slot":101,"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+EOF
+OUT_DIR="$fetch_evidence" FETCH_BLOCK_DRY_RUN=1 \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" fetch-tip-block >/dev/null
+grep -F 'verdict=pass' "$fetch_evidence/lsm-utxorpc-fetchblock.properties" >/dev/null
+grep -F '0a221220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \
+  "$fetch_evidence/lsm-utxorpc-fetchblock.request.hex" >/dev/null
 
 sed -i.bak 's/shape.verdict=pass/shape.verdict=fail/' "$evidence/comparison/comparison-verdict.properties"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then

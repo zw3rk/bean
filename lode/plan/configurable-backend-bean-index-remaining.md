@@ -401,7 +401,9 @@ Operator harness:
     - Record Ogmios or UtxoRPC tip before waiting.
     - Wait for a followed preview block.
     - Record tip again and confirm slot advancement.
-    - Fetch or read the followed block through the volatile block store surface when available.
+    - Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` or
+      `scripts/bean-index-preview-smoke.sh wait-live-follow` to capture UtxoRPC `FetchBlock`
+      evidence for the followed block through the volatile block store surface.
 
 11. Exercise rollback inside the live window when a safe synthetic or observed rollback path is
     available. Record before/after output proving overlay and projection state return to the

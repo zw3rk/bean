@@ -65,6 +65,7 @@ CADDY_HOST="${CADDY_HOST:-}"
 BUILD_SERVICE="${BUILD_SERVICE:-bean-index-lsm-build-$NETWORK.service}"
 REPORT_FILE="${REPORT_FILE:-$ROOT/lode/reports/$(date -u +%Y-%m-%d)-preview-lsm-smoke.md}"
 ALLOW_OUTSIDE_LODE_REPORT="${ALLOW_OUTSIDE_LODE_REPORT:-0}"
+FETCH_BLOCK_DRY_RUN="${FETCH_BLOCK_DRY_RUN:-0}"
 
 usage() {
   cat <<'EOF'
@@ -81,6 +82,7 @@ Commands:
   start-side-by-side   Start LSM and snapshot runtimes on alternate ports, then compare probes.
   restart-lsm          Start LSM, smoke it, stop it, start it again, and compare manifest hashes/tips.
   wait-live-follow     Poll the LSM Ogmios direct port until the served tip advances.
+  fetch-tip-block      Fetch the current LSM Ogmios tip block through UtxoRPC FetchBlock.
   rollback-template    Write a rollback evidence template for operator-completed rollback proof.
   public-smoke         Probe public Caddy routes and write route bodies/statuses/shapes.
   public-baseline      Probe public Caddy routes before cutover.
@@ -170,6 +172,7 @@ append_env_report() {
     printf 'build_service=%s\n' "$BUILD_SERVICE"
     printf 'report_file=%s\n' "$REPORT_FILE"
     printf 'allow_outside_lode_report=%s\n' "$ALLOW_OUTSIDE_LODE_REPORT"
+    printf 'fetch_block_dry_run=%s\n' "$FETCH_BLOCK_DRY_RUN"
     printf 'lsm_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
       "$LSM_KUPO_PORT" "$LSM_OGMIOS_PORT" "$LSM_OGMIOS_WS_PORT" "$LSM_UTXORPC_PORT" "$LSM_RICH_PORT"
     printf 'snapshot_ports=kupo:%s ogmios:%s ogmios_ws:%s utxorpc:%s rich:%s\n' \
@@ -827,6 +830,7 @@ wait_live_follow() {
       printf 'before_slot=%s\nafter_slot=%s\nverdict=pass\n' "$before" "$after" \
         >"$OUT_DIR/live-follow-evidence.properties"
       log "LSM served tip advanced from $before to $after"
+      fetch_tip_block
       write_report_index
       return 0
     fi
@@ -837,6 +841,63 @@ wait_live_follow() {
       die "LSM served tip did not advance within ${WAIT_TIMEOUT}s"
     fi
   done
+}
+
+tip_hash_for_fetch() {
+  local source="${1:-}"
+  if [ -n "$source" ] && [ -f "$source" ]; then
+    jq -r '.result.id // .result.hash // .tip.hash // empty' "$source"
+    return
+  fi
+  curl -fsS -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","method":"queryNetwork/tip","params":{},"id":"preview-lsm-fetch-tip"}' \
+    "http://127.0.0.1:$LSM_OGMIOS_PORT/" \
+    | jq -r '.result.id // .result.hash // empty'
+}
+
+fetch_tip_block() {
+  mkdir_out
+  require_jq_for_compare
+  local hash source request_hex request_file status
+  source="$OUT_DIR/live-follow-after.json"
+  [ -f "$source" ] || source=""
+  hash="$(tip_hash_for_fetch "$source")"
+  if ! [[ "$hash" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    printf 'verdict=fail\nreason=invalid-tip-hash\nhash=%s\n' "$hash" \
+      >"$OUT_DIR/lsm-utxorpc-fetchblock.properties"
+    die "cannot fetch tip block: invalid 32-byte hex tip hash: ${hash:-missing}"
+  fi
+
+  request_hex="0a221220${hash}"
+  request_file="$OUT_DIR/lsm-utxorpc-fetchblock.request.bin"
+  printf '%s\n' "$request_hex" >"$OUT_DIR/lsm-utxorpc-fetchblock.request.hex"
+  printf '%s' "$request_hex" | xxd -r -p >"$request_file"
+
+  if [ "$FETCH_BLOCK_DRY_RUN" = "1" ]; then
+    printf 'dry-run\n' >"$OUT_DIR/lsm-utxorpc-fetchblock.body"
+    printf '200\n' >"$OUT_DIR/lsm-utxorpc-fetchblock.status"
+    printf 'verdict=pass\nhash=%s\nrequest_hex=%s\nmode=dry-run\n' "$hash" "$request_hex" \
+      >"$OUT_DIR/lsm-utxorpc-fetchblock.properties"
+    write_report_index
+    return 0
+  fi
+
+  status="$(curl -sS --connect-timeout "$CURL_CONNECT_TIMEOUT" --max-time "$CURL_TIMEOUT" \
+    -w '%{http_code}' \
+    -H 'Content-Type: application/proto' \
+    -o "$OUT_DIR/lsm-utxorpc-fetchblock.body" \
+    --data-binary "@$request_file" \
+    "http://127.0.0.1:$LSM_UTXORPC_PORT/utxorpc.v1alpha.sync.SyncService/FetchBlock")"
+  printf '%s\n' "$status" >"$OUT_DIR/lsm-utxorpc-fetchblock.status"
+  if [ "$status" = "200" ] && [ -s "$OUT_DIR/lsm-utxorpc-fetchblock.body" ]; then
+    printf 'verdict=pass\nhash=%s\nrequest_hex=%s\nmode=live\n' "$hash" "$request_hex" \
+      >"$OUT_DIR/lsm-utxorpc-fetchblock.properties"
+  else
+    printf 'verdict=fail\nhash=%s\nrequest_hex=%s\nstatus=%s\nmode=live\n' "$hash" "$request_hex" "$status" \
+      >"$OUT_DIR/lsm-utxorpc-fetchblock.properties"
+    die "FetchBlock failed or returned an empty body; status=$status"
+  fi
+  write_report_index
 }
 
 rollback_template() {
@@ -1067,6 +1128,8 @@ validate_evidence() {
     "$OUT_DIR/live-follow-evidence.properties" verdict || fail=1
   validate_file_exists "Verify a followed block is available through volatile block store reads." \
     "$OUT_DIR/lsm-utxorpc-fetchblock.body" || fail=1
+  validate_property_pass "Verify a followed block is available through volatile block store reads." \
+    "$OUT_DIR/lsm-utxorpc-fetchblock.properties" verdict || fail=1
 
   validate_property_pass "Exercise rollback inside the live window if a safe synthetic or observed rollback path is available." \
     "$OUT_DIR/rollback-evidence.properties" rollback_observed || fail=1
@@ -1317,6 +1380,7 @@ case "$cmd" in
   start-side-by-side) start_side_by_side ;;
   restart-lsm) restart_lsm ;;
   wait-live-follow) wait_live_follow ;;
+  fetch-tip-block) fetch_tip_block ;;
   rollback-template) rollback_template ;;
   public-smoke) public_smoke ;;
   public-baseline) public_baseline ;;
