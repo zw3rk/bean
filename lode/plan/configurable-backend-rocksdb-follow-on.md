@@ -1,0 +1,96 @@
+---
+type: Plan
+title: "RocksDB follow-on backend policy"
+---
+
+# RocksDB Follow-On Backend Policy
+
+Date: 2026-06-26
+
+This note resolves the planning gates for the RocksDB backend listed in
+[`configurable-backend-bean-index-todos.md`](configurable-backend-bean-index-todos.md).
+It does not change the LSM rollout scope: the configurable backend plan keeps RocksDB as a future
+backend-only addition behind the storage SPI.
+
+## Decision
+
+RocksDB may be added only as an explicitly experimental `bean-index` backend:
+
+- `--backend=rocksdb --rocksdb-dir=<dir>` must also require `--experimental-rocksdb`.
+- The dependency should be module-local to `bean-index`, not a shared convention or transitive
+  dependency for lower modules.
+- The first implementation should use the standard Maven artifact
+  `org.rocksdb:rocksdbjni`, because this repository has no version catalog, dependency lockfile, or
+  Gradle verification metadata to update.
+- Do not add a Nix/system `librocksdb` dependency for the first implementation unless the JNI jar
+  fails the supported Linux/Darwin runtime checks.
+- Treat RocksDB as untrusted native storage plumbing. The SPI boundary must keep query and rollback
+  semantics identical to `InMemoryIndex` and LSM.
+
+## Dependency Policy
+
+The repository normally builds its own storage and keeps runtime dependencies sparse. That policy is
+recorded in [`CLAUDE.md`](../../CLAUDE.md), ADR-0022, and ADR-0025; both ADRs rejected RocksDB for
+the current LSM storage path because it is a heavyweight native dependency. The configurable backend
+SPI changes the shape of the risk: RocksDB can be isolated as an opt-in backend, not a dependency of
+the production LSM path.
+
+RocksDB licensing is compatible if the implementation selects the Apache-2.0 option. The upstream
+repository states that RocksDB is dual-licensed under GPLv2 and Apache-2.0, and Maven Central lists
+both licenses for `org.rocksdb:rocksdbjni`:
+
+- <https://github.com/facebook/rocksdb>
+- <https://central.sonatype.com/artifact/org.rocksdb/rocksdbjni>
+
+No GPL-only artifact should be copied or vendored into this Apache-2.0 repository.
+
+## Native Access
+
+`bean-index` already carries `--enable-native-access=ALL-UNNAMED` for the application launcher and
+test JVMs because its LSM/off-heap path uses storage mmap:
+
+- [`bean-index/build.gradle.kts`](../../bean-index/build.gradle.kts)
+- [`scripts/check-native-access.sh`](../../scripts/check-native-access.sh)
+
+Adding RocksDB inside `bean-index` should not require expanding the native-access allow-list, because
+the module is already listed. The implementation must still update comments and operator docs so the
+native-access rationale mentions RocksDB JNI as well as storage mmap.
+
+The custom Gradle `JavaExec` tasks in `bean-index/build.gradle.kts` should be audited when RocksDB
+code lands. The packaged application launcher is covered by the `application` plugin defaults, but
+the ad-hoc `indexServe`, `cntDexExport`, and `indexSoak` tasks should either inherit or explicitly
+set the same native-access JVM argument before a RocksDB smoke test relies on them.
+
+## Packaging
+
+The first packaging target is the existing application distribution:
+
+- `make dist-index`
+- [`scripts/make-dist-index.sh`](../../scripts/make-dist-index.sh)
+
+`installDist` already copies runtime jars into the bundle. If `rocksdbjni` carries the supported
+native libraries inside the jar on Linux and Darwin, no extra `lib-native` copy step is needed. If
+that check fails, the alternative is to add a Nix-provided RocksDB library and update
+`scripts/make-dist-index.sh`, the launcher, and the dev-shell library path.
+
+Before implementation, verify the chosen `rocksdbjni` version on every supported rollout platform:
+
+- Linux x86_64
+- Linux aarch64, if distribution builds target it
+- Darwin arm64
+
+## Production-Readiness Gate
+
+Remove `--experimental-rocksdb` only after all of these are true:
+
+- Query parity against `InMemoryIndex` covers address, payment, stake, asset, policy, tx-created,
+  tx-spent, metadata, datum, script, supply, first-mint, and minted-assets surfaces.
+- Rollback parity against `InMemoryIndex` covers rollback inside the retained window and fail-closed
+  behavior below it.
+- Restart tests prove RocksDB preserves tip, manifests, rollback journal, and all query state.
+- Corrupt or missing manifest tests fail closed before any server binds.
+- Distribution smoke tests prove the bundled application can load RocksDB on supported Linux and
+  Darwin hosts.
+- LSM and snapshot CLI regression tests stay green.
+- A preview soak runs side by side with LSM, with restart and rollback-window checks recorded in
+  `lode/reports/`.

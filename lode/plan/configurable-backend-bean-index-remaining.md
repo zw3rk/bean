@@ -138,6 +138,8 @@ backend differences remain storage-only.
 - `BlockProjector` landed.
 - Backend SPI stabilized after LSM projection bundle work.
 - Dependency policy for RocksDB JNI approved, including native-access and packaging implications.
+  Current policy note:
+  [`configurable-backend-rocksdb-follow-on.md`](configurable-backend-rocksdb-follow-on.md).
 
 **Scope:**
 
@@ -186,7 +188,9 @@ backend differences remain storage-only.
 **Goal:** Production launchers should default to LSM while retaining snapshot rollback mode.
 
 **Blocker:** `modules/bean-index.nix` is not present in this repository. Apply this work in the
-deployment repo that owns the module.
+deployment repo that owns the module. Local deployment docs point to `zw3rk/infra` as the place to
+update the existing `bean-index.nix` module; this checkout only contains the application and bundle
+machinery.
 
 **Target Defaults:**
 

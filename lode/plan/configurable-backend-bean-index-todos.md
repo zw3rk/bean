@@ -127,18 +127,18 @@ prerequisite for switching `bean-index` from snapshot runtime paths to the confi
 
 Planning and dependency gate:
 
-- [ ] Confirm RocksDB JNI dependency policy for this repository.
-- [ ] Check whether existing dependency governance allows GPL-compatible native RocksDB artifacts.
-- [ ] Check Gradle dependency locking or version catalog impact for adding RocksDB JNI.
-- [ ] Decide how RocksDB native artifacts are packaged in development and distribution bundles.
-- [ ] Decide whether RocksDB is distributed through the application bundle, Nix package inputs, or both.
+- [x] Confirm RocksDB JNI dependency policy for this repository.
+- [x] Check whether existing dependency governance allows GPL-compatible native RocksDB artifacts.
+- [x] Check Gradle dependency locking or version catalog impact for adding RocksDB JNI.
+- [x] Decide how RocksDB native artifacts are packaged in development and distribution bundles.
+- [x] Decide whether RocksDB is distributed through the application bundle, Nix package inputs, or both.
 - [ ] Verify Linux and Darwin native library availability for supported development machines.
 - [ ] Update native-access governance checks if RocksDB JNI requires native access.
 
 Backend shape and CLI gate:
 
-- [ ] Write an ADR or lode note confirming RocksDB is a follow-on backend enabled by the storage SPI.
-- [ ] Define production-readiness criteria for removing the experimental RocksDB gate.
+- [x] Write an ADR or lode note confirming RocksDB is a follow-on backend enabled by the storage SPI.
+- [x] Define production-readiness criteria for removing the experimental RocksDB gate.
 - [ ] Add `RocksDbIndex implements LiveIndex`.
 - [ ] Add `RocksDbBackendFactory implements BackendFactory`.
 - [ ] Add CLI selection for `--backend=rocksdb --rocksdb-dir=<dir>`.
@@ -185,8 +185,9 @@ Tests and docs:
 
 - [x] Search this checkout for `modules/bean-index.nix`.
 - [x] Confirm no local `modules/bean-index.nix` or `bean-index.nix` deployment module is present in this repository.
-- [ ] Locate the deployment repository that owns `modules/bean-index.nix`.
+- [x] Locate the deployment repository that owns `modules/bean-index.nix`.
 - [ ] Check `zw3rk/infra` for the deployment repository copy of `modules/bean-index.nix`.
+- [x] Record local evidence that Workstream 4 must be completed in the external deployment repo.
 
 Module options:
 
