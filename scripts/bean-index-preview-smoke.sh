@@ -67,6 +67,11 @@ PUBLIC_DEX_POOLS_PATH="${PUBLIC_DEX_POOLS_PATH:-/rich$DEX_POOLS_PATH}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 CADDY_HOST="${CADDY_HOST:-}"
 BUILD_SERVICE="${BUILD_SERVICE:-bean-index-lsm-build-$NETWORK.service}"
+PUBLIC_CUTOVER_COMMAND="${PUBLIC_CUTOVER_COMMAND:-}"
+PUBLIC_CUTOVER_REVISION="${PUBLIC_CUTOVER_REVISION:-}"
+PUBLIC_CUTOVER_SERVICE_STATE="${PUBLIC_CUTOVER_SERVICE_STATE:-}"
+PUBLIC_CUTOVER_OPERATOR="${PUBLIC_CUTOVER_OPERATOR:-}"
+PUBLIC_CUTOVER_NOTES="${PUBLIC_CUTOVER_NOTES:-}"
 REPORT_FILE="${REPORT_FILE:-$ROOT/lode/reports/$(date -u +%Y-%m-%d)-preview-lsm-smoke.md}"
 ALLOW_OUTSIDE_LODE_REPORT="${ALLOW_OUTSIDE_LODE_REPORT:-0}"
 FETCH_BLOCK_DRY_RUN="${FETCH_BLOCK_DRY_RUN:-0}"
@@ -99,6 +104,8 @@ Commands:
   public-smoke         Probe public Caddy routes and write route bodies/statuses/shapes.
   public-baseline      Probe public Caddy routes before cutover.
   public-after         Probe public Caddy routes after cutover and compare with baseline.
+  record-public-cutover
+                       Record the exact public cutover command, revision, or service state change.
   snapshot-after       Probe snapshot comparison ports after cutover and compare with baseline.
   finalize-post-cutover
                        Copy post-cutover restart/live/rollback artifacts into a distinct namespace.
@@ -126,6 +133,7 @@ Important environment:
                        /rich prefixed for CNT and DEX.
   PREFLIGHT_REQUIRE_*  Toggle strict preflight checks. Generation/snapshot/public/free-ports default 1.
   CADDY_HOST           Optional SSH host for generated caddy validate/reload smoke commands.
+  PUBLIC_CUTOVER_*     Non-mutating cutover evidence fields consumed by record-public-cutover.
 
 Notes:
   - This script does not modify the todo list and does not perform public cutover.
@@ -297,6 +305,10 @@ append_env_report() {
     printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
     printf 'caddy_host=%s\n' "$CADDY_HOST"
     printf 'build_service=%s\n' "$BUILD_SERVICE"
+    printf 'public_cutover_command=%s\n' "$PUBLIC_CUTOVER_COMMAND"
+    printf 'public_cutover_revision=%s\n' "$PUBLIC_CUTOVER_REVISION"
+    printf 'public_cutover_service_state=%s\n' "$PUBLIC_CUTOVER_SERVICE_STATE"
+    printf 'public_cutover_operator=%s\n' "$PUBLIC_CUTOVER_OPERATOR"
     printf 'report_file=%s\n' "$REPORT_FILE"
     printf 'allow_outside_lode_report=%s\n' "$ALLOW_OUTSIDE_LODE_REPORT"
     printf 'fetch_block_dry_run=%s\n' "$FETCH_BLOCK_DRY_RUN"
@@ -1667,6 +1679,10 @@ validate_evidence() {
     "$OUT_DIR/public/statuses.tsv" public-ogmios-tip || fail=1
   validate_status_200 "Require all public smoke routes in final public cutover validation." \
     "$OUT_DIR/public/statuses.tsv" public-utxorpc-readtip || fail=1
+  validate_property_pass "Capture exact public cutover command, revision, or service state before public-after validation." \
+    "$OUT_DIR/public-cutover.properties" verdict || fail=1
+  validate_property_nonempty "Capture exact public cutover command, revision, or service state before public-after validation." \
+    "$OUT_DIR/public-cutover.properties" cutover_evidence || fail=1
   validate_property_pass "Switch preview public service to LSM." \
     "$OUT_DIR/public-lsm-comparison/public-lsm-verdict.properties" status.verdict || fail=1
   validate_property_pass "Switch preview public service to LSM." \
@@ -1895,6 +1911,26 @@ compare_snapshot_intact() {
 snapshot_after() {
   probe_target snapshot-after "$SNAPSHOT_KUPO_PORT" "$SNAPSHOT_OGMIOS_PORT" "$SNAPSHOT_UTXORPC_PORT" "$SNAPSHOT_RICH_PORT"
   compare_snapshot_intact
+  write_report_index
+}
+
+record_public_cutover() {
+  mkdir_out
+  local evidence="$PUBLIC_CUTOVER_COMMAND"
+  [ -n "$evidence" ] || evidence="$PUBLIC_CUTOVER_REVISION"
+  [ -n "$evidence" ] || evidence="$PUBLIC_CUTOVER_SERVICE_STATE"
+  [ -n "$evidence" ] || die "set PUBLIC_CUTOVER_COMMAND, PUBLIC_CUTOVER_REVISION, or PUBLIC_CUTOVER_SERVICE_STATE"
+  {
+    printf 'verdict=pass\n'
+    printf 'timestamp=%s\n' "$(date -u +%FT%TZ)"
+    printf 'public_base_url=%s\n' "$PUBLIC_BASE_URL"
+    printf 'cutover_evidence=%s\n' "$evidence"
+    printf 'command=%s\n' "$PUBLIC_CUTOVER_COMMAND"
+    printf 'revision=%s\n' "$PUBLIC_CUTOVER_REVISION"
+    printf 'service_state=%s\n' "$PUBLIC_CUTOVER_SERVICE_STATE"
+    printf 'operator=%s\n' "$PUBLIC_CUTOVER_OPERATOR"
+    printf 'notes=%s\n' "$PUBLIC_CUTOVER_NOTES"
+  } >"$OUT_DIR/public-cutover.properties"
   write_report_index
 }
 
@@ -2206,6 +2242,7 @@ case "$cmd" in
   public-smoke) public_smoke ;;
   public-baseline) public_baseline ;;
   public-after) public_after ;;
+  record-public-cutover) record_public_cutover ;;
   snapshot-after) snapshot_after ;;
   finalize-post-cutover) finalize_post_cutover ;;
   caddy-commands) caddy_commands; write_report_index ;;

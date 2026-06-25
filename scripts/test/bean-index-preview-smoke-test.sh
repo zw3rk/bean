@@ -72,6 +72,20 @@ if grep -F 'https://preview.idx.kalxas.com/dex/pools' "$cmd" >/dev/null; then
   exit 1
 fi
 
+if OUT_DIR="$TMP/public-cutover-missing" "$ROOT/scripts/bean-index-preview-smoke.sh" record-public-cutover >/dev/null 2>&1; then
+  echo "record-public-cutover must fail without command, revision, or service state evidence" >&2
+  exit 1
+fi
+OUT_DIR="$TMP/public-cutover-record" \
+PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
+PUBLIC_CUTOVER_REVISION="rev-preview-lsm" \
+PUBLIC_CUTOVER_OPERATOR="ci" \
+PUBLIC_CUTOVER_NOTES="test record" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" record-public-cutover >/dev/null
+grep -F 'verdict=pass' "$TMP/public-cutover-record/public-cutover.properties" >/dev/null
+grep -F 'cutover_evidence=rev-preview-lsm' "$TMP/public-cutover-record/public-cutover.properties" >/dev/null
+grep -F 'operator=ci' "$TMP/public-cutover-record/public-cutover.properties" >/dev/null
+
 OUT_DIR="$TMP/report-overrides" \
 PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
 PUBLIC_MATCHES_PATH="/matches/addr_test1qpz" \
@@ -577,6 +591,11 @@ tip.verdict=pass
 public.ogmios.tip.slot=101
 lsm.ogmios.tip.slot=101
 EOF
+cat >"$evidence/public-cutover.properties" <<'EOF'
+verdict=pass
+cutover_evidence=rev-preview-lsm
+revision=rev-preview-lsm
+EOF
 
 mv "$evidence/lsm-utxorpc-fetchblock.body" "$evidence/lsm-utxorpc-fetchblock.body.tmp"
 if OUT_DIR="$evidence" "$ROOT/scripts/bean-index-preview-smoke.sh" finalize-post-cutover >/dev/null 2>&1; then
@@ -725,6 +744,13 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/public-lsm-comparison/public-lsm-verdict.properties.bak" "$evidence/public-lsm-comparison/public-lsm-verdict.properties"
+
+mv "$evidence/public-cutover.properties" "$evidence/public-cutover.properties.tmp"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail without public cutover command or revision evidence" >&2
+  exit 1
+fi
+mv "$evidence/public-cutover.properties.tmp" "$evidence/public-cutover.properties"
 
 mv "$evidence/rollback/after-overlay.json" "$evidence/rollback/after-overlay.json.tmp"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then

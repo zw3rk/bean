@@ -318,6 +318,9 @@ Side-by-side validation also requires the captured LSM and snapshot runtime PIDs
 after route probing completes.
 LSM base-tip validation checks Kupo, Ogmios, and UtxoRPC tip evidence; any served tip source below
 the LSM manifest tip fails validation.
+Before `public-after`, record the actual cutover command, revision, or service state change with
+`scripts/bean-index-preview-smoke.sh record-public-cutover`; final validation requires
+`public-cutover.properties`.
 
 If full `GET /matches` is too large for the public smoke timeout, set `PUBLIC_MATCHES_PATH` to
 a narrower `/matches/<pattern>` before `public-smoke`, `public-baseline`, and `public-after`.
