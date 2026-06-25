@@ -29,6 +29,7 @@ import com.zw3rk.bean.index.backend.LsmBackendFactory;
 import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
+import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
@@ -248,10 +249,11 @@ public final class BeanIndexMain {
     opts.putIfAbsent("--backend", "snapshot");
   }
 
-  private static BackendFactory backendFactory(String backend) {
+  static BackendFactory backendFactory(String backend) {
     return switch (backend) {
       case "snapshot" -> new SnapshotBackendFactory();
       case "lsm" -> new LsmBackendFactory();
+      case "rocksdb" -> new RocksDbBackendFactory();
       default -> throw new IllegalArgumentException("unsupported --backend=" + backend);
     };
   }

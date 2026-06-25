@@ -31,4 +31,8 @@ public record BackendCapabilities(
   public static BackendCapabilities lsm() {
     return new BackendCapabilities("lsm", true, false, true, false);
   }
+
+  public static BackendCapabilities rocksdb() {
+    return new BackendCapabilities("rocksdb", true, true, false, false);
+  }
 }

@@ -140,9 +140,9 @@ Backend shape and CLI gate:
 - [x] Write an ADR or lode note confirming RocksDB is a follow-on backend enabled by the storage SPI.
 - [x] Define production-readiness criteria for removing the experimental RocksDB gate.
 - [ ] Add `RocksDbIndex implements LiveIndex`.
-- [ ] Add `RocksDbBackendFactory implements BackendFactory`.
-- [ ] Add CLI selection for `--backend=rocksdb --rocksdb-dir=<dir>`.
-- [ ] Require `--experimental-rocksdb` until production soak is complete.
+- [x] Add `RocksDbBackendFactory implements BackendFactory`.
+- [x] Add CLI selection for `--backend=rocksdb --rocksdb-dir=<dir>`.
+- [x] Require `--experimental-rocksdb` until production soak is complete.
 
 Physical schema:
 
@@ -175,7 +175,7 @@ Tests and docs:
 - [ ] Add query surface parity tests against `InMemoryIndex`.
 - [ ] Add rollback parity tests against `InMemoryIndex`.
 - [ ] Add restart test proving RocksDB preserves tip and query state.
-- [ ] Add negative test for missing `--experimental-rocksdb`.
+- [x] Add negative test for missing `--experimental-rocksdb`.
 - [ ] Add negative test for rollback below RocksDB retained window.
 - [ ] Update operational docs for RocksDB backend.
 - [ ] Update distribution packaging if RocksDB native libraries are bundled.
