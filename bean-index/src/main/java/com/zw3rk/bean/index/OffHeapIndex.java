@@ -16,6 +16,17 @@
  */
 package com.zw3rk.bean.index;
 
+import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
+import static com.zw3rk.bean.index.IndexCodecs.assetKey;
+import static com.zw3rk.bean.index.IndexCodecs.credKey;
+import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.encodeScript;
+import static com.zw3rk.bean.index.IndexCodecs.encodeTxRecord;
+import static com.zw3rk.bean.index.IndexCodecs.readLong;
+import static com.zw3rk.bean.index.IndexCodecs.refKey;
+import static com.zw3rk.bean.index.IndexCodecs.slotKey;
+
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -25,10 +36,8 @@ import com.zw3rk.bean.storage.MergePolicy;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -339,7 +348,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   }
 
   public Optional<ScriptEntry> script(byte[] hash) {
-    return scriptByHash.get(hash).map(OffHeapIndex::decodeScript);
+    return scriptByHash.get(hash).map(IndexCodecs::decodeScript);
   }
 
   public List<MetadataEntry> metadata(long slot) {
@@ -351,7 +360,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   }
 
   public Optional<TxRecord> tx(byte[] txId) {
-    return txById.get(txId).map(OffHeapIndex::decodeTxRecord);
+    return txById.get(txId).map(IndexCodecs::decodeTxRecord);
   }
 
   public BigInteger assetSupply(AssetId asset) {
@@ -433,109 +442,5 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     }
   }
 
-  // ================================ key / value codecs ==========================================
-
-  /** The 40-byte sorted key: 32-byte txId followed by the output index as big-endian u64. */
-  private static byte[] refKey(OutputRef ref) {
-    byte[] k = new byte[40];
-    System.arraycopy(ref.txId(), 0, k, 0, 32);
-    long ix = ref.index();
-    for (int b = 0; b < 8; b++) {
-      k[39 - b] = (byte) (ix >>> (8 * b));
-    }
-    return k;
-  }
-
-  private static byte[] credKey(Credential c) {
-    byte[] h = c.hash();
-    byte[] k = new byte[h.length + 1];
-    k[0] = (byte) (c.isScript() ? 1 : 0);
-    System.arraycopy(h, 0, k, 1, h.length);
-    return k;
-  }
-
-  private static byte[] assetKey(AssetId a) {
-    byte[] p = a.policyId();
-    byte[] n = a.assetName();
-    byte[] k = new byte[p.length + n.length];
-    System.arraycopy(p, 0, k, 0, p.length);
-    System.arraycopy(n, 0, k, p.length, n.length);
-    return k;
-  }
-
-  /** Reverse of {@link #assetKey}: split at the fixed 28-byte (Blake2b-224) policy hash. */
-  private static AssetId assetIdFromKey(byte[] k) {
-    return new AssetId(Arrays.copyOfRange(k, 0, 28), Arrays.copyOfRange(k, 28, k.length));
-  }
-
-  private static byte[] slotKey(long slot) {
-    return ByteBuffer.allocate(8).putLong(slot).array();
-  }
-
-  private static long readLong(byte[] b, int off) {
-    return ByteBuffer.wrap(b, off, 8).getLong();
-  }
-
-  private static byte[] encodeTxRecord(TxRecord r) {
-    byte[] hash = r.point().hash();
-    return ByteBuffer.allocate(8 + 4 + hash.length + 8 + 4)
-        .putLong(r.point().slot())
-        .putInt(hash.length)
-        .put(hash)
-        .putLong(r.blockNo())
-        .putInt(r.blockIndex())
-        .array();
-  }
-
-  private static TxRecord decodeTxRecord(byte[] b) {
-    ByteBuffer buf = ByteBuffer.wrap(b);
-    long slot = buf.getLong();
-    byte[] hash = new byte[buf.getInt()];
-    buf.get(hash);
-    long blockNo = buf.getLong();
-    int blockIndex = buf.getInt();
-    return new TxRecord(new IndexPoint(slot, hash), blockNo, blockIndex);
-  }
-
-  private static byte[] encodeScript(ScriptEntry e) {
-    byte[] lang = e.language().getBytes(StandardCharsets.UTF_8);
-    return ByteBuffer.allocate(4 + lang.length + 4 + e.bytes().length)
-        .putInt(lang.length)
-        .put(lang)
-        .putInt(e.bytes().length)
-        .put(e.bytes())
-        .array();
-  }
-
-  private static ScriptEntry decodeScript(byte[] b) {
-    ByteBuffer buf = ByteBuffer.wrap(b);
-    byte[] lang = new byte[buf.getInt()];
-    buf.get(lang);
-    byte[] bytes = new byte[buf.getInt()];
-    buf.get(bytes);
-    return new ScriptEntry(new String(lang, StandardCharsets.UTF_8), bytes);
-  }
-
-  private static byte[] encodeMetadata(MetadataEntry e) {
-    byte[] id = e.txId().getBytes(StandardCharsets.UTF_8);
-    return ByteBuffer.allocate(4 + id.length + 4 + e.bytes().length)
-        .putInt(id.length)
-        .put(id)
-        .putInt(e.bytes().length)
-        .put(e.bytes())
-        .array();
-  }
-
-  private static MetadataEntry decodeMetadata(byte[] b) {
-    ByteBuffer buf = ByteBuffer.wrap(b);
-    byte[] id = new byte[buf.getInt()];
-    buf.get(id);
-    byte[] bytes = new byte[buf.getInt()];
-    buf.get(bytes);
-    return new MetadataEntry(new String(id, StandardCharsets.UTF_8), bytes);
-  }
-
-  private static String hex(byte[] b) {
-    return java.util.HexFormat.of().formatHex(b);
-  }
+  // Key/value codecs live in IndexCodecs so every storage backend uses the same byte contract.
 }

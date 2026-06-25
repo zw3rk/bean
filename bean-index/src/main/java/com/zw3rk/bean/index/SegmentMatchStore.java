@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.index;
 
+import static com.zw3rk.bean.index.IndexCodecs.refKey;
+
 import com.zw3rk.bean.storage.IndexSegment;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -34,8 +36,6 @@ import java.util.Optional;
  * merge is the next layer).
  */
 public final class SegmentMatchStore implements AutoCloseable {
-
-  private static final int KEY_BYTES = 40; // txId(32) ‖ ix(8 BE) — same sorted key as RawUtxoStore
 
   private final IndexSegment segment;
 
@@ -90,14 +90,4 @@ public final class SegmentMatchStore implements AutoCloseable {
     segment.close();
   }
 
-  /** The 40-byte sorted key: 32-byte txId followed by the output index as big-endian u64. */
-  private static byte[] refKey(OutputRef ref) {
-    byte[] key = new byte[KEY_BYTES];
-    System.arraycopy(ref.txId(), 0, key, 0, 32);
-    long ix = ref.index();
-    for (int b = 0; b < 8; b++) {
-      key[39 - b] = (byte) (ix >>> (8 * b));
-    }
-    return key;
-  }
 }

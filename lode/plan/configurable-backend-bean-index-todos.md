@@ -146,6 +146,7 @@ Backend shape and CLI gate:
 
 Physical schema:
 
+- [x] Extract shared index key/value codecs for off-heap LSM and RocksDB backends.
 - [x] Define RocksDB column family for matches.
 - [x] Define RocksDB column family for `spentAt`.
 - [x] Define RocksDB column families for secondary indexes.
