@@ -1,0 +1,8 @@
+{
+  "connectionStatus": "string",
+  "lastKnownTip": {
+    "slot": "number",
+    "id": "string"
+  },
+  "currentEra": "string"
+}

@@ -1,0 +1,7 @@
+lsm-kupo-health	GET	200	http://127.0.0.1:1542/health
+lsm-kupo-matches	GET	200	http://127.0.0.1:1542/matches/00000000000000000000000000000000000000000000000000000000.*
+lsm-rich-cnt-tokens	GET	200	http://127.0.0.1:1543/cnt/tokens?limit=0
+lsm-rich-dex-pools	GET	200	http://127.0.0.1:1543/dex/pools
+lsm-ogmios-health	GET	200	http://127.0.0.1:1537/health
+lsm-ogmios-tip	POST	200	http://127.0.0.1:1537/
+lsm-utxorpc-readtip	POST	200	http://127.0.0.1:50151/utxorpc.v1alpha.sync.SyncService/ReadTip

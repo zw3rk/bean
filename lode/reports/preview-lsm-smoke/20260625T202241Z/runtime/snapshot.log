@@ -1,0 +1,6 @@
+[bean-index] bootstrapped 3069666 UTxOs from snapshot; tip=IndexPoint[slot=115441530, hash=d83cc0a36856abc27a58ad79cc598d23f39eada46865f062c23d3b0e83e378f5]
+[bean-index] handles seeded from snapshot UTxO
+[bean-index] seeded 646 pool metadata anchors from snapshot
+[bean-index] backend=snapshot; settledTip=Optional[IndexPoint[slot=115441530, hash=d83cc0a36856abc27a58ad79cc598d23f39eada46865f062c23d3b0e83e378f5]]; projections=empty/degraded
+[bean-index] serving Kupo http://127.0.0.1:1642, Ogmios JSON-RPC :1637 (+ WebSocket firehose :1638), UtxoRPC (Connect JSON+proto) :50161, rich entity API http://127.0.0.1:1643
+[bean-index] submitTransaction disabled (set --n2c-socket=… to enable); live N2N follow off (set --relay-host=… to enable)

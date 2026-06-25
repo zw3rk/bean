@@ -280,8 +280,8 @@ Deployment verification:
 - [x] Include detailed Workstream 5 checklist items in validated todo completion.
 - [x] Require stop-started-runtimes cleanup evidence before final preview smoke validation.
 - [x] Prove local cardano-node chunk data can be converted into bean `ImmutableDb` for LSM builds.
-- [ ] Add or document a controlled rollback driver suitable for preview cutover evidence.
-- [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
+- [x] Add or document a controlled rollback driver suitable for preview cutover evidence.
+- [x] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 
 ## Workstream 5: Preview Smoke And Cutover
@@ -295,17 +295,17 @@ Step-by-step execution checklist:
 - [x] Build or identify the preview LSM generation that `LSM_DIR` will point at.
 - [x] Run `scripts/bean-index-preview-smoke.sh inspect-generation` against that exact `LSM_DIR`.
 - [x] Save generation manifest, projection manifest, projection hash, schema, network, and tip evidence in the shared `OUT_DIR`.
-- [ ] Start the LSM runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
-- [ ] Start the snapshot comparison runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
-- [ ] Confirm both alternate-port runtimes stay alive after direct route probes.
-- [ ] Capture direct LSM route bodies, statuses, JSON shapes, Ogmios tip, and UtxoRPC tip with `smoke-direct`.
-- [ ] Capture snapshot comparison route bodies, statuses, JSON shapes, and counts with `compare-snapshot`.
-- [ ] Verify DEX direct route evidence says the route is available and not disabled or 404.
-- [ ] Verify served Kupo, Ogmios, and UtxoRPC tips are at or newer than the LSM manifest tip.
-- [ ] Run `scripts/bean-index-preview-smoke.sh restart-lsm` against the same generation.
-- [ ] Confirm restart evidence reports unchanged LSM manifest and projection bundle hashes.
-- [ ] Run `scripts/bean-index-preview-smoke.sh wait-live-follow` and capture one advanced live tip.
-- [ ] Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` and capture live `FetchBlock` evidence for the followed block.
+- [x] Start the LSM runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
+- [x] Start the snapshot comparison runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
+- [x] Confirm both alternate-port runtimes stay alive after direct route probes.
+- [x] Capture direct LSM route bodies, statuses, JSON shapes, Ogmios tip, and UtxoRPC tip with `smoke-direct`.
+- [x] Capture snapshot comparison route bodies, statuses, JSON shapes, and counts with `compare-snapshot`.
+- [x] Verify DEX direct route evidence says the route is available and not disabled or 404.
+- [x] Verify served Kupo, Ogmios, and UtxoRPC tips are at or newer than the LSM manifest tip.
+- [x] Run `scripts/bean-index-preview-smoke.sh restart-lsm` against the same generation.
+- [x] Confirm restart evidence reports unchanged LSM manifest and projection bundle hashes.
+- [x] Run `scripts/bean-index-preview-smoke.sh wait-live-follow` and capture one advanced live tip.
+- [x] Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` and capture live `FetchBlock` evidence for the followed block.
 - [ ] Fill in rollback evidence from a safe synthetic or observed rollback inside the live window.
 - [ ] Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
 - [ ] Record the exact public cutover command, revision, or service state with `record-public-cutover`.
@@ -316,7 +316,7 @@ Step-by-step execution checklist:
 - [ ] Run `scripts/bean-index-preview-smoke.sh snapshot-after` to prove snapshot comparison service/data stayed intact.
 - [ ] Repeat restart, live-follow, `FetchBlock`, and rollback checks after public cutover.
 - [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy post-cutover evidence into `post-cutover/`.
-- [ ] Stop harness-started alternate-port runtimes with `scripts/bean-index-preview-smoke.sh stop-started-runtimes`.
+- [x] Stop harness-started alternate-port runtimes with `scripts/bean-index-preview-smoke.sh stop-started-runtimes`.
 - [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed evidence item.
 - [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
 - [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR` and `REPORT_FILE`.
@@ -329,36 +329,36 @@ Generation:
 
 Side-by-side runtime:
 
-- [ ] Start LSM runtime on alternate local ports.
-- [ ] Start or keep snapshot runtime on comparison ports.
-- [ ] Capture exact LSM runtime command and environment variables.
-- [ ] Capture exact snapshot comparison command and environment variables.
+- [x] Start LSM runtime on alternate local ports.
+- [x] Start or keep snapshot runtime on comparison ports.
+- [x] Capture exact LSM runtime command and environment variables.
+- [x] Capture exact snapshot comparison command and environment variables.
 
 Route smoke:
 
-- [ ] Capture `GET /health` output from LSM runtime.
-- [ ] Capture `GET /matches` output from LSM runtime.
-- [ ] Capture `GET /rich/cnt/tokens?limit=0` output from LSM runtime.
-- [ ] Capture `GET /rich/dex/pools` output from LSM runtime.
-- [ ] Capture UtxoRPC `ReadTip` output from LSM runtime.
-- [ ] Capture Ogmios `queryNetwork/tip` or existing equivalent from LSM runtime.
-- [ ] Compare LSM and snapshot route response statuses.
-- [ ] Compare LSM and snapshot JSON shapes.
-- [ ] Compare selected route counts where they are expected to match.
-- [ ] Verify LSM tip is at or newer than the base LSM tip.
-- [ ] Verify DEX routes are available and not disabled or 404.
+- [x] Capture `GET /health` output from LSM runtime.
+- [x] Capture `GET /matches` output from LSM runtime.
+- [x] Capture `GET /rich/cnt/tokens?limit=0` output from LSM runtime.
+- [x] Capture `GET /rich/dex/pools` output from LSM runtime.
+- [x] Capture UtxoRPC `ReadTip` output from LSM runtime.
+- [x] Capture Ogmios `queryNetwork/tip` or existing equivalent from LSM runtime.
+- [x] Compare LSM and snapshot route response statuses.
+- [x] Compare LSM and snapshot JSON shapes.
+- [x] Compare selected route counts where they are expected to match.
+- [x] Verify LSM tip is at or newer than the base LSM tip.
+- [x] Verify DEX routes are available and not disabled or 404.
 
 Restart:
 
-- [ ] Restart LSM runtime.
-- [ ] Repeat smoke checks after restart.
-- [ ] Confirm restart reuses the same LSM manifest and projection bundle without rebuild.
+- [x] Restart LSM runtime.
+- [x] Repeat smoke checks after restart.
+- [x] Confirm restart reuses the same LSM manifest and projection bundle without rebuild.
 
 Live follow and rollback:
 
-- [ ] Exercise live follow for at least one block.
-- [ ] Verify a followed block advances the served tip.
-- [ ] Verify a followed block is available through volatile block store reads.
+- [x] Exercise live follow for at least one block.
+- [x] Verify a followed block advances the served tip.
+- [x] Verify a followed block is available through volatile block store reads.
 - [ ] Exercise rollback inside the live window if a safe synthetic or observed rollback path is available.
 - [ ] Verify rollback reverts live overlay state.
 - [ ] Verify rollback reverts projection state.

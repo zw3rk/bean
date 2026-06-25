@@ -93,6 +93,10 @@ public final class ImmutableDbBackfill {
     if (tip.isEmpty()) {
       return 0;
     }
+    IndexPoint tipPoint = new IndexPoint(tip.get().slotNo(), tip.get().hash());
+    if (resumeAfter != null && tipPoint.compareTo(resumeAfter) <= 0) {
+      return 0;
+    }
     long tipNo = tip.get().blockNo();
     long firstNo = tipNo - db.size() + 1; // blocks are contiguous (append enforces +1)
     long total = tipNo - firstNo + 1;

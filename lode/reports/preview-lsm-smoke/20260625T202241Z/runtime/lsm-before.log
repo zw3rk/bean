@@ -1,0 +1,5 @@
+[bean-index] opened LSM backend /tmp/bean-index-preview-lsm-20260625T202241Z; matches=25186394; baseTip=Optional[IndexPoint[slot=115448116, hash=6a08ca2ffa6deffedef1bd9ad9a79ddafebce6c5275c90296848c815e538ffd2]]
+[bean-index] backfilled 0 blocks; tip=Optional[IndexPoint[slot=115448116, hash=6a08ca2ffa6deffedef1bd9ad9a79ddafebce6c5275c90296848c815e538ffd2]]
+[bean-index] backend=lsm; settledTip=Optional[IndexPoint[slot=115448116, hash=6a08ca2ffa6deffedef1bd9ad9a79ddafebce6c5275c90296848c815e538ffd2]]; projections=seeded
+[bean-index] serving Kupo http://127.0.0.1:1542, Ogmios JSON-RPC :1537 (+ WebSocket firehose :1538), UtxoRPC (Connect JSON+proto) :50151, rich entity API http://127.0.0.1:1543
+[bean-index] submitTransaction disabled (set --n2c-socket=… to enable); live N2N follow off (set --relay-host=… to enable)

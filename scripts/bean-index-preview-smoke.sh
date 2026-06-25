@@ -56,6 +56,7 @@ CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-3}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-30}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-90}"
 WAIT_INTERVAL="${WAIT_INTERVAL:-2}"
+PROBE_METRICS="${PROBE_METRICS:-0}"
 
 MATCHES_PATH="${MATCHES_PATH:-/matches}"
 TOKENS_PATH="${TOKENS_PATH:-/cnt/tokens?limit=0}"
@@ -134,11 +135,14 @@ Important environment:
   PREFLIGHT_REQUIRE_*  Toggle strict preflight checks. Generation/snapshot/public/free-ports default 1.
   CADDY_HOST           Optional SSH host for generated caddy validate/reload smoke commands.
   PUBLIC_CUTOVER_*     Non-mutating cutover evidence fields consumed by record-public-cutover.
+  PROBE_METRICS        Set to 1 to include Kupo /metrics in direct probes. Default: 0.
 
 Notes:
   - This script does not modify the todo list and does not perform public cutover.
   - GET /matches can be large because bean-index has no limit parameter for that route. Override
     MATCHES_PATH or PUBLIC_MATCHES_PATH to target a narrower Kupo pattern when needed.
+  - Kupo /metrics can be expensive on full generations and is not part of the required cutover
+    route set, so direct probes skip it unless PROBE_METRICS=1.
 EOF
 }
 
@@ -317,6 +321,7 @@ append_env_report() {
     printf 'curl_timeout=%s\n' "$CURL_TIMEOUT"
     printf 'wait_timeout=%s\n' "$WAIT_TIMEOUT"
     printf 'wait_interval=%s\n' "$WAIT_INTERVAL"
+    printf 'probe_metrics=%s\n' "$PROBE_METRICS"
     printf 'matches_path=%s\n' "$MATCHES_PATH"
     printf 'tokens_path=%s\n' "$TOKENS_PATH"
     printf 'dex_pools_path=%s\n' "$DEX_POOLS_PATH"
@@ -607,7 +612,9 @@ probe_target() {
   log "Probing $name direct ports"
   curl_capture "$name-kupo-health" GET "http://127.0.0.1:$kupo/health" "" "$dir"
   curl_capture "$name-kupo-matches" GET "http://127.0.0.1:$kupo$MATCHES_PATH" "" "$dir"
-  curl_capture "$name-kupo-metrics" GET "http://127.0.0.1:$kupo/metrics" "" "$dir"
+  if [ "$PROBE_METRICS" = "1" ]; then
+    curl_capture "$name-kupo-metrics" GET "http://127.0.0.1:$kupo/metrics" "" "$dir"
+  fi
   curl_capture "$name-rich-cnt-tokens" GET "http://127.0.0.1:$rich$TOKENS_PATH" "" "$dir"
   curl_capture "$name-rich-dex-pools" GET "http://127.0.0.1:$rich$DEX_POOLS_PATH" "" "$dir"
   curl_capture "$name-ogmios-health" GET "http://127.0.0.1:$ogmios/health" "" "$dir"
@@ -851,10 +858,7 @@ start_runtime() {
   append_env_report "$env_file"
   quote_words env "BEAN_JAVA_OPTS=$BEAN_JAVA_OPTS" "${RUNTIME_CMD[@]}" >"$cmd_file"
   log "Starting $name runtime; log: $log_file"
-  (
-    export BEAN_JAVA_OPTS
-    exec "${RUNTIME_CMD[@]}"
-  ) >"$log_file" 2>&1 &
+  nohup env "BEAN_JAVA_OPTS=$BEAN_JAVA_OPTS" "${RUNTIME_CMD[@]}" >"$log_file" 2>&1 < /dev/null &
   printf '%s\n' "$!" >"$pid_file"
   wait_for_health "$name" "$health_port"
 }

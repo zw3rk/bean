@@ -476,7 +476,9 @@ requires the public post-cutover statuses, shapes, and served tip to match the d
     return to the pre-rollback values. Store the required rollback bundle under `rollback/`:
     `before-tip.json`, `after-tip.json`, `before-overlay.json`, `after-overlay.json`,
     `before-projection.json`, `after-projection.json`, and `event.log`, with matching
-    `rollback-evidence.properties` slot/source fields.
+    `rollback-evidence.properties` slot/source fields. The controlled N2N driver contract and
+    operator flow are documented in
+    [`preview-lsm-rollback-driver.md`](../runbooks/preview-lsm-rollback-driver.md).
 
 12. Switch preview public service to LSM using the deployment module default. Do not remove snapshot
     data.

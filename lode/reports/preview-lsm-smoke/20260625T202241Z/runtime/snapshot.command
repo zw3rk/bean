@@ -1,0 +1,1 @@
+env BEAN_JAVA_OPTS=-Xmx12g /Users/angerman/Projects/iohk/cardano-bean/bean-index/build/install/bean-index/bin/bean-index --backend=snapshot --snapshot=/Users/angerman/Projects/iohk/bean-enforce/db/preview/db/ledger/115441530 --network=preview --kupo-port=1642 --ogmios-port=1637 --ogmios-ws-port=1638 --utxorpc-port=50161 --rich-port=1643 

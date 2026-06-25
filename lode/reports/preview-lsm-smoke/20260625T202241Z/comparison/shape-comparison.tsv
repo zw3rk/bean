@@ -1,0 +1,7 @@
+lsm-kupo-health	shape-match
+lsm-kupo-matches	shape-match
+lsm-rich-cnt-tokens	shape-match
+lsm-rich-dex-pools	shape-match
+lsm-ogmios-health	shape-match
+lsm-ogmios-tip	shape-match
+lsm-utxorpc-readtip	shape-match

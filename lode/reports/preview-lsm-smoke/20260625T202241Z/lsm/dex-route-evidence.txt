@@ -1,0 +1,5 @@
+route=/dex/pools
+status=200
+body=/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/lsm/lsm-rich-dex-pools.body
+body_status=available
+verdict=pass

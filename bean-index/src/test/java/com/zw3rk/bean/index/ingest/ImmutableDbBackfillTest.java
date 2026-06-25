@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -202,6 +203,32 @@ final class ImmutableDbBackfillTest {
 
       assertEquals(1, applied, "only the slot-300 block follows the snapshot point");
       assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), idx.tip().orElseThrow());
+    }
+  }
+
+  @Test
+  void resumeAfterAtSettledTipSkipsScanWithoutDecoding() {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-caught-up.dat"))) {
+      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+
+      AtomicInteger decoded = new AtomicInteger();
+      ImmutableDbBackfill.BlockDecoder counting =
+          sb -> {
+            decoded.incrementAndGet();
+            return STUB.decode(sb);
+          };
+
+      long applied =
+          ImmutableDbBackfill.run(
+              db,
+              new IndexIngestor(new InMemoryIndex()),
+              counting,
+              new IndexPoint(300, Fixtures.hash32(0xC)));
+
+      assertEquals(0, applied, "no settled tail follows the seeded tip");
+      assertEquals(0, decoded.get(), "caught-up startup should not scan and decode the full DB");
     }
   }
 

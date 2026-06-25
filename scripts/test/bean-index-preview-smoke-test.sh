@@ -361,11 +361,30 @@ grep -F 'shape.verdict=pass' "$side_by_side/comparison/comparison-verdict.proper
 grep -F 'count.verdict=pass' "$side_by_side/comparison/comparison-verdict.properties" >/dev/null
 grep -F 'lsm_pid_alive_after_probe=pass' "$side_by_side/side-by-side.properties" >/dev/null
 grep -F 'snapshot_pid_alive_after_probe=pass' "$side_by_side/side-by-side.properties" >/dev/null
+kill -0 "$(cat "$side_by_side/runtime/lsm.pid")"
+kill -0 "$(cat "$side_by_side/runtime/snapshot.pid")"
 grep -F 'verdict=pass' "$side_by_side/lsm/tip-vs-manifest.properties" >/dev/null
 grep -F 'verdict=pass' "$side_by_side/lsm/dex-route-evidence.txt" >/dev/null
 grep -F 'body_status=available' "$side_by_side/lsm/dex-route-evidence.txt" >/dev/null
+if grep -F 'kupo-metrics' "$side_by_side/lsm/statuses.tsv" >/dev/null; then
+  echo "default side-by-side smoke must skip Kupo /metrics" >&2
+  exit 1
+fi
 grep -F -- "--backend=lsm" "$side_by_side/runtime/lsm.command" >/dev/null
 grep -F -- "--backend=snapshot" "$side_by_side/runtime/snapshot.command" >/dev/null
+side_by_side_metrics="$TMP/side-by-side-metrics"
+OUT_DIR="$side_by_side_metrics" \
+LSM_DIR="$lsm" \
+IMMUTABLEDB="$immutable" \
+SNAPSHOT_DIR="$snapshot" \
+BEAN_INDEX_BIN="$fake_bin" \
+PROBE_METRICS=1 \
+LSM_KUPO_PORT="$lsm_kupo" \
+LSM_OGMIOS_PORT="$lsm_ogmios" \
+LSM_UTXORPC_PORT="$lsm_utxorpc" \
+LSM_RICH_PORT="$lsm_rich" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" smoke-direct >/dev/null
+grep -F 'lsm-kupo-metrics	GET	200' "$side_by_side_metrics/lsm/statuses.tsv" >/dev/null
 OUT_DIR="$side_by_side" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
 grep -F 'verdict=pass' "$side_by_side/runtime/stop-evidence.properties" >/dev/null
 
@@ -759,7 +778,8 @@ if TODO_FILE="$bad_todo" OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 \
   echo "complete-validated-todos must fail when evidence validation fails" >&2
   exit 1
 fi
-grep -F -- '- [ ] Build a complete preview LSM generation.' "$bad_todo" >/dev/null
+grep -F -- "- [ ] Start the LSM runtime through \`scripts/bean-index-preview-smoke.sh start-side-by-side\`." \
+  "$bad_todo" >/dev/null
 mv "$evidence/comparison/comparison-verdict.properties.bak" "$evidence/comparison/comparison-verdict.properties"
 
 missing_report_todo="$TMP/missing-report-todos.md"
