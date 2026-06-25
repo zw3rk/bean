@@ -23,6 +23,8 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.network.protocols.era.Era;
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -190,5 +192,34 @@ final class Phase2GenesisSoakTest {
     assertEquals(1, soak.safeDirection(), "bean INVALID but is_valid=true ⇒ SAFE-DIRECTION");
     assertEquals(0, soak.dangerous(), "no dangerous divergence (the safety property holds)");
     assertEquals(0, soak.matched(), "verdicts disagree");
+  }
+
+  @Test
+  void earlySegwitBlockDecodesViaObserveChunkWithoutCrash() {
+    // Regression (the G2 from-genesis soak found this): observeChunk decoded via BlockView — the
+    // Conway-only block-fetch view, whose bodySegments() is EMPTY for the earlier segwit eras — so
+    // ConwayBlockBody.decode threw ArrayIndexOutOfBoundsException at the FIRST non-Byron (Shelley)
+    // block. observeChunk must decode EVERY segwit era from the cardanoBlock body segments directly.
+    // Feed a minimal empty Shelley block (arm 2 — Shelley/Allegra/Mary's 4-item shape, no
+    // invalid_transactions) then a minimal empty Conway block (the Conway arm — 5 items) through
+    // observeChunk: it must not throw, must carry the Shelley block, and must count the Conway one.
+    int conwayArm = Era.CONWAY.blockArm();
+    // [arm, [header, bodies=[], witnessSets=[], aux={}]]
+    byte[] shelley = {
+      (byte) 0x82, 0x02, (byte) 0x84, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0xA0
+    };
+    // [arm, [header, bodies=[], witnessSets=[], aux={}, invalid=[]]]
+    byte[] conway = {
+      (byte) 0x82, (byte) conwayArm, (byte) 0x85,
+      (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0xA0, (byte) 0x80
+    };
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    soak.observeChunk(
+        List.of(
+            new ImmutableChunk.BlockSlice(2, MemorySegment.ofArray(shelley)),
+            new ImmutableChunk.BlockSlice(conwayArm, MemorySegment.ofArray(conway))));
+    assertEquals(1, soak.conwayBlocks(), "the Conway block decoded + observed (no BlockView crash)");
+    assertEquals(0, soak.conwayScriptTxs(), "both blocks empty — no script txs");
+    assertEquals(0, soak.dangerous(), "no dangerous divergence");
   }
 }

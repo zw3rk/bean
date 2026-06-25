@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
@@ -24,9 +25,10 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.era.Era;
+import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -136,24 +138,46 @@ public final class Phase2GenesisSoak {
    */
   public void observeChunk(List<ImmutableChunk.BlockSlice> slices) {
     for (ImmutableChunk.BlockSlice slice : slices) {
-      if (slice.eraTag() < 2) {
-        continue; // Byron — not script-bearing, coin-only carry handled elsewhere
+      int arm = slice.eraTag();
+      if (arm < 2) {
+        continue; // Byron — not script-bearing; its coin-only carry stays in GenesisReplayMain.
       }
-      byte[] raw = slice.raw().toArray(ValueLayout.JAVA_BYTE);
-      BlockView view = BlockView.decode(raw);
-      boolean conway = slice.eraTag() == CONWAY_ARM && view.isConway();
-      // preConway selects the lenient value domain for the earlier segwit eras (Shelley→Babbage).
-      ConwayBlockBody body =
-          ConwayBlockBody.decode(view.bodySegments(), slice.eraTag() < CONWAY_ARM);
-      if (conway) {
+      // All-era body decode: BlockView only populates bodySegments() for Conway, so the earlier
+      // segwit eras (Shelley→Babbage) — which the from-genesis stream traverses — need the segments
+      // read directly from the cardanoBlock. ConwayBlockBody.decode is era-agnostic given those
+      // segments (preConway selects the lenient value domain for Shelley→Babbage).
+      ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < CONWAY_ARM);
+      if (arm == CONWAY_ARM) {
         checkConwayBlock(body);
       } else {
-        // Non-Conway segwit era (Shelley→Babbage): no phase-2 check yet (Incr 3 backfill), but
-        // carry
-        // its outputs so a later Conway script tx resolves an input produced here.
+        // Earlier segwit era (Shelley→Babbage): no phase-2 yet (Incr 3 backfill), but carry its
+        // outputs so a later Conway script tx can resolve an input produced here.
         applyOutputsAndConsume(body);
       }
     }
+  }
+
+  /**
+   * The all-era segwit body segments {@code [bodies, witnessSets, aux, invalid?]} — the {@code
+   * cardanoBlock} block-array items after the header. {@link
+   * com.zw3rk.bean.network.protocols.blockfetch.BlockView#bodySegments()} only populates these
+   * for Conway (it is the current-era block-fetch view); reading them directly here works for every
+   * segwit era (Shelley→Conway). Mirrors {@link MultiEraReplay}'s decode. {@code block} must be a
+   * segwit block (arm ≥ 2).
+   */
+  private static List<byte[]> bodySegments(MemorySegment block) {
+    CborReader r = new CborReader(block);
+    r.readArrayHeader(); // [arm, block]
+    r.readUInt(); // arm (the caller dispatched on slice.eraTag())
+    long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
+    List<byte[]> segments = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      MemorySegment item = r.readRawItem(); // zero-copy slice
+      if (i >= 1) {
+        segments.add(item.toArray(ValueLayout.JAVA_BYTE)); // skip the header (item 0)
+      }
+    }
+    return segments;
   }
 
   /**
