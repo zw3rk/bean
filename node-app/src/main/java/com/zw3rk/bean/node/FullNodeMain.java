@@ -739,6 +739,12 @@ public final class FullNodeMain {
     // synchronized against apply(), so it serializes safely with the follow loop's block-apply; it
     // folds + flushes + compacts + checkpoints, which is why this runs on its own cadence rather
     // than per block. Skipped when there is no overlay (a pure relay with no UTxO view).
+    // ADR-0023 A1: the multi-fork follow sink (set below, ~the followSink composition) owns the
+    // volatile UTxO window in adoptHandle mode, so it — not the SnapshotUtxoLsm directly — drives the
+    // durable fold + checkpoint. The periodic + shutdown checkpoint persist through it when present
+    // (else the legacy SnapshotUtxoLsm.persist for the non-SnapshotUtxoLsm / persist-only paths).
+    final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
+        new java.util.concurrent.atomic.AtomicReference<>();
     final LiveUtxo overlayForCheckpoint = snapshotUtxo;
     if (overlayForCheckpoint != null) {
       Thread.ofVirtual()
@@ -755,7 +761,12 @@ public final class FullNodeMain {
                     return; // a shutdown raced in; the shutdown hook does the final persist
                   }
                   try {
-                    overlayForCheckpoint.persist();
+                    MultiForkUtxoSink sink = multiForkSinkRef.get();
+                    if (sink != null) {
+                      sink.persist();
+                    } else {
+                      overlayForCheckpoint.persist();
+                    }
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry
                     // on the next tick. The shutdown hook persists again on exit as a backstop.
@@ -856,7 +867,10 @@ public final class FullNodeMain {
                     if (liveMetrics != null) {
                       liveMetrics.close();
                     }
-                    if (snapshotUtxo != null) {
+                    MultiForkUtxoSink finalSink = multiForkSinkRef.get();
+                    if (finalSink != null) {
+                      finalSink.persist(); // ADR-0023 A1: fold + checkpoint via the multi-fork sink
+                    } else if (snapshotUtxo != null) {
                       snapshotUtxo.persist(); // checkpoint the live UTxO so the next start resumes
                     }
                     if (rawUtxo != null) {
@@ -1501,10 +1515,31 @@ public final class FullNodeMain {
                     + " for the cardano-node soak)");
       }
 
+      // ADR-0023 L2.3 A1 (#64): the follower owns a MultiForkUtxo (one LedgerHandle per candidate
+      // over the snapshot's shared settled backing) and drives the volatile UTxO window through a
+      // MultiForkUtxoSink — which publishes the selected fork to the live N2C view via
+      // SnapshotUtxoLsm.adoptHandle. The SnapshotUtxoLsm therefore LEAVES the composite follow sink
+      // (its apply/rollback path and adoptHandle cannot coexist — see the handoff "single large
+      // swap"): the multi-fork sink takes the UTxO sink slot, the SnapshotUtxoLsm becomes the query
+      // view only. The substrate is the same MultiForkUtxo the eager all-candidate fetch (A2) and
+      // the O(1) winner adopt (A3) build on. Built only over the real off-heap SnapshotUtxoLsm; the
+      // persist-only (no-UTxO) and non-SnapshotUtxoLsm paths fall back to the prior composition.
+      MultiForkUtxoSink multiForkSink = null;
+      BlockSink utxoSink = snapshotUtxo;
+      if (snapshotUtxo instanceof SnapshotUtxoLsm lsm) {
+        LedgerPoint forkBase = lsm.currentPoint() != null ? lsm.currentPoint() : basePoint;
+        com.zw3rk.bean.storage.MultiForkUtxo forks =
+            new com.zw3rk.bean.storage.MultiForkUtxo(lsm.settledBacking(), "main");
+        multiForkSink = new MultiForkUtxoSink(forks, "main", lsm, forkBase);
+        utxoSink = multiForkSink;
+        multiForkSinkRef.set(multiForkSink); // the periodic + shutdown checkpoint persist via it
+      }
+
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
       BlockSink followSink =
           NodeBootstrap.composeFollowSink(
               snapshotUtxo,
+              utxoSink,
               governanceTracker,
               pvEnactor,
               govEnactor,

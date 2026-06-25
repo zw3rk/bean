@@ -451,6 +451,48 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     this.head = handle;
   }
 
+  /**
+   * <b>adoptHandle-mode durable seam (L2.3 A1).</b> Record {@code settled} as the durable resume
+   * point and write the checkpoint over the overlay's runs, optionally flushing the whole overlay
+   * first. The volatile window's prefix has already been folded into the overlay runs by the caller
+   * (a {@code MultiForkUtxo.foldThrough} on the selected fork, whose {@code SettledStore} IS this
+   * overlay), so this only persists the durable bookkeeping — it does NOT touch {@link #head} or
+   * {@link #volatilePoints} (in adoptHandle mode the follower's {@code MultiForkUtxo} owns the
+   * volatile window, not this instance's apply path). The single-peer {@link #apply} path keeps its
+   * own inline fold+checkpoint; do not mix the two on one node (see {@link #adoptHandle}).
+   *
+   * @param settled the highest point folded into the overlay runs (the resume point on restart).
+   * @param flushAll when {@code true}, flush the whole overlay before checkpointing (shutdown — so
+   *     the next start resumes from the live tip); when {@code false}, only compact (the periodic
+   *     fold cadence already flushed the settled prefix via {@code foldThrough}).
+   */
+  public synchronized void checkpointResume(LedgerPoint settled, boolean flushAll) {
+    if (settled == null) {
+      return;
+    }
+    try {
+      if (flushAll) {
+        overlay.flush(settled.slot()); // flush all — resume from the live tip next start
+      }
+      overlay.compactOnce(); // bounded; a background compactor is a later refinement
+    } catch (IOException e) {
+      throw new UncheckedIOException("flushing/compacting the UTxO overlay failed", e);
+    }
+    this.settledPoint = settled;
+    checkpoint(settledPoint);
+  }
+
+  /**
+   * adoptHandle-mode live-point tracking (L2.3 A1): the follower advances this instance's live
+   * applied point as it extends/rolls back the selected fork, so {@link #currentPoint()} and the
+   * {@code #75} no-gap health check stay meaningful even though {@link #apply} is not driving them.
+   * Cheap volatile field write only — the volatile diff window itself lives in the follower's {@code
+   * MultiForkUtxo}.
+   */
+  public void setLivePoint(LedgerPoint point) {
+    this.currentPoint = point;
+  }
+
   /** Checkpoint the durable resume point now and flush the whole overlay (call on shutdown). */
   public synchronized void persist() {
     if (currentPoint != null) {
