@@ -1,0 +1,94 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Trade aggregation: net swaps per block accrue per-pair ADA volume, rollback-aware (rules 4/8/9).
+ */
+final class DexTradeTrackerTest {
+
+  private static final byte[] TOKEN = tokenPolicy();
+
+  private static byte[] tokenPolicy() {
+    byte[] p = new byte[28];
+    p[0] = (byte) 0xCC;
+    return p;
+  }
+
+  /** A V1 ADA/MIN pool UTxO at a block: reserveA = ada (coin), reserveB = min. */
+  private static IngestBlock poolBlock(
+      long slot, int hashFill, long blockNo, int txid, long ada, long min) {
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                new AssetId(MinswapV1.POOL_NFT_POLICY, "p".getBytes(UTF_8)),
+                BigInteger.ONE,
+                new AssetId(TOKEN, "MIN".getBytes(UTF_8)),
+                BigInteger.valueOf(min)));
+    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  @Test
+  void accumulatesAdaVolumeAcrossSwapsThenRollsBack() {
+    DexTradeTracker t = new DexTradeTracker();
+
+    // Block 1: the pool first appears — no previous state, so not a trade.
+    t.apply(poolBlock(100, 0xA1, 1, 0x10, 1000, 100));
+    assertTrue(t.pairs().isEmpty(), "first sighting is not a trade");
+
+    // Block 2: 100 ADA in, MIN out (a buy) — volume 100, 1 trade.
+    t.apply(poolBlock(200, 0xB2, 2, 0x20, 1100, 91));
+    String key = t.pairs().iterator().next();
+    assertEquals(BigInteger.valueOf(100), t.volume(key).orElseThrow().adaVolume());
+    assertEquals(1, t.volume(key).orElseThrow().tradeCount());
+    assertEquals(1, t.recentTrades(key).size());
+
+    // Block 3: another buy, 150 ADA in — cumulative volume 250, 2 trades.
+    t.apply(poolBlock(300, 0xC3, 3, 0x30, 1250, 81));
+    assertEquals(BigInteger.valueOf(250), t.volume(key).orElseThrow().adaVolume());
+    assertEquals(2, t.volume(key).orElseThrow().tradeCount());
+
+    // Roll back block 3: volume + trades unwind to the block-2 state.
+    t.rollbackTo(Fixtures.point(200, 0xB2));
+    assertEquals(
+        BigInteger.valueOf(100), t.volume(key).orElseThrow().adaVolume(), "volume unwound");
+    assertEquals(1, t.volume(key).orElseThrow().tradeCount());
+    assertEquals(1, t.recentTrades(key).size(), "the block-3 trade was removed");
+
+    // Roll back to origin: everything clears.
+    t.rollbackToOrigin();
+    assertTrue(t.pairs().isEmpty());
+  }
+}

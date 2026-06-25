@@ -21,16 +21,11 @@ import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -86,28 +81,8 @@ public final class DexPoolTracker {
       throw new IllegalArgumentException(
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
-    long slot = block.slot();
-    long blockNo = block.blockNo();
-
-    // The block-end state per pool: the last pool output in block order wins.
-    Map<String, PoolState> blockPools = new LinkedHashMap<>();
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue; // phase-2-failed txs produce only collateral
-      }
-      String txId = HexFormat.of().formatHex(btx.tx().txId());
-      for (Transaction.Output out : btx.tx().outputs()) {
-        MultiAsset value = out.value().multiAsset();
-        Optional<DexDef> def = registry.poolDexOf(value);
-        if (def.isEmpty()) {
-          continue;
-        }
-        byte[] inline = out.datum() == null ? null : out.datum().inline();
-        def.get()
-            .decodePool(value, out.value().coin(), inline, slot, blockNo, txId)
-            .ifPresent(ps -> blockPools.put(ps.poolId(), ps));
-      }
-    }
+    // The block-end state per pool (shared extraction; last pool output per pool wins).
+    Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry);
 
     Undo undo = new Undo(tip);
     blockPools.forEach(

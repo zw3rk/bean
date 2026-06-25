@@ -1,0 +1,228 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.ingest.ChainEvent;
+import com.zw3rk.bean.index.ingest.ChainEventBus;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import java.math.BigInteger;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Derives {@link DexTrade}s from the pool stream and aggregates them per trading pair — a
+ * rollback-aware fold over the {@link ChainEventBus} (ADR-0028). Each block it re-reads every
+ * pool's latest state ({@link Pools}) and, against the pool's previous state, reconstructs the net
+ * swap ({@link Swaps}); the swap's ADA-side amount accrues to that pair's volume, and the trade
+ * joins a bounded recent-trades ring (the source for OHLC, P2.T2.3). A rollback unwinds the volume
+ * + trades via the undo log (depth = the volatile window), so aggregates always match the canonical
+ * chain.
+ */
+public final class DexTradeTracker {
+
+  /** Recent trades retained per pair (OHLC source) — well above the rollback window. */
+  static final int MAX_RECENT_PER_PAIR = 8192;
+
+  private final DexRegistry registry;
+  private final int maxRollbackDepth;
+  private final Map<String, PoolState> prevPool = new HashMap<>(); // poolId -> last seen state
+  private final Map<String, Stats> byPair = new HashMap<>(); // pairKey -> volume + count
+  private final Map<String, Deque<DexTrade>> recent = new HashMap<>(); // pairKey -> recent trades
+  private final Deque<Undo> undoLog = new ArrayDeque<>();
+  private IndexPoint tip;
+
+  public DexTradeTracker() {
+    this(DexRegistry.mainnet(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+  }
+
+  public DexTradeTracker(DexRegistry registry, int maxRollbackDepth) {
+    this.registry = Objects.requireNonNull(registry, "registry");
+    if (maxRollbackDepth < 1) {
+      throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
+    }
+    this.maxRollbackDepth = maxRollbackDepth;
+  }
+
+  /** Subscribe to a chain-event bus (rollback-aware); returns the unsubscribe handle. */
+  public AutoCloseable subscribe(ChainEventBus bus) {
+    return bus.subscribe(
+        event -> {
+          switch (event) {
+            case ChainEvent.RollForward f -> apply(f.block());
+            case ChainEvent.RollBackward b -> rollbackTo(b.target());
+            case ChainEvent.RollBackwardToOrigin ignored -> rollbackToOrigin();
+          }
+        });
+  }
+
+  /** Fold one block: per pool, reconstruct the net swap vs its previous state + accrue volume. */
+  public void apply(IngestBlock block) {
+    Objects.requireNonNull(block, "block");
+    if (tip != null && block.point().compareTo(tip) <= 0) {
+      throw new IllegalArgumentException(
+          "non-monotonic apply: " + block.point() + " <= tip " + tip);
+    }
+    Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry);
+
+    Undo undo = new Undo(tip);
+    blockPools.forEach(
+        (poolId, current) -> {
+          PoolState previous = prevPool.put(poolId, current);
+          undo.add(
+              () -> {
+                if (previous == null) {
+                  prevPool.remove(poolId);
+                } else {
+                  prevPool.put(poolId, previous);
+                }
+              });
+          if (previous != null) {
+            Swaps.fromDelta(previous, current).ifPresent(trade -> recordTrade(trade, undo));
+          }
+        });
+
+    undoLog.addLast(undo);
+    while (undoLog.size() > maxRollbackDepth) {
+      undoLog.removeFirst();
+    }
+    tip = block.point();
+  }
+
+  private void recordTrade(DexTrade trade, Undo undo) {
+    String key = pairKey(trade);
+    BigInteger vol = trade.adaVolume().orElse(BigInteger.ZERO);
+    Stats st = byPair.computeIfAbsent(key, k -> new Stats());
+    st.add(vol);
+    Deque<DexTrade> q = recent.computeIfAbsent(key, k -> new ArrayDeque<>());
+    q.addLast(trade);
+    DexTrade evicted = q.size() > MAX_RECENT_PER_PAIR ? q.removeFirst() : null;
+    undo.add(
+        () -> {
+          st.subtract(vol);
+          if (st.tradeCount == 0) {
+            byPair.remove(key); // fully unwound — drop the entry so the pair disappears
+          }
+          q.removeLast();
+          if (evicted != null) {
+            q.addFirst(evicted); // restore the trade we evicted on insert
+          }
+          if (q.isEmpty()) {
+            recent.remove(key);
+          }
+        });
+  }
+
+  public void rollbackTo(IndexPoint target) {
+    Objects.requireNonNull(target, "target");
+    while (tip != null && tip.compareTo(target) > 0 && !undoLog.isEmpty()) {
+      Undo undo = undoLog.removeLast();
+      undo.undoAll();
+      tip = undo.previousTip;
+    }
+    if (!target.equals(tip)) {
+      throw new IllegalArgumentException(
+          "cannot roll back to " + target + " (tip now " + tip + ")");
+    }
+  }
+
+  public void rollbackToOrigin() {
+    while (!undoLog.isEmpty()) {
+      undoLog.removeLast().undoAll();
+    }
+    tip = null;
+  }
+
+  public Optional<IndexPoint> tip() {
+    return Optional.ofNullable(tip);
+  }
+
+  /** The cumulative ADA volume + trade count for a pair (by {@link #pairKey}), if any. */
+  public Optional<PairVolume> volume(String pairKey) {
+    Stats st = byPair.get(pairKey);
+    return st == null ? Optional.empty() : Optional.of(new PairVolume(st.adaVolume, st.tradeCount));
+  }
+
+  /** The recent trades for a pair (oldest first), the OHLC source. */
+  public List<DexTrade> recentTrades(String pairKey) {
+    Deque<DexTrade> q = recent.get(pairKey);
+    return q == null ? List.of() : new ArrayList<>(q);
+  }
+
+  /** Every pair seen so far (the {@link #pairKey}s). */
+  public Set<String> pairs() {
+    return new HashSet<>(byPair.keySet());
+  }
+
+  /** The canonical pair key for a trade: the two assets sorted ({@code "ada"} for the ADA side). */
+  public static String pairKey(DexTrade trade) {
+    String a = side(trade.assetIn());
+    String b = side(trade.assetOut());
+    return a.compareTo(b) <= 0 ? a + "|" + b : b + "|" + a;
+  }
+
+  private static String side(Optional<AssetId> s) {
+    return s.map(AssetId::toString).orElse("ada");
+  }
+
+  /** A pair's cumulative ADA-denominated volume + trade count. */
+  public record PairVolume(BigInteger adaVolume, long tradeCount) {}
+
+  private static final class Stats {
+    private BigInteger adaVolume = BigInteger.ZERO;
+    private long tradeCount;
+
+    void add(BigInteger v) {
+      adaVolume = adaVolume.add(v);
+      tradeCount++;
+    }
+
+    void subtract(BigInteger v) {
+      adaVolume = adaVolume.subtract(v);
+      tradeCount--;
+    }
+  }
+
+  private static final class Undo {
+    private final IndexPoint previousTip;
+    private final List<Runnable> actions = new ArrayList<>();
+
+    Undo(IndexPoint previousTip) {
+      this.previousTip = previousTip;
+    }
+
+    void add(Runnable r) {
+      actions.add(r);
+    }
+
+    void undoAll() {
+      for (int i = actions.size() - 1; i >= 0; i--) {
+        actions.get(i).run();
+      }
+    }
+  }
+}
