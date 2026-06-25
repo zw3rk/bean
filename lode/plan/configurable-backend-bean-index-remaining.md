@@ -308,6 +308,12 @@ The local regression suite exercises `start-side-by-side` against stub LSM and s
 operator failures in this phase should reflect real preview inputs rather than untested harness flow.
 It also exercises `restart-lsm` against a stub LSM runtime and asserts after-restart route captures
 plus manifest/projection hash stability.
+It also exercises `finalize-post-cutover`, including the failure path for missing FetchBlock body
+evidence and the success path that copies restart, live-follow, FetchBlock, and rollback artifacts
+into the distinct `post-cutover/` namespace required by final validation.
+Projection bundle validation rejects manifest paths outside `projections/`, and rollback validation
+requires `rollback_source=synthetic|observed` with `rollback_to_slot` lower than
+`rollback_from_slot`.
 
 If full `GET /matches` is too large for the public smoke timeout, set `PUBLIC_MATCHES_PATH` to
 a narrower `/matches/<pattern>` before `public-smoke`, `public-baseline`, and `public-after`.

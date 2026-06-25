@@ -266,6 +266,15 @@ Deployment verification:
 - [x] Add preflight evidence for preview smoke prerequisites before runtime/cutover steps.
 - [x] Add an end-to-end stub runtime regression for side-by-side LSM/snapshot smoke capture.
 - [x] Add an end-to-end stub runtime regression for LSM restart evidence capture.
+- [x] Add regression coverage for post-cutover finalization evidence capture.
+- [x] Reject projection manifest paths outside the LSM generation projection bundle.
+- [ ] Require captured JSON route bodies and shapes in final evidence validation.
+- [ ] Record side-by-side runtime liveness after probes and validate it.
+- [ ] Include Ogmios and UtxoRPC tips in LSM base-tip validation.
+- [x] Validate rollback source enum and rollback slot direction.
+- [ ] Capture exact public cutover command, revision, or service state before public-after validation.
+- [ ] Support recording an already-running snapshot comparison runtime or require harness-started snapshot in final docs.
+- [ ] Require final OKF lode report artifact before marking the report todo complete.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 

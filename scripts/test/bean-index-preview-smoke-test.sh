@@ -354,6 +354,26 @@ grep -F 'verdict=pass' "$TMP/projection-manifest-fail/generation/projection-cons
 grep -F 'verdict=fail' "$TMP/projection-manifest-fail/generation/projection-manifest-consistency.properties" >/dev/null
 cp "$lsm/bean-index-lsm.properties" "$lsm/projections/bean-index-projections.properties"
 
+printf 'outside-projection\n' >"$TMP/outside.cbor"
+outside_hash="$(hash_file "$TMP/outside.cbor")"
+sed \
+  -e "s#projection.0.sha256=$projection_hash#projection.0.sha256=$outside_hash#" \
+  -e 's#projection.0.path=projections/handle.cbor#projection.0.path=../outside.cbor#' \
+  "$lsm/bean-index-lsm.properties" >"$lsm/bean-index-lsm.properties.tmp"
+mv "$lsm/bean-index-lsm.properties.tmp" "$lsm/bean-index-lsm.properties"
+cp "$lsm/bean-index-lsm.properties" "$lsm/projections/bean-index-projections.properties"
+OUT_DIR="$TMP/projection-unsafe-path-fail" LSM_DIR="$lsm" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" inspect-generation >/dev/null
+grep -F 'verdict=fail' "$TMP/projection-unsafe-path-fail/generation/projection-consistency.properties" >/dev/null
+grep -F 'unsafe projection path ../outside.cbor' \
+  "$TMP/projection-unsafe-path-fail/generation/projection-consistency.tsv" >/dev/null
+sed \
+  -e "s#projection.0.sha256=$outside_hash#projection.0.sha256=$projection_hash#" \
+  -e 's#projection.0.path=../outside.cbor#projection.0.path=projections/handle.cbor#' \
+  "$lsm/bean-index-lsm.properties" >"$lsm/bean-index-lsm.properties.tmp"
+mv "$lsm/bean-index-lsm.properties.tmp" "$lsm/bean-index-lsm.properties"
+cp "$lsm/bean-index-lsm.properties" "$lsm/projections/bean-index-projections.properties"
+
 printf 'corrupt\n' >"$lsm/projections/handle.cbor"
 OUT_DIR="$TMP/generation-fail" LSM_DIR="$lsm" \
   "$ROOT/scripts/bean-index-preview-smoke.sh" inspect-generation >/dev/null
@@ -520,16 +540,23 @@ tip.verdict=pass
 public.ogmios.tip.slot=101
 lsm.ogmios.tip.slot=101
 EOF
-cat >"$evidence/post-cutover/evidence.properties" <<'EOF'
-verdict=pass
-EOF
-cp "$evidence/restart-evidence.properties" "$evidence/post-cutover/restart-evidence.properties"
-cp "$evidence/live-follow-evidence.properties" "$evidence/post-cutover/live-follow-evidence.properties"
-cp "$evidence/live-follow-after.json" "$evidence/post-cutover/live-follow-after.json"
-cp "$evidence/lsm-utxorpc-fetchblock.properties" "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
-cp "$evidence/lsm-utxorpc-fetchblock.body" "$evidence/post-cutover/lsm-utxorpc-fetchblock.body"
-cp "$evidence/rollback-evidence.properties" "$evidence/post-cutover/rollback-evidence.properties"
-cp -R "$evidence/rollback" "$evidence/post-cutover/rollback"
+
+mv "$evidence/lsm-utxorpc-fetchblock.body" "$evidence/lsm-utxorpc-fetchblock.body.tmp"
+if OUT_DIR="$evidence" "$ROOT/scripts/bean-index-preview-smoke.sh" finalize-post-cutover >/dev/null 2>&1; then
+  echo "finalize-post-cutover must fail without FetchBlock body evidence" >&2
+  exit 1
+fi
+mv "$evidence/lsm-utxorpc-fetchblock.body.tmp" "$evidence/lsm-utxorpc-fetchblock.body"
+OUT_DIR="$evidence" "$ROOT/scripts/bean-index-preview-smoke.sh" finalize-post-cutover >/dev/null
+grep -F 'verdict=pass' "$evidence/post-cutover/evidence.properties" >/dev/null
+cmp "$evidence/restart-evidence.properties" "$evidence/post-cutover/restart-evidence.properties" >/dev/null
+cmp "$evidence/live-follow-evidence.properties" "$evidence/post-cutover/live-follow-evidence.properties" >/dev/null
+cmp "$evidence/lsm-utxorpc-fetchblock.properties" "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties" >/dev/null
+cmp "$evidence/rollback-evidence.properties" "$evidence/post-cutover/rollback-evidence.properties" >/dev/null
+[ -s "$evidence/post-cutover/rollback/after-projection.json" ] || {
+  echo "finalize-post-cutover did not copy rollback artifacts" >&2
+  exit 1
+}
 cat >"$evidence/port-overlap.properties" <<'EOF'
 verdict=pass
 EOF
@@ -659,6 +686,20 @@ if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-pre
   exit 1
 fi
 mv "$evidence/rollback/after-overlay.json.tmp" "$evidence/rollback/after-overlay.json"
+
+sed -i.bak 's/rollback_source=synthetic/rollback_source=garbage/' "$evidence/rollback-evidence.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when rollback source is not recognized" >&2
+  exit 1
+fi
+mv "$evidence/rollback-evidence.properties.bak" "$evidence/rollback-evidence.properties"
+
+sed -i.bak 's/rollback_to_slot=101/rollback_to_slot=103/' "$evidence/rollback-evidence.properties"
+if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then
+  echo "validate-evidence must fail when rollback target slot is not below source slot" >&2
+  exit 1
+fi
+mv "$evidence/rollback-evidence.properties.bak" "$evidence/rollback-evidence.properties"
 
 sed -i.bak 's/hash=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/hash=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/' "$evidence/post-cutover/lsm-utxorpc-fetchblock.properties"
 if OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null 2>&1; then

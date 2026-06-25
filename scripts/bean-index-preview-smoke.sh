@@ -414,6 +414,12 @@ verify_projection_bundle() {
       fail=1
       continue
     fi
+    if [[ "$path" = /* || "$path" != projections/* || "$path" = *"/../"* \
+        || "$path" = ../* || "$path" = *"/.." || "$path" = ".." || "$path" = *"//"* ]]; then
+      printf '%s\t%s\tfail\tunsafe projection path %s\n' "$i" "$name" "$path" >>"$out"
+      fail=1
+      continue
+    fi
     if [ ! -s "$file" ]; then
       printf '%s\t%s\tfail\tmissing-or-empty %s\n' "$i" "$name" "$path" >>"$out"
       fail=1
@@ -1208,13 +1214,31 @@ validate_rollback_bundle() {
   local item="$1" root="$2"
   local props="$root/rollback-evidence.properties"
   local dir="$root/rollback"
-  local fail=0
+  local fail=0 source from_slot to_slot
   validate_property_pass "$item" "$props" rollback_observed || fail=1
   validate_property_pass "$item" "$props" overlay_reverted || fail=1
   validate_property_pass "$item" "$props" projection_reverted || fail=1
   validate_property_nonempty "$item" "$props" rollback_source || fail=1
   validate_property_positive_int "$item" "$props" rollback_from_slot || fail=1
   validate_property_positive_int "$item" "$props" rollback_to_slot || fail=1
+  source="$(prop_from_file "$props" rollback_source)"
+  case "$source" in
+    synthetic|observed)
+      validation_row PASS "$item" "$props" "rollback_source=$source"
+      ;;
+    *)
+      validation_row FAIL "$item" "$props" "rollback_source=${source:-missing}, expected synthetic|observed"
+      fail=1
+      ;;
+  esac
+  from_slot="$(prop_from_file "$props" rollback_from_slot)"
+  to_slot="$(prop_from_file "$props" rollback_to_slot)"
+  if [[ "$from_slot" =~ ^[0-9]+$ ]] && [[ "$to_slot" =~ ^[0-9]+$ ]] && [ "$to_slot" -lt "$from_slot" ]; then
+    validation_row PASS "$item" "$props" "rollback slot direction $from_slot -> $to_slot"
+  else
+    validation_row FAIL "$item" "$props" "rollback_from_slot=${from_slot:-missing}, rollback_to_slot=${to_slot:-missing}, expected to < from"
+    fail=1
+  fi
   validate_file_exists "$item" "$dir/before-tip.json" || fail=1
   validate_file_exists "$item" "$dir/after-tip.json" || fail=1
   validate_file_exists "$item" "$dir/before-overlay.json" || fail=1
