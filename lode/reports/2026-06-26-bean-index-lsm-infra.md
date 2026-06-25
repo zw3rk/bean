@@ -89,3 +89,37 @@ Evaluated preview build-service wiring:
 - `Type=oneshot`
 - `BEAN_LSM_ROOT=/srv/bean-index/lsm`
 - `BEAN_IMMUTABLEDB=/srv/bean-index/fg/preview-fg.db`
+
+## Preview Public Surface Recheck
+
+Rechecked the generated preview service and Caddy public surface on 2026-06-26 before public
+cutover.
+
+Commands:
+
+```bash
+nix eval --impure --json --expr 'let flake = builtins.getFlake "path:/Users/angerman/Projects/zw3rk/infra/ops"; cfg = flake.nixosConfigurations.idx; in cfg.config.systemd.services.bean-index-preview.environment'
+nix eval --impure --json --expr 'let flake = builtins.getFlake "path:/Users/angerman/Projects/zw3rk/infra/ops"; cfg = flake.nixosConfigurations.idx.extendModules { modules = [{ services.bean-index.backend = "snapshot"; }]; }; in cfg.config.systemd.services.bean-index-preview.environment'
+nix eval --impure --raw --expr 'let flake = builtins.getFlake "path:/Users/angerman/Projects/zw3rk/infra/ops"; cfg = flake.nixosConfigurations.idx; in cfg.config.services.caddy.virtualHosts."preview.idx.kalxas.com".extraConfig'
+nix eval --impure --raw --expr 'let flake = builtins.getFlake "path:/Users/angerman/Projects/zw3rk/infra/ops"; cfg = flake.nixosConfigurations.idx.extendModules { modules = [{ services.bean-index.backend = "snapshot"; }]; }; in cfg.config.services.caddy.virtualHosts."preview.idx.kalxas.com".extraConfig'
+nix eval --impure --json --expr 'let flake = builtins.getFlake "path:/Users/angerman/Projects/zw3rk/infra/ops"; cfg = flake.nixosConfigurations.idx; in cfg.config.networking.firewall.allowedTCPPorts'
+```
+
+Result:
+
+- LSM default has `BEAN_BACKEND=lsm`.
+- Snapshot override has `BEAN_BACKEND=snapshot`.
+- Both modes keep preview listener env values unchanged:
+  - `BEAN_KUPO=1442`
+  - `BEAN_OGMIOS=1337`
+  - `BEAN_WS=1338`
+  - `BEAN_UTXORPC=50051`
+  - `BEAN_RICH=1443`
+- Both modes keep the public virtual host `preview.idx.kalxas.com`.
+- Both modes keep the same Caddy reverse proxies:
+  - `/ogmios` WebSocket to `127.0.0.1:1338`
+  - `/ogmios` HTTP to `127.0.0.1:1337`
+  - `/utxorpc` to `127.0.0.1:50051`
+  - `/rich` to `127.0.0.1:1443`
+  - catch-all Kupo route to `127.0.0.1:1442`
+- Firewall public ports remain `[22,80,443,5201]`; no bean-index backend port is newly exposed.

@@ -282,7 +282,7 @@ Deployment verification:
 - [x] Prove local cardano-node chunk data can be converted into bean `ImmutableDb` for LSM builds.
 - [x] Add or document a controlled rollback driver suitable for preview cutover evidence.
 - [x] Verify preview can run LSM and snapshot services side by side on alternate ports.
-- [ ] Verify public cutover does not change public ports or domains.
+- [x] Verify public cutover does not change public ports or domains.
 
 ## Workstream 5: Preview Smoke And Cutover
 
@@ -297,9 +297,9 @@ Remaining discrete task queue:
 - [ ] Verify rollback evidence shows `rollback_to_slot` lower than `rollback_from_slot`.
 - [ ] Verify rollback overlay samples return to their pre-forward values.
 - [ ] Verify rollback projection samples return to their pre-forward values.
-- [ ] Inspect deployment-generated preview public listener ports before cutover.
-- [ ] Inspect deployment-generated preview public domains before cutover.
-- [ ] Inspect deployment-generated preview backend flags before cutover.
+- [x] Inspect deployment-generated preview public listener ports before cutover.
+- [x] Inspect deployment-generated preview public domains before cutover.
+- [x] Inspect deployment-generated preview backend flags before cutover.
 - [ ] Record the exact cutover command, revision, and service state in `public-cutover.properties`.
 - [ ] Apply the preview public service cutover to LSM without deleting snapshot data or snapshot rollback configuration.
 - [ ] Capture post-cutover direct LSM smoke evidence in the same `OUT_DIR`.
