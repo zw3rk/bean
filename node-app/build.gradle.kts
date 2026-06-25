@@ -255,6 +255,23 @@ tasks.register<JavaExec>("genesisRatifyCompare") {
     }
 }
 
+// RCA diagnostic (work/v2ctx-rca): drive ONE target Conway tx through the production phase-2
+// ScriptContext builder the way Phase2GenesisSoak does, dumping bean's built ScriptContext for a
+// field-level diff vs the node (ctxdump). Run:
+//   gradle :node-app:v2CtxRca -Pv2Args="<immutableDir> <txIdHex> <outDir> [stopChunk]"
+tasks.register<JavaExec>("v2CtxRca") {
+    group = "verification"
+    description = "RCA: build bean's V2 ScriptContext for a single tx (diff vs node ctxdump)."
+    mainClass.set("com.zw3rk.bean.node.replay.V2CtxRcaMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    maxHeapSize = project.findProperty("v2Heap")?.toString() ?: "12g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-XX:+UseG1GC")
+    if (project.hasProperty("v2Args")) {
+        args((project.property("v2Args") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // Decode-path A/B microbench (#20): legacy byte[]-copy path vs zero-copy slice path. Decode-only,
 // single-threaded, reporting throughput and per-pass allocation. Run:
 //   gradle :node-app:decodeBench -PdecodeArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
