@@ -728,7 +728,8 @@ final class DijkstraLedgerValidatorTest {
 
   @Test
   void appliesSubTransactionWhoseKeyHashGuardCarriesNilDatum() {
-    // (+) A sub-tx's required_top_level_guards (key 24) names a KEY-HASH credential with a NIL datum
+    // (+) A sub-tx's required_top_level_guards (key 24) names a KEY-HASH credential with a NIL
+    // datum
     // — well-formed (a key-hash guard is not a Plutus script, so it consumes no datum). The
     // aggregate conserves and each level is self-witnessed, so the tx PASSES.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
@@ -759,7 +760,8 @@ final class DijkstraLedgerValidatorTest {
   void rejectsSubTransactionWhoseKeyHashGuardCarriesADatum() {
     // (-) A sub-tx's required_top_level_guards names a KEY-HASH credential with a NON-NIL datum.
     // That is SubMalformedGuardDatums (validateGuardDatums: a key-hash guard must carry no datum) —
-    // the one branch bean can decide with no state. Everything else is valid, so the malformed datum
+    // the one branch bean can decide with no state. Everything else is valid, so the malformed
+    // datum
     // is the sole reason for rejection.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));

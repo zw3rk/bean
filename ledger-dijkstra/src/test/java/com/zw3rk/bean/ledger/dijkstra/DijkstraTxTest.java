@@ -638,7 +638,8 @@ final class DijkstraTxTest {
             .writeUInt(0)
             .writeBytes(keyHashCred)
             .writeNull()
-            .writeArrayHeader(2) // credential = [1, script-hash] -> a datum (deferred: native/Plutus)
+            .writeArrayHeader(
+                2) // credential = [1, script-hash] -> a datum (deferred: native/Plutus)
             .writeUInt(1)
             .writeBytes(scriptCred)
             .writeUInt(7) // plutus_data placeholder (a big_int)

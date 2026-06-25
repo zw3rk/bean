@@ -120,9 +120,11 @@ public record SubTransaction(
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after sub_transaction");
     }
-    // Decode level-aware (isSubTransactionBody=true): the decoder enforces the strict-subset key set
+    // Decode level-aware (isSubTransactionBody=true): the decoder enforces the strict-subset key
+    // set
     // by PRESENCE — it rejects the fee (key 2, even an explicit `2: 0`), collateral (13/16/17) and
-    // nested sub_transactions (key 23), and permits required_top_level_guards (key 24). This matches
+    // nested sub_transactions (key 23), and permits required_top_level_guards (key 24). This
+    // matches
     // the upstream level-aware sparse decoder (Dijkstra/TxBody.hs @ PinnedCddl#COMMIT).
     DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, true);
     return new SubTransaction(

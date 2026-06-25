@@ -28,8 +28,8 @@ import org.junit.jupiter.api.Test;
  * key's <em>presence</em>, not by its decoded value.
  *
  * <p>Bug: {@code SubTransaction.requireStrictSubset} checked the <em>decoded</em> fee ({@code
- * conway.fee() != 0}) and the decoded collateral ({@code != Collateral.NONE}). A sub-tx body with an
- * explicit {@code 2: 0} (fee key present, value 0) or an explicit-but-empty collateral therefore
+ * conway.fee() != 0}) and the decoded collateral ({@code != Collateral.NONE}). A sub-tx body with
+ * an explicit {@code 2: 0} (fee key present, value 0) or an explicit-but-empty collateral therefore
  * slipped through — bean accepted it while the Dijkstra network rejects it. The Dijkstra body
  * decoder is level-aware ({@code Dijkstra/TxBody.hs} @ 29c7e30): a {@code sub_transaction_body}
  * ({@code SSubTx}) has <b>no</b> field picker for keys 2 (fee), 13/16/17 (collateral) or 23 (nested
@@ -60,7 +60,8 @@ final class Regression_sub_tx_forbidden_keys_by_presence {
 
   @Test
   void rejectsSubTxBodyWithExplicitZeroFeeKey() {
-    // sub_transaction_body {0: [], 1: [], 2: 0}. Key 2 (fee) is forbidden in a sub-tx body REGARDLESS
+    // sub_transaction_body {0: [], 1: [], 2: 0}. Key 2 (fee) is forbidden in a sub-tx body
+    // REGARDLESS
     // of its value — an explicit 2:0 must still be rejected (by presence, not by value).
     byte[] subBody =
         new CborWriter()
@@ -78,7 +79,8 @@ final class Regression_sub_tx_forbidden_keys_by_presence {
 
   @Test
   void rejectsSubTxBodyWithCollateralKey() {
-    // sub_transaction_body carrying key 13 (collateral). Collateral keys (13/16/17) are forbidden in
+    // sub_transaction_body carrying key 13 (collateral). Collateral keys (13/16/17) are forbidden
+    // in
     // a sub-tx body — the fee for the whole hierarchy (and its collateral) is the parent's.
     byte[] collateralInput = filled(32, 0xCC);
     byte[] subBody =

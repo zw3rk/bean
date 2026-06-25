@@ -160,7 +160,8 @@ final class DijkstraWitnessSetTest {
   void plutusV3WitnessSetHasNoDijkstraNovelty() {
     // At the pinned CDDL (@ PinnedCddl#COMMIT) the transaction_witness_set carries the SAME keys as
     // Conway (0-7) — there is NO key 8 for plutus_v4_script. A plutus_v3_script (key 7) witness set
-    // is therefore a plain Conway-typeable witness set with no Dijkstra novelty. (A plutus_v4_script
+    // is therefore a plain Conway-typeable witness set with no Dijkstra novelty. (A
+    // plutus_v4_script
     // appears only in the `script` rule's arm 4 — a reference script or aux-data script — both of
     // which phase-1 defers; it never appears in the witness set at this commit.) This pins that the
     // reused Conway witness decode is byte-correct for Dijkstra and recognition stays NONE.

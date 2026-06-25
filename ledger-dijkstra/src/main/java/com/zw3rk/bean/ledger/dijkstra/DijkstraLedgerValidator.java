@@ -100,22 +100,23 @@ import java.util.Optional;
  * Dijkstra witness-set novelty the reused Conway decoder cannot type defers the whole transaction
  * (below).
  *
- * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34 maxRefScriptSizePerBlock,
- * 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37 refScriptCostMultiplier) affect the min-fee
- * only when set to non-default values; at the pinned commit ({@link PinnedCddl#COMMIT}) bean reuses
- * Conway's {@link ProtocolParams} (which does not model 34-37), so the min-fee path treats them as
- * their defaults. When a Dijkstra protocol-parameter type lands, thread 34-37 into the ref-script
- * min-fee tiering. (No standalone-tx phase-1 vector at the pinned commit exercises non-default
- * tiering, so this is not a false-reject risk today.)
+ * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34
+ * maxRefScriptSizePerBlock, 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37
+ * refScriptCostMultiplier) affect the min-fee only when set to non-default values; at the pinned
+ * commit ({@link PinnedCddl#COMMIT}) bean reuses Conway's {@link ProtocolParams} (which does not
+ * model 34-37), so the min-fee path treats them as their defaults. When a Dijkstra
+ * protocol-parameter type lands, thread 34-37 into the ref-script min-fee tiering. (No
+ * standalone-tx phase-1 vector at the pinned commit exercises non-default tiering, so this is not a
+ * false-reject risk today.)
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or, in a later CDDL, a Plutus V4 witness-set key — makes the typed
- * Conway witness decode {@link Optional#empty()}; this increment requires each level's typed witness
- * set to be present (a Conway-typed witness set, optionally carrying a {@code script_require_guard}
- * native arm), so such a transaction is deferred (full Plutus guard evaluation is phase-2). At the
- * pinned CDDL the {@code transaction_witness_set} has no V4 key (keys 0-7, as Conway); a {@code
- * plutus_v4_script} appears only in a reference / aux-data {@code script}, both phase-1-deferred.
- * CDDL pinned: {@link PinnedCddl#COMMIT}.
+ * Conway witness decode {@link Optional#empty()}; this increment requires each level's typed
+ * witness set to be present (a Conway-typed witness set, optionally carrying a {@code
+ * script_require_guard} native arm), so such a transaction is deferred (full Plutus guard
+ * evaluation is phase-2). At the pinned CDDL the {@code transaction_witness_set} has no V4 key
+ * (keys 0-7, as Conway); a {@code plutus_v4_script} appears only in a reference / aux-data {@code
+ * script}, both phase-1-deferred. CDDL pinned: {@link PinnedCddl#COMMIT}.
  */
 public final class DijkstraLedgerValidator {
 
@@ -541,17 +542,18 @@ public final class DijkstraLedgerValidator {
    * SubMalformedGuardDatums} subset bean can decide with no external state (cardano-ledger Dijkstra
    * {@code Rules/SubUtxow.hs} {@code validateGuardDatums} @ {@link PinnedCddl#COMMIT}).
    *
-   * <p>{@code validateGuardDatums} requires a key-hash <em>or</em> native-script guard credential to
-   * carry <b>no</b> datum, and a Plutus-script guard credential to carry one. Distinguishing
+   * <p>{@code validateGuardDatums} requires a key-hash <em>or</em> native-script guard credential
+   * to carry <b>no</b> datum, and a Plutus-script guard credential to carry one. Distinguishing
    * native-script from Plutus-script needs the provided-scripts map (a Plutus guard path bean
    * already <em>defers</em> via the witness-set novelty recognition), so bean enforces only the one
-   * branch decidable from the body alone: a <b>key-hash</b> guard credential must carry a nil datum.
-   * A key-hash entry with a non-nil datum is {@code SubMalformedGuardDatums} — rejected here. The
-   * script-credential branch (native-vs-Plutus) stays with the deferred Plutus guard path.
+   * branch decidable from the body alone: a <b>key-hash</b> guard credential must carry a nil
+   * datum. A key-hash entry with a non-nil datum is {@code SubMalformedGuardDatums} — rejected
+   * here. The script-credential branch (native-vs-Plutus) stays with the deferred Plutus guard
+   * path.
    *
-   * <p>// CLAUDE: adapt on CDDL freeze — when the provided-scripts / Plutus guard path lands, extend
-   * this to the full {@code validateGuardDatums} (native-script ⇒ nil, Plutus-script ⇒ datum) by
-   * resolving each script-hash credential's language from the provided scripts.
+   * <p>// CLAUDE: adapt on CDDL freeze — when the provided-scripts / Plutus guard path lands,
+   * extend this to the full {@code validateGuardDatums} (native-script ⇒ nil, Plutus-script ⇒
+   * datum) by resolving each script-hash credential's language from the provided scripts.
    */
   private void validateRequiredTopLevelGuardDatums(DijkstraTransaction body) {
     body.requiredTopLevelGuardsDecoded()
