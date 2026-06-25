@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Preview public cutover preflight evidence"
+---
+
 # Preview Public Cutover Preflight
 
 Date: 2026-06-25 UTC
@@ -20,4 +25,3 @@ Evidence captured:
 - `public-health-before-cutover.txt`: public preview `/health` response before cutover.
 - `ssh-*-check.*`: current SSH access check results. These failed with exit `255` because the local
   SSH agent refused the key, so operator-access and remote-service-state todos remain open.
-

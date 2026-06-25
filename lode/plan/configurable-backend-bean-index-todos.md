@@ -403,6 +403,7 @@ Cutover:
 Public cutover micro-task queue:
 
 - [ ] Confirm the remote preview service is still serving snapshot mode before changing it.
+- [ ] Restore or confirm usable SSH agent/key access for the `idx` host before remote deployment commands.
 - [ ] Confirm the remote preview host has passwordless operator access for the required service and deployment commands.
 - [ ] Confirm the remote preview host has enough free disk for preview bean `ImmutableDb` plus the LSM generation.
 - [ ] Record current remote snapshot service state, command line, unit fragment path, and active snapshot directory.
