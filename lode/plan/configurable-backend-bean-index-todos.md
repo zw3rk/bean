@@ -275,6 +275,10 @@ Deployment verification:
 - [x] Capture exact public cutover command, revision, or service state before public-after validation.
 - [x] Support recording an already-running snapshot comparison runtime or require harness-started snapshot in final docs.
 - [x] Require final OKF lode report artifact before marking the report todo complete.
+- [x] Reject cardano-node ImmutableDB layout in preview preflight before LSM build attempts.
+- [x] Require DEX route body evidence to prove the route is available, not merely HTTP 200.
+- [x] Include detailed Workstream 5 checklist items in validated todo completion.
+- [x] Require stop-started-runtimes cleanup evidence before final preview smoke validation.
 - [ ] Verify preview can run LSM and snapshot services side by side on alternate ports.
 - [ ] Verify public cutover does not change public ports or domains.
 
@@ -289,8 +293,8 @@ Step-by-step execution checklist:
 - [ ] Build or identify the preview LSM generation that `LSM_DIR` will point at.
 - [ ] Run `scripts/bean-index-preview-smoke.sh inspect-generation` against that exact `LSM_DIR`.
 - [ ] Save generation manifest, projection manifest, projection hash, schema, network, and tip evidence in the shared `OUT_DIR`.
-- [ ] Start the LSM runtime through `scripts/bean-index-preview-smoke.sh start-lsm` or `start-side-by-side`.
-- [ ] Start the snapshot comparison runtime through `scripts/bean-index-preview-smoke.sh start-snapshot` or `start-side-by-side`.
+- [ ] Start the LSM runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
+- [ ] Start the snapshot comparison runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
 - [ ] Confirm both alternate-port runtimes stay alive after direct route probes.
 - [ ] Capture direct LSM route bodies, statuses, JSON shapes, Ogmios tip, and UtxoRPC tip with `smoke-direct`.
 - [ ] Capture snapshot comparison route bodies, statuses, JSON shapes, and counts with `compare-snapshot`.
@@ -310,11 +314,10 @@ Step-by-step execution checklist:
 - [ ] Run `scripts/bean-index-preview-smoke.sh snapshot-after` to prove snapshot comparison service/data stayed intact.
 - [ ] Repeat restart, live-follow, `FetchBlock`, and rollback checks after public cutover.
 - [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy post-cutover evidence into `post-cutover/`.
+- [ ] Stop harness-started alternate-port runtimes with `scripts/bean-index-preview-smoke.sh stop-started-runtimes`.
 - [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed evidence item.
 - [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
 - [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR` and `REPORT_FILE`.
-- [ ] Commit the final preview smoke report and todo updates as `docs(bean-index): record preview lsm smoke results`.
-- [ ] Stop harness-started alternate-port runtimes with `scripts/bean-index-preview-smoke.sh stop-started-runtimes`.
 
 Generation:
 

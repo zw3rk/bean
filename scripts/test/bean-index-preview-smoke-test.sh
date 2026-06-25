@@ -153,6 +153,7 @@ immutable="$TMP/immutabledb"
 snapshot="$TMP/snapshot"
 fake_bin="$TMP/fake-bean-index"
 mkdir -p "$immutable" "$snapshot"
+printf 'bean-immutable-segment\n' >"$immutable/seg-000000.dat"
 cat >"$fake_bin" <<'EOF'
 #!/usr/bin/env bash
 if [ "${FAKE_BEAN_INDEX_SERVE:-0}" != "1" ]; then
@@ -207,7 +208,11 @@ function serverFor(kind) {
       } else if (kind === "rich" && req.method === "GET" && req.url.startsWith("/cnt/tokens")) {
         send(res, 200, []);
       } else if (kind === "rich" && req.method === "GET" && req.url.startsWith("/dex/pools")) {
-        send(res, 200, []);
+        if (process.env.FAKE_DEX_DISABLED === "1") {
+          send(res, 200, { error: "DEX disabled; use --immutabledb + --from-genesis" });
+        } else {
+          send(res, 200, []);
+        }
       } else {
         send(res, 404, { error: "missing" });
       }
@@ -263,9 +268,28 @@ PREFLIGHT_REQUIRE_FREE_PORTS=0 \
   "$ROOT/scripts/bean-index-preview-smoke.sh" preflight >/dev/null
 grep -F 'verdict=pass' "$TMP/preflight-pass/preflight.properties" >/dev/null
 grep -F 'PREFLIGHT_REQUIRE_FREE_PORTS=0' "$TMP/preflight-pass/preflight/preflight.tsv" >/dev/null
+grep -F 'bean ImmutableDb segment store' "$TMP/preflight-pass/preflight/preflight.tsv" >/dev/null
 [ ! -d "$TMP/preflight-pass/runtime" ] || { echo "preflight must not start runtimes" >&2; exit 1; }
 todo_hash_after="$(hash_file "$ROOT/lode/plan/configurable-backend-bean-index-todos.md")"
 [ "$todo_hash_after" = "$todo_hash_before" ] || { echo "preflight must not edit todo file" >&2; exit 1; }
+
+cardano_node_immutable="$TMP/cardano-node-immutabledb"
+mkdir -p "$cardano_node_immutable"
+printf 'cardano-node-chunk\n' >"$cardano_node_immutable/00000.chunk"
+if OUT_DIR="$TMP/preflight-cardano-node-immutabledb" \
+  LSM_DIR="$lsm" \
+  IMMUTABLEDB="$cardano_node_immutable" \
+  SNAPSHOT_DIR="$snapshot" \
+  BEAN_INDEX_BIN="$fake_bin" \
+  PUBLIC_BASE_URL="https://preview.idx.kalxas.com" \
+  PUBLIC_MATCHES_PATH="/matches/addr_test1qpz" \
+  PREFLIGHT_REQUIRE_FREE_PORTS=0 \
+    "$ROOT/scripts/bean-index-preview-smoke.sh" preflight >/dev/null 2>&1; then
+  echo "preflight must fail for cardano-node ImmutableDB layout" >&2
+  exit 1
+fi
+grep -F 'verdict=fail' "$TMP/preflight-cardano-node-immutabledb/preflight.properties" >/dev/null
+grep -F 'looks like cardano-node ImmutableDB' "$TMP/preflight-cardano-node-immutabledb/preflight/preflight.tsv" >/dev/null
 
 if OUT_DIR="$TMP/preflight-missing-snapshot" \
   LSM_DIR="$lsm" \
@@ -339,10 +363,38 @@ grep -F 'lsm_pid_alive_after_probe=pass' "$side_by_side/side-by-side.properties"
 grep -F 'snapshot_pid_alive_after_probe=pass' "$side_by_side/side-by-side.properties" >/dev/null
 grep -F 'verdict=pass' "$side_by_side/lsm/tip-vs-manifest.properties" >/dev/null
 grep -F 'verdict=pass' "$side_by_side/lsm/dex-route-evidence.txt" >/dev/null
+grep -F 'body_status=available' "$side_by_side/lsm/dex-route-evidence.txt" >/dev/null
 grep -F -- "--backend=lsm" "$side_by_side/runtime/lsm.command" >/dev/null
 grep -F -- "--backend=snapshot" "$side_by_side/runtime/snapshot.command" >/dev/null
 OUT_DIR="$side_by_side" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
 grep -F 'verdict=pass' "$side_by_side/runtime/stop-evidence.properties" >/dev/null
+
+read -r disabled_lsm_kupo disabled_lsm_ogmios disabled_lsm_ogmios_ws disabled_lsm_utxorpc disabled_lsm_rich disabled_snapshot_kupo disabled_snapshot_ogmios disabled_snapshot_ogmios_ws disabled_snapshot_utxorpc disabled_snapshot_rich <<<"$(pick_ports)"
+disabled_dex="$TMP/disabled-dex"
+OUT_DIR="$disabled_dex" \
+LSM_DIR="$lsm" \
+IMMUTABLEDB="$immutable" \
+SNAPSHOT_DIR="$snapshot" \
+BEAN_INDEX_BIN="$fake_bin" \
+FAKE_NODE_BIN="$NODE_BIN" \
+FAKE_BEAN_INDEX_SERVE=1 \
+FAKE_DEX_DISABLED=1 \
+WAIT_TIMEOUT=15 \
+WAIT_INTERVAL=1 \
+LSM_KUPO_PORT="$disabled_lsm_kupo" \
+LSM_OGMIOS_PORT="$disabled_lsm_ogmios" \
+LSM_OGMIOS_WS_PORT="$disabled_lsm_ogmios_ws" \
+LSM_UTXORPC_PORT="$disabled_lsm_utxorpc" \
+LSM_RICH_PORT="$disabled_lsm_rich" \
+SNAPSHOT_KUPO_PORT="$disabled_snapshot_kupo" \
+SNAPSHOT_OGMIOS_PORT="$disabled_snapshot_ogmios" \
+SNAPSHOT_OGMIOS_WS_PORT="$disabled_snapshot_ogmios_ws" \
+SNAPSHOT_UTXORPC_PORT="$disabled_snapshot_utxorpc" \
+SNAPSHOT_RICH_PORT="$disabled_snapshot_rich" \
+  "$ROOT/scripts/bean-index-preview-smoke.sh" start-side-by-side >/dev/null
+grep -F 'body_status=disabled-or-error' "$disabled_dex/lsm/dex-route-evidence.txt" >/dev/null
+grep -F 'verdict=fail-disabled' "$disabled_dex/lsm/dex-route-evidence.txt" >/dev/null
+OUT_DIR="$disabled_dex" "$ROOT/scripts/bean-index-preview-smoke.sh" stop-started-runtimes >/dev/null
 
 read -r low_tip_lsm_kupo low_tip_lsm_ogmios low_tip_lsm_ogmios_ws low_tip_lsm_utxorpc low_tip_lsm_rich low_tip_snapshot_kupo low_tip_snapshot_ogmios low_tip_snapshot_ogmios_ws low_tip_snapshot_utxorpc low_tip_snapshot_rich <<<"$(pick_ports)"
 low_tip="$TMP/low-ogmios-tip"
@@ -680,6 +732,10 @@ lsm_pid_alive_after_probe=pass
 snapshot_pid_alive_after_probe=pass
 keep_started=true
 EOF
+cat >"$evidence/runtime/stop-evidence.properties" <<'EOF'
+verdict=pass
+stopped_pid_files=2
+EOF
 printf '# report\n' >"$evidence/README.md"
 
 if ! OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 "$ROOT/scripts/bean-index-preview-smoke.sh" validate-evidence >/dev/null; then
@@ -727,6 +783,9 @@ ALLOW_OUTSIDE_LODE_REPORT=1 \
   "$ROOT/scripts/bean-index-preview-smoke.sh" complete-validated-todos >/dev/null
 grep -F -- '- [x] Build a complete preview LSM generation.' "$todo_fixture" >/dev/null
 grep -F -- '- [x] Verify public cutover does not change public ports or domains.' "$todo_fixture" >/dev/null
+grep -F -- "- [x] Choose one preview smoke \`OUT_DIR\` under \`lode/reports/preview-lsm-smoke/<timestamp>\`." "$todo_fixture" >/dev/null
+grep -F -- "- [x] Start the LSM runtime through \`scripts/bean-index-preview-smoke.sh start-side-by-side\`." "$todo_fixture" >/dev/null
+grep -F -- "- [x] Stop harness-started alternate-port runtimes with \`scripts/bean-index-preview-smoke.sh stop-started-runtimes\`." "$todo_fixture" >/dev/null
 grep -F -- "- [x] Record preview smoke results in \`lode/reports/\`." "$todo_fixture" >/dev/null
 if grep -F -- '- [ ] Build a complete preview LSM generation.' "$todo_fixture" >/dev/null; then
   echo "complete-validated-todos left validated generation todo unchecked" >&2

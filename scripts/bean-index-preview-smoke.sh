@@ -212,6 +212,27 @@ preflight_existing_file() {
   fi
 }
 
+preflight_bean_immutabledb_dir() {
+  local dir="$1"
+  if [ ! -d "$dir" ]; then
+    preflight_fail "ImmutableDB path" "$dir" "missing directory"
+    return
+  fi
+  if find "$dir" -maxdepth 1 -type f -name 'seg-*.dat' -print -quit | grep -q . \
+      || [ -s "$dir/index" ]; then
+    preflight_pass "ImmutableDB path" "$dir" "bean ImmutableDb segment store"
+    return
+  fi
+  if find "$dir" -maxdepth 1 -type f -name '*.chunk' -print -quit | grep -q .; then
+    preflight_fail \
+      "ImmutableDB path" \
+      "$dir" \
+      "looks like cardano-node ImmutableDB (*.chunk); expected bean ImmutableDb seg-*.dat store"
+    return
+  fi
+  preflight_fail "ImmutableDB path" "$dir" "missing bean ImmutableDb segment files (seg-*.dat)"
+}
+
 preflight_port_value() {
   local item="$1" value="$2"
   if [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -gt 0 ] && [ "$value" -le 65535 ]; then
@@ -670,7 +691,7 @@ verify_lsm_tip() {
 
 verify_dex_available() {
   local statuses="$1" out="$2"
-  local status verdict
+  local status verdict body body_status
   status="$(awk '$1 ~ /rich-dex-pools$/ {print $3}' "$statuses" | tail -n 1)"
   verdict="unknown"
   if [ "$status" = "200" ]; then
@@ -680,9 +701,24 @@ verify_dex_available() {
   elif [ -n "$status" ]; then
     verdict="fail-status-$status"
   fi
+  body="$(dirname "$statuses")/$(capture_safe_label "$(basename "$(dirname "$statuses")")-rich-dex-pools").body"
+  body_status="not-checked"
+  if [ -s "$body" ]; then
+    if grep -Eiq 'disabled|not[ _-]?available|use --immutabledb|use .*from-genesis|run .*cntDexExport|404' "$body"; then
+      body_status="disabled-or-error"
+      verdict="fail-disabled"
+    else
+      body_status="available"
+    fi
+  elif [ "$status" = "200" ]; then
+    body_status="missing"
+    verdict="fail-missing-body"
+  fi
   {
     printf 'route=%s\n' "$DEX_POOLS_PATH"
     printf 'status=%s\n' "$status"
+    printf 'body=%s\n' "$body"
+    printf 'body_status=%s\n' "$body_status"
     printf 'verdict=%s\n' "$verdict"
   } >"$out"
 }
@@ -1437,6 +1473,38 @@ preview_smoke_todo_items() {
   cat <<'EOF'
 Verify preview can run LSM and snapshot services side by side on alternate ports.
 Verify public cutover does not change public ports or domains.
+Choose one preview smoke `OUT_DIR` under `lode/reports/preview-lsm-smoke/<timestamp>`.
+Export the shared smoke environment: `NETWORK`, `OUT_DIR`, `LSM_DIR`, `IMMUTABLEDB`, and `PUBLIC_BASE_URL`.
+Run `scripts/bean-index-preview-smoke.sh preflight` with the final smoke environment.
+Resolve every failed strict preflight check before starting preview runtime evidence capture.
+Build or identify the preview LSM generation that `LSM_DIR` will point at.
+Run `scripts/bean-index-preview-smoke.sh inspect-generation` against that exact `LSM_DIR`.
+Save generation manifest, projection manifest, projection hash, schema, network, and tip evidence in the shared `OUT_DIR`.
+Start the LSM runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
+Start the snapshot comparison runtime through `scripts/bean-index-preview-smoke.sh start-side-by-side`.
+Confirm both alternate-port runtimes stay alive after direct route probes.
+Capture direct LSM route bodies, statuses, JSON shapes, Ogmios tip, and UtxoRPC tip with `smoke-direct`.
+Capture snapshot comparison route bodies, statuses, JSON shapes, and counts with `compare-snapshot`.
+Verify DEX direct route evidence says the route is available and not disabled or 404.
+Verify served Kupo, Ogmios, and UtxoRPC tips are at or newer than the LSM manifest tip.
+Run `scripts/bean-index-preview-smoke.sh restart-lsm` against the same generation.
+Confirm restart evidence reports unchanged LSM manifest and projection bundle hashes.
+Run `scripts/bean-index-preview-smoke.sh wait-live-follow` and capture one advanced live tip.
+Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` and capture live `FetchBlock` evidence for the followed block.
+Fill in rollback evidence from a safe synthetic or observed rollback inside the live window.
+Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
+Record the exact public cutover command, revision, or service state with `record-public-cutover`.
+Switch preview public service to the LSM backend without deleting snapshot service data.
+Run fresh direct LSM smoke after cutover so public-after can compare against current LSM evidence.
+Run `scripts/bean-index-preview-smoke.sh public-after` after preview public cutover.
+Run `scripts/bean-index-preview-smoke.sh public-smoke` against the post-cutover public routes.
+Run `scripts/bean-index-preview-smoke.sh snapshot-after` to prove snapshot comparison service/data stayed intact.
+Repeat restart, live-follow, `FetchBlock`, and rollback checks after public cutover.
+Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy post-cutover evidence into `post-cutover/`.
+Stop harness-started alternate-port runtimes with `scripts/bean-index-preview-smoke.sh stop-started-runtimes`.
+Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed evidence item.
+Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
+Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR` and `REPORT_FILE`.
 Build a complete preview LSM generation.
 Confirm preview LSM generation includes a projection bundle.
 Record preview LSM manifest tip and projection manifest hashes before runtime start.
@@ -1782,6 +1850,8 @@ validate_evidence() {
     "Require post-cutover FetchBlock hash to match post-cutover live-follow tip." || fail=1
   validate_rollback_bundle "Repeat restart, live-follow, and rollback-window checks after cutover." \
     "$OUT_DIR/post-cutover" || fail=1
+  validate_property_pass "Stop harness-started alternate-port runtimes with scripts/bean-index-preview-smoke.sh stop-started-runtimes." \
+    "$OUT_DIR/runtime/stop-evidence.properties" verdict || fail=1
   validate_file_exists "Record preview smoke results in lode/reports/." \
     "$OUT_DIR/README.md" || fail=1
   validate_report_location "Record preview smoke results in lode/reports/." || fail=1
@@ -2172,7 +2242,7 @@ preflight() {
     preflight_existing_dir "LSM generation directory" "$LSM_DIR"
     preflight_existing_file "LSM manifest" "$LSM_DIR/bean-index-lsm.properties"
     preflight_existing_file "LSM projection manifest" "$LSM_DIR/projections/bean-index-projections.properties"
-    preflight_existing_dir "ImmutableDB path" "$IMMUTABLEDB"
+    preflight_bean_immutabledb_dir "$IMMUTABLEDB"
   else
     preflight_warn "LSM generation prerequisites" "PREFLIGHT_REQUIRE_GENERATION=0" "generation path checks disabled"
   fi
