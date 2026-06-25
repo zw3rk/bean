@@ -22,3 +22,4 @@ title: "research/consensus/ index"
 - [Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)](leadership-settled-frontier.md)
 - [Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)](restart-refold-fork.md)
 - [REVIEW — Praos chain selection (rule 11 reconciliation)](REVIEW.md)
+- [The leadership-drift saga — one symptom, several distinct root causes (overview)](sigma-drift-saga.md)
