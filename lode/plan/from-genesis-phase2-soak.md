@@ -49,11 +49,22 @@ cost model sourced explicitly. Two options, staged:
       is **cost-model only** (not ScriptContext): V2 = the variant-E fallback (Incr 4),
       V3 = the STATIC snapshot cost model vs the per-epoch evolved model. Report:
       ../reports/2026-06-25-from-genesis-phase2-soak-preprod.md.
-- [ ] **Incr 2.5 — per-epoch cost-model tracking.** The G2 V3 residual is the static-seed
-      limitation: track `cost_models` across Conway boundaries (the `GovernanceEnactor`
-      path the live follow already uses) so each block is phase-2'd against the cost model
-      active at its epoch (PV9→10→11 + gov). Re-run G2 → expect the V3 safe-direction to
-      collapse toward 0. This + Incr 4 are the two levers to a clean (0/0) Conway result.
+- [~] **Incr 2.5 — per-epoch cost-model tracking. CODE-COMPLETE (the soak re-run is the
+      orchestrator's).** The G2 V3 residual is the static-seed limitation: now the soak tracks
+      `cost_models` per epoch via the **same governance state machine the live follow uses**.
+      `Phase2CostModelTracker` (node-app) seeds the gov-state/pparams self-contained from the genesis
+      files (the `GenesisStakingReplay.enableSelfContainedRatify` path, V3 base from
+      `conway-genesis.json`'s `plutusV3CostModel` or a `--conway-snapshot` override), folds a
+      `GovernanceTracker.forMonotonicReplay()` across the replay's blocks, and at each Conway boundary
+      the recurring enactment applies any ratified `cost_models` ParameterChange (`Enact`, key 18 →
+      array idx 15) to the served pparams — re-parsed (`SnapshotLoader.protocolParamsFromArray`) into
+      the per-epoch `ProtocolParams` the soak passes to `Phase2Validator.evaluateScripts`.
+      `Phase2GenesisSoak` selects the cost model active at each block's epoch (`paramsForBlock(slot)`);
+      `--conway-snapshot` stays an optional override/fallback. Wired via `GenesisReplayMain --phase2`
+      + the `make genesis-phase2` SHELLEY/ALONZO/CONWAY_GENESIS args. Regression
+      `Regression_from_genesis_phase2_per_epoch_cost_model` (old model pre-boundary, new post-boundary
+      + the source re-parsing an enacted change). Re-run G2 → expect the V3 safe-direction to collapse
+      toward 0. This + Incr 4 are the two levers to a clean (0/0) Conway result.
 - [ ] **Incr 3 — era backfill (V2 Babbage, V1 Alonzo).** Extend the driver across
       the era boundaries: per-era cost-model set (V1 from Alonzo's pparams, V2 from
       Babbage's) and the V1/V2 `ScriptContext` shape. This is expected to **surface
