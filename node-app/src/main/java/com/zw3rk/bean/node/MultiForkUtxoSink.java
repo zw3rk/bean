@@ -134,6 +134,9 @@ public final class MultiForkUtxoSink implements BlockSink {
     forks.apply(mainId, diff, point.slot());
     volatilePoints.addLast(point);
     currentPoint = point;
+    if (snapshotUtxo != null) {
+      snapshotUtxo.setLivePoint(point); // keep the live view's applied point + #75 health current
+    }
     // Settle the prefix that has fallen ≥maxHistory deep on the fold cadence, keeping the volatile
     // chain bounded. Folds only the SELECTED fork's prefix; the follower's all-candidate settle
     // (A3, minCommonSettledSlot) is the path that bounds memory across multiple live forks.
@@ -142,8 +145,12 @@ public final class MultiForkUtxoSink implements BlockSink {
       for (int i = volatilePoints.size() - maxHistory; i > 0; i--) {
         settleUpTo = volatilePoints.removeFirst(); // now ≥ maxHistory deep — settle it
       }
-      forks.foldThrough(settleUpTo.slot());
+      forks.foldThrough(settleUpTo.slot()); // settles the prefix into the shared overlay runs
       settledPoint = settleUpTo;
+      if (snapshotUtxo != null) {
+        // Persist the durable resume point + compact (the runs were just flushed by foldThrough).
+        snapshotUtxo.checkpointResume(settleUpTo, false);
+      }
       sinceFold = 0;
     }
     publish();
@@ -161,6 +168,9 @@ public final class MultiForkUtxoSink implements BlockSink {
       volatilePoints.removeLast();
     }
     currentPoint = point;
+    if (snapshotUtxo != null) {
+      snapshotUtxo.setLivePoint(point);
+    }
     publish();
   }
 
@@ -186,8 +196,31 @@ public final class MultiForkUtxoSink implements BlockSink {
     if (settledPoint != null && settledPoint.slot() > resumePoint.slot()) {
       settledPoint = resumePoint;
     }
+    if (snapshotUtxo != null) {
+      snapshotUtxo.setLivePoint(resumePoint);
+    }
     publish();
     return true;
+  }
+
+  /**
+   * Checkpoint the durable resume point on shutdown (mirrors {@link SnapshotUtxoLsm#persist}): fold
+   * the whole volatile window of the selected fork into the overlay runs, then flush + compact +
+   * checkpoint so the next start resumes from the live tip. The follower (A2/A3) prunes the loser
+   * forks first; only the selected fork is settled here.
+   */
+  public synchronized void persist() {
+    if (currentPoint == null || snapshotUtxo == null) {
+      return;
+    }
+    // settleTo clamps to minCommonSettledSlot, so a still-live loser fork (not yet pruned) is never
+    // corrupted; with only the selected fork live the whole window settles. Flush + checkpoint at
+    // the live tip so the next start resumes from there.
+    forks.settleTo(currentPoint.slot());
+    volatilePoints.clear();
+    settledPoint = currentPoint;
+    snapshotUtxo.checkpointResume(currentPoint, true);
+    publish();
   }
 
   /** The selected fork's current handle (the live view this sink publishes). */

@@ -207,6 +207,7 @@ final class NodeBootstrap {
 
   static BlockSink composeFollowSink(
       LiveUtxo utxo,
+      BlockSink utxoSink,
       GovernanceTracker governance,
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,
@@ -217,7 +218,10 @@ final class NodeBootstrap {
       return null; // persist-only: no stateful sink
     }
     java.util.List<BlockSink> sinks = new java.util.ArrayList<>();
-    sinks.add(utxo);
+    // ADR-0023 L2.3 A1: the UTxO sink slot now holds the MultiForkUtxoSink (which publishes the
+    // selected fork to `utxo` via adoptHandle), not `utxo` itself — so the volatile UTxO window is
+    // driven through the multi-fork ledger. Falls back to `utxo` for the non-SnapshotUtxoLsm paths.
+    sinks.add(utxoSink != null ? utxoSink : utxo);
     // Keep the shared mempool consistent with adopted blocks (drop confirmed/now-invalid txs).
     // Ordered right after the UTxO sink so its revalidate sees this block's spends — without it the
     // mempool accumulates already-on-chain txs and the forge produces invalid (orphaned) blocks.
