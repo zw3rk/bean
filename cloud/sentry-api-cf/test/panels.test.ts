@@ -17,6 +17,7 @@ import {
   forkCountSql,
   forksSql,
   forkTreeSql,
+  mempoolSql,
   networksSql,
   poolsSql,
   propagationRecentSql,
@@ -92,6 +93,21 @@ test("doubleSpendsSql splits fork-contention vs adversarial over tx_double_spend
   assert.match(sql, /FROM sentry\.tx_double_spend/);
   assert.match(sql, /AS fork_contention/);
   assert.match(sql, /AS adversarial/);
+});
+
+test("mempoolSql reads recent tx_id_seen/tx_body_seen from sentry.events, scoped + bounded (#61)", () => {
+  const sql = mempoolSql("preview");
+  assert.match(sql, /FROM sentry\.events/);
+  assert.match(sql, /event_kind IN \('tx_id_seen', 'tx_body_seen'\)/);
+  assert.match(sql, /INTERVAL 30 MINUTE/);
+  assert.match(sql, /AND network = 'preview'/);
+  assert.match(sql, /JSONExtractString\(payload, 'tx_id'\) AS tx_id/);
+  assert.match(sql, /GROUP BY tx_id/);
+  assert.match(sql, /ORDER BY last_seen DESC\s+LIMIT 25/);
+});
+
+test("mempoolSql routes the network through the injection guard", () => {
+  assert.throws(() => mempoolSql("x'; DROP TABLE sentry.events;--"));
 });
 
 test("txValidationSummarySql / txValidationRejectsSql read tx_validation_result FINAL", () => {

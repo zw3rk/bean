@@ -146,6 +146,7 @@
       </section>
       <section class="panel wide"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
+      <section class="panel wide"><h2>known mempool — txs the capture fleet is seeing flow (last 30 min)</h2><table id="mempool"><tbody><tr><td class="l">loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>
         <div id="map">
           <!-- real equirectangular (plate carrée) Natural Earth 110m land; dots overlay with the same
@@ -229,6 +230,15 @@
           ? `<table><tbody>` + tvRejects.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
           : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects — every captured tx a correct node would accept at the tip</div>` : "");
         document.getElementById("txvalidation").innerHTML = sumHtml + rejHtml;
+
+        // known mempool (#61): recent txs the fleet saw announced/fetched — the sentry's live mempool view.
+        const mem = data.mempool || [];
+        if (mem.length) {
+          rows("mempool", ["tx id", "size", "sensors", "body"], mem,
+            (m) => [`<td class="hash">${short(m.tx_id)}</td>`, `<td class="num">${Number(m.have_body) ? num(m.size_bytes) + " B" : "—"}</td>`, `<td class="num">${m.sensors}</td>`, `<td>${Number(m.have_body) ? `<span class="tk">✓ body</span>` : `<span class="l">id only</span>`}</td>`]);
+        } else {
+          document.getElementById("mempool").innerHTML = `<tbody><tr><td class="l">no txs seen flowing in the last 10 min</td></tr></tbody>`;
+        }
         // (The pools "block production" + "capture fleet" tables were removed — low value. `pools` still
         // feeds window.__poolBy above for block-maker names; `sensors` still feeds the world-map dots below.)
 

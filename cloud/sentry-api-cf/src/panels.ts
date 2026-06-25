@@ -211,8 +211,29 @@ export function forkCountSql(net?: string): string {
  * the standalone REST routes (worker.ts). `doubleSpends` stays: the diffusion headline shows the
  * adversarial double-spend count.
  */
+/**
+ * The "known mempool" (#61) — txs the capture fleet saw announced (`tx_id_seen`) or fetched
+ * (`tx_body_seen`) in the last 30 min, one row per tx id (newest first). A tx drops off as it stops
+ * being re-announced (≈ confirmed or expired). This is NOT a node's mempool dump — it's what the
+ * sensors observe flowing on the wire (a sparse sample), which is the sentry's honest live-mempool view.
+ */
+export function mempoolSql(net?: string): string {
+  return `SELECT JSONExtractString(payload, 'tx_id') AS tx_id,
+                 max(observed_at) AS last_seen,
+                 toUInt32(max(JSONExtractUInt(payload, 'tx_size_bytes'))) AS size_bytes,
+                 toUInt16(uniqExact(sensor_id)) AS sensors,
+                 max(event_kind = 'tx_body_seen') AS have_body
+          FROM sentry.events
+          WHERE event_kind IN ('tx_id_seen', 'tx_body_seen')
+            AND observed_at > now() - INTERVAL 30 MINUTE${netClause(net, "AND")}
+            AND JSONExtractString(payload, 'tx_id') != ''
+          GROUP BY tx_id
+          ORDER BY last_seen DESC
+          LIMIT 25`;
+}
+
 export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise<Record<string, unknown>> {
-  const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects, forkCount] =
+  const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects, forkCount, mempool] =
     await Promise.all([
       query(env, networksSql()),
       query(env, diffusionSql(network)),
@@ -223,6 +244,7 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
       query(env, txValidationSummarySql(network)),
       query(env, txValidationRejectsSql(network)),
       query(env, forkCountSql(network)),
+      query(env, mempoolSql(network)),
     ]);
 
   return {
@@ -234,5 +256,6 @@ export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise
     doubleSpends,
     txValidation: { summary: txSummary, rejects: txRejects },
     forkCount, // [{ forks }] — distinct orphaned tips in ~the last day (the hero "forks are rare" stat)
+    mempool, // [{ tx_id, last_seen, size_bytes, sensors, have_body }] — the live "known mempool" (#61)
   };
 }
