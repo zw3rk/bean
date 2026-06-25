@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -27,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.LongFunction;
@@ -151,6 +153,23 @@ public final class RatifyMonitor implements BlockSink {
             base.expiresAfter());
     return GovernanceEnactment.enactForEpoch(
         liveGovState.get(), currentPParams.get(), relation, epoch, live);
+  }
+
+  /**
+   * #31: the actions the candidate RATIFY enacts entering {@code epoch} — the source {@link
+   * LedgerStateTracker} uses (only under the gated recurring enact) to return their deposits at the
+   * boundary. Computed from the same pre-advance {@link #relation} the monitor uses, so the
+   * returned deposits match the enacted set; called by the tracker <em>before</em> this monitor's
+   * {@link #applyBlock} advances {@code relation} for the epoch (the tracker's sink runs first), so
+   * both see the same entering-epoch relation. Best-effort: empty if the candidate computation
+   * throws, so it never stalls the boundary (mirrors {@link #applyBlock}'s monitor-only guard).
+   */
+  public synchronized List<GovActionId> enactedIdsForEpoch(long epoch) {
+    try {
+      return candidateForEpoch(epoch).enactedIds();
+    } catch (RuntimeException e) {
+      return List.of();
+    }
   }
 
   @Override

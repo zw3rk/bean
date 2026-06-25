@@ -421,4 +421,46 @@ final class Regression_158_gov_deposit_refund_sigma {
     s.returnEnactedProposalDeposits(List.of(new Governance.GovActionId(filled(32, 0x0C), 0)));
     assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "unknown action id: nothing returned");
   }
+
+  /**
+   * The enacted return is <b>journaled</b> too — a rollback across the enact boundary undoes it.
+   * This is precisely what makes the {@code LedgerStateTracker} wiring correct: the return runs
+   * inside {@code advanceEpochTo}'s {@code beginBlock}/{@code commitBlock} frame, so a reorg
+   * reverts it. A naive post-commit callback would credit the reward <em>outside</em> the frame
+   * (its {@code recordUndo} a no-op), leaving the deposit returned after a reorg — asymmetric with
+   * the expiry return and a σ corruption across the boundary.
+   */
+  @Test
+  void anEnactedReturnIsReversibleOnRollback() {
+    LedgerState s = scenario();
+    s.enableJournal(10);
+    var id = new Governance.GovActionId(filled(32, 0x0D), 0);
+    s.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of(id, 100L));
+
+    s.beginBlock(new LedgerPoint(101L, filled(32, 0x65)));
+    s.returnEnactedProposalDeposits(List.of(id)); // enacted within this block
+    s.commitBlock();
+    assertEquals(
+        1105L, s.liveDelegatedStake(POOL_A_HEX), "enacted return within the block (5 + 1000)");
+
+    s.rollbackTo(new LedgerPoint(0L, filled(32, 0x00))); // reorg the enact block away
+    assertEquals(
+        105L,
+        s.liveDelegatedStake(POOL_A_HEX),
+        "rollback undoes the enacted return (reward un-credited + action re-tabled)");
+
+    // Re-tabled by the undo ⇒ re-enacting returns it again (not a stale no-op).
+    s.beginBlock(new LedgerPoint(101L, filled(32, 0x65)));
+    s.returnEnactedProposalDeposits(List.of(id));
+    s.commitBlock();
+    assertEquals(
+        1105L,
+        s.liveDelegatedStake(POOL_A_HEX),
+        "re-enacted after rollback returns the deposit again");
+  }
 }

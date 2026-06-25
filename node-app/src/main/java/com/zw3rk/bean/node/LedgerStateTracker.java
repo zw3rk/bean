@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
@@ -27,8 +28,11 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.util.Collection;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.LongFunction;
 
 /**
  * A {@link BlockSink} that keeps the live <b>cert / stake / pool state</b> ({@link LedgerState})
@@ -69,6 +73,13 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   private final long maxSupply;
   private LedgerPoint currentPoint;
 
+  // #31: epoch → the GovActionIds ratified-and-enacted entering that epoch, whose deposits must be
+  // returned to their return accounts (the enact counterpart of the expiry return done in
+  // LedgerState.tickEpoch). Default empty — the shipped monitor-only behaviour; FullNodeMain wires
+  // RatifyMonitor::enactedIdsForEpoch ONLY when the soak-verified recurring enact is enabled
+  // (-Dcardano.bean.ratify.enact), exactly mirroring the enact-pparams sink's gating.
+  private LongFunction<Collection<Governance.GovActionId>> enactedIdsForEpoch = e -> List.of();
+
   /** Start from empty state with no epoch schedule (a fresh chain / unit tests): never ticks. */
   public LedgerStateTracker() {
     this(new LedgerState(), null);
@@ -108,8 +119,19 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
     }
   }
 
-  /** #166 diagnostic: confirm the overlay-gap rebuild seam (tracker SKIP vs APPLY). Off by default. */
+  /**
+   * #166 diagnostic: confirm the overlay-gap rebuild seam (tracker SKIP vs APPLY). Off by default.
+   */
   private static final boolean RESUME_DIAG = Boolean.getBoolean("cardano.bean.tracker.resumediag");
+
+  /**
+   * #31: wire the gated recurring-enact's enacted-id source — {@code epoch →} the actions enacted
+   * entering it, whose deposits {@link #advanceEpochTo} then returns inside the boundary's undo
+   * frame. Left at the empty default (monitor-only) keeps the enacted return a no-op.
+   */
+  synchronized void setEnactedIdsForEpoch(LongFunction<Collection<Governance.GovActionId>> source) {
+    this.enactedIdsForEpoch = source;
+  }
 
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
@@ -214,6 +236,13 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
                   .orElse(null)
               : null;
       ledgerState.tickEpoch(update);
+      // #31: return the deposits of gov actions ENACTED entering this epoch — the ratification
+      // counterpart of tickEpoch's expiry return. Placed here it is inside this block's undo frame
+      // (reorg-reversible — advanceEpochTo runs between beginBlock and commitBlock) AND after the
+      // freeze (so it lands in the next mark, like the expiry return). enactedIdsForEpoch is empty
+      // unless the gated recurring enact is wired, so this is a no-op in the shipped monitor mode.
+      ledgerState.returnEnactedProposalDeposits(
+          enactedIdsForEpoch.apply(ledgerState.currentEpoch()));
     }
   }
 

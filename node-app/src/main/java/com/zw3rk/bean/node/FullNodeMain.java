@@ -1263,6 +1263,17 @@ public final class FullNodeMain {
                         epoch,
                         seed.committeeMinSize()),
                 ratifyEnactSink);
+        if (ratifyEnact) {
+          // #31: under the gated recurring enact, also return the deposits of the actions the
+          // monitor enacts each boundary — credited to each return account's reward balance inside
+          // the boundary's undo frame (LedgerStateTracker.advanceEpochTo, after the freeze). The
+          // expiry counterpart already runs in LedgerState.tickEpoch; this closes the enact path.
+          // Monitor-only leaves the tracker's empty default (a no-op) — the deposit is then
+          // returned
+          // later when the action expires.
+          final RatifyMonitor rm = ratifyMonitor;
+          lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
+        }
         System.err.println(
             ratifyEnact
                 ? "⚖️  recurring-RATIFY ENACT armed (HE-B1, -Dcardano.bean.ratify.enact) — APPLYING"

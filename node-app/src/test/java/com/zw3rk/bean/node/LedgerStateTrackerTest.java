@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
@@ -95,6 +96,33 @@ final class LedgerStateTrackerTest {
         .writeUInt(2)
         .writeUInt(170_000L) // fee
         .toByteArray();
+  }
+
+  /** A testnet stake-key reward account (CIP-19 type 14): 0xE0 ‖ 28 stake bytes. */
+  private static byte[] rewardAccount(int stakeByte) {
+    byte[] a = new byte[29];
+    a[0] = (byte) 0xE0;
+    Arrays.fill(a, 1, 29, (byte) stakeByte);
+    return a;
+  }
+
+  /**
+   * A LedgerState at epoch 0 tracking one proposal deposit returning to key(0x11), expiring far
+   * out.
+   */
+  private static LedgerState withTrackedDeposit(Governance.GovActionId id, long deposit) {
+    LedgerState ls = new LedgerState();
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    ls.seedSnapshots(empty, empty, empty, 0L); // currentEpoch 0
+    // Tabled, expiring at epoch 50 — far past the boundary we cross, so the expiry return cannot
+    // fire here; only the armed ENACT return can credit the deposit at this boundary.
+    ls.seedProposalDeposits(
+        Map.of(
+            id,
+            new Governance.ProposalProcedure(
+                deposit, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
+        Map.of(id, 50L));
+    return ls;
   }
 
   @Test
@@ -179,6 +207,44 @@ final class LedgerStateTrackerTest {
 
     assertEquals(1L, ls.currentEpoch());
     assertEquals(0L, ls.pots().orElseThrow().fees()); // fees consumed by the applied reward update
+  }
+
+  @Test
+  void returnsEnactedGovDepositAtTheBoundaryWhenArmed() {
+    // #31: with the gated enact source armed (FullNodeMain wires RatifyMonitor::enactedIdsForEpoch
+    // only under -Dcardano.bean.ratify.enact), crossing an epoch boundary returns each enacted
+    // action's deposit to its return account's reward balance — inside advanceEpochTo, after the
+    // freeze, within the block frame (the enact counterpart of tickEpoch's expiry return).
+    var id = new Governance.GovActionId(filled(32, 0x01), 0);
+    long deposit = 100_000_000_000L;
+    LedgerState ls = withTrackedDeposit(id, deposit);
+    LedgerStateTracker t = new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"));
+    t.setEnactedIdsForEpoch(epoch -> List.of(id)); // stand-in for RatifyMonitor::enactedIdsForEpoch
+
+    t.advanceEpochTo(86_400L); // cross into epoch 1
+
+    assertEquals(1L, ls.currentEpoch());
+    assertEquals(
+        deposit,
+        ls.rewardBalanceOf(Credential.keyHash(filled(28, 0x11))),
+        "the enacted action's deposit is returned to its return account at the boundary");
+  }
+
+  @Test
+  void doesNotReturnEnactedDepositWhenSourceUnarmed() {
+    // The shipped monitor-only default: no enacted-id source ⇒ advanceEpochTo returns nothing (the
+    // deposit waits for its expiry boundary, epoch 50). Negative companion to the armed test — the
+    // wiring must be inert unless the gated enact explicitly arms it.
+    var id = new Governance.GovActionId(filled(32, 0x01), 0);
+    LedgerState ls = withTrackedDeposit(id, 100_000_000_000L);
+    LedgerStateTracker t = new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"));
+
+    t.advanceEpochTo(86_400L); // cross into epoch 1 — no enact source armed
+
+    assertEquals(
+        0L,
+        ls.rewardBalanceOf(Credential.keyHash(filled(28, 0x11))),
+        "unarmed (monitor-only default): the deposit is NOT returned at this boundary");
   }
 
   @Test
