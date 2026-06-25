@@ -19,14 +19,18 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /** Tier-2 ledger projection: pools, delegations, DReps, governance + rollback (rules 4/8). */
@@ -36,6 +40,7 @@ final class LedgerProjectionTest {
   private final byte[] vrf = Fixtures.hash32(0x0C);
   private final Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
   private final Credential staker = Credential.keyHash(Fixtures.hash28(0x0E));
+  private final String poolHex = HexFormat.of().formatHex(poolId);
 
   private LedgerProjection withRegistrations() {
     LedgerProjection p = new LedgerProjection();
@@ -51,6 +56,67 @@ final class LedgerProjectionTest {
                             new Cert.PoolRegister(poolId, vrf),
                             new Cert.RegDRep(drep, 500L),
                             new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId))))))));
+    return p;
+  }
+
+  private LedgerProjection withFullState() {
+    Cert.PoolRegister.MetadataRef poolMeta =
+        new Cert.PoolRegister.MetadataRef("https://pool.example/meta.json", Fixtures.hash32(0x0F));
+    Cert.PoolRegister poolRegistration =
+        new Cert.PoolRegister(
+            poolId,
+            vrf,
+            poolMeta,
+            1_000_000L,
+            340L,
+            0.03,
+            Fixtures.bytes(29, 0x44),
+            List.of(Fixtures.hash28(0x77)),
+            List.of("relay.example"));
+
+    Cert.Anchor drepAnchor = new Cert.Anchor("https://drep.example/meta.json", Fixtures.hash32(0x21));
+    Cert.Anchor proposalAnchor =
+        new Cert.Anchor("https://prop.example/rationale", Fixtures.hash32(0x22));
+    Cert.Anchor constitutionAnchor =
+        new Cert.Anchor("https://const.example/doc", Fixtures.hash32(0x23));
+    Cert.Anchor voteAnchor = new Cert.Anchor("https://vote.example/why", Fixtures.hash32(0x24));
+    Governance.GovAction.NewConstitution constitution =
+        new Governance.GovAction.NewConstitution(
+            Optional.empty(), Optional.empty(), Optional.of(constitutionAnchor));
+    Governance.ProposalProcedure proposal =
+        new Governance.ProposalProcedure(
+            1_000_000L,
+            Fixtures.bytes(29, 0xE0),
+            new Governance.GovAction.InfoAction(),
+            Optional.of(proposalAnchor));
+    Governance.ProposalProcedure constitutionProposal =
+        new Governance.ProposalProcedure(
+            2_000_000L, Fixtures.bytes(29, 0xE1), constitution, Optional.empty());
+    Governance.Voter voter =
+        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
+    Transaction govTx =
+        Fixtures.txGov(
+            0x30,
+            new Governance.TxGovernance(
+                List.of(proposal, constitutionProposal),
+                Map.of(voter, Map.of(actionId, Governance.Vote.YES)),
+                Map.of(voter, Map.of(actionId, voteAnchor))));
+
+    LedgerProjection p = new LedgerProjection();
+    p.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(
+                        0x10,
+                        List.of(
+                            poolRegistration,
+                            new Cert.RegDRep(drep, 500L, Optional.of(drepAnchor)),
+                            new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId))))),
+                Fixtures.btx(govTx))));
     return p;
   }
 
@@ -152,6 +218,75 @@ final class LedgerProjectionTest {
             List.of(Fixtures.btx(Fixtures.txCerts(0x30, List.of(new Cert.RegDRep(drep, 500L)))))));
     assertEquals(6_000, p.tip().orElseThrow().slot());
     assertEquals(1, p.poolAnchors().size(), "the seeded pool anchor survives a follow-on apply");
+  }
+
+  @Test
+  void snapshotRoundTripsAllProjectedState() {
+    LedgerProjection p = withFullState();
+
+    LedgerProjection restored = new LedgerProjection();
+    restored.restore(p.snapshot());
+
+    assertEquals(p.tip(), restored.tip());
+    assertEquals(1, restored.registeredPoolCount());
+    assertArrayEquals(vrf, restored.poolVrf(poolId).orElseThrow());
+    assertEquals("https://pool.example/meta.json", restored.poolMetadata(poolId).orElseThrow().url());
+    assertEquals(1_000_000L, restored.poolParams().get(poolHex).pledge());
+    assertArrayEquals(poolId, restored.delegationOf(staker).orElseThrow());
+    assertEquals(1, restored.delegations().size());
+    assertTrue(restored.isRegisteredDRep(drep));
+    assertEquals(1, restored.dreps().size());
+    assertEquals("https://drep.example/meta.json", restored.drepAnchors().get(drep).url());
+    assertEquals(2, restored.proposalAnchors().size() + restored.constitutionAnchors().size());
+    assertEquals(1, restored.voteAnchors().size());
+    assertEquals(2, restored.tabledProposalCount());
+
+    Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
+    Governance.Voter voter =
+        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    assertEquals(Governance.Vote.YES, restored.governance().votesFor(actionId).get(voter));
+    assertEquals(1, restored.governance().votes().size());
+  }
+
+  @Test
+  void restoredSnapshotStartsWithEmptyRollbackJournal() {
+    LedgerProjection p = withFullState();
+    IndexPoint baseline = p.tip().orElseThrow();
+
+    LedgerProjection restored = new LedgerProjection();
+    restored.restore(p.snapshot());
+    restored.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.UnRegDRep(drep, 500L)))))));
+
+    restored.rollbackTo(baseline);
+    assertTrue(restored.isRegisteredDRep(drep));
+    assertThrows(
+        IllegalArgumentException.class, () -> restored.rollbackTo(Fixtures.point(50, 0x50)));
+    assertTrue(restored.isRegisteredDRep(drep));
+  }
+
+  @Test
+  void snapshotAndBulkGettersDefensivelyCopyByteArrays() {
+    LedgerProjection p = withFullState();
+    LedgerProjection.Snapshot snapshot = p.snapshot();
+
+    snapshot.pools().get(poolHex)[0] ^= 0x7F;
+    p.poolVrfs().get(poolHex)[1] ^= 0x7F;
+    p.delegations().get(staker)[0] ^= 0x7F;
+    p.dreps().iterator().next().hash()[0] ^= 0x7F;
+
+    LedgerProjection.PoolParams params = p.poolParams().get(poolHex);
+    params.rewardAccount()[0] ^= 0x7F;
+    params.owners().get(0)[0] ^= 0x7F;
+
+    assertArrayEquals(vrf, p.poolVrf(poolId).orElseThrow());
+    assertArrayEquals(poolId, p.delegationOf(staker).orElseThrow());
+    assertTrue(p.isRegisteredDRep(drep));
+    assertArrayEquals(Fixtures.bytes(29, 0x44), p.poolParams().get(poolHex).rewardAccount());
+    assertArrayEquals(Fixtures.hash28(0x77), p.poolParams().get(poolHex).owners().get(0));
   }
 
   @Test

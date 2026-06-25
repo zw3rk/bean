@@ -115,4 +115,23 @@ final class LedgerProjectionPoolParamsTest {
         p.poolParams().get(idHex).retiredEpoch().isEmpty(),
         "a later re-registration cancels the scheduled retirement");
   }
+
+  @Test
+  void snapshotPreservesRetiredPoolParams() {
+    LedgerProjection p = registered();
+    p.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(
+                Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
+
+    LedgerProjection restored = new LedgerProjection();
+    restored.restore(p.snapshot());
+
+    assertEquals(0, restored.registeredPoolCount());
+    assertTrue(restored.poolMetadata(poolId).isEmpty(), "retirement clears active metadata");
+    assertEquals(Optional.of(300L), restored.poolParams().get(idHex).retiredEpoch());
+    assertEquals(1_000_000L, restored.poolParams().get(idHex).pledge());
+  }
 }

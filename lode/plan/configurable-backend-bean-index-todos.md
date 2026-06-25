@@ -15,6 +15,7 @@ Detailed remaining-work plan:
 - [x] Refactor `bean-index` around a shared runtime with backend selection.
 - [x] Finish `HandleIndex` settled snapshot export/import tests and verification.
 - [x] Finish DEX tracker settled snapshot export/import tests and verification.
+- [x] Finish `LedgerProjection` settled snapshot export/import tests and verification.
 
 ## Core Runtime
 
@@ -36,7 +37,7 @@ Detailed remaining-work plan:
 ## Workstream 1: LSM Projection Snapshot Persistence
 
 - [x] Define `ProjectionSnapshot` metadata with `name`, `version`, `tip`, `contentHash`, and `path`.
-- [ ] Model projection snapshots as settled baselines with empty restored undo logs.
+- [x] Model projection snapshots as settled baselines with empty restored undo logs.
 - [x] Choose the projection manifest format: Java properties with deterministic relative paths and SHA-256 entries.
 - [ ] Choose the projection state file format: deterministic CBOR if practical, otherwise stable project-local JSON.
 - [ ] Include projection format version inside each projection file.
@@ -48,10 +49,10 @@ Detailed remaining-work plan:
 - [x] Add `DexTradeTracker` export API for volume, trades, OHLC state, and rollback baseline.
 - [x] Add `DexTradeTracker` import API for volume, trades, OHLC state, and rollback baseline.
 - [x] Include `DexTradeTracker.prevPool` in export/import so first post-restore swaps are not missed.
-- [ ] Add `LedgerProjection` export API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
-- [ ] Add `LedgerProjection` import API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
-- [ ] Add missing `LedgerProjection` bulk getters needed for active pool VRFs, delegations, and DRep registrations.
-- [ ] Add a `GovState` export path for tabled proposals and votes.
+- [x] Add `LedgerProjection` export API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
+- [x] Add `LedgerProjection` import API for pool params, metadata anchors, DRep anchors, governance anchors, and tip.
+- [x] Add missing `LedgerProjection` bulk getters needed for active pool VRFs, delegations, and DRep registrations.
+- [x] Add a `GovState` export path for tabled proposals and votes.
 - [ ] Add projection snapshot writer under `<lsm-dir>/projections/`.
 - [ ] Add projection snapshot reader under `<lsm-dir>/projections/`.
 - [x] Extend `LsmBackendFactory.writeManifest` to list projection names, versions, hashes, and tips.

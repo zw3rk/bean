@@ -23,10 +23,14 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -49,6 +53,34 @@ import java.util.Set;
 public final class LedgerProjection {
 
   private static final HexFormat HEX = HexFormat.of();
+
+  /** Settled export state. Rollback undo entries are intentionally not part of the snapshot. */
+  public record Snapshot(
+      IndexPoint tip,
+      Map<String, byte[]> pools,
+      Map<String, Cert.PoolRegister.MetadataRef> poolMetadata,
+      Map<String, PoolParams> poolParams,
+      Map<Credential, byte[]> delegations,
+      Set<Credential> dreps,
+      Map<Credential, Cert.Anchor> drepAnchors,
+      Map<String, Cert.Anchor> proposalAnchors,
+      Map<String, Cert.Anchor> constitutionAnchors,
+      Map<String, Cert.Anchor> voteAnchors,
+      GovState gov) {
+    public Snapshot {
+      pools = copyByteMap(Objects.requireNonNull(pools, "pools"));
+      poolMetadata = copyMetadataMap(Objects.requireNonNull(poolMetadata, "poolMetadata"));
+      poolParams = copyPoolParamsMap(Objects.requireNonNull(poolParams, "poolParams"));
+      delegations = copyCredentialByteMap(Objects.requireNonNull(delegations, "delegations"));
+      dreps = copyCredentialSet(Objects.requireNonNull(dreps, "dreps"));
+      drepAnchors = copyCredentialAnchorMap(Objects.requireNonNull(drepAnchors, "drepAnchors"));
+      proposalAnchors = copyAnchorMap(Objects.requireNonNull(proposalAnchors, "proposalAnchors"));
+      constitutionAnchors =
+          copyAnchorMap(Objects.requireNonNull(constitutionAnchors, "constitutionAnchors"));
+      voteAnchors = copyAnchorMap(Objects.requireNonNull(voteAnchors, "voteAnchors"));
+      gov = copyGovState(Objects.requireNonNull(gov, "gov"));
+    }
+  }
 
   private final Map<String, byte[]> pools = new HashMap<>(); // hex poolId -> vrf key hash
   private final Map<String, Cert.PoolRegister.MetadataRef> poolMetadata =
@@ -97,7 +129,10 @@ public final class LedgerProjection {
       Optional<Long> retiredEpoch) {
     public PoolParams {
       rewardAccount = rewardAccount == null ? new byte[0] : rewardAccount.clone();
-      owners = owners == null ? List.of() : List.copyOf(owners);
+      owners =
+          owners == null
+              ? List.of()
+              : owners.stream().map(byte[]::clone).toList();
       relays = relays == null ? List.of() : List.copyOf(relays);
       retiredEpoch = retiredEpoch == null ? Optional.empty() : retiredEpoch;
     }
@@ -106,6 +141,12 @@ public final class LedgerProjection {
     @Override
     public byte[] rewardAccount() {
       return rewardAccount.clone();
+    }
+
+    /** The pool owner key hashes. <b>Returns cloned byte arrays.</b> */
+    @Override
+    public List<byte[]> owners() {
+      return owners.stream().map(byte[]::clone).toList();
     }
 
     /** A copy marked retired at {@code epoch}; a subsequent re-registration clears it. */
@@ -315,6 +356,61 @@ public final class LedgerProjection {
     return Optional.ofNullable(tip);
   }
 
+  /**
+   * Export a settled baseline snapshot. The undo log is deliberately excluded; live rollback
+   * history starts fresh after {@link #restore(Snapshot)}.
+   */
+  public Snapshot snapshot() {
+    return new Snapshot(
+        tip,
+        pools,
+        poolMetadata,
+        poolParams,
+        delegations,
+        dreps,
+        drepAnchors,
+        proposalAnchors,
+        constitutionAnchors,
+        voteAnchors,
+        gov);
+  }
+
+  /** Restore a settled baseline snapshot and clear the live rollback journal. */
+  public void restore(Snapshot snapshot) {
+    Objects.requireNonNull(snapshot, "snapshot");
+    pools.clear();
+    snapshot.pools().forEach((poolId, vrf) -> pools.put(poolId, vrf.clone()));
+    poolMetadata.clear();
+    snapshot.poolMetadata().forEach((poolId, ref) -> poolMetadata.put(poolId, copyMetadata(ref)));
+    poolParams.clear();
+    snapshot
+        .poolParams()
+        .forEach((poolId, params) -> poolParams.put(poolId, copyPoolParams(params)));
+    delegations.clear();
+    snapshot
+        .delegations()
+        .forEach((stake, poolId) -> delegations.put(copyCredential(stake), poolId.clone()));
+    dreps.clear();
+    snapshot.dreps().forEach(drep -> dreps.add(copyCredential(drep)));
+    drepAnchors.clear();
+    snapshot
+        .drepAnchors()
+        .forEach((drep, anchor) -> drepAnchors.put(copyCredential(drep), copyAnchor(anchor)));
+    proposalAnchors.clear();
+    snapshot
+        .proposalAnchors()
+        .forEach((id, anchor) -> proposalAnchors.put(id, copyAnchor(anchor)));
+    constitutionAnchors.clear();
+    snapshot
+        .constitutionAnchors()
+        .forEach((id, anchor) -> constitutionAnchors.put(id, copyAnchor(anchor)));
+    voteAnchors.clear();
+    snapshot.voteAnchors().forEach((id, anchor) -> voteAnchors.put(id, copyAnchor(anchor)));
+    gov = copyGovState(snapshot.gov());
+    undoLog.clear();
+    tip = snapshot.tip();
+  }
+
   public int registeredPoolCount() {
     return pools.size();
   }
@@ -327,6 +423,11 @@ public final class LedgerProjection {
   public Optional<byte[]> poolVrf(byte[] poolId) {
     byte[] vrf = pools.get(HEX.formatHex(poolId));
     return vrf == null ? Optional.empty() : Optional.of(vrf.clone());
+  }
+
+  /** All currently registered pools' VRF key hashes, keyed by hex pool id. Returns cloned values. */
+  public Map<String, byte[]> poolVrfs() {
+    return copyByteMap(pools);
   }
 
   /**
@@ -346,7 +447,7 @@ public final class LedgerProjection {
    * them — see lode/plan/bean-sentry-enrichment-design.md §E.)
    */
   public Map<String, Cert.PoolRegister.MetadataRef> poolAnchors() {
-    return Map.copyOf(poolMetadata);
+    return copyMetadataMap(poolMetadata);
   }
 
   /**
@@ -356,7 +457,7 @@ public final class LedgerProjection {
    * snapshot.
    */
   public Map<String, PoolParams> poolParams() {
-    return Map.copyOf(poolParams);
+    return copyPoolParamsMap(poolParams);
   }
 
   /**
@@ -365,22 +466,22 @@ public final class LedgerProjection {
    * snapshot.
    */
   public Map<Credential, Cert.Anchor> drepAnchors() {
-    return Map.copyOf(drepAnchors);
+    return copyCredentialAnchorMap(drepAnchors);
   }
 
   /** Governance proposal-rationale anchors, keyed by {@code txIdHex#index}. Unmodifiable. */
   public Map<String, Cert.Anchor> proposalAnchors() {
-    return Map.copyOf(proposalAnchors);
+    return copyAnchorMap(proposalAnchors);
   }
 
   /** New-constitution document anchors, keyed by the proposing {@code txIdHex#index}. */
   public Map<String, Cert.Anchor> constitutionAnchors() {
-    return Map.copyOf(constitutionAnchors);
+    return copyAnchorMap(constitutionAnchors);
   }
 
   /** Vote-rationale anchors, keyed by {@code voterHex@txIdHex#index}. Unmodifiable. */
   public Map<String, Cert.Anchor> voteAnchors() {
-    return Map.copyOf(voteAnchors);
+    return copyAnchorMap(voteAnchors);
   }
 
   /** The pool a stake credential currently delegates to, if any. Returns a copy. */
@@ -389,12 +490,22 @@ public final class LedgerProjection {
     return poolId == null ? Optional.empty() : Optional.of(poolId.clone());
   }
 
+  /** All stake-pool delegations. Returns copied credentials and cloned pool ids. */
+  public Map<Credential, byte[]> delegations() {
+    return copyCredentialByteMap(delegations);
+  }
+
   public int delegatorCount() {
     return delegations.size();
   }
 
   public boolean isRegisteredDRep(Credential drep) {
     return dreps.contains(drep);
+  }
+
+  /** All registered DRep credentials. Returns copied credentials. */
+  public Set<Credential> dreps() {
+    return copyCredentialSet(dreps);
   }
 
   public int drepCount() {
@@ -408,6 +519,174 @@ public final class LedgerProjection {
 
   public int tabledProposalCount() {
     return gov.tabledCount();
+  }
+
+  private static Map<String, byte[]> copyByteMap(Map<String, byte[]> input) {
+    Map<String, byte[]> copy = new LinkedHashMap<>();
+    input.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey())
+        .forEach(e -> copy.put(e.getKey(), e.getValue().clone()));
+    return Collections.unmodifiableMap(copy);
+  }
+
+  private static Map<String, Cert.PoolRegister.MetadataRef> copyMetadataMap(
+      Map<String, Cert.PoolRegister.MetadataRef> input) {
+    Map<String, Cert.PoolRegister.MetadataRef> copy = new LinkedHashMap<>();
+    input.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey())
+        .forEach(e -> copy.put(e.getKey(), copyMetadata(e.getValue())));
+    return Collections.unmodifiableMap(copy);
+  }
+
+  private static Map<String, PoolParams> copyPoolParamsMap(Map<String, PoolParams> input) {
+    Map<String, PoolParams> copy = new LinkedHashMap<>();
+    input.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey())
+        .forEach(e -> copy.put(e.getKey(), copyPoolParams(e.getValue())));
+    return Collections.unmodifiableMap(copy);
+  }
+
+  private static Map<Credential, byte[]> copyCredentialByteMap(Map<Credential, byte[]> input) {
+    Map<Credential, byte[]> copy = new LinkedHashMap<>();
+    input.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey((a, b) -> a.toString().compareTo(b.toString())))
+        .forEach(e -> copy.put(copyCredential(e.getKey()), e.getValue().clone()));
+    return Collections.unmodifiableMap(copy);
+  }
+
+  private static Set<Credential> copyCredentialSet(Set<Credential> input) {
+    Set<Credential> copy = new LinkedHashSet<>();
+    input.stream()
+        .sorted((a, b) -> a.toString().compareTo(b.toString()))
+        .forEach(c -> copy.add(copyCredential(c)));
+    return Collections.unmodifiableSet(copy);
+  }
+
+  private static Map<Credential, Cert.Anchor> copyCredentialAnchorMap(
+      Map<Credential, Cert.Anchor> input) {
+    Map<Credential, Cert.Anchor> copy = new LinkedHashMap<>();
+    input.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey((a, b) -> a.toString().compareTo(b.toString())))
+        .forEach(e -> copy.put(copyCredential(e.getKey()), copyAnchor(e.getValue())));
+    return Collections.unmodifiableMap(copy);
+  }
+
+  private static Map<String, Cert.Anchor> copyAnchorMap(Map<String, Cert.Anchor> input) {
+    Map<String, Cert.Anchor> copy = new LinkedHashMap<>();
+    input.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey())
+        .forEach(e -> copy.put(e.getKey(), copyAnchor(e.getValue())));
+    return Collections.unmodifiableMap(copy);
+  }
+
+  private static Cert.PoolRegister.MetadataRef copyMetadata(
+      Cert.PoolRegister.MetadataRef metadata) {
+    return new Cert.PoolRegister.MetadataRef(metadata.url(), metadata.hash());
+  }
+
+  private static Cert.Anchor copyAnchor(Cert.Anchor anchor) {
+    return new Cert.Anchor(anchor.url(), anchor.hash());
+  }
+
+  private static PoolParams copyPoolParams(PoolParams params) {
+    return new PoolParams(
+        params.pledge(),
+        params.cost(),
+        params.margin(),
+        params.rewardAccount(),
+        params.owners(),
+        params.relays(),
+        params.retiredEpoch());
+  }
+
+  private static Credential copyCredential(Credential credential) {
+    return new Credential(credential.isScript(), credential.hash());
+  }
+
+  private static GovState copyGovState(GovState state) {
+    Map<Governance.GovActionId, Governance.ProposalProcedure> tabled = new LinkedHashMap<>();
+    state.tabledProposals().entrySet().stream()
+        .sorted(Map.Entry.comparingByKey(LedgerProjection::compareGovActionId))
+        .forEach(e -> tabled.put(copyGovActionId(e.getKey()), copyProposal(e.getValue())));
+
+    Map<Governance.GovActionId, Map<Governance.Voter, Governance.Vote>> votes =
+        new LinkedHashMap<>();
+    state.votes().entrySet().stream()
+        .sorted(Map.Entry.comparingByKey(LedgerProjection::compareGovActionId))
+        .forEach(
+            e -> {
+              Map<Governance.Voter, Governance.Vote> perVoter = new LinkedHashMap<>();
+              e.getValue().entrySet().stream()
+                  .sorted(Map.Entry.comparingByKey(LedgerProjection::compareVoter))
+                  .forEach(v -> perVoter.put(copyVoter(v.getKey()), v.getValue()));
+              votes.put(copyGovActionId(e.getKey()), perVoter);
+            });
+    return GovState.seeded(tabled, votes);
+  }
+
+  private static Governance.ProposalProcedure copyProposal(Governance.ProposalProcedure proposal) {
+    return new Governance.ProposalProcedure(
+        proposal.deposit(),
+        proposal.rewardAccount(),
+        copyGovAction(proposal.action()),
+        proposal.anchor().map(LedgerProjection::copyAnchor));
+  }
+
+  private static Governance.GovAction copyGovAction(Governance.GovAction action) {
+    return switch (action) {
+      case Governance.GovAction.ParameterChange a ->
+          new Governance.GovAction.ParameterChange(
+              a.prevActionId().map(LedgerProjection::copyGovActionId),
+              a.protocolParamUpdate(),
+              a.guardrailScriptHash().map(byte[]::clone));
+      case Governance.GovAction.HardForkInitiation a ->
+          new Governance.GovAction.HardForkInitiation(
+              a.prevActionId().map(LedgerProjection::copyGovActionId), a.protocolVersion());
+      case Governance.GovAction.TreasuryWithdrawals a ->
+          new Governance.GovAction.TreasuryWithdrawals(
+              a.rewardAccounts().stream().map(byte[]::clone).toList(),
+              new ArrayList<>(a.coins()),
+              a.totalWithdrawal(),
+              a.guardrailScriptHash().map(byte[]::clone));
+      case Governance.GovAction.NoConfidence a ->
+          new Governance.GovAction.NoConfidence(
+              a.prevActionId().map(LedgerProjection::copyGovActionId));
+      case Governance.GovAction.UpdateCommittee a ->
+          new Governance.GovAction.UpdateCommittee(
+              a.prevActionId().map(LedgerProjection::copyGovActionId),
+              a.removed().stream().map(LedgerProjection::copyCredential).toList(),
+              a.added().stream()
+                  .map(
+                      m ->
+                          new Governance.CommitteeMember(
+                              copyCredential(m.coldCredential()), m.epoch()))
+                  .toList(),
+              a.quorum());
+      case Governance.GovAction.NewConstitution a ->
+          new Governance.GovAction.NewConstitution(
+              a.prevActionId().map(LedgerProjection::copyGovActionId),
+              a.scriptHash().map(byte[]::clone),
+              a.anchor().map(LedgerProjection::copyAnchor));
+      case Governance.GovAction.InfoAction ignored -> new Governance.GovAction.InfoAction();
+    };
+  }
+
+  private static Governance.GovActionId copyGovActionId(Governance.GovActionId id) {
+    return new Governance.GovActionId(id.txId(), id.index());
+  }
+
+  private static Governance.Voter copyVoter(Governance.Voter voter) {
+    return new Governance.Voter(voter.role(), voter.hash());
+  }
+
+  private static int compareGovActionId(Governance.GovActionId a, Governance.GovActionId b) {
+    int tx = HEX.formatHex(a.txId()).compareTo(HEX.formatHex(b.txId()));
+    return tx != 0 ? tx : Integer.compare(a.index(), b.index());
+  }
+
+  private static int compareVoter(Governance.Voter a, Governance.Voter b) {
+    int role = a.role().compareTo(b.role());
+    return role != 0 ? role : HEX.formatHex(a.hash()).compareTo(HEX.formatHex(b.hash()));
   }
 
   private static <K> void restore(Map<K, byte[]> map, K key, byte[] prev) {

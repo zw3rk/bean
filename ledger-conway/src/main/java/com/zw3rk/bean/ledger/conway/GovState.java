@@ -255,6 +255,13 @@ public final class GovState {
     return ids;
   }
 
+  /** All accumulated votes, keyed by gov-action id then voter. */
+  public Map<GovActionId, Map<Voter, Vote>> votes() {
+    Map<GovActionId, Map<Voter, Vote>> copy = new LinkedHashMap<>();
+    votes.forEach((id, perVoter) -> copy.put(id, Collections.unmodifiableMap(perVoter)));
+    return Collections.unmodifiableMap(copy);
+  }
+
   /** Number of tabled proposals. */
   public int tabledCount() {
     return tabled.size();
