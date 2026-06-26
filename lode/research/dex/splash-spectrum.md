@@ -39,6 +39,18 @@ variants, order validators, and beacon policy all need classification. Stable, w
 multi-asset pools do not fit two reserves, one fee, or simple reserve-delta swaps without a model
 extension or a scoped exclusion.
 
+## Scope decision
+
+Treat **Spectrum legacy CFMM** and **current Splash** as separate version families. The initial
+implementation candidate is Spectrum legacy CFMM only, after deployed pool/order identifiers and live
+fixtures are captured, because it may fit the current two-reserve `PoolState` and reserve-delta
+`dex_swap` model.
+
+Current Splash support remains out of initial decoder scope until live contract-family boundaries are
+confirmed. Stable, weighted/balance, multi-asset, royalty/fee-switch, grid/auction, and other
+non-CFMM families require either a new pool/trade model or an explicit per-family exclusion before any
+public `/v1/dex/coverage` claim.
+
 ## Identifiers still to capture
 
 - Deployed Spectrum pool, proxy/order, and LP/pool NFT policies.

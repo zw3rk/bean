@@ -188,7 +188,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
   record the result under [`splash-spectrum.md`](../research/dex/splash-spectrum.md). Initial source
   trail and model gaps are recorded; deployed family/version confirmation remains open.
-- [ ] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
+- [x] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
 - [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
@@ -221,6 +221,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   payment credentials, the legacy order-book datum/redeemer semantics, AMM constant-product pool and
   batch-order datum shapes, and the implementation boundary: AMM pool rows first, legacy order-book
   trades as a separate schema/API family after fixtures and model work.
+- [x] 2026-06-27 Splash/Spectrum version-family split:
+  `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
+  and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder
+  candidate; Splash stable/weighted/balance/multi-asset and other non-CFMM families remain excluded
+  until a new model or explicit per-family scope is designed.
 - [x] 2026-06-27 SundaeSwap V3 pool-state decoder:
   `nix develop -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
