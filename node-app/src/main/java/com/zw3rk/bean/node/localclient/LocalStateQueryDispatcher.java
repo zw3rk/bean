@@ -98,9 +98,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /**
    * {@code QueryIfCurrent}: {@code [2, eraIndex, innerEraQuery]} — an era-specific (Conway) query.
    * The inner Shelley query is {@code [2, 6, addrs]} GetUTxOByAddress / {@code [2, 15, txins]}
-   * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1, 3]}
-   * GetCurrentPParams. Results carry the current-era success envelope {@code [1, result]}
-   * (encodeEitherMismatch Right with the HardFork enabled).
+   * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1, 16]}
+   * GetStakePools / {@code [1, 3]} GetCurrentPParams. Results carry the current-era success envelope
+   * {@code [1, result]} (encodeEitherMismatch Right with the HardFork enabled). Conway era (index 6)
+   * only — non-Conway is rejected (a clear failure, not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
@@ -123,6 +124,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // stake certs/withdrawals, to learn whether the stake credentials are already registered
           // (so it can size the key deposit). The result is [delegations, rewardAccounts].
           case 10 -> delegationsAndRewardsOrEmpty(state.delegationsAndRewardsCbor(arg));
+          // GetStakePools (no arg) — `query stake-pools`. Result is set<bytes28> (pool key hashes).
+          case 16 -> stakePoolsOrEmpty(state.stakePoolsCbor());
           default ->
               throw new UnsupportedOperationException(
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
@@ -148,6 +151,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return dr != null
         ? dr
         : new CborWriter().writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0).toByteArray();
+  }
+
+  /**
+   * {@code GetStakePools} result = {@code set<bytes28>} (registered pool key hashes). A node that
+   * does not track the pool state (unsynced, or no ledger) answers an <b>empty set</b> — correct
+   * for a node with no registered pools yet.
+   */
+  private static byte[] stakePoolsOrEmpty(byte[] pools) {
+    return pools != null ? pools : new CborWriter().writeArrayHeader(0).toByteArray();
   }
 
   /** The synced node's real protocol parameters, else the built-in deployed-Conway default. */

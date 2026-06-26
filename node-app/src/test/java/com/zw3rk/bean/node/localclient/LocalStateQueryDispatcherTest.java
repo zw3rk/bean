@@ -185,4 +185,43 @@ final class LocalStateQueryDispatcherTest {
     // deposit).
     assertArrayEquals(hex("81 82 a0 a0"), preview.answer(hex("82 00 82 00 82 06 82 0a 80")));
   }
+
+  // ----- I1: GetStakePools (tag 16) -----
+
+  /** A 28-byte hash whose bytes are all {@code b}. */
+  private static byte[] h28(int b) {
+    byte[] out = new byte[28];
+    java.util.Arrays.fill(out, (byte) b);
+    return out;
+  }
+
+  @Test
+  void stakePoolsEmptyForUnsyncedNode() {
+    // BlockQuery[0] → QueryIfCurrent[0] → encodeNS era 6 → GetStakePools [1,16] (no arg).
+    // Unsynced state (GENESIS) → empty set, wrapped in the current-era envelope → 81 80.
+    assertArrayEquals(hex("81 80"), preview.answer(hex("82 00 82 00 82 06 81 10")));
+  }
+
+  @Test
+  void stakePoolsReturnsRegisteredPoolSet() {
+    // A query-state that reports two registered pools; the dispatcher must wrap the sorted set in
+    // the current-era envelope. The set is StakingQueryCodec-encoded (sorted, no 258 tag).
+    java.util.Set<byte[]> pools = new java.util.LinkedHashSet<>();
+    pools.add(h28(0x02));
+    pools.add(h28(0x01));
+    byte[] encodedSet = StakingQueryCodec.encodePoolKeyHashSet(pools);
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] stakePoolsCbor() {
+            return encodedSet;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    String b1 = "581c" + "01".repeat(28);
+    String b2 = "581c" + "02".repeat(28);
+    // [1, [b1, b2]] = 81 82 …
+    assertArrayEquals(hex("81 82" + b1 + b2), d.answer(hex("82 00 82 00 82 06 81 10")));
+  }
+
 }
