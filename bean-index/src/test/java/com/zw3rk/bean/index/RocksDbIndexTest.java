@@ -209,7 +209,7 @@ final class RocksDbIndexTest {
             List.of(),
             List.of(),
             List.of(),
-            List.of(new Redeemer(Redeemer.Tag.SPEND, 0, REDEEMER, new byte[] {0x00}, 0L, 0L)));
+            List.of(new Redeemer(Redeemer.Tag.SPEND, 0, new byte[0], REDEEMER, 0L, 0L)));
     Transaction spendAndMint =
         Fixtures.txMint(
             0x20,

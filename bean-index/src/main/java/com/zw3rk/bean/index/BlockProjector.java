@@ -156,12 +156,23 @@ public final class BlockProjector {
     for (WitnessSet.Redeemer r : wits.redeemers()) {
       if (r.tag() == WitnessSet.Redeemer.Tag.SPEND
           && r.index() >= 0
-          && r.index() < inputCount
-          && r.datum() != null) {
-        byInput.put(r.index(), r.datum());
+          && r.index() < inputCount) {
+        byte[] redeemer = redeemerPayload(r);
+        if (redeemer != null) {
+          byInput.put(r.index(), redeemer);
+        }
       }
     }
     return byInput;
+  }
+
+  private static byte[] redeemerPayload(WitnessSet.Redeemer r) {
+    byte[] redeemer = r.redeemerCbor();
+    if (redeemer != null && redeemer.length > 0) {
+      return redeemer;
+    }
+    byte[] datum = r.datum();
+    return datum != null && datum.length > 0 ? datum : null;
   }
 
   private static String plutusLang(WitnessSet.PlutusScript s) {

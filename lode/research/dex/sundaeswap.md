@@ -139,8 +139,6 @@ Concrete candidates now pinned in durable test resources:
 
 Remaining fixture gaps:
 
-- Raw transaction CBOR/redeemer witness files for the scoop candidates before transaction-context
-  trade reconstruction uses them.
 - Real non-swap order/pool spend fixtures: Deposit, Withdrawal, Donation, Record, Strategy, fee
   withdrawal/update, and stake-address variants.
 - External decoded oracle/comparison row from a primary or approved source.

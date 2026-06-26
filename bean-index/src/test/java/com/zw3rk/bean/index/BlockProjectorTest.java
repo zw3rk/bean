@@ -20,13 +20,21 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.WitnessSet.Redeemer;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
 final class BlockProjectorTest {
@@ -104,6 +112,7 @@ final class BlockProjectorTest {
   @Test
   void redeemerAttributionFollowsSortedInputOrder() {
     byte[] datum = {0x01};
+    byte[] redeemer = {0x02};
     WitnessSet wits =
         new WitnessSet(
             List.of(),
@@ -112,7 +121,7 @@ final class BlockProjectorTest {
             List.of(),
             List.of(),
             List.of(),
-            List.of(new Redeemer(Redeemer.Tag.SPEND, 1, datum, new byte[] {0x00}, 0L, 0L)));
+            List.of(new Redeemer(Redeemer.Tag.SPEND, 1, datum, redeemer, 0L, 0L)));
     Transaction spend =
         Fixtures.tx(
             0x20,
@@ -133,6 +142,77 @@ final class BlockProjectorTest {
     assertNull(low.redeemer(), "no redeemer at sorted index 0");
     assertEquals(new OutputRef(Fixtures.txId(0x02), 0), high.ref());
     assertEquals(1, high.inputIndex());
-    assertArrayEquals(datum, high.redeemer());
+    assertArrayEquals(redeemer, high.redeemer());
+  }
+
+  @Test
+  void decodedConwayRedeemerCborIsProjectedToSpends() {
+    Properties p = resourceProperties("/dex/sundae-v3/scoops/night-usdm-ecbc.properties");
+    ConwayTx.DecodedTransaction decoded =
+        ConwayTx.decodeTransaction(HexFormat.of().parseHex(required(p, "tx_cbor")));
+    List<IndexMutation> mutations =
+        BlockProjector.project(
+            new IngestBlock(
+                Fixtures.point(Long.parseLong(required(p, "slot")), 0xC3),
+                Long.parseLong(required(p, "block_no")),
+                List.of(
+                    new BlockTransaction(
+                        decoded.body(),
+                        decoded.rawBody(),
+                        decoded.witnessSet(),
+                        decoded.rawWitnessSet(),
+                        decoded.rawAuxiliaryData(),
+                        decoded.valid()))));
+
+    List<IndexMutation.SpendOutput> spends =
+        mutations.stream()
+            .filter(IndexMutation.SpendOutput.class::isInstance)
+            .map(IndexMutation.SpendOutput.class::cast)
+            .toList();
+
+    assertEquals(Integer.parseInt(required(p, "expected_input_count")), spends.size());
+    IndexMutation.SpendOutput oldPoolSpend = spendByRef(spends, required(p, "old_pool_ref"));
+    assertNotNull(oldPoolSpend.redeemer(), "old pool spend carries redeemer plutus data");
+    assertTrue(oldPoolSpend.redeemer().length > 0, "old pool redeemer is not an empty datum");
+    long spendsWithRedeemers = spends.stream().filter(s -> s.redeemer() != null).count();
+    assertEquals(2, spendsWithRedeemers);
+  }
+
+  private static IndexMutation.SpendOutput spendByRef(
+      List<IndexMutation.SpendOutput> spends, String ref) {
+    OutputRef expected = outputRef(ref);
+    return spends.stream()
+        .filter(spend -> spend.ref().equals(expected))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("missing spend " + ref));
+  }
+
+  private static OutputRef outputRef(String ref) {
+    String[] parts = ref.split("#", -1);
+    if (parts.length != 2) {
+      throw new IllegalArgumentException("bad ref " + ref);
+    }
+    return new OutputRef(HexFormat.of().parseHex(parts[0]), Long.parseLong(parts[1]));
+  }
+
+  private static Properties resourceProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = BlockProjectorTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
   }
 }

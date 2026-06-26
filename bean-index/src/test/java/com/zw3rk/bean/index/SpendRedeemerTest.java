@@ -32,7 +32,7 @@ final class SpendRedeemerTest {
   private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
   private final byte[] addrB = Fixtures.baseAddress(0x03, 0x04);
 
-  private static WitnessSet withSpendRedeemer(int index, byte[] datum) {
+  private static WitnessSet withSpendRedeemer(int index, byte[] redeemer) {
     return new WitnessSet(
         List.of(),
         List.of(),
@@ -40,7 +40,7 @@ final class SpendRedeemerTest {
         List.of(),
         List.of(),
         List.of(),
-        List.of(new Redeemer(Redeemer.Tag.SPEND, index, datum, new byte[] {0x00}, 0L, 0L)));
+        List.of(new Redeemer(Redeemer.Tag.SPEND, index, new byte[0], redeemer, 0L, 0L)));
   }
 
   @Test

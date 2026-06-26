@@ -174,9 +174,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Fetch and pin the second SundaeSwap V3 token/token scoop regression candidate
   `9ecfe3e7514d30d5ec17bbe3714071c59fa1fc381e9ce07dbd19487342e764f0`, including old/new pool UTxOs,
   consumed order, datum bytes, pool deltas, and expected swap-order values.
-- [ ] Pin raw transaction CBOR/redeemer evidence for the SundaeSwap V3 scoop candidates before the
+- [x] Pin raw transaction CBOR/redeemer evidence for the SundaeSwap V3 scoop candidates before the
   transaction-context trade decoder consumes them; current durable fixtures cover pool and order datum
-  bytes but not full witness/redeemer reconstruction.
+  bytes and now also carry full standalone `tx_cbor` plus expected spend redeemer indices.
 - [ ] Obtain an external decoded oracle/comparison row for the SundaeSwap V3 candidates from a
   primary or approved source; raw on-chain Koios/coordinator data is available, but Cardanoscan API
   access currently requires credentials and cannot be the only automated source.
@@ -405,6 +405,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   deltas; `SundaeSwapV3OrderDecoderTest` decodes the real consumed order datums. `nix develop -c
   gradle :bean-index:test --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest` passed.
+- [x] 2026-06-27 SundaeSwap V3 raw scoop CBOR and redeemer regression:
+  the two scoop summary fixtures now include Koios `tx_cbor`, expected input/output counts, and spend
+  redeemer indices. `SundaeSwapV3ScoopFixtureTest` decodes the raw transactions with
+  `ConwayTx.decodeTransaction` and verifies tx id, old-pool/order inputs, new-pool output, pool NFT,
+  and non-empty spend redeemer payloads. While adding that evidence, `BlockProjector` was fixed to
+  project decoded Conway `redeemerCbor()` payloads instead of the empty `datum()` field; the regression
+  in `BlockProjectorTest` uses the real Sundae scoop fixture to prevent empty redeemers from being
+  stored. `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.BlockProjectorTest
+  --tests com.zw3rk.bean.index.SpendRedeemerTest --tests
+  com.zw3rk.bean.index.RocksDbIndexTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3ScoopFixtureTest` passed.
 - [x] 2026-06-26T17:07Z public known-mempool evidence:
   `https://sentry-api.kalxas.com/v1/mempool?network=mainnet` returned 4 rows. The public
   `GET /v1/stream?network=mainnet` panels bundle also carried `mempool_count=4`; the first row had
