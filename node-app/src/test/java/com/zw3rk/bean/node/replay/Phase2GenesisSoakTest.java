@@ -75,8 +75,25 @@ final class Phase2GenesisSoakTest {
         WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 100_000_000, 100_000_000);
   }
 
+  /**
+   * A SPEND redeemer with a <em>tiny</em> declared budget — even the trivial validator overruns it
+   * in restricting mode, modelling a pre-Conway tx whose HISTORICAL declared exUnits (an older
+   * evaluator's output) are below what the current evaluator costs. The script is still logically
+   * valid (it succeeds in counting mode), so this is the version-drift class.
+   */
+  private static WitnessSet.Redeemer tinyBudgetSpendRedeemer() {
+    return new WitnessSet.Redeemer(
+        WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 1, 1);
+  }
+
   /** A witness set carrying the trivial V3 validator + one SPEND redeemer. */
   private static WitnessSet plutusWitnessSet(WitnessSet.PlutusScript validator) {
+    return plutusWitnessSet(validator, spendRedeemer());
+  }
+
+  /** A witness set carrying the trivial V3 validator + an explicit SPEND redeemer. */
+  private static WitnessSet plutusWitnessSet(
+      WitnessSet.PlutusScript validator, WitnessSet.Redeemer redeemer) {
     return new WitnessSet(
         List.of(), // vkey
         List.of(), // native
@@ -84,7 +101,7 @@ final class Phase2GenesisSoakTest {
         List.of(), // plutusV2
         List.of(validator), // plutusV3
         List.of(), // datums
-        List.of(spendRedeemer()));
+        List.of(redeemer));
   }
 
   /**
@@ -192,6 +209,59 @@ final class Phase2GenesisSoakTest {
     assertEquals(1, soak.safeDirection(), "bean INVALID but is_valid=true ⇒ SAFE-DIRECTION");
     assertEquals(0, soak.dangerous(), "no dangerous divergence (the safety property holds)");
     assertEquals(0, soak.matched(), "verdicts disagree");
+  }
+
+  @Test
+  void versionDriftWhenLogicallyValidScriptOverrunsHistoricalDeclaredBudget() {
+    // The pre-Conway plutus-evaluator VERSION-DRIFT class (lode/research/plutus/
+    // preconway-v1v2-budget-overcount.md): a logically-valid script that overruns its HISTORICAL
+    // declared exUnits — modelled here by a tiny (mem=1,steps=1) declared budget the trivial
+    // validator cannot fit. The chain marked the tx is_valid=true (it validated under the older,
+    // cheaper evaluator). bean's restricting-mode eval throws BudgetExhausted, but a counting-mode
+    // re-evaluation succeeds (the script is logically valid), so the soak must classify it as
+    // versionDrift — NOT the byte-exact safeDirection divergence, and NOT dangerous.
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    WitnessSet.PlutusScript validator = trivialV3Validator();
+    Transaction.Input in = new Transaction.Input(Blake2b.hash256(new byte[] {31}), 0);
+    seedScriptLockedInput(soak, in, validator);
+
+    Transaction tx = spendingTx(Blake2b.hash256(new byte[] {32}), in);
+    ConwayBlockBody body =
+        new ConwayBlockBody(
+            List.of(blockTx(tx, plutusWitnessSet(validator, tinyBudgetSpendRedeemer()), true)));
+
+    soak.checkConwayBlock(body);
+
+    assertEquals(1, soak.conwayScriptTxs(), "one script-bearing tx evaluated");
+    assertEquals(
+        1, soak.versionDrift(), "budget-only overrun of a logically-valid script ⇒ VERSION-DRIFT");
+    assertEquals(0, soak.safeDirection(), "NOT counted as a byte-exact safe-direction divergence");
+    assertEquals(0, soak.dangerous(), "no dangerous divergence (the safety property holds)");
+    assertEquals(0, soak.matched(), "the restricting-mode verdict (INVALID) does not match");
+  }
+
+  @Test
+  void unresolvableScriptStaysSafeDirectionNotVersionDrift() {
+    // Guard: a redeemer with NO resolvable script is a REAL safe-direction false-reject (the script
+    // is NOT logically valid in counting mode — it cannot even be found), so it must STAY
+    // safeDirection and never be reclassified as version drift. (Same fixture as
+    // safeDirectionWhenScriptUnresolvableButIsValidTrue.)
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    Transaction.Input in = new Transaction.Input(Blake2b.hash256(new byte[] {41}), 0);
+    soak.seed(
+        in,
+        LedgerValidator.entryOf(
+            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(2_000_000))));
+
+    Transaction tx = spendingTx(Blake2b.hash256(new byte[] {42}), in);
+    ConwayBlockBody body =
+        new ConwayBlockBody(List.of(blockTx(tx, redeemerOnlyWitnessSet(), true)));
+
+    soak.checkConwayBlock(body);
+
+    assertEquals(1, soak.safeDirection(), "an unresolvable script is a real safe-direction reject");
+    assertEquals(0, soak.versionDrift(), "NOT version drift (the failure is logical, not budget)");
+    assertEquals(0, soak.dangerous(), "no dangerous divergence");
   }
 
   @Test
