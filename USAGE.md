@@ -396,6 +396,38 @@ mkdir -p /Volumes/Cardano/leios/testnet-164
 ln -snf /Volumes/Cardano/leios/testnet-164 db/leios
 ```
 
+### Multi-bean Leios production devnet (M9 T2 — `--leios-produce`)
+
+A local **2-bean magic-42 devnet** where both beans are the entire stake and produce
+Dijkstra ranking blocks **from genesis** (no snapshot), now with **live Leios EB / vote
+/ certificate production** — each forged RB also forges an Endorser Block from the
+mempool, the beans vote for each other's EBs, aggregate a quorum certificate, and embed
+it on-chain in the RB. Genesis + pool keys come from the committed fixture
+`node-app/src/integrationTest/resources/devnet/dev2bean/`; state lives only under
+`db/dev2bean-run/` (separate from any magic-164 node on the host).
+
+```sh
+nix develop -c bash db/dev2bean-run.sh            # 2 beans + Leios production (default)
+nix develop -c bash db/dev2bean-run.sh --no-leios # plain Dijkstra RBs (the T1.6 forge gate)
+# Ctrl-C stops both beans. Logs: db/dev2bean-run/bean{1,2}.log
+# Evidence to grep for in the logs:
+#   🌿 forged Leios EB …            — a bean forged an EB from its mempool
+#   🌿 voted for Leios EB …         — a committee vote was cast + diffused
+#   🌿 Leios quorum cert #N ready … — a quorum certificate was aggregated
+#   carriesLeiosCert=true / leiosCert=true  — a peer adopted an RB carrying the cert
+```
+
+NB: an EB is only forged when the **mempool is non-empty** (an empty mempool yields no
+EB), so to see EB/vote/cert activity, submit transactions into a bean's mempool over its
+N2C socket (`db/dev2bean-run/bean{1,2}/node.socket`) while it runs. The
+`--leios-produce` flag is **default OFF** in `FullNodeMain` — without it (e.g. a
+magic-164 node) behaviour is byte-for-byte unchanged (no Leios mini-protocol opened, RBs
+carry a null `leios_cert`).
+
+The offline acceptance gate (no devnet needed) is the integration test
+`com.zw3rk.bean.node.leios.LeiosLiveProduceIT` — it drives the live
+`LeiosProducerService` wiring end to end (forge → vote → aggregate → embed → peer-verify).
+
 ## Offload chain data off the main disk (`/`)
 
 The main volume fills up; the `/Volumes/Cardano` volume has room. `make offload-db`

@@ -33,19 +33,21 @@ import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 /**
- * The Leios consumer half of the follow loop (CIP-0164; M8.1): over a handshaken {@link Mux}, run the
- * four Leios mini-protocol consumers and a freshest-first fetch worker so the node learns which
- * Endorser Blocks exist, pulls their bodies + referenced transactions, and receives committee votes —
- * handing each to a {@link LeiosFollowSink} (which verifies certs + applies certified EBs to the
- * ledger). Mirrors how {@code N2nDuplex.start} layers the diffusion bundle onto the same connection.
+ * The Leios consumer half of the follow loop (CIP-0164; M8.1): over a handshaken {@link Mux}, run
+ * the four Leios mini-protocol consumers and a freshest-first fetch worker so the node learns which
+ * Endorser Blocks exist, pulls their bodies + referenced transactions, and receives committee votes
+ * — handing each to a {@link LeiosFollowSink} (which verifies certs + applies certified EBs to the
+ * ledger). Mirrors how {@code N2nDuplex.start} layers the diffusion bundle onto the same
+ * connection.
  *
- * <p><b>Flag-gated by construction:</b> {@link NodeFollower} only calls this when a sink is supplied,
- * because opening the Leios mini-protocol ids against a peer that does not speak Leios (today's
- * Preview/mainnet relays) would trip the peer's unassigned-protocol guard and tear the connection
- * down. It is wired and loopback-proven now, ready to enable against the Leios testnet
+ * <p><b>Flag-gated by construction:</b> {@link NodeFollower} only calls this when a sink is
+ * supplied, because opening the Leios mini-protocol ids against a peer that does not speak Leios
+ * (today's Preview/mainnet relays) would trip the peer's unassigned-protocol guard and tear the
+ * connection down. It is wired and loopback-proven now, ready to enable against the Leios testnet
  * (cardano-node 11.x+, ~2026-06-23) once its wire/ids are pinned.
  *
- * <p>PIN-AT-BUILD: the mux ids + message wire are provisional (see {@code network-protocols/leios}).
+ * <p>PIN-AT-BUILD: the mux ids + message wire are provisional (see {@code
+ * network-protocols/leios}).
  */
 public final class LeiosFollow {
 
@@ -83,6 +85,14 @@ public final class LeiosFollow {
                         offer -> {
                           if (offer instanceof LeiosBlockNotify.BlockOffer bo) {
                             offers.add(new Offer(bo.slot(), bo.ebHash(), bo.ebSize()));
+                            // A BlockNotify offer IS an EB announcement (slot + hash). Notify the
+                            // sink so a consumer that keys voting/cert state by the announce slot
+                            // (LeiosProducerService) learns it even when the upstream serves only
+                            // LeiosBlockNotify and not the separate LeiosAnnounce stream (the
+                            // producer store does exactly that). Height is unknown here (0).
+                            sink.announced(
+                                new com.zw3rk.bean.network.protocols.leios.LeiosAnnounce
+                                    .BlockAnnouncement(bo.slot(), bo.ebHash(), 0));
                           }
                           // BlockTxsOffer is handled implicitly: an EB's txs come with its Block.
                         }));

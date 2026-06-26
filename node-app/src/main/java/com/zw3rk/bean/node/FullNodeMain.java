@@ -2243,16 +2243,18 @@ public final class FullNodeMain {
   }
 
   /**
-   * The Linear Leios parameters in force on the devnet (CIP-0164 §10) — same shape as {@link
-   * LeiosT2ProductionIT} uses for the offline gate. {@code L_hdr=2 / L_vote=4 / L_diff=4} ⇒ a
-   * 6-slot equivocation window and a 14-slot certificate-inclusion deadline, comfortable on the
-   * 1-second slots of the magic-42 devnet (a cert is votable ~6 s after the EB and embeddable for
-   * ~14 s). σ_c=1/1 (the whole stake is on the committee) + τ=3/4 quorum. PIN-AT-BUILD: the values
-   * are governance-tunable; the arithmetic is stable. Used only when {@code --leios-produce} is
-   * set.
+   * The Linear Leios parameters in force on the devnet (CIP-0164 §10). {@code L_hdr=2} ⇒ a 6-slot
+   * equivocation window (votes start ~6 s after an EB on the 1-second slots of the magic-42
+   * devnet), with {@code L_vote=20 / L_diff=40} ⇒ a {@code 3·2+20+40 = 66}-slot
+   * certificate-inclusion window. The wide inclusion window is deliberate: blocks arrive ~every 1/f
+   * = 20 slots (f=0.05, two pools), so a cert finalized on the forge tick after the one that
+   * announced the EB must still be embeddable — 66 slots comfortably spans a couple of inter-block
+   * gaps, where the offline gate's tight 14-slot window (a single synchronous forge) would not.
+   * σ_c=1/1 (the whole stake is on the committee) + τ=3/4 quorum. PIN-AT-BUILD: the values are
+   * governance-tunable; the arithmetic is stable. Used only when {@code --leios-produce} is set.
    */
   private static LeiosParams devnetLeiosParams() {
-    return new LeiosParams(2, 4, 4, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+    return new LeiosParams(2, 20, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
   }
 
   /**
