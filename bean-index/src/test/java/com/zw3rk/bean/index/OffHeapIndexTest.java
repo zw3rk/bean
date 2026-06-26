@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -254,12 +255,18 @@ final class OffHeapIndexTest {
       assertEquals(
           asSet(heap.createdBy(m.ref().txId())), asSet(off.createdBy(m.ref().txId())), "createdBy");
       for (var asset : m.assets().quantities().keySet()) {
+        List<Match> streamedPolicyMatches = new ArrayList<>();
+        off.forEachMatchByPolicy(asset.policyId(), streamedPolicyMatches::add);
         assertEquals(
             asSet(heap.matchesByAsset(asset)), asSet(off.matchesByAsset(asset)), "byAsset");
         assertEquals(
             asSet(heap.matchesByPolicy(asset.policyId())),
             asSet(off.matchesByPolicy(asset.policyId())),
             "byPolicy");
+        assertEquals(
+            asSet(heap.matchesByPolicy(asset.policyId())),
+            asSet(streamedPolicyMatches),
+            "streamed byPolicy");
       }
     }
   }

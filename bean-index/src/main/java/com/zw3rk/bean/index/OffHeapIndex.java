@@ -48,6 +48,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.BinaryOperator;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * A <b>forward-only, off-heap</b> projection of the chain — the genesis-scale backing for the
@@ -335,6 +336,12 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   public List<Match> matchesByPolicy(byte[] policyId) {
     return resolve(byPolicy.getAll(policyId));
+  }
+
+  /** Stream policy matches without materializing every referenced match on heap. */
+  public void forEachMatchByPolicy(byte[] policyId, Consumer<Match> consumer) {
+    byPolicy.forEachValue(
+        policyId, rk -> matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
   }
 
   public List<Match> createdBy(byte[] txId) {

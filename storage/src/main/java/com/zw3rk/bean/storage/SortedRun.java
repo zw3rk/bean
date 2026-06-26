@@ -29,6 +29,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -236,6 +237,30 @@ public final class SortedRun implements AutoCloseable {
       i++;
     }
     return out;
+  }
+
+  /** Values stored exactly under {@code key}, streamed without materializing the full value list. */
+  public Iterator<byte[]> values(byte[] key) {
+    if (!bloom.mightContain(h1(key), h2(key))) {
+      return Collections.emptyIterator();
+    }
+    long start = lowerBound(key);
+    return new Iterator<>() {
+      long i = start;
+
+      @Override
+      public boolean hasNext() {
+        return i < count && compareKeyToTarget(i, key) == 0;
+      }
+
+      @Override
+      public byte[] next() {
+        if (!hasNext()) {
+          throw new NoSuchElementException();
+        }
+        return valueAt(i++);
+      }
+    };
   }
 
   /** Entries whose key starts with {@code prefix}, in sorted order (a multimap range query). */

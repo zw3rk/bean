@@ -103,6 +103,25 @@ final class LsmSortedStoreTest {
   }
 
   @Test
+  void forEachValueStreamsExactKeyAcrossRunsAndMemtable(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "byPolicy", new MergePolicy.KeepAll(), 1 << 20, 10)) {
+      m.add(b("policy"), b("ref1"));
+      m.add(b("policy-extra"), b("wrong-prefix"));
+      m.flush();
+      m.add(b("policy"), b("ref2"));
+      m.flush();
+      m.add(b("policy"), b("ref3"));
+
+      List<String> refs = new ArrayList<>();
+      m.forEachValue(b("policy"), value -> refs.add(s(value)));
+
+      assertEquals(List.of("ref3", "ref1", "ref2"), refs, "memtable first, then older runs");
+      assertEquals(List.of(), m.getAll(b("missing")));
+    }
+  }
+
+  @Test
   void accumulatorGetSumsPartialsAcrossRuns(@TempDir Path dir) throws IOException {
     try (LsmSortedStore m =
         LsmSortedStore.create(dir, "supply", new MergePolicy.Accumulate(SUM), 1 << 20, 10)) {

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.dex.SundaeSwapV3.PoolDecodeStatus;
 import com.zw3rk.bean.index.http.Json;
@@ -33,20 +34,34 @@ public final class SundaeSwapV3PoolAudit {
 
   /** Scan the current UTxO view for Sundae V3 pool candidates under the pool policy. */
   public static Summary scan(QueryIndex index) {
+    if (index instanceof OffHeapIndex offHeap) {
+      Accumulator acc = new Accumulator();
+      offHeap.forEachMatchByPolicy(SundaeSwapV3.POOL_POLICY, acc::accept);
+      return acc.summary();
+    }
     return scan(index.matchesByPolicy(SundaeSwapV3.POOL_POLICY));
   }
 
   static Summary scan(Iterable<Match> matches) {
-    EnumMap<PoolDecodeStatus, Long> statuses = new EnumMap<>(PoolDecodeStatus.class);
-    long policyMatches = 0;
-    long unspentPolicyMatches = 0;
-    long poolCandidates = 0;
-    long decoded = 0;
-    long asymmetricFees = 0;
+    Accumulator acc = new Accumulator();
     for (Match match : matches) {
+      acc.accept(match);
+    }
+    return acc.summary();
+  }
+
+  private static final class Accumulator {
+    private final EnumMap<PoolDecodeStatus, Long> statuses = new EnumMap<>(PoolDecodeStatus.class);
+    private long policyMatches;
+    private long unspentPolicyMatches;
+    private long poolCandidates;
+    private long decoded;
+    private long asymmetricFees;
+
+    private void accept(Match match) {
       policyMatches++;
       if (!match.isUnspent()) {
-        continue;
+        return;
       }
       unspentPolicyMatches++;
       byte[] inline =
@@ -55,7 +70,7 @@ public final class SundaeSwapV3PoolAudit {
           DEF.diagnosePool(match.assets(), match.coin(), inline, match.address());
       PoolDecodeStatus status = diagnostic.status();
       if (status == PoolDecodeStatus.NOT_POOL_CANDIDATE) {
-        continue;
+        return;
       }
       poolCandidates++;
       statuses.merge(status, 1L, Long::sum);
@@ -65,13 +80,16 @@ public final class SundaeSwapV3PoolAudit {
         asymmetricFees++;
       }
     }
-    return new Summary(
-        policyMatches,
-        unspentPolicyMatches,
-        poolCandidates,
-        decoded,
-        asymmetricFees,
-        Map.copyOf(statuses));
+
+    private Summary summary() {
+      return new Summary(
+          policyMatches,
+          unspentPolicyMatches,
+          poolCandidates,
+          decoded,
+          asymmetricFees,
+          Map.copyOf(statuses));
+    }
   }
 
   public record Summary(

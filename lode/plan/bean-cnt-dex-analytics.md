@@ -85,6 +85,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `SundaeSwapV3PoolAuditMain` accepts `--out=<file>`, writes the same JSON line it prints, preserves
   the artifact even when `--fail-on-asymmetric-fees` trips, rejects unknown valued arguments, and has
   an off-heap CLI regression test.
+- [x] Make the Sundae pool-audit command mainnet-safe for high-fan-out policies: `OffHeapIndex`
+  exposes a streaming policy-match path, `SundaeSwapV3PoolAudit` uses it for off-heap indexes, and
+  storage/off-heap regression tests prove exact-key streaming and query-equivalent policy matches.
+  This avoids materializing every policy match before the audit counts pool candidates.
 - [x] Write a safe SundaeSwap V3 backfill/load runbook before touching production ClickHouse:
   export with `--experimental-sundae-v3-context-trades` to files, filter only
   `dex=="SUNDAESWAP_V3"` rows, load a staging table, anti-join into canonical rows, and reject any
@@ -479,6 +483,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   Verification: `nix develop -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest`.
+- [x] 2026-06-27 streaming Sundae pool audit:
+  The first Box B audit attempt was still running after 20 minutes and had reached roughly 24-25 GB
+  RSS because `matchesByPolicy` materialized the full policy-match list. `LsmSortedStore` and
+  `OffHeapIndex` now expose exact-key streaming for policy-match values, and
+  `SundaeSwapV3PoolAudit` uses that path for `OffHeapIndex` so the mainnet audit decodes one match
+  at a time. Verification: `nix develop -c gradle :storage:test --tests
+  com.zw3rk.bean.storage.LsmSortedStoreTest :bean-index:test --tests
+  com.zw3rk.bean.index.OffHeapIndexTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolAuditTest` and `git diff --check`.
 - [x] 2026-06-27 Sundae real-fixture fallback coverage audit:
   The code/test-side requirement that Sundae real-fixture trade and pending/filled paths cannot
   silently fall back to generic Minswap-style reserve deltas is complete. Evidence lives in

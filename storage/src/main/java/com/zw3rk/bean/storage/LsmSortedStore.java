@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
+import java.util.function.Consumer;
 
 /**
  * One LSM-backed map of the analytics index (ADR-0025): an in-RAM {@link SortedMemtable} that
@@ -169,6 +170,21 @@ public final class LsmSortedStore implements AutoCloseable {
       distinct.addAll(run.getAll(key));
     }
     return new ArrayList<>(distinct);
+  }
+
+  /**
+   * Stream values stored exactly under {@code key}.
+   *
+   * <p>This avoids materializing high-fan-out multimap queries such as a DEX pool policy audit. It
+   * does not perform cross-run distinct de-duplication; compacted read-only stores have already
+   * applied the store's merge policy. Use {@link #getAll(byte[])} when exact de-duplicated list
+   * semantics are required on an un-compacted store.
+   */
+  public void forEachValue(byte[] key, Consumer<byte[]> consumer) {
+    memtable.values(key).forEachRemaining(consumer);
+    for (SortedRun run : runs) {
+      run.values(key).forEachRemaining(consumer);
+    }
   }
 
   /** Whether {@code key} has any value (across the memtable and runs). */

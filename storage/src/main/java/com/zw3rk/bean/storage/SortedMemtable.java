@@ -108,6 +108,11 @@ final class SortedMemtable {
     return l == null ? List.of() : List.copyOf(l);
   }
 
+  /** Buffered values for {@code key}, streamed from a small snapshot of that one key's value list. */
+  Iterator<byte[]> values(byte[] key) {
+    return getAll(key).iterator();
+  }
+
   /** Approximate bytes the buffered entries occupy (drives the flush budget). */
   long byteSize() {
     return bytes;
