@@ -75,9 +75,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Serve Sundae order-detail fields through the public API before any Sundae registration:
   Worker SQL, `/v1/dex/trades` JSON shape, route-level tests, and compatibility expectations for
   deployments where existing rows have empty order-detail columns.
-- [ ] Add UI/panel formatting for exact order-detail rows when public Sundae trades are enabled:
+- [x] Add a pure UI/panel formatter for exact order-detail rows:
   order ref, gross input/output, min output, payout, and fee side must be readable without confusing
   aggregate pool-delta rows for exact order fills.
+- [ ] Wire the order-detail formatter into a visible per-pair/trade panel when public Sundae trades are
+  enabled. The current public SPA renders DEX pools and CNT tokens, while `/v1/dex/trades` is an API
+  route without a visible table.
 - [x] Verify the Sundae order-detail slice with focused local regression tests:
   `SundaeSwapV3TradeDecoderTest`, `DexCntEnricherTest`, `DexTradeTrackerTest`,
   `CntDexExportMainTest`, `ProjectionBundleStoreTest`, Worker SQL/route tests, and public evidence
@@ -398,6 +401,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 DEX order-detail UI formatter:
+  `panel-format.js` now exposes `formatDexOrderDetailHtml` for additive `/v1/dex/trades`
+  order-detail rows. The helper renders shortened order refs, gross input/output, minimum output,
+  payout, and fee side with decoded asset labels, and falls back to `aggregate pool delta` for
+  legacy aggregate rows without `order_ref`. Newton's read-only UI audit confirmed the public SPA
+  currently renders only DEX pools and CNT tokens, so visible `/v1/dex/trades` table wiring remains a
+  separate public-coverage todo. Verification:
+  `nix develop -c sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types
+  test/panel-format.test.ts'`, `nix develop -c make sentry-api-cf-test`,
+  `nix develop -c make docs-check`, and `git diff --check`.
 - [x] 2026-06-27 SundaeSwap V3 additive order-detail schema/API:
   `DexTrade` now carries optional `OrderDetail` fields, `SundaeSwapV3TradeDecoder` fills them from
   consumed order refs, `DexCntEnricher` emits additive ClickHouse JSONEachRow columns, and

@@ -159,6 +159,27 @@ function formatPendingOrderAmount(amount) {
   return `${qty} ${assetIdLabel(asset)}`;
 }
 
+export function formatDexOrderDetailHtml(row, esc = escapeHtml) {
+  const ref = String(row?.order_ref ?? "").trim();
+  if (!ref) return `<span class="l">aggregate pool delta</span>`;
+  const inAsset = String(row?.asset_in_label || assetIdLabel(row?.asset_in));
+  const outAsset = String(row?.asset_out_label || assetIdLabel(row?.asset_out));
+  const fee = String(row?.order_fee_side ?? "").trim();
+  const lines = [
+    `<span>order ${esc(shortHash(ref, 12, 8))}</span>`,
+    `<span class="as">gross ${esc(formatDexOrderAmount(row?.order_gross_input, inAsset))} -&gt; ${esc(formatDexOrderAmount(row?.order_gross_output, outAsset))}</span>`,
+    `<span class="as">min ${esc(formatDexOrderAmount(row?.order_min_output, outAsset))}</span>`,
+    `<span class="as">payout ${esc(formatDexOrderAmount(row?.order_payout, outAsset))}${fee ? ` · fee ${esc(fee)}` : ""}</span>`,
+  ];
+  return `<span class="value-lines">${lines.join("")}</span>`;
+}
+
+function formatDexOrderAmount(amount, assetLabel) {
+  const raw = integerString(amount);
+  const qty = raw ? groupDigits(raw) : String(amount ?? "?");
+  return `${qty}${NBSP}${assetLabel || "?"}`;
+}
+
 function trimFraction(s) {
   return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
 }

@@ -14,6 +14,7 @@ import {
   dexEmptyMessage,
   formatAge,
   formatCntSupply,
+  formatDexOrderDetailHtml,
   formatMempoolBodyHtml,
   formatMempoolSize,
   formatOutputValueHtml,
@@ -59,6 +60,27 @@ test("pending-order helper renders decoded swap intent with asset labels", () =>
     "swap exact in: 5 ₳ -> min 42,000,000 PAW · pool abababa...babababab",
   );
   assert.equal(formatPendingOrderIntent({}), "order detected");
+});
+
+test("DEX order-detail helper renders exact order rows and aggregate fallback", () => {
+  const html = formatDexOrderDetailHtml({
+    order_ref: "11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0",
+    asset_in: "aa.4e49474854",
+    asset_in_label: "NIGHT",
+    asset_out: "bb.5553444d",
+    asset_out_label: "USDM",
+    order_gross_input: "9660600159",
+    order_gross_output: "299818735",
+    order_min_output: "299000000",
+    order_payout: "299818735",
+    order_fee_side: "symmetric",
+  });
+
+  assert.match(html, /order 11cc2058b7df\.\.\.7310d8#0/);
+  assert.match(html, /gross 9,660,600,159\u00a0NIGHT -&gt; 299,818,735\u00a0USDM/);
+  assert.match(html, /min 299,000,000\u00a0USDM/);
+  assert.match(html, /payout 299,818,735\u00a0USDM · fee symmetric/);
+  assert.equal(formatDexOrderDetailHtml({ order_ref: "" }), `<span class="l">aggregate pool delta</span>`);
 });
 
 test("formatOutputValueHtml stacks ADA and native assets amount-first", () => {
