@@ -5,7 +5,7 @@ title: "bean-sentry observatory UI polish"
 
 # bean-sentry observatory UI polish
 
-**Status:** UI implemented and tested (2026-06-26); DEX/CNT production data load remains operator-run.  
+**Status:** UI implemented, deployed, and backed by mainnet DEX/CNT ClickHouse data (2026-06-26).  
 **Scope:** clarify the public observatory panels without changing the underlying capture or ClickHouse
 schemas.
 
@@ -22,10 +22,18 @@ schemas.
 - [x] Align quarantined validator labels and values consistently.
 - [x] Rewrite the deep-validator summary to distinguish expected lag/window rejects from genuine rejects.
 - [x] Add explicit DEX/CNT empty-state copy that names the operator-run ClickHouse export/load gate.
-- [ ] Run the operator production path for DEX/CNT visibility: export/load `dex_pool_state`, `dex_swap`,
+- [x] Run the operator production path for DEX/CNT visibility: export/load `dex_pool_state`, `dex_swap`,
   and `cnt_asset` into Box A ClickHouse, then deploy the Cloudflare Worker/static assets.
 
 ## Verification
 
 - [x] `nix develop -c make sentry-api-cf-test`
 - [x] Branch integration check against `origin/master` and local `master`.
+- [x] Cloudflare deploy: Worker `bean-sentry-api`, version `59068fc4-3b0b-4bbf-b0ea-67f9b78ba1de`.
+- [x] Box A mainnet DEX/CNT counts after load: `dex_pool_state FINAL=13,194`, `dex_swap=4,952,296`,
+  `cnt_asset FINAL=10,313,963`.
+- [x] CNT export file matched ClickHouse: `10,313,963` rows from
+  `/home/angerman/cardano-bean/sentry-cnt-mainnet-fast-20260626T053338Z/cnt_asset.jsonl`.
+- [x] Public endpoints returned non-empty rows:
+  `https://sentry-api.kalxas.com/v1/dex/pools?network=mainnet` and
+  `https://sentry-api.kalxas.com/v1/cnt/tokens?network=mainnet`.
