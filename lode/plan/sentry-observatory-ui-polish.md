@@ -72,7 +72,7 @@ schemas.
 - [x] Record the public API base URL and route examples for `/v1/dex/*`, `/v1/cnt/*`,
   `/v1/dex/coverage`, and `/v1/mempool` so users do not have to infer the Cloudflare endpoint from
   deploy notes.
-- [ ] Deploy the latest recent-DEX-trades panel and order-detail-capable Worker/static bundle after
+- [x] Deploy the latest recent-DEX-trades panel and order-detail-capable Worker/static bundle after
   the Box A ClickHouse `dex_swap` schema migration is applied; then capture public route evidence for
   `/v1/dex/trades`, `/v1/dex/pairs`, `/v1/dex/pools`, and `/v1/dex/coverage`.
 - [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
@@ -105,7 +105,7 @@ schemas.
 - [x] CIP-26 production metadata load: Box B mirror, exporter `--cip26-dir`, staged ClickHouse reload,
   public evidence script, and recurring reload runbook are tracked in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
-- [ ] Latest recent-DEX-trades/order-detail UI is implemented locally but not considered public until
+- [x] Latest recent-DEX-trades/order-detail UI is implemented locally but not considered public until
   the ClickHouse schema migration, Worker/static deploy, and public `/v1/dex/trades` evidence are
   recorded.
 - [ ] Non-Minswap DEX visibility remains missing by design until each protocol decoder is researched,
@@ -240,3 +240,15 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   after extending the public evidence script to check `/v1/dex/pairs`, `/v1/dex/coverage`,
   `MINSWAP_V1`/`MINSWAP_V2` coverage, the reported raw `7ccb5f1c63/be18c25cdb` label class, and
   pool-NFT/CIP-67 prefix leaks such as `000de140`/`0014df10`.
+- [x] Public recent-DEX-trades/order-detail deploy: Box A ClickHouse `sentry.dex_swap` now has the
+  additive order-detail columns, Worker `bean-sentry-api` version
+  `bd7cc70d-21d0-4ba6-aa2a-8c5b1c4d05b4` is live, public `index.html` contains the `DEX trades`
+  panel, public `panel-format.js` contains `formatDexOrderDetailHtml`, and
+  `/v1/dex/trades?network=mainnet` returns decoded trade rows with `order_ref`,
+  `order_gross_input`, `order_gross_output`, `order_min_output`, `order_payout`, and
+  `order_fee_side` present. Current Minswap rows carry empty/zero order-detail defaults; populated
+  order-detail rows remain tied to the non-Minswap/Sundae backfill todo in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
+- [x] Public DEX pairs evidence guard corrected after deploy: `/v1/dex/pairs` is a top-200 aggregate
+  view and no longer has to contain the PAW/CHICOIN single-pool sample. The script still requires
+  PAW/CHICOIN on `/v1/dex/pools` and scans the returned aggregate pairs for raw pair-label leaks.

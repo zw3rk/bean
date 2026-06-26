@@ -54,11 +54,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ### Open missing-item todo ledger (2026-06-27)
 
-- [ ] Deploy the latest DEX trades/order-detail slice to production before treating public
+- [x] Deploy the latest DEX trades/order-detail slice to production before treating public
   `/v1/dex/trades` as current: apply the additive ClickHouse `dex_swap` schema migration, deploy the
   Worker/static bundle that contains the recent trades panel, and archive public evidence for
   `https://sentry-api.kalxas.com/v1/dex/trades`.
-- [ ] Keep the public deployment gate fail-closed for the order-detail slice: if the Worker selects
+- [x] Keep the public deployment gate fail-closed for the order-detail slice: if the Worker selects
   `order_ref`/gross/minimum/payout columns before Box A ClickHouse has those columns, do not promote
   the Worker; run the schema migration or reload path first, then rerun route tests and public
   evidence.
@@ -409,6 +409,31 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 public DEX trades/order-detail deployment:
+  Box A ClickHouse `sentry.dex_swap` was migrated with the six additive order-detail columns
+  (`order_ref`, `order_gross_input`, `order_gross_output`, `order_min_output`, `order_payout`,
+  `order_fee_side`) before Worker promotion. `system.columns` verified the columns and existing
+  Minswap rows read as empty/zero defaults. Worker/static deploy published `bean-sentry-api` version
+  `bd7cc70d-21d0-4ba6-aa2a-8c5b1c4d05b4`, uploading `index.html` and `panel-format.js`. Public
+  evidence verified `https://sentry.kalxas.com/` contains the `DEX trades` panel,
+  `panel-format.js` contains `formatDexOrderDetailHtml`, `/v1/health` is OK,
+  `/v1/dex/coverage?network=mainnet` still reports `MINSWAP_V1`/`MINSWAP_V2`, and
+  `/v1/dex/trades?network=mainnet&pair=279c909f348e533da5808898f87f9a14bb2c3dfbbacccd631d927a3f.534e454b%7Cada&limit=2`
+  returns decoded SNEK/ADA rows with the additive order-detail fields present as empty/zero defaults.
+  Populated order-detail public evidence remains open until a Sundae/non-Minswap backfill writes
+  rows with non-empty `order_ref`. Verification:
+  `nix develop -c make sentry-api-cf-test`, Wrangler dry-run, `nix develop -c make
+  sentry-api-cf-deploy`, `nix develop -c make sentry-api-cf-smoke`,
+  `nix develop -c bash scripts/test/cip26-public-evidence-test.sh`, and
+  `nix develop -c bash scripts/cip26-public-evidence.sh --network=mainnet
+  --api-base=https://sentry-api.kalxas.com`.
+- [x] 2026-06-27 public DEX pairs evidence guard correction:
+  the public `/v1/dex/pairs` route is a top-200 aggregate view ordered by pool count and reserves, so
+  the historical single-pool PAW/CHICOIN sample is not guaranteed to be present there. The evidence
+  script now requires PAW/CHICOIN on `/v1/dex/pools`, scans returned `/v1/dex/pairs` aggregate rows
+  for raw `7ccb5f1c63/be18c25cdb` and pool-NFT/CIP-67 prefix leaks, and has regression coverage for
+  a clean aggregate pairs route that does not include PAW/CHICOIN plus negative cases for missing
+  PAW/CHICOIN pools and raw/leaked pairs labels.
 - [x] 2026-06-27 visible DEX trades panel wiring:
   the observatory now includes a `DEX trades` panel. For the selected network it fetches
   `/v1/dex/pairs`, derives the canonical pair key using the same `ada`/native-asset sort as
