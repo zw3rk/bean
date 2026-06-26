@@ -119,6 +119,20 @@ public final class BuiltinCostModel {
         for (int i = 0; i < args.size(); i++) {
             sizes[i] = ExMemory.memUsage(args.get(i));
         }
+        // RCA-only diagnostic (work/classA-rca): dump byte lengths + computed word-sizes for the
+        // bytestring-comparison builtins so a cost divergence can be reconciled to the exact call.
+        if (Boolean.getBoolean("cardano.bean.rca.bsdump")
+            && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
+                || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
+            StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
+            for (UplcAst.Const a : args) {
+                if (a instanceof UplcAst.Const.ByteStringValue(var bs)) {
+                    dbg.append(bs.length).append(' ');
+                }
+            }
+            dbg.append("sizes=").append(java.util.Arrays.toString(sizes));
+            System.err.println(dbg);
+        }
         switch (fn) {
             case INTEGER_TO_BYTE_STRING -> {
                 // arg1 (the width) is NumBytesCostedAsNumWords.

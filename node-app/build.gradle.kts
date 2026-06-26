@@ -267,6 +267,14 @@ tasks.register<JavaExec>("v2CtxRca") {
     workingDir = rootProject.projectDir
     maxHeapSize = project.findProperty("v2Heap")?.toString() ?: "12g"
     jvmArgs("--enable-native-access=ALL-UNNAMED", "-XX:+UseG1GC")
+    // Forward the CEK per-category tally flag so the evalV2/evalV3 cost-accounting RCA can diff
+    // bean's per-builtin / per-step ExBudget against the node's ctxdump tally.
+    if (project.hasProperty("cekTally")) {
+        systemProperty("cardano.bean.cek.tally", project.property("cekTally").toString())
+    }
+    if (project.hasProperty("bsDump")) {
+        systemProperty("cardano.bean.rca.bsdump", project.property("bsDump").toString())
+    }
     if (project.hasProperty("v2Args")) {
         args((project.property("v2Args") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }

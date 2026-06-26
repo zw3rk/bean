@@ -59,6 +59,15 @@ public final class V2CtxRcaMain {
   private static final int CONWAY_ARM = Era.CONWAY.blockArm();
 
   public static void main(String[] args) throws IOException {
+    if (args.length >= 1 && args[0].equals("lean")) {
+      // Mode 5 (RAM-bounded): resolve ONLY the target tx's input/refInput producers — never carry
+      // a genesis-scale UTxO. Two passes: (1) find the target, record its producer txids + chunk;
+      // (2) re-scan up to that chunk collecting ONLY those producers' outputs into a tiny UTxO map,
+      // then build bean's ScriptContext per redeemer. Identical entries to the soak (entryOf), but
+      // O(#producers) heap instead of O(whole-chain). usage: lean <immutableDir> <txIdHex> <outDir>
+      leanMode(args);
+      return;
+    }
     if (args.length >= 1 && args[0].equals("wrapV2mint")) {
       // Mode 4: assemble a V2 MINT ScriptContext = Constr 0 [TxInfo, Constr 0 [B policyId]].
       // usage: wrapV2mint <txInfo.hex-file> <policyIdHex> <outFile>
@@ -70,6 +79,31 @@ public final class V2CtxRcaMain {
           com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.scriptContextV1V2(txInfo, purpose);
       Files.writeString(Path.of(args[3]), HEX.formatHex(ctx) + "\n");
       System.out.println("wrapped V2 MINT ctx → " + args[3]);
+      return;
+    }
+    if (args.length >= 1 && args[0].equals("evalV3")) {
+      // Mode 6: apply a V3 script (1-arg: ctx) under bean's CEK against a supplied ScriptContext and
+      // print the consumed budget + per-category tally (enable with -Dcardano.bean.cek.tally=true),
+      // for a cost-accounting diff vs ctxdump's `tally`. usage: evalV3 <scriptFlat.hex-file> <ctx.hex-file>
+      byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
+      byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[2])).trim());
+      System.out.println(
+          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV3OneArg(flat, ctx));
+      return;
+    }
+    if (args.length >= 1 && args[0].equals("evalV3d")) {
+      // Mode 6b: as evalV3 but with the DEPLOYED V3 cost vector (a comma-separated long list in a
+      // file) — confirms the per-epoch deployed model the soak wires reproduces the node's budget.
+      // usage: evalV3d <scriptFlat.hex-file> <ctx.hex-file> <v3vector.csv-file>
+      byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
+      byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[2])).trim());
+      String[] toks = Files.readString(Path.of(args[3])).trim().replaceAll("[\\[\\]\\s]", "").split(",");
+      long[] v3 = new long[toks.length];
+      for (int i = 0; i < toks.length; i++) {
+        v3[i] = Long.parseLong(toks[i]);
+      }
+      System.out.println(
+          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV3OneArgDeployed(flat, ctx, v3));
       return;
     }
     if (args.length >= 1 && args[0].equals("evalV2")) {
@@ -165,6 +199,16 @@ public final class V2CtxRcaMain {
     sb.append("v1Scripts=").append(ws.plutusV1Scripts().size())
         .append(" v2Scripts=").append(ws.plutusV2Scripts().size())
         .append(" v3Scripts=").append(ws.plutusV3Scripts().size()).append('\n');
+    // Datum-witness inventory (a duplicate datum — same hash twice — over-counts txInfoData: the
+    // node's TxDats is a Map keyed by hash and dedups, bean's plutusDatums() is a flat list).
+    sb.append("datums(plutusDatums.size=").append(ws.plutusDatums().size()).append("):\n");
+    java.util.Map<String, Integer> datumHashCount = new java.util.LinkedHashMap<>();
+    for (byte[] d : ws.plutusDatums()) {
+      String h = HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(d));
+      datumHashCount.merge(h, 1, Integer::sum);
+    }
+    datumHashCount.forEach((h, c) ->
+        sb.append("  datumHash=").append(h).append(" count=").append(c).append('\n'));
 
     // Resolved inputs (what TxInfo.inputs encodes) — H2 evidence.
     sb.append("\n-- resolved inputs (sorted TxIn order) --\n");
@@ -223,7 +267,7 @@ public final class V2CtxRcaMain {
     // Build the V2 (and any-version) ScriptContext per redeemer, the production way.
     for (int i = 0; i < rds.size(); i++) {
       WitnessSet.Redeemer r = rds.get(i);
-      WitnessSet.PlutusScript.Language lang = languageOf(r, ws);
+      WitnessSet.PlutusScript.Language lang = languageOf(r, ws, tx, utxo);
       sb.append("\n==== redeemer[").append(i).append("] tag=").append(r.tag())
           .append(" lang=").append(lang).append(" ====\n");
       if (lang == null) {
@@ -245,9 +289,15 @@ public final class V2CtxRcaMain {
     }
 
     // The peeled flat script(s) so the diff is reproducible (witness + resolved reference scripts).
-    sb.append("\n-- v2 witness scripts (peeled flat) --\n");
-    for (WitnessSet.PlutusScript s : ws.plutusV2Scripts()) {
-      sb.append("  hash=").append(HEX.formatHex(s.scriptHash()))
+    // All three Plutus languages — a V1/V3 tx's witness scripts must be dumped too (not just V2).
+    sb.append("\n-- witness scripts (all langs, peeled flat) --\n");
+    List<WitnessSet.PlutusScript> allWitScripts = new ArrayList<>();
+    allWitScripts.addAll(ws.plutusV1Scripts());
+    allWitScripts.addAll(ws.plutusV2Scripts());
+    allWitScripts.addAll(ws.plutusV3Scripts());
+    for (WitnessSet.PlutusScript s : allWitScripts) {
+      sb.append("  lang=").append(s.language())
+          .append(" hash=").append(HEX.formatHex(s.scriptHash()))
           .append(" flat=").append(HEX.formatHex(Phase2Validator.peelToFlat(s.cbor())))
           .append('\n');
       Files.writeString(
@@ -347,19 +397,137 @@ public final class V2CtxRcaMain {
     System.out.printf("producers: captured %d/%d → %s%n", found, wanted.size(), outFile);
   }
 
-  /** The Plutus language of the script that resolves for this redeemer, or null if none. */
+  /**
+   * Mode 5 (RAM-bounded): build bean's ScriptContext for a single tx WITHOUT carrying the
+   * whole-chain UTxO. Pass 1 finds the target and records the producer txids of its inputs,
+   * reference-inputs and collateral; pass 2 re-scans (bounded by the target's chunk) collecting
+   * ONLY those producers' outputs (via {@link LedgerValidator#entryOf}, byte-identical to what the
+   * soak feeds), then drives the production builder. Heap is O(#producers + #blockTxs), not
+   * O(whole UTxO) — safe on a tight box.
+   */
+  private static void leanMode(String[] args) throws IOException {
+    if (args.length < 4) {
+      System.err.println("usage: V2CtxRcaMain lean <immutableDir> <txIdHex> <outDir>");
+      System.exit(2);
+    }
+    Path immutableDir = Path.of(args[1]);
+    byte[] targetTxId = HEX.parseHex(args[2]);
+    Path outDir = Path.of(args[3]);
+    Files.createDirectories(outDir);
+
+    List<Path> chunks = listChunks(immutableDir);
+
+    // ---- Pass 1: locate the target, collect the txids whose outputs it spends/references. ----
+    int targetChunk = -1;
+    ConwayBlockBody.BlockTransaction targetBt = null;
+    java.util.Set<String> wantedProducers = new java.util.HashSet<>();
+    SegwitBlock targetBlock = null;
+    outer:
+    for (int ci = 0; ci < chunks.size(); ci++) {
+      byte[] chunkBytes = Files.readAllBytes(chunks.get(ci));
+      List<ImmutableChunk.BlockSlice> slices =
+          ImmutableChunk.blockSlices(MemorySegment.ofArray(chunkBytes));
+      for (ImmutableChunk.BlockSlice slice : slices) {
+        int arm = slice.eraTag();
+        if (arm != CONWAY_ARM) {
+          continue;
+        }
+        byte[] raw = slice.raw().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+        SegwitBlock block = SegwitBlock.decode(raw);
+        ConwayBlockBody body = ConwayBlockBody.decode(block.segments(), false);
+        for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+          if (java.util.Arrays.equals(bt.tx().txId(), targetTxId)) {
+            targetChunk = ci;
+            targetBt = bt;
+            targetBlock = block;
+            Transaction tx = bt.tx();
+            for (Transaction.Input in : tx.inputs()) {
+              wantedProducers.add(HEX.formatHex(in.txId()));
+            }
+            for (Transaction.Input in : tx.referenceInputs()) {
+              wantedProducers.add(HEX.formatHex(in.txId()));
+            }
+            for (Transaction.Input in : tx.collateral().inputs()) {
+              wantedProducers.add(HEX.formatHex(in.txId()));
+            }
+            System.out.printf(
+                "FOUND target in chunk %d, valid=%s, %d producer txids%n",
+                ci, bt.valid(), wantedProducers.size());
+            break outer;
+          }
+        }
+      }
+      if (ci % 500 == 0) {
+        System.out.printf("  pass1 chunk %d%n", ci);
+      }
+    }
+    if (targetBt == null) {
+      System.err.println("target tx not found");
+      System.exit(1);
+    }
+
+    // ---- Pass 2: resolve ONLY the wanted producers' outputs into a tiny UTxO map. ----
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    for (int ci = 0; ci <= targetChunk; ci++) {
+      byte[] chunkBytes = Files.readAllBytes(chunks.get(ci));
+      List<ImmutableChunk.BlockSlice> slices =
+          ImmutableChunk.blockSlices(MemorySegment.ofArray(chunkBytes));
+      for (ImmutableChunk.BlockSlice slice : slices) {
+        int arm = slice.eraTag();
+        if (arm < 2) {
+          continue;
+        }
+        byte[] raw = slice.raw().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+        SegwitBlock block = SegwitBlock.decode(raw);
+        ConwayBlockBody body = ConwayBlockBody.decode(block.segments(), arm < CONWAY_ARM);
+        for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+          if (!bt.valid()) {
+            continue;
+          }
+          String id = HEX.formatHex(bt.tx().txId());
+          if (wantedProducers.contains(id)) {
+            List<Transaction.Output> outs = bt.tx().outputs();
+            for (int i = 0; i < outs.size(); i++) {
+              utxo.put(
+                  new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
+            }
+          }
+        }
+      }
+      if (ci % 500 == 0) {
+        System.out.printf("  pass2 chunk %d, resolvedOutputs=%d%n", ci, utxo.size());
+      }
+    }
+    System.out.printf("resolved %d producer outputs%n", utxo.size());
+    dump(targetBt, utxo, outDir, targetBlock);
+    System.out.println("done — dumped to " + outDir);
+  }
+
+  /**
+   * The Plutus language of the script that resolves for this redeemer, or null if none. Considers
+   * BOTH witness scripts and reference scripts on the resolved inputs/reference-inputs — many real
+   * V3 validators ship as reference scripts (the witness set carries no Plutus script at all), so a
+   * witness-only check returns null for an otherwise valid redeemer.
+   */
   private static WitnessSet.PlutusScript.Language languageOf(
-      WitnessSet.Redeemer r, WitnessSet ws) {
-    // For the MINT/CERT family we know it is V2 from the witness set; pick the lone V2 if present,
-    // else fall back to whatever single Plutus script the witness set carries.
+      WitnessSet.Redeemer r, WitnessSet ws, Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    if (!ws.plutusV3Scripts().isEmpty()) {
+      return WitnessSet.PlutusScript.Language.V3;
+    }
     if (!ws.plutusV2Scripts().isEmpty()) {
       return WitnessSet.PlutusScript.Language.V2;
     }
     if (!ws.plutusV1Scripts().isEmpty()) {
       return WitnessSet.PlutusScript.Language.V1;
     }
-    if (!ws.plutusV3Scripts().isEmpty()) {
-      return WitnessSet.PlutusScript.Language.V3;
+    // Fall back to a reference script's language (inputs + reference inputs).
+    List<Transaction.Input> all = new ArrayList<>(tx.inputs());
+    all.addAll(tx.referenceInputs());
+    for (Transaction.Input in : all) {
+      UtxoEntry e = utxo.get(in);
+      if (e != null && e.referenceScript() != null) {
+        return e.referenceScript().language();
+      }
     }
     return null;
   }

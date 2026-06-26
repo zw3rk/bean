@@ -58,6 +58,78 @@ public final class ScriptDataBuilderBridge {
     }
   }
 
+  /**
+   * Apply a V3 script under the 1-arg convention {@code (program ctx)} — the V3 ScriptContext is the
+   * single argument — and run it under bean's CEK with the default variant-E cost model (the PV11
+   * PlutusV3 shape, matching ctxdump's "variant E" tally). Reports the consumed budget AND the
+   * per-category tally even when evaluation errors (mirroring ctxdump's {@code tally} mode, which
+   * tallies up to the error), so bean's per-builtin / per-step ExBudget can be diffed against the
+   * node's for a cost-accounting RCA. Counting mode (no ceiling) — we compare totals, not enforce.
+   */
+  public static String evalV3OneArg(byte[] scriptFlat, byte[] ctx) {
+    UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
+    UplcAst.Term applied = new UplcAst.Term.Apply(program.term(), dataConst(ctx));
+    var cost = new com.zw3rk.bean.plutus.uplc.CostModel();
+    String verdict;
+    try {
+      CekMachine.evaluateWithBudget(applied, cost);
+      verdict = "EVAL SUCCESS";
+    } catch (RuntimeException e) {
+      verdict = "EVAL ERROR — " + e.getMessage();
+    }
+    var total = cost.total();
+    StringBuilder sb = new StringBuilder();
+    sb.append(verdict).append('\n');
+    sb.append("budget cpu=").append(total.cpu()).append(" mem=").append(total.memory()).append('\n');
+    var byCat = cost.tallyByCategory();
+    if (byCat != null) {
+      sb.append("per-category:\n");
+      byCat.forEach(
+          (cat, b) ->
+              sb.append("  ").append(cat).append(" cpu=").append(b.cpu())
+                  .append(" mem=").append(b.memory()).append('\n'));
+    } else {
+      sb.append("(per-category tally disabled — set -Dcardano.bean.cek.tally=true)\n");
+    }
+    return sb.toString();
+  }
+
+  /**
+   * As {@link #evalV3OneArg} but against an explicit <b>deployed</b> PlutusV3 cost vector (the flat
+   * coefficient list the on-chain {@code cost_models} carry) instead of the static variant-E
+   * default — so the RCA can confirm whether bean's production soak path (which DOES wire the
+   * per-epoch deployed model) reproduces the node's exact budget. {@code flatV3} is the V3
+   * coefficient vector; PV11 selects the V3 template (always variant E shape for V3).
+   */
+  public static String evalV3OneArgDeployed(byte[] scriptFlat, byte[] ctx, long[] flatV3) {
+    UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
+    UplcAst.Term applied = new UplcAst.Term.Apply(program.term(), dataConst(ctx));
+    var parts =
+        com.zw3rk.bean.plutus.uplc.CostModel.fromFlatList(
+            com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V3, flatV3);
+    var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null);
+    String verdict;
+    try {
+      CekMachine.evaluateWithBudget(applied, cost);
+      verdict = "EVAL SUCCESS";
+    } catch (RuntimeException e) {
+      verdict = "EVAL ERROR — " + e.getMessage();
+    }
+    var total = cost.total();
+    StringBuilder sb = new StringBuilder();
+    sb.append(verdict).append('\n');
+    sb.append("budget cpu=").append(total.cpu()).append(" mem=").append(total.memory()).append('\n');
+    var byCat = cost.tallyByCategory();
+    if (byCat != null) {
+      sb.append("per-category:\n");
+      byCat.forEach(
+          (cat, b) ->
+              sb.append("  ").append(cat).append(" cpu=").append(b.cpu())
+                  .append(" mem=").append(b.memory()).append('\n'));
+    }
+    return sb.toString();
+  }
+
   private static UplcAst.Term dataConst(byte[] data) {
     return new UplcAst.Term.Constant(new UplcAst.Const.DataValue(data));
   }
