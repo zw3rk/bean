@@ -415,10 +415,10 @@ public final class LeiosProducerService {
   }
 
   /**
-   * Derive the 8-byte election id from the announcing slot: the canonical CBOR uint of the slot,
-   * then the low 8 bytes (right-aligned, big-endian). Deterministic, so producer + every voter +
-   * the aggregator + the verifier agree. (The vote signature binds election_id ‖ eb_hash, so
-   * consistency here is what lets votes aggregate.)
+   * Derive the 8-byte election id from the announcing slot: the slot as a big-endian unsigned 64-bit
+   * value (right-aligned in the 8-byte buffer). Deterministic, so producer + every voter + the
+   * aggregator + the verifier agree on the same id for an EB. (The vote signature binds
+   * election_id ‖ eb_hash, so this consistency is what lets votes aggregate into one certificate.)
    */
   static byte[] electionId(long slot) {
     byte[] out = new byte[LeiosVote.ELECTION_ID_SIZE];
