@@ -37,6 +37,13 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  */
 public final class LocalStateQueryServer {
 
+  /**
+   * The {@code MsgFailure} code sent for a query bean cannot serve (I0). Distinct from the two
+   * acquire-failure reasons ({@code 0} pointTooOld, {@code 1} pointNotOnChain) so a client log can
+   * tell them apart; the client only needs to know the query failed (any non-result reply does).
+   */
+  private static final int FAILURE_QUERY_UNSUPPORTED = 2;
+
   private final MuxChannel channel;
   private final LocalStateQueryHandler handler;
 
@@ -76,22 +83,25 @@ public final class LocalStateQueryServer {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
             }
             // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
-            // implement)
-            // is unprocessable: the protocol mandates a MsgResult after MsgQuery and there is no
-            // per-query failure message (MsgFailure is an *acquire* failure only), so — exactly as
-            // cardano-node does for an undecodable query — we end the LocalStateQuery protocol
-            // gracefully rather than fabricating a bogus result or letting the exception escape as
+            // implement) is unprocessable. Rather than silently ending the protocol — which leaves
             // a
-            // stack-trace flood (STOR-15). The connection's other mini-protocols
-            // (LocalTxSubmission,
-            // LocalTxMonitor, LocalChainSync) are unaffected and keep serving.
+            // client blocked forever waiting for the MsgResult the protocol mandates after MsgQuery
+            // (cardano-cli has no read timeout) — we answer with MsgFailure so the client gets a
+            // response and fails fast with a clear error (n2c-staking-queries I0). The connection
+            // stays acquired; its other mini-protocols (LocalTxSubmission, LocalTxMonitor,
+            // LocalChainSync) keep serving. NB: in the upstream ouroboros-network LSQ state machine
+            // MsgFailure is strictly an Acquire/ReAcquire response; we reuse it here as the
+            // fail-fast signal for an unserved query because there is no per-query failure message
+            // and a hang is the worse failure mode. bean's own LocalStateQueryClient treats a
+            // MsgFailure after a query as a thrown error.
             byte[] result;
             try {
               result = handler.answer(q.queryCbor());
             } catch (RuntimeException unsupported) {
               System.err.println(
-                  "n2c lsq: unsupported/failed query, ending query protocol: " + unsupported);
-              return;
+                  "n2c lsq: unsupported/failed query, sending Failure: " + unsupported);
+              channel.send(LocalStateQuery.failure(FAILURE_QUERY_UNSUPPORTED));
+              break;
             }
             channel.send(LocalStateQuery.result(result));
           }
