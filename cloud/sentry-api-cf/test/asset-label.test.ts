@@ -53,7 +53,13 @@ test("CNT labels prefer registry fields, then decoded asset name, then fingerpri
   assert.equal(cntTokenLabel({ ticker: "MIN", asset_name: "484f534b59", fingerprint: "asset1x" }), "MIN");
   assert.equal(cntTokenLabel({ name: "Token Name", asset_name: "484f534b59", fingerprint: "asset1x" }), "Token Name");
   assert.equal(cntTokenLabel({ asset_name: "484f534b59", fingerprint: "asset17q7" }), "HOSKY");
-  assert.equal(cntTokenLabel({ asset_name: "", fingerprint: "asset17q7" }), "asset17q7");
+  assert.equal(
+    cntTokenLabel({
+      asset_name: "",
+      fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+    }),
+    "asset17q...03f0d9",
+  );
 });
 
 test("API enrichers add readable labels without dropping raw fields", () => {

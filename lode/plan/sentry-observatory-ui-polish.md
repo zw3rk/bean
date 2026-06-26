@@ -46,8 +46,8 @@ schemas.
   hex asset id as the primary label when a registry name/ticker or printable asset-name fallback exists;
   include holder count, raw supply, and decimal-adjusted display evidence for the previous
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` top-row case.
-- [ ] Add a route/UI regression fixture for the previous
-  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case once CIP-26 metadata is loaded, covering
+- [x] Add a route/UI regression fixture for the previous
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case, covering
   label priority, raw supply, decimal-adjusted supply, and fallback display.
 - [x] Audit public DEX pair labels such as `7ccb5f1c63/be18c25cdb`: classify each as missing
   registry metadata, unprintable asset-name bytes, or a missing DEX decoder/backfill issue, then either
@@ -114,3 +114,6 @@ open until those operator steps are actually complete.
   com.zw3rk.bean.index.CntDexExportMainTest` proves `--cnt-only` writes/finalizes
   `cnt_asset.jsonl`, leaves no DEX `.jsonl`/`.tmp` files in a fresh output directory, does not
   rewrite pre-existing DEX export files, and fails closed without `--off-heap-index`.
+- [x] Top-CNT route/UI regression: `nix develop -c make sentry-api-cf-test` passed with `152` tests
+  after adding HOSKY registry-label, shortened fingerprint fallback, raw `supply`, `decimals`, and
+  decimal-adjusted panel display coverage.

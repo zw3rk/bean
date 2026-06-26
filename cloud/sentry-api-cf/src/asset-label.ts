@@ -72,7 +72,7 @@ export function cntTokenLabel(row: Row): string {
   const assetName = assetNameFromHex(row.asset_name);
   if (assetName) return assetName;
   const fingerprint = nonEmpty(row.fingerprint);
-  if (fingerprint) return fingerprint;
+  if (fingerprint) return shortHash(fingerprint);
   const policy = nonEmpty(row.policy_id);
   return policy ? shortHash(policy, 7, 9) : "?";
 }

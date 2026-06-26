@@ -54,7 +54,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   registry ticker/name, then printable asset-name bytes, then an explicit shortened raw id/fingerprint;
   include evidence for the previously raw-looking `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`
   row and confirm raw supply versus decimal-adjusted supply formatting.
-- [ ] Add route-level and panel-format regression coverage for that
+- [x] Add route-level and panel-format regression coverage for that
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` top-CNT case after the enriched row is available.
 - [x] Audit existing mainnet DEX pair labels that still look like short hex fragments
   (`7ccb5f1c63/be18c25cdb`-style). For each sample, decide whether the fix is CIP-26 metadata,

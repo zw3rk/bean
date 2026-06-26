@@ -298,6 +298,7 @@
         cntTokenDisplayName,
         dexCoverageMessage,
         dexEmptyMessage,
+        formatCntSupply,
         formatOutputValueHtml,
       } from "./panel-format.js";
 
@@ -513,7 +514,7 @@
             "cnttokens",
             (Array.isArray(toks) ? toks : []).slice(0, 25).map((t) =>
               `<tr><td>${esc(t.label || cntTokenDisplayName(t))}</td>` +
-              `<td style="text-align:right">${esc(t.holder_count)}</td><td style="text-align:right">${esc(t.supply)}</td></tr>`).join(""),
+              `<td style="text-align:right">${esc(t.holder_count)}</td><td style="text-align:right">${esc(formatCntSupply(t))}</td></tr>`).join(""),
             cntEmptyMessage(n));
         } catch { fill("cnttokens", "", "unavailable"); }
       }

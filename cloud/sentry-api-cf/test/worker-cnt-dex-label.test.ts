@@ -135,6 +135,8 @@ test("GET /v1/cnt/token prefers registry ticker and decimals once CIP-26 is load
         policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
         asset_name: "484f534b59",
         fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+        supply: "1000000000000001",
+        holder_count: "153340",
         ticker: "HOSKY",
         decimals: 6,
         name: "Hosky Token",
@@ -148,6 +150,40 @@ test("GET /v1/cnt/token prefers registry ticker and decimals once CIP-26 is load
       policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
       asset_name: "484f534b59",
       fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+      supply: "1000000000000001",
+      holder_count: "153340",
+      ticker: "HOSKY",
+      decimals: 6,
+      name: "Hosky Token",
+      asset_name_label: "HOSKY",
+      label: "HOSKY",
+    },
+  ]);
+});
+
+test("GET /v1/cnt/tokens keeps raw supply while registry metadata drives the primary label", async () => {
+  const rows = await routeJson("/v1/cnt/tokens?network=mainnet", [
+    {
+      network: "mainnet",
+      policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+      asset_name: "484f534b59",
+      fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+      supply: "1000000000000001",
+      holder_count: "153340",
+      ticker: "HOSKY",
+      decimals: 6,
+      name: "Hosky Token",
+    },
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+      asset_name: "484f534b59",
+      fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+      supply: "1000000000000001",
+      holder_count: "153340",
       ticker: "HOSKY",
       decimals: 6,
       name: "Hosky Token",

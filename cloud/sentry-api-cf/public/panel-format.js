@@ -72,7 +72,33 @@ export function cntTokenDisplayName(token) {
   const assetName = assetNameFromHex(token?.asset_name);
   if (assetName) return assetName;
   const fallback = String(token?.fingerprint || token?.policy_id || "?");
-  return /^[0-9a-fA-F]{32,}$/.test(fallback) ? shortHash(fallback, 7, 9) : fallback;
+  return /^[0-9a-fA-F]{32,}$/.test(fallback) ? shortHash(fallback, 7, 9) : shortHash(fallback);
+}
+
+export function formatCntSupply(token) {
+  const raw = integerString(token?.supply);
+  if (!raw) return String(token?.supply ?? "");
+  const rawDisplay = groupDigits(raw);
+  const decimals = Number(token?.decimals ?? 0);
+  if (!Number.isInteger(decimals) || decimals <= 0) return rawDisplay;
+  const adjusted = decimalString(raw, decimals);
+  return `${adjusted} (raw ${rawDisplay})`;
+}
+
+function integerString(value) {
+  const s = String(value ?? "").trim();
+  return /^[0-9]+$/.test(s) ? s.replace(/^0+(?=\d)/, "") : "";
+}
+
+function decimalString(raw, decimals) {
+  const padded = raw.padStart(decimals + 1, "0");
+  const whole = padded.slice(0, -decimals);
+  const frac = padded.slice(-decimals);
+  return `${groupDigits(whole)}.${frac}`;
+}
+
+function groupDigits(raw) {
+  return raw.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 export function formatAge(lastSeen, nowMs = Date.now()) {

@@ -13,6 +13,7 @@ import {
   dexCoverageMessage,
   dexEmptyMessage,
   formatAge,
+  formatCntSupply,
   formatOutputValueHtml,
   pairDisplayLabel,
   shortHash,
@@ -67,6 +68,28 @@ test("asset label helpers decode DEX/CNT asset names", () => {
     "PAW/CHICOIN",
   );
   assert.equal(cntTokenDisplayName({ asset_name: "484f534b59", fingerprint: "asset17q7" }), "HOSKY");
+});
+
+test("CNT token panel helpers prefer registry labels and show decimal-adjusted supply with raw supply", () => {
+  const hosky = {
+    ticker: "HOSKY",
+    name: "Hosky Token",
+    asset_name: "484f534b59",
+    fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+    supply: "1000000000000001",
+    decimals: 6,
+  };
+
+  assert.equal(cntTokenDisplayName(hosky), "HOSKY");
+  assert.equal(formatCntSupply(hosky), "1,000,000,000.000001 (raw 1,000,000,000,000,001)");
+  assert.equal(
+    cntTokenDisplayName({
+      asset_name: "",
+      fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+    }),
+    "asset17q...03f0d9",
+  );
+  assert.equal(formatCntSupply({ supply: "1000000000000001", decimals: 0 }), "1,000,000,000,000,001");
 });
 
 test("DEX/CNT empty states name the production data gate", () => {

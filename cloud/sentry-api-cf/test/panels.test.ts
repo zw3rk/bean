@@ -327,6 +327,8 @@ test("dexOhlcSql buckets dex_swap into OHLC candles with a float price", () => {
 test("cntTokensSql ranks the token registry by holders then supply", () => {
   const sql = cntTokensSql();
   assert.match(sql, /FROM sentry\.cnt_asset FINAL/);
+  assert.match(sql, /toString\(supply\) AS supply/);
+  for (const col of ["holder_count", "ticker", "decimals", "name"]) assert.ok(sql.includes(col), col);
   assert.match(sql, /ORDER BY holder_count DESC, supply DESC/);
 });
 
