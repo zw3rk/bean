@@ -1,0 +1,379 @@
+#!/usr/bin/env bash
+# Safe operator helper for the experimental SundaeSwap V3 DEX backfill.
+#
+# This intentionally never points config/sentry-clickhouse/load.sh at a full cntDexExport directory.
+# It first filters the export down to SUNDAESWAP_V3 DEX rows, validates the filtered files, then
+# inserts those rows through staging tables with duplicate guards.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEX="SUNDAESWAP_V3"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/sundae-v3-backfill-load.sh [options] [-- clickhouse-client args...]
+
+Options:
+  --network=<net>              Network to backfill (default: $NETWORK or mainnet)
+  --export-dir=<dir>           Existing raw cntDexExport output to filter
+  --raw-out-dir=<dir>          Raw export dir when this script runs cntDexExport
+  --filtered-dir=<dir>         Filtered Sundae-only output dir (default: <export-dir>-sundae-v3)
+  --immutabledb=<dir>          ImmutableDB path for running cntDexExport when --export-dir is absent
+  --off-heap-index=<dir>       Context index for spent pool/order lookup
+  --cip26-dir=<dir>            Optional CIP-26 mappings dir passed through to cntDexExport
+  --run-id=<id>                SQL-safe run id (default: UTC timestamp)
+  --filter-only                Stop after writing and validating the filtered files
+  --allow-empty-pools          Permit zero Sundae pool-state rows; swaps are still required
+  --apply-schema               Apply config/sentry-clickhouse/schema.sql before staging
+  --dry-run                    Print the planned operation and exit
+  -h, --help                   Show this help
+
+Environment:
+  BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
+  CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
+
+The raw export must be produced with --experimental-sundae-v3-context-trades. This script rejects
+filtered swap rows without order_ref, because public Sundae rows must be exact order-context rows, not
+aggregate reserve-delta fallback rows.
+EOF
+}
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+NETWORK="${NETWORK:-mainnet}"
+RUN_ID="${RUN_ID:-$(date -u +%Y%m%d_%H%M%S)}"
+EXPORT_DIR="${EXPORT_DIR:-}"
+RAW_OUT_DIR="${RAW_OUT_DIR:-}"
+FILTERED_DIR="${FILTERED_DIR:-}"
+IMMUTABLEDB="${IMMUTABLEDB:-}"
+OFF_HEAP_INDEX="${OFF_HEAP_INDEX:-}"
+CIP26_DIR="${CIP26_DIR:-}"
+FILTER_ONLY=0
+ALLOW_EMPTY_POOLS=0
+APPLY_SCHEMA=0
+DRY_RUN=0
+CH_ARGS=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --network=*) NETWORK="${1#--network=}" ;;
+    --export-dir=*) EXPORT_DIR="${1#--export-dir=}" ;;
+    --raw-out-dir=*) RAW_OUT_DIR="${1#--raw-out-dir=}" ;;
+    --filtered-dir=*) FILTERED_DIR="${1#--filtered-dir=}" ;;
+    --immutabledb=*) IMMUTABLEDB="${1#--immutabledb=}" ;;
+    --off-heap-index=*) OFF_HEAP_INDEX="${1#--off-heap-index=}" ;;
+    --cip26-dir=*) CIP26_DIR="${1#--cip26-dir=}" ;;
+    --run-id=*) RUN_ID="${1#--run-id=}" ;;
+    --filter-only) FILTER_ONLY=1 ;;
+    --allow-empty-pools) ALLOW_EMPTY_POOLS=1 ;;
+    --apply-schema) APPLY_SCHEMA=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      CH_ARGS=("$@")
+      break
+      ;;
+    *)
+      usage
+      fail "unknown argument: $1"
+      ;;
+  esac
+  shift
+done
+
+case "$NETWORK" in
+  ""|*[!a-z0-9_-]*) fail "NETWORK must contain only lowercase letters, digits, underscores, or hyphens" ;;
+esac
+case "$RUN_ID" in
+  ""|*[!A-Za-z0-9_]*) fail "run id must contain only letters, digits, and underscores" ;;
+esac
+
+if [ -n "$EXPORT_DIR" ] && [ -n "$RAW_OUT_DIR" ]; then
+  fail "set only one of --export-dir or --raw-out-dir"
+fi
+if [ -z "$EXPORT_DIR" ]; then
+  if [ -z "$RAW_OUT_DIR" ]; then
+    RAW_OUT_DIR="sentry-dex-${NETWORK}-sundae-v3-raw-${RUN_ID}"
+  fi
+  EXPORT_DIR="$RAW_OUT_DIR"
+fi
+if [ -z "$FILTERED_DIR" ]; then
+  FILTERED_DIR="${EXPORT_DIR%/}-sundae-v3"
+fi
+
+print_plan() {
+  cat <<EOF
+network=$NETWORK
+run_id=$RUN_ID
+dex=$DEX
+export_dir=$EXPORT_DIR
+filtered_dir=$FILTERED_DIR
+immutabledb=$IMMUTABLEDB
+off_heap_index=$OFF_HEAP_INDEX
+cip26_dir=$CIP26_DIR
+filter_only=$FILTER_ONLY
+allow_empty_pools=$ALLOW_EMPTY_POOLS
+apply_schema=$APPLY_SCHEMA
+bean_index_bin=${BEAN_INDEX_BIN:-}
+clickhouse_client_bin=${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}
+clickhouse_args=${CH_ARGS[*]:-}
+EOF
+}
+
+if [ "$DRY_RUN" = "1" ]; then
+  print_plan
+  exit 0
+fi
+
+run_export_if_needed() {
+  if [ -f "$EXPORT_DIR/dex_swap.jsonl" ] || [ -f "$EXPORT_DIR/dex_pool_state.jsonl" ]; then
+    return
+  fi
+  [ -n "$IMMUTABLEDB" ] || fail "missing --immutabledb for raw export"
+  [ -n "$OFF_HEAP_INDEX" ] || fail "missing --off-heap-index for raw export context"
+  [ -d "$IMMUTABLEDB" ] || fail "missing ImmutableDB dir: $IMMUTABLEDB"
+  [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
+  if [ -n "$CIP26_DIR" ]; then
+    [ -d "$CIP26_DIR" ] || fail "missing CIP-26 dir: $CIP26_DIR"
+  fi
+
+  export_args=(
+    "--network=$NETWORK"
+    "--immutabledb=$IMMUTABLEDB"
+    "--off-heap-index=$OFF_HEAP_INDEX"
+    "--out-dir=$EXPORT_DIR"
+    "--experimental-sundae-v3-context-trades"
+  )
+  if [ -n "$CIP26_DIR" ]; then
+    export_args+=("--cip26-dir=$CIP26_DIR")
+  fi
+
+  if [ -n "${BEAN_INDEX_BIN:-}" ]; then
+    BEAN_MAIN=com.zw3rk.bean.index.CntDexExportMain "$BEAN_INDEX_BIN" "${export_args[@]}"
+  else
+    for arg in "${export_args[@]}"; do
+      case "$arg" in
+        *[[:space:]]*)
+          fail "Gradle cntDexExport args cannot contain whitespace; set BEAN_INDEX_BIN for this path: $arg"
+          ;;
+      esac
+    done
+    nix develop -c gradle :bean-index:cntDexExport -PcntDexExportArgs="${export_args[*]}"
+  fi
+}
+
+count_rows() {
+  if [ -f "$1" ]; then
+    wc -l < "$1" | tr -d ' '
+  else
+    printf '0'
+  fi
+}
+
+count_dex_rows() {
+  local file="$1"
+  local dex="$2"
+  if [ ! -f "$file" ]; then
+    printf '0'
+    return
+  fi
+  jq -r --arg dex "$dex" 'select(.dex == $dex) | 1' "$file" | wc -l | tr -d ' '
+}
+
+count_non_dex_rows() {
+  local file="$1"
+  local dex="$2"
+  if [ ! -f "$file" ]; then
+    printf '0'
+    return
+  fi
+  jq -r --arg dex "$dex" 'select(has("dex") and .dex != $dex) | 1' "$file" | wc -l | tr -d ' '
+}
+
+filter_dex_file() {
+  local in="$1"
+  local out="$2"
+  [ -f "$in" ] || fail "missing raw export file: $in"
+  jq -c --arg dex "$DEX" 'select(.dex == $dex)' "$in" > "$out"
+}
+
+validate_filtered_files() {
+  local pool_file="$FILTERED_DIR/dex_pool_state.jsonl"
+  local swap_file="$FILTERED_DIR/dex_swap.jsonl"
+  local pool_rows swap_rows pool_leaks swap_leaks wrong_network_rows empty_order_ref duplicate_swaps
+
+  pool_rows="$(count_rows "$pool_file")"
+  swap_rows="$(count_rows "$swap_file")"
+  pool_leaks="$(count_non_dex_rows "$pool_file" "$DEX")"
+  swap_leaks="$(count_non_dex_rows "$swap_file" "$DEX")"
+  wrong_network_rows="$(
+    {
+      jq -r --arg network "$NETWORK" 'select(.network != $network) | 1' "$pool_file"
+      jq -r --arg network "$NETWORK" 'select(.network != $network) | 1' "$swap_file"
+    } | wc -l | tr -d ' '
+  )"
+  empty_order_ref="$(
+    jq -r --arg dex "$DEX" 'select(.dex == $dex and ((.order_ref // "") == "")) | 1' "$swap_file" \
+      | wc -l \
+      | tr -d ' '
+  )"
+  duplicate_swaps="$(
+    jq -r '[.network, .dex, .pool_id, .tx_id, (.slot_no | tostring), (.order_ref // "")] | @tsv' "$swap_file" \
+      | sort \
+      | uniq -d \
+      | wc -l \
+      | tr -d ' '
+  )"
+
+  if [ "$ALLOW_EMPTY_POOLS" = "0" ] && [ "$pool_rows" = "0" ]; then
+    fail "filtered export has zero Sundae pool rows; pass --allow-empty-pools only for context-trade-only pre-registration exports"
+  fi
+  [ "$swap_rows" != "0" ] || fail "filtered export has zero Sundae swap rows"
+  [ "$pool_leaks" = "0" ] || fail "filtered pool file contains non-$DEX rows"
+  [ "$swap_leaks" = "0" ] || fail "filtered swap file contains non-$DEX rows"
+  [ "$wrong_network_rows" = "0" ] || fail "filtered files contain rows outside network=$NETWORK: $wrong_network_rows"
+  [ "$empty_order_ref" = "0" ] || fail "filtered Sundae swap rows without order_ref detected: $empty_order_ref"
+  [ "$duplicate_swaps" = "0" ] || fail "filtered Sundae duplicate swap keys detected: $duplicate_swaps"
+
+  cat >"$FILTERED_DIR/sundae-v3-backfill.properties" <<EOF
+network=$NETWORK
+run_id=$RUN_ID
+dex=$DEX
+raw_export_dir=$EXPORT_DIR
+filtered_dir=$FILTERED_DIR
+filtered_pool_rows=$pool_rows
+filtered_swap_rows=$swap_rows
+EOF
+
+  echo "OK filtered Sundae rows: pools=$pool_rows swaps=$swap_rows filtered_dir=$FILTERED_DIR"
+}
+
+filter_export() {
+  command -v jq >/dev/null 2>&1 || fail "missing jq"
+  [ -d "$EXPORT_DIR" ] || fail "missing export dir: $EXPORT_DIR"
+  [ "$EXPORT_DIR" != "$FILTERED_DIR" ] || fail "filtered dir must differ from export dir"
+  tmp_left="$(find "$EXPORT_DIR" -type f -name '*.tmp' -print -quit)"
+  [ -z "$tmp_left" ] || fail "partial tmp export left behind: $tmp_left"
+  rm -rf "$FILTERED_DIR"
+  mkdir -p "$FILTERED_DIR"
+  filter_dex_file "$EXPORT_DIR/dex_pool_state.jsonl" "$FILTERED_DIR/dex_pool_state.jsonl"
+  filter_dex_file "$EXPORT_DIR/dex_swap.jsonl" "$FILTERED_DIR/dex_swap.jsonl"
+  validate_filtered_files
+
+  raw_pool_sundae="$(count_dex_rows "$EXPORT_DIR/dex_pool_state.jsonl" "$DEX")"
+  raw_swap_sundae="$(count_dex_rows "$EXPORT_DIR/dex_swap.jsonl" "$DEX")"
+  raw_pool_other="$(count_non_dex_rows "$EXPORT_DIR/dex_pool_state.jsonl" "$DEX")"
+  raw_swap_other="$(count_non_dex_rows "$EXPORT_DIR/dex_swap.jsonl" "$DEX")"
+  cat >>"$FILTERED_DIR/sundae-v3-backfill.properties" <<EOF
+raw_pool_sundae_rows=$raw_pool_sundae
+raw_swap_sundae_rows=$raw_swap_sundae
+raw_pool_other_dex_rows=$raw_pool_other
+raw_swap_other_dex_rows=$raw_swap_other
+EOF
+}
+
+load_clickhouse() {
+  local ch_bin="${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}"
+  local pool_file="$FILTERED_DIR/dex_pool_state.jsonl"
+  local swap_file="$FILTERED_DIR/dex_swap.jsonl"
+  local pool_stage="sentry.dex_pool_state_sundae_v3_${RUN_ID}"
+  local swap_stage="sentry.dex_swap_sundae_v3_${RUN_ID}"
+  local pool_rows swap_rows leak_rows duplicate_swaps
+
+  command -v "$ch_bin" >/dev/null 2>&1 || fail "missing clickhouse client: $ch_bin"
+  CH=("$ch_bin" "${CH_ARGS[@]}")
+
+  if [ "$APPLY_SCHEMA" = "1" ]; then
+    "${CH[@]}" --multiquery < "$ROOT/config/sentry-clickhouse/schema.sql"
+  fi
+
+  "${CH[@]}" --multiquery --query "
+DROP TABLE IF EXISTS ${pool_stage};
+DROP TABLE IF EXISTS ${swap_stage};
+CREATE TABLE ${pool_stage} AS sentry.dex_pool_state ENGINE = MergeTree ORDER BY (network, dex, pool_id, slot_no, tx_id);
+CREATE TABLE ${swap_stage} AS sentry.dex_swap ENGINE = MergeTree ORDER BY (network, dex, pool_id, tx_id, slot_no, order_ref);
+"
+
+  if [ -s "$pool_file" ]; then
+    "${CH[@]}" --input_format_defaults_for_omitted_fields=1 \
+      --query "INSERT INTO ${pool_stage} FORMAT JSONEachRow" < "$pool_file"
+  fi
+  "${CH[@]}" --input_format_defaults_for_omitted_fields=1 \
+    --query "INSERT INTO ${swap_stage} FORMAT JSONEachRow" < "$swap_file"
+
+  read -r pool_rows swap_rows leak_rows duplicate_swaps < <(
+    "${CH[@]}" --query "
+SELECT
+  (SELECT count() FROM ${pool_stage}),
+  (SELECT count() FROM ${swap_stage}),
+  (SELECT count() FROM ${swap_stage} WHERE network != '${NETWORK}' OR dex != '${DEX}' OR order_ref = ''),
+  (SELECT count()
+   FROM
+   (
+     SELECT network, dex, pool_id, tx_id, slot_no, order_ref
+     FROM ${swap_stage}
+     GROUP BY network, dex, pool_id, tx_id, slot_no, order_ref
+     HAVING count() > 1
+   ))
+FORMAT TSV"
+  )
+
+  [ "$swap_rows" != "0" ] || fail "stage has zero Sundae swap rows"
+  [ "$leak_rows" = "0" ] || fail "stage has non-Sundae, wrong-network, or empty-order rows: $leak_rows"
+  [ "$duplicate_swaps" = "0" ] || fail "stage has duplicate Sundae swap groups: $duplicate_swaps"
+
+  "${CH[@]}" --query "
+INSERT INTO sentry.dex_pool_state
+  (network, dex, pool_id, asset_a, reserve_a, asset_b, reserve_b, fee_numerator, fee_denominator, slot_no, block_no, tx_id)
+SELECT s.network, s.dex, s.pool_id, s.asset_a, s.reserve_a, s.asset_b, s.reserve_b, s.fee_numerator,
+       s.fee_denominator, s.slot_no, s.block_no, s.tx_id
+FROM ${pool_stage} AS s
+LEFT JOIN
+(
+  SELECT network, dex, pool_id, slot_no, tx_id
+  FROM sentry.dex_pool_state
+  WHERE network = '${NETWORK}' AND dex = '${DEX}'
+) AS c
+ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+   AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
+WHERE c.tx_id IS NULL
+"
+
+  "${CH[@]}" --query "
+INSERT INTO sentry.dex_swap
+  (network, dex, pool_id, pair, asset_in, amount_in, asset_out, amount_out, ada_volume, slot_no,
+   block_no, tx_id, order_ref, order_gross_input, order_gross_output, order_min_output,
+   order_payout, order_fee_side)
+SELECT s.network, s.dex, s.pool_id, s.pair, s.asset_in, s.amount_in, s.asset_out, s.amount_out,
+       s.ada_volume, s.slot_no, s.block_no, s.tx_id, s.order_ref, s.order_gross_input,
+       s.order_gross_output, s.order_min_output, s.order_payout, s.order_fee_side
+FROM ${swap_stage} AS s
+LEFT JOIN
+(
+  SELECT network, dex, pool_id, tx_id, slot_no, order_ref
+  FROM sentry.dex_swap
+  WHERE network = '${NETWORK}' AND dex = '${DEX}'
+) AS c
+ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+   AND s.tx_id = c.tx_id AND s.slot_no = c.slot_no AND s.order_ref = c.order_ref
+WHERE c.tx_id IS NULL
+"
+
+  echo "OK staged Sundae load complete: pool_stage=$pool_stage swap_stage=$swap_stage pools=$pool_rows swaps=$swap_rows"
+}
+
+run_export_if_needed
+filter_export
+
+if [ "$FILTER_ONLY" = "1" ]; then
+  exit 0
+fi
+
+load_clickhouse

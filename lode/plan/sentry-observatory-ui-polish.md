@@ -115,7 +115,8 @@ schemas.
   non-Minswap rows are deployed, `/v1/dex/coverage` names those protocols, and the observatory copy
   no longer implies broader coverage than the loaded decoder set.
 - [ ] SundaeSwap V3 public visibility remains missing even after the context-only fallback guard:
-  archive the mainnet pool audit output, run a filtered Sundae-only ClickHouse backfill/load, prove
+  archive the mainnet pool audit output, run the filtered Sundae-only ClickHouse backfill/load helper
+  from [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#sundae-v3-safe-backfill-runbook), prove
   populated `order_ref` rows in `/v1/dex/trades`, and update `/v1/dex/coverage` plus panel copy to
   name Sundae explicitly.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty

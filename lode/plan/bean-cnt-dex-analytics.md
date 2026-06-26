@@ -81,7 +81,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   malformed/unsupported counts, and the decision whether the symmetric-only gate is acceptable before
   registration/backfill. A 2026-06-27 interactive run was stopped before producing counts, so this
   evidence remains missing.
-- [ ] Write a safe SundaeSwap V3 backfill/load runbook before touching production ClickHouse:
+- [x] Write a safe SundaeSwap V3 backfill/load runbook before touching production ClickHouse:
   export with `--experimental-sundae-v3-context-trades` to files, filter only
   `dex=="SUNDAESWAP_V3"` rows, load a staging table, anti-join into canonical rows, and reject any
   accidental full Minswap reload or duplicate append.
@@ -424,6 +424,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 safe backfill/load helper:
+  `scripts/sundae-v3-backfill-load.sh` is the guarded operator path for Sundae-only production
+  backfills. It can run `cntDexExport` with `--experimental-sundae-v3-context-trades` to files, or
+  accept an existing raw export; it then filters JSONEachRow by the parsed `.dex` field with `jq`,
+  writes a separate Sundae-only artifact, rejects zero swaps, non-Sundae leaks, empty `order_ref`
+  rows, duplicate staged swap keys, and promotes through ClickHouse staging tables with anti-join
+  inserts on `(network,dex,pool_id,tx_id,slot_no,order_ref)`. `Makefile` lint now runs the smoke
+  test. Verification: `nix develop -c bash scripts/test/sundae-v3-backfill-load-test.sh`,
+  `nix develop -c bash -c 'shellcheck scripts/sundae-v3-backfill-load.sh
+  scripts/test/sundae-v3-backfill-load-test.sh'`, `nix develop -c make docs-check`, and
+  `nix develop -c make lint`.
 - [x] 2026-06-27 SundaeSwap V3 context-only fallback guard:
   `SundaeSwapV3` now declares that reserve-delta-only swap reconstruction is not production-safe.
   `DexTradeTracker` and `DexCntEnricher` suppress generic `Swaps.fromDelta()` fallback for any
@@ -754,6 +765,59 @@ curl -sf "https://sentry-api.kalxas.com/v1/dex/volume?network=mainnet"
 curl -sf "https://sentry-api.kalxas.com/v1/cnt/tokens?network=mainnet"
 curl -sf "https://sentry-api.kalxas.com/v1/mempool?network=mainnet"
 ```
+
+## Sundae V3 safe backfill runbook
+
+Do not load a raw experimental `cntDexExport` directory with
+`config/sentry-clickhouse/load.sh`: that path would append every Minswap `dex_swap` row again. The
+Sundae path must create a filtered artifact and promote only `SUNDAESWAP_V3` rows.
+
+Dry-run the operator plan:
+
+```sh
+scripts/sundae-v3-backfill-load.sh \
+  --network=mainnet \
+  --raw-out-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-$(date -u +%Y%m%dT%H%M%SZ) \
+  --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-$(date -u +%Y%m%dT%H%M%SZ) \
+  --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --cip26-dir=/srv/bean-index/cip26-registry/mappings \
+  --dry-run
+```
+
+First run `--filter-only` and inspect the generated
+`sundae-v3-backfill.properties`; it must show non-zero `filtered_swap_rows`, no non-Sundae rows in
+the filtered JSONL files, and non-empty `order_ref` values:
+
+```sh
+scripts/sundae-v3-backfill-load.sh \
+  --network=mainnet \
+  --raw-out-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-<run> \
+  --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-<run> \
+  --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --cip26-dir=/srv/bean-index/cip26-registry/mappings \
+  --allow-empty-pools \
+  --filter-only
+```
+
+Promote only after the Box B pool-audit gate and manual filtered-artifact review pass. The helper
+loads staging tables, rejects duplicate staged swap keys, and inserts into canonical ClickHouse via
+anti-join so an idempotent rerun cannot append duplicate `dex_swap` rows:
+
+```sh
+scripts/sundae-v3-backfill-load.sh \
+  --network=mainnet \
+  --export-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-<run> \
+  --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-<run> \
+  --allow-empty-pools \
+  --apply-schema \
+  -- --host "$BOX_A_CLICKHOUSE_HOST" --user sentry_loader
+```
+
+After promotion, capture the operational evidence row required above: pre/post Minswap swap counts,
+Sundae staged/promoted counts, duplicate-swap verification, public `/v1/dex/trades` populated
+`order_ref` sample, `/v1/dex/coverage`, Worker version, and DEX pair-label evidence.
 
 ## CIP-26 production export runbook
 
