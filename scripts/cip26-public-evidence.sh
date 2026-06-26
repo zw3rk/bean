@@ -12,6 +12,7 @@ Options:
   --timeout=<seconds>          curl timeout per route (default: 30)
   --require-mainnet-samples    Require the known mainnet HOSKY and PAW/CHICOIN samples
   --no-mainnet-samples         Do not require the known mainnet samples
+  --require-dex-order-detail   Require at least one /v1/dex/trades row with populated order detail
   -h, --help                   Show this help
 
 The check fails when the public CNT route has no registry-enriched rows. It also verifies the public
@@ -19,6 +20,10 @@ DEX coverage claim. On mainnet it proves that the previously reported HOSKY fing
 primary label and that the PAW/CHICOIN DEX pair is decoded on the DEX pool route rather than
 rendered as short hex fragments. The DEX pairs route is an aggregate top-N view, so it is checked for
 raw-label leaks but is not required to contain that exact single-pool sample.
+
+When --require-dex-order-detail is set, the check also proves the public trades route has at least
+one exact order-context row with non-empty order_ref, gross input/output, minimum output, payout,
+fee side, and decoded asset labels. Leave it unset for the current Minswap-only production load.
 EOF
 }
 
@@ -31,6 +36,7 @@ NETWORK="${NETWORK:-mainnet}"
 API_BASE="${PUBLIC_API_BASE:-https://sentry-api.kalxas.com}"
 TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
 REQUIRE_MAINNET_SAMPLES="auto"
+REQUIRE_DEX_ORDER_DETAIL=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -39,6 +45,7 @@ while [ "$#" -gt 0 ]; do
     --timeout=*) TIMEOUT="${1#--timeout=}" ;;
     --require-mainnet-samples) REQUIRE_MAINNET_SAMPLES=1 ;;
     --no-mainnet-samples) REQUIRE_MAINNET_SAMPLES=0 ;;
+    --require-dex-order-detail) REQUIRE_DEX_ORDER_DETAIL=1 ;;
     -h|--help)
       usage
       exit 0
@@ -77,17 +84,33 @@ cnt_url="${API_BASE}/v1/cnt/tokens?network=${NETWORK}"
 dex_pools_url="${API_BASE}/v1/dex/pools?network=${NETWORK}"
 dex_pairs_url="${API_BASE}/v1/dex/pairs?network=${NETWORK}"
 dex_coverage_url="${API_BASE}/v1/dex/coverage?network=${NETWORK}"
+dex_trades_url="${API_BASE}/v1/dex/trades?network=${NETWORK}&limit=100"
 
 curl -fsS --max-time "$TIMEOUT" "$cnt_url" -o "$TMP/cnt.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pools_url" -o "$TMP/dex-pools.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pairs_url" -o "$TMP/dex-pairs.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_coverage_url" -o "$TMP/dex-coverage.json"
+if [ "$REQUIRE_DEX_ORDER_DETAIL" = "1" ]; then
+  curl -fsS --max-time "$TIMEOUT" "$dex_trades_url" -o "$TMP/dex-trades.json"
+else
+  printf '[]\n' >"$TMP/dex-trades.json"
+fi
 
-node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-coverage.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" <<'NODE'
+node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" <<'NODE'
 const fs = require("node:fs");
 
-const [cntPath, dexPoolsPath, dexPairsPath, dexCoveragePath, network, requireMainnetSamplesRaw] = process.argv.slice(2);
+const [
+  cntPath,
+  dexPoolsPath,
+  dexPairsPath,
+  dexCoveragePath,
+  dexTradesPath,
+  network,
+  requireMainnetSamplesRaw,
+  requireDexOrderDetailRaw,
+] = process.argv.slice(2);
 const requireMainnetSamples = requireMainnetSamplesRaw === "1";
+const requireDexOrderDetail = requireDexOrderDetailRaw === "1";
 const hoskyFingerprint = "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9";
 const pawAsset = "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157";
 const chicoinAsset = "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e";
@@ -179,6 +202,49 @@ function assertPawChicoinDecoded(row, label) {
   }
 }
 
+function isPositiveIntegerString(value) {
+  return /^\d+$/.test(String(value ?? "")) && BigInt(String(value)) > 0n;
+}
+
+function assertDecodedAssetLabel(row, field, labelField, rowIndex) {
+  const asset = String(row?.[field] ?? "").trim();
+  const label = String(row?.[labelField] ?? "").trim();
+  if (!asset) {
+    fail(`DEX trades order-detail row ${rowIndex} is missing ${field}: ${JSON.stringify(row)}`);
+  }
+  if (!label) {
+    fail(`DEX trades order-detail row ${rowIndex} is missing ${labelField}: ${JSON.stringify(row)}`);
+  }
+  if (label === asset || /^[0-9a-f]{8,}$/i.test(label)) {
+    fail(`DEX trades order-detail row ${rowIndex} has an undecoded ${labelField}: ${JSON.stringify(row)}`);
+  }
+}
+
+function assertDexOrderDetail(rows) {
+  const detailRows = rows.filter((row) => String(row?.order_ref ?? "").trim() !== "");
+  if (detailRows.length === 0) {
+    fail("DEX trades route has no populated order_ref rows");
+  }
+  detailRows.forEach((row, index) => {
+    ["order_gross_input", "order_gross_output", "order_min_output", "order_payout"].forEach((field) => {
+      if (!isPositiveIntegerString(row?.[field])) {
+        fail(`DEX trades order-detail row ${index} has invalid ${field}: ${JSON.stringify(row)}`);
+      }
+    });
+    const feeSide = String(row?.order_fee_side ?? "").trim();
+    if (!feeSide) {
+      fail(`DEX trades order-detail row ${index} is missing order_fee_side: ${JSON.stringify(row)}`);
+    }
+    assertDecodedAssetLabel(row, "asset_in", "asset_in_label", index);
+    assertDecodedAssetLabel(row, "asset_out", "asset_out_label", index);
+    const pair = String(row?.pair_label ?? "").trim();
+    if (!pair || !pair.includes("/")) {
+      fail(`DEX trades order-detail row ${index} is missing decoded pair_label: ${JSON.stringify(row)}`);
+    }
+  });
+  return detailRows.length;
+}
+
 function findPawChicoin(rows) {
   return rows.find((row) => row.asset_a === pawAsset && row.asset_b === chicoinAsset);
 }
@@ -187,6 +253,7 @@ const cntRows = readRows(cntPath, "CNT");
 const dexPoolRows = readRows(dexPoolsPath, "DEX pools");
 const dexPairRows = readRows(dexPairsPath, "DEX pairs");
 const dexCoverage = readObject(dexCoveragePath, "DEX coverage");
+const dexTradeRows = readRows(dexTradesPath, "DEX trades");
 if (cntRows.length === 0) {
   fail(`public CNT route is empty for ${network}`);
 }
@@ -213,8 +280,16 @@ if (requireMainnetSamples) {
   assertPawChicoinDecoded(findPawChicoin(dexPoolRows), "DEX pools");
 }
 
+let orderDetailRows = 0;
+if (requireDexOrderDetail) {
+  orderDetailRows = assertDexOrderDetail(dexTradeRows);
+}
+
 console.log(`✓ public CNT evidence: network=${network} rows=${cntRows.length} cip26_rows=${cip26Rows.length}`);
 console.log(`✓ public DEX coverage: implemented_dexes=${dexCoverage.implemented_dexes.join(",")}`);
+if (requireDexOrderDetail) {
+  console.log(`✓ public DEX order-detail evidence: rows=${orderDetailRows}`);
+}
 if (requireMainnetSamples) {
   const hosky = cntRows.find((row) => row.fingerprint === hoskyFingerprint);
   console.log(`✓ public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=${hosky.supply} holders=${hosky.holder_count}`);

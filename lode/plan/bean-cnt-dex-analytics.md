@@ -123,6 +123,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] After deploying an order-detail-capable Worker/schema/backfill, run
   `scripts/cip26-public-evidence.sh` against the public API and archive route evidence for
   `/v1/dex/trades` rows that include populated order-detail fields.
+- [x] Add an opt-in public evidence guard for the populated order-detail proof step:
+  `scripts/cip26-public-evidence.sh --require-dex-order-detail` now fails closed unless
+  `/v1/dex/trades` has at least one non-empty `order_ref` row with positive gross/minimum/payout
+  fields, fee side, and decoded asset/pair labels. Keep the production evidence todo above open until
+  a non-Minswap/Sundae backfill produces such rows publicly.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
@@ -452,6 +457,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   stream events behind test registry injection while default mainnet still suppresses Sundae.
   Directional fees, real non-swap fixtures, public registration, and production backfill remain open
   todos.
+- [x] 2026-06-27 populated order-detail public evidence guard:
+  `scripts/cip26-public-evidence.sh` now has opt-in `--require-dex-order-detail` coverage for the
+  post-backfill proof step. The guard fetches `/v1/dex/trades` only when requested and requires a
+  populated `order_ref`, positive gross input/output, minimum output, payout, non-empty fee side, and
+  decoded asset/pair labels. The fake public API smoke test covers the positive exact Sundae row plus
+  missing `order_ref`, zero amount, missing fee side, and raw-label negative cases. Verification:
+  `nix develop -c bash scripts/test/cip26-public-evidence-test.sh`,
+  `nix develop -c bash -c 'shellcheck scripts/cip26-public-evidence.sh
+  scripts/test/cip26-public-evidence-test.sh'`, and `git diff --check`.
 - [x] 2026-06-27 Sundae real-fixture fallback coverage audit:
   The code/test-side requirement that Sundae real-fixture trade and pending/filled paths cannot
   silently fall back to generic Minswap-style reserve deltas is complete. Evidence lives in

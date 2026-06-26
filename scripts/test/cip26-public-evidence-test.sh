@@ -63,6 +63,29 @@ const topAggregatePair = {
   reserve_a: "4101270290161",
   reserve_b: "211151890809440",
 };
+const exactSundaeTrade = {
+  network: "mainnet",
+  dex: "SUNDAESWAP_V3",
+  pool_id: "sun",
+  pair: "aa.4e49474854|bb.5553444d",
+  pair_label: "NIGHT/USDM",
+  asset_in: "aa.4e49474854",
+  asset_in_label: "NIGHT",
+  amount_in: "9660600159",
+  asset_out: "bb.5553444d",
+  asset_out_label: "USDM",
+  amount_out: "299818735",
+  ada_volume: "0",
+  slot_no: "123",
+  block_no: "456",
+  tx_id: "ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f",
+  order_ref: "11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0",
+  order_gross_input: "9660600159",
+  order_gross_output: "299818735",
+  order_min_output: "299000000",
+  order_payout: "299818735",
+  order_fee_side: "symmetric",
+};
 
 function responseRows(pathname) {
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
@@ -102,6 +125,21 @@ function responseRows(pathname) {
     }
     return dexCoverage;
   }
+  if (pathname === "/v1/dex/trades") {
+    if (mode === "no-order-detail") {
+      return [{ ...exactSundaeTrade, order_ref: "" }];
+    }
+    if (mode === "bad-order-detail-amount") {
+      return [{ ...exactSundaeTrade, order_min_output: "0" }];
+    }
+    if (mode === "missing-order-detail-fee") {
+      return [{ ...exactSundaeTrade, order_fee_side: "" }];
+    }
+    if (mode === "raw-order-detail-label") {
+      return [{ ...exactSundaeTrade, asset_in_label: "aa4e49474854" }];
+    }
+    return [exactSundaeTrade];
+  }
   return { error: "not found" };
 }
 
@@ -137,6 +175,14 @@ grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2' "$TMP/goo
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pairs evidence: checked 1 aggregate row(s) for raw-label leaks' "$TMP/good.out" >/dev/null
+
+"$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >"$TMP/order-detail.out"
+
+grep -F 'public DEX order-detail evidence: rows=1' "$TMP/order-detail.out" >/dev/null
 
 printf 'no-metadata\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -207,6 +253,46 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   --api-base="$API_BASE" \
   --require-mainnet-samples >/dev/null 2>&1; then
   echo "expected public evidence to fail without MINSWAP_V2 coverage" >&2
+  exit 1
+fi
+
+printf 'no-order-detail\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >/dev/null 2>&1; then
+  echo "expected public evidence to fail without populated order_ref" >&2
+  exit 1
+fi
+
+printf 'bad-order-detail-amount\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >/dev/null 2>&1; then
+  echo "expected public evidence to fail with invalid order-detail amount" >&2
+  exit 1
+fi
+
+printf 'missing-order-detail-fee\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >/dev/null 2>&1; then
+  echo "expected public evidence to fail without order-detail fee side" >&2
+  exit 1
+fi
+
+printf 'raw-order-detail-label\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >/dev/null 2>&1; then
+  echo "expected public evidence to fail with raw order-detail asset label" >&2
   exit 1
 fi
 

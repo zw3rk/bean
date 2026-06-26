@@ -125,6 +125,9 @@ schemas.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.
+- [x] Add an opt-in public evidence-script guard for that future populated order-detail proof:
+  `scripts/cip26-public-evidence.sh --require-dex-order-detail` now rejects missing order refs,
+  invalid order amounts, missing fee side, and raw asset labels on `/v1/dex/trades`.
 - [ ] Non-Minswap DEX label quality remains tracked after every future backfill: if public rows expose
   raw pair fragments, classify each as missing CIP-26 metadata, CIP-67/CIP-68 decoding, printable
   asset-name fallback, curated protocol alias, or expected shortened raw fallback before marking the
