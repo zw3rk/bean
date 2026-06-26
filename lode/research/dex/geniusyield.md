@@ -20,12 +20,32 @@ partial-order / order-book protocol, not a Minswap-style pool protocol.
 - V2 order datum/configuration types:
   <https://github.com/geniusyield/dex-contracts-api/blob/main/dex-v2-contracts/lib/geniusyield/dex_v2/types/order.ak>
 
+Pinned source revision (verified 2026-06-27): `geniusyield/dex-contracts-api` `main`
+`421b673bab0d0b3970aa1f30d475384416b87b74`.
+
+- `geniusyield-dex-api/src/GeniusYield/Api/Dex/Constants.hs` blob
+  `09f6e3b98510615a92faa56845e3dcaaf9c8348a`
+- `geniusyield-onchain/src/GeniusYield/OnChain/DEX/PartialOrder/Types.hs` blob
+  `ec68c85ea4f917adac22ad96b968039a0d3d3af9`
+- `dex-v2-contracts/plutus.json` blob
+  `51d236189d9f66f3d0f7ca09a2b944cd47ff8122`
+- `dex-v2-contracts/lib/geniusyield/dex_v2/types/order.ak` blob
+  `800445380528529c7ae6c75b1687d11995b57451`
+
 Observed source identifiers to verify against live UTxOs:
 
 - Mainnet config addresses:
   `addr1w9zr09hgj7z6vz3d7wnxw0u4x30arsp5k8avlcm84utptls8uqd0z`
   and `addr1wxcqkdhe7qcfkqcnhlvepe7zmevdtsttv8vdfqlxrztaq2gge58rd`.
 - Ref NFT policy: `fae686ea8f21d567841d703dea4d4221c2af071a6f2b433ff07c0af2`.
+- V1 mainnet validator reference input:
+  `062f97b0e64130bc18b4a227299a62d6d59a4ea852a4c90db3de2204a2cd19ea#2`;
+  V1 mint reference input: the same transaction at `#1`; V1 ref NFT:
+  `fae686ea8f21d567841d703dea4d4221c2af071a6f2b433ff07c0af2.4aff78908ef2dce98bfe435fb3fd2529747b1c4564dff5adebedf4e46d0fc63d`.
+- V1.1 mainnet validator reference input:
+  `c8adf3262d769f5692847501791c0245068ed5b6746e7699d23152e94858ada7#2`;
+  V1.1 mint reference input: the same transaction at `#1`; V1.1 ref NFT:
+  `fae686ea8f21d567841d703dea4d4221c2af071a6f2b433ff07c0af2.682fd5d4b0d834a3aa219880fa193869b946ffb80dba5532abca0910c55ad5cd`.
 - V2 order hashes from `plutus.json`: mint
   `757fbf9389a9d65b5a6d5174614080afa6007e43614bf990fc2404b2`, spend
   `b3d5336486b95c0111e21acb79b03363f33313c03b0cf82b9d0a71f4`, stake cancel
@@ -38,6 +58,24 @@ V1 partial orders include offered/asked assets, price, order NFT name, partial-f
 maker/taker fees, contained fee, and payment information. V2 adds fixed/oracle price variants and
 configuration datums.
 
+Pinned V1 type fields:
+
+- Config datum: signatories, required signatories, NFT symbol, fee address, maker flat fee,
+  maker fee ratio, taker fee, and minimum deposit.
+- Order datum: owner key/address, offered asset with original/current amount, asked asset, price,
+  NFT token name, validity start/end, partial-fill flag, maker/taker lovelace flat fees, contained
+  fee, and contained payment.
+- Redeemer actions: partial cancel, partial fill with integer amount, and complete fill.
+
+Pinned V2 type fields:
+
+- `OrderDatum` constructor `0`: owner, payment address, NFT name, assets `a`/`b`, price, validity
+  start/end, taker lovelace flat fee, taker fee ratio, maker fee ratio, and oracle freshness seconds.
+- `OrderRedeemer`: `CancelOrder` constructor `0`, `FillOrder` constructor `1`.
+- `Price`: `Fixed` constructor `0`, `DeltaOracle` constructor `1`; delta-oracle price computation
+  has an explicit source TODO/FIXME around negative final prices, so implementation must fail closed
+  instead of assuming positivity.
+
 This does not fit the current pool-state-first analytics model:
 
 - No pool reserve series for order-book trades.
@@ -47,6 +85,7 @@ This does not fit the current pool-state-first analytics model:
 ## Golden vectors needed
 
 - Live V1, V1.1, and V2 order UTxOs with value, inline datum, order NFT, and config/reference input.
+  The source pins above identify reference inputs and hashes; they still need chain verification.
 - Partial fill, complete fill, cancel, multi-order fill, fee payout, and oracle-priced order txs.
 - Malformed datum, wrong order NFT, missing config/reference, and unsupported price variant negatives.
 - External oracle row from GeniusYield API/app or a reproducible on-chain capture.
@@ -58,3 +97,12 @@ This does not fit the current pool-state-first analytics model:
 - Extend `DexTradeTracker`/`DexCntEnricher` to decode order-book executions from tx context.
 - Decide whether `dex_swap` can represent order-book trades or whether a new ClickHouse/API row shape
   is needed before public registration.
+
+## Still unverified
+
+- Live mainnet/preprod UTxO reads for the listed refs, script bytes, config datums, and ref NFTs.
+- V2 mainnet deployment refs/config address/ref NFT; `plutus.json` provides script hashes and schema
+  but not a complete deployment record.
+- Live V1/V1.1/V2 order datum and redeemer golden vectors.
+- External oracle payload and signature examples for `DeltaOracle` fills.
+- `ConfigurationDatum` serialized field order against a live V2 config datum.

@@ -320,8 +320,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Implement, test, and register MuesliSwap decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [ ] Research GeniusYield identifiers, order-book/liquidity shapes, fees, and script credentials;
-  record the result under [`geniusyield.md`](../research/dex/geniusyield.md). Initial source trail and
-  model gaps are recorded; live fixture confirmation remains open.
+  record the result under [`geniusyield.md`](../research/dex/geniusyield.md). Source revisions,
+  V1/V1.1 reference inputs, V2 script hashes, datum/redeemer fields, and model gaps are recorded;
+  live UTxO/config/ref-NFT verification remains open.
 - [ ] For GeniusYield, model partial-order/order-book execution separately from AMM pool analytics:
   capture consumed order datums, redeemers, payouts, maker/taker fees, config/reference inputs, and
   decide the schema/API shape before adding registry coverage.
@@ -331,7 +332,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rows plus `/v1/dex/coverage`.
 - [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
   record the result under [`splash-spectrum.md`](../research/dex/splash-spectrum.md). Initial source
-  trail and model gaps are recorded; deployed family/version confirmation remains open.
+  revisions, key Spectrum/Splash/SDK blob hashes, pool/order model facts, and source caveats are
+  recorded; deployed family/version confirmation remains open.
 - [x] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
@@ -360,6 +362,18 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   decoded intent. Verification:
   `nix develop -c gradle :sentry-ingest:test --tests
   com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`.
+- [x] 2026-06-27 GeniusYield primary source pin:
+  [`geniusyield.md`](../research/dex/geniusyield.md) now records the exact
+  `geniusyield/dex-contracts-api` `main` revision
+  `421b673bab0d0b3970aa1f30d475384416b87b74`, blob hashes for constants, V1 partial-order types,
+  V2 `plutus.json`, and V2 order types, plus V1/V1.1 reference inputs, V2 script hashes, and
+  datum/redeemer field notes. Live UTxO/config/ref-NFT verification remains open.
+- [x] 2026-06-27 Splash/Spectrum primary source pin:
+  [`splash-spectrum.md`](../research/dex/splash-spectrum.md) now records current source revisions for
+  `spectrum-finance/cardano-dex-contracts`, `splashprotocol/splash-core`, and
+  `splashprotocol/protocol-sdk`, plus key blob hashes and model facts for Spectrum legacy CFMM,
+  Splash CFMM/BFee/balance/stable/beacon/order families, SDK pool version mapping, and the Spectrum
+  sunset notice. Live deployment/version-family confirmation remains open.
 - [x] 2026-06-27 WingRiders primary CDDL source pin:
   [`wingriders.md`](../research/dex/wingriders.md) now records the exact
   `WingRiders/cardano-datum-registry` `main` revision
