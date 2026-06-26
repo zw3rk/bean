@@ -65,6 +65,8 @@ const DEX_COVERAGE = Object.freeze({
   next_decoders: ["SUNDAESWAP_V3", "WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
 });
 
+const CNT_TOKEN_QUERY_TIMEOUT_MS = 28000;
+
 export interface Env {
   CLICKHOUSE_URL: string;
   CLICKHOUSE_USER: string;
@@ -360,14 +362,16 @@ async function handle(req: Request, env: Env): Promise<Response> {
         const interval = Math.max(1, Math.min(432000, Number.isFinite(raw) ? raw : 3600));
         return json(await query(env, dexOhlcSql(pair, interval, net)));
       }
-      if (p === "/v1/cnt/tokens") return json(enrichCntRows(await query(env, cntTokensSql(net))));
+      if (p === "/v1/cnt/tokens") {
+        return json(enrichCntRows(await query(env, cntTokensSql(net), CNT_TOKEN_QUERY_TIMEOUT_MS)));
+      }
       if (p === "/v1/cnt/token") {
         const policy = (url.searchParams.get("policy") ?? "").toLowerCase();
         const name = (url.searchParams.get("name") ?? "").toLowerCase();
         if (!/^[0-9a-f]{56}$/.test(policy) || !/^[0-9a-f]*$/.test(name)) {
           return json({ error: "bad asset" }, 400);
         }
-        return json(enrichCntRows(await query(env, cntTokenSql(policy, name, net))));
+        return json(enrichCntRows(await query(env, cntTokenSql(policy, name, net), CNT_TOKEN_QUERY_TIMEOUT_MS)));
       }
 
       if (p === "/v1/forks") return json(await query(env, forksSql(net)));

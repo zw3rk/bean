@@ -23,7 +23,7 @@ const QUERY_TIMEOUT_MS = 12000;
 
 /** Run a read-only SQL query against ClickHouse over HTTP (sentry_ro); returns the JSON row array.
  * Always bounded by QUERY_TIMEOUT_MS — a query that exceeds it aborts and throws (never hangs). */
-export async function query(env: ClickhouseEnv, sql: string): Promise<unknown> {
+export async function query(env: ClickhouseEnv, sql: string, timeoutMs = QUERY_TIMEOUT_MS): Promise<unknown> {
   const base = env.CLICKHOUSE_URL.endsWith("/") ? env.CLICKHOUSE_URL : env.CLICKHOUSE_URL + "/";
   const resp = await fetch(base + "?default_format=JSON", {
     method: "POST",
@@ -32,7 +32,7 @@ export async function query(env: ClickhouseEnv, sql: string): Promise<unknown> {
       "X-ClickHouse-Key": env.CLICKHOUSE_PASSWORD,
     },
     body: sql,
-    signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!resp.ok) {
     throw new Error(`clickhouse ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
