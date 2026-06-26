@@ -602,6 +602,19 @@ public final class FullNodeMain {
       LedgerStateTracker ledgerStateTracker =
           buildLedgerStateTracker(snapshotStateBytes, snapshotUtxo, network, target.magic());
 
+      // Wire the live staking ledger into the N2C query state so GetStakePools /
+      // Delegations+Rewards
+      // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
+      // build` deposit-sizing path) read the real pool/delegation/reward state. The supplier
+      // returns
+      // the tracker's synchronized current LedgerState — the same read path the producer uses for
+      // leader-election σ — so a query thread sees a consistent snapshot while the follow thread
+      // folds. Until the tracker exists (or on a node without one) the queries answer empty.
+      if (snapshotQueryState != null && ledgerStateTracker != null) {
+        final LedgerStateTracker lstForQueries = ledgerStateTracker;
+        snapshotQueryState.bindLedgerState(lstForQueries::ledgerState);
+      }
+
       // #159 σ-exactness diagnostic (-Dcardano.bean.stake.check=true): every 60s, diff the live
       // incremental per-credential UTxO stake against a fresh UTxO re-scan and log any divergence —
       // the σ residual that false-rejects razor-thin marginal leadership blocks (#158). Read-only

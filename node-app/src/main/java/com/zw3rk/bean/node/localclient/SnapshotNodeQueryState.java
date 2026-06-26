@@ -16,10 +16,19 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * A {@link NodeQueryState} backed by a loaded Conway snapshot (and the followed chain): {@code
@@ -37,12 +46,23 @@ import java.util.Optional;
  */
 public final class SnapshotNodeQueryState implements NodeQueryState {
 
+  private static final HexFormat HEX = HexFormat.of();
+
   // The served protocol parameters. Volatile because the follow thread enacts updates (a protocol
   // version bump observed in a header, or a ratified ParameterChange) while N2C query threads read
   // them — the reference is replaced atomically, so a reader sees a complete old-or-new blob.
   private volatile byte[] rawPParams;
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO table was supplied
+
+  // A read handle onto the live staking ledger, supplying the source for the staking LSQ queries
+  // (GetStakePools / Delegations+Rewards / StakeDelegDeposits). Late-bound and volatile because the
+  // LedgerStateTracker is built after this query-state is constructed in FullNodeMain; null until
+  // bound, or on a node that does not track the ledger (then the staking queries answer empty). The
+  // supplier returns the tracker's synchronized current LedgerState — the same read path the
+  // producer uses for leader-election σ — so a query thread reads a consistent snapshot of the
+  // reference while the follow thread folds blocks.
+  private volatile Supplier<LedgerState> ledgerStateSource;
 
   /** Without a UTxO — pparams + tip only (e.g. when only the {@code state} file is given). */
   public SnapshotNodeQueryState(byte[] snapshotState, ChainReader reader) {
@@ -57,7 +77,18 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    * @param reader the followed chain (for the tip)
    */
   public SnapshotNodeQueryState(byte[] snapshotState, SnapshotUtxoView utxo, ChainReader reader) {
-    this.rawPParams = SnapshotLoader.rawProtocolParams(snapshotState);
+    this(SnapshotLoader.rawProtocolParams(snapshotState), utxo, reader, true);
+  }
+
+  /**
+   * The shared constructor. {@code rawProtocolParams} is the served PParams positional-array CBOR
+   * (already extracted from the snapshot). The trailing {@code marker} disambiguates this from the
+   * public {@code (snapshotState, utxo, reader)} overload at the byte-array level; package-private
+   * so tests can build a query-state from a bare pparams array without a full snapshot.
+   */
+  SnapshotNodeQueryState(
+      byte[] rawProtocolParams, SnapshotUtxoView utxo, ChainReader reader, boolean marker) {
+    this.rawPParams = rawProtocolParams;
     this.reader = reader;
     this.utxo = utxo;
   }
@@ -92,5 +123,85 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   @Override
   public byte[] utxoByAddressCbor(byte[] addressSetCbor) {
     return utxo != null ? utxo.byAddress(addressSetCbor) : null;
+  }
+
+  /**
+   * Bind the read handle onto the live staking ledger (the {@link
+   * com.zw3rk.bean.node.LedgerStateTracker}'s {@code ledgerState}), enabling the staking LSQ
+   * queries. Called once from {@code FullNodeMain} after the tracker is built; idempotent for a
+   * {@code null} source (leaves the queries answering empty).
+   */
+  public void bindLedgerState(Supplier<LedgerState> source) {
+    this.ledgerStateSource = source;
+  }
+
+  /** The current live ledger state, or {@code null} when no source is bound (unsynced). */
+  private LedgerState ledger() {
+    Supplier<LedgerState> src = ledgerStateSource;
+    return src == null ? null : src.get();
+  }
+
+  @Override
+  public byte[] stakePoolsCbor() {
+    LedgerState ls = ledger();
+    if (ls == null) {
+      return null; // unsynced → empty set
+    }
+    // registeredPoolIds() returns the pool ids as hex strings; the wire wants the raw 28-byte key
+    // hashes (sorted by StakingQueryCodec). A defensive copy of each is taken by the parse below.
+    Set<byte[]> poolKeyHashes = new LinkedHashSet<>();
+    for (String poolIdHex : ls.registeredPoolIds()) {
+      poolKeyHashes.add(HEX.parseHex(poolIdHex));
+    }
+    return StakingQueryCodec.encodePoolKeyHashSet(poolKeyHashes);
+  }
+
+  @Override
+  public byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
+    LedgerState ls = ledger();
+    if (ls == null) {
+      return null; // unsynced → [{}, {}]
+    }
+    Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
+    // Match cardano-ledger filterStakePoolDelegsAndRewards: a cred is in the delegations map iff it
+    // delegates to a pool, and in the rewards map iff it is a registered staking credential. An
+    // unregistered queried cred is in neither (so `transaction build` learns it is unregistered).
+    Map<Credential, byte[]> delegations = new LinkedHashMap<>();
+    Map<Credential, Long> rewards = new LinkedHashMap<>();
+    for (Credential c : queried) {
+      ls.delegatedPool(c).ifPresent(poolHex -> delegations.put(c, HEX.parseHex(poolHex)));
+      if (ls.isRegistered(c)) {
+        rewards.put(c, ls.rewardBalanceOf(c));
+      }
+    }
+    return StakingQueryCodec.encodeDelegationsAndRewards(delegations, rewards);
+  }
+
+  @Override
+  public byte[] stakeDelegDepositsCbor(byte[] stakeCredSetCbor) {
+    LedgerState ls = ledger();
+    if (ls == null) {
+      return null; // unsynced → {}
+    }
+    Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
+    // The deposit a registered cred would have refunded on de-registration. bean does not retain
+    // the
+    // historical per-cred deposit, so it answers the current keyDeposit pparam for every registered
+    // queried cred (exact whenever the deposit has not changed since registration — the common
+    // case); an unregistered cred is omitted, matching lookupDepositDState returning Nothing.
+    long keyDeposit = keyDeposit();
+    Map<Credential, Long> deposits = new LinkedHashMap<>();
+    for (Credential c : queried) {
+      if (ls.isRegistered(c)) {
+        deposits.put(c, keyDeposit);
+      }
+    }
+    return StakingQueryCodec.encodeDeposits(deposits);
+  }
+
+  /** The keyDeposit pparam from the currently-served protocol parameters. */
+  private long keyDeposit() {
+    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(rawPParams);
+    return pp.keyDeposit();
   }
 }

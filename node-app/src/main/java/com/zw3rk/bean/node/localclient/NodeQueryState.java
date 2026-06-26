@@ -72,4 +72,24 @@ public interface NodeQueryState {
   default byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
     return null;
   }
+
+  /**
+   * The {@code GetStakePools} result ({@code set<bytes28>} CBOR) — the registered pool key hashes,
+   * or {@code null} for an empty set (an unsynced node / a node not tracking the pool state).
+   * Source on a ledger-backed node: {@code LedgerState.registeredPoolIds()}.
+   */
+  default byte[] stakePoolsCbor() {
+    return null;
+  }
+
+  /**
+   * The {@code GetStakeDelegDeposits} result ({@code map<credential, coin>} CBOR) — the stake
+   * deposit per queried registered credential, or {@code null} to answer an <em>empty</em> map
+   * (none registered). {@code stakeCredSetCbor} is the query argument (a set of credentials)
+   * verbatim. Source on a ledger-backed node: the keyDeposit pparam per {@code
+   * LedgerState.isRegistered} credential.
+   */
+  default byte[] stakeDelegDepositsCbor(byte[] stakeCredSetCbor) {
+    return null;
+  }
 }
