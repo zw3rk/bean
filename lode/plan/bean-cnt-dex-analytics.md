@@ -107,7 +107,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   relative-age/body-availability rendering.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
-- [ ] Add a positive `PendingDexOrderPushSink` regression fixture with a real encoded Minswap V1
+- [x] Add a positive `PendingDexOrderPushSink` regression fixture with a real encoded Minswap V1
   transaction body fetched from the coordinator mock, proving a posted `pending_order` event with
   decoded `intent`.
 - [x] Update the public stream client to handle `pending_order` frames from Chain Hub so the proof can
@@ -335,6 +335,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   the observed-unconfirmed mempool panel with decoded intent text. `nix develop -c make
   sentry-api-cf-test` passed with `159` tests after adding `dispatchChainStreamMessage` and
   `formatPendingOrderIntent` regressions; `git diff --check` passed.
+- [x] 2026-06-27 pending-order push sink positive fixture:
+  `PendingDexOrderPushSinkTest` now serves a standalone ledger-encoded Conway transaction CBOR from
+  the coordinator mock. The transaction creates a Minswap V1 order output at the documented order
+  script address with an inline swap datum, then proves `TxBodySeen` produces a Chain Hub
+  `/v1/stream/pending-order?network=mainnet` POST with `dex=MINSWAP_V1` and decoded `intent`.
+  `nix develop -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest` passed; `git diff --check` passed.
 - [x] 2026-06-26T17:07Z public known-mempool evidence:
   `https://sentry-api.kalxas.com/v1/mempool?network=mainnet` returned 4 rows. The public
   `GET /v1/stream?network=mainnet` panels bundle also carried `mempool_count=4`; the first row had

@@ -21,11 +21,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -37,9 +43,19 @@ import org.junit.jupiter.api.Test;
 /** Pending DEX order push sink helpers and best-effort HTTP behavior. */
 final class PendingDexOrderPushSinkTest {
 
+  private static final HexFormat HEX = HexFormat.of();
+  private static final String MINSWAP_V1_ORDER_ADDRESS =
+      "addr1zxn9efv2f6w82hagxqtn62ju4m293tqvw0uhmdl64ch8uw6j2c79gy9l76sdg0xwhd7r0c0kna0tycz4y5s6mlenh8pq6s3z70";
+  private static final byte[] TOKEN_POLICY =
+      HEX.parseHex("25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2");
+  private static final byte[] TOKEN_NAME = "TOKEN".getBytes(StandardCharsets.UTF_8);
+  private static final BigInteger BATCHER_FEE = BigInteger.valueOf(2_000_000L);
+  private static final BigInteger DEPOSIT_ADA = BigInteger.valueOf(2_000_000L);
+
   private HttpServer server;
   private final List<Recorded> requests = new CopyOnWriteArrayList<>();
   private volatile CountDownLatch coordinatorHit = new CountDownLatch(1);
+  private volatile CountDownLatch hubHit = new CountDownLatch(1);
   private volatile int coordinatorStatus = 200;
   private volatile byte[] coordinatorBody = new byte[] {0x01, 0x02, 0x03}; // malformed tx CBOR
 
@@ -64,6 +80,9 @@ final class PendingDexOrderPushSinkTest {
             exchange.getResponseBody().write(coordinatorBody);
             coordinatorHit.countDown();
           } else {
+            if (exchange.getRequestURI().getPath().equals("/v1/stream/pending-order")) {
+              hubHit.countDown();
+            }
             exchange.sendResponseHeaders(200, -1);
           }
           exchange.close();
@@ -83,6 +102,14 @@ final class PendingDexOrderPushSinkTest {
   }
 
   private static SentryEvent txBodyEvent(String rawObjectKey) {
+    return txBodyEvent("preview", new byte[0], rawObjectKey);
+  }
+
+  private static SentryEvent txBodyEvent(String network, String txIdHex, String rawObjectKey) {
+    return txBodyEvent(network, HEX.parseHex(txIdHex), rawObjectKey);
+  }
+
+  private static SentryEvent txBodyEvent(String network, byte[] txId, String rawObjectKey) {
     return new SentryEvent(
         SentryEvent.SCHEMA_VERSION,
         "ev-1",
@@ -95,12 +122,12 @@ final class PendingDexOrderPushSinkTest {
         "c",
         "h",
         "k",
-        "preview",
+        network,
         2L,
         "light-body",
         "v",
         new SentryPayload.TxBodySeen(
-            new byte[0],
+            txId,
             new byte[32],
             3,
             SentryPayload.VerifyStatus.UNKNOWN,
@@ -150,6 +177,49 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void fetchedEncodedMinswapV1OrderPostsPendingOrderWithDecodedIntent()
+      throws InterruptedException {
+    coordinatorBody = minswapV1OrderTransaction();
+    String txId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+    String rawObjectKey = "raw/mainnet/tx/" + txId;
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", txId, rawObjectKey));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
+    }
+
+    Recorded post =
+        requests.stream()
+            .filter(r -> r.path().equals("/v1/stream/pending-order"))
+            .findFirst()
+            .orElseThrow();
+    assertEquals("POST", post.method());
+    assertEquals("network=mainnet", post.rawQuery());
+    assertEquals("Bearer stream-token", post.auth());
+    assertTrue(post.body().contains("\"network\":\"mainnet\""), post.body());
+    assertTrue(post.body().contains("\"status\":\"pending\""), post.body());
+    assertTrue(post.body().contains("\"dex\":\"MINSWAP_V1\""), post.body());
+    assertTrue(post.body().contains("\"tx_id\":\"" + txId + "\""), post.body());
+    assertTrue(post.body().contains("\"output_index\":0"), post.body());
+    assertTrue(post.body().contains("\"intent\":{"), post.body());
+    assertTrue(
+        post.body().contains("\"offer\":{\"asset\":\"lovelace\",\"amount\":\"5000000\"}"),
+        post.body());
+    assertTrue(
+        post.body()
+            .contains(
+                "\"minimum_receive\":{\"asset\":\""
+                    + HEX.formatHex(TOKEN_POLICY)
+                    + "."
+                    + HEX.formatHex(TOKEN_NAME)
+                    + "\",\"amount\":\"1234\"}"),
+        post.body());
+  }
+
+  @Test
   void blankRawObjectKeyTriggersNoFetch() throws InterruptedException {
     try (PendingDexOrderPushSink sink = sink()) {
       sink.accept(txBodyEvent(""));
@@ -164,5 +234,88 @@ final class PendingDexOrderPushSinkTest {
     assertFalse(
         requests.stream().anyMatch(r -> r.path().equals("/v1/stream/pending-order")),
         requests.toString());
+  }
+
+  private static byte[] minswapV1OrderTransaction() {
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x11))
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(minswapV1OrderOutput())
+            .writeUInt(2)
+            .writeUInt(170_000L)
+            .writeUInt(15)
+            .writeUInt(1)
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(rawBody)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] minswapV1OrderOutput() {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeBytes(Bech32.decode(MINSWAP_V1_ORDER_ADDRESS).data())
+        .writeUInt(1)
+        .writeUInt(9_000_000L)
+        .writeUInt(2)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeCborInCbor(orderDatum(0, asset(), 1_234L, BATCHER_FEE, DEPOSIT_ADA))
+        .toByteArray();
+  }
+
+  private static byte[] orderDatum(
+      long stepAlt,
+      byte[] desiredAsset,
+      long receiveAmount,
+      BigInteger batcherFee,
+      BigInteger depositAda) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(6);
+    w.writeTag(121).writeArrayHeader(0);
+    w.writeTag(121).writeArrayHeader(0);
+    w.writeTag(122).writeArrayHeader(0);
+    writeConstr(w, stepAlt, 2);
+    w.writeEncoded(desiredAsset);
+    w.writeUInt(receiveAmount);
+    w.writeUInt(batcherFee.longValueExact());
+    w.writeUInt(depositAda.longValueExact());
+    return w.toByteArray();
+  }
+
+  private static byte[] asset() {
+    return new CborWriter()
+        .writeTag(121)
+        .writeArrayHeader(2)
+        .writeBytes(TOKEN_POLICY)
+        .writeBytes(TOKEN_NAME)
+        .toByteArray();
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    if (alternative >= 0 && alternative <= 6) {
+      w.writeTag(121 + alternative).writeArrayHeader(fields);
+    } else {
+      w.writeTag(102).writeArrayHeader(2).writeUInt(alternative).writeArrayHeader(fields);
+    }
+  }
+
+  private static byte[] filled(int len, int fill) {
+    byte[] b = new byte[len];
+    Arrays.fill(b, (byte) fill);
+    return b;
   }
 }
