@@ -199,22 +199,20 @@ public final class Phase2Validator {
    * vs {@code ctxdump tallyv1v2}), so a {@code true} here means bean and the node <em>agree the
    * script is valid</em>, independent of how much budget it consumes.
    *
-   * <p><b>Why this exists.</b> {@link #evaluateScripts} runs <em>restricting</em> mode (the
-   * redeemer's declared {@code exUnits} as the ceiling) — the consensus path the live node
-   * enforces. But the from-genesis soak replays <em>historical</em> txs whose declared {@code
-   * exUnits} were computed by the <em>older plutus evaluator</em> that validated those blocks; the
-   * current evaluator (which bean matches byte-exact) costs a few tenths of a percent more, so a
-   * logically valid pre-Conway script trips the historical ceiling and shows as a {@code
-   * BudgetExhausted} "failure" that is purely an evaluator-version costing drift, not a logical
-   * divergence (see lode/research/plutus/preconway-v1v2-budget-overcount.md). The soak uses this
-   * method to recognise that class: a restricting-mode {@code BudgetExhausted}-only failure whose
-   * counting-mode verdict is {@code true} is a version-drift safe-direction, not a byte-exact
-   * divergence.
+   * <p><b>Harness util (not wired into any classification).</b> {@link #evaluateScripts} runs
+   * <em>restricting</em> mode (the redeemer's declared {@code exUnits} as the ceiling) — the
+   * consensus path the live node enforces. This is a separate, read-only counting-mode
+   * re-evaluation, useful when a from-genesis-replay analysis wants the logical verdict with the
+   * budget number factored out (e.g. to confirm a pre-Conway over-count is a still-open {@code
+   * ScriptContext}-reconstruction residual, not a logical divergence — see
+   * lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md). It is <b>not</b> used to
+   * reclassify any soak counter: a budget over-count of a logically-valid script is a genuine
+   * safe-direction over-count, to be fixed by pinning the reconstruction difference, not hidden.
    *
    * <p>This does not touch {@link #evaluateScripts} (the live enforce path stays byte-identical and
-   * still rejects an over-budget redeemer). It is a separate, read-only re-evaluation. Returns
-   * {@code false} if any redeemer's script throws a real evaluation error (a genuine phase-2
-   * failure) or cannot be resolved, exactly as {@code evaluateScripts} would mark it invalid.
+   * still rejects an over-budget redeemer). Returns {@code false} if any redeemer's script throws a
+   * real evaluation error (a genuine phase-2 failure) or cannot be resolved, exactly as {@code
+   * evaluateScripts} would mark it invalid.
    */
   public static boolean logicallyValidCounting(
       Transaction tx,

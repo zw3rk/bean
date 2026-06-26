@@ -77,9 +77,11 @@ final class Phase2GenesisSoakTest {
 
   /**
    * A SPEND redeemer with a <em>tiny</em> declared budget — even the trivial validator overruns it
-   * in restricting mode, modelling a pre-Conway tx whose HISTORICAL declared exUnits (an older
-   * evaluator's output) are below what the current evaluator costs. The script is still logically
-   * valid (it succeeds in counting mode), so this is the version-drift class.
+   * in restricting mode, modelling a tx whose declared exUnits fall below what bean's (current,
+   * byte-exact) evaluator costs. bean rejects it as over-budget; the chain marked it {@code
+   * is_valid=true}, so this is a conservative SAFE-DIRECTION over-count (the honest classification
+   * — a real over-count, to be fixed by pinning the ScriptContext-reconstruction difference, not
+   * reclassified away — see lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md).
    */
   private static WitnessSet.Redeemer tinyBudgetSpendRedeemer() {
     return new WitnessSet.Redeemer(
@@ -212,14 +214,14 @@ final class Phase2GenesisSoakTest {
   }
 
   @Test
-  void versionDriftWhenLogicallyValidScriptOverrunsHistoricalDeclaredBudget() {
-    // The pre-Conway plutus-evaluator VERSION-DRIFT class (lode/research/plutus/
-    // preconway-v1v2-budget-overcount.md): a logically-valid script that overruns its HISTORICAL
-    // declared exUnits — modelled here by a tiny (mem=1,steps=1) declared budget the trivial
-    // validator cannot fit. The chain marked the tx is_valid=true (it validated under the older,
-    // cheaper evaluator). bean's restricting-mode eval throws BudgetExhausted, but a counting-mode
-    // re-evaluation succeeds (the script is logically valid), so the soak must classify it as
-    // versionDrift — NOT the byte-exact safeDirection divergence, and NOT dangerous.
+  void budgetOverrunOfLogicallyValidScriptIsSafeDirection() {
+    // A logically-valid script that overruns its declared exUnits — modelled here by a tiny
+    // (mem=1,steps=1) declared budget the trivial validator cannot fit. The chain marked the tx
+    // is_valid=true. bean's restricting-mode eval throws BudgetExhausted ⇒ bean INVALID where the
+    // chain accepted = a conservative SAFE-DIRECTION over-count. It is NOT reclassified away (the
+    // pre-Conway over-counts are real over-counts to be fixed by pinning the
+    // ScriptContext-reconstruction difference — lode/research/plutus/
+    // preconway-v1v2-budget-no-evaluator-drift.md), and it is never DANGEROUS.
     Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
     WitnessSet.PlutusScript validator = trivialV3Validator();
     Transaction.Input in = new Transaction.Input(Blake2b.hash256(new byte[] {31}), 0);
@@ -234,17 +236,17 @@ final class Phase2GenesisSoakTest {
 
     assertEquals(1, soak.conwayScriptTxs(), "one script-bearing tx evaluated");
     assertEquals(
-        1, soak.versionDrift(), "budget-only overrun of a logically-valid script ⇒ VERSION-DRIFT");
-    assertEquals(0, soak.safeDirection(), "NOT counted as a byte-exact safe-direction divergence");
+        1,
+        soak.safeDirection(),
+        "budget overrun of a logically-valid script ⇒ conservative SAFE-DIRECTION over-count");
     assertEquals(0, soak.dangerous(), "no dangerous divergence (the safety property holds)");
     assertEquals(0, soak.matched(), "the restricting-mode verdict (INVALID) does not match");
   }
 
   @Test
-  void unresolvableScriptStaysSafeDirectionNotVersionDrift() {
-    // Guard: a redeemer with NO resolvable script is a REAL safe-direction false-reject (the script
-    // is NOT logically valid in counting mode — it cannot even be found), so it must STAY
-    // safeDirection and never be reclassified as version drift. (Same fixture as
+  void unresolvableScriptIsSafeDirection() {
+    // A redeemer with NO resolvable script is a safe-direction false-reject (the script cannot even
+    // be found), bean INVALID where the chain accepted. (Same fixture as
     // safeDirectionWhenScriptUnresolvableButIsValidTrue.)
     Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
     Transaction.Input in = new Transaction.Input(Blake2b.hash256(new byte[] {41}), 0);
@@ -260,7 +262,6 @@ final class Phase2GenesisSoakTest {
     soak.checkConwayBlock(body);
 
     assertEquals(1, soak.safeDirection(), "an unresolvable script is a real safe-direction reject");
-    assertEquals(0, soak.versionDrift(), "NOT version drift (the failure is logical, not budget)");
     assertEquals(0, soak.dangerous(), "no dangerous divergence");
   }
 

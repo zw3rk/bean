@@ -284,13 +284,6 @@ public final class Phase2GenesisSoak {
   private final LongAdder dangerous =
       new LongAdder(); // bean VALID, chain is_valid=false — MUST be 0
   private final LongAdder safeDirection = new LongAdder(); // bean INVALID, chain is_valid=true
-  // bean INVALID *only* because a logically-valid pre-Conway script overran its HISTORICAL declared
-  // exUnits (the older plutus evaluator that validated the block costed a hair lower than the
-  // current evaluator bean matches byte-exact). NOT a byte-exact divergence — a plutus-evaluator
-  // VERSION drift, gated to the historical-replay harness; the live enforce path is byte-identical
-  // (it still rejects an over-budget redeemer). See
-  // lode/research/plutus/preconway-v1v2-budget-overcount.md.
-  private final LongAdder versionDrift = new LongAdder();
   private final LongAdder threw = new LongAdder(); // phase-2 evaluation threw (a divergence)
 
   /**
@@ -781,22 +774,12 @@ public final class Phase2GenesisSoak {
         // DANGEROUS: bean would accept a tx the chain rejected. The safety property — MUST be 0.
         dangerous.increment();
         System.err.printf("[phase2] ⛔ DANGEROUS %s: bean VALID but is_valid=false%n", id);
-      } else if (isVersionDriftBudgetOverrun(
-          r, tx, witnessSet, epochParams, protocolMajor, utxoView)) {
-        // VERSION DRIFT (not a divergence): bean rejected the tx ONLY because a logically-valid
-        // pre-Conway script overran its HISTORICAL declared exUnits — the older plutus evaluator
-        // that validated this block costed a hair lower than the current evaluator bean matches
-        // byte-exact. Confirmed by re-evaluating in COUNTING mode (no ceiling): the script succeeds
-        // logically, so bean and the chain AGREE the tx is valid; only the budget NUMBER drifts.
-        // This is conservative (bean would still reject at the declared budget — safe-direction by
-        // construction, dangerous-safe), and the live enforce path is unaffected.
-        versionDrift.increment();
-        System.err.printf(
-            "[phase2] ℹ VERSION-DRIFT %s: bean over-budget vs historical declared exUnits but"
-                + " logically valid (older-evaluator costing drift)%s%n",
-            id, r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors()));
       } else {
-        // SAFE-DIRECTION: bean rejects a tx the chain accepted (conservative).
+        // SAFE-DIRECTION: bean rejects a tx the chain accepted (conservative). The pre-Conway
+        // V1/V2 budget over-counts (a logically-valid script overrunning its historical declared
+        // exUnits) land here too — they are real over-counts to be fixed by pinning the
+        // ScriptContext-reconstruction difference, NOT reclassified away (see
+        // lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md).
         safeDirection.increment();
         System.err.printf(
             "[phase2] ⚠ SAFE-DIRECTION %s: bean INVALID but is_valid=true%s%n",
@@ -807,56 +790,6 @@ public final class Phase2GenesisSoak {
       System.err.printf(
           "[phase2] ⚠ THREW %s: phase-2 evaluation threw %s (is_valid=%s)%n", id, e, chainValid);
     }
-  }
-
-  /**
-   * The marker substring of a {@link com.zw3rk.bean.ledger.conway.Phase2Validator}
-   * restricting-mode budget-exhaustion error ({@code CostModel.BudgetExhausted#getMessage}). A
-   * redeemer that failed only with this — not a real evaluation error — overran its
-   * <em>declared</em> exUnits rather than failing logically.
-   */
-  private static final String BUDGET_EXHAUSTED_MARKER = "execution budget exhausted";
-
-  /**
-   * Decide whether an INVALID-vs-{@code is_valid=true} result is the pre-Conway plutus-evaluator
-   * <b>version drift</b> (a logically-valid script that merely overran its <em>historical</em>
-   * declared exUnits), not a real byte-exact divergence. Two conditions must both hold:
-   *
-   * <ol>
-   *   <li><b>Budget-only failure.</b> Every recorded error is a {@code BudgetExhausted} (the
-   *       {@value #BUDGET_EXHAUSTED_MARKER} marker) — a redeemer that failed for any other reason
-   *       (a genuine evaluation error, an unresolved script) is a real divergence and stays {@code
-   *       safeDirection}. A result with no errors is not this class either (it would have been
-   *       {@code valid}).
-   *   <li><b>Logically valid in counting mode.</b> Re-evaluating every redeemer with <em>no</em>
-   *       ceiling ({@link
-   *       com.zw3rk.bean.ledger.conway.Phase2Validator#logicallyValidCounting}) succeeds —
-   *       bean's counting-mode verdict is byte-exact with the canonical cardano-ledger/plutus
-   *       evaluator, so a {@code true} means bean and the chain agree the tx is logically valid and
-   *       only the budget number drifted.
-   * </ol>
-   *
-   * Both must hold so a real over-strict false-reject (which would fail logically in counting mode
-   * too) is never silently reclassified as version drift.
-   */
-  private boolean isVersionDriftBudgetOverrun(
-      com.zw3rk.bean.ledger.conway.Phase2Validator.Result r,
-      Transaction tx,
-      WitnessSet witnessSet,
-      ProtocolParams epochParams,
-      int protocolMajor,
-      Map<Transaction.Input, UtxoEntry> utxoView) {
-    if (r.errors().isEmpty()) {
-      return false;
-    }
-    for (String err : r.errors()) {
-      if (!err.contains(BUDGET_EXHAUSTED_MARKER)) {
-        return false; // a non-budget failure → a real divergence, not version drift
-      }
-    }
-    // The decisive check: is the tx logically valid once the (historical) budget ceiling is lifted?
-    return com.zw3rk.bean.ledger.conway.Phase2Validator.logicallyValidCounting(
-        tx, witnessSet, epochParams, utxoView, slotTime, protocolMajor);
   }
 
   /**
@@ -965,7 +898,7 @@ public final class Phase2GenesisSoak {
   public void printTally() {
     System.out.printf(
         "    [phase2] blocks=%d (alonzo=%d babbage=%d conway=%d) scriptTxs=%d redeemers=%d match=%d"
-            + " dangerous=%d safeDir=%d versionDrift=%d threw=%d carriedUtxo=%d%n",
+            + " dangerous=%d safeDir=%d threw=%d carriedUtxo=%d%n",
         phase2Blocks,
         alonzoBlocks,
         babbageBlocks,
@@ -975,7 +908,6 @@ public final class Phase2GenesisSoak {
         matched.sum(),
         dangerous.sum(),
         safeDirection.sum(),
-        versionDrift.sum(),
         threw.sum(),
         utxo.size());
   }
@@ -985,8 +917,7 @@ public final class Phase2GenesisSoak {
     long dangerousN = dangerous.sum();
     System.out.printf(
         "[phase2] summary: phase2Blocks=%d (alonzo=%d babbage=%d conway=%d) phase2ScriptTxs=%d"
-            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d versionDrift=%d"
-            + " threw=%d%n",
+            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d%n",
         phase2Blocks,
         alonzoBlocks,
         babbageBlocks,
@@ -996,13 +927,8 @@ public final class Phase2GenesisSoak {
         matched.sum(),
         dangerousN,
         safeDirection.sum(),
-        versionDrift.sum(),
         threw.sum());
-    // versionDrift is NOT a divergence: it is a logically-valid pre-Conway script that overran its
-    // historical declared exUnits under the current (vs the older block-validating) plutus
-    // evaluator — bean and the chain agree on validity (see preconway-v1v2-budget-overcount.md).
     long divergences = dangerousN + safeDirection.sum() + threw.sum();
-    long versionDriftN = versionDrift.sum();
     if (dangerousN != 0) {
       System.err.printf(
           "[phase2] ⛔ FAILED — %d DANGEROUS divergence(s) (bean VALID, chain rejected) — the"
@@ -1010,14 +936,8 @@ public final class Phase2GenesisSoak {
           dangerousN);
     } else if (divergences != 0) {
       System.out.printf(
-          "[phase2] OK (safety) — 0 dangerous; %d non-dangerous divergence(s) to investigate"
-              + " (+ %d version-drift, not a divergence)%n",
-          divergences, versionDriftN);
-    } else if (versionDriftN != 0) {
-      System.out.printf(
-          "[phase2] OK — 0 phase-2 divergences (byte-exact vs chain is_valid); %d version-drift"
-              + " (logically-valid pre-Conway scripts over the historical declared budget)%n",
-          versionDriftN);
+          "[phase2] OK (safety) — 0 dangerous; %d non-dangerous divergence(s) to investigate%n",
+          divergences);
     } else {
       System.out.println("[phase2] OK — 0 phase-2 divergences (byte-exact vs chain is_valid)");
     }
@@ -1076,16 +996,6 @@ public final class Phase2GenesisSoak {
   /** Bean INVALID but chain {@code is_valid=true} — conservative (safe-direction). */
   public long safeDirection() {
     return safeDirection.sum();
-  }
-
-  /**
-   * Logically-valid pre-Conway scripts that overran their <em>historical</em> declared exUnits
-   * under the current plutus evaluator (bean matches the canonical node byte-exact; the older
-   * block-validating evaluator costed a hair lower) — a plutus-evaluator <b>version drift</b>, NOT
-   * a byte-exact divergence and NOT dangerous. See preconway-v1v2-budget-overcount.md.
-   */
-  public long versionDrift() {
-    return versionDrift.sum();
   }
 
   /** Phase-2 evaluation that threw (counted as a divergence to investigate). */

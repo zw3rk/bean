@@ -33,28 +33,20 @@ import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression — a logically-valid pre-Conway phase-2 script that overran its <em>historical</em>
- * declared exUnits (recognised by a counting-mode re-evaluation) is classified {@code
- * versionDrift}, not {@code safeDirection}. This pins the decisive property the from-genesis
- * phase-2 soak's classification rests on (the orchestrator re-runs the soak to confirm 12092→0
- * safe-direction).
+ * Regression — the two engine-level facts behind the pre-Conway phase-2 budget over-count: a
+ * logically-valid pre-Conway script <em>overruns</em> its historical declared exUnits in
+ * restricting mode (bean INVALID ⇒ a conservative safe-direction over-count) yet <em>succeeds</em>
+ * in counting mode with the canonical-node-exact budget. Both are pinned directly on {@link
+ * CekMachine} + {@link CostModel}, independent of any soak classification.
  *
- * <p><b>NB on the name.</b> "versionDrift" is a misnomer: subsequent source-grounded RCA proved the
- * plutus evaluator, cost model, AND cardano-ledger context translation are all byte-identical
- * 2022→now — so it is NOT an evaluator-version drift. The residual is a
- * ScriptContext/resolved-input <em>reconstruction</em> difference. See
- * lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md. The assertions below remain
- * valid (restricting-at-declared overruns; counting-mode succeeds); only the cause is reframed.
- *
- * <p><b>The class.</b> The RCA (lode/research/plutus/preconway-v1v2-budget-overcount.md) proved
- * bean's phase-2 recompute is byte-exact with the <em>current</em> canonical cardano-ledger/plutus
- * evaluator AND that bean's reconstructed {@code ScriptContext} is byte-identical to the node's own
- * {@code toPlutusTxInfo} built <em>from the real on-chain producer transactions</em> — so the
- * reconstruction is NOT the cause. The historical declared {@code exUnits} were produced by the
- * <em>older</em> (Vasil-era 2022) plutus evaluator that validated the block, which costed a few
- * tenths of a percent lower than the current evaluator. So a logically-valid pre-Conway script
- * <em>fails</em> restricting mode at its historical declared budget while <em>succeeding</em> in
- * counting mode — and the soak must classify that as version drift, not a divergence.
+ * <p><b>No reclassification.</b> An earlier band-aid added a {@code versionDrift} soak counter that
+ * moved such over-counts OUT of {@code safeDirection} on the premise of a plutus-evaluator-version
+ * drift. That premise is <b>refuted</b>: the plutus evaluator, cost model, AND cardano-ledger
+ * context translation are all byte-identical 2022→now, so it is NOT an evaluator-version drift —
+ * the residual is a ScriptContext/resolved-input <em>reconstruction</em> difference (see
+ * lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md). The over-count is a real
+ * safe-direction over-count, to be fixed by pinning the reconstruction difference, not hidden. The
+ * counter has been removed; the two facts below remain valid and CI-able on their own.
  *
  * <p><b>The fixture.</b> The same captured preprod V1 SPEND {@code a2bc547b…} as {@code
  * Regression_preconway_v1v2_budget_node_byte_exact} — peeled flat validator, production-built
@@ -63,23 +55,18 @@ import org.junit.jupiter.api.Test;
  * (decoded from the raw redeemer's {@code exUnits} array); the current evaluator (bean == node)
  * computes {@code cpu=224044962 / mem=744230}.
  *
- * <p><b>What this pins.</b> Two properties that together define the soak's {@code
- * isVersionDriftBudgetOverrun} predicate:
+ * <p><b>What this pins.</b>
  *
  * <ol>
  *   <li><b>Restricting mode at the declared budget overruns</b> — {@link CostModel.BudgetExhausted}
- *       (the soak's restricting-mode "safe-direction" trigger). A wrong (too-low) over-count would
- *       still throw here, so this alone does not prove the class.
+ *       (the restricting-mode trigger that surfaces this tx as a safe-direction over-count in the
+ *       soak).
  *   <li><b>Counting mode (no ceiling) succeeds</b> with the node-exact full budget — the script is
- *       <em>logically valid</em>; only the budget number drifts. This is the decisive check the
- *       soak performs via {@code Phase2Validator.logicallyValidCounting}.
+ *       <em>logically valid</em>; only the budget number differs from the historical declared one.
  * </ol>
  *
- * Red→green: before the fix, the soak counted this tx as {@code safeDirection}; after, the
- * counting-mode-success recognition reclassifies it as {@code versionDrift}, so the byte-exact
- * safe-direction count reaches 0 for the 12092 pre-Conway over-counts. The dangerous gate is
- * untouched and the live enforce {@code Phase2Validator} path (which still rejects an over-budget
- * redeemer) is byte-identical.
+ * The dangerous gate is untouched and the live enforce {@code Phase2Validator} path (which still
+ * rejects an over-budget redeemer) is byte-identical.
  */
 final class Regression_preconway_budget_version_drift {
 
@@ -144,8 +131,9 @@ final class Regression_preconway_budget_version_drift {
 
   @Test
   void restrictingAtDeclaredBudgetOverruns() {
-    // The soak's restricting-mode trigger: the logically-valid script overruns its HISTORICAL
-    // declared exUnits under the current evaluator — exactly as Phase2Validator does in the soak.
+    // The restricting-mode trigger: the logically-valid script overruns its HISTORICAL declared
+    // exUnits under the current evaluator — exactly as Phase2Validator does in the soak, where it
+    // surfaces as a conservative safe-direction over-count.
     CostModel restricting =
         new CostModel(deployedV1Parts().parts(), DECLARED_EXUNITS, CostModelTemplate.VARIANT_A);
     assertThrows(
@@ -157,16 +145,16 @@ final class Regression_preconway_budget_version_drift {
 
   @Test
   void countingModeSucceedsWithTheNodeExactBudget() {
-    // The decisive version-drift check: with NO ceiling the script evaluates to completion (it is
-    // logically valid — only the budget number drifted), consuming the canonical-node-exact budget.
+    // With NO ceiling the script evaluates to completion (it is logically valid — only the budget
+    // number differs from the historical declared one), consuming the canonical-node-exact budget.
     CostModel counting =
         new CostModel(deployedV1Parts().parts(), null, CostModelTemplate.VARIANT_A);
     ExBudget budget = CekMachine.evaluateWithinBudget(appliedFixtureTerm(), counting).budget();
     assertEquals(
         COUNTING_BUDGET,
         budget,
-        "counting mode must succeed with the canonical-node budget — the script is logically valid,"
-            + " so the soak reclassifies the restricting-mode overrun as version drift, not a"
+        "counting mode must succeed with the canonical-node budget — the script is logically valid;"
+            + " the restricting-mode overrun is a real safe-direction over-count, not a"
             + " divergence");
   }
 }
