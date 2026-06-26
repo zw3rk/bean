@@ -23,6 +23,22 @@ Local background: [bean-index.md](../indexer/bean-index.md) describes WingRiders
 token protocol with reserves in the UTxO value and fee/asset pair fields in datum. Confirm that
 against live mainnet UTxOs before implementation.
 
+Pinned source read (2026-06-26): the official CDDL encodes `Pool = Constr(0, [...])` with:
+
+- `requestValidatorHash`
+- asset A/B policy and token bytes
+- `swapFeeInBasis`, `protocolFeeInBasis`, `projectFeeInBasis`, `reserveFeeInBasis`, and `feeBasis`
+- `agentFeeAda`
+- `lastInteraction`
+- side-specific `treasury`, `projectTreasury`, and `reserveTreasury` balances
+- optional project/reserve beneficiaries
+- `poolSpecifics = ConstantProductPoolDatum / StableswapPoolDatum`
+
+`ConstantProductPoolDatum = Constr(0, [])`; `StableswapPoolDatum = Constr(0,
+[parameterD, scaleA, scaleB])`. The request datum encodes swap/add/withdraw/treasury actions;
+`SwapAction = Constr(0, [swapDirection, minWantedTokens])`, with A-to-B/B-to-A directions as
+constructors 0/1.
+
 ## Identifiers still to capture
 
 - Mainnet pool script payment credential(s).
@@ -45,10 +61,20 @@ Current bean DEX analytics assume:
 
 WingRiders may require an explicit scope decision before code:
 
-- Support only constant-product pools first, or also stableswap.
-- Decide how to represent swap/protocol/project/reserve fees and `agentFeeAda`.
-- Decide whether treasury/reserve-held values must be subtracted from UTxO balances.
-- Reject stableswap pools fail-closed if the current model cannot price them correctly.
+- Initial production scope is constant-product pools only. The first decoder must reject
+  `StableswapPoolDatum` fail-closed until `PoolState`, export rows, public API shape, and pricing
+  tests can represent stable-swap math.
+- Publish only the user-facing swap fee as `swapFeeInBasis / feeBasis` in the current symmetric
+  `PoolState` fee fields. Do not collapse `protocolFeeInBasis`, `projectFeeInBasis`, or
+  `reserveFeeInBasis` into that value; keep them as decoder diagnostics/golden-vector evidence until
+  the schema can expose them explicitly.
+- Treat `agentFeeAda` as an order/batcher fee parameter, not a reserve quantity. Do not subtract it
+  from pool reserves unless a live pool fixture proves it is held as a pool-side balance.
+- For tradable reserves, the first decoder should read the UTxO value and subtract same-side
+  `treasury`, `projectTreasury`, and `reserveTreasury` amounts from the corresponding asset before
+  publishing reserves. Live old/new pool fixtures must prove this accounting before registration.
+- If the UTxO has positive non-system assets outside datum asset A/B, if treasury subtraction would
+  make either reserve non-positive, or if fee fields are negative/overflowing, reject fail-closed.
 
 ## Golden vectors needed
 

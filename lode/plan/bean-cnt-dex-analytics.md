@@ -140,7 +140,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
   result under [`wingriders.md`](../research/dex/wingriders.md). Initial source trail and model gaps
   are recorded; deployed mainnet identifiers and live fixtures still need confirmation.
-- [ ] For WingRiders, decide initial protocol scope before implementation: constant-product pools only
+- [x] For WingRiders, decide initial protocol scope before implementation: constant-product pools only
   versus stableswap too, and how to represent swap/protocol/project/reserve fees, `agentFeeAda`, and
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
 - [ ] Capture WingRiders golden vectors for pool states, swaps, non-swap spends, pending orders, and an
@@ -257,6 +257,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `last_seen="2026-06-26 17:04:14.348730368"`, `have_body=0`, `size_bytes=0`, `sensors=1`, and
   `unconfirmed_filter_applied=0`, proving the public panel data has fresh id-only/body-availability
   status. Keep deterministic feed and live pending-order proof todos open.
+- [x] 2026-06-26 WingRiders scope gate:
+  primary `WingRidersDexV2` pool/request CDDL was pinned in
+  [wingriders.md](../research/dex/wingriders.md). Initial implementation scope is constant-product
+  pools only; stableswap, multi-fee public schema, and unproven treasury/agent-fee accounting remain
+  fail-closed until live fixtures and model changes prove them.
 
 ## Public Sentry API routes
 
