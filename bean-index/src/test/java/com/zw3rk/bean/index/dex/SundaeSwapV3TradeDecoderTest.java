@@ -169,6 +169,13 @@ final class SundaeSwapV3TradeDecoderTest {
     assertEquals(c.scoop().slot(), trade.slot());
     assertEquals(c.scoop().blockNo(), trade.blockNo());
     assertEquals(c.scoop().txId(), trade.txId());
+    assertEquals(c.scoop().consumedOrderRef(), c.order().ref());
+    assertEquals(
+        c.previousPoolFixture().bidFee(),
+        c.previousPoolFixture().askFee(),
+        "current real scoop fixtures stay inside the symmetric-fee gate");
+    assertEquals(c.previousPoolFixture().bidFee(), c.previousPool().feeNumerator());
+    assertEquals(10_000, c.previousPool().feeDenominator());
     assertEquals(c.scoop().orderOfferAmount(), c.order().offerAmount());
     assertEquals(c.scoop().orderMinimumReceiveAmount(), c.order().minimumReceiveAmount());
     assertEquals(
@@ -202,7 +209,8 @@ final class SundaeSwapV3TradeDecoderTest {
     assertEquals(scoop.txId(), HEX.formatHex(tx.txId()));
     assertEquals(before.poolIdHex(), previousPool.poolId());
     assertEquals(Optional.of(before.poolIdHex()), order.poolId());
-    return new FixtureCase(previousPool, order, scoop, tx);
+    assertEquals(scoop.consumedOrderRef(), order.ref(), "fixture files agree on consumed order ref");
+    return new FixtureCase(before, previousPool, order, scoop, tx);
   }
 
   private static PoolState decodePool(PoolFixture fixture) {
@@ -227,6 +235,8 @@ final class SundaeSwapV3TradeDecoderTest {
         assetRef(p, "asset_b"),
         bigInt(p, "asset_b_quantity"),
         longValue(p, "coin"),
+        intValue(p, "bid_fee"),
+        intValue(p, "ask_fee"),
         hex(p, "inline_datum"),
         longValue(p, "slot"),
         longValue(p, "block_no"));
@@ -234,7 +244,10 @@ final class SundaeSwapV3TradeDecoderTest {
 
   private static OrderFixture loadOrderFixture(String resource) {
     Properties p = load(resource);
+    String txId = required(p, "tx_id");
+    long outputIndex = longValue(p, "output_index");
     return new OrderFixture(
+        txId + "#" + outputIndex,
         Optional.of(required(p, "pool_id")),
         hex(p, "inline_datum"),
         assetRef(p, "offer"),
@@ -247,6 +260,7 @@ final class SundaeSwapV3TradeDecoderTest {
     Properties p = load(resource);
     return new ScoopFixture(
         required(p, "tx_id"),
+        required(p, "consumed_order_ref"),
         longValue(p, "slot"),
         longValue(p, "block_no"),
         bigInt(p, "expected_delta_a"),
@@ -390,6 +404,10 @@ final class SundaeSwapV3TradeDecoderTest {
     return Long.parseLong(required(p, key));
   }
 
+  private static int intValue(Properties p, String key) {
+    return Integer.parseInt(required(p, key));
+  }
+
   private static BigInteger bigInt(Properties p, String key) {
     return new BigInteger(required(p, key));
   }
@@ -403,7 +421,11 @@ final class SundaeSwapV3TradeDecoderTest {
   }
 
   private record FixtureCase(
-      PoolState previousPool, OrderFixture order, ScoopFixture scoop, Transaction tx) {}
+      PoolFixture previousPoolFixture,
+      PoolState previousPool,
+      OrderFixture order,
+      ScoopFixture scoop,
+      Transaction tx) {}
 
   private record PoolFixture(
       String txId,
@@ -414,6 +436,8 @@ final class SundaeSwapV3TradeDecoderTest {
       Optional<AssetId> assetB,
       BigInteger assetBQuantity,
       long coin,
+      int bidFee,
+      int askFee,
       byte[] inlineDatum,
       long slot,
       long blockNo) {
@@ -427,6 +451,7 @@ final class SundaeSwapV3TradeDecoderTest {
   }
 
   private record OrderFixture(
+      String ref,
       Optional<String> poolId,
       byte[] inlineDatum,
       Optional<AssetId> offerAsset,
@@ -436,6 +461,7 @@ final class SundaeSwapV3TradeDecoderTest {
 
   private record ScoopFixture(
       String txId,
+      String consumedOrderRef,
       long slot,
       long blockNo,
       BigInteger expectedDeltaA,

@@ -283,7 +283,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   negatives, payout/gross amount assertions, and selected bid/ask fee side before public Sundae
   registration. Current coverage includes non-swap rejection, malformed consumed-order and
   current-pool datum negatives, real scoop redeemer payload negatives, and gross-offer versus payout
-  assertions; selected bid/ask fee-side coverage remains open.
+  assertions. The real fixtures now also pin consumed order refs and prove they stay within the
+  symmetric bid/ask fee gate; selected directional fee-side coverage remains open because the current
+  real scoop fixtures have equal bid/ask fees and the public row schema has no fee-side field yet.
 - [ ] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
@@ -368,6 +370,19 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 real scoop fixture accounting:
+  `SundaeSwapV3TradeDecoderTest` now asserts each real NIGHT/USDM and NIGHT/USDA scoop fixture's
+  `consumed_order_ref` matches the loaded order datum fixture, verifies the decoded pool remains inside
+  the symmetric bid/ask fee gate, and keeps the gross order offer versus net pool input plus actual
+  payout versus minimum receive assertions. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexGoldenVectorsTest --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest` and
+  `nix develop -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`.
 - [x] 2026-06-27 MuesliSwap primary source pin:
   [`muesliswap.md`](../research/dex/muesliswap.md) now records exact `main` revisions for
   `MuesliSwapTeam/muesliswap-cardano-contracts`
