@@ -78,6 +78,37 @@ final class ProjectionBundleStoreTest {
   }
 
   @Test
+  void writesAndReadsSundaeV3TokenTokenDexTradeWithZeroAdaVolume() throws Exception {
+    ProjectionBundleStore.Bundle base = bundle();
+    DexTrade trade = sundaeTrade(base.tip());
+    String pair = DexTradeTracker.pairKey(trade);
+    ProjectionBundleStore.Bundle bundle =
+        new ProjectionBundleStore.Bundle(
+            base.handles(),
+            base.dexPools(),
+            new DexTradeTracker.Snapshot(
+                base.tip(),
+                Map.of(),
+                Map.of(pair, new DexTradeTracker.PairVolume(BigInteger.ZERO, 1)),
+                Map.of(pair, List.of(trade))),
+            base.ledger());
+    Path projections = tmp.resolve("sundae-token-token");
+
+    List<ProjectionSnapshot> snapshots = ProjectionBundleStore.writeBundle(projections, bundle);
+    DexTradeTracker.Snapshot restored =
+        ProjectionBundleStore.readBundle(projections, snapshots).dexTrades();
+
+    assertEquals(new DexTradeTracker.PairVolume(BigInteger.ZERO, 1), restored.byPair().get(pair));
+    DexTrade restoredTrade = restored.recent().get(pair).getFirst();
+    assertEquals(Dex.SUNDAESWAP_V3, restoredTrade.dex());
+    assertEquals(trade.assetIn(), restoredTrade.assetIn());
+    assertEquals(trade.amountIn(), restoredTrade.amountIn());
+    assertEquals(trade.assetOut(), restoredTrade.assetOut());
+    assertEquals(trade.amountOut(), restoredTrade.amountOut());
+    assertTrue(restoredTrade.adaVolume().isEmpty());
+  }
+
+  @Test
   void writesDeterministicFilesForIdenticalProjectionState() throws Exception {
     ProjectionBundleStore.Bundle bundle = bundle();
     Path left = tmp.resolve("left");
@@ -209,6 +240,24 @@ final class ProjectionBundleStoreTest {
 
   private static AssetId asset() {
     return new AssetId(Fixtures.hash28(0xAA), "TOKEN".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  private static DexTrade sundaeTrade(IndexPoint tip) {
+    return new DexTrade(
+        Dex.SUNDAESWAP_V3,
+        "sundae-p",
+        Optional.of(sundaeAsset(0xB1, "NIGHT")),
+        BigInteger.valueOf(9_660_600_159L),
+        Optional.of(sundaeAsset(0xB2, "USDM")),
+        BigInteger.valueOf(299_818_735L),
+        tip.slot(),
+        1,
+        "sundae-tx");
+  }
+
+  private static AssetId sundaeAsset(int policyFill, String name) {
+    return new AssetId(
+        Fixtures.hash28(policyFill), name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
   }
 
   private static IndexPoint tip() {

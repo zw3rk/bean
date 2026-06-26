@@ -255,8 +255,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
-  real-fixture tracker/enricher/export plumbing plus registry tripwires; golden-vector and sentry
-  pending/filled coverage remain open.
+  real-fixture tracker/enricher/export plumbing, projection snapshot round-trip coverage, and
+  registry tripwires; golden-vector and sentry pending/filled coverage remain open.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
@@ -326,6 +326,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 projection snapshot compatibility:
+  `ProjectionBundleStoreTest` now round-trips a `SUNDAESWAP_V3` token/token `DexTrade` with
+  zero ADA volume through the dex-trades projection bundle, proving the snapshot format stores
+  generic `DexTrade` rows without requiring public registry membership. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.backend.ProjectionBundleStoreTest`.
 - [x] 2026-06-27 SundaeSwap V3 context-trade tracker/export threading:
   `DexTradeTracker`, `DexCntEnricher`, and `CntDexExportMain` now accept optional transaction-context
   trade decoders. `--experimental-sundae-v3-context-trades` enables the hidden Sundae V3 path without
