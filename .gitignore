@@ -28,8 +28,13 @@ result-*
 /config/preview/
 /config/preprod/
 /config/mainnet/
-# chain/db data (real dirs, or symlinks when offloaded via `make offload-db`)
-/db
+# chain/db data (real dirs, or symlinks when offloaded via `make offload-db`). Use /db/* (not /db)
+# so a specific tracked file under db/ can be re-included — git cannot re-include a file whose
+# PARENT DIRECTORY is excluded, only one whose contents are excluded by a /db/* glob.
+/db/*
+# …the multi-bean Leios devnet RUN SCRIPT is tracked; its runtime state (db/dev2bean-run/) stays
+# ignored by the /db/* rule above. Only this one script is kept.
+!/db/dev2bean-run.sh
 /snapshots
 /.cache/
 /wallet/
