@@ -11,6 +11,10 @@ conformance corpus (`plutus-uplc/conformance/`) is pinned to.
 - `builtinCostModelA.json`, `builtinCostModelB.json`, `builtinCostModelD.json` —
   the per-builtin cost-function **shapes** for the **PlutusV1/V2** semantics
   variants (G4). Sources: `plutus-core/cost-model/data/builtinCostModel{A,B,D}.json`.
+- `builtinCostModelC.json` — the per-builtin cost-function **shape** for the
+  **pre-vanRossem PlutusV3** semantics variant (Conway PV9/PV10). Source:
+  `plutus-core/cost-model/data/builtinCostModelC.json`. See "V3 cost-model shape
+  (variant C vs E)" below.
 - `cekMachineCostsA.json` — variant-A CEK machine step costs (the only variant
   whose machine costs differ from B–E: `cek*Cost` CPU `16000` vs `23000`).
   Source: `plutus-core/cost-model/data/cekMachineCostsA.json`.
@@ -29,8 +33,43 @@ dependent** (upstream `PlutusLedgerApi.V{1,2}.EvaluationContext.toSemVar`):
 | `changPV ≤ pv < vanRossemPV (11)` | **B** | Conway PV9 / PV10 |
 | `pv ≥ vanRossemPV (11)` | **D** | Conway PV11 |
 
-PlutusV3 always uses **variant E** (the conformance / default oracle shape; its
-350-name `ParamName` order is a total bijection with the variant-E JSON leaves).
+**PlutusV3** is protocol-version dependent too (upstream
+`PlutusLedgerApi.V3.EvaluationContext.toSemVar`, exactly analogous to V1/V2):
+
+| protocol-major | semantics variant | when (V3) |
+|---|---|---|
+| `pv < vanRossemPV (11)` | **C** | Conway PV9 / PV10 |
+| `pv ≥ vanRossemPV (11)` | **E** | Conway PV11 (the conformance / default oracle shape) |
+
+Both V3 variants share the **same 350-name `ParamName` order** — a total bijection
+with both the variant-C and variant-E JSON leaves (C and E carry the identical leaf
+names; they differ only in the division / `equalsByteString` cost-function shapes
+below). So the on-chain V3 flat vector folds onto either with **no `maxBound`
+padding**; only the applied cost *function* changes by protocol version.
+
+## V3 cost-model shape (variant C vs E) — the pre-vanRossem fix
+
+Variant **C** (`DefaultFunSemanticsVariantC`, the upstream `latest*` alias) is the
+deployed pre-vanRossem PlutusV3 model. It is identical to **E** EXCEPT five builtin
+**cpu** cost functions (verified by diffing C vs E at the corpus commit — `memory`
+is identical across both for all five):
+
+| builtin | variant C cpu | variant E cpu |
+|---|---|---|
+| `divideInteger` | `const_above_diagonal`, model `c11` 549 | `above_and_below_diagonal`, model `c11` 960 |
+| `modInteger` | `const_above_diagonal`, model `c11` 549 | `above_and_below_diagonal`, model `c11` 960 |
+| `quotientInteger` | `const_above_diagonal`, model `c11` 549 | `const_above_diagonal`, model `c11` 960 |
+| `remainderInteger` | `const_above_diagonal`, model `c11` 549 | `const_above_diagonal`, model `c11` 960 |
+| `equalsByteString` | `linear_on_diagonal` `{constant 24548, intercept 29498, slope 38}` | `linear_on_diagonal` `{constant 30623, intercept 28755, slope 75}` |
+
+The load-bearing difference is the `divideInteger`/`modInteger` cpu **type**:
+`const_above_diagonal` (C) returns the **constant** (85848) when the dividend is
+strictly below the divisor (`x < y`), whereas `above_and_below_diagonal` (E) always
+runs the quadratic on `(max, min)`. For a `divideInteger`/`modInteger` call with
+`x < y` that is **+48518 cpu per call** under E — the entire from-genesis preprod
+phase-2 soak's V3 budget over-count (bean was costing pre-vanRossem V3 division
+under E). Selected by `CostModelFromFlat.CostModelTemplate.forLanguageAndProtocol`
+(V3 → C for `pv < 11`, E for `pv ≥ 11`).
 
 The A/B/D builtin shapes differ from variant E only in a handful of `type` tags —
 crucially the **10 legacy integer-division leaves** (`divideInteger`,

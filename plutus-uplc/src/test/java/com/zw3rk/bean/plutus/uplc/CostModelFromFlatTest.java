@@ -107,6 +107,35 @@ final class CostModelFromFlatTest {
     }
   }
 
+  @Test
+  void v3RoundTripRebuildsVariantCNestedObjectsByteExact() {
+    // Variant C (the deployed pre-vanRossem PlutusV3 shape) carries the IDENTICAL 350 leaf names as
+    // variant E — it differs only in the division / equalsByteString cost-function type tags +
+    // coefficients — so the V3 ParamName ↔ leaf bijection holds for C too. Flattening variant C
+    // into
+    // a V3-ordered vector and rebuilding onto the SAME C template must reproduce C byte-exactly,
+    // with NO maxBound padding for any cost-bearing leaf (the same gate as V3↔E above).
+    long[] v3Vector =
+        CostModelFromFlat.flatten(
+            PlutusLanguage.PLUTUS_V3, CostModelFromFlat.CostModelTemplate.VARIANT_C);
+    assertEquals(
+        CostModelParamOrder.count(PlutusLanguage.PLUTUS_V3),
+        v3Vector.length,
+        "flattened V3 (variant C) vector length");
+
+    CostModelFromFlat.NestedModel rebuilt =
+        CostModelFromFlat.reconstructNested(
+            PlutusLanguage.PLUTUS_V3, v3Vector, CostModelFromFlat.CostModelTemplate.VARIANT_C);
+
+    assertEquals(
+        normalizeNumbers(MiniJson.parseObject(read("/cost-model/builtinCostModelC.json"))),
+        normalizeNumbers(rebuilt.builtins()),
+        "rebuilt variant-C builtin model diverges from the vendored variant-C template");
+    // No cost-bearing leaf may be maxBound — proves the V3 order is a total bijection with C's
+    // leaves.
+    assertNoMaxBound(rebuilt.builtins(), "V3/VARIANT_C");
+  }
+
   // ── 2. truncation / surplus (upstream tagWithParamNames zip) ───────────────
 
   @Test
@@ -176,8 +205,10 @@ final class CostModelFromFlatTest {
   void v1AndV2RoundTripRebuildEachVariantByteExact() {
     // The G4 correctness gate: the V1/V2 ParamName order is a bijection with each of the variant
     // A/B/D builtin templates' leaves (verified upstream: 0 missing / 0 surplus). So flattening a
-    // variant template into a V1/V2-ordered vector and rebuilding from it — onto the SAME template —
-    // must reproduce that template byte-exactly, with NO maxBound padding for any cost-bearing leaf.
+    // variant template into a V1/V2-ordered vector and rebuilding from it — onto the SAME template
+    // —
+    // must reproduce that template byte-exactly, with NO maxBound padding for any cost-bearing
+    // leaf.
     // This is what makes the deployed V1/V2 cost model byte-exact (unlike the variant-E fallback,
     // which padded the 10 legacy integer-division leaves with maxBound → false "budget exhausted").
     for (PlutusLanguage l : List.of(PlutusLanguage.PLUTUS_V1, PlutusLanguage.PLUTUS_V2)) {
@@ -203,11 +234,14 @@ final class CostModelFromFlatTest {
     }
   }
 
-  /** The resource each template's builtin shape is vendored from — for the byte-exact comparison. */
+  /**
+   * The resource each template's builtin shape is vendored from — for the byte-exact comparison.
+   */
   private static String templateBuiltinsResource(CostModelFromFlat.CostModelTemplate t) {
     return switch (t) {
       case VARIANT_A -> "/cost-model/builtinCostModelA.json";
       case VARIANT_B -> "/cost-model/builtinCostModelB.json";
+      case VARIANT_C -> "/cost-model/builtinCostModelC.json";
       case VARIANT_D -> "/cost-model/builtinCostModelD.json";
       case VARIANT_E -> "/cost-model/builtinCostModelE.json";
     };

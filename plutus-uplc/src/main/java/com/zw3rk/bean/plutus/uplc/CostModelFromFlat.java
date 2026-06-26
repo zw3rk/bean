@@ -70,23 +70,38 @@ public final class CostModelFromFlat {
    * semantics variant and supplied entirely by these resources.
    *
    * <p><strong>Which variant a Plutus language version uses is protocol-version dependent</strong>
-   * (upstream {@code PlutusLedgerApi.V{1,2}.EvaluationContext}'s {@code toSemVar}): {@code pv <
-   * changPV(9) → A}; {@code changPV ≤ pv < vanRossemPV(11) → B}; {@code pv ≥ vanRossemPV → D}.
-   * PlutusV3 always uses variant E (the conformance / default oracle shape). The variants differ
-   * only in a handful of cost-function {@code type} tags (e.g. {@code multiplyInteger},
-   * {@code verifyEd25519Signature} between A and B; the legacy integer-division builtins
-   * {@code divideInteger}/{@code modInteger}/{@code remainderInteger} between B and D) — the
-   * <em>leaf names</em>, hence the on-chain wire order, are identical, so the same flat vector folds
-   * onto any of them and only the applied cost <em>function</em> changes.
+   * (upstream {@code PlutusLedgerApi.V{1,2,3}.EvaluationContext}'s {@code toSemVar}): for V1/V2,
+   * {@code pv < changPV(9) → A}; {@code changPV ≤ pv < vanRossemPV(11) → B}; {@code pv ≥
+   * vanRossemPV → D}. For V3, {@code pv < vanRossemPV → C}; {@code pv ≥ vanRossemPV → E} (the
+   * conformance / default oracle shape). The variants differ only in a handful of cost-function
+   * {@code type} tags (e.g. {@code multiplyInteger}, {@code verifyEd25519Signature} between A and
+   * B; the legacy integer-division builtins {@code divideInteger}/{@code modInteger}/{@code
+   * remainderInteger} between B and D, and between C and E) — the <em>leaf names</em>, hence the
+   * on-chain wire order, are identical, so the same flat vector folds onto any of them and only the
+   * applied cost <em>function</em> changes.
    */
   public enum CostModelTemplate {
     /** Pre-Chang (PV&lt;9): PlutusV1 (Alonzo+) / PlutusV2 (Babbage+) original shape. */
     VARIANT_A("/cost-model/builtinCostModelA.json", "/cost-model/cekMachineCostsA.json"),
     /** Chang→vanRossem (9≤PV&lt;11): the PlutusV1/V2 shape on Conway PV9/PV10. */
     VARIANT_B("/cost-model/builtinCostModelB.json", "/cost-model/cekMachineCostsE.json"),
+    /**
+     * PlutusV3 pre-vanRossem (9≤PV&lt;11): the deployed PlutusV3 shape on Conway PV9/PV10.
+     * Identical to variant E (the same 350-leaf V3 ParamName bijection) EXCEPT the legacy
+     * integer-division builtins use their original, cheaper cost-function shape: {@code
+     * divideInteger}/{@code modInteger}'s cpu is {@code const_above_diagonal} (vs E's {@code
+     * above_and_below_diagonal}), and the {@code c11} coefficient of {@code divideInteger}/{@code
+     * modInteger}/{@code quotientInteger}/{@code remainderInteger} is 549 (vs E's 960); {@code
+     * equalsByteString}'s cpu coefficients also differ. So a pre-vanRossem V3 script that divides
+     * with dividend&lt;divisor is costed under the constant (85848 cpu), not E's quadratic — the
+     * deployed behaviour. CEK machine costs are identical to B/D/E. (Upstream {@code
+     * DefaultFunSemanticsVariantC}; the {@code latest*} alias differs from E only in these leaves —
+     * see {@code resources/cost-model/README.md}.)
+     */
+    VARIANT_C("/cost-model/builtinCostModelC.json", "/cost-model/cekMachineCostsE.json"),
     /** vanRossem+ (PV≥11): the PlutusV1/V2 shape on Conway PV11. */
     VARIANT_D("/cost-model/builtinCostModelD.json", "/cost-model/cekMachineCostsE.json"),
-    /** PlutusV3 (always): the variant-E shape — bijection with the V3 ParamName order. */
+    /** PlutusV3 vanRossem+ (PV≥11): the variant-E shape — bijection with the V3 ParamName order. */
     VARIANT_E("/cost-model/builtinCostModelE.json", "/cost-model/cekMachineCostsE.json");
 
     private final String builtinsResource;
@@ -105,7 +120,14 @@ public final class CostModelFromFlat {
     public static CostModelTemplate forLanguageAndProtocol(
         CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
       if (language == CostModelParamOrder.PlutusLanguage.PLUTUS_V3) {
-        return VARIANT_E; // V3's ParamName order is a total bijection with variant E.
+        // PlutusV3 steps at the vanRossem (11) boundary — mirrors upstream
+        // PlutusLedgerApi.V3.EvaluationContext.toSemVar, exactly analogous to the V1/V2 A→B→D
+        // selection. Both V3 variants share the 350-leaf ParamName↔leaf bijection (the flat vector
+        // folds onto either with no maxBound padding); they differ only on the legacy
+        // integer-division + equalsByteString cost-function shapes. Pre-vanRossem (Conway PV9/PV10)
+        // the deployed shape is variant C (divideInteger/modInteger below the diagonal cost the
+        // constant); at PV11+ it is variant E.
+        return protocolMajor < VAN_ROSSEM_PV ? VARIANT_C : VARIANT_E;
       }
       // V1/V2: upstream PlutusLedgerApi.V{1,2}.EvaluationContext toSemVar.
       if (protocolMajor < CHANG_PV) {
@@ -186,16 +208,19 @@ public final class CostModelFromFlat {
   }
 
   /**
-   * Rebuild the nested cost-model objects from a flat vector, folding onto {@code template}'s shape.
+   * Rebuild the nested cost-model objects from a flat vector, folding onto {@code template}'s
+   * shape.
    *
    * <p>The {@code template} JSON supplies the structural shapes (the {@code type} tags + leaf
-   * structure); the flat vector supplies the coefficients. For PlutusV3 the variant-E leaves form a
-   * total bijection with the V3 ParamName order (byte-exact, asserted by {@code
-   * CostModelFromFlatTest}). For PlutusV1/V2 the A/B/D templates have the legacy integer-division
-   * shape whose leaf names exactly match the V1/V2 ParamName order (verified: 0 missing / 0 surplus
-   * builtin leaves) — so the deployed V1/V2 vector folds on with <em>no maxBound padding</em> for
-   * any cost-bearing leaf (the G4 fix; the variant-E template lacked those 10 division leaves and
-   * padded them with {@code maxBound} → a false "budget exhausted").
+   * structure); the flat vector supplies the coefficients. For PlutusV3 BOTH the variant-C and
+   * variant-E leaves form a total bijection with the V3 ParamName order (C and E carry the
+   * identical 350 leaf names — they differ only in the division/{@code equalsByteString} type tags
+   * + coefficients — byte-exact, asserted by {@code CostModelFromFlatTest}). For PlutusV1/V2 the
+   * A/B/D templates have the legacy integer-division shape whose leaf names exactly match the V1/V2
+   * ParamName order (verified: 0 missing / 0 surplus builtin leaves) — so the deployed V1/V2 vector
+   * folds on with <em>no maxBound padding</em> for any cost-bearing leaf (the G4 fix; the variant-E
+   * template lacked those 10 division leaves and padded them with {@code maxBound} → a false
+   * "budget exhausted").
    */
   static NestedModel reconstructNested(
       PlutusLanguage language, long[] flatValues, CostModelTemplate template) {
@@ -240,8 +265,7 @@ public final class CostModelFromFlat {
   public static long[] flatten(PlutusLanguage language, CostModelTemplate template) {
     Map<String, Long> leafValues = new LinkedHashMap<>();
     collectMachineLeaves(MiniJson.parseObject(readResource(template.machineResource)), leafValues);
-    collectBuiltinLeaves(
-        MiniJson.parseObject(readResource(template.builtinsResource)), leafValues);
+    collectBuiltinLeaves(MiniJson.parseObject(readResource(template.builtinsResource)), leafValues);
 
     List<String> names = CostModelParamOrder.names(language);
     long[] out = new long[names.size()];
