@@ -369,6 +369,11 @@ public final class Phase2Validator {
               + hex.formatHex(ctx)
               + "\nredeemer="
               + (redeemer.redeemerCbor() == null ? "" : hex.formatHex(redeemer.redeemerCbor()))
+              // The V1/V2 SPEND first argument — the resolved spending datum. Emitted so the budget
+              // RCA can apply the exact (datum, redeemer, ctx) arg list both the node oracle and
+              // bean's evalV1V2dep evaluate (MINT/CERT/REWARD have no datum arg ⇒ empty).
+              + "\ndatum="
+              + datumHexOrEmpty(redeemer, tx, utxo, ws, hex)
               + "\n";
       java.nio.file.Files.writeString(
           java.nio.file.Path.of(
@@ -378,6 +383,24 @@ public final class Phase2Validator {
     } catch (Exception ignore) {
       // best-effort diagnostic
     }
+  }
+
+  /**
+   * The hex of the V1/V2 SPEND first argument (the resolved spending datum), or {@code ""} for a
+   * non-SPEND purpose (mint/cert/reward have no datum arg). Best-effort diagnostic for the budget
+   * capture — mirrors {@link ScriptContextBuilder#apply}'s {@code resolveSpendingDatum} call.
+   */
+  private static String datumHexOrEmpty(
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      WitnessSet ws,
+      java.util.HexFormat hex) {
+    if (redeemer.tag() != WitnessSet.Redeemer.Tag.SPEND) {
+      return "";
+    }
+    byte[] datum = ScriptContextBuilder.resolveSpendingDatum(redeemer, tx, utxo, ws);
+    return datum == null ? "" : hex.formatHex(datum);
   }
 
   /** The validator hash a redeemer should resolve to (hex), or {@code "?"} if not derivable. */

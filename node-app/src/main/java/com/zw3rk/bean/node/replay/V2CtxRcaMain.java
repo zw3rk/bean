@@ -59,6 +59,48 @@ public final class V2CtxRcaMain {
   private static final int CONWAY_ARM = Era.CONWAY.blockArm();
 
   public static void main(String[] args) throws IOException {
+    if (args.length >= 1 && args[0].equals("dumpEpochVec")) {
+      // Diagnostic: print the EXACT V1/V2 cost vectors the soak's per-epoch table feeds the phase-2
+      // validator for the epoch a given slot falls in — i.e. what
+      // epochParams.costModels().forLanguage(0|1) returns AFTER the EpochCostModelTable CBOR
+      // round-trip (encode→applyParameterChange→re-parse). The budget RCA diffs this against the
+      // RAW vendored vector evalV1V2dep is fed, to prove whether the round-trip mutates the vector
+      // (the suspected over-count source). usage: dumpEpochVec <network> <slot>
+      EpochCostModelTable table =
+          EpochCostModelTable.forNetwork(args[1].trim());
+      if (table == null) {
+        System.err.println("no vendored cost-model table for network " + args[1]);
+        System.exit(2);
+      }
+      long slot = Long.parseLong(args[2].trim());
+      var pp = table.forSlot(slot);
+      for (int langId : new int[] {0, 1}) {
+        var v = pp.costModels().forLanguage(langId);
+        if (v.isEmpty()) {
+          System.out.println("lang" + langId + ": (absent)");
+          continue;
+        }
+        long[] vec = v.get();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < vec.length; i++) {
+          if (i > 0) {
+            sb.append(',');
+          }
+          sb.append(vec[i]);
+        }
+        System.out.println("lang" + langId + " len=" + vec.length + " vec=" + sb);
+      }
+      return;
+    }
+    if (args.length >= 1 && args[0].equals("probeTx")) {
+      // Diagnostic: scan a bounded chunk range, decoding blocks EXACTLY as the soak's observeChunk
+      // does (bodySegments(slice.raw()) — NOT SegwitBlock.decode(raw).segments(), which the lean
+      // scan used and which silently missed pre-Conway script txs in the budget RCA). Report
+      // whether the target txid appears and, if found, emit its assembled tx + producer txids +
+      // bean's per-redeemer ScriptContext. usage: probeTx <immutableDir> <txIdHex> <outDir> <fromChunk> <toChunk>
+      probeTxMode(args);
+      return;
+    }
     if (args.length >= 1 && args[0].equals("lean")) {
       // Mode 5 (RAM-bounded): resolve ONLY the target tx's input/refInput producers — never carry
       // a genesis-scale UTxO. Two passes: (1) find the target, record its producer txids + chunk;
@@ -526,6 +568,122 @@ public final class V2CtxRcaMain {
     }
     Files.writeString(outFile, out.toString());
     System.out.printf("producers: captured %d/%d → %s%n", found, wanted.size(), outFile);
+  }
+
+  /**
+   * Diagnostic probe (budget RCA): scan a bounded chunk range decoding blocks EXACTLY as the soak's
+   * {@code observeChunk} does — segments read via {@code bodySegments(slice.raw())} from the same
+   * {@code blockSlices} iteration, not via {@code SegwitBlock.decode(raw).segments()} (the lean scan
+   * silently failed to find pre-Conway script txs that way). When the target txid is found, collect
+   * its producer outputs (inputs ∪ refInputs ∪ collateral) within the range and drive the
+   * production {@link #dump}; also confirms presence + decoded txid. usage: probeTx &lt;immutableDir&gt;
+   * &lt;txIdHex&gt; &lt;outDir&gt; &lt;fromChunk&gt; &lt;toChunk&gt;.
+   */
+  private static void probeTxMode(String[] args) throws IOException {
+    Path immutableDir = Path.of(args[1]);
+    byte[] targetTxId = HEX.parseHex(args[2]);
+    Path outDir = Path.of(args[3]);
+    int fromChunk = Integer.parseInt(args[4].trim());
+    int toChunk = Integer.parseInt(args[5].trim());
+    Files.createDirectories(outDir);
+    List<Path> chunks = listChunks(immutableDir);
+
+    // Pass 1: locate the target in [fromChunk, toChunk], recording the producer txids it needs.
+    int targetChunk = -1;
+    ConwayBlockBody.BlockTransaction targetBt = null;
+    SegwitBlock targetBlock = null;
+    java.util.Set<String> wantedProducers = new java.util.HashSet<>();
+    long scanned = 0;
+    outer:
+    for (int ci = fromChunk; ci <= toChunk && ci < chunks.size(); ci++) {
+      byte[] chunkBytes = Files.readAllBytes(chunks.get(ci));
+      for (ImmutableChunk.BlockSlice slice :
+          ImmutableChunk.blockSlices(MemorySegment.ofArray(chunkBytes))) {
+        int arm = slice.eraTag();
+        if (arm < 2) {
+          continue;
+        }
+        SegwitBlock block = SegwitBlock.decode(slice.raw().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+        // Decode the body the SOAK way: from the raw slice, skipping the header — the lean path's
+        // SegwitBlock.decode(raw).segments() route is what failed to surface these txs.
+        ConwayBlockBody body =
+            ConwayBlockBody.decode(soakBodySegments(slice.raw()), arm < CONWAY_ARM);
+        for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+          scanned++;
+          if (java.util.Arrays.equals(bt.tx().txId(), targetTxId)) {
+            targetChunk = ci;
+            targetBt = bt;
+            targetBlock = block;
+            Transaction tx = bt.tx();
+            for (Transaction.Input in : tx.inputs()) {
+              wantedProducers.add(HEX.formatHex(in.txId()));
+            }
+            for (Transaction.Input in : tx.referenceInputs()) {
+              wantedProducers.add(HEX.formatHex(in.txId()));
+            }
+            for (Transaction.Input in : tx.collateral().inputs()) {
+              wantedProducers.add(HEX.formatHex(in.txId()));
+            }
+            System.out.printf(
+                "FOUND target in chunk %d (arm %d), valid=%s, %d producers, scanned=%d txs%n",
+                ci, arm, bt.valid(), wantedProducers.size(), scanned);
+            break outer;
+          }
+        }
+      }
+    }
+    if (targetBt == null) {
+      System.out.printf("target NOT found in chunks [%d,%d] (scanned %d txs)%n", fromChunk, toChunk, scanned);
+      System.exit(1);
+    }
+
+    // Pass 2: resolve the producers' outputs within [fromChunk, targetChunk].
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    for (int ci = fromChunk; ci <= targetChunk; ci++) {
+      byte[] chunkBytes = Files.readAllBytes(chunks.get(ci));
+      for (ImmutableChunk.BlockSlice slice :
+          ImmutableChunk.blockSlices(MemorySegment.ofArray(chunkBytes))) {
+        int arm = slice.eraTag();
+        if (arm < 2) {
+          continue;
+        }
+        ConwayBlockBody body =
+            ConwayBlockBody.decode(soakBodySegments(slice.raw()), arm < CONWAY_ARM);
+        for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+          if (bt.valid() && wantedProducers.contains(HEX.formatHex(bt.tx().txId()))) {
+            List<Transaction.Output> outs = bt.tx().outputs();
+            for (int i = 0; i < outs.size(); i++) {
+              utxo.put(
+                  new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
+            }
+          }
+        }
+      }
+    }
+    System.out.printf("resolved %d producer outputs%n", utxo.size());
+    dump(targetBt, utxo, outDir, targetBlock);
+    System.out.println("done — dumped to " + outDir);
+  }
+
+  /**
+   * The all-era segwit body segments {@code [bodies, witnessSets, aux, invalid?]} read DIRECTLY from
+   * the raw {@code [arm, [header, …]]} slice — a verbatim copy of {@link
+   * com.zw3rk.bean.node.replay.Phase2GenesisSoak}'s {@code bodySegments}, so the probe decodes
+   * blocks byte-identically to the soak (and thus computes the same txids it logged).
+   */
+  private static List<byte[]> soakBodySegments(MemorySegment block) {
+    com.zw3rk.bean.cbor.CborReader r = new com.zw3rk.bean.cbor.CborReader(block);
+    r.readArrayHeader(); // [arm, block]
+    r.readUInt(); // arm
+    long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
+    List<byte[]> segments = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      MemorySegment item = r.readRawItem();
+      if (i >= 1) {
+        segments.add(item.toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+      }
+    }
+    return segments;
   }
 
   /**

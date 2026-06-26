@@ -1204,7 +1204,10 @@ public final class ScriptContextBuilder {
    * {@code Nothing} (a self-inflicted phase-2 divergence). Used for both the V1/V2 spend-argument
    * datum and the V3 {@code SpendingScript} scriptInfo datum (the node feeds the same value).
    */
-  private static byte[] resolveSpendingDatum(
+  // Package-private so the forensic phase-2 budget capture (Phase2Validator#maybeCapture) can emit
+  // the exact V1/V2 SPEND first argument (the datum) alongside the redeemer + context — the three
+  // Data args needed to reproduce the per-builtin budget tally offline against the node oracle.
+  static byte[] resolveSpendingDatum(
       WitnessSet.Redeemer redeemer,
       Transaction tx,
       Map<Transaction.Input, UtxoEntry> utxo,
