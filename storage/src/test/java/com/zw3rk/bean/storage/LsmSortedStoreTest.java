@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.BinaryOperator;
@@ -181,6 +182,23 @@ final class LsmSortedStoreTest {
       m.add(b("b"), b("r4"));
       assertEquals(2, m.distinctKeyCount(), "distinct keys a,b across run + memtable");
       assertEquals(4, m.size(), "four value records total");
+    }
+  }
+
+  @Test
+  void entriesScansPolicyReducedRowsInSortedOrder(@TempDir Path dir) throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "holders", new MergePolicy.KeepFirst(), 32, 10)) {
+      m.put(b("b"), b("2"));
+      m.put(b("a"), b("1"));
+      m.flush();
+      m.put(b("c"), b("3"));
+      m.put(b("a"), b("1"));
+
+      List<String> rows = new ArrayList<>();
+      m.entries().forEachRemaining(e -> rows.add(s(e.key()) + "=" + s(e.value())));
+
+      assertEquals(List.of("a=1", "b=2", "c=3"), rows);
     }
   }
 }

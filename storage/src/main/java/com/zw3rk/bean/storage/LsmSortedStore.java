@@ -225,14 +225,19 @@ public final class LsmSortedStore implements AutoCloseable {
     return n;
   }
 
-  /** Visit every policy-reduced entry — a full scan for snapshots / oracle cross-checks. */
-  public void forEach(BiConsumer<byte[], byte[]> consumer) {
+  /** Every policy-reduced entry in sorted order — a full scan for exports / cross-checks. */
+  public Iterator<Entry> entries() {
     List<Iterator<Entry>> inputs = new ArrayList<>(runs.size() + 1);
     inputs.add(memtable.sortedEntries());
     for (SortedRun run : runs) {
       inputs.add(run.all());
     }
-    SortedMerge.merge(inputs, policy).forEachRemaining(e -> consumer.accept(e.key(), e.value()));
+    return SortedMerge.merge(inputs, policy);
+  }
+
+  /** Visit every policy-reduced entry — a full scan for snapshots / oracle cross-checks. */
+  public void forEach(BiConsumer<byte[], byte[]> consumer) {
+    entries().forEachRemaining(e -> consumer.accept(e.key(), e.value()));
   }
 
   // --------------------------------------------------------------- lifecycle

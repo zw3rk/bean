@@ -39,6 +39,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.BinaryOperator;
+import java.util.function.BiConsumer;
 
 /**
  * A <b>forward-only, off-heap</b> projection of the chain — the genesis-scale backing for the
@@ -391,6 +393,18 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     List<Match> out = new ArrayList<>();
     matches.forEach((k, v) -> out.add(decodeMatch(k, v)));
     return out;
+  }
+
+  Iterator<com.zw3rk.bean.storage.SortedRun.Entry> matchEntries() {
+    return matches.entries();
+  }
+
+  Iterator<com.zw3rk.bean.storage.SortedRun.Entry> spentEntries() {
+    return spentAt.entries();
+  }
+
+  void forEachAssetSupply(BiConsumer<byte[], byte[]> consumer) {
+    assetSupply.forEach(consumer);
   }
 
   private List<Match> resolve(List<byte[]> refKeys) {
