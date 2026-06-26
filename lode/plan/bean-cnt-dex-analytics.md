@@ -39,18 +39,18 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `ticker`/`name`/`decimals` is degraded output, not a fully enriched export.
 - [x] Run a small CIP-26 sample export locally and assert registered assets populate `ticker`, `name`, and
   `decimals` while unregistered assets still fall back cleanly (`CntDexExportMainTest`).
-- [ ] Rerun mainnet CNT-only export with `--cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx`
+- [x] Rerun mainnet CNT-only export with `--cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx`
   and `--cip26-dir=<mappings-dir>`.
-- [ ] Validate the resulting mainnet CIP-26 export before any ClickHouse write: final
+- [x] Validate the resulting mainnet CIP-26 export before any ClickHouse write: final
   `cnt_asset.jsonl` exists, row count matches the previous mainnet key count, registry-enriched rows
   are non-zero, and no partial `.tmp`-only output is accepted.
 - [x] Add a regression test/fix for `--cnt-only`: the exporter must not emit or rewrite
   `dex_pool_state.jsonl(.tmp)` or `dex_swap.jsonl(.tmp)` and must skip the DEX backfill path.
-- [ ] Reload/replace ClickHouse `sentry.cnt_asset` from the CIP-26-enriched export without duplicating old
+- [x] Reload/replace ClickHouse `sentry.cnt_asset` from the CIP-26-enriched export without duplicating old
   rows or regressing holder/supply counts.
-- [ ] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty
+- [x] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty
   `ticker`/`name`/`decimals` for registered assets, with decoded asset-name fallback still present.
-- [ ] Verify the production top-CNT rows after the CIP-26 reload: the primary label must prefer
+- [x] Verify the production top-CNT rows after the CIP-26 reload: the primary label must prefer
   registry ticker/name, then printable asset-name bytes, then an explicit shortened raw id/fingerprint;
   include evidence for the previously raw-looking `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`
   row and confirm raw supply versus decimal-adjusted supply formatting.

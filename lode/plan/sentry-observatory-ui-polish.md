@@ -35,14 +35,14 @@ schemas.
 - [x] Update the CNT/DEX export runbook so production CNT exports pass `--cip26-dir=<mappings-dir>`
   and document the degraded no-registry output mode.
 - [x] Add/export-test a warning for CNT exports run without `--cip26-dir`.
-- [ ] Rerun the mainnet CNT-only export with `--cip26-dir`, reload ClickHouse `cnt_asset`, and verify
+- [x] Rerun the mainnet CNT-only export with `--cip26-dir`, reload ClickHouse `cnt_asset`, and verify
   registered assets have curated ticker/name/decimals publicly.
-- [ ] Before the CIP-26 ClickHouse swap, validate the export artifact itself: final
+- [x] Before the CIP-26 ClickHouse swap, validate the export artifact itself: final
   `cnt_asset.jsonl` exists, row count matches the previous mainnet snapshot key count, registry
   metadata rows are non-zero, and the run did not leave only `.tmp` output.
 - [x] Add a regression check for `--cnt-only` export mode so a CNT metadata refresh does not rewrite
   `dex_pool_state`/`dex_swap` files or redo the expensive DEX portion.
-- [ ] After the CIP-26-enriched reload, verify the top-CNT panel does not present a raw fingerprint or
+- [x] After the CIP-26-enriched reload, verify the top-CNT panel does not present a raw fingerprint or
   hex asset id as the primary label when a registry name/ticker or printable asset-name fallback exists;
   include holder count, raw supply, and decimal-adjusted display evidence for the previous
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` top-row case.
@@ -65,8 +65,8 @@ schemas.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`, source-recording requirement,
-and production `cntDexExport` commands. Keep the provisioning, reload, and public-verification todos
-open until those operator steps are actually complete.
+and production `cntDexExport` commands. The mainnet CIP-26 reload was completed on
+2026-06-26T15:55Z; keep future reloads on the same staged-swap path.
 
 ## Verification
 
@@ -117,3 +117,23 @@ open until those operator steps are actually complete.
 - [x] Top-CNT route/UI regression: `nix develop -c make sentry-api-cf-test` passed with `152` tests
   after adding HOSKY registry-label, shortened fingerprint fallback, raw `supply`, `decimals`, and
   decimal-adjusted panel display coverage.
+- [x] Top-CNT label/supply deploys: Worker versions `e0803ac4-1fc4-4719-a709-987acde5eeec`
+  (static `formatCntSupply`/shortened fallback) and `a2a6b2ec-b18e-4857-9329-159393422539`
+  (longer cold CNT query timeout). `nix develop -c make sentry-api-cf-test` passed with `154`
+  tests after the timeout regression.
+- [x] Clean mainnet CIP-26 export: Box B output
+  `/home/angerman/cardano-bean/sentry-cnt-mainnet-cip26-fixed-20260626T151430Z/cnt_asset.jsonl`
+  has `10,313,963` rows, `7,450` rows with registry metadata, no `.tmp` files, and no
+  `dex_pool_state`/`dex_swap` files. The abandoned old-dist export was moved under
+  `/home/angerman/cardano-bean/abandoned/`.
+- [x] ClickHouse staged replacement: Box A stage `sentry.cnt_asset_reload_20260626_151430_cip26`
+  validated `rows=10,313,963`, `keys=10,313,963`, `cip26_rows=7,450`, and `core_mismatches=0`;
+  atomic swap left rollback table `sentry.cnt_asset_before_cip26_20260626_151430_cip26`.
+- [x] Post-swap ClickHouse verification: `dex_pool_state FINAL=13,194`, `dex_swap=4,952,296`,
+  `cnt_asset FINAL=10,313,963`, `assets_with_registry_metadata=7,450`, duplicate DEX swap groups
+  `0`.
+- [x] Public CNT verification after reload: `/v1/cnt/tokens?network=mainnet` returns top
+  `label:"HOSKY"`, `ticker:"HOSKY"`, `name:"HOSKY Token"`, `holder_count:"153340"`,
+  `supply:"1000000000000001"`, `decimals:0`; `/v1/cnt/token` for MIDAS returns
+  `ticker:"MIDAS"`, `name:"MIDAS Synthetic"`, and `decimals:9`. Public
+  `panel-format.js` contains `formatCntSupply`, and public `index.html` renders CNT supply through it.
