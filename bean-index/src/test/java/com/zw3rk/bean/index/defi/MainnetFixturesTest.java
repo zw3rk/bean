@@ -91,7 +91,7 @@ final class MainnetFixturesTest {
         HEX.parseHex(
             "d8799f581c865c2402b4b4fa28357c91ce0bd0ef409b49cb7a312be852675cf2d59f9f4040ff9f581ceda69ce0f80d0f2ff78892b07fe648ec5bf5375afc1ed545278cb1504c43686169726d616e4d656f77ffff1a0557dec2181e181ed87a80001a0a9a7a40ff");
     byte[] poolScript = HEX.parseHex(SundaeSwapV3Adapter.REPO_POOL_SCRIPT_HASH);
-    // Pool NFT: policy == pool script hash (CIP-68 label-100 prefix) — must be excluded from the
+    // Pool NFT: policy == pool script hash (CIP-67 label-222 prefix) — must be excluded from the
     // token.
     AssetId poolNft =
         new AssetId(

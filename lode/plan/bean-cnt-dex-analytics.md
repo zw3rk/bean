@@ -23,6 +23,29 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active todos after mainnet load (2026-06-26)
 
+### User-visible missing-item cross-check
+
+- [x] Public DEX/CNT API base URL is recorded: `https://sentry-api.kalxas.com`, including
+  `/v1/dex/pools`, `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`
+  examples below.
+- [x] Production CIP-26 registry metadata load is tracked and complete for the current mainnet CNT
+  table: Box B mirror, `--cip26-dir` export, staged ClickHouse swap, public evidence, and recurring
+  reload command are recorded in this plan.
+- [x] Reported raw DEX pair and top-CNT label regressions are tracked with public-route evidence and
+  regression fixtures; current public rows prefer CIP-26 ticker/name and printable asset-name labels
+  before raw-id fallbacks.
+- [x] Public observatory deploy evidence is recorded for DEX/CNT labels, coverage copy, known-mempool
+  rendering, and `pending_order` stream rendering.
+- [ ] Non-Minswap DEX rows remain missing until each protocol decoder is researched, golden-tested,
+  registered, exported, loaded into ClickHouse, and shown in `/v1/dex/coverage`.
+- [ ] Mainnet inbound mempool capture is not yet deterministic; keep the controlled-node feed and
+  dated evidence package todos open until captured bodies, decoded orders, and reconciliation proof
+  are present.
+- [ ] Live pending/filled order proof remains open until real inbound mainnet traffic produces at
+  least one decoded pending order and one consumed-output reconciliation event.
+- [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, never a merge
+  commit.
+
 - [x] Deploy additive API/UI labels for DEX and CNT rows: preserve raw `policy.assetNameHex`/fingerprint
   fields, add `asset_*_label`, `pair_label`, `asset_name_label`, and `label` fallbacks from printable
   on-chain asset-name bytes. Verified live: `PAW/CHICOIN`, `SNEK/ADA`, and top CNT `HOSKY`.
@@ -138,6 +161,22 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   instead of embedding more long hex strings in Java tests: pool UTxOs, order UTxOs, scoop
   transactions, non-swap pool spends, redeemers/witness datums, expected rows, and oracle comparison
   metadata.
+- [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
+  file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
+  open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
+- [ ] Fetch and pin the Koios/source data for the additional SundaeSwap V3 ADA/token pool candidate
+  `47dfc0dd87b7cd3cd5e922e14fc2ba4819269c8da3710d51d329d3d456a12dc6#0`, including address, full
+  value, inline datum/hash, slot/block, pool id, reserves, and fee.
+- [ ] Fetch and pin the SundaeSwap V3 token/token scoop candidate
+  `ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f`, including old/new pool UTxOs,
+  consumed order `11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0`, tx CBOR,
+  datum bytes, pool deltas, and expected trade rows.
+- [ ] Fetch and pin the second SundaeSwap V3 token/token scoop regression candidate
+  `9ecfe3e7514d30d5ec17bbe3714071c59fa1fc381e9ce07dbd19487342e764f0`, including old/new pool UTxOs,
+  consumed order, tx CBOR, datum bytes, pool deltas, and expected trade rows.
+- [ ] Obtain an external decoded oracle/comparison row for the SundaeSwap V3 candidates from a
+  primary or approved source; raw on-chain Koios/coordinator data is available, but Cardanoscan API
+  access currently requires credentials and cannot be the only automated source.
 - [x] Decide whether active `DexDef.decodePool`/`Pools.latestPerPool` must receive the full output and
   address so Sundae pool-state decoding can enforce the pool payment credential, or document why
   pool-NFT-only identification is sufficient for production.
@@ -345,6 +384,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `/v1/stream/pending-order?network=mainnet` POST with `dex=MINSWAP_V1` and decoded `intent`.
   `nix develop -c gradle :sentry-ingest:test --tests
   com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest` passed; `git diff --check` passed.
+- [x] 2026-06-27 SundaeSwap V3 durable pool fixture increment:
+  `bean-index/src/test/resources/dex/sundae-v3/pools/ada-chairman-meow.properties` now carries the
+  live ADA/ChairmanMeow pool id, pool NFT, token id, inline datum, slot/block, fees, protocol fees,
+  and expected reserves. `SundaeSwapV3PoolDecoderTest` loads that resource instead of embedding the
+  datum/value literals and asserts the protocol-fee reserve arithmetic. `nix develop -c gradle
+  :bean-index:test --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
+  com.zw3rk.bean.index.defi.MainnetFixturesTest` passed; `git diff --check` passed.
 - [x] 2026-06-26T17:07Z public known-mempool evidence:
   `https://sentry-api.kalxas.com/v1/mempool?network=mainnet` returned 4 rows. The public
   `GET /v1/stream?network=mainnet` panels bundle also carried `mempool_count=4`; the first row had

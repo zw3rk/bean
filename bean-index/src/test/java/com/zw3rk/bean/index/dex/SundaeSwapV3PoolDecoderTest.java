@@ -23,11 +23,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
 /** SundaeSwap V3 pool-state decoding from live and synthetic pool datum fixtures. */
@@ -35,17 +38,12 @@ final class SundaeSwapV3PoolDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final SundaeSwapV3 DEF = new SundaeSwapV3();
-  private static final byte[] POOL_ID =
-      HEX.parseHex("865c2402b4b4fa28357c91ce0bd0ef409b49cb7a312be852675cf2d5");
-  private static final byte[] LIVE_DATUM =
-      HEX.parseHex(
-          "d8799f581c865c2402b4b4fa28357c91ce0bd0ef409b49cb7a312be852675cf2d59f9f4040ff9f581ceda69ce0f80d0f2ff78892b07fe648ec5bf5375afc1ed545278cb1504c43686169726d616e4d656f77ffff1a0557dec2181e181ed87a80001a0a9a7a40ff");
-  private static final AssetId POOL_NFT =
-      asset(SundaeSwapV3.POOL_POLICY, poolNftName(SundaeSwapV3.POOL_NFT_LABEL, POOL_ID));
-  private static final AssetId CHAIRMAN_MEOW =
-      asset(
-          "eda69ce0f80d0f2ff78892b07fe648ec5bf5375afc1ed545278cb150",
-          "43686169726d616e4d656f77");
+  private static final LivePoolFixture LIVE =
+      loadLivePoolFixture("/dex/sundae-v3/pools/ada-chairman-meow.properties");
+  private static final byte[] POOL_ID = LIVE.poolId();
+  private static final byte[] LIVE_DATUM = LIVE.inlineDatum();
+  private static final AssetId POOL_NFT = LIVE.poolNft();
+  private static final AssetId CHAIRMAN_MEOW = LIVE.token();
   private static final AssetId EXTRA = asset("01010101010101010101010101010101010101010101010101010101", "58");
 
   @Test
@@ -53,21 +51,26 @@ final class SundaeSwapV3PoolDecoderTest {
     PoolState p =
         DEF.decodePool(
                 liveValue(),
-                738_123_299L,
+                LIVE.coin(),
                 LIVE_DATUM,
                 scriptAddress(SundaeSwapV3.POOL_POLICY),
-                190_352_204L,
-                13_598_080L,
+                LIVE.slot(),
+                LIVE.blockNo(),
                 "tx")
             .orElseThrow();
 
     assertEquals(Dex.SUNDAESWAP_V3, p.dex());
     assertEquals(HEX.formatHex(POOL_ID), p.poolId());
     assertTrue(p.isAdaA(), "datum asset order puts ADA first");
-    assertEquals(BigInteger.valueOf(560_227_299L), p.reserveA(), "coin minus protocol fees");
+    assertEquals(LIVE.bidFee(), LIVE.askFee(), "this fixture stays in the symmetric-fee gate");
+    assertEquals(
+        BigInteger.valueOf(LIVE.coin()).subtract(LIVE.protocolFees()),
+        LIVE.expectedAdaReserve(),
+        "fixture reserve arithmetic is explicit");
+    assertEquals(LIVE.expectedAdaReserve(), p.reserveA(), "coin minus protocol fees");
     assertEquals(CHAIRMAN_MEOW, p.assetB().orElseThrow());
-    assertEquals(BigInteger.valueOf(14_597_756L), p.reserveB());
-    assertEquals(30, p.feeNumerator(), "live fixture has equal bid/ask fees");
+    assertEquals(LIVE.expectedTokenReserve(), p.reserveB());
+    assertEquals(LIVE.bidFee(), p.feeNumerator(), "live fixture has equal bid/ask fees");
     assertEquals(10_000, p.feeDenominator());
   }
 
@@ -262,8 +265,7 @@ final class SundaeSwapV3PoolDecoderTest {
   }
 
   private static MultiAsset liveValue() {
-    return new MultiAsset(
-        Map.of(POOL_NFT, BigInteger.ONE, CHAIRMAN_MEOW, BigInteger.valueOf(14_597_756L)));
+    return new MultiAsset(Map.of(POOL_NFT, BigInteger.ONE, CHAIRMAN_MEOW, LIVE.tokenQuantity()));
   }
 
   private static byte[] datum(
@@ -323,4 +325,70 @@ final class SundaeSwapV3PoolDecoderTest {
     Arrays.fill(address, 29, address.length, (byte) 0x07);
     return address;
   }
+
+  private static LivePoolFixture loadLivePoolFixture(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = SundaeSwapV3PoolDecoderTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    byte[] poolId = hex(p, "pool_id");
+    return new LivePoolFixture(
+        poolId,
+        asset(SundaeSwapV3.POOL_POLICY, hex(p, "pool_nft_name")),
+        asset(hex(p, "token_policy"), hex(p, "token_name")),
+        longValue(p, "coin"),
+        bigInt(p, "token_quantity"),
+        hex(p, "inline_datum"),
+        longValue(p, "slot"),
+        longValue(p, "block_no"),
+        intValue(p, "bid_fee"),
+        intValue(p, "ask_fee"),
+        bigInt(p, "protocol_fees"),
+        bigInt(p, "expected_ada_reserve"),
+        bigInt(p, "expected_token_reserve"));
+  }
+
+  private static byte[] hex(Properties p, String key) {
+    return HEX.parseHex(required(p, key));
+  }
+
+  private static int intValue(Properties p, String key) {
+    return Integer.parseInt(required(p, key));
+  }
+
+  private static long longValue(Properties p, String key) {
+    return Long.parseLong(required(p, key));
+  }
+
+  private static BigInteger bigInt(Properties p, String key) {
+    return new BigInteger(required(p, key));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
+  private record LivePoolFixture(
+      byte[] poolId,
+      AssetId poolNft,
+      AssetId token,
+      long coin,
+      BigInteger tokenQuantity,
+      byte[] inlineDatum,
+      long slot,
+      long blockNo,
+      int bidFee,
+      int askFee,
+      BigInteger protocolFees,
+      BigInteger expectedAdaReserve,
+      BigInteger expectedTokenReserve) {}
 }

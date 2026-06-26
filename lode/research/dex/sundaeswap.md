@@ -111,9 +111,27 @@ contains a live ADA/ChairmanMeow fixture:
 - Expected ADA reserve: `560227299`
 - Token reserve: `14597756`
 
-Note: the test comment currently calls `000de140` label-100, but `000de140` is label 222.
-The active decoder work should fix that comment when the fixture is promoted into the
-`dex` package.
+The active `dex` regression now loads the same pool data from the durable fixture file
+[`ada-chairman-meow.properties`](../../../bean-index/src/test/resources/dex/sundae-v3/pools/ada-chairman-meow.properties).
+This is only the pool-state fixture slice; tx ref, order/scoop, non-swap, redeemer, and oracle rows
+remain open golden-vector work.
+
+The legacy `defi` fixture comment now correctly identifies `000de140` as label 222. Keep
+the durable `dex` resource above as the source for future decoder work instead of adding
+more embedded hex literals.
+
+Fixture acquisition path: use Koios `utxo_info`, `datum_info`, and `tx_cbor` for exact
+UTxO/datum/transaction bytes, and optionally the public coordinator block-body route for
+the containing block. Cardanoscan is not a no-secret machine source for these fixtures at
+the moment: its API requires credentials and explorer pages are not reliable curl inputs.
+
+Concrete candidates now tracked in the plan:
+
+- ADA/token pool UTxO `47dfc0dd87b7cd3cd5e922e14fc2ba4819269c8da3710d51d329d3d456a12dc6#0`.
+- Token/token scoop tx `ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f`
+  with consumed order `11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0`.
+- Second token/token scoop tx `9ecfe3e7514d30d5ec17bbe3714071c59fa1fc381e9ce07dbd19487342e764f0`.
+- External decoded oracle/comparison row from a primary or approved source.
 
 ## Active decoder work remaining
 
