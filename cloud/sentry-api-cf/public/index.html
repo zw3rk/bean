@@ -112,6 +112,9 @@
       .kind { padding:1px 7px; border-radius:6px; background:var(--line); }
       .kind.fork_resolved { color:var(--accent); }
       .kind.fork_created, .kind.rollback_observed { color:var(--warn); }
+      .kind.pending { color:var(--warn); }
+      .kind.filled { color:var(--accent); }
+      .kind.expired { color:var(--bad); }
       .warnz { color:var(--warn); }
       a { color:var(--accent); }
       footer { padding:18px 24px; color:var(--dim); border-top:1px solid var(--line); }
@@ -169,7 +172,13 @@
     </footer>
 
     <script type="module">
-      import { formatAge, formatMempoolBodyHtml, formatMempoolSize, shortHash } from "./panel-format.js";
+      import {
+        formatAge,
+        formatMempoolBodyHtml,
+        formatMempoolSize,
+        formatPendingOrderIntent,
+        shortHash,
+      } from "./panel-format.js";
 
       // fly region → [lat, lon] for the sensor world-map.
       const REGIONS = { sjc:[37.3,-121.9], iad:[39,-77.5], fra:[50.1,8.7], ams:[52.4,4.9], lhr:[51.5,-0.1],
@@ -179,16 +188,22 @@
         den:[39.7,-104.9], atl:[33.6,-84.4], ewr:[40.7,-74.2], mad:[40.4,-3.7], phx:[33.4,-112] };
       const short = (h) => shortHash(h);
       const num = (n) => Number(n).toLocaleString();
+      const esc = (s) =>
+        String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
       window.num = num; // the module script (selector) reuses it
+
+      function flashPanel(node) {
+        const panel = node.closest(".panel");
+        panel.classList.add("flash");
+        setTimeout(() => panel.classList.remove("flash"), 500);
+      }
 
       function rows(el, headers, data, cells) {
         const head = "<thead><tr>" + headers.map((h) => `<th>${h}</th>`).join("") + "</tr></thead>";
         const body = data.map((d) => "<tr>" + cells(d).join("") + "</tr>").join("");
         const node = document.getElementById(el);
         node.innerHTML = head + "<tbody>" + body + "</tbody>";
-        const panel = node.closest(".panel");
-        panel.classList.add("flash");
-        setTimeout(() => panel.classList.remove("flash"), 500);
+        flashPanel(node);
       }
 
       // A brief pulse of the top bar on each `panels` snapshot — a "fresh data landed" cue.
@@ -201,6 +216,52 @@
           bar.style.width = "100%";
         });
       }
+
+      let latestMempool = [];
+      const pendingOrders = [];
+      const pendingOrderKey = (o) => `${o && o.tx_id ? o.tx_id : "unknown"}#${Number(o && o.output_index || 0)}`;
+      const pendingOrderStatusClass = (status) =>
+        ["pending", "filled", "expired"].includes(String(status)) ? String(status) : "pending";
+
+      function renderMempoolPanel(mem) {
+        latestMempool = Array.isArray(mem) ? mem : [];
+        const overlays = pendingOrders.slice(0, 8);
+        const node = document.getElementById("mempool");
+        if (overlays.length || latestMempool.length) {
+          const head = "<thead><tr><th>tx id</th><th>last seen</th><th>size</th><th>sensors / DEX</th><th>body / order</th></tr></thead>";
+          const orderRows = overlays.map((o) =>
+            `<tr><td class="hash">${short(o.tx_id)}#${Number(o.output_index)}</td>` +
+            `<td>${formatAge(o.last_seen)}</td><td class="num">-</td><td>${esc(o.dex)}</td>` +
+            `<td><span class="kind ${pendingOrderStatusClass(o.status)}">${esc(o.status)}</span> ${esc(formatPendingOrderIntent(o))}</td></tr>`);
+          const memRows = latestMempool.map((m) =>
+            `<tr><td class="hash">${short(m.tx_id)}</td><td>${formatAge(m.last_seen)}</td>` +
+            `<td class="num">${formatMempoolSize(m)}</td><td class="num">${m.sensors}</td>` +
+            `<td>${formatMempoolBodyHtml(m)}</td></tr>`);
+          node.innerHTML = head + "<tbody>" + orderRows.concat(memRows).join("") + "</tbody>";
+          flashPanel(node);
+        } else {
+          node.innerHTML = `<tbody><tr><td class="l">no recently observed unconfirmed txs outside captured blocks</td></tr></tbody>`;
+        }
+      }
+
+      function renderPendingOrder(order) {
+        if (!order || !order.tx_id) return;
+        if (order.network && window.__activeNetwork && order.network !== window.__activeNetwork) return;
+        const row = { ...order, last_seen: new Date().toISOString() };
+        const key = pendingOrderKey(row);
+        const i = pendingOrders.findIndex((o) => pendingOrderKey(o) === key);
+        if (i >= 0) pendingOrders.splice(i, 1);
+        pendingOrders.unshift(row);
+        pendingOrders.splice(12);
+        renderMempoolPanel(latestMempool);
+      }
+
+      window.renderPendingOrder = renderPendingOrder;
+      window.clearPendingOrders = () => {
+        pendingOrders.splice(0);
+        latestMempool = [];
+        renderMempoolPanel([]);
+      };
 
       // Render every aggregate panel from one stream bundle (DOM-writing only, no fetching). The bundle
       // is the SELECTED network's (the per-network DO scopes it) except `networks`, which is the global
@@ -251,13 +312,7 @@
         document.getElementById("txvalidation").innerHTML = introHtml + sumHtml + noteHtml + rejHtml;
 
         // observed-unconfirmed mempool (#61): recent txs the fleet saw, minus captured non-loser blocks.
-        const mem = data.mempool || [];
-        if (mem.length) {
-          rows("mempool", ["tx id", "last seen", "size", "sensors", "body"], mem,
-            (m) => [`<td class="hash">${short(m.tx_id)}</td>`, `<td>${formatAge(m.last_seen)}</td>`, `<td class="num">${formatMempoolSize(m)}</td>`, `<td class="num">${m.sensors}</td>`, `<td>${formatMempoolBodyHtml(m)}</td>`]);
-        } else {
-          document.getElementById("mempool").innerHTML = `<tbody><tr><td class="l">no recently observed unconfirmed txs outside captured blocks</td></tr></tbody>`;
-        }
+        renderMempoolPanel(data.mempool || []);
         // (The pools "block production" + "capture fleet" tables were removed — low value. `pools` still
         // feeds window.__poolBy above for block-maker names; `sensors` still feeds the world-map dots below.)
 
@@ -310,13 +365,17 @@
       if (dexCoverageEl) dexCoverageEl.textContent = dexCoverageMessage();
       let net = "mainnet"; // default network on load; corrected to a live one if mainnet is ever absent
       let handle = null;
+      window.__activeNetwork = net;
 
       /** Render the selector chips from the global `networks` overview; highlight the active one. */
       const NET_ORDER = { preview: 0, preprod: 1, mainnet: 2 }; // fixed left→right order
       function renderNetsel(networks) {
         const list = (networks || []).slice().sort(
           (a, b) => (NET_ORDER[a.network] ?? 99) - (NET_ORDER[b.network] ?? 99) || a.network.localeCompare(b.network));
-        if (list.length && !list.some((n) => n.network === net)) net = list[0].network; // pick a live one
+        if (list.length && !list.some((n) => n.network === net)) {
+          net = list[0].network; // pick a live one
+          window.__activeNetwork = net;
+        }
         netselEl.innerHTML = list
           .map((n) => `<button class="chip${n.network === net ? " on" : ""}" data-net="${n.network}">${n.network}<span class="c">${window.num(n.events)}</span></button>`)
           .join("");
@@ -326,6 +385,8 @@
       function switchNetwork(n) {
         if (!n || n === net) return;
         net = n;
+        window.__activeNetwork = net;
+        if (window.clearPendingOrders) window.clearPendingOrders();
         netselEl.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.net === net));
         chainEl.innerHTML = `<span class="l">switching to ${net}…</span>`;
         document.getElementById("blockdetail").hidden = true;
@@ -334,10 +395,12 @@
       }
 
       function connect() {
+        window.__activeNetwork = net;
         handle = connectChainStream(API, net, chainEl, {
           onStatus(s, err) { statusEl.textContent = net + " · " + s; statusEl.classList.toggle("err", !!err); },
           // renderPanels populates window.__poolBy; rerender so pool tickers appear above blocks at once.
           onPanels(bundle) { renderNetsel(bundle.networks); window.renderPanels(bundle); if (handle) handle.rerender(); },
+          onPendingOrder(order) { if (window.renderPendingOrder) window.renderPendingOrder(order); },
           tickerOf: (pool) => ((window.__poolBy && window.__poolBy.get(pool)) || {}).ticker || "",
         });
         loadDex(net); // DEX/CNT panels: direct fetch, refreshed on every (re)connect / network switch

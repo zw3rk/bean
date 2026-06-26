@@ -141,6 +141,28 @@ export function formatTokenLine(token) {
   return `${Number(token?.amount || 0).toLocaleString()}${NBSP}${assetDisplayName(token)}`;
 }
 
+export function formatPendingOrderIntent(order) {
+  const intent = order?.intent;
+  if (!intent || !intent.offer || !intent.minimum_receive) return "order detected";
+  const kind = intent.kind === "swap_exact_out" ? "swap exact out" : "swap exact in";
+  const pool = intent.pool_id ? ` · pool ${shortHash(intent.pool_id, 7, 9)}` : "";
+  return `${kind}: ${formatPendingOrderAmount(intent.offer)} -> min ${formatPendingOrderAmount(intent.minimum_receive)}${pool}`;
+}
+
+function formatPendingOrderAmount(amount) {
+  const asset = String(amount?.asset ?? "");
+  const raw = integerString(amount?.amount);
+  if (asset === "lovelace" && raw) {
+    return `${trimFraction(decimalString(raw, 6))} ₳`;
+  }
+  const qty = raw ? groupDigits(raw) : String(amount?.amount ?? "?");
+  return `${qty} ${assetIdLabel(asset)}`;
+}
+
+function trimFraction(s) {
+  return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
+}
+
 export function formatOutputValueHtml(output, adaOf, esc = escapeHtml) {
   const lines = [`<span>${esc(adaOf(output?.coin || 0))}</span>`];
   for (const token of output?.tokens || []) {

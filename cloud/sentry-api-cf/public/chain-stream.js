@@ -167,15 +167,18 @@ const ANIM = Object.freeze({
  * @param {string} apiBase e.g. "https://sentry-api.kalxas.com" (no trailing slash needed).
  * @param {string} network e.g. "preview".
  * @param {HTMLElement} mountEl the container the SVG is rendered into.
- * @param {{ onStatus?: (s:string, err?:boolean)=>void, onPanels?: (bundle:object)=>void }} [opts]
+ * @param {{ onStatus?: (s:string, err?:boolean)=>void, onPanels?: (bundle:object)=>void,
+ *   onPendingOrder?: (order:object)=>void }} [opts]
  *   `onPanels` receives the parsed aggregate-panel bundle from the DO's coarse `panels` event — so
  *   this ONE WebSocket carries both the chain stream and the rest of the observatory (the SPA can
- *   stop polling). It is optional; omit it and the stream behaves exactly as before.
+ *   stop polling). `onPendingOrder` receives unsequenced mempool-order overlay events. Both are
+ *   optional; omit them and the stream behaves exactly as before.
  * @returns {{ close: ()=>void }} a handle; `.close()` stops the stream.
  */
 export function connectChainStream(apiBase, network, mountEl, opts = {}) {
   const onStatus = typeof opts.onStatus === "function" ? opts.onStatus : () => {};
   const onPanels = typeof opts.onPanels === "function" ? opts.onPanels : null;
+  const onPendingOrder = typeof opts.onPendingOrder === "function" ? opts.onPendingOrder : null;
   const tickerOf = typeof opts.tickerOf === "function" ? opts.tickerOf : null; // pool → ticker (above blocks)
   // WebSocket (Hibernation) so the server can PUSH in real time: a WS survives DO eviction (it lives in
   // getWebSockets()), unlike an SSE writer — so the 2 s alarm poll's `update` reaches us as the block
@@ -235,13 +238,13 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
     });
     ws.addEventListener("message", (e) => {
       kick();
-      let m;
-      try { m = JSON.parse(e.data); } catch { return; } // ignore "pong" / any non-JSON
-      if (!m || !m.event) return;
-      if (m.event === "init") applyLayout(m.data.layout, null);
-      else if (m.event === "update") applyLayout(m.data.layout, m.data.diff || null);
-      else if (m.event === "panels" && onPanels) onPanels(m.data);
-      else if (m.event === "reset") { lastLayout = null; firstRender = true; }
+      dispatchChainStreamMessage(e.data, {
+        onInit: (data) => applyLayout(data.layout, null),
+        onUpdate: (data) => applyLayout(data.layout, data.diff || null),
+        onPanels: onPanels ? (data) => onPanels(data) : undefined,
+        onPendingOrder: onPendingOrder ? (data) => onPendingOrder(data) : undefined,
+        onReset: () => { lastLayout = null; firstRender = true; },
+      });
     });
     ws.addEventListener("close", () => {
       clearInterval(pingTimer);
@@ -275,6 +278,27 @@ export function connectChainStream(apiBase, network, mountEl, opts = {}) {
       }
     },
   };
+}
+
+/**
+ * Dispatch one ChainHub WebSocket payload to event-specific callbacks. Kept pure so stream-overlay
+ * events such as `pending_order` can be regression-tested without a browser WebSocket.
+ *
+ * @param {string|unknown} raw
+ * @param {{ onInit?: (data:object)=>void, onUpdate?: (data:object)=>void, onPanels?: (data:object)=>void,
+ *   onPendingOrder?: (data:object)=>void, onReset?: ()=>void }} [handlers]
+ * @returns {string|null} the event name if the frame was valid JSON with an `event`, otherwise null.
+ */
+export function dispatchChainStreamMessage(raw, handlers = {}) {
+  let m;
+  try { m = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return null; }
+  if (!m || typeof m.event !== "string") return null;
+  if (m.event === "init" && handlers.onInit) handlers.onInit(m.data);
+  else if (m.event === "update" && handlers.onUpdate) handlers.onUpdate(m.data);
+  else if (m.event === "panels" && handlers.onPanels) handlers.onPanels(m.data);
+  else if (m.event === "pending_order" && handlers.onPendingOrder) handlers.onPendingOrder(m.data);
+  else if (m.event === "reset" && handlers.onReset) handlers.onReset();
+  return m.event;
 }
 
 /**

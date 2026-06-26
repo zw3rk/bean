@@ -16,7 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planTransitions, baselineGeom, isFollowingTip } from "../public/chain-stream.js";
+import { planTransitions, baselineGeom, dispatchChainStreamMessage, isFollowingTip } from "../public/chain-stream.js";
 import { blockX, laneY } from "../public/chain-render.js";
 import type { ChainLayout, PlacedBlock } from "../src/chain-types.ts";
 
@@ -236,4 +236,36 @@ test("isFollowingTip: scrolled back beyond slack → NOT following (hold viewpor
 
 test("isFollowingTip: scrolled to the far left → NOT following", () => {
   assert.equal(isFollowingTip(1000, 0, 300), false); // gap 700
+});
+
+// ── pending_order overlay dispatch ───────────────────────────────────────────────────────────────
+
+test("dispatchChainStreamMessage forwards pending_order frames to the overlay handler", () => {
+  const order = {
+    network: "mainnet",
+    status: "pending",
+    dex: "MINSWAP_V1",
+    tx_id: "ab".repeat(32),
+    output_index: 0,
+    coin: "7000000",
+    intent: {
+      kind: "swap_exact_in",
+      offer: { asset: "lovelace", amount: "5000000" },
+      minimum_receive: { asset: "00".repeat(28) + ".504157", amount: "42" },
+    },
+  };
+  const seen: unknown[] = [];
+
+  const event = dispatchChainStreamMessage(JSON.stringify({ event: "pending_order", data: order }), {
+    onPendingOrder: (o) => seen.push(o),
+  });
+
+  assert.equal(event, "pending_order");
+  assert.deepEqual(seen, [order]);
+});
+
+test("dispatchChainStreamMessage ignores pongs and malformed frames", () => {
+  assert.equal(dispatchChainStreamMessage("pong", { onReset: () => assert.fail("unexpected reset") }), null);
+  assert.equal(dispatchChainStreamMessage("{not-json", { onReset: () => assert.fail("unexpected reset") }), null);
+  assert.equal(dispatchChainStreamMessage(JSON.stringify({ data: {} }), { onReset: () => assert.fail("unexpected reset") }), null);
 });

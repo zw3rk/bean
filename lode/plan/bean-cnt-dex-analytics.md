@@ -110,7 +110,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Add a positive `PendingDexOrderPushSink` regression fixture with a real encoded Minswap V1
   transaction body fetched from the coordinator mock, proving a posted `pending_order` event with
   decoded `intent`.
-- [ ] Update the public stream client to handle `pending_order` frames from Chain Hub so the proof can
+- [x] Update the public stream client to handle `pending_order` frames from Chain Hub so the proof can
   be visible in the UI, not only in raw WebSocket/SSE capture.
 - [x] Add local decoded intent plumbing for pending-order overlay events: `DexDef.decodeOrderIntent`,
   optional `PendingDexOrder.intent`, additive `intent` JSON in the pending/filled stream event,
@@ -329,6 +329,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   intent schema. Follow-up checks `nix develop -c gradle :bean-index:test --tests
   'com.zw3rk.bean.index.dex.*'`, `nix develop -c gradle :bean-index:test`,
   `nix develop -c make docs-check`, and `git diff --check` also passed.
+- [x] 2026-06-27 public pending-order stream rendering:
+  `cloud/sentry-api-cf/public/chain-stream.js` now dispatches Chain Hub `pending_order` WebSocket
+  frames to a browser callback, and the observatory renders pending/filled/expired order overlays in
+  the observed-unconfirmed mempool panel with decoded intent text. `nix develop -c make
+  sentry-api-cf-test` passed with `159` tests after adding `dispatchChainStreamMessage` and
+  `formatPendingOrderIntent` regressions; `git diff --check` passed.
 - [x] 2026-06-26T17:07Z public known-mempool evidence:
   `https://sentry-api.kalxas.com/v1/mempool?network=mainnet` returned 4 rows. The public
   `GET /v1/stream?network=mainnet` panels bundle also carried `mempool_count=4`; the first row had

@@ -17,6 +17,7 @@ import {
   formatMempoolBodyHtml,
   formatMempoolSize,
   formatOutputValueHtml,
+  formatPendingOrderIntent,
   pairDisplayLabel,
   shortHash,
 } from "../public/panel-format.js";
@@ -40,6 +41,24 @@ test("mempool panel helpers distinguish body capture from id-only sightings", ()
   assert.equal(formatMempoolSize({ have_body: 0, size_bytes: 16384 }), "-");
   assert.equal(formatMempoolBodyHtml({ have_body: 0 }), `<span class="l">id only</span>`);
   assert.equal(formatMempoolSize({ have_body: 1, size_bytes: "bad" }), "-");
+});
+
+test("pending-order helper renders decoded swap intent with asset labels", () => {
+  assert.equal(
+    formatPendingOrderIntent({
+      intent: {
+        kind: "swap_exact_in",
+        pool_id: "ab".repeat(28),
+        offer: { asset: "lovelace", amount: "5000000" },
+        minimum_receive: {
+          asset: "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157",
+          amount: "42000000",
+        },
+      },
+    }),
+    "swap exact in: 5 ₳ -> min 42,000,000 PAW · pool abababa...babababab",
+  );
+  assert.equal(formatPendingOrderIntent({}), "order detected");
 });
 
 test("formatOutputValueHtml stacks ADA and native assets amount-first", () => {

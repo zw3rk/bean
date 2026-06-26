@@ -104,8 +104,8 @@ schemas.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
   controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
   evidence.
-- [ ] Public `pending_order` stream rendering remains missing until the browser stream client consumes
-  Chain Hub `pending_order` frames and displays them in the observatory.
+- [x] Public `pending_order` stream rendering: the browser stream client consumes Chain Hub
+  `pending_order` frames and displays them in the observatory.
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, with no merge
   commit.
 
