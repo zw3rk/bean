@@ -298,7 +298,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   so users can tell Sundae rows are included and not confused with Minswap-only coverage.
 - [ ] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
   result under [`wingriders.md`](../research/dex/wingriders.md). Initial source trail and model gaps
-  are recorded; deployed mainnet identifiers and live fixtures still need confirmation.
+  are recorded, and the official CDDL source revision/blob hashes are pinned; deployed mainnet
+  identifiers and live fixtures still need confirmation.
 - [x] For WingRiders, decide initial protocol scope before implementation: constant-product pools only
   versus stableswap too, and how to represent swap/protocol/project/reserve fees, `agentFeeAda`, and
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
@@ -349,6 +350,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 WingRiders primary CDDL source pin:
+  [`wingriders.md`](../research/dex/wingriders.md) now records the exact
+  `WingRiders/cardano-datum-registry` `main` revision
+  `5b283330424a1b4a8a1a89d3e922f90a6c130679`, plus the `pool.cddl` and `request.cddl` blob hashes.
+  The note also makes the remaining blocker explicit: the public datum-registry source does not
+  publish deployed mainnet script credentials or pool/NFT policies, so live or official deployment
+  evidence is still required before implementation.
 - [x] 2026-06-27 pending-order sink filled reconciliation:
   `PendingDexOrderPushSinkTest` now proves the local latency path emits both sides of the overlay: a
   fetched encoded Minswap V1 order transaction posts `status:"pending"`, then a later fetched

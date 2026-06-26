@@ -19,11 +19,20 @@ adding a `DexDef`.
 - Request datum CDDL:
   <https://github.com/WingRiders/cardano-datum-registry/blob/main/projects/WingRidersDexV2/request.cddl>
 
+Pinned source revision (verified 2026-06-27): `WingRiders/cardano-datum-registry` `main`
+`5b283330424a1b4a8a1a89d3e922f90a6c130679`.
+
+- `projects/WingRidersDexV2/pool.cddl` blob
+  `48048c4dee1fe030e14219ef9966057c0e1dbd45`
+- `projects/WingRidersDexV2/request.cddl` blob
+  `a6210f865c8410897a4fe690a474178a136f5ced`
+
 Local background: [bean-index.md](../indexer/bean-index.md) describes WingRiders V2 as a pool/share
 token protocol with reserves in the UTxO value and fee/asset pair fields in datum. Confirm that
 against live mainnet UTxOs before implementation.
 
-Pinned source read (2026-06-26): the official CDDL encodes `Pool = Constr(0, [...])` with:
+Pinned source read (2026-06-26, refreshed against the revision above on 2026-06-27): the official
+CDDL encodes `Pool = Constr(0, [...])` with:
 
 - `requestValidatorHash`
 - asset A/B policy and token bytes
@@ -40,6 +49,9 @@ Pinned source read (2026-06-26): the official CDDL encodes `Pool = Constr(0, [..
 constructors 0/1.
 
 ## Identifiers still to capture
+
+The official datum-registry source does not publish deployed mainnet validator hashes or NFT/policy
+identifiers. Those still need live UTxO or official deployment-source confirmation before code.
 
 - Mainnet pool script payment credential(s).
 - Request/order script payment credential(s).
