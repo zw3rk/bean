@@ -26,10 +26,14 @@ schemas.
   and `cnt_asset` into Box A ClickHouse, then deploy the Cloudflare Worker/static assets.
 - [x] Decode printable native-asset names for DEX pairs and CNT rows in the API/UI while preserving raw
   asset IDs. Examples verified live: `PAW/CHICOIN`, `SNEK/ADA`, top CNT `HOSKY`.
-- [ ] Load CIP-26 registry metadata into the production CNT export so ticker/name/decimals are curated
-  fields rather than only asset-name fallbacks.
+- [ ] Provision a stable CIP-26 token-registry mirror on Box B and record its path/source commit.
+- [ ] Update the CNT/DEX export runbook so production CNT exports pass `--cip26-dir=<mappings-dir>`.
+- [ ] Add/export-test a warning for CNT exports run without `--cip26-dir`.
+- [ ] Rerun the mainnet CNT-only export with `--cip26-dir`, reload ClickHouse `cnt_asset`, and verify
+  registered assets have curated ticker/name/decimals publicly.
 - [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
-  Minswap-only until those decoder modules exist.
+  Minswap-only until those decoder modules exist. Track per-protocol implementation in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 
 ## Verification
 

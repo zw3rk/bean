@@ -26,11 +26,31 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Deploy additive API/UI labels for DEX and CNT rows: preserve raw `policy.assetNameHex`/fingerprint
   fields, add `asset_*_label`, `pair_label`, `asset_name_label`, and `label` fallbacks from printable
   on-chain asset-name bytes. Verified live: `PAW/CHICOIN`, `SNEK/ADA`, and top CNT `HOSKY`.
-- [ ] Load registry-backed CNT metadata in production exports: pass/populate the CIP-26 registry source so
-  `ticker`, `name`, and `decimals` are filled in ClickHouse, not only decoded from asset-name bytes.
-- [ ] Add non-Minswap DEX decoders in priority order (SundaeSwap, WingRiders, MuesliSwap, GeniusYield,
-  Splash/Spectrum, VyFinance), each with real on-chain golden vectors and an external-oracle diff before
-  production export/load.
+- [ ] Choose and provision the production CIP-26 source on Box B: a stable local mirror of
+  `cardano-foundation/cardano-token-registry/mappings`, with path and source commit recorded in lode.
+- [ ] Add an operator refresh command/script for that CIP-26 mirror so registry updates are reproducible
+  and not an ad-hoc `git clone` step.
+- [ ] Update `bean-index` README/runbook export commands to include `--cip26-dir=<mappings-dir>` for
+  production CNT exports.
+- [ ] Add an exporter warning when CNT rows are emitted without `--cip26-dir`, because empty
+  `ticker`/`name`/`decimals` is degraded output, not a fully enriched export.
+- [ ] Run a small CIP-26 sample export locally and assert registered assets populate `ticker`, `name`, and
+  `decimals` while unregistered assets still fall back cleanly.
+- [ ] Rerun mainnet CNT-only export with `--cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx`
+  and `--cip26-dir=<mappings-dir>`.
+- [ ] Reload/replace ClickHouse `sentry.cnt_asset` from the CIP-26-enriched export without duplicating old
+  rows or regressing holder/supply counts.
+- [ ] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty
+  `ticker`/`name`/`decimals` for registered assets, with decoded asset-name fallback still present.
+- [ ] Research SundaeSwap pool/order identifiers and datum shapes; capture real on-chain golden vectors
+  before implementation.
+- [ ] Implement and test SundaeSwap decoder(s), add them to `DexRegistry`, then rerun/backfill DEX export
+  and verify non-Minswap rows appear in ClickHouse.
+- [ ] Repeat the decoder/golden-vector/export/backfill cycle for WingRiders.
+- [ ] Repeat the decoder/golden-vector/export/backfill cycle for MuesliSwap.
+- [ ] Repeat the decoder/golden-vector/export/backfill cycle for GeniusYield.
+- [ ] Repeat the decoder/golden-vector/export/backfill cycle for Splash/Spectrum.
+- [ ] Repeat the decoder/golden-vector/export/backfill cycle for VyFinance.
 
 Derive Cardano Native Token (CNT) and DEX analytics — *which* tokens, price, trades,
 volume, liquidity/TVL — from data cardano-bean already captures and folds. This is a
