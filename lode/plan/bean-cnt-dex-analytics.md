@@ -26,8 +26,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Deploy additive API/UI labels for DEX and CNT rows: preserve raw `policy.assetNameHex`/fingerprint
   fields, add `asset_*_label`, `pair_label`, `asset_name_label`, and `label` fallbacks from printable
   on-chain asset-name bytes. Verified live: `PAW/CHICOIN`, `SNEK/ADA`, and top CNT `HOSKY`.
-- [ ] Choose and provision the production CIP-26 source on Box B: a stable local mirror of
-  `cardano-foundation/cardano-token-registry/mappings`, with path and source commit recorded in lode.
+- [x] Choose and provision the production CIP-26 source on Box B: a stable local mirror of
+  `cardano-foundation/cardano-token-registry/mappings`, with path and source commit recorded in lode:
+  `/srv/bean-index/cip26-registry/mappings`, commit
+  `62c3a2ef67aa4561d9c5e379e1724051a1d219e9`, `7966` mappings, refreshed
+  `2026-06-26T13:37:47Z`.
 - [x] Add an operator refresh command/script for that CIP-26 mirror so registry updates are reproducible
   and not an ad-hoc `git clone` step: `scripts/cip26-registry-refresh.sh`.
 - [x] Update `bean-index` README/runbook export commands to include `--cip26-dir=<mappings-dir>` for

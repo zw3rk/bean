@@ -31,7 +31,7 @@ schemas.
   and `cnt_asset` into Box A ClickHouse, then deploy the Cloudflare Worker/static assets.
 - [x] Decode printable native-asset names for DEX pairs and CNT rows in the API/UI while preserving raw
   asset IDs. Examples verified live: `PAW/CHICOIN`, `SNEK/ADA`, top CNT `HOSKY`.
-- [ ] Provision a stable CIP-26 token-registry mirror on Box B and record its path/source commit.
+- [x] Provision a stable CIP-26 token-registry mirror on Box B and record its path/source commit.
 - [x] Update the CNT/DEX export runbook so production CNT exports pass `--cip26-dir=<mappings-dir>`
   and document the degraded no-registry output mode.
 - [x] Add/export-test a warning for CNT exports run without `--cip26-dir`.
@@ -74,3 +74,7 @@ open until those operator steps are actually complete.
   `last_seen`, `have_body`, `size_bytes`, `sensors`, and `unconfirmed_filter_applied=0`. Mainnet and
   preprod returned stable empty arrays at verification time; keep the mainnet non-empty capture todo
   open until inbound mempool traffic is proven there.
+- [x] Box B CIP-26 mirror provisioned at `/srv/bean-index/cip26-registry/mappings`; source
+  `cardano-foundation/cardano-token-registry` `master`
+  commit `62c3a2ef67aa4561d9c5e379e1724051a1d219e9`, `7966` mapping files, refreshed
+  `2026-06-26T13:37:47Z`.
