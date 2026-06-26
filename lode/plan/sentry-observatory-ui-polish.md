@@ -20,7 +20,7 @@ schemas.
 - [x] Make the mempool body column explicit that the panel shows body availability, not raw body contents.
 - [x] Add panel-format regression coverage for known-mempool rows with and without fetched bodies:
   relative age, body captured/id-only labels, and hidden size for id-only rows.
-- [ ] Capture public evidence that the known-mempool panel receives non-empty rows with `last_seen`
+- [x] Capture public evidence that the known-mempool panel receives non-empty rows with `last_seen`
   timestamps and body-availability status; if either is missing, fix the capture/API path before
   marking the panel complete for mainnet.
 - [x] Make the streaming aggregate `panels` bundle fail-soft and expose a public mempool verification
@@ -148,3 +148,8 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   `supply:"1000000000000001"`, `decimals:0`; `/v1/cnt/token` for MIDAS returns
   `ticker:"MIDAS"`, `name:"MIDAS Synthetic"`, and `decimals:9`. Public
   `panel-format.js` contains `formatCntSupply`, and public `index.html` renders CNT supply through it.
+- [x] Public known-mempool panel evidence: at `2026-06-26T17:07Z`,
+  `/v1/mempool?network=mainnet` returned 4 rows and the public
+  `GET /v1/stream?network=mainnet` panels bundle carried `mempool_count=4`. The first row had
+  `last_seen:"2026-06-26 17:04:14.348730368"`, `have_body:0`, `size_bytes:0`, `sensors:1`, and
+  `unconfirmed_filter_applied:0`, so the public panel receives fresh id-only/body-availability rows.

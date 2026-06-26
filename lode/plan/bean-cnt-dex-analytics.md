@@ -69,9 +69,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   sentry inbound port via `localRoots` as described in
   [sentry-mempool-feed.md](../runbooks/sentry-mempool-feed.md), or by registering the sentry as a
   normal relay peer.
-- [ ] Capture public evidence that the known-mempool observatory panel has fresh `last_seen`
+- [x] Capture public evidence that the known-mempool observatory panel has fresh `last_seen`
   timestamps and correct body-availability status after the inbound mempool feed is live.
-- [ ] Verify the known-mempool panel body column against live rows: `have_body`, `size_bytes`,
+- [x] Verify the known-mempool panel body column against live rows: `have_body`, `size_bytes`,
   `sensors`, and relative age must be visible and must describe body availability rather than raw
   body contents.
 - [x] Add local known-mempool route/UI regression coverage for body-captured and id-only rows,
@@ -251,6 +251,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   intent schema. Follow-up checks `nix develop -c gradle :bean-index:test --tests
   'com.zw3rk.bean.index.dex.*'`, `nix develop -c gradle :bean-index:test`,
   `nix develop -c make docs-check`, and `git diff --check` also passed.
+- [x] 2026-06-26T17:07Z public known-mempool evidence:
+  `https://sentry-api.kalxas.com/v1/mempool?network=mainnet` returned 4 rows. The public
+  `GET /v1/stream?network=mainnet` panels bundle also carried `mempool_count=4`; the first row had
+  `last_seen="2026-06-26 17:04:14.348730368"`, `have_body=0`, `size_bytes=0`, `sensors=1`, and
+  `unconfirmed_filter_applied=0`, proving the public panel data has fresh id-only/body-availability
+  status. Keep deterministic feed and live pending-order proof todos open.
 
 ## Public Sentry API routes
 
