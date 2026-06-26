@@ -34,6 +34,8 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -100,25 +102,10 @@ final class LeiosFollowLoopbackTest {
     serverMux.start();
   }
 
-  private static <T> LeiosAnnounceServer.Source onceAnnounce(
-      List<LeiosAnnounce.BlockAnnouncement> a) {
-    return new LeiosAnnounceServer.Source() {
-      private boolean drained = false;
-
-      @Override
-      public List<LeiosAnnounce.BlockAnnouncement> poll(int max) {
-        if (drained) {
-          return List.of();
-        }
-        drained = true;
-        return a;
-      }
-
-      @Override
-      public boolean finished() {
-        return drained;
-      }
-    };
+  /** A finite blocking announce source: hands out {@code a} once, then ends (awaitNext empty). */
+  private static LeiosAnnounceServer.Source onceAnnounce(List<LeiosAnnounce.BlockAnnouncement> a) {
+    Deque<LeiosAnnounce.BlockAnnouncement> q = new ArrayDeque<>(a);
+    return () -> Optional.ofNullable(q.pollFirst());
   }
 
   @Test
@@ -132,26 +119,12 @@ final class LeiosFollowLoopbackTest {
 
     LeiosAnnounceServer.Source announceSource =
         onceAnnounce(List.of(new LeiosAnnounce.BlockAnnouncement(100, ebHash, 1)));
-    LeiosVotesServer.Source votesSource =
-        new LeiosVotesServer.Source() {
-          private boolean drained = false;
-
-          @Override
-          public List<LeiosVote> poll(int max) {
-            if (drained) {
-              return List.of();
-            }
-            drained = true;
-            return List.of(
+    Deque<LeiosVote> voteQueue =
+        new ArrayDeque<>(
+            List.of(
                 new LeiosVote.Persistent(new byte[8], 0, ebHash, new byte[48]),
-                new LeiosVote.Persistent(new byte[8], 1, ebHash, new byte[48]));
-          }
-
-          @Override
-          public boolean finished() {
-            return drained;
-          }
-        };
+                new LeiosVote.Persistent(new byte[8], 1, ebHash, new byte[48])));
+    LeiosVotesServer.Source votesSource = () -> Optional.ofNullable(voteQueue.pollFirst());
     LeiosFetchServer.Responder fetchResponder =
         new LeiosFetchServer.Responder() {
           @Override

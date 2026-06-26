@@ -16,19 +16,21 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * The CIP-faithful <b>producer-side store-and-forward</b> for bean as a Leios block producer / relay
- * (CIP-0164 §3, §7; ADR-0020, T2.3). A forging node {@link #publishEb publishes} each Endorser Block
- * (with its referenced transaction bodies) and its committee {@link #publishVote votes} here; the
- * three Leios responders serve straight off it:
+ * The CIP-faithful <b>producer-side store-and-forward</b> for bean as a Leios block producer /
+ * relay (CIP-0164 §3, §7; ADR-0020, T2.3). A forging node {@link #publishEb publishes} each
+ * Endorser Block (with its referenced transaction bodies) and its committee {@link #publishVote
+ * votes} here; the three Leios responders serve straight off it:
  *
  * <ul>
  *   <li>{@link LeiosBlockNotifyServer.Source} — announces each held EB ({@code BlockOffer slot,
@@ -43,10 +45,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * the body back to the announced hash byte-exactly (CBOR-in-CBOR tag-24 discipline). Transactions
  * are kept in EB-reference order so a {@code BlockTxsRequest} by index selects the right ones.
  *
- * <p><b>Thread-safe.</b> Forge threads write while server threads poll; the offer queue is drained
- * once per offer (a single downstream consumer per store in the producer model — a multi-peer relay
- * uses the per-subscriber {@code LeiosRelayStore} instead). {@link #markComplete()} ends the
- * notify/votes streams cleanly so a bounded follower terminates.
+ * <p><b>Thread-safe, blocking source.</b> Forge threads {@link #publishEb publish} / {@link
+ * #publishVote} while server threads consume; the offer/vote queues are drained once per item (a
+ * single downstream consumer per store in the producer model — a multi-peer relay uses the
+ * per-subscriber {@code LeiosRelayStore} instead). A single {@link ReentrantLock} (with two {@link
+ * Condition}s) guards both queues and the {@code complete} flag, so {@link
+ * LeiosBlockNotifyServer.Source#awaitNext()} / {@link LeiosVotesServer.Source#awaitNext()} block
+ * the server thread until an item is available or the store is marked complete — and {@link
+ * #markComplete()} wakes every waiter so the notify/votes streams end cleanly with {@code Done}
+ * once drained. The non-blocking {@link #poll}/{@link #pollVotes}/{@link #finished} remain for
+ * callers that snapshot the queues directly (tests, and {@link LeiosProducerNotifier}). This is the
+ * only mutable surface; it is fully confined behind the lock.
  */
 public final class LeiosProducerStore
     implements LeiosFetchServer.Responder, LeiosBlockNotifyServer.Source {
@@ -54,14 +63,23 @@ public final class LeiosProducerStore
   /** EB hash (hex) → its body + referenced transactions, served by LeiosFetch. */
   private final Map<String, LeiosFetch.Block> ebs = new ConcurrentHashMap<>();
 
+  /** Guards {@link #offerQueue}, {@link #voteQueue} and {@link #complete}. */
+  private final ReentrantLock lock = new ReentrantLock();
+
+  /** Signalled when an offer is published or the store is completed. */
+  private final Condition offerReady = lock.newCondition();
+
+  /** Signalled when a vote is published or the store is completed. */
+  private final Condition voteReady = lock.newCondition();
+
   /** Pending EB-availability offers to diffuse over LeiosBlockNotify, in publication order. */
-  private final List<LeiosBlockNotify> offerQueue = new CopyOnWriteArrayList<>();
+  private final Deque<LeiosBlockNotify> offerQueue = new ArrayDeque<>();
 
   /** Pending committee votes to diffuse over LeiosVotes, in publication order. */
-  private final List<LeiosVote> voteQueue = new CopyOnWriteArrayList<>();
+  private final Deque<LeiosVote> voteQueue = new ArrayDeque<>();
 
   /** Set once no more EBs/votes will be published — ends the notify/votes streams with Done. */
-  private final AtomicBoolean complete = new AtomicBoolean(false);
+  private boolean complete = false;
 
   private static final java.util.HexFormat HEX = java.util.HexFormat.of();
 
@@ -70,62 +88,112 @@ public final class LeiosProducerStore
    * announcing slot {@code slot}. It is then announced over LeiosBlockNotify and servable over
    * LeiosFetch, keyed by {@link EndorserBlock#id()}.
    */
-  public synchronized void publishEb(long slot, EndorserBlock eb, List<byte[]> txsInRefOrder) {
+  public void publishEb(long slot, EndorserBlock eb, List<byte[]> txsInRefOrder) {
     List<byte[]> txs = new ArrayList<>(txsInRefOrder.size());
     for (byte[] t : txsInRefOrder) {
       txs.add(t.clone());
     }
     byte[] ebHash = eb.id();
     ebs.put(HEX.formatHex(ebHash), new LeiosFetch.Block(eb, txs));
-    offerQueue.add(new LeiosBlockNotify.BlockOffer(slot, ebHash, eb.encode().length));
+    LeiosBlockNotify offer = new LeiosBlockNotify.BlockOffer(slot, ebHash, eb.encode().length);
+    lock.lock();
+    try {
+      offerQueue.addLast(offer);
+      offerReady.signalAll(); // wake a server blocked in awaitNext()
+    } finally {
+      lock.unlock();
+    }
   }
 
   /** Publish a committee vote for diffusion over LeiosVotes. */
   public void publishVote(LeiosVote vote) {
-    voteQueue.add(vote);
+    lock.lock();
+    try {
+      voteQueue.addLast(vote);
+      voteReady.signalAll(); // wake a server blocked in votesSource().awaitNext()
+    } finally {
+      lock.unlock();
+    }
   }
 
   /** Signal that no more EBs/votes will be published, so the notify/votes streams may end. */
   public void markComplete() {
-    complete.set(true);
+    lock.lock();
+    try {
+      complete = true;
+      // Wake every waiter so a drained, completed stream ends with Done.
+      offerReady.signalAll();
+      voteReady.signalAll();
+    } finally {
+      lock.unlock();
+    }
   }
 
   /** Whether {@link #markComplete()} has been called. */
   public boolean finished() {
-    return complete.get();
+    lock.lock();
+    try {
+      return complete;
+    } finally {
+      lock.unlock();
+    }
   }
 
   // ---- LeiosBlockNotifyServer.Source ----------------------------------------
 
   @Override
+  public Optional<LeiosBlockNotify> awaitNext() throws InterruptedException {
+    lock.lock();
+    try {
+      while (offerQueue.isEmpty()) {
+        if (complete) {
+          return Optional.empty(); // finished and drained
+        }
+        offerReady.await();
+      }
+      return Optional.of(offerQueue.removeFirst());
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Up to {@code max} pending offers (drained, non-blocking) — for callers that snapshot directly.
+   */
   public List<LeiosBlockNotify> poll(int max) {
     return drain(offerQueue, max);
   }
 
   // ---- votes diffusion ------------------------------------------------------
 
-  /** Up to {@code max} pending votes (drained). */
+  /** Up to {@code max} pending votes (drained, non-blocking). */
   public List<LeiosVote> pollVotes(int max) {
     return drain(voteQueue, max);
   }
 
+  /** Block until the next vote is available (removed) or the store is completed (empty). */
+  private Optional<LeiosVote> awaitNextVote() throws InterruptedException {
+    lock.lock();
+    try {
+      while (voteQueue.isEmpty()) {
+        if (complete) {
+          return Optional.empty(); // finished and drained
+        }
+        voteReady.await();
+      }
+      return Optional.of(voteQueue.removeFirst());
+    } finally {
+      lock.unlock();
+    }
+  }
+
   /**
-   * A {@link LeiosVotesServer.Source} view over this store's vote queue — a separate adapter (rather
-   * than implementing the interface on the store) because {@link LeiosVotesServer.Source#poll} and
-   * {@link LeiosBlockNotifyServer.Source#poll} share a signature but differ in return type.
+   * A {@link LeiosVotesServer.Source} view over this store's vote queue — a separate adapter
+   * (rather than implementing the interface on the store) because the notify and votes sources
+   * share an {@code awaitNext()} signature but differ in element type.
    */
   public LeiosVotesServer.Source votesSource() {
-    return new LeiosVotesServer.Source() {
-      @Override
-      public List<LeiosVote> poll(int max) {
-        return pollVotes(max);
-      }
-
-      @Override
-      public boolean finished() {
-        return LeiosProducerStore.this.finished();
-      }
-    };
+    return LeiosProducerStore.this::awaitNextVote;
   }
 
   // ---- LeiosFetchServer.Responder -------------------------------------------
@@ -152,15 +220,20 @@ public final class LeiosProducerStore
   }
 
   /** Atomically remove and return up to {@code max} leading items of {@code queue}. */
-  private static <T> List<T> drain(List<T> queue, int max) {
-    synchronized (queue) {
+  private <T> List<T> drain(Deque<T> queue, int max) {
+    lock.lock();
+    try {
       int n = Math.min(max, queue.size());
       if (n <= 0) {
         return List.of();
       }
-      List<T> out = new ArrayList<>(queue.subList(0, n));
-      queue.subList(0, n).clear();
+      List<T> out = new ArrayList<>(n);
+      for (int i = 0; i < n; i++) {
+        out.add(queue.removeFirst());
+      }
       return out;
+    } finally {
+      lock.unlock();
     }
   }
 }

@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -45,6 +47,20 @@ final class LeiosDriverLoopbackTest {
     return b;
   }
 
+  /**
+   * A finite blocking notify source: hands out {@code offers} once, then ends (awaitNext empty).
+   */
+  private static LeiosBlockNotifyServer.Source finiteOffers(List<LeiosBlockNotify> offers) {
+    Deque<LeiosBlockNotify> q = new ArrayDeque<>(offers);
+    return () -> Optional.ofNullable(q.pollFirst());
+  }
+
+  /** A finite blocking votes source: hands out {@code votes} once, then ends (awaitNext empty). */
+  private static LeiosVotesServer.Source finiteVotes(List<LeiosVote> votes) {
+    Deque<LeiosVote> q = new ArrayDeque<>(votes);
+    return () -> Optional.ofNullable(q.pollFirst());
+  }
+
   @Test
   @Timeout(20)
   void votesDriverDrainsEveryVote() throws IOException, InterruptedException {
@@ -53,24 +69,7 @@ final class LeiosDriverLoopbackTest {
     for (int i = 0; i < n; i++) {
       votes.add(new LeiosVote.Persistent(new byte[8], i, h(1), new byte[48]));
     }
-    LeiosVotesServer.Source source =
-        new LeiosVotesServer.Source() {
-          private boolean drained = false;
-
-          @Override
-          public List<LeiosVote> poll(int max) {
-            if (drained) {
-              return List.of();
-            }
-            drained = true;
-            return List.copyOf(votes);
-          }
-
-          @Override
-          public boolean finished() {
-            return drained;
-          }
-        };
+    LeiosVotesServer.Source source = finiteVotes(votes);
     List<LeiosVote> received = new CopyOnWriteArrayList<>();
     CountDownLatch done = new CountDownLatch(n);
     try (LoopbackMuxes muxes = new LoopbackMuxes()) {
@@ -101,24 +100,7 @@ final class LeiosDriverLoopbackTest {
         List.of(
             new LeiosBlockNotify.BlockOffer(70, h(2), 1_000_000L),
             new LeiosBlockNotify.BlockTxsOffer(h(2), 42));
-    LeiosBlockNotifyServer.Source source =
-        new LeiosBlockNotifyServer.Source() {
-          private boolean drained = false;
-
-          @Override
-          public List<LeiosBlockNotify> poll(int max) {
-            if (drained) {
-              return List.of();
-            }
-            drained = true;
-            return offers;
-          }
-
-          @Override
-          public boolean finished() {
-            return drained;
-          }
-        };
+    LeiosBlockNotifyServer.Source source = finiteOffers(offers);
     List<LeiosBlockNotify> received = new CopyOnWriteArrayList<>();
     CountDownLatch done = new CountDownLatch(2);
     try (LoopbackMuxes muxes = new LoopbackMuxes()) {

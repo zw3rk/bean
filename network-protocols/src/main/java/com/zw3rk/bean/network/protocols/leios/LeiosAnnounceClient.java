@@ -25,6 +25,11 @@ import java.util.function.Consumer;
  * announcements into a sink until the stream ends. This is the follow-path consumer that learns
  * which EBs exist so it can fetch them (over {@link LeiosFetch}) and feed cert verification.
  *
+ * <p><b>Credit-windowed streaming.</b> The consumer grants {@code credit} announcements, consumes
+ * them, and re-grants another window once the current one is exhausted — staying in lockstep with
+ * the (blocking) producer so a live follower keeps receiving announcements indefinitely. {@code
+ * Done} ends the stream.
+ *
  * <p>PIN-AT-BUILD: the wire + credit semantics are bean's working convention (see {@link
  * LeiosAnnounce}); the driver is exercised over a real mux via loopback, not against a live peer.
  */
@@ -44,6 +49,7 @@ public final class LeiosAnnounceClient {
   /** Request announcements and deliver each to {@code sink} until the producer sends Done. */
   public void run(Consumer<LeiosAnnounce.BlockAnnouncement> sink) {
     channel.send(new LeiosAnnounce.RequestNext(credit).encode());
+    int remaining = credit; // announcements left in the current window before re-granting
     while (channel.isOpen()) {
       LeiosAnnounce msg = channel.receive(LeiosAnnounce::decode);
       switch (msg) {
@@ -53,6 +59,11 @@ public final class LeiosAnnounceClient {
         }
         case LeiosAnnounce.RequestNext ignored ->
             throw new ProtocolException("consumer received a RequestNext on LeiosAnnounce");
+      }
+      // An announcement was consumed; replenish credit at the window boundary to keep streaming.
+      if (--remaining == 0) {
+        channel.send(new LeiosAnnounce.RequestNext(credit).encode());
+        remaining = credit;
       }
     }
   }
