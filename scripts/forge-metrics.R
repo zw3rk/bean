@@ -82,18 +82,27 @@ outcome_labels <- c(
   unknown = "unknown (too recent)"
 )
 
-# Chronological row index (oldest = row 1 at the bottom, newest at the top).
-ord <- f %>% arrange(slot) %>% mutate(row = row_number())
-forge_order <- as.character(ord$block_no)
-rowmap   <- setNames(ord$row, as.character(ord$block_no))
-totalmap <- setNames(ord$total_ms, as.character(ord$block_no))
+# Full chronological set — drives the recency-weighted means (Panel B/donut), the console summary,
+# and the headline land-rate (ALL forges). The timeline (Panel A) is windowed to the most recent
+# FORGE_TIMELINE_N forges for on-screen readability; the means still see the whole history.
+ord_all <- f %>% arrange(slot) %>% mutate(row = row_number())
+forge_order_all <- as.character(ord_all$block_no)
 
-# Per-row on-chain fate (for the left-lane chip + the landing-rate summary).
-outc <- data.frame(row = ord$row, outcome = factor("unknown", levels = outcome_levels))
-land_rate <- ""
-if (!is.null(outcomes)) {
-  # Refine the raw outcome (landed/slot_battle/height_battle) by loss_kind into the luck-vs-fixable
-  # split. Guarded so an old forge-outcomes.csv without a loss_kind column still renders.
+# Timeline window: most recent N forges, re-numbered row 1..N (oldest-in-window at the bottom).
+# FORGE_TIMELINE_N=0 (or unset→40) shows them all. Means/donut are unaffected (always full history).
+TIMELINE_N <- suppressWarnings(as.integer(Sys.getenv("FORGE_TIMELINE_N", "40")))
+if (is.na(TIMELINE_N) || TIMELINE_N <= 0) TIMELINE_N <- nrow(ord_all)
+ord <- ord_all %>% tail(TIMELINE_N) %>% mutate(row = row_number())
+forge_order <- as.character(ord$block_no)
+rowmap   <- setNames(ord$row, forge_order)
+totalmap <- setNames(ord$total_ms, forge_order)
+
+# On-chain fate map (block_no → refined outcome). Refines the raw outcome (landed/slot_battle/
+# height_battle) by loss_kind into the luck-vs-fixable split; guarded so an old forge-outcomes.csv
+# without a loss_kind column still renders. Applied to ALL forges (the headline land-rate) and to the
+# windowed forges (the Panel-A chips), so the rate reflects the whole history, not just the window.
+to_outcome <- function(ids) {
+  if (is.null(outcomes)) return(factor(rep("unknown", length(ids)), levels = outcome_levels))
   refine <- function(o, k) {
     ifelse(o == "landed", "landed",
       ifelse(k == "vrf", "vrf_lost",
@@ -102,24 +111,30 @@ if (!is.null(outcomes)) {
   }
   kind <- if ("loss_kind" %in% names(outcomes)) as.character(outcomes$loss_kind) else rep(NA, nrow(outcomes))
   om <- setNames(refine(as.character(outcomes$outcome), kind), as.character(outcomes$block))
-  raw <- ifelse(forge_order %in% names(om), om[forge_order], "unknown")
+  raw <- ifelse(ids %in% names(om), om[ids], "unknown")
   raw[!(raw %in% outcome_levels)] <- "orphaned" # any other non-landed value ⇒ generic orphan
-  outc$outcome <- factor(raw, levels = outcome_levels)
-  nl <- sum(outc$outcome == "landed")
-  land_rate <- sprintf("on-chain: %d/%d landed (%.0f%%)", nl, length(forge_order),
-                       100 * nl / length(forge_order))
+  factor(raw, levels = outcome_levels)
 }
+land_rate <- ""
+if (!is.null(outcomes)) {
+  fate_all <- to_outcome(forge_order_all)
+  nl <- sum(fate_all == "landed")
+  land_rate <- sprintf("on-chain: %d/%d landed (%.0f%%)", nl, length(forge_order_all),
+                       100 * nl / length(forge_order_all))
+}
+# Panel-A left-lane chips: the fate of the windowed forges only.
+outc <- data.frame(row = ord$row, outcome = to_outcome(forge_order))
 
 # ── recency weights (exponential decay) ──────────────────────────────────────
 # Recent forges should dominate the stage means: weight = 0.5^(age / HALF_LIFE),
 # age = number of forges newer than this one (newest age 0 ⇒ weight 1).
 HALF_LIFE <- 8
-ages <- rev(seq_len(nrow(ord)) - 1) # ord is oldest→newest; newest gets age 0
-wmap <- setNames(0.5^(ages / HALF_LIFE), as.character(ord$block_no))
+ages <- rev(seq_len(nrow(ord_all)) - 1) # ord_all is oldest→newest; newest gets age 0
+wmap <- setNames(0.5^(ages / HALF_LIFE), forge_order_all)
 
 long <- f %>%
   transmute(
-    forge = factor(as.character(block_no), levels = forge_order),
+    forge = factor(as.character(block_no), levels = forge_order_all),
     slot, total_ms,
     wake = wake_ms, sigma = sigma_ms, vrf = vrf_ms, kes = kes_ms,
     enc = enc_ms, append = append_ms, residual = residual_ms
@@ -227,7 +242,9 @@ pA <- ggplot() +
   scale_y_continuous(breaks = ord$row, labels = ord$block_no, expand = expansion(add = 0.7)) +
   labs(
     title = "cardano-bean forge timeline: slot start → bytes → propagation → fate",
-    subtitle = land_rate,
+    subtitle = if (TIMELINE_N < nrow(ord_all))
+      sprintf("%s   ·   timeline: most recent %d of %d forges", land_rate, nrow(ord), nrow(ord_all))
+    else land_rate,
     x = "milliseconds after slot start (log scale)", y = "forged block"
   ) +
   theme_minimal(base_size = 12) +
@@ -288,7 +305,10 @@ pB <- ggplot(means, aes(reorder(stage, mean_ms), mean_ms, fill = stage)) +
             hjust = -0.1, size = 3.2, colour = "grey25") +
   coord_flip() +
   scale_fill_manual(values = stage_colors, guide = "none") +
-  scale_x_discrete(labels = stage_labels) +
+  # Short labels here (the narrow right column has no room for the full descriptions — those stay in
+  # the donut legend below).
+  scale_x_discrete(labels = c(wake = "wake", sigma = "σ-lookup", vrf = "VRF", kes = "KES sign",
+                              enc = "encode", append = "ChainDB append", residual = "residual")) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.40))) +
   labs(
     title = "mean time per stage",
@@ -311,10 +331,14 @@ pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
   scale_fill_manual(values = stage_colors, breaks = as.character(pie_df$stage),
                     labels = pie_df$leg, name = NULL) +
   labs(title = "share of forge time") +
+  # Legend BELOW the donut (2 columns), not to its right — otherwise it eats the narrow right
+  # column's width and squeezes the donut into a tiny ring.
+  guides(fill = guide_legend(ncol = 2, byrow = TRUE)) +
   theme_void(base_size = 12) +
   theme(plot.title = element_text(face = "bold", hjust = 0.5),
-        legend.position = "right", legend.text = element_text(size = 9),
-        plot.margin = margin(t = 6, r = 6, b = 6, l = 24))
+        legend.position = "bottom", legend.text = element_text(size = 8),
+        legend.key.size = unit(0.85, "lines"),
+        plot.margin = margin(t = 6, r = 8, b = 6, l = 8))
 
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
@@ -331,25 +355,26 @@ save_png <- function(file, plot, ...) {
   }
 }
 cap_theme <- theme(plot.caption = element_text(colour = "grey50"))
-# The timeline grows with the number of forges; size its row band so rows stay legible.
-tl_h <- max(5.5, 0.22 * nrow(ord) + 2.2)
+# Landscape: the windowed timeline (Panel A) on the LEFT, the full-history stage means over the
+# donut on the RIGHT — sized ~16x10 to fit a screen without scrolling. Page height grows gently with
+# the timeline window so rows stay legible; width is fixed landscape.
+PAGE_W <- 17
+PAGE_H <- max(8.5, 0.2 * nrow(ord) + 3.0) # ~10.5in at N=40; shrinks for a smaller window
 if (requireNamespace("patchwork", quietly = TRUE)) {
   library(patchwork)
-  # wrap_elements isolates the bottom row's 2-column grid (bars | donut+legend) so it does NOT
-  # constrain Panel A's panel width — without it patchwork aligns Panel A to the narrow left column
-  # and the timeline only spans ~60% of the page.
-  meanRow <- pB + pPie + plot_layout(widths = c(1.7, 1))
-  fig <- pA / wrap_elements(meanRow) + plot_layout(heights = c(tl_h, 3.4))
-  fig <- fig + plot_annotation(caption = cap, theme = cap_theme)
-  h <- tl_h + 4
-  ggsave(out, fig, width = 11, height = h, device = pdf_dev, limitsize = FALSE)
-  save_png(png_out, fig, width = 11, height = h, limitsize = FALSE)
+  # Right column: ranked stage-mean bars over the share donut. wrap_elements isolates it so its inner
+  # grid does not pull Panel A's width (else patchwork shrinks the timeline to the narrow column).
+  rightCol <- pB / pPie + plot_layout(heights = c(1, 1.4))
+  fig <- pA | wrap_elements(rightCol)
+  fig <- fig + plot_layout(widths = c(1.7, 1)) + plot_annotation(caption = cap, theme = cap_theme)
+  ggsave(out, fig, width = PAGE_W, height = PAGE_H, device = pdf_dev, limitsize = FALSE)
+  save_png(png_out, fig, width = PAGE_W, height = PAGE_H, limitsize = FALSE)
 } else {
   message("patchwork not installed — writing a multi-page PDF instead.")
   pA <- pA + labs(caption = cap)
-  pdf_dev(out, width = 11, height = tl_h)
+  pdf_dev(out, width = PAGE_W, height = PAGE_H)
   print(pA); print(pB); print(pPie)
   dev.off()
-  save_png(png_out, pA, width = 11, height = tl_h)
+  save_png(png_out, pA, width = PAGE_W, height = PAGE_H)
 }
 cat(sprintf("\nwrote %s and %s\n", out, png_out))
