@@ -90,6 +90,30 @@ public final class ScriptDataBuilderBridge {
   }
 
   /**
+   * Apply a V1/V2 <b>SPEND</b> script under the 3-arg convention {@code (datum, redeemer, ctx)} —
+   * the spending validator's full calling convention — against a supplied {@code ScriptContext}, to
+   * prove the context (not the CEK/decoder) is the cause of a divergence on a real spending
+   * validator body. Unlike {@link #evalV2TwoArg} (mint/cert, 2-arg), this reaches the spending
+   * branch. Diagnostic only.
+   */
+  public static String evalV2ThreeArg(
+      byte[] scriptFlat, byte[] spendingDatum, byte[] redeemerData, byte[] ctx) {
+    UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
+    UplcAst.Term applied =
+        new UplcAst.Term.Apply(
+            new UplcAst.Term.Apply(
+                new UplcAst.Term.Apply(program.term(), dataConst(spendingDatum)),
+                dataConst(redeemerData)),
+            dataConst(ctx));
+    try {
+      CekMachine.EvalResult r = CekMachine.evaluateWithBudget(applied);
+      return "EVAL SUCCESS — budget cpu=" + r.budget().cpu() + " mem=" + r.budget().memory();
+    } catch (RuntimeException e) {
+      return "EVAL ERROR — " + e.getMessage();
+    }
+  }
+
+  /**
    * Apply a V3 script under the 1-arg convention {@code (program ctx)} — the V3 ScriptContext is
    * the single argument — and run it under bean's CEK with the default variant-E cost model (the
    * PV11 PlutusV3 shape, matching ctxdump's "variant E" tally). Reports the consumed budget AND the

@@ -119,6 +119,21 @@ public final class V2CtxRcaMain {
       evalV2Mode(args);
       return;
     }
+    if (args.length >= 1 && args[0].equals("evalV2spend")) {
+      // Mode 3b: apply a V1/V2 SPEND script (3-arg: datum, redeemer, ctx) under bean's CEK against
+      // a
+      // supplied ScriptContext — reaches the spending validator's body (evalV2 only applies 2
+      // args).
+      // usage: evalV2spend <scriptFlat.hex-file> <datumData.hex> <redeemerData.hex> <ctx.hex-file>
+      byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
+      byte[] datum = HEX.parseHex(args[2].trim());
+      byte[] redeemer = HEX.parseHex(args[3].trim());
+      byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[4])).trim());
+      System.out.println(
+          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV2ThreeArg(
+              flat, datum, redeemer, ctx));
+      return;
+    }
     if (args.length >= 1 && args[0].equals("producers")) {
       // Mode 2: capture the assembled raw tx CBOR of a comma-separated set of producer txids, for
       // ctxdump's FromProducers UTxO source (byte-exact node-side TxOut decode).
