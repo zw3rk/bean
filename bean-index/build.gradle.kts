@@ -82,6 +82,17 @@ tasks.register<JavaExec>("cntDexExport") {
     }
 }
 
+tasks.register<JavaExec>("sundaeV3PoolAudit") {
+    group = "application"
+    description = "Audit unregistered SundaeSwap V3 pool candidates in an off-heap index."
+    mainClass.set("com.zw3rk.bean.index.dex.SundaeSwapV3PoolAuditMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("sundaeV3PoolAuditArgs")) {
+        args((project.property("sundaeV3PoolAuditArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("indexSoak") {
     group = "verification"
     description = "Oracle cross-check: backfill --immutabledb + diff vs a node's --oracle-utxo dump."

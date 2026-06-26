@@ -42,8 +42,7 @@ public final class SundaeSwapV3 implements DexDef {
   static final byte[] POOL_NFT_LABEL = HexFormat.of().parseHex("000de140"); // CIP-67 label 222
   static final int POOL_ID_BYTES = 28;
   static final int POOL_NFT_NAME_BYTES = POOL_NFT_LABEL.length + POOL_ID_BYTES;
-  static final String ORDER_CRED_HEX =
-      "fa6a58bbe2d0ff05534431c8e2f0ef2cbdc1602a8456e4b13c8f3077";
+  static final String ORDER_CRED_HEX = "fa6a58bbe2d0ff05534431c8e2f0ef2cbdc1602a8456e4b13c8f3077";
 
   private static final int FEE_DENOMINATOR = 10_000;
   private static final int FIELD_IDENTIFIER = 0;
@@ -69,7 +68,8 @@ public final class SundaeSwapV3 implements DexDef {
       if (name.length != POOL_NFT_NAME_BYTES || !startsWith(name, POOL_NFT_LABEL)) {
         continue;
       }
-      String id = HexFormat.of().formatHex(Arrays.copyOfRange(name, POOL_NFT_LABEL.length, name.length));
+      String id =
+          HexFormat.of().formatHex(Arrays.copyOfRange(name, POOL_NFT_LABEL.length, name.length));
       if (poolId != null && !poolId.equals(id)) {
         return Optional.empty();
       }
@@ -153,6 +153,58 @@ public final class SundaeSwapV3 implements DexDef {
         && CardanoAddress.paymentCredentialHex(address).map(POOL_CRED_HEX::equals).orElse(false);
   }
 
+  /** Explain why a Sundae V3 pool candidate does or does not decode under the current model. */
+  public PoolDecodeDiagnostic diagnosePool(
+      MultiAsset value, long coin, byte[] inlineDatum, byte[] address) {
+    Optional<String> poolId = poolIdOf(value);
+    if (poolId.isEmpty()) {
+      return PoolDecodeDiagnostic.of(PoolDecodeStatus.NOT_POOL_CANDIDATE);
+    }
+    if (!isPoolAddress(address)) {
+      return PoolDecodeDiagnostic.of(PoolDecodeStatus.WRONG_POOL_ADDRESS, poolId.get());
+    }
+    if (inlineDatum == null) {
+      return PoolDecodeDiagnostic.of(PoolDecodeStatus.MISSING_INLINE_DATUM, poolId.get());
+    }
+    Optional<RawPoolDatum> raw = parseRawDatum(inlineDatum);
+    if (raw.isEmpty()) {
+      return PoolDecodeDiagnostic.of(PoolDecodeStatus.MALFORMED_DATUM, poolId.get());
+    }
+    RawPoolDatum datum = raw.get();
+    if (!poolId.get().equals(datum.poolIdHex())) {
+      return PoolDecodeDiagnostic.withFees(
+          PoolDecodeStatus.POOL_ID_MISMATCH, poolId.get(), datum.bidFee(), datum.askFee());
+    }
+    if (datum.assetA().equals(datum.assetB())) {
+      return PoolDecodeDiagnostic.withFees(
+          PoolDecodeStatus.SAME_ASSET_PAIR, poolId.get(), datum.bidFee(), datum.askFee());
+    }
+    if (!datum.bidFee().equals(datum.askFee())) {
+      return PoolDecodeDiagnostic.withFees(
+          PoolDecodeStatus.ASYMMETRIC_FEES, poolId.get(), datum.bidFee(), datum.askFee());
+    }
+    try {
+      datum.bidFee().intValueExact();
+    } catch (ArithmeticException e) {
+      return PoolDecodeDiagnostic.withFees(
+          PoolDecodeStatus.MALFORMED_DATUM, poolId.get(), datum.bidFee(), datum.askFee());
+    }
+    if (!valueMatchesDatumAssets(value, datum.assetA(), datum.assetB())) {
+      return PoolDecodeDiagnostic.withFees(
+          PoolDecodeStatus.EXTRA_TRADED_ASSET, poolId.get(), datum.bidFee(), datum.askFee());
+    }
+    PoolDecodeStatus reserveA = reserveStatus(value, coin, datum.protocolFees(), datum.assetA());
+    if (reserveA != PoolDecodeStatus.DECODED) {
+      return PoolDecodeDiagnostic.withFees(reserveA, poolId.get(), datum.bidFee(), datum.askFee());
+    }
+    PoolDecodeStatus reserveB = reserveStatus(value, coin, datum.protocolFees(), datum.assetB());
+    if (reserveB != PoolDecodeStatus.DECODED) {
+      return PoolDecodeDiagnostic.withFees(reserveB, poolId.get(), datum.bidFee(), datum.askFee());
+    }
+    return PoolDecodeDiagnostic.withFees(
+        PoolDecodeStatus.DECODED, poolId.get(), datum.bidFee(), datum.askFee());
+  }
+
   private static Optional<BigInteger> reserve(
       MultiAsset value, long coin, BigInteger protocolFees, AssetRef asset) {
     if (asset.isAda()) {
@@ -161,6 +213,16 @@ public final class SundaeSwapV3 implements DexDef {
     }
     BigInteger amount = value.quantities().get(asset.asset().orElseThrow());
     return amount != null && amount.signum() > 0 ? Optional.of(amount) : Optional.empty();
+  }
+
+  private static PoolDecodeStatus reserveStatus(
+      MultiAsset value, long coin, BigInteger protocolFees, AssetRef asset) {
+    if (asset.isAda() && protocolFees.compareTo(BigInteger.valueOf(coin)) >= 0) {
+      return PoolDecodeStatus.PROTOCOL_FEES_EXCEED_COIN;
+    }
+    return reserve(value, coin, protocolFees, asset).isPresent()
+        ? PoolDecodeStatus.DECODED
+        : PoolDecodeStatus.MISSING_RESERVE;
   }
 
   private boolean valueMatchesDatumAssets(MultiAsset value, AssetRef a, AssetRef b) {
@@ -176,6 +238,27 @@ public final class SundaeSwapV3 implements DexDef {
   }
 
   private static Optional<PoolDatum> parseDatum(byte[] inlineDatum) {
+    try {
+      Optional<RawPoolDatum> raw = parseRawDatum(inlineDatum);
+      if (raw.isEmpty() || !raw.get().bidFee().equals(raw.get().askFee())) {
+        // The current PoolState/export/API shape has one symmetric fee. Reject directional-fee
+        // pools until that schema is extended, rather than publishing an ambiguous fee.
+        return Optional.empty();
+      }
+      int fee = raw.get().bidFee().intValueExact();
+      return Optional.of(
+          new PoolDatum(
+              raw.get().poolIdHex(),
+              raw.get().assetA(),
+              raw.get().assetB(),
+              new Fee(fee, FEE_DENOMINATOR),
+              raw.get().protocolFees()));
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<RawPoolDatum> parseRawDatum(byte[] inlineDatum) {
     if (inlineDatum == null) {
       return Optional.empty();
     }
@@ -199,19 +282,16 @@ public final class SundaeSwapV3 implements DexDef {
           || protocolFees.isEmpty()
           || bid.get().signum() < 0
           || ask.get().signum() < 0
-          || protocolFees.get().signum() < 0
-          || !bid.get().equals(ask.get())) {
-        // The current PoolState/export/API shape has one symmetric fee. Reject directional-fee
-        // pools until that schema is extended, rather than publishing an ambiguous fee.
+          || protocolFees.get().signum() < 0) {
         return Optional.empty();
       }
-      int fee = bid.get().intValueExact();
       return Optional.of(
-          new PoolDatum(
+          new RawPoolDatum(
               HexFormat.of().formatHex(id),
               assets.get().get(0),
               assets.get().get(1),
-              new Fee(fee, FEE_DENOMINATOR),
+              bid.get(),
+              ask.get(),
               protocolFees.get()));
     } catch (RuntimeException e) {
       return Optional.empty();
@@ -275,6 +355,49 @@ public final class SundaeSwapV3 implements DexDef {
     }
     return true;
   }
+
+  public enum PoolDecodeStatus {
+    NOT_POOL_CANDIDATE,
+    WRONG_POOL_ADDRESS,
+    MISSING_INLINE_DATUM,
+    MALFORMED_DATUM,
+    POOL_ID_MISMATCH,
+    SAME_ASSET_PAIR,
+    ASYMMETRIC_FEES,
+    EXTRA_TRADED_ASSET,
+    MISSING_RESERVE,
+    PROTOCOL_FEES_EXCEED_COIN,
+    DECODED
+  }
+
+  public record PoolDecodeDiagnostic(
+      PoolDecodeStatus status,
+      Optional<String> poolId,
+      Optional<BigInteger> bidFee,
+      Optional<BigInteger> askFee) {
+    static PoolDecodeDiagnostic of(PoolDecodeStatus status) {
+      return new PoolDecodeDiagnostic(status, Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
+    static PoolDecodeDiagnostic of(PoolDecodeStatus status, String poolId) {
+      return new PoolDecodeDiagnostic(
+          status, Optional.of(poolId), Optional.empty(), Optional.empty());
+    }
+
+    static PoolDecodeDiagnostic withFees(
+        PoolDecodeStatus status, String poolId, BigInteger bidFee, BigInteger askFee) {
+      return new PoolDecodeDiagnostic(
+          status, Optional.of(poolId), Optional.of(bidFee), Optional.of(askFee));
+    }
+  }
+
+  private record RawPoolDatum(
+      String poolIdHex,
+      AssetRef assetA,
+      AssetRef assetB,
+      BigInteger bidFee,
+      BigInteger askFee,
+      BigInteger protocolFees) {}
 
   private record PoolDatum(
       String poolIdHex, AssetRef assetA, AssetRef assetB, Fee fee, BigInteger protocolFees) {}

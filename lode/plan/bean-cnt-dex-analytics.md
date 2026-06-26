@@ -76,6 +76,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   body contents.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
+- [ ] Harden pending-order consumed-output reconciliation by replacing the current string-format
+  dependency between `PendingOrders.key()` and `Transaction.Input.toString()` with a typed helper and
+  regression test, so filled-order updates cannot break if ledger input rendering changes.
 - [x] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
   until the next protocol-specific `DexDef` modules are implemented and the ClickHouse export is
   backfilled.
@@ -113,6 +116,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
   because bid and ask fees differ; either prove the symmetric-only compatibility gate does not hide
   relevant production rows or complete the directional-fee schema extension first.
+- [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
+  counts unspent pool candidates by decoder status, and reports asymmetric-fee skips separately so
+  the registration/backfill gate above is not a manual one-off query:
+  `:bean-index:sundaeV3PoolAudit -PsundaeV3PoolAuditArgs="--off-heap-index=<dir>"`.
 - [ ] Rerun/backfill DEX export after registering SundaeSwap V3, load ClickHouse, and verify
   non-Minswap pool/trade rows appear publicly without regressing Minswap V1/V2 counts or labels.
 - [ ] After SundaeSwap V3 backfill, update `/v1/dex/coverage`, public observatory copy, and route tests
@@ -196,6 +203,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c bash scripts/test/cip26-cnt-reload-test.sh`, `nix develop -c make lint`,
   `nix develop -c make docs-check`, and `git diff --check` passed after adding
   `scripts/cip26-cnt-reload.sh`, its smoke/negative test, and the lint hook.
+- [x] 2026-06-27 SundaeSwap V3 pool-audit gate:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolAuditTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest` passed after adding
+  `:bean-index:sundaeV3PoolAudit`, structured decoder diagnostics, and regression coverage proving
+  asymmetric-fee pools remain fail-closed while the audit counts them separately.
 
 ## Public Sentry API routes
 
