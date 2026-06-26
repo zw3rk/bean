@@ -207,6 +207,49 @@ in
         default = null;
         description = "File with the bearer token required on /v1/ingest/batch (e.g. an agenix secret). Rendered into a 0600 properties file at start — kept off the store and out of `ps`.";
       };
+      clickhouseUrl = mkOption {
+        type = types.str;
+        default = "";
+        example = "http://127.0.0.1:8123";
+        description = "ClickHouse HTTP URL. Empty disables direct ingest-to-ClickHouse streaming.";
+      };
+      clickhouseDatabase = mkOption {
+        type = types.str;
+        default = "sentry";
+        description = "ClickHouse database used by sentry-ingest when clickhouseUrl is set.";
+      };
+      clickhouseTable = mkOption {
+        type = types.str;
+        default = "events";
+        description = "ClickHouse events table used by sentry-ingest when clickhouseUrl is set.";
+      };
+      clickhouseUser = mkOption {
+        type = types.str;
+        default = "";
+        description = "ClickHouse user used by sentry-ingest when clickhouseUrl is set.";
+      };
+      clickhousePasswordFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = "File containing the ClickHouse password. Rendered into the runtime properties file, not JVM args.";
+      };
+      chainhubUrl = mkOption {
+        type = types.str;
+        default = "";
+        example = "https://sentry-api.kalxas.com";
+        description = "Cloudflare Chain Hub base URL. Set with chainhubTokenFile to push live stream updates and pending-order overlays.";
+      };
+      chainhubTokenFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = "File containing the Chain Hub bearer token. Rendered into the runtime properties file, not JVM args.";
+      };
+      coordinatorUrl = mkOption {
+        type = types.str;
+        default = "";
+        example = "https://coordinator.kalxas.com";
+        description = "Coordinator base URL used by sentry-ingest to fetch raw tx bodies for pending-order detection.";
+      };
     };
 
     enricher = {
@@ -270,14 +313,33 @@ in
             "ingest.port" = cfg.ingest.port;
             "ingest.data.dir" = cfg.stateDir;
             "ingest.max.body.bytes" = cfg.ingest.maxBodyBytes;
+            "clickhouse.url" = cfg.ingest.clickhouseUrl;
+            "clickhouse.database" = cfg.ingest.clickhouseDatabase;
+            "clickhouse.table" = cfg.ingest.clickhouseTable;
+            "clickhouse.user" = cfg.ingest.clickhouseUser;
+            "chainhub.url" = cfg.ingest.chainhubUrl;
+            "coordinator.url" = cfg.ingest.coordinatorUrl;
           };
           execStartPre =
-            if cfg.ingest.authTokenFile == null then null
-            else pkgs.writeShellScript "bean-sentry-ingest-pre" ''
-              umask 077
-              printf 'ingest.auth.token=%s\n' "$(cat ${cfg.ingest.authTokenFile})" \
-                > ${cfg.stateDir}/sentry-ingest.properties
-            '';
+            if cfg.ingest.authTokenFile == null
+              && cfg.ingest.clickhousePasswordFile == null
+              && cfg.ingest.chainhubTokenFile == null then null
+            else
+              pkgs.writeShellScript "bean-sentry-ingest-pre" ''
+                umask 077
+                tmp="${cfg.stateDir}/sentry-ingest.properties.tmp"
+                : > "$tmp"
+                ${lib.optionalString (cfg.ingest.authTokenFile != null) ''
+                  printf 'ingest.auth.token=%s\n' "$(cat ${cfg.ingest.authTokenFile})" >> "$tmp"
+                ''}
+                ${lib.optionalString (cfg.ingest.clickhousePasswordFile != null) ''
+                  printf 'clickhouse.password=%s\n' "$(cat ${cfg.ingest.clickhousePasswordFile})" >> "$tmp"
+                ''}
+                ${lib.optionalString (cfg.ingest.chainhubTokenFile != null) ''
+                  printf 'chainhub.token=%s\n' "$(cat ${cfg.ingest.chainhubTokenFile})" >> "$tmp"
+                ''}
+                mv "$tmp" ${cfg.stateDir}/sentry-ingest.properties
+              '';
         };
       })
 
@@ -315,9 +377,11 @@ in
         assertion = cfg.jrePackage == null || lib.versionAtLeast (cfg.jrePackage.version or "0") "25";
         message = "services.bean-sentry.jrePackage, if set, must be a JDK >= 25 (the apps are Java-25 bytecode).";
       }
-    ] ++ lib.mapAttrsToList (name: a: {
-      assertion = a.magic != null || builtins.elem a.network [ "preview" "preprod" "mainnet" ];
-      message = "services.bean-sentry.agents.${name}: network '${a.network}' is not well-known — set its magic.";
-    }) cfg.agents;
+    ] ++ lib.mapAttrsToList
+      (name: a: {
+        assertion = a.magic != null || builtins.elem a.network [ "preview" "preprod" "mainnet" ];
+        message = "services.bean-sentry.agents.${name}: network '${a.network}' is not well-known — set its magic.";
+      })
+      cfg.agents;
   };
 }

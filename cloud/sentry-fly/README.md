@@ -1,11 +1,15 @@
 # bean-sentry on fly.io
 
-Deploy ONE edge agent to fly.io to trial it live — and validate whether the **smallest** VM
-(`shared-cpu-1x` / **256 MB**) is enough before paying ~2× for 512 MB.
+Deploy edge capture agents to fly.io and validate the public inbound mempool path.
 
-The agent is **outbound-only** (dials Cardano peers + the coordinator; no inbound), so there are no
-`[[services]]` and no public IP. `flyctl` comes from nix (`make sentry-fly-*`); `fly deploy` builds
-the `Dockerfile` on fly's remote builder, so **no local docker** is needed.
+The current `fly.toml` is **inbound-capable**: it exposes raw TCP ports for preview `3001`, preprod
+`3002`, and mainnet `3000`, advertises the Fly IPs, and uses the `global-dedup` profile so captured
+transaction bodies are uploaded through the coordinator. The reliable mempool feed is still a
+controlled `cardano-node` that dials one of those ports via `localRoots`; organic PeerSharing inbound
+dials are a bonus, not the production proof path.
+
+`flyctl` comes from nix (`make sentry-fly-*`); `fly deploy` builds the `Dockerfile` on fly's remote
+builder, so **no local docker** is needed.
 
 ## Prereqs
 - The **coordinator** deployed (its URL + `AUTH_TOKEN`) — see `../coordinator-cf`.
@@ -34,9 +38,9 @@ fly deploy --image ghcr.io/<owner>/bean-sentry:<ver>
 ```
 (Make the GHCR `bean-sentry` package public, or give fly a GHCR pull token, so fly can pull it.)
 
-## Validate the 256 MB question
+## Validate runtime health
 ```bash
-make sentry-fly-logs   # expect "🛰  bean-sentry up", handshake_complete, captures — and NO restarts
+make sentry-fly-logs   # expect "🛰  bean-sentry up", handshake_complete, in=<peers>, captures — and NO restarts
 make sentry-fly-mem    # peak bytes the cgroup has used; ÷ 1048576 = MB. <~230 MB & stable ⇒ 256 is enough
 ```
 - The JVM is tuned for 256 MB in `entrypoint.sh` (SerialGC, `-Xmx96m`, capped metaspace/code-cache,
@@ -45,13 +49,14 @@ make sentry-fly-mem    # peak bytes the cgroup has used; ÷ 1048576 = MB. <~230 
 - **If it OOMs** (logs show a restart / `ExitOnOutOfMemoryError`, or `memory.peak` pins at ~256 MB):
   bump `memory = "512mb"` in `fly.toml` and `make sentry-fly-deploy` again. (Try `-Xmx64m` first if
   you want to squeeze 256 a bit harder.)
-- Events spool locally for this trial (no `SENTRY_COLLECTOR_URL`); inspect with
+- Events upload to the configured collector when `SENTRY_COLLECTOR_URL` and
+  `SENTRY_COLLECTOR_TOKEN` are set; otherwise inspect local spool files with
   `fly ssh console -C "head /data/out/events.jsonl"`. Bodies go to R2 via the coordinator — watch the
-  bucket fill under `raw/preview/…`.
+  bucket fill under `raw/<network>/…`.
 
 ## After it's proven
-- Add the **ingest**: set `SENTRY_COLLECTOR_URL` (+ a secret `SENTRY_COLLECTOR_TOKEN`) so events flow
-  to the central pipeline → ClickHouse.
+- Verify the **ingest** has ClickHouse, Chain Hub, coordinator, and tokens configured so events flow
+  to ClickHouse and pending-order overlays reach `/v1/stream`.
 - Fan out: `make sentry-fly-scale` (one sentry per region; the bloom dedups bodies across them —
   capture-once). fly compute is uniformly priced across regions, so spread for ASN/geographic
   diversity, not cost.
@@ -70,12 +75,9 @@ make sentry-fly-mem    # peak bytes the cgroup has used; ÷ 1048576 = MB. <~230 
   ```
   The heartbeat then reports per network: `net[preview:1/10 preprod:2/10 mainnet:3/10]`.
 - **Capture the mempool** (see
-  [`lode/plan/bean-sentry-componentize.md`](../../lode/plan/bean-sentry-componentize.md)): N2N
-  tx-submission is directional — the **dialer pushes** its mempool, the **acceptor receives** — so an
-  outbound-only sentry gets blocks but **no transactions**. To capture the mempool the sentry must
-  **accept inbound**: allocate IPs (`fly ips allocate-v6` free; `fly ips allocate-v4` $2/mo), add a
-  raw-TCP `[[services]]` per inbound port, and set `SENTRY_<NET>_INBOUND_PORT` + `SENTRY_ADVERTISE_V4`
-  /`SENTRY_ADVERTISE_V6` (advertised over PeerSharing so peers discover + dial us). The heartbeat then
-  shows `in=<inbound peers>` per network. Getting peers to dial in is best-effort (PeerSharing
-  trickle); the reliable feed is a cardano-node you control pointed at us via `localRoots`, or
-  registering as a pool relay.
+  [`lode/runbooks/sentry-mempool-feed.md`](../../lode/runbooks/sentry-mempool-feed.md)): N2N
+  tx-submission is directional — the **dialer pushes** its mempool and the **acceptor receives**. For
+  deterministic mainnet proof, configure a controlled mainnet `cardano-node` with a `localRoots`
+  access point of Fly IPv4 `137.66.56.242`, port `3000`, `advertise: false`, `trustable: true`, and
+  `valency: 1`. The heartbeat should then show `in=1+`, `tx_id_seen`, `tx_body_seen`, and body upload
+  counters increasing.

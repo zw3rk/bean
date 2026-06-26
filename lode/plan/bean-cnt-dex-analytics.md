@@ -87,6 +87,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   sentry inbound port via `localRoots` as described in
   [sentry-mempool-feed.md](../runbooks/sentry-mempool-feed.md), or by registering the sentry as a
   normal relay peer.
+- [x] Update `cloud/sentry-fly/README.md` so it no longer describes the current Fly agent as
+  outbound-only; it must document the live inbound ports, controlled-node `localRoots` path, and
+  `global-dedup` body upload expectation.
+- [x] Wire production `bean-sentry-ingest` NixOS options for ClickHouse, Chain Hub, coordinator URL,
+  and secret token/password files so pending-order pushing is not dependent on ad-hoc properties
+  overrides.
+- [ ] Capture a dated deterministic mempool evidence package under `lode/reports/`: controlled-node
+  topology, Fly inbound logs, redacted ingest config, ingest journal, ClickHouse `tx_id_seen` and
+  `tx_body_seen` counts, raw-object keys, coordinator body fetch proof, public mempool JSON, stream
+  output, pending/filled order events, and reconcile proof.
 - [x] Capture public evidence that the known-mempool observatory panel has fresh `last_seen`
   timestamps and correct body-availability status after the inbound mempool feed is live.
 - [x] Verify the known-mempool panel body column against live rows: `have_body`, `size_bytes`,
@@ -97,6 +107,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   relative-age/body-availability rendering.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
+- [ ] Add a positive `PendingDexOrderPushSink` regression fixture with a real encoded Minswap V1
+  transaction body fetched from the coordinator mock, proving a posted `pending_order` event with
+  decoded `intent`.
+- [ ] Update the public stream client to handle `pending_order` frames from Chain Hub so the proof can
+  be visible in the UI, not only in raw WebSocket/SSE capture.
 - [x] Add local decoded intent plumbing for pending-order overlay events: `DexDef.decodeOrderIntent`,
   optional `PendingDexOrder.intent`, additive `intent` JSON in the pending/filled stream event,
   Cloudflare Worker schema validation for that optional intent, Minswap V1 `SwapExactIn`/`SwapExactOut`
@@ -229,6 +244,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 deterministic mempool config/runbook prep:
+  `cloud/sentry-fly/README.md` now documents the inbound-capable Fly deployment, mainnet port `3000`,
+  controlled-node `localRoots` proof path, and `global-dedup` body upload expectation.
+  `nix/bean-sentry-module.nix` now exposes production ingest options for ClickHouse, Chain Hub,
+  coordinator URL, and secret password/token files, with secrets rendered into the runtime properties
+  file instead of JVM args. `nix flake check --accept-flake-config --no-build --impure` passed.
 - [x] 2026-06-27 public DEX/CNT label regression re-audit and guard:
   `nix develop -c bash scripts/test/cip26-public-evidence-test.sh` passed after adding
   `scripts/cip26-public-evidence.sh` and wiring it into `scripts/cip26-cnt-reload.sh` as the
