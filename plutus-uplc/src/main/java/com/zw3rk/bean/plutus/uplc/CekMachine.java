@@ -738,17 +738,20 @@ public final class CekMachine {
         if (args.size() != 6) throw new CekException("chooseData expects 6 args");
         var data = forceToConst(args.get(0), costModel, reentryDepth);
         if (data instanceof UplcAst.Const.DataValue dv) {
-          int mt = (dv.cbor().length > 0) ? (dv.cbor()[0] & 0xFF) >> 5 : -1;
-          if ((dv.cbor().length > 0
-              && ((dv.cbor()[0] & 0xFF) == 0xD8 || (dv.cbor()[0] & 0xFF) == 0xD9 || mt == 6)))
-            return args.get(1); // Constr
-          if (mt == 5) return args.get(2); // Map
-          if (mt == 4) return args.get(3); // List
-          if (mt == 0 || mt == 1) return args.get(4); // Integer
-          if (mt == 2) return args.get(5); // ByteString
-          return args.get(1); // default
+          // Classify by the *Plutus* Data shape, not the raw CBOR major type. The earlier inline
+          // classifier routed ALL major-type-6 values (including bignums 0xC2/0xC3 = CBOR tag 2/3)
+          // to the Constr branch — but a bignum is a Plutus Integer, so `unConstrData` on it failed
+          // "not a constructor (tag 2)". `Builtins.classifyData` reads the CBOR tag and maps tag
+          // 2/3
+          // → integer, the Constr tags (121-127 / 1280-1400 / 102) → constr. Its return value IS
+          // the
+          // branch index: 1=Constr, 2=Map, 3=List, 4=Integer, 5=ByteString — so the args layout
+          // [data, fConstr, fMap, fList, fInteger, fByteString] = args[0..5] maps directly (this is
+          // exactly how the shadowed Builtins.chooseData routes). See
+          // lode/research/plutus/choosedata-bignum-misclassify.md.
+          return args.get(Builtins.classifyData(dv.cbor()));
         }
-        return args.get(1); // fallback
+        return args.get(1); // fallback (non-Data first arg — should not happen for chooseData)
       }
       default -> {
         // not special — fall through to the generic const-argument path below
