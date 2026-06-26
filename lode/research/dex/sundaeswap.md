@@ -16,6 +16,9 @@ Update 2026-06-27: `bean-index` now has an unregistered active
 directional fee model, order/trade decoder, DEX export/backfill, and public coverage work are
 finished. Focused regression tests live in
 [`SundaeSwapV3PoolDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3PoolDecoderTest.java).
+`DexDef` now also has an address-aware `decodePool` overload; `Pools.latestPerPool`
+passes the output address, and Sundae V3 rejects spoofed pool values unless the payment
+credential matches the pool script.
 
 ## Confirmed identifiers
 
@@ -105,6 +108,8 @@ The active decoder work should fix that comment when the fixture is promoted int
   `protocol_fees`, and reject malformed or no-inline pool datums. Current tests also reject wrong
   policy, missing pool NFT, wrong CIP-67 label, extra traded assets, `protocol_fees > coin`,
   datum pool-id mismatch, and unequal bid/ask fees while the symmetric fee model remains in place.
+- [x] Thread output addresses through the pool decode seam and enforce the Sundae pool payment
+  credential when block folding calls the decoder.
 - Extend the fee model for directional bid/ask fees.
 - [x] Implement `isOrderAddress()` by matching payment credential `fa6a58...f3077`.
 - Decode order datums for Swap, Deposit, Withdrawal, Donation, Record, and Strategy where

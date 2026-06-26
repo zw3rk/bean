@@ -85,7 +85,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Capture SundaeSwap V3 golden vectors before implementation: at least one ADA/token pool, one
   token/token pool if supported, one real scoop tx old/new pool pair, non-swap pool spends, order UTxO
   datum samples, and an external oracle row for differential checking.
-- [ ] Decide whether active `DexDef.decodePool`/`Pools.latestPerPool` must receive the full output and
+- [x] Decide whether active `DexDef.decodePool`/`Pools.latestPerPool` must receive the full output and
   address so Sundae pool-state decoding can enforce the pool payment credential, or document why
   pool-NFT-only identification is sufficient for production.
 - [ ] Decide the production SundaeSwap V3 fee representation: either extend the model for directional
@@ -169,6 +169,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] 2026-06-27 bean-index regression:
   `nix develop -c gradle :bean-index:test` passed after adding the unregistered Sundae V3 pool-state
   decoder.
+- [x] 2026-06-27 address-aware pool decode seam:
+  `DexDef` gained an address-aware `decodePool` overload, `Pools.latestPerPool` passes output
+  addresses, and Sundae V3 rejects value-matching pools whose payment credential is not the pool
+  script. `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
+  'com.zw3rk.bean.index.dex.*'` and `nix develop -c gradle :bean-index:test` passed.
 
 ## CIP-26 production export runbook
 

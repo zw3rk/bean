@@ -51,7 +51,14 @@ final class SundaeSwapV3PoolDecoderTest {
   @Test
   void liveAdaChairmanMeowPoolDecodesValueReservesAndProtocolFees() {
     PoolState p =
-        DEF.decodePool(liveValue(), 738_123_299L, LIVE_DATUM, 190_352_204L, 13_598_080L, "tx")
+        DEF.decodePool(
+                liveValue(),
+                738_123_299L,
+                LIVE_DATUM,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                190_352_204L,
+                13_598_080L,
+                "tx")
             .orElseThrow();
 
     assertEquals(Dex.SUNDAESWAP_V3, p.dex());
@@ -79,7 +86,9 @@ final class SundaeSwapV3PoolDecoderTest {
                 second,
                 BigInteger.valueOf(222)));
 
-    PoolState p = DEF.decodePool(value, 9_999_999L, datum, 1, 1, "tx").orElseThrow();
+    PoolState p =
+        DEF.decodePool(value, 9_999_999L, datum, scriptAddress(SundaeSwapV3.POOL_POLICY), 1, 1, "tx")
+            .orElseThrow();
 
     assertFalse(p.isAdaA());
     assertFalse(p.isAdaB());
@@ -109,6 +118,27 @@ final class SundaeSwapV3PoolDecoderTest {
   }
 
   @Test
+  void outputAddressMustMatchPoolPaymentCredentialWhenProvided() {
+    byte[] wrongCredential = SundaeSwapV3.POOL_POLICY.clone();
+    wrongCredential[0] ^= 1;
+
+    assertTrue(
+        DEF.decodePool(
+                liveValue(),
+                738_123_299L,
+                LIVE_DATUM,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isPresent());
+    assertTrue(
+        DEF.decodePool(
+                liveValue(), 738_123_299L, LIVE_DATUM, scriptAddress(wrongCredential), 1, 1, "tx")
+            .isEmpty());
+  }
+
+  @Test
   void poolIdRequiresPoolPolicyAndLabel222PoolNft() {
     AssetId wrongPolicy = asset("04040404040404040404040404040404040404040404040404040404", POOL_NFT.assetName());
     AssetId referenceLabel =
@@ -122,8 +152,26 @@ final class SundaeSwapV3PoolDecoderTest {
   void missingPoolNftOrInlineDatumDecodesToEmpty() {
     MultiAsset missingNft = new MultiAsset(Map.of(CHAIRMAN_MEOW, BigInteger.valueOf(14_597_756L)));
 
-    assertTrue(DEF.decodePool(missingNft, 738_123_299L, LIVE_DATUM, 1, 1, "tx").isEmpty());
-    assertTrue(DEF.decodePool(liveValue(), 738_123_299L, null, 1, 1, "tx").isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                missingNft,
+                738_123_299L,
+                LIVE_DATUM,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                liveValue(),
+                738_123_299L,
+                null,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isEmpty());
   }
 
   @Test
@@ -138,8 +186,26 @@ final class SundaeSwapV3PoolDecoderTest {
                 CHAIRMAN_MEOW,
                 BigInteger.valueOf(14_597_756L)));
 
-    assertTrue(DEF.decodePool(liveValue(), 738_123_299L, new byte[] {0x01, 0x02}, 1, 1, "tx").isEmpty());
-    assertTrue(DEF.decodePool(mismatchedPool, 738_123_299L, LIVE_DATUM, 1, 1, "tx").isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                liveValue(),
+                738_123_299L,
+                new byte[] {0x01, 0x02},
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                mismatchedPool,
+                738_123_299L,
+                LIVE_DATUM,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isEmpty());
   }
 
   @Test
@@ -156,8 +222,26 @@ final class SundaeSwapV3PoolDecoderTest {
     byte[] tooMuchProtocolFee =
         datum(POOL_ID, Optional.empty(), Optional.of(CHAIRMAN_MEOW), 30, 30, 1_000_000_000L);
 
-    assertTrue(DEF.decodePool(extra, 738_123_299L, LIVE_DATUM, 1, 1, "tx").isEmpty());
-    assertTrue(DEF.decodePool(liveValue(), 738_123_299L, tooMuchProtocolFee, 1, 1, "tx").isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                extra,
+                738_123_299L,
+                LIVE_DATUM,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                liveValue(),
+                738_123_299L,
+                tooMuchProtocolFee,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isEmpty());
   }
 
   @Test
@@ -165,7 +249,16 @@ final class SundaeSwapV3PoolDecoderTest {
     byte[] directionalFee =
         datum(POOL_ID, Optional.empty(), Optional.of(CHAIRMAN_MEOW), 30, 31, 177_896_000L);
 
-    assertTrue(DEF.decodePool(liveValue(), 738_123_299L, directionalFee, 1, 1, "tx").isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                liveValue(),
+                738_123_299L,
+                directionalFee,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
+            .isEmpty());
   }
 
   private static MultiAsset liveValue() {
@@ -221,5 +314,13 @@ final class SundaeSwapV3PoolDecoderTest {
     byte[] out = Arrays.copyOf(label, label.length + poolId.length);
     System.arraycopy(poolId, 0, out, label.length, poolId.length);
     return out;
+  }
+
+  private static byte[] scriptAddress(byte[] paymentCredential) {
+    byte[] address = new byte[57];
+    address[0] = 0x31;
+    System.arraycopy(paymentCredential, 0, address, 1, paymentCredential.length);
+    Arrays.fill(address, 29, address.length, (byte) 0x07);
+    return address;
   }
 }

@@ -38,6 +38,7 @@ public final class SundaeSwapV3 implements DexDef {
 
   static final byte[] POOL_POLICY =
       HexFormat.of().parseHex("e0302560ced2fdcbfcb2602697df970cd0d6a38f94b32703f51c312b");
+  static final String POOL_CRED_HEX = HexFormat.of().formatHex(POOL_POLICY);
   static final byte[] POOL_NFT_LABEL = HexFormat.of().parseHex("000de140"); // CIP-67 label 222
   static final int POOL_ID_BYTES = 28;
   static final int POOL_NFT_NAME_BYTES = POOL_NFT_LABEL.length + POOL_ID_BYTES;
@@ -130,6 +131,26 @@ public final class SundaeSwapV3 implements DexDef {
             slot,
             blockNo,
             txId));
+  }
+
+  @Override
+  public Optional<PoolState> decodePool(
+      MultiAsset value,
+      long coin,
+      byte[] inlineDatum,
+      byte[] address,
+      long slot,
+      long blockNo,
+      String txId) {
+    if (!isPoolAddress(address)) {
+      return Optional.empty();
+    }
+    return decodePool(value, coin, inlineDatum, slot, blockNo, txId);
+  }
+
+  private static boolean isPoolAddress(byte[] address) {
+    return address != null
+        && CardanoAddress.paymentCredentialHex(address).map(POOL_CRED_HEX::equals).orElse(false);
   }
 
   private static Optional<BigInteger> reserve(

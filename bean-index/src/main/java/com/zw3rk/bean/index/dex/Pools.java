@@ -48,7 +48,8 @@ public final class Pools {
         byte[] inline = o.datum() == null ? null : o.datum().inline();
         registry
             .poolDexOf(value)
-            .flatMap(d -> d.decodePool(value, o.value().coin(), inline, slot, blockNo, txId))
+            .flatMap(
+                d -> d.decodePool(value, o.value().coin(), inline, o.address(), slot, blockNo, txId))
             .ifPresent(ps -> out.put(ps.key(), ps));
       }
     }

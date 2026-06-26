@@ -118,11 +118,32 @@ public interface DexDef {
             txId));
   }
 
+  /**
+   * Decode a pool with the output address available. Most DEXs identify pools by identity asset
+   * only, but some protocols also need the payment credential to reject spoofed value-only matches.
+   */
+  default Optional<PoolState> decodePool(
+      MultiAsset value,
+      long coin,
+      byte[] inlineDatum,
+      byte[] address,
+      long slot,
+      long blockNo,
+      String txId) {
+    return decodePool(value, coin, inlineDatum, slot, blockNo, txId);
+  }
+
   /** Convenience: decode a pool from an index {@link Match}. */
   default Optional<PoolState> decodePool(Match poolUtxo, long slot, long blockNo) {
     byte[] inline =
         poolUtxo.datum().kind() == Match.DatumRef.Kind.INLINE ? poolUtxo.datum().inline() : null;
     return decodePool(
-        poolUtxo.assets(), poolUtxo.coin(), inline, slot, blockNo, poolUtxo.ref().txIdHex());
+        poolUtxo.assets(),
+        poolUtxo.coin(),
+        inline,
+        poolUtxo.address(),
+        slot,
+        blockNo,
+        poolUtxo.ref().txIdHex());
   }
 }
