@@ -1319,8 +1319,11 @@ public final class Builtins {
   }
 
   public static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {
-    long t = tag.longValue();
-    if (t < 0) {
+    // The Constr index is an arbitrary-precision Integer; dispatch on the BigInteger directly so a
+    // large index (e.g. 2^64-1) reaches the general (tag-102) branch instead of overflowing a
+    // signed Java long (2^64-1 -> -1, which wrongly tripped the "negative tag" guard and broke the
+    // round trip of node-produced data). See Regression_unconstrdata_word64_tag.
+    if (tag.signum() < 0) {
       throw new IllegalArgumentException("constrData: negative tag not allowed");
     }
 
@@ -1330,19 +1333,21 @@ public final class Builtins {
       argsCborLen += ((UplcAst.Const.DataValue) arg).cbor().length;
     }
 
-    if (t < 7) {
-      // Compact: tag 121+t, then array of args
+    if (tag.compareTo(SEVEN) < 0) {
+      // Compact: tag 121+t, then array of args. t < 7, so the int cast is safe.
+      int t = tag.intValueExact();
       int arrayHeaderSize = headerSize(args.elements().size());
       byte[] cbor = new byte[2 + arrayHeaderSize + argsCborLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD8; // CBOR tag (1-byte argument)
-      cbor[pos++] = (byte) (121 + (int) t); // tag 121+n
+      cbor[pos++] = (byte) (121 + t); // tag 121+n
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size()); // array
       copyDataCbor(cbor, pos, args);
       return cbor;
-    } else if (t < 128) {
-      // Alternative: tag 1280+(t-7) as 2-byte tag (0xD9)
-      int cborTag = 1280 + (int) (t - 7);
+    } else if (tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
+      // Alternative: tag 1280+(t-7) as 2-byte tag (0xD9). 7 <= t < 128, so the int cast is safe.
+      int t = tag.intValueExact();
+      int cborTag = 1280 + (t - 7);
       int arrayHeaderSize = headerSize(args.elements().size());
       byte[] cbor = new byte[3 + arrayHeaderSize + argsCborLen];
       int pos = 0;
@@ -1602,16 +1607,21 @@ public final class Builtins {
       throw new IllegalArgumentException("unConstrData: invalid tag encoding");
     }
 
-    long constructorTag;
+    // The Plutus Data Constr index is an arbitrary-precision Integer (the node keeps it unbounded),
+    // so it must stay a BigInteger end-to-end. The general (tag-102) form can carry an index up to
+    // (and past) maxBound Word64 = 2^64-1; routing it through a signed Java long truncated 2^64-1
+    // to -1, so a validator that re-serialised such a Constr (then hashed/equalsData'd it) diverged
+    // from the node and hit `error`. See Regression_unconstrdata_word64_tag.
+    BigInteger constructorTag;
     int argsStart;
 
     if (tag >= 121 && tag <= 127) {
       // Compact constructor 0-6
-      constructorTag = tag - 121;
+      constructorTag = BigInteger.valueOf(tag - 121);
       argsStart = pos;
     } else if (tag >= 1280 && tag <= 1400) {
       // Alternative constructor 7-127
-      constructorTag = tag - 1280 + 7;
+      constructorTag = BigInteger.valueOf(tag - 1280 + 7);
       argsStart = pos;
     } else if (tag == 102) {
       // General constructor: array of [tag, args]
@@ -1625,10 +1635,9 @@ public final class Builtins {
             "unConstrData: general constructor must have array of 2");
       }
 
-      // Decode constructor tag
+      // Decode constructor tag — keep the full BigInteger (no long truncation).
       int[] posRef = new int[] {pos};
-      BigInteger ct = decodeCborInteger(cbor, posRef);
-      constructorTag = ct.longValue();
+      constructorTag = decodeCborInteger(cbor, posRef);
       argsStart = posRef[0];
     } else {
       throw new IllegalArgumentException("unConstrData: not a constructor (tag " + tag + ")");
@@ -1638,8 +1647,7 @@ public final class Builtins {
     List<UplcAst.Const> args = decodeCborArrayElements(cbor, argsStart);
 
     return new UplcAst.Const.ProtoPair(
-        new UplcAst.Const.IntegerValue(BigInteger.valueOf(constructorTag)),
-        new UplcAst.Const.ProtoList(args));
+        new UplcAst.Const.IntegerValue(constructorTag), new UplcAst.Const.ProtoList(args));
   }
 
   static UplcAst.Const.ProtoList decodeCborMap(byte[] cbor) {
