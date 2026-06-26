@@ -174,6 +174,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/bench-compare-test.sh
 	$(NIX) bash scripts/test/perf-diff-test.sh
 	$(NIX) bash scripts/test/dex-pool-differential-test.sh
+	$(NIX) bash scripts/test/cip26-registry-refresh-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
 
 format: ## 🎨 Auto-format Java (google-java-format) + nix

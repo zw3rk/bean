@@ -70,6 +70,23 @@ Folds every **Conway** block from the start of the Conway era, with real provena
 
 ## Run
 
+### Production CIP-26 mirror
+
+Production CNT exports must use a local Cardano Token Registry mirror. The exporter is fail-closed:
+if `--cip26-dir` is omitted, `cnt_asset` rows are still written, but registry-backed `ticker` and
+`name` are empty and `decimals` falls back to `0`; treat that as degraded output, not a production
+CNT export.
+
+```sh
+REGISTRY_MIRROR=/srv/bean-index/cip26-registry
+scripts/cip26-registry-refresh.sh "$REGISTRY_MIRROR"
+CIP26_MAPPINGS_DIR="$REGISTRY_MIRROR/mappings"
+cat "$REGISTRY_MIRROR/source.properties"
+```
+
+Record `source.properties` next to the export artifact path in the operator lode note before loading
+ClickHouse rows.
+
 ```sh
 # Snapshot bootstrap, then live-follow a relay (recommended):
 nix develop -c gradle :bean-index:indexServe \
@@ -81,17 +98,25 @@ nix develop -c gradle :bean-index:indexServe \
 
 # Offline settled-chain CNT/DEX export (multi-era replay, writes ClickHouse JSONEachRow files):
 nix develop -c gradle :bean-index:cntDexExport \
-  -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --out-dir=sentry-cnt-dex"
+  -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --cip26-dir=${CIP26_MAPPINGS_DIR} --out-dir=sentry-cnt-dex"
 
 # Mainnet export using an already-built off-heap index for the final CNT snapshot:
 nix develop -c gradle :bean-index:cntDexExport \
-  -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out-dir=sentry-cnt-dex"
+  -PcntDexExportArgs="--network=mainnet --immutabledb=/path/to/db/immutable --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --cip26-dir=${CIP26_MAPPINGS_DIR} --out-dir=sentry-cnt-dex"
+
+# Mainnet CNT-only refresh after DEX rows are already loaded:
+nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --cip26-dir=${CIP26_MAPPINGS_DIR} --out-dir=sentry-cnt-mainnet"
 ```
 
 Key flags (`BeanIndexMain`): `--snapshot=<dir>`, `--network=preview|preprod|mainnet`,
 `--immutabledb=<dir>`, `--relay-host`/`--relay-port`/`--relay-magic`, `--n2c-socket` (proxy tx
 submit), the surface ports (`--kupo-port`, `--ogmios-port`, `--ogmios-ws-port`, `--utxorpc-port`,
 `--rich-port`; `0` = ephemeral).
+
+Export flags (`CntDexExportMain`): `--network=<net>`, `--immutabledb=<dir>`, `--out-dir=<dir>`,
+`--off-heap-index=<dir>`, `--cnt-only`, `--cnt-work-dir=<dir>`, and
+`--cip26-dir=<mappings-dir>` for production CNT metadata enrichment.
 
 ## Validation & references
 

@@ -28,20 +28,24 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   on-chain asset-name bytes. Verified live: `PAW/CHICOIN`, `SNEK/ADA`, and top CNT `HOSKY`.
 - [ ] Choose and provision the production CIP-26 source on Box B: a stable local mirror of
   `cardano-foundation/cardano-token-registry/mappings`, with path and source commit recorded in lode.
-- [ ] Add an operator refresh command/script for that CIP-26 mirror so registry updates are reproducible
-  and not an ad-hoc `git clone` step.
-- [ ] Update `bean-index` README/runbook export commands to include `--cip26-dir=<mappings-dir>` for
+- [x] Add an operator refresh command/script for that CIP-26 mirror so registry updates are reproducible
+  and not an ad-hoc `git clone` step: `scripts/cip26-registry-refresh.sh`.
+- [x] Update `bean-index` README/runbook export commands to include `--cip26-dir=<mappings-dir>` for
   production CNT exports.
-- [ ] Add an exporter warning when CNT rows are emitted without `--cip26-dir`, because empty
+- [x] Add an exporter warning when CNT rows are emitted without `--cip26-dir`, because empty
   `ticker`/`name`/`decimals` is degraded output, not a fully enriched export.
-- [ ] Run a small CIP-26 sample export locally and assert registered assets populate `ticker`, `name`, and
-  `decimals` while unregistered assets still fall back cleanly.
+- [x] Run a small CIP-26 sample export locally and assert registered assets populate `ticker`, `name`, and
+  `decimals` while unregistered assets still fall back cleanly (`CntDexExportMainTest`).
 - [ ] Rerun mainnet CNT-only export with `--cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx`
   and `--cip26-dir=<mappings-dir>`.
 - [ ] Reload/replace ClickHouse `sentry.cnt_asset` from the CIP-26-enriched export without duplicating old
   rows or regressing holder/supply counts.
 - [ ] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty
   `ticker`/`name`/`decimals` for registered assets, with decoded asset-name fallback still present.
+- [ ] Capture public evidence that the known-mempool observatory panel has fresh `last_seen`
+  timestamps and correct body-availability status after the inbound mempool feed is live.
+- [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
+  least one decoded pending Minswap order and one consumed-output reconciliation.
 - [ ] Research SundaeSwap pool/order identifiers and datum shapes; capture real on-chain golden vectors
   before implementation.
 - [ ] Implement and test SundaeSwap decoder(s), add them to `DexRegistry`, then rerun/backfill DEX export
@@ -51,6 +55,46 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Repeat the decoder/golden-vector/export/backfill cycle for GeniusYield.
 - [ ] Repeat the decoder/golden-vector/export/backfill cycle for Splash/Spectrum.
 - [ ] Repeat the decoder/golden-vector/export/backfill cycle for VyFinance.
+
+## CIP-26 production export runbook
+
+Production CNT exports must use a local Cardano Token Registry mirror. The exporter accepts an
+optional `--cip26-dir=<mappings-dir>` and otherwise falls back to an empty registry; without the flag,
+`cnt_asset.ticker` and `cnt_asset.name` are empty and `cnt_asset.decimals` defaults to `0`. That is
+degraded output and must not be loaded as the production CNT view.
+
+Use this Box B path unless the deployment note records a deliberate replacement:
+
+```sh
+REGISTRY_MIRROR=/srv/bean-index/cip26-registry
+CIP26_MAPPINGS_DIR="$REGISTRY_MIRROR/mappings"
+```
+
+Provision or refresh the mirror before every production CNT export:
+
+```sh
+scripts/cip26-registry-refresh.sh "$REGISTRY_MIRROR"
+test -d "$CIP26_MAPPINGS_DIR"
+cat "$REGISTRY_MIRROR/source.properties"
+```
+
+Record `source.properties` and the export `--out-dir` in the production lode note before loading
+`cnt_asset` rows. Those values identify the exact registry input used for `ticker`, `name`, and
+`decimals`.
+
+Canonical mainnet production export:
+
+```sh
+nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --immutabledb=/srv/bean-index/fg/mainnet-fg.db --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --cip26-dir=${CIP26_MAPPINGS_DIR} --out-dir=sentry-cnt-dex"
+```
+
+CNT-only refresh after DEX rows are already loaded:
+
+```sh
+nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --cip26-dir=${CIP26_MAPPINGS_DIR} --out-dir=sentry-cnt-mainnet-$(date -u +%Y%m%dT%H%M%SZ)"
+```
 
 Derive Cardano Native Token (CNT) and DEX analytics — *which* tokens, price, trades,
 volume, liquidity/TVL — from data cardano-bean already captures and folds. This is a
@@ -211,7 +255,9 @@ TokenStats       = { assetId, fingerprint, ticker?, decimals?, name?, supply, ho
 - **T3.2 — Authoritative export → ClickHouse.** Replay Box B's settled ImmutableDb with
   `:bean-index:cntDexExport` → `dex_pool_state`, `dex_swap`, and `cnt_asset` JSONEachRow files.
   For mainnet, pass `--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx` so CNT snapshot rows reuse
-  the existing LSM index while DEX rows stream from `/srv/bean-index/fg/mainnet-fg.db`.
+  the existing LSM index while DEX rows stream from `/srv/bean-index/fg/mainnet-fg.db`; pass
+  `--cip26-dir=/srv/bean-index/cip26-registry/mappings` so production CNT rows carry registry
+  `ticker`, `name`, and `decimals`.
   Load those files on Box A with `config/sentry-clickhouse/load.sh ... sentry-cnt-dex`.
   Reconcile the public cache against bean-index authority; avoid duplicate `dex_swap` loads unless
   the target table/partition has been cleared.

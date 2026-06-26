@@ -54,7 +54,8 @@ public final class CntDexExportMain {
     if (!cntOnly && immutableDb == null) {
       throw new IllegalArgumentException("missing --immutabledb");
     }
-    Cip26Registry cip26 = cip26(opts.get("--cip26-dir"));
+    Path cip26Dir = optionalPath(opts.get("--cip26-dir"));
+    Cip26Registry cip26 = cip26(cip26Dir);
     Path offHeapIndex = optionalPath(opts.get("--off-heap-index"));
 
     try (JsonEachRowSinks.RowSink sink = sink(opts)) {
@@ -92,6 +93,7 @@ public final class CntDexExportMain {
           offHeapIndex == null
               ? writeCntRows(network, memoryIndex, cip26, sink)
               : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, sink, opts);
+      warnMissingCip26(cip26Dir, cntRows);
       System.out.println(
           "[cnt-dex-export] network="
               + network
@@ -100,6 +102,17 @@ public final class CntDexExportMain {
               + " cnt_asset_rows="
               + cntRows);
     }
+  }
+
+  private static void warnMissingCip26(Path cip26Dir, int cntRows) {
+    if (cip26Dir != null || cntRows == 0) {
+      return;
+    }
+    System.err.println(
+        "[cnt-dex-export] WARNING: emitted "
+            + cntRows
+            + " cnt_asset rows without --cip26-dir; CIP-26 registry metadata is unavailable, "
+            + "so ticker/name fields are empty and decimals default to 0 (degraded).");
   }
 
   private static int writeCntRowsFromOffHeap(
@@ -321,12 +334,12 @@ public final class CntDexExportMain {
         opts.getOrDefault("--clickhouse-password", ""));
   }
 
-  private static Cip26Registry cip26(String dir) throws IOException {
+  private static Cip26Registry cip26(Path dir) throws IOException {
     Cip26Registry registry = new Cip26Registry();
     if (dir == null) {
       return registry;
     }
-    try (var files = Files.walk(Path.of(dir))) {
+    try (var files = Files.walk(dir)) {
       for (Path p : files.filter(Files::isRegularFile).toList()) {
         registry.add(Files.readString(p));
       }

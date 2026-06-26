@@ -1,0 +1,145 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.index.cnt.Cip26Registry;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** Focused CNT/DEX exporter coverage for CIP-26 registry metadata behavior. */
+final class CntDexExportMainTest {
+
+  @Test
+  void cip26DirPopulatesCntAssetRows(@TempDir Path dir) throws Exception {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Path indexDir = dir.resolve("index");
+    buildOneAssetIndex(indexDir, bean);
+
+    Path cip26Dir = dir.resolve("cip26");
+    Files.createDirectories(cip26Dir);
+    Files.writeString(cip26Dir.resolve("bean.json"), cip26Mapping(bean), StandardCharsets.UTF_8);
+
+    Path outDir = dir.resolve("out");
+    String err =
+        captureErr(
+            () ->
+                CntDexExportMain.main(
+                    args(indexDir, outDir, dir.resolve("work"), "--cip26-dir=" + cip26Dir)));
+
+    String row = Files.readString(outDir.resolve("cnt_asset.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(row.contains("\"ticker\":\"BEAN\""), row);
+    assertTrue(row.contains("\"decimals\":6"), row);
+    assertTrue(row.contains("\"name\":\"Bean Token\""), row);
+    assertFalse(err.contains("without --cip26-dir"), err);
+  }
+
+  @Test
+  void missingCip26DirWarnsAndLeavesRegistryFieldsEmpty(@TempDir Path dir) throws Exception {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Path indexDir = dir.resolve("index");
+    buildOneAssetIndex(indexDir, bean);
+
+    Path outDir = dir.resolve("out");
+    String err =
+        captureErr(
+            () -> CntDexExportMain.main(args(indexDir, outDir, dir.resolve("work"))));
+
+    String row = Files.readString(outDir.resolve("cnt_asset.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(err.contains("WARNING"), err);
+    assertTrue(err.contains("without --cip26-dir"), err);
+    assertTrue(err.contains("ticker/name fields are empty"), err);
+    assertTrue(err.contains("decimals default to 0"), err);
+    assertTrue(row.contains("\"ticker\":\"\""), row);
+    assertTrue(row.contains("\"decimals\":0"), row);
+    assertTrue(row.contains("\"name\":\"\""), row);
+  }
+
+  private static String[] args(Path indexDir, Path outDir, Path workDir, String... extra) {
+    String[] base =
+        new String[] {
+          "--network=mainnet",
+          "--cnt-only",
+          "--off-heap-index=" + indexDir,
+          "--cnt-work-dir=" + workDir,
+          "--out-dir=" + outDir
+        };
+    String[] args = new String[base.length + extra.length];
+    System.arraycopy(base, 0, args, 0, base.length);
+    System.arraycopy(extra, 0, args, base.length, extra.length);
+    return args;
+  }
+
+  private static void buildOneAssetIndex(Path indexDir, AssetId asset) throws IOException {
+    try (OffHeapIndex index = new OffHeapIndex(indexDir, 4096, 10)) {
+      index.apply(
+          new IngestBlock(
+              Fixtures.point(100, 0xA1),
+              1,
+              List.of(
+                  Fixtures.btx(
+                      Fixtures.txMint(
+                          0x10,
+                          List.of(),
+                          List.of(
+                              Fixtures.assetOut(
+                                  Fixtures.baseAddress(0x01, 0x02),
+                                  2_000_000L,
+                                  Fixtures.oneAsset(asset, 7))),
+                          Fixtures.oneAsset(asset, 7))))));
+      index.compact();
+    }
+  }
+
+  private static String cip26Mapping(AssetId asset) {
+    return "{"
+        + "\"subject\":\"" + Cip26Registry.subjectOf(asset) + "\","
+        + "\"name\":{\"value\":\"Bean Token\",\"sequenceNumber\":0,\"signatures\":[]},"
+        + "\"ticker\":{\"value\":\"BEAN\",\"sequenceNumber\":0,\"signatures\":[]},"
+        + "\"decimals\":{\"value\":6,\"sequenceNumber\":0,\"signatures\":[]}"
+        + "}";
+  }
+
+  private static String captureErr(ThrowingRunnable action) throws Exception {
+    PrintStream previous = System.err;
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (PrintStream capture = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+      System.setErr(capture);
+      try {
+        action.run();
+      } finally {
+        System.setErr(previous);
+      }
+    }
+    return bytes.toString(StandardCharsets.UTF_8);
+  }
+
+  @FunctionalInterface
+  private interface ThrowingRunnable {
+    void run() throws Exception;
+  }
+}

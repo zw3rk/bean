@@ -5,10 +5,12 @@
 #   NETWORK=mainnet config/sentry-clickhouse/cnt-dex-verify.sh [-- extra clickhouse-client args]
 #   NETWORK=mainnet config/sentry-clickhouse/cnt-dex-verify.sh -- --host 10.0.40.1 --port 9000
 #   NETWORK=mainnet CNTDEX=sentry-cnt-dex config/sentry-clickhouse/cnt-dex-verify.sh -- --host 10.0.40.1
+#   NETWORK=mainnet REQUIRE_CIP26_METADATA=1 config/sentry-clickhouse/cnt-dex-verify.sh -- --host 10.0.40.1
 set -euo pipefail
 
 NETWORK="${NETWORK:-mainnet}"
 CNTDEX="${CNTDEX:-}"
+REQUIRE_CIP26_METADATA="${REQUIRE_CIP26_METADATA:-0}"
 [ "${1:-}" = "--" ] && shift || true
 CH=(clickhouse-client "$@")
 
@@ -54,6 +56,24 @@ FORMAT PrettyCompact"
 q "CNT asset freshness for ${NETWORK}" "
 SELECT count() AS assets, max(updated_at) AS newest_update FROM sentry.cnt_asset WHERE network = '${NETWORK}'
 FORMAT PrettyCompact"
+
+q "CNT registry metadata coverage for ${NETWORK}" "
+SELECT count() AS assets_with_registry_metadata
+FROM sentry.cnt_asset FINAL
+WHERE network = '${NETWORK}' AND (ticker != '' OR name != '' OR decimals != 0)
+FORMAT PrettyCompact"
+
+if [ "$REQUIRE_CIP26_METADATA" = "1" ]; then
+  metadata_rows="$("${CH[@]}" --query "
+SELECT count()
+FROM sentry.cnt_asset FINAL
+WHERE network = '${NETWORK}' AND (ticker != '' OR name != '' OR decimals != 0)
+")"
+  if [ "$metadata_rows" = "0" ]; then
+    echo "no CIP-26 metadata rows found for $NETWORK; rerun cntDexExport with --cip26-dir" >&2
+    exit 1
+  fi
+fi
 
 q "duplicate dex_swap rows that would inflate volume" "
 SELECT network, dex, pool_id, tx_id, slot_no, count() AS copies

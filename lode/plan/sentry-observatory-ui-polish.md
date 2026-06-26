@@ -18,6 +18,9 @@ schemas.
 - [x] Keep token quantities amount-first (`7,219,555,968,259 NIGHT`) to match ledger value reading order.
 - [x] Show mempool `last_seen` as a relative age (`18s ago`, `8m ago`, etc.).
 - [x] Make the mempool body column explicit that the panel shows body availability, not raw body contents.
+- [ ] Capture public evidence that the known-mempool panel receives non-empty rows with `last_seen`
+  timestamps and body-availability status; if either is missing, fix the capture/API path before
+  marking the panel complete for mainnet.
 - [x] Add a clearer description for the quarantined UTxO-rule validator panel.
 - [x] Align quarantined validator labels and values consistently.
 - [x] Rewrite the deep-validator summary to distinguish expected lag/window rejects from genuine rejects.
@@ -27,13 +30,21 @@ schemas.
 - [x] Decode printable native-asset names for DEX pairs and CNT rows in the API/UI while preserving raw
   asset IDs. Examples verified live: `PAW/CHICOIN`, `SNEK/ADA`, top CNT `HOSKY`.
 - [ ] Provision a stable CIP-26 token-registry mirror on Box B and record its path/source commit.
-- [ ] Update the CNT/DEX export runbook so production CNT exports pass `--cip26-dir=<mappings-dir>`.
-- [ ] Add/export-test a warning for CNT exports run without `--cip26-dir`.
+- [x] Update the CNT/DEX export runbook so production CNT exports pass `--cip26-dir=<mappings-dir>`
+  and document the degraded no-registry output mode.
+- [x] Add/export-test a warning for CNT exports run without `--cip26-dir`.
 - [ ] Rerun the mainnet CNT-only export with `--cip26-dir`, reload ClickHouse `cnt_asset`, and verify
   registered assets have curated ticker/name/decimals publicly.
 - [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
   Minswap-only until those decoder modules exist. Track per-protocol implementation in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
+- [ ] Integrate this work back to `master` with linear history only: rebase or fast-forward, no merge
+  commit.
+
+Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
+now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`, source-recording requirement,
+and production `cntDexExport` commands. Keep the provisioning, reload, and public-verification todos
+open until those operator steps are actually complete.
 
 ## Verification
 

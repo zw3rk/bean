@@ -772,6 +772,7 @@ grep -F 'todo-finalization.md' "$TMP/final-report.md" >/dev/null
 
 bad_todo="$TMP/bad-todos.md"
 cp "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" "$bad_todo"
+sed -i.bak '/Start the LSM runtime through/s/- \[x\]/- [ ]/' "$bad_todo"
 sed -i.bak 's/count.compared=1/count.compared=0/' "$evidence/comparison/comparison-verdict.properties"
 if TODO_FILE="$bad_todo" OUT_DIR="$evidence" ALLOW_OUTSIDE_LODE_REPORT=1 \
     "$ROOT/scripts/bean-index-preview-smoke.sh" complete-validated-todos >/dev/null 2>&1; then
@@ -784,6 +785,7 @@ mv "$evidence/comparison/comparison-verdict.properties.bak" "$evidence/compariso
 
 missing_report_todo="$TMP/missing-report-todos.md"
 cp "$ROOT/lode/plan/configurable-backend-bean-index-todos.md" "$missing_report_todo"
+sed -i.bak '/Record preview smoke results in/s/- \[x\]/- [ ]/' "$missing_report_todo"
 if TODO_FILE="$missing_report_todo" \
     REPORT_FILE="$TMP/missing-final-report.md" \
     OUT_DIR="$evidence" \
