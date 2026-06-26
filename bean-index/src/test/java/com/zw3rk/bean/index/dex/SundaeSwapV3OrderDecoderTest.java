@@ -24,10 +24,13 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
 /** SundaeSwap V3 order-datum decoding for the unregistered pending-order path. */
@@ -39,6 +42,10 @@ final class SundaeSwapV3OrderDecoderTest {
       HEX.parseHex("865c2402b4b4fa28357c91ce0bd0ef409b49cb7a312be852675cf2d5");
   private static final AssetId CHAIRMAN_MEOW =
       asset("eda69ce0f80d0f2ff78892b07fe648ec5bf5375afc1ed545278cb150", "43686169726d616e4d656f77");
+  private static final SwapOrderFixture REAL_NIGHT_USDM_ORDER =
+      loadSwapOrderFixture("/dex/sundae-v3/orders/swap-night-usdm-11cc.properties");
+  private static final SwapOrderFixture REAL_NIGHT_USDA_ORDER =
+      loadSwapOrderFixture("/dex/sundae-v3/orders/swap-night-usda-d442.properties");
 
   @Test
   void decodesSwapOrderIntentWithSpecificPoolId() {
@@ -70,6 +77,12 @@ final class SundaeSwapV3OrderDecoderTest {
     assertTrue(order.poolId().isEmpty());
     assertEquals(CHAIRMAN_MEOW, order.offer().asset().orElseThrow());
     assertTrue(order.minReceived().isAda());
+  }
+
+  @Test
+  void decodesRealConsumedScoopOrderDatumFixtures() {
+    assertRealSwapOrder(REAL_NIGHT_USDM_ORDER);
+    assertRealSwapOrder(REAL_NIGHT_USDA_ORDER);
   }
 
   @Test
@@ -223,10 +236,72 @@ final class SundaeSwapV3OrderDecoderTest {
     return new AssetId(HEX.parseHex(policyHex), HEX.parseHex(nameHex));
   }
 
+  private static void assertRealSwapOrder(SwapOrderFixture fixture) {
+    SundaeSwapV3.SwapOrder order = DEF.decodeSwapOrder(fixture.inlineDatum()).orElseThrow();
+
+    assertEquals(Optional.of(fixture.poolId()), order.poolId());
+    assertEquals(fixture.offerAsset(), order.offer().asset());
+    assertEquals(fixture.offerAmount(), order.offer().amount());
+    assertEquals(fixture.minimumReceiveAsset(), order.minReceived().asset());
+    assertEquals(fixture.minimumReceiveAmount(), order.minReceived().amount());
+  }
+
+  private static SwapOrderFixture loadSwapOrderFixture(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = SundaeSwapV3OrderDecoderTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return new SwapOrderFixture(
+        required(p, "pool_id"),
+        hex(p, "inline_datum"),
+        assetRef(p, "offer"),
+        bigInt(p, "offer_amount"),
+        assetRef(p, "minimum_receive"),
+        bigInt(p, "minimum_receive_amount"));
+  }
+
+  private static Optional<AssetId> assetRef(Properties p, String prefix) {
+    String policy = p.getProperty(prefix + "_policy", "").trim();
+    String name = p.getProperty(prefix + "_name", "").trim();
+    if (policy.isEmpty() && name.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(asset(policy, name));
+  }
+
+  private static byte[] hex(Properties p, String key) {
+    return HEX.parseHex(required(p, key));
+  }
+
+  private static BigInteger bigInt(Properties p, String key) {
+    return new BigInteger(required(p, key));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
   private static byte[] scriptAddr(byte[] cred) {
     byte[] addr = new byte[29];
     addr[0] = 0x71;
     System.arraycopy(cred, 0, addr, 1, 28);
     return addr;
   }
+
+  private record SwapOrderFixture(
+      String poolId,
+      byte[] inlineDatum,
+      Optional<AssetId> offerAsset,
+      BigInteger offerAmount,
+      Optional<AssetId> minimumReceiveAsset,
+      BigInteger minimumReceiveAmount) {}
 }

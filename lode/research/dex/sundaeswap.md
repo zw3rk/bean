@@ -125,12 +125,24 @@ UTxO/datum/transaction bytes, and optionally the public coordinator block-body r
 the containing block. Cardanoscan is not a no-secret machine source for these fixtures at
 the moment: its API requires credentials and explorer pages are not reliable curl inputs.
 
-Concrete candidates now tracked in the plan:
+Concrete candidates now pinned in durable test resources:
 
-- ADA/token pool UTxO `47dfc0dd87b7cd3cd5e922e14fc2ba4819269c8da3710d51d329d3d456a12dc6#0`.
+- ADA/token pool UTxO `47dfc0dd87b7cd3cd5e922e14fc2ba4819269c8da3710d51d329d3d456a12dc6#0`:
+  [`ada-nikegirl.properties`](../../../bean-index/src/test/resources/dex/sundae-v3/pools/ada-nikegirl.properties).
 - Token/token scoop tx `ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f`
-  with consumed order `11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0`.
-- Second token/token scoop tx `9ecfe3e7514d30d5ec17bbe3714071c59fa1fc381e9ce07dbd19487342e764f0`.
+  with consumed order `11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0`:
+  `night-usdm-before-ecbc.properties`, `night-usdm-after-ecbc.properties`,
+  `swap-night-usdm-11cc.properties`, and `night-usdm-ecbc.properties`.
+- Second token/token scoop tx `9ecfe3e7514d30d5ec17bbe3714071c59fa1fc381e9ce07dbd19487342e764f0`:
+  `night-usda-before-9ecf.properties`, `night-usda-after-9ecf.properties`,
+  `swap-night-usda-d442.properties`, and `night-usda-9ecf.properties`.
+
+Remaining fixture gaps:
+
+- Raw transaction CBOR/redeemer witness files for the scoop candidates before transaction-context
+  trade reconstruction uses them.
+- Real non-swap order/pool spend fixtures: Deposit, Withdrawal, Donation, Record, Strategy, fee
+  withdrawal/update, and stake-address variants.
 - External decoded oracle/comparison row from a primary or approved source.
 
 ## Active decoder work remaining
@@ -156,6 +168,7 @@ Concrete candidates now tracked in the plan:
   fail-closed synthetic positive/negative fixtures.
 - Decode Deposit, Withdrawal, Donation, Record, and Strategy order datums where trade/order
   analytics need them.
+- [x] Add real mainnet `Swap` order datum fixtures to the pure order-intent decoder.
 - Wire decoded order intent into the production pending-order stream after live inbound mempool
   evidence exists and Sundae registration is gated.
 - Add active `dex` golden vectors and negative fixtures before production registration.

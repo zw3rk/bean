@@ -28,6 +28,7 @@ import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -40,6 +41,20 @@ final class SundaeSwapV3PoolDecoderTest {
   private static final SundaeSwapV3 DEF = new SundaeSwapV3();
   private static final LivePoolFixture LIVE =
       loadLivePoolFixture("/dex/sundae-v3/pools/ada-chairman-meow.properties");
+  private static final LivePoolFixture ADA_NIKEGIRL =
+      loadLivePoolFixture("/dex/sundae-v3/pools/ada-nikegirl.properties");
+  private static final LivePoolFixture NIGHT_USDM_BEFORE =
+      loadLivePoolFixture("/dex/sundae-v3/pools/night-usdm-before-ecbc.properties");
+  private static final LivePoolFixture NIGHT_USDM_AFTER =
+      loadLivePoolFixture("/dex/sundae-v3/pools/night-usdm-after-ecbc.properties");
+  private static final LivePoolFixture NIGHT_USDA_BEFORE =
+      loadLivePoolFixture("/dex/sundae-v3/pools/night-usda-before-9ecf.properties");
+  private static final LivePoolFixture NIGHT_USDA_AFTER =
+      loadLivePoolFixture("/dex/sundae-v3/pools/night-usda-after-9ecf.properties");
+  private static final ScoopFixture NIGHT_USDM_SCOOP =
+      loadScoopFixture("/dex/sundae-v3/scoops/night-usdm-ecbc.properties");
+  private static final ScoopFixture NIGHT_USDA_SCOOP =
+      loadScoopFixture("/dex/sundae-v3/scoops/night-usda-9ecf.properties");
   private static final byte[] POOL_ID = LIVE.poolId();
   private static final byte[] LIVE_DATUM = LIVE.inlineDatum();
   private static final AssetId POOL_NFT = LIVE.poolNft();
@@ -48,16 +63,7 @@ final class SundaeSwapV3PoolDecoderTest {
 
   @Test
   void liveAdaChairmanMeowPoolDecodesValueReservesAndProtocolFees() {
-    PoolState p =
-        DEF.decodePool(
-                liveValue(),
-                LIVE.coin(),
-                LIVE_DATUM,
-                scriptAddress(SundaeSwapV3.POOL_POLICY),
-                LIVE.slot(),
-                LIVE.blockNo(),
-                "tx")
-            .orElseThrow();
+    PoolState p = decode(LIVE);
 
     assertEquals(Dex.SUNDAESWAP_V3, p.dex());
     assertEquals(HEX.formatHex(POOL_ID), p.poolId());
@@ -65,13 +71,50 @@ final class SundaeSwapV3PoolDecoderTest {
     assertEquals(LIVE.bidFee(), LIVE.askFee(), "this fixture stays in the symmetric-fee gate");
     assertEquals(
         BigInteger.valueOf(LIVE.coin()).subtract(LIVE.protocolFees()),
-        LIVE.expectedAdaReserve(),
+        LIVE.expectedReserveA(),
         "fixture reserve arithmetic is explicit");
-    assertEquals(LIVE.expectedAdaReserve(), p.reserveA(), "coin minus protocol fees");
+    assertEquals(LIVE.expectedReserveA(), p.reserveA(), "coin minus protocol fees");
     assertEquals(CHAIRMAN_MEOW, p.assetB().orElseThrow());
-    assertEquals(LIVE.expectedTokenReserve(), p.reserveB());
+    assertEquals(LIVE.expectedReserveB(), p.reserveB());
     assertEquals(LIVE.bidFee(), p.feeNumerator(), "live fixture has equal bid/ask fees");
     assertEquals(10_000, p.feeDenominator());
+  }
+
+  @Test
+  void liveAdaNikeGirlPoolDecodesFromDurableFixture() {
+    PoolState p = decode(ADA_NIKEGIRL);
+
+    assertTrue(p.isAdaA(), "datum asset order puts ADA first");
+    assertEquals(ADA_NIKEGIRL.expectedReserveA(), p.reserveA(), "coin minus protocol fees");
+    assertEquals(ADA_NIKEGIRL.assetB().orElseThrow(), p.assetB().orElseThrow());
+    assertEquals(ADA_NIKEGIRL.expectedReserveB(), p.reserveB());
+    assertEquals(30, p.feeNumerator());
+  }
+
+  @Test
+  void liveNightUsdmScoopPoolFixturesDecodeBeforeAndAfter() {
+    PoolState before = decode(NIGHT_USDM_BEFORE);
+    PoolState after = decode(NIGHT_USDM_AFTER);
+
+    assertFalse(before.isAdaA());
+    assertFalse(before.isAdaB());
+    assertEquals(before.assetA(), after.assetA());
+    assertEquals(before.assetB(), after.assetB());
+    assertEquals(NIGHT_USDM_SCOOP.expectedDeltaA(), after.reserveA().subtract(before.reserveA()));
+    assertEquals(NIGHT_USDM_SCOOP.expectedDeltaB(), after.reserveB().subtract(before.reserveB()));
+  }
+
+  @Test
+  void liveNightUsdaScoopPoolFixturesDecodeBeforeAndAfter() {
+    PoolState before = decode(NIGHT_USDA_BEFORE);
+    PoolState after = decode(NIGHT_USDA_AFTER);
+
+    assertFalse(before.isAdaA());
+    assertFalse(before.isAdaB());
+    assertEquals(before.assetA(), after.assetA());
+    assertEquals(before.assetB(), after.assetB());
+    assertEquals(NIGHT_USDA_SCOOP.expectedDeltaA(), after.reserveA().subtract(before.reserveA()));
+    assertEquals(NIGHT_USDA_SCOOP.expectedDeltaB(), after.reserveB().subtract(before.reserveB()));
   }
 
   @Test
@@ -265,7 +308,7 @@ final class SundaeSwapV3PoolDecoderTest {
   }
 
   private static MultiAsset liveValue() {
-    return new MultiAsset(Map.of(POOL_NFT, BigInteger.ONE, CHAIRMAN_MEOW, LIVE.tokenQuantity()));
+    return LIVE.value();
   }
 
   private static byte[] datum(
@@ -337,20 +380,68 @@ final class SundaeSwapV3PoolDecoderTest {
       throw new IllegalStateException("failed to read " + resource, e);
     }
     byte[] poolId = hex(p, "pool_id");
+    Optional<AssetId> assetA = assetRef(p, "asset_a");
+    Optional<AssetId> assetB = assetRef(p, "asset_b");
     return new LivePoolFixture(
         poolId,
         asset(SundaeSwapV3.POOL_POLICY, hex(p, "pool_nft_name")),
-        asset(hex(p, "token_policy"), hex(p, "token_name")),
+        assetA,
+        bigInt(p, "asset_a_quantity"),
+        assetB,
+        bigInt(p, "asset_b_quantity"),
         longValue(p, "coin"),
-        bigInt(p, "token_quantity"),
         hex(p, "inline_datum"),
         longValue(p, "slot"),
         longValue(p, "block_no"),
         intValue(p, "bid_fee"),
         intValue(p, "ask_fee"),
         bigInt(p, "protocol_fees"),
-        bigInt(p, "expected_ada_reserve"),
-        bigInt(p, "expected_token_reserve"));
+        bigInt(p, "expected_reserve_a"),
+        bigInt(p, "expected_reserve_b"));
+  }
+
+  private static PoolState decode(LivePoolFixture fixture) {
+    PoolState p =
+        DEF.decodePool(
+                fixture.value(),
+                fixture.coin(),
+                fixture.inlineDatum(),
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                fixture.slot(),
+                fixture.blockNo(),
+                "tx")
+            .orElseThrow();
+    assertEquals(HEX.formatHex(fixture.poolId()), p.poolId());
+    assertEquals(fixture.assetA(), p.assetA());
+    assertEquals(fixture.expectedReserveA(), p.reserveA());
+    assertEquals(fixture.assetB(), p.assetB());
+    assertEquals(fixture.expectedReserveB(), p.reserveB());
+    assertEquals(fixture.bidFee(), fixture.askFee(), "fixture stays in the symmetric-fee gate");
+    assertEquals(fixture.bidFee(), p.feeNumerator());
+    assertEquals(10_000, p.feeDenominator());
+    return p;
+  }
+
+  private static Optional<AssetId> assetRef(Properties p, String prefix) {
+    String policy = p.getProperty(prefix + "_policy", "").trim();
+    String name = p.getProperty(prefix + "_name", "").trim();
+    if (policy.isEmpty() && name.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(asset(policy, name));
+  }
+
+  private static ScoopFixture loadScoopFixture(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = SundaeSwapV3PoolDecoderTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return new ScoopFixture(bigInt(p, "expected_delta_a"), bigInt(p, "expected_delta_b"));
   }
 
   private static byte[] hex(Properties p, String key) {
@@ -380,15 +471,35 @@ final class SundaeSwapV3PoolDecoderTest {
   private record LivePoolFixture(
       byte[] poolId,
       AssetId poolNft,
-      AssetId token,
+      Optional<AssetId> assetA,
+      BigInteger assetAQuantity,
+      Optional<AssetId> assetB,
+      BigInteger assetBQuantity,
       long coin,
-      BigInteger tokenQuantity,
       byte[] inlineDatum,
       long slot,
       long blockNo,
       int bidFee,
       int askFee,
       BigInteger protocolFees,
-      BigInteger expectedAdaReserve,
-      BigInteger expectedTokenReserve) {}
+      BigInteger expectedReserveA,
+      BigInteger expectedReserveB) {
+    MultiAsset value() {
+      Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
+      quantities.put(poolNft, BigInteger.ONE);
+      assetA.ifPresent(asset -> quantities.put(asset, assetAQuantity));
+      assetB.ifPresent(asset -> quantities.put(asset, assetBQuantity));
+      return new MultiAsset(quantities);
+    }
+
+    AssetId token() {
+      return assetA.or(() -> assetB).orElseThrow();
+    }
+
+    BigInteger tokenQuantity() {
+      return assetA.isPresent() ? assetAQuantity : assetBQuantity;
+    }
+  }
+
+  private record ScoopFixture(BigInteger expectedDeltaA, BigInteger expectedDeltaB) {}
 }

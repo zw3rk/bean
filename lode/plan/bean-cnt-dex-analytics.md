@@ -164,16 +164,19 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
-- [ ] Fetch and pin the Koios/source data for the additional SundaeSwap V3 ADA/token pool candidate
+- [x] Fetch and pin the Koios/source data for the additional SundaeSwap V3 ADA/token pool candidate
   `47dfc0dd87b7cd3cd5e922e14fc2ba4819269c8da3710d51d329d3d456a12dc6#0`, including address, full
   value, inline datum/hash, slot/block, pool id, reserves, and fee.
-- [ ] Fetch and pin the SundaeSwap V3 token/token scoop candidate
+- [x] Fetch and pin the SundaeSwap V3 token/token scoop candidate
   `ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f`, including old/new pool UTxOs,
-  consumed order `11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0`, tx CBOR,
-  datum bytes, pool deltas, and expected trade rows.
-- [ ] Fetch and pin the second SundaeSwap V3 token/token scoop regression candidate
+  consumed order `11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0`, datum
+  bytes, pool deltas, and expected swap-order values.
+- [x] Fetch and pin the second SundaeSwap V3 token/token scoop regression candidate
   `9ecfe3e7514d30d5ec17bbe3714071c59fa1fc381e9ce07dbd19487342e764f0`, including old/new pool UTxOs,
-  consumed order, tx CBOR, datum bytes, pool deltas, and expected trade rows.
+  consumed order, datum bytes, pool deltas, and expected swap-order values.
+- [ ] Pin raw transaction CBOR/redeemer evidence for the SundaeSwap V3 scoop candidates before the
+  transaction-context trade decoder consumes them; current durable fixtures cover pool and order datum
+  bytes but not full witness/redeemer reconstruction.
 - [ ] Obtain an external decoded oracle/comparison row for the SundaeSwap V3 candidates from a
   primary or approved source; raw on-chain Koios/coordinator data is available, but Cardanoscan API
   access currently requires credentials and cannot be the only automated source.
@@ -200,6 +203,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain order datum fixtures for `Swap`
   and explicit non-swap classification/rejection for `Deposit`, `Withdrawal`, `Donation`, `Record`,
   `Strategy`, and stake-address variants.
+- [x] Add real consumed SundaeSwap V3 `Swap` order datum fixtures for the pure order-intent decoder:
+  `swap-night-usdm-11cc.properties` and `swap-night-usda-d442.properties` decode offered and minimum
+  received assets/amounts from mainnet inline datums. Non-swap real fixtures remain open.
 - [ ] Add a transaction-context SundaeSwap V3 trade decoder seam beside reserve-delta
   `Swaps.fromDelta()`, because scoop trades need consumed order UTxOs, old/new pool outputs, payout
   outputs, gross input/output, and bid-vs-ask fee side.
@@ -391,6 +397,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   datum/value literals and asserts the protocol-fee reserve arithmetic. `nix develop -c gradle
   :bean-index:test --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
   com.zw3rk.bean.index.defi.MainnetFixturesTest` passed; `git diff --check` passed.
+- [x] 2026-06-27 SundaeSwap V3 expanded durable fixtures:
+  Koios-sourced properties now cover an additional ADA/NIKEGIRL pool, two token/token before/after
+  scoop pool pairs (`NIGHT/USDM`, `NIGHT/USDA`), two consumed real swap-order datums, and scoop
+  summary deltas under `bean-index/src/test/resources/dex/sundae-v3/{pools,orders,scoops}/`.
+  `SundaeSwapV3PoolDecoderTest` decodes the real pool fixtures and asserts expected token/token pool
+  deltas; `SundaeSwapV3OrderDecoderTest` decodes the real consumed order datums. `nix develop -c
+  gradle :bean-index:test --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest` passed.
 - [x] 2026-06-26T17:07Z public known-mempool evidence:
   `https://sentry-api.kalxas.com/v1/mempool?network=mainnet` returned 4 rows. The public
   `GET /v1/stream?network=mainnet` panels bundle also carried `mempool_count=4`; the first row had
