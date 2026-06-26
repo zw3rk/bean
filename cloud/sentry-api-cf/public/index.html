@@ -292,7 +292,13 @@
     -->
     <script type="module">
       import { connectChainStream } from "./chain-stream.js";
-      import { cntEmptyMessage, dexEmptyMessage, formatOutputValueHtml } from "./panel-format.js";
+      import {
+        assetIdLabel,
+        cntEmptyMessage,
+        cntTokenDisplayName,
+        dexEmptyMessage,
+        formatOutputValueHtml,
+      } from "./panel-format.js";
 
       const API = "https://sentry-api.kalxas.com";
       const netselEl = document.getElementById("netsel");
@@ -484,7 +490,7 @@
           const v = Number(s);
           return Number.isFinite(v) ? (v / 1e6).toLocaleString(undefined, { maximumFractionDigits: 0 }) : esc(s);
         };
-        const sideLabel = (s) => (s === "lovelace" ? "ADA" : esc(String(s || "?").split(".")[0].slice(0, 10)));
+        const sideLabel = (raw, label) => esc(label || assetIdLabel(raw));
         const fill = (id, rows, empty) => {
           const el = document.getElementById(id);
           if (el) el.innerHTML = "<tbody>" + (rows || `<tr><td>${empty}</td></tr>`) + "</tbody>";
@@ -494,7 +500,7 @@
           fill(
             "dexpools",
             (Array.isArray(pools) ? pools : []).slice(0, 25).map((p) =>
-              `<tr><td>${esc(p.dex)}</td><td>${sideLabel(p.asset_a)}/${sideLabel(p.asset_b)}</td>` +
+              `<tr><td>${esc(p.dex)}</td><td>${sideLabel(p.asset_a, p.asset_a_label)}/${sideLabel(p.asset_b, p.asset_b_label)}</td>` +
               `<td style="text-align:right">${ada(p.reserve_a)}</td><td style="text-align:right">${esc(p.reserve_b)}</td></tr>`).join(""),
             dexEmptyMessage(n));
         } catch { fill("dexpools", "", "unavailable"); }
@@ -503,7 +509,7 @@
           fill(
             "cnttokens",
             (Array.isArray(toks) ? toks : []).slice(0, 25).map((t) =>
-              `<tr><td>${esc(t.ticker || t.name || t.fingerprint || String(t.policy_id || "").slice(0, 12))}</td>` +
+              `<tr><td>${esc(t.label || cntTokenDisplayName(t))}</td>` +
               `<td style="text-align:right">${esc(t.holder_count)}</td><td style="text-align:right">${esc(t.supply)}</td></tr>`).join(""),
             cntEmptyMessage(n));
         } catch { fill("cnttokens", "", "unavailable"); }

@@ -24,6 +24,7 @@
 import { chainBlocksSql, chainForksSql, clampMinutes, settleDepthSql, validateNetwork } from "./chain-sql.ts";
 import type { ChainBlockRow, ChainResponse, ForkBranchRow } from "./chain-types.ts";
 import { query, insert } from "./clickhouse.ts";
+import { enrichCntRows, enrichDexRows } from "./asset-label.ts";
 import {
   cntTokenSql,
   cntTokensSql,
@@ -332,15 +333,15 @@ async function handle(req: Request, env: Env): Promise<Response> {
       if (p === "/v1/double-spends") return json(await query(env, doubleSpendsSql(net)));
 
       // DEX / CNT analytics (ADR-0028). Params validated here before they reach SQL.
-      if (p === "/v1/dex/pools") return json(await query(env, dexPoolsSql(net)));
-      if (p === "/v1/dex/pairs") return json(await query(env, dexPairsSql(net)));
-      if (p === "/v1/dex/volume") return json(await query(env, dexVolumeSql(net)));
+      if (p === "/v1/dex/pools") return json(enrichDexRows(await query(env, dexPoolsSql(net))));
+      if (p === "/v1/dex/pairs") return json(enrichDexRows(await query(env, dexPairsSql(net))));
+      if (p === "/v1/dex/volume") return json(enrichDexRows(await query(env, dexVolumeSql(net))));
       if (p === "/v1/dex/trades") {
         const pair = (url.searchParams.get("pair") ?? "").toLowerCase();
         if (!/^[0-9a-f.|]+$/.test(pair)) return json({ error: "bad pair" }, 400);
         const raw = parseInt(url.searchParams.get("limit") ?? "100", 10);
         const limit = Math.max(1, Math.min(500, Number.isFinite(raw) ? raw : 100));
-        return json(await query(env, dexTradesSql(pair, limit, net)));
+        return json(enrichDexRows(await query(env, dexTradesSql(pair, limit, net))));
       }
       if (p === "/v1/dex/ohlc") {
         const pair = (url.searchParams.get("pair") ?? "").toLowerCase();
@@ -349,14 +350,14 @@ async function handle(req: Request, env: Env): Promise<Response> {
         const interval = Math.max(1, Math.min(432000, Number.isFinite(raw) ? raw : 3600));
         return json(await query(env, dexOhlcSql(pair, interval, net)));
       }
-      if (p === "/v1/cnt/tokens") return json(await query(env, cntTokensSql(net)));
+      if (p === "/v1/cnt/tokens") return json(enrichCntRows(await query(env, cntTokensSql(net))));
       if (p === "/v1/cnt/token") {
         const policy = (url.searchParams.get("policy") ?? "").toLowerCase();
         const name = (url.searchParams.get("name") ?? "").toLowerCase();
         if (!/^[0-9a-f]{56}$/.test(policy) || !/^[0-9a-f]*$/.test(name)) {
           return json({ error: "bad asset" }, 400);
         }
-        return json(await query(env, cntTokenSql(policy, name, net)));
+        return json(enrichCntRows(await query(env, cntTokenSql(policy, name, net))));
       }
 
       if (p === "/v1/forks") return json(await query(env, forksSql(net)));

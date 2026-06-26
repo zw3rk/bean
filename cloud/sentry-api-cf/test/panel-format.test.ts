@@ -6,10 +6,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   assetDisplayName,
+  assetIdLabel,
+  assetNameFromHex,
+  cntTokenDisplayName,
   cntEmptyMessage,
   dexEmptyMessage,
   formatAge,
   formatOutputValueHtml,
+  pairDisplayLabel,
   shortHash,
 } from "../public/panel-format.js";
 
@@ -47,6 +51,19 @@ test("formatOutputValueHtml stacks ADA and native assets amount-first", () => {
 
 test("assetDisplayName falls back to shortened policy for unnamed assets", () => {
   assert.equal(assetDisplayName({ policy: "abcdef0123456789abcdef0123456789", name: "", amount: 1 }), "abcdef0...123456789");
+});
+
+test("asset label helpers decode DEX/CNT asset names", () => {
+  assert.equal(assetNameFromHex("484f534b59"), "HOSKY");
+  assert.equal(assetIdLabel("lovelace"), "ADA");
+  assert.equal(assetIdLabel("7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157"), "PAW");
+  assert.equal(
+    pairDisplayLabel(
+      "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157|be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e",
+    ),
+    "PAW/CHICOIN",
+  );
+  assert.equal(cntTokenDisplayName({ asset_name: "484f534b59", fingerprint: "asset17q7" }), "HOSKY");
 });
 
 test("DEX/CNT empty states name the production data gate", () => {

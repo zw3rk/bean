@@ -11,6 +11,44 @@ export function shortHash(h, head = 8, tail = 6) {
   return s.length > head + tail + 3 ? s.slice(0, head) + "..." + s.slice(-tail) : s;
 }
 
+export function assetNameFromHex(hex) {
+  const h = String(hex ?? "").toLowerCase();
+  if (h.length === 0 || h.length % 2 !== 0 || !/^[0-9a-f]+$/.test(h)) return "";
+  const bytes = [];
+  for (let i = 0; i < h.length; i += 2) bytes.push(parseInt(h.slice(i, i + 2), 16));
+  for (const b of bytes) if (b < 0x20 || b > 0x7e) return shortHash(h, 7, 9);
+  return bytes.map((b) => String.fromCharCode(b)).join("");
+}
+
+export function assetIdLabel(asset) {
+  const raw = String(asset ?? "");
+  if (raw === "lovelace" || raw === "ada") return "ADA";
+  const [policy, nameHex = ""] = raw.split(".", 2);
+  if (/^[0-9a-f]+$/i.test(policy) && /^[0-9a-f]*$/i.test(nameHex)) {
+    const name = assetNameFromHex(nameHex);
+    return name || shortHash(policy, 7, 9);
+  }
+  return raw ? shortHash(raw, 12, 8) : "?";
+}
+
+export function pairDisplayLabel(pair) {
+  const parts = String(pair ?? "").split("|");
+  return parts.length === 2 ? `${assetIdLabel(parts[0])}/${assetIdLabel(parts[1])}` : assetIdLabel(pair);
+}
+
+export function cntTokenDisplayName(token) {
+  const ticker = String(token?.ticker ?? "").trim();
+  if (ticker) return ticker;
+  const name = String(token?.name ?? "").trim();
+  if (name) return name;
+  const apiLabel = String(token?.label ?? token?.asset_name_label ?? "").trim();
+  if (apiLabel) return apiLabel;
+  const assetName = assetNameFromHex(token?.asset_name);
+  if (assetName) return assetName;
+  const fallback = String(token?.fingerprint || token?.policy_id || "?");
+  return /^[0-9a-fA-F]{32,}$/.test(fallback) ? shortHash(fallback, 7, 9) : fallback;
+}
+
 export function formatAge(lastSeen, nowMs = Date.now()) {
   if (!lastSeen) return "-";
   const seenMs = Date.parse(String(lastSeen));
