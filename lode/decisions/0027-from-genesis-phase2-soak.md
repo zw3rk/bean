@@ -50,6 +50,27 @@ recomputed `is_valid` to the chain's flag. Reuse the from-genesis machinery; add
 directly gates the A7 enforce flip), then **all-era backfill** (V2 Babbage, V1
 Alonzo), which surfaces and forces the byte-exact V1/V2 cost model.
 
+> **G3 — all-era backfill wired (2026-06-26).** `Phase2GenesisSoak.observeChunk`
+> now routes the **Alonzo** (block-arm 5, PlutusV1) and **Babbage** (arm 6,
+> PlutusV1/V2) block arms through the same era-agnostic per-era phase-2 check
+> (`checkBlock`) as Conway — they no longer fall to the carry-only path. Alonzo is
+> still TPraos, so its slot + protocol version come from the 15-field `TPraosHeader`
+> (the existing decode already exposed both). The pre-Conway cost-model coefficients
+> + the real pv5/6/7/8 enacted-PV boundaries were captured from koios and vendored:
+> `EpochCostModelTable` (preprod `cost_models` change points e7/e13/e51 prepended to
+> the Conway e163/e180/e289) and `EnactedProtocolVersion` (the lumped "≤162 = pv8"
+> placeholder refined to the real Shelley→vanRossem boundaries). **preprod era/PV
+> boundary epochs (koios-verified):** Shelley(pv2)=e4, Allegra(pv3)=e5, Mary(pv4)=e6,
+> Alonzo(pv5)=e7–8, Alonzo(pv6)=e9–11, Babbage(pv7)=e12–50, Babbage(pv8)=e51–162,
+> Conway(pv9)=e163+. PlutusV1 activates at the Alonzo HF (e7); PlutusV2 is first
+> reported by koios at **e13** (one epoch after the Babbage HF at e12). The V1/V2/V3
+> `ScriptContext` builders are used as-is — the all-era soak run will surface any
+> era-specific TxInfo differences for follow-up RCA cycles (the same loop the Conway
+> bugs went through). Regressions: `Regression_g3_preconway_phase2_eval` (Alonzo V1 +
+> Babbage V2 blocks evaluate, not skip) and the extended
+> `Regression_koios_exact_per_epoch_cost_model` (the pre-Conway segments + enacted-PV
+> boundaries are byte-exact koios ground truth).
+
 **Acceptance predicate (the gate):**
 - **HARD:** 0 *dangerous* divergences (`VALID but is_valid=false`) across the full
   history — bean never accepts a tx the chain rejected (the enforce-safety property).

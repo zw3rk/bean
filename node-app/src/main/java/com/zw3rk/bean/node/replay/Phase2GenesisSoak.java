@@ -45,19 +45,38 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * The {@code --phase2} hook of the from-genesis validating replay (ADR-0027, Incr 1). As {@link
- * GenesisReplayMain} replays settled history through the production path, this re-checks every
- * <b>Conway</b> script-bearing transaction's phase-2 (Plutus) validity against the chain's recorded
- * {@code is_valid} flag — the comprehensive form of the windowed HE-C5 differential, run at disk
- * speed over the full settled Conway history.
+ * The {@code --phase2} hook of the from-genesis validating replay (ADR-0027; Incr 1 = Conway, G3 =
+ * the pre-Conway backfill). As {@link GenesisReplayMain} replays settled history through the
+ * production path, this re-checks every <b>phase-2-era</b> script-bearing transaction's phase-2
+ * (Plutus) validity against the chain's recorded {@code is_valid} flag — the comprehensive form of
+ * the windowed HE-C5 differential, run at disk speed over the full settled multi-era history.
  *
- * <p>Per Conway block (cardanoBlock arm {@value BlockView#CONWAY_BLOCK}), for each transaction that
- * carries Plutus scripts/redeemers ({@code witnessSet().hasPlutus()}), it resolves the tx's inputs
- * from the carried full-output UTxO (evolved across the block via an {@link OverlayUtxoMap} so an
- * intra-block Plutus spend resolves), evaluates the scripts through the production {@link
- * Phase2Validator}, and compares the recomputed verdict to the block's {@code is_valid}. This is
- * exactly {@link com.zw3rk.bean.node.BlockValidator#phase2Divergences} on the from-genesis
- * stream, with the carried UTxO standing in for the live ledger view.
+ * <p><b>The phase-2 eras (ADR-0027 G3).</b> Plutus activated before Conway, so the soak evaluates
+ * three block arms, not just Conway:
+ *
+ * <ul>
+ *   <li><b>Alonzo</b> (arm {@value #ALONZO_ARM}) — PlutusV1, protocol major 5/6 (cost-model variant
+ *       A). A still-TPraos era: slot + protocol version come from the 15-field TPraos header.
+ *   <li><b>Babbage</b> (arm {@value #BABBAGE_ARM}) — PlutusV1 + PlutusV2, protocol major 7/8
+ *       (variant A). The first Praos era; reference inputs + inline datums first appear here.
+ *   <li><b>Conway</b> (arm {@value #CONWAY_ARM}) — PlutusV1 + PlutusV2 + PlutusV3 (Incr 1; V1/V2
+ *       variant B/D, V3 variant C/E by protocol version).
+ * </ul>
+ *
+ * The earlier non-phase-2 segwit eras (Shelley→Mary, arms 2–4) carry their outputs into the UTxO
+ * but evaluate nothing (no Plutus). The check itself is era-agnostic: the {@link
+ * com.zw3rk.bean.ledger.conway.WitnessSet} decode + {@link Phase2Validator} are shared across
+ * all segwit eras, and {@code Phase2Validator.evaluateScripts} already selects the V1/V2 cost-model
+ * variant by protocol version — so the same code path correctly costs an Alonzo V1, a Babbage V2,
+ * and a Conway V3 script under exactly the variant its era + protocol version dictated.
+ *
+ * <p>Per phase-2 block, for each transaction that carries Plutus scripts/redeemers ({@code
+ * witnessSet().hasPlutus()}), it resolves the tx's inputs from the carried full-output UTxO
+ * (evolved across the block via an {@link OverlayUtxoMap} so an intra-block Plutus spend resolves),
+ * evaluates the scripts through the production {@link Phase2Validator}, and compares the recomputed
+ * verdict to the block's {@code is_valid}. This is exactly {@link
+ * com.zw3rk.bean.node.BlockValidator#phase2Divergences} on the from-genesis stream, with the
+ * carried UTxO standing in for the live ledger view.
  *
  * <p><b>Divergence classes</b> (ADR-0027 acceptance predicate):
  *
@@ -148,6 +167,18 @@ public final class Phase2GenesisSoak {
   private static final int CONWAY_ARM = Era.CONWAY.blockArm();
 
   /**
+   * Alonzo's arm in the {@code cardanoBlock} union (= 5) — the first phase-2 (PlutusV1) era. A
+   * still-TPraos era (protocol major 5/6).
+   */
+  private static final int ALONZO_ARM = Era.ALONZO.blockArm();
+
+  /**
+   * Babbage's arm in the {@code cardanoBlock} union (= 6) — PlutusV1 + PlutusV2 (protocol major
+   * 7/8). The first Praos era, so its header carries the Praos {@code protocol_version}.
+   */
+  private static final int BABBAGE_ARM = Era.BABBAGE.blockArm();
+
+  /**
    * The per-epoch cost-model source for the soak (ADR-0027 Incr 2.5): the {@link ProtocolParams} —
    * including the {@code cost_models} — to phase-2-evaluate a Conway block at {@code slot} against.
    * Implemented in production by {@link Phase2CostModelTracker} (which folds the live-follow
@@ -232,12 +263,22 @@ public final class Phase2GenesisSoak {
   private final Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
 
   // ── running tally ────────────────────────────────────────────────────────
-  // conwayBlocks is incremented only on the fold thread (ordered, never by a worker), so a plain
-  // long is correct. The remaining tallies may be incremented by worker threads in parallel mode,
-  // so they are LongAdders: lock-free, concurrency-safe, and their final sum is order-independent
-  // (every script tx contributes exactly once, regardless of which thread evaluates it).
-  private long conwayBlocks;
-  private final LongAdder conwayScriptTxs = new LongAdder();
+  // The block counters are incremented only on the fold thread (ordered, never by a worker), so a
+  // plain long is correct. The remaining tallies may be incremented by worker threads in parallel
+  // mode, so they are LongAdders: lock-free, concurrency-safe, and their final sum is
+  // order-independent (every script tx contributes exactly once, regardless of which thread
+  // evaluates it).
+  //
+  // phase2Blocks/phase2ScriptTxs count EVERY phase-2 era's blocks/script-txs (Alonzo V1, Babbage
+  // V1/V2, Conway V1/V2/V3 — ADR-0027 G3), not only Conway. The legacy accessors conwayBlocks() /
+  // conwayScriptTxs() are retained as aliases (they read these fields) so existing callers/tests
+  // are
+  // unchanged; the per-era breakdown below makes the backfill observable in the summary.
+  private long phase2Blocks;
+  private long alonzoBlocks; // arm 5 — PlutusV1
+  private long babbageBlocks; // arm 6 — PlutusV1 + PlutusV2
+  private long conwayBlocks; // arm 7 — PlutusV1 + PlutusV2 + PlutusV3
+  private final LongAdder phase2ScriptTxs = new LongAdder();
   private final LongAdder redeemersEvaluated = new LongAdder();
   private final LongAdder matched = new LongAdder();
   private final LongAdder dangerous =
@@ -417,10 +458,11 @@ public final class Phase2GenesisSoak {
   }
 
   /**
-   * Observe a chunk's decoded block slices (in chain order). For Conway blocks, run the phase-2
-   * cross-check; for any segwit-era block, accumulate its outputs into the carried full-output UTxO
-   * so later Conway script txs can resolve their inputs. Byron blocks (arm &lt; 2) are skipped here
-   * — their coin-only carry stays in {@link GenesisReplayMain}'s primary map.
+   * Observe a chunk's decoded block slices (in chain order). For a phase-2 era's block (Alonzo /
+   * Babbage / Conway), run the phase-2 cross-check; for any segwit-era block, accumulate its
+   * outputs into the carried full-output UTxO so later phase-2 script txs can resolve their inputs.
+   * Byron blocks (arm &lt; 2) are skipped here — their coin-only carry stays in {@link
+   * GenesisReplayMain}'s primary map.
    *
    * <p>Called <em>after</em> {@link MultiEraReplay#applyChunkSlices} has applied the chunk to the
    * coin-only map, so the two views stay in lock-step block order.
@@ -452,24 +494,31 @@ public final class Phase2GenesisSoak {
       int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
       if (perEpoch != null) {
         byte[] header = SegwitBlock.decode(raw).header();
-        if (arm >= 6) { // Babbage(6)/Conway(7): a Praos header carrying protocol_version
+        if (arm >= BABBAGE_ARM) { // Babbage(6)/Conway(7): a Praos header carrying protocol_version
           BlockHeader h = BlockHeader.decodeConway(header);
           slot = h.slot();
-          // The protocol major selects the cost-model variant (PlutusV1/V2: B for pv9/10, D for
-          // pv11; PlutusV3: C for pv9/10, E for pv11 — both split on the legacy integer-division
-          // builtins) so a division-using script at an earlier PV is costed under exactly the shape
-          // its protocol version dictated (G4), not the PV-11 default. Prefer the ENACTED PV for
-          // the
-          // block's epoch (the koios-verified EnactedProtocolVersion): a producer advertises an
-          // upgrade in its header BEFORE consensus enacts it, so across a hard-fork window the
-          // header PV runs AHEAD of the enacted PV (e.g. a header advertising pv11 while the
-          // enacted
-          // pv is still 10) — costing a pre-vanRossem V3 division under E (the header) instead of C
-          // (the enacted) reproduces the V3 budget over-count. When no enacted-PV source is wired,
-          // fall back to the header PV (the from-genesis staking replay has no HFC enactment).
+          // The protocol major selects the cost-model variant (PlutusV1/V2: A pre-Chang, B for
+          // pv9/10, D for pv11; PlutusV3: C for pv9/10, E for pv11 — V1/V2 split on the legacy
+          // integer-division builtins) so a division-using script at an earlier PV is costed under
+          // exactly the shape its protocol version dictated (G4), not the PV-11 default. Prefer the
+          // ENACTED PV for the block's epoch (the koios-verified EnactedProtocolVersion): a
+          // producer
+          // advertises an upgrade in its header BEFORE consensus enacts it, so across a hard-fork
+          // window the header PV runs AHEAD of the enacted PV (e.g. a header advertising pv11 while
+          // the enacted pv is still 10) — costing a pre-vanRossem V3 division under E (the header)
+          // instead of C (the enacted) reproduces the V3 budget over-count. When no enacted-PV
+          // source is wired, fall back to the header PV (the from-genesis staking replay has no HFC
+          // enactment).
           protocolMajor = protocolMajorFor(slot, h.protocolMajor());
         } else {
-          slot = TPraosHeader.decode(header).slot(); // the pre-Babbage segwit eras (no phase-2 yet)
+          // The pre-Babbage segwit eras (Shelley→Alonzo) use a TPraos header, whose 15-field
+          // header_body inlines the slot AND the protocol_version. Alonzo (arm 5) is the first
+          // phase-2 era (PlutusV1, protocol major 5/6 — variant A), so its PV is needed to cost its
+          // V1 scripts; the earlier non-phase-2 eras only need the slot (for the cost-model epoch
+          // lookup of any output they carry — they have no scripts to evaluate).
+          TPraosHeader h = TPraosHeader.decode(header);
+          slot = h.slot();
+          protocolMajor = protocolMajorFor(slot, h.protocolMajor());
         }
         // Only the gov-derived tracker needs the per-block fold; the exact table is a pure lookup.
         if (tracker != null) {
@@ -481,13 +530,22 @@ public final class Phase2GenesisSoak {
       // read directly from the cardanoBlock. ConwayBlockBody.decode is era-agnostic given those
       // segments (preConway selects the lenient value domain for Shelley→Babbage).
       ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < CONWAY_ARM);
-      if (arm == CONWAY_ARM) {
-        // Select the cost model active at this block's epoch (per-epoch lookup), else the static
-        // fallback (slot < 0 when no per-epoch source is wired), at this block's protocol version.
-        checkConwayBlock(body, paramsForBlock(slot), protocolMajor);
+      if (arm == ALONZO_ARM || arm == BABBAGE_ARM || arm == CONWAY_ARM) {
+        // A phase-2 era (ADR-0027 — Conway was Incr 1; the pre-Conway backfill is G3):
+        //   • Alonzo (arm 5)  — PlutusV1 only.
+        //   • Babbage (arm 6) — PlutusV1 + PlutusV2.
+        //   • Conway (arm 7)  — PlutusV1 + PlutusV2 + PlutusV3.
+        // The phase-2 check is era-agnostic: it evaluates whatever scripts the witness set carries
+        // (the WitnessSet decode + Phase2Validator are shared across all segwit eras), selects the
+        // cost-model COEFFICIENTS active at the block's epoch (per-epoch lookup, else the static
+        // fallback when slot < 0) and the cost-model VARIANT (shape) by the block's enacted
+        // protocol
+        // version — variant A for the pre-Chang PVs (Alonzo pv5/6, Babbage pv7/8) for V1/V2. The
+        // recomputed is_valid is classified vs the chain's flag exactly as Conway is.
+        checkBlock(body, paramsForBlock(slot), protocolMajor, arm);
       } else {
-        // Earlier segwit era (Shelley→Babbage): no phase-2 yet (Incr 3 backfill), but carry its
-        // outputs so a later Conway script tx can resolve an input produced here.
+        // A pre-phase-2 segwit era (Shelley→Mary, arms 2–4): no Plutus, so just carry its outputs
+        // so a later phase-2 (Alonzo+) script tx can resolve an input produced here.
         applyOutputsAndConsume(body);
       }
     }
@@ -550,10 +608,10 @@ public final class Phase2GenesisSoak {
    * Phase-2 cross-check + UTxO carry for one Conway block, against the static fallback cost model.
    * Package-private so a test can drive the hook on a constructed {@link ConwayBlockBody} (the
    * production CBOR-decode path is exercised by {@link #observeChunk}). Increments {@link
-   * #conwayBlocks} as {@code observeChunk} would.
+   * #conwayBlocks} as {@code observeChunk} would. A thin Conway-arm shim over {@link #checkBlock}.
    */
   void checkConwayBlock(ConwayBlockBody body) {
-    checkConwayBlock(body, pparams, Phase2Validator.DEFAULT_PROTOCOL_MAJOR);
+    checkBlock(body, pparams, Phase2Validator.DEFAULT_PROTOCOL_MAJOR, CONWAY_ARM);
   }
 
   /**
@@ -566,7 +624,7 @@ public final class Phase2GenesisSoak {
    * ConwayBlockBody, long, int)} pins a specific protocol version for the V1/V2 variant.
    */
   void checkConwayBlockAtSlot(ConwayBlockBody body, long slot) {
-    checkConwayBlock(body, paramsForBlock(slot), Phase2Validator.DEFAULT_PROTOCOL_MAJOR);
+    checkBlock(body, paramsForBlock(slot), Phase2Validator.DEFAULT_PROTOCOL_MAJOR, CONWAY_ARM);
   }
 
   /**
@@ -575,19 +633,37 @@ public final class Phase2GenesisSoak {
    * costed under variant B, a pv11 block under variant D) on constructed fixtures.
    */
   void checkConwayBlockAtSlot(ConwayBlockBody body, long slot, int protocolMajor) {
-    checkConwayBlock(body, paramsForBlock(slot), protocolMajor);
+    checkBlock(body, paramsForBlock(slot), protocolMajor, CONWAY_ARM);
   }
 
   /**
-   * Phase-2 cross-check + UTxO carry for one Conway block, against {@code epochParams} — the cost
-   * model active at the block's epoch (ADR-0027 Incr 2.5) — at protocol-major version {@code
-   * protocolMajor}, which selects the PlutusV1/V2 cost-model variant (FIX 2). {@link #observeChunk}
-   * passes the per-epoch model + this block's header protocol version; the test overloads default
-   * to the PV-11 default. Package-private so a regression can assert the per-epoch + per-PV
-   * selection.
+   * Phase-2 cross-check + UTxO carry for one Conway block, against {@code epochParams} at {@code
+   * protocolMajor} — a thin Conway-arm shim over {@link #checkBlock} retained for the existing
+   * tests/regressions (which assert Conway's per-epoch + per-PV selection).
    */
   void checkConwayBlock(ConwayBlockBody body, ProtocolParams epochParams, int protocolMajor) {
-    conwayBlocks++;
+    checkBlock(body, epochParams, protocolMajor, CONWAY_ARM);
+  }
+
+  /**
+   * Phase-2 cross-check + UTxO carry for one phase-2-era block (Alonzo arm 5 / Babbage arm 6 /
+   * Conway arm 7 — ADR-0027 G3), against {@code epochParams} — the cost model active at the block's
+   * epoch (ADR-0027 Incr 2.5) — at protocol-major version {@code protocolMajor}, which selects the
+   * PlutusV1/V2 cost-model variant (variant A for the pre-Chang Alonzo/Babbage PVs; B/D on Conway —
+   * FIX 2). The check is era-agnostic: it evaluates whatever Plutus scripts the witness set carries
+   * (PlutusV1 in Alonzo; V1/V2 in Babbage; V1/V2/V3 in Conway) and classifies the recomputed {@code
+   * is_valid} vs the chain's flag identically across eras. {@code arm} is the {@code cardanoBlock}
+   * union arm, used only to attribute the block to its era in the per-era tally.
+   */
+  void checkBlock(ConwayBlockBody body, ProtocolParams epochParams, int protocolMajor, int arm) {
+    phase2Blocks++;
+    if (arm == ALONZO_ARM) {
+      alonzoBlocks++;
+    } else if (arm == BABBAGE_ARM) {
+      babbageBlocks++;
+    } else {
+      conwayBlocks++;
+    }
     // Evolve a working view across the block so an intra-block Plutus spend resolves (the same move
     // as BlockValidator.phase2Divergences). OverlayUtxoMap overlays the carried map without
     // mutating
@@ -596,7 +672,7 @@ public final class Phase2GenesisSoak {
     boolean printed = false;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (bt.witnessSet().hasPlutus()) {
-        conwayScriptTxs.increment();
+        phase2ScriptTxs.increment();
         redeemersEvaluated.add(bt.witnessSet().redeemers().size());
         if (pool == null) {
           // Sequential (default): evaluate inline against the live working view, exactly as before.
@@ -617,7 +693,7 @@ public final class Phase2GenesisSoak {
                   freezeResolved(bt.tx(), working));
           pool.execute(() -> runTask(task));
         }
-        long n = conwayScriptTxs.sum();
+        long n = phase2ScriptTxs.sum();
         if (progressEvery > 0 && n % progressEvery == 0 && !printed) {
           printTally();
           printed = true;
@@ -763,7 +839,11 @@ public final class Phase2GenesisSoak {
       boolean chainValid,
       Map<Transaction.Input, UtxoEntry> frozenUtxo) {}
 
-  /** Carry a non-Conway segwit block's UTxO transition (consume inputs, produce outputs). */
+  /**
+   * Carry a pre-phase-2 segwit block's UTxO transition (consume inputs, produce outputs) — the
+   * Shelley→Mary eras, which have no Plutus to evaluate but whose outputs a later Alonzo+ phase-2
+   * script tx can resolve.
+   */
   private void applyOutputsAndConsume(ConwayBlockBody body) {
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.valid()) {
@@ -808,13 +888,18 @@ public final class Phase2GenesisSoak {
     }
   }
 
-  /** Print the running tally line. */
+  /**
+   * Print the running tally line — the per-era block breakdown makes the G3 backfill observable.
+   */
   public void printTally() {
     System.out.printf(
-        "    [phase2] conwayBlocks=%d scriptTxs=%d redeemers=%d match=%d dangerous=%d"
-            + " safeDir=%d threw=%d carriedUtxo=%d%n",
+        "    [phase2] blocks=%d (alonzo=%d babbage=%d conway=%d) scriptTxs=%d redeemers=%d match=%d"
+            + " dangerous=%d safeDir=%d threw=%d carriedUtxo=%d%n",
+        phase2Blocks,
+        alonzoBlocks,
+        babbageBlocks,
         conwayBlocks,
-        conwayScriptTxs.sum(),
+        phase2ScriptTxs.sum(),
         redeemersEvaluated.sum(),
         matched.sum(),
         dangerous.sum(),
@@ -823,14 +908,17 @@ public final class Phase2GenesisSoak {
         utxo.size());
   }
 
-  /** Print the final phase-2 summary. */
+  /** Print the final phase-2 summary (per-era block breakdown — ADR-0027 G3). */
   public void printSummary() {
     long dangerousN = dangerous.sum();
     System.out.printf(
-        "[phase2] summary: conwayBlocks=%d conwayScriptTxs=%d redeemersEvaluated=%d"
-            + " match=%d dangerous=%d safeDirection=%d threw=%d%n",
+        "[phase2] summary: phase2Blocks=%d (alonzo=%d babbage=%d conway=%d) phase2ScriptTxs=%d"
+            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d%n",
+        phase2Blocks,
+        alonzoBlocks,
+        babbageBlocks,
         conwayBlocks,
-        conwayScriptTxs.sum(),
+        phase2ScriptTxs.sum(),
         redeemersEvaluated.sum(),
         matched.sum(),
         dangerousN,
@@ -854,12 +942,38 @@ public final class Phase2GenesisSoak {
   // ── accessors (the gate predicate + the test assertions) ───────────────────
   // Sum the LongAdders on read. Call close() first in parallel mode so all tasks have completed.
 
+  /** Total phase-2-evaluated blocks across all eras (Alonzo + Babbage + Conway — ADR-0027 G3). */
+  public long phase2Blocks() {
+    return phase2Blocks;
+  }
+
+  /** Phase-2-evaluated Alonzo blocks (arm 5 — PlutusV1). */
+  public long alonzoBlocks() {
+    return alonzoBlocks;
+  }
+
+  /** Phase-2-evaluated Babbage blocks (arm 6 — PlutusV1 + PlutusV2). */
+  public long babbageBlocks() {
+    return babbageBlocks;
+  }
+
+  /** Phase-2-evaluated Conway blocks (arm 7 — PlutusV1 + PlutusV2 + PlutusV3). */
   public long conwayBlocks() {
     return conwayBlocks;
   }
 
+  /** Script-bearing txs evaluated across all phase-2 eras. */
+  public long phase2ScriptTxs() {
+    return phase2ScriptTxs.sum();
+  }
+
+  /**
+   * Legacy accessor — the script-bearing txs evaluated. Pre-G3 this counted only Conway; now it
+   * counts every phase-2 era (Alonzo V1, Babbage V1/V2, Conway V1/V2/V3), i.e. {@link
+   * #phase2ScriptTxs()}. Retained so existing callers/tests are unchanged.
+   */
   public long conwayScriptTxs() {
-    return conwayScriptTxs.sum();
+    return phase2ScriptTxs.sum();
   }
 
   public long redeemersEvaluated() {

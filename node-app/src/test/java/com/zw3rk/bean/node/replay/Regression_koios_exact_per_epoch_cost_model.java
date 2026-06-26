@@ -106,9 +106,14 @@ final class Regression_koios_exact_per_epoch_cost_model {
     EpochCostModelTable table = EpochCostModelTable.forNetwork("preprod");
     assertNotNull(
         table, "the vendored preprod per-epoch cost-model table loads from the classpath");
-    assertEquals(3, table.segmentCount(), "preprod Conway has exactly 3 cost_models change points");
+    // ADR-0027 G3 extended the table to the pre-Conway phase-2 eras: 3 Alonzo/Babbage change points
+    // (e7 Alonzo V1, e13 Babbage V1+V2, e51 pv8) prepended to the 3 Conway ones (e163/e180/e289).
     assertEquals(
-        163, table.firstEpoch(), "the table starts at the Conway hard fork (preprod e163)");
+        6,
+        table.segmentCount(),
+        "preprod has 6 cost_models change points (3 pre-Conway + 3 Conway)");
+    assertEquals(
+        7, table.firstEpoch(), "the table starts at the Alonzo hard fork (preprod e7 — PlutusV1)");
     assertTrue(table.lastEpoch() >= 297, "the table covers through the captured tip");
 
     // pv9 segment (e170): the table selects exactly the koios on-chain vectors.
@@ -156,6 +161,72 @@ final class Regression_koios_exact_per_epoch_cost_model {
     assertTrue(
         V2_LEN_PV9 != V2_LEN_LATE,
         "the e289 cost_models genuinely differ from the earlier segments — the residual source");
+  }
+
+  @Test
+  void preConwayAlonzoBabbageSegmentsMatchKoios() {
+    // ADR-0027 G3: the table now resolves the pre-Conway phase-2 eras. The three prepended segments
+    // (koios ground truth, captured 2026-06-26): Alonzo e7-12 carries ONLY PlutusV1 (no V2 yet);
+    // Babbage e13-50 carries V1 (a DIFFERENT vector) + V2; Babbage pv8 e51-162 carries yet another
+    // V1/V2. Verified by the sentinel head/tail coefficients + the V1/V2 lengths + V2 presence.
+    EpochCostModelTable table = EpochCostModelTable.forNetwork("preprod");
+    assertNotNull(table);
+
+    // Alonzo (e7-12, pv5): PlutusV1 present (the Alonzo coefficients), PlutusV2 ABSENT.
+    CostModels alonzo = costModelsAtEpoch(table, 10);
+    long[] alonzoV1 = alonzo.forLanguage(CostModels.PLUTUS_V1).orElseThrow();
+    assertEquals(166, alonzoV1.length, "Alonzo PlutusV1 length");
+    assertEquals(197209, alonzoV1[0], "Alonzo V1 head coefficient (the Alonzo-era vector)");
+    assertEquals(3345831, alonzoV1[alonzoV1.length - 3], "Alonzo V1 tail sentinel");
+    assertTrue(
+        alonzo.forLanguage(CostModels.PLUTUS_V2).isEmpty(),
+        "Alonzo has no PlutusV2 (V2 activates in Babbage)");
+
+    // Babbage pv7 (e13-50): V1 changes to the Babbage vector + V2 appears.
+    CostModels babbage7 = costModelsAtEpoch(table, 30);
+    long[] b7v1 = babbage7.forLanguage(CostModels.PLUTUS_V1).orElseThrow();
+    long[] b7v2 = babbage7.forLanguage(CostModels.PLUTUS_V2).orElseThrow();
+    assertEquals(166, b7v1.length, "Babbage pv7 PlutusV1 length");
+    assertEquals(175, b7v2.length, "Babbage pv7 PlutusV2 length");
+    assertEquals(
+        205665, b7v1[0], "Babbage V1 head coefficient (the Babbage-era vector ≠ Alonzo's)");
+    assertEquals(9462713, b7v1[b7v1.length - 3], "Babbage pv7 V1 tail sentinel");
+    assertEquals(20000000000L, b7v2[b7v2.length - 1], "Babbage pv7 V2 tail sentinel");
+    assertTrue(b7v1[0] != alonzoV1[0], "V1 genuinely changed at the Babbage hard fork");
+
+    // Babbage pv8 (e51-162, 'Valentine'): V1 + V2 both change again.
+    CostModels babbage8 = costModelsAtEpoch(table, 100);
+    long[] b8v1 = babbage8.forLanguage(CostModels.PLUTUS_V1).orElseThrow();
+    long[] b8v2 = babbage8.forLanguage(CostModels.PLUTUS_V2).orElseThrow();
+    assertEquals(57996947, b8v1[b8v1.length - 3], "Babbage pv8 V1 tail sentinel (≠ pv7)");
+    assertEquals(38887044, b8v2[b8v2.length - 3], "Babbage pv8 V2 tail sentinel (≠ pv7)");
+    assertTrue(
+        b8v1[b8v1.length - 3] != b7v1[b7v1.length - 3], "V1 changed again at the pv8 boundary");
+  }
+
+  @Test
+  void enactedProtocolVersionCoversPreConwayBoundaries() {
+    // ADR-0027 G3: the enacted-PV table refined from the lumped "≤162 = pv8" placeholder to the
+    // real preprod pv2..pv11 boundaries (koios protocol_major per epoch). The pre-Chang PVs
+    // (Alonzo pv5/6, Babbage pv7/8) are all < 9, so they select V1/V2 cost-model variant A.
+    EnactedProtocolVersion pv = EnactedProtocolVersion.forNetwork("preprod");
+    assertNotNull(pv, "preprod enacted-PV is vendored");
+    assertEquals(2, pv.forEpoch(4), "Shelley pv2 from e4");
+    assertEquals(3, pv.forEpoch(5), "Allegra pv3 from e5");
+    assertEquals(4, pv.forEpoch(6), "Mary pv4 from e6");
+    assertEquals(5, pv.forEpoch(7), "Alonzo pv5 from e7");
+    assertEquals(5, pv.forEpoch(8), "Alonzo pv5 through e8");
+    assertEquals(6, pv.forEpoch(9), "Alonzo pv6 from e9");
+    assertEquals(6, pv.forEpoch(11), "Alonzo pv6 through e11");
+    assertEquals(7, pv.forEpoch(12), "Babbage pv7 from e12");
+    assertEquals(7, pv.forEpoch(50), "Babbage pv7 through e50");
+    assertEquals(8, pv.forEpoch(51), "Babbage pv8 from e51");
+    assertEquals(8, pv.forEpoch(162), "Babbage pv8 through e162");
+    assertEquals(9, pv.forEpoch(163), "Conway pv9 from e163");
+    assertEquals(10, pv.forEpoch(181), "intra-Conway pv10 from e181");
+    assertEquals(11, pv.forEpoch(294), "vanRossem pv11 from e294");
+    // All pre-Conway PVs select cost-model variant A (the pv < 9 arm).
+    assertTrue(pv.forEpoch(7) < 9 && pv.forEpoch(100) < 9, "Alonzo/Babbage PVs are pre-Chang");
   }
 
   @Test
