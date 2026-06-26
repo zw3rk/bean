@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -260,7 +261,12 @@ public final class LeiosFollowMain {
         }
         Point point = Point.at(h.slot(), h.headerHash());
         List<byte[]> blocks = bf.fetchRange(point, point);
-        byte[] raw = blocks.isEmpty() ? new byte[0] : blocks.get(0);
+        // Store the BARE cardanoBlock arm — fetchRange returns bytes still carrying BlockFetch's
+        // #6.24(...) wrapper, and re-serving that verbatim double-wraps the block on re-serve
+        // (task #89). Unwrap once so the stored body matches the forge path; BlockFetch.block()
+        // re-adds the single protocol wrapper. DijkstraBlock.decode below accepts either form.
+        byte[] raw =
+            blocks.isEmpty() ? new byte[0] : BlockView.unwrapFetchedBlock(blocks.get(0));
         boolean stored =
             chainDb.addBlock(
                 new ChainDb.Block(
