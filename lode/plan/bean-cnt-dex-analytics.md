@@ -46,6 +46,32 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, never a merge
   commit.
 
+### Open missing-item todo ledger (2026-06-27)
+
+- [ ] Public DEX coverage is intentionally Minswap V1/V2-only today. For each non-Minswap protocol,
+  finish research, golden vectors, decoder implementation, registration, ClickHouse backfill/load,
+  public `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures.
+- [ ] SundaeSwap V3 remains the first non-Minswap decoder target: complete the transaction-context
+  trade decoder, wire consumed order/pool context through `DexTradeTracker`, `DexCntEnricher`, and
+  `CntDexExportMain`, decide whether `DexTrade`/`dex_swap` must be extended for order-level trades,
+  and only then register/backfill public Sundae rows.
+- [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
+  `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
+  curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
+  route/UI regression fixtures.
+- [ ] Keep the CIP-26 registry metadata path in the recurring production todo flow: refresh the Box B
+  mirror, run CNT-only export with `--cip26-dir`, validate non-zero registry rows before promotion,
+  staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence so top-CNT labels do not regress to
+  fingerprints or raw asset IDs.
+- [ ] Make mainnet mempool body capture deterministic, not opportunistic: run the controlled-node
+  inbound feed, prove `tx_body_seen` and object-store body availability, and archive dated evidence
+  under `lode/reports/`.
+- [ ] Prove live pending/filled DEX orders end-to-end on mainnet: captured body, decoded order intent,
+  `pending_order` stream frame, consumed-output reconciliation, `filled_order`/reconcile evidence,
+  and public UI rendering.
+- [ ] Preserve linear integration when this branch lands on `master`: rebase or fast-forward only, no
+  merge commits.
+
 - [x] Deploy additive API/UI labels for DEX and CNT rows: preserve raw `policy.assetNameHex`/fingerprint
   fields, add `asset_*_label`, `pair_label`, `asset_name_label`, and `label` fallbacks from printable
   on-chain asset-name bytes. Verified live: `PAW/CHICOIN`, `SNEK/ADA`, and top CNT `HOSKY`.

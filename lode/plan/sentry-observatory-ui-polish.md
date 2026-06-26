@@ -101,11 +101,21 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
 - [ ] Non-Minswap DEX visibility remains missing by design until each protocol decoder is researched,
   implemented, tested, registered, exported, loaded, and reflected in `/v1/dex/coverage`.
+- [ ] Non-Minswap DEX label quality remains tracked after every future backfill: if public rows expose
+  raw pair fragments, classify each as missing CIP-26 metadata, CIP-67/CIP-68 decoding, printable
+  asset-name fallback, curated protocol alias, or expected shortened raw fallback before marking the
+  protocol's public coverage complete.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
   controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
   evidence.
+- [ ] Live pending/filled DEX order UI proof remains open until mainnet evidence includes captured
+  bodies, decoded order intents, `pending_order` stream frames, consumed-output reconciliation, and
+  visible browser rendering.
 - [x] Public `pending_order` stream rendering: the browser stream client consumes Chain Hub
   `pending_order` frames and displays them in the observatory.
+- [ ] CIP-26 label quality is complete for the current mainnet load, but remains a recurring
+  production todo: every CNT refresh must use the Box B mirror plus `--cip26-dir`, fail closed on
+  zero registry rows, staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence.
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, with no merge
   commit.
 
