@@ -348,14 +348,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   assertions. The real fixtures now also pin consumed order refs and prove they stay within the
   symmetric bid/ask fee gate; selected directional fee-side coverage remains open because the current
   real scoop fixtures have equal bid/ask fees and the public row schema has no fee-side field yet.
-- [ ] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
+- [x] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
   real-fixture tracker/enricher/export plumbing, projection snapshot round-trip coverage, and
   registry tripwires, unregistered Sundae pool golden vectors, and local Minswap pending/filled sink
   reconciliation. `PendingDexOrderPushSinkTest` also covers real Sundae order-datum pending/filled
   events behind a test-only registry injection while asserting the default mainnet registry still
-  suppresses Sundae; exact order-level trade coverage remains open.
+  suppresses Sundae. Exact public order-level trade evidence remains tracked in the production
+  backfill/public-route todos above.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
@@ -432,6 +433,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 Sundae real-fixture fallback coverage audit:
+  The code/test-side requirement that Sundae real-fixture trade and pending/filled paths cannot
+  silently fall back to generic Minswap-style reserve deltas is complete. Evidence lives in
+  `DexTradeTrackerTest.registeredContextOnlySundaeUsesExactContextTradeOnly`,
+  `DexTradeTrackerTest.registeredContextOnlySundaeDoesNotUseReserveDeltaWithoutContextDecoder`,
+  `DexCntEnricherTest.registeredContextOnlySundaeExportsOneExactTradeAndPoolRow`,
+  `DexCntEnricherTest.registeredContextOnlySundaeDoesNotExportReserveDeltaWithoutContextDecoder`,
+  `CntDexExportMainTest.dexExportHelperFiltersRowsToRequestedDex`, `DexGoldenVectorsTest` unregistered
+  Sundae vectors, and `PendingDexOrderPushSinkTest.customRegistryPostsSundaePendingAndFilledOrdersFromRealDatumFixture`.
+  Public exact order-detail evidence remains open until the Sundae backfill writes populated
+  `order_ref` rows and the public routes are archived.
 - [x] 2026-06-27 DEX-only exporter hardening:
   `CntDexExportMain` now has a fail-closed `--dex-only --dex=<DEX>` mode. It rejects `--dex-only`
   without an explicit DEX, rejects `--dex=<DEX>` on full/CNT exports, rejects `--cnt-only` combined
