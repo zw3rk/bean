@@ -413,8 +413,8 @@ Public cutover micro-task queue:
 - [x] Verify generated preview service command in that clean infra worktree contains `--backend=lsm`, `--lsm-dir`, and `--immutabledb`.
 - [x] Verify generated preview service command in snapshot rollback mode still contains `--backend=snapshot` and a snapshot directory.
 - [ ] Deploy the clean infra revision to `idx` without including unrelated local infra changes.
-- [ ] Convert or build `/srv/bean-index/fg/preview-fg.db` from the remote preview cardano-node immutable chunks.
-- [ ] Verify `/srv/bean-index/fg/preview-fg.db` is a bean `ImmutableDb`, not a cardano-node chunk directory.
+- [x] Convert or build `/srv/bean-index/fg/preview-fg.db` from the remote preview cardano-node immutable chunks.
+- [x] Verify `/srv/bean-index/fg/preview-fg.db` is a bean `ImmutableDb`, not a cardano-node chunk directory.
 - [ ] Start the preview LSM build service or equivalent `bean-index --backend=lsm --build` command.
 - [ ] Monitor the LSM build service to completion and capture its journal/status evidence.
 - [ ] Verify `/srv/bean-index/lsm/preview/current` points at a complete LSM generation.

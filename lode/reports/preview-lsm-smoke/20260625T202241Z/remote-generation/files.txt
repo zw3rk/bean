@@ -1,0 +1,6 @@
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/remote-generation/README.md
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/remote-generation/files.txt
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/remote-generation/preview-fg-db-verification.txt
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/remote-generation/preview-fg-sync.command.properties
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/remote-generation/preview-fg-sync.log.tail
+/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z/remote-generation/preview-fg-verdict.properties
