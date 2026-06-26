@@ -71,6 +71,29 @@ test("GET /v1/dex/pools enriches exact PAW/CHICOIN row while preserving raw asse
   ]);
 });
 
+test("GET /v1/dex/pools strips valid CIP-67 prefixes from pair labels", async () => {
+  const rows = await routeJson("/v1/dex/pools?network=mainnet", [
+    {
+      network: "mainnet",
+      dex: "MINSWAP_V1",
+      asset_a: "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad.0014df105553444d",
+      asset_b: "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456.55534441",
+    },
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      dex: "MINSWAP_V1",
+      asset_a: "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad.0014df105553444d",
+      asset_b: "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456.55534441",
+      asset_a_label: "USDM",
+      asset_b_label: "USDA",
+      pair_label: "USDM/USDA",
+    },
+  ]);
+});
+
 test("GET /v1/cnt/tokens keeps the top HOSKY row readable before registry metadata reload", async () => {
   const rows = await routeJson("/v1/cnt/tokens?network=mainnet", [
     {

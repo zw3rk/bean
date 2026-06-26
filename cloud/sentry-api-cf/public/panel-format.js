@@ -16,8 +16,34 @@ export function assetNameFromHex(hex) {
   if (h.length === 0 || h.length % 2 !== 0 || !/^[0-9a-f]+$/.test(h)) return "";
   const bytes = [];
   for (let i = 0; i < h.length; i += 2) bytes.push(parseInt(h.slice(i, i + 2), 16));
-  for (const b of bytes) if (b < 0x20 || b > 0x7e) return shortHash(h, 7, 9);
-  return bytes.map((b) => String.fromCharCode(b)).join("");
+  const displayBytes = nameWithoutCip67Label(bytes);
+  if (displayBytes.length === 0) return "";
+  for (const b of displayBytes) if (b < 0x20 || b > 0x7e) return shortHash(h, 7, 9);
+  return displayBytes.map((b) => String.fromCharCode(b)).join("");
+}
+
+function nameWithoutCip67Label(bytes) {
+  return cip67LabelOf(bytes) === undefined ? bytes : bytes.slice(4);
+}
+
+function cip67LabelOf(bytes) {
+  if (bytes.length < 4) return undefined;
+  const packed = (((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0);
+  if ((packed >>> 28) !== 0 || (packed & 0x0f) !== 0) return undefined;
+  const label = (packed >>> 12) & 0xffff;
+  const checksum = (packed >>> 4) & 0xff;
+  return checksum === cip67Crc8([label >>> 8, label & 0xff]) ? label : undefined;
+}
+
+function cip67Crc8(bytes) {
+  let crc = 0;
+  for (const b of bytes) {
+    crc ^= b & 0xff;
+    for (let i = 0; i < 8; i++) {
+      crc = (crc & 0x80) !== 0 ? ((crc << 1) ^ 0x07) & 0xff : (crc << 1) & 0xff;
+    }
+  }
+  return crc & 0xff;
 }
 
 export function assetIdLabel(asset) {

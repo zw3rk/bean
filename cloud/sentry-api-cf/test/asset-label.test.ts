@@ -19,6 +19,16 @@ test("assetNameFromHex decodes printable on-chain asset names", () => {
   assert.equal(assetNameFromHex("434849434f494e"), "CHICOIN");
 });
 
+test("assetNameFromHex strips valid CIP-67 labels before display", () => {
+  assert.equal(assetNameFromHex("000de14074657261666162"), "terafab");
+  assert.equal(assetNameFromHex("0014df105553444d"), "USDM");
+  assert.equal(assetNameFromHex("0014df10686f736b79776966686174"), "hoskywifhat");
+});
+
+test("assetNameFromHex keeps malformed CIP-67-looking names on the raw fallback path", () => {
+  assert.equal(assetNameFromHex("0014df11686f736b79776966686174"), "0014df1...966686174");
+});
+
 test("asset labels render lovelace and policy.asset-name ids for DEX rows", () => {
   assert.equal(assetIdLabel("lovelace"), "ADA");
   assert.equal(
@@ -30,6 +40,12 @@ test("asset labels render lovelace and policy.asset-name ids for DEX rows", () =
       "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157|be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e",
     ),
     "PAW/CHICOIN",
+  );
+  assert.equal(
+    pairLabel(
+      "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad.0014df105553444d|fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456.55534441",
+    ),
+    "USDM/USDA",
   );
 });
 

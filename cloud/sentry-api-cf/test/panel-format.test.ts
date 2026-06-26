@@ -56,6 +56,8 @@ test("assetDisplayName falls back to shortened policy for unnamed assets", () =>
 
 test("asset label helpers decode DEX/CNT asset names", () => {
   assert.equal(assetNameFromHex("484f534b59"), "HOSKY");
+  assert.equal(assetNameFromHex("000de14074657261666162"), "terafab");
+  assert.equal(assetNameFromHex("0014df105553444d"), "USDM");
   assert.equal(assetIdLabel("lovelace"), "ADA");
   assert.equal(assetIdLabel("7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157"), "PAW");
   assert.equal(

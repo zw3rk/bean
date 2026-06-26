@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bech32Encode, encodeAddress } from "../src/bech32.ts";
+import { assetName, bech32Encode, encodeAddress } from "../src/bech32.ts";
 
 // ── POSITIVE: BIP-173 reference checksums (empty data) ────────────────────────────────────────────
 
@@ -35,4 +35,13 @@ test("encodeAddress emits only bech32 charset after the prefix", () => {
 test("encodeAddress: Byron (type 8) → hex marker, empty → empty string", () => {
   assert.ok(encodeAddress(new Uint8Array([0x82, 0xd8, 0x18])).startsWith("byron:"));
   assert.equal(encodeAddress(new Uint8Array(0)), "");
+});
+
+test("assetName strips valid CIP-67 labels before rendering printable names", () => {
+  assert.equal(assetName(Uint8Array.from([0x00, 0x0d, 0xe1, 0x40, ...Buffer.from("terafab")])), "terafab");
+  assert.equal(assetName(Uint8Array.from([0x00, 0x14, 0xdf, 0x10, ...Buffer.from("USDM")])), "USDM");
+});
+
+test("assetName keeps invalid CIP-67-looking prefixes as hex", () => {
+  assert.equal(assetName(Uint8Array.from([0x00, 0x14, 0xdf, 0x11, ...Buffer.from("USDM")])), "0014df115553444d");
 });

@@ -87,6 +87,26 @@ export function toHex(b: Uint8Array): string {
   return s;
 }
 
+function cip67LabelOf(bytes: Uint8Array): number | undefined {
+  if (bytes.length < 4) return undefined;
+  const packed = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  if ((packed >>> 28) !== 0 || (packed & 0x0f) !== 0) return undefined;
+  const label = (packed >>> 12) & 0xffff;
+  const checksum = (packed >>> 4) & 0xff;
+  return checksum === cip67Crc8([label >>> 8, label & 0xff]) ? label : undefined;
+}
+
+function cip67Crc8(bytes: number[]): number {
+  let crc = 0;
+  for (const b of bytes) {
+    crc ^= b & 0xff;
+    for (let i = 0; i < 8; i++) {
+      crc = (crc & 0x80) !== 0 ? ((crc << 1) ^ 0x07) & 0xff : (crc << 1) & 0xff;
+    }
+  }
+  return crc & 0xff;
+}
+
 /**
  * Render a Cardano native-asset name. The on-chain name is arbitrary bytes (0-32), but most are short
  * printable ASCII (a ticker like "SUNDAE"); show those as text, otherwise hex. Empty name → "" (the
@@ -94,6 +114,8 @@ export function toHex(b: Uint8Array): string {
  */
 export function assetName(bytes: Uint8Array): string {
   if (!bytes || bytes.length === 0) return "";
-  for (const b of bytes) if (b < 0x20 || b > 0x7e) return toHex(bytes); // non-printable → hex
-  return new TextDecoder().decode(bytes);
+  const displayBytes = cip67LabelOf(bytes) === undefined ? bytes : bytes.subarray(4);
+  if (displayBytes.length === 0) return "";
+  for (const b of displayBytes) if (b < 0x20 || b > 0x7e) return toHex(bytes); // non-printable → hex
+  return new TextDecoder().decode(displayBytes);
 }
