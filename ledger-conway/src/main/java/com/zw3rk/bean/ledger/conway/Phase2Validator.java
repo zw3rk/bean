@@ -473,9 +473,41 @@ public final class Phase2Validator {
           resolveByCredentialOrFallback(
               ScriptContextBuilder.voteCred(redeemer, tx), allScripts, tx, utxo);
       case PROPOSE ->
-          // Proposing-policy (constitution guardrail) resolution is not modelled yet; fall back to
-          // the single witness script when unambiguous.
-          allScripts.size() == 1 ? allScripts.getFirst() : null;
+          // The validator's hash is the GUARDRAIL script hash of the proposal at the redeemer's
+          // index — exactly the ledger's ProposingPurpose script need (Conway
+          // getConwayScriptsNeeded, Cardano.Ledger.Conway.UTxO): only ParameterChange and
+          // TreasuryWithdrawals with a SJust guardrails_script_hash produce a script need; the
+          // index
+          // points into the tx proposal procedures in wire order (the same order
+          // ScriptContextBuilder
+          // builds the ProposingScript scriptInfo from). Resolve it the SAME resolveByHash path as
+          // SPEND/MINT — witness OR reference scripts — since the guardrail commonly ships as a
+          // reference script (the witness set then carries no Plutus script at all). The old code
+          // fell back to the lone witness script, which yielded null for those reference-script txs
+          // (the from-genesis Preprod phase-2 soak's "no Plutus script found (tag=PROPOSE)" safe-
+          // direction divergences; Regression_phase2_propose_guardrail_script_resolution).
+          resolveByHash(proposalGuardrailHash(redeemer, tx), allScripts, tx, utxo);
+    };
+  }
+
+  /**
+   * The guardrail (proposing-policy) script hash a PROPOSE redeemer redeems: the {@code
+   * guardrails_script_hash} of the proposal at the redeemer's index, present only for {@link
+   * Governance.GovAction.ParameterChange} and {@link Governance.GovAction.TreasuryWithdrawals}
+   * (mirrors the ledger's {@code getProposalScriptHash}). {@code null} when the index is out of
+   * range or the gov action carries no guardrail — in which case {@link #resolveByHash} returns
+   * {@code null} and the redeemer has no script (no PROPOSE redeemer should exist for such a
+   * proposal).
+   */
+  private static byte[] proposalGuardrailHash(WitnessSet.Redeemer redeemer, Transaction tx) {
+    List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
+    if (redeemer.index() < 0 || redeemer.index() >= proposals.size()) {
+      return null;
+    }
+    return switch (proposals.get(redeemer.index()).action()) {
+      case Governance.GovAction.ParameterChange pc -> pc.guardrailScriptHash().orElse(null);
+      case Governance.GovAction.TreasuryWithdrawals tw -> tw.guardrailScriptHash().orElse(null);
+      default -> null;
     };
   }
 
