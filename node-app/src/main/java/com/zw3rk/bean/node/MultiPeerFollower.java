@@ -2545,11 +2545,15 @@ public final class MultiPeerFollower {
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (int i = 0; i < headers.size(); i++) {
         BlockHeader h = headers.get(i);
-        byte[] body = bodies.get(i);
+        byte[] fetched = bodies.get(i);
         // CONS-3: the fetched body must be the block this validated header names.
-        if (!Arrays.equals(BlockView.decode(body).headerHash(), h.headerHash())) {
+        if (!Arrays.equals(BlockView.decode(fetched).headerHash(), h.headerHash())) {
           return Optional.empty();
         }
+        // Store the BARE cardanoBlock arm — the fetched bytes still carry BlockFetch's #6.24(...)
+        // wrapper, and re-serving that verbatim double-wraps the block on re-serve (task #89). Unwrap
+        // once so the stored body matches the forge path; BlockFetch.block() re-adds the wrapper.
+        byte[] body = BlockView.unwrapFetchedBlock(fetched);
         // The ChainDb stores the ns8 era-tagged header (re-served to downstream clients and
         // re-decoded for our tip's SelectView); the block identity hash stays over the bare Conway
         // header (h.headerHash()), so re-wrapping does not change linkage.

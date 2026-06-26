@@ -95,6 +95,28 @@ public record BlockView(
     }
   }
 
+  /**
+   * Strip the single CBOR-in-CBOR (tag 24) wrapper that the BlockFetch {@code MsgBlock} carries
+   * around the block bytes, returning the <b>bare</b> {@code cardanoBlock} union arm ({@code
+   * [7, conway_block]} / {@code [8, dijkstra_block]}).
+   *
+   * <p>This is the form the chain store must keep as a block's body so re-serving it adds exactly one
+   * tag-24 again — matching what the forge path stores. Storing the fetched bytes verbatim (which
+   * still carry BlockFetch's tag-24) instead double-wraps the block on re-serve, and a downstream
+   * fetcher that unwraps once is left looking at the inner {@code #6.24(...)} (a CBOR tag, major
+   * type 6) where it expects the {@code cardanoBlock} array (major type 4) — the asymmetric
+   * "expected major type 4 but found major type 6" desync on a relay's re-served (followed) block
+   * (task #89). Idempotent: bytes that are already a bare {@code cardanoBlock} array (major type 4)
+   * are returned unchanged, so it is safe on either form.
+   */
+  public static byte[] unwrapFetchedBlock(byte[] fetchedBlockBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(fetchedBlockBytes));
+    if (r.peekMajorType() == 6) { // BlockFetch's #6.24(...) wrapper around the cardanoBlock arm
+      return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+    }
+    return fetchedBlockBytes; // already bare (forge path / already-unwrapped) — leave as is
+  }
+
   /** Decode the era, header, and raw body segments from era-tagged block bytes. */
   public static BlockView decode(byte[] blockBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));

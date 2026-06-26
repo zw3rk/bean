@@ -736,6 +736,11 @@ public final class NodeFollower {
           });
       emitValidated(header); // bean.block.Validated (CONS-2 ran)
     }
+    // Store the BARE cardanoBlock arm — view.raw() still carries BlockFetch's #6.24(...) wrapper, and
+    // re-serving that verbatim double-wraps the block (the relay re-served-followed-block desync,
+    // task #89). Unwrap once so the stored body matches the forge path; BlockFetch.block() adds the
+    // single protocol wrapper back on re-serve.
+    byte[] bareBlock = BlockView.unwrapFetchedBlock(view.raw());
     ChainDb.Block block =
         new ChainDb.Block(
             header.blockNo(),
@@ -743,9 +748,9 @@ public final class NodeFollower {
             header.headerHash(),
             header.prevHash(),
             storedHeaderBytes,
-            view.raw());
+            bareBlock);
     persistFollowedBlock(
-        chainDb, ledger, new LedgerPoint(slot, header.headerHash()), block, view.raw(), timer);
+        chainDb, ledger, new LedgerPoint(slot, header.headerHash()), block, bareBlock, timer);
     if (mempool != null) {
       timer.time(
           StageTimer.Stage.MEMPOOL,
