@@ -334,7 +334,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   frames to a browser callback, and the observatory renders pending/filled/expired order overlays in
   the observed-unconfirmed mempool panel with decoded intent text. `nix develop -c make
   sentry-api-cf-test` passed with `159` tests after adding `dispatchChainStreamMessage` and
-  `formatPendingOrderIntent` regressions; `git diff --check` passed.
+  `formatPendingOrderIntent` regressions; `nix develop -c make sentry-api-cf-smoke`, Wrangler
+  `--dry-run`, and `git diff --check` passed. Deployed Worker/static assets as `bean-sentry-api`
+  version `1253b46e-2bb6-4f76-a70a-13d829e31be0`; public checks confirmed `/v1/health`,
+  deployed `pending_order` dispatch/rendering assets, and WebSocket `init`.
 - [x] 2026-06-27 pending-order push sink positive fixture:
   `PendingDexOrderPushSinkTest` now serves a standalone ledger-encoded Conway transaction CBOR from
   the coordinator mock. The transaction creates a Minswap V1 order output at the documented order

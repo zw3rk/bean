@@ -133,6 +133,10 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   `/v1/dex/volume?network=mainnet` includes `pair_label: "SNEK/ADA"`, and
   `/v1/cnt/tokens?network=mainnet` returns top `label: "HOSKY"`.
 - [x] Worker mempool verification deploy: `7cc847c7-0890-4d1d-a57f-6a24536a624b`.
+- [x] Pending-order stream rendering deploy: Worker `bean-sentry-api`, version
+  `1253b46e-2bb6-4f76-a70a-13d829e31be0`. Public checks passed: `/v1/health` returned OK,
+  deployed `chain-stream.js` contains `pending_order` dispatch, deployed `index.html` contains
+  `renderPendingOrder`/`onPendingOrder`, and a preview WebSocket returned `init`.
 - [x] `nix develop -c make sentry-api-cf-test` after adding `/v1/mempool`, fail-soft streamed panels,
   and bounded observed-mempool fallback.
 - [x] Public stream evidence: `GET /v1/stream?network=preprod` emitted `event: panels`; the bundle
