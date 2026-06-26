@@ -114,6 +114,9 @@ schemas.
 - [ ] Keep route/UI regression coverage for the reported DEX pair-label class after every DEX reload:
   `/v1/dex/pools` and `/v1/dex/pairs` must prefer decoded labels and must not show pool-NFT/CIP-67
   prefixes such as `000de140`/`0014df10` as the primary pair text.
+- [ ] Extend the public evidence script and Worker tests so every DEX/CNT deploy checks
+  `/v1/dex/pairs`, `/v1/dex/coverage`, the expected current protocol set, and the reported
+  `7ccb5f1c63/be18c25cdb` raw-label class before accepting the public UI as healthy.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
   controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
   evidence.

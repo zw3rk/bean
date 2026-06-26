@@ -64,6 +64,23 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] SundaeSwap V3 remains the first non-Minswap decoder target: the bounded transaction-context
   decoder seam is implemented and wired behind an explicit experimental flag, but exact public
   order-level rows still need a schema/API extension before registration/backfill.
+- [ ] Add the additive Sundae order-detail model: `DexTrade` optional order detail, consumed
+  `order_ref`, projection-bundle backward compatibility, tracker dedupe that preserves one row per
+  consumed order, and explicit defaults for Minswap/legacy rows.
+- [ ] Add the ClickHouse order-detail storage path: idempotent `dex_swap` schema migration for
+  `order_ref`, gross input/output, minimum output, payout, and fee-side columns; export/load rows from
+  `DexCntEnricher`; and update duplicate-row verification so distinct order refs in one tx are not
+  false positives.
+- [ ] Serve Sundae order-detail fields through the public API before any Sundae registration:
+  Worker SQL, `/v1/dex/trades` JSON shape, route-level tests, and compatibility expectations for
+  deployments where existing rows have empty order-detail columns.
+- [ ] Add UI/panel formatting for exact order-detail rows when public Sundae trades are enabled:
+  order ref, gross input/output, min output, payout, and fee side must be readable without confusing
+  aggregate pool-delta rows for exact order fills.
+- [ ] Verify the Sundae order-detail slice with focused regression tests:
+  `SundaeSwapV3TradeDecoderTest`, `DexCntEnricherTest`, `DexTradeTrackerTest`,
+  `CntDexExportMainTest`, `ProjectionBundleStoreTest`, Worker SQL/route tests, and
+  `scripts/cip26-public-evidence.sh` after deploy.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
@@ -72,6 +89,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   deploy and ClickHouse DEX reload: sample `/v1/dex/pools` and `/v1/dex/pairs`, reject naked
   pool-NFT/CIP-67 label prefixes as primary text, and record whether any remaining raw-looking label
   is an expected shortened fallback for a nameless native asset.
+- [ ] Extend `scripts/cip26-public-evidence.sh` and its shell tests to cover `/v1/dex/pairs` and
+  `/v1/dex/coverage`: require the expected protocol set for the current production coverage, reject
+  naked pool-NFT/CIP-67 prefixes such as `000de140`/`0014df10`, and keep the reported
+  `7ccb5f1c63/be18c25cdb` label class as a public evidence guard.
+- [ ] Add Worker route-level regression coverage for `/v1/dex/pairs` decoded labels so a stale
+  deploy, stale ClickHouse load, or missing label fallback is caught before public release.
 - [ ] After every DEX export/load/backfill, capture an operational evidence row with `dex_pool_state`
   count, `dex_swap` count, public `/v1/dex/pools` sample, public `/v1/dex/coverage`, Worker version,
   and the exact protocol set. If `/v1/dex/*` is unexpectedly empty, verify ClickHouse load state and
