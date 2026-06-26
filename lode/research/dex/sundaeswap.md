@@ -20,6 +20,12 @@ finished. Focused regression tests live in
 passes the output address, and Sundae V3 rejects spoofed pool values unless the payment
 credential matches the pool script.
 
+Fee compatibility decision (2026-06-27): the current public/exported pool-state shape has one
+symmetric fee (`fee_numerator`/`fee_denominator`). Until the directional fee schema is implemented,
+the unregistered Sundae V3 decoder accepts only pools whose bid and ask fees are equal and rejects
+directional-fee pools fail-closed. Before registration/backfill, quantify skipped asymmetric-fee
+pools or complete the directional fee model.
+
 ## Confirmed identifiers
 
 - Pool spend script: `e0302560ced2fdcbfcb2602697df970cd0d6a38f94b32703f51c312b`
@@ -110,7 +116,10 @@ The active decoder work should fix that comment when the fixture is promoted int
   datum pool-id mismatch, and unequal bid/ask fees while the symmetric fee model remains in place.
 - [x] Thread output addresses through the pool decode seam and enforce the Sundae pool payment
   credential when block folding calls the decoder.
-- Extend the fee model for directional bid/ask fees.
+- [x] Document the initial symmetric-fee compatibility mode: accept equal bid/ask fees; reject unequal
+  bid/ask fees until the schema/model can publish them exactly.
+- Extend the fee model for directional bid/ask fees before registering/backfilling any pools where
+  unequal bid/ask fees are material.
 - [x] Implement `isOrderAddress()` by matching payment credential `fa6a58...f3077`.
 - Decode order datums for Swap, Deposit, Withdrawal, Donation, Record, and Strategy where
   trade/order analytics need them.

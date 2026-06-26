@@ -88,7 +88,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Decide whether active `DexDef.decodePool`/`Pools.latestPerPool` must receive the full output and
   address so Sundae pool-state decoding can enforce the pool payment credential, or document why
   pool-NFT-only identification is sufficient for production.
-- [ ] Decide the production SundaeSwap V3 fee representation: either extend the model for directional
+- [x] Decide the production SundaeSwap V3 fee representation: either extend the model for directional
   bid/ask/protocol fees or deliberately reject/document rows whose bid and ask fee cannot fit the
   current symmetric `feeNumerator`/`feeDenominator` shape.
 - [ ] If directional fees are in scope, update `PoolState`, projection bundle persistence, `DexApi`,
@@ -105,6 +105,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   correctly.
 - [ ] Register SundaeSwap V3 in `DexRegistry` once the pool and order/trade paths have positive,
   negative, and regression tests.
+- [ ] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
+  because bid and ask fees differ; either prove the symmetric-only compatibility gate does not hide
+  relevant production rows or complete the directional-fee schema extension first.
 - [ ] Rerun/backfill DEX export after registering SundaeSwap V3, load ClickHouse, and verify
   non-Minswap pool/trade rows appear publicly without regressing Minswap V1/V2 counts or labels.
 - [ ] After SundaeSwap V3 backfill, update `/v1/dex/coverage`, public observatory copy, and route tests
@@ -175,6 +178,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   script. `nix develop -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
   'com.zw3rk.bean.index.dex.*'` and `nix develop -c gradle :bean-index:test` passed.
+- [x] 2026-06-27 SundaeSwap V3 fee compatibility decision:
+  the current production pool row schema remains symmetric (`fee_numerator`/`fee_denominator`), so
+  the unregistered Sundae V3 decoder accepts equal bid/ask fees and rejects unequal bid/ask fees
+  fail-closed until the directional-fee schema work is explicitly completed.
 
 ## CIP-26 production export runbook
 

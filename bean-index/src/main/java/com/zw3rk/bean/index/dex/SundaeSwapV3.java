@@ -201,6 +201,8 @@ public final class SundaeSwapV3 implements DexDef {
           || ask.get().signum() < 0
           || protocolFees.get().signum() < 0
           || !bid.get().equals(ask.get())) {
+        // The current PoolState/export/API shape has one symmetric fee. Reject directional-fee
+        // pools until that schema is extended, rather than publishing an ambiguous fee.
         return Optional.empty();
       }
       int fee = bid.get().intValueExact();
