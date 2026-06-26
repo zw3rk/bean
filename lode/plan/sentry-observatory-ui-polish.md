@@ -56,6 +56,16 @@ schemas.
 - [x] Audit public DEX pair labels such as `7ccb5f1c63/be18c25cdb`: classify each as missing
   registry metadata, unprintable asset-name bytes, or a missing DEX decoder/backfill issue, then either
   render the curated/decoded label or an explicitly shortened raw fallback.
+- [ ] Re-check the public DEX pools panel for the reported `7ccb5f1c63/be18c25cdb`-style pair labels:
+  capture the live API row, confirm whether this is a stale Worker/static deploy, stale ClickHouse
+  load, or an expected shortened raw fallback, and update route/UI regression fixtures before the fix.
+- [ ] Re-check the public top-CNT panel for the reported
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` primary label and raw-looking supply display:
+  verify CIP-26 ticker/name/decimals are present in the active public route and fix the stale
+  registry/export/load/Worker/panel stage if not.
+- [ ] Add an explicit public evidence check for the CIP-26 load after every CNT refresh: the top-CNT
+  route must include at least one known registry-enriched row and the previously reported raw asset
+  must not appear as the primary label when registry or printable-byte metadata is available.
 - [x] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows are
   Minswap V1/V2 only until additional protocol decoders are researched, implemented, tested, and
   backfilled.

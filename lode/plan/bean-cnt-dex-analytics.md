@@ -65,6 +65,24 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   (`7ccb5f1c63/be18c25cdb`-style). For each sample, decide whether the fix is CIP-26 metadata,
   printable-name decoding, a curated alias, or a new protocol decoder/backfill; add the samples as
   regression fixtures before changing the renderer/exporter.
+- [ ] Re-audit the public mainnet DEX pool response for the reported
+  `7ccb5f1c63/be18c25cdb`-style pair labels: capture the raw `/v1/dex/pools?network=mainnet`
+  row, identify whether the deployed Worker/static bundle is stale, the ClickHouse row lacks enriched
+  asset metadata, or the pair is falling through to an unprintable raw-id fallback, then add/adjust a
+  route-level regression fixture before fixing the renderer/exporter/deploy path.
+- [ ] Re-audit the public top-CNT response for the reported
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` raw-looking label and
+  `153340 / 10000000000000001` display: capture `/v1/cnt/tokens?network=mainnet`, verify the active
+  ClickHouse table has the CIP-26-enriched ticker/name/decimals for that asset, and fix whichever
+  stage is stale (registry mirror, CNT export, staged ClickHouse swap, Worker response, or panel
+  formatter).
+- [ ] Audit the production CIP-26 metadata load end-to-end after the public label regression report:
+  record the active registry mirror commit, export command including `--cip26-dir`, staged table name,
+  loaded `assets_with_registry_metadata` count, and public route evidence; add a fail-closed operator
+  check so an unenriched CNT export cannot be promoted over the enriched table.
+- [ ] Add public-route regression coverage for short raw DEX pair fallbacks and top-CNT label priority
+  using the exact reported samples, so a stale deploy or missing CIP-26 load cannot reintroduce
+  `7ccb5f1c63/be18c25cdb` pair labels or fingerprint-only CNT labels as the primary display text.
 - [ ] Make mainnet inbound mempool capture deterministic by connecting a controlled cardano-node to the
   sentry inbound port via `localRoots` as described in
   [sentry-mempool-feed.md](../runbooks/sentry-mempool-feed.md), or by registering the sentry as a
