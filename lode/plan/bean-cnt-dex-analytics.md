@@ -274,7 +274,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
   real-fixture tracker/enricher/export plumbing, projection snapshot round-trip coverage, and
-  registry tripwires; golden-vector and sentry pending/filled coverage remain open.
+  registry tripwires plus unregistered Sundae pool golden vectors; sentry pending/filled and
+  exact order-level trade coverage remain open.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
@@ -344,6 +345,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 pool golden-vector coverage:
+  `DexGoldenVectorsTest` now runs the durable NIGHT/USDM and NIGHT/USDA Sundae pool fixtures through
+  an explicit test-only `DexRegistry(List.of(new SundaeSwapV3()))`, while asserting
+  `DexRegistry.mainnet()` still does not expose Sundae before registration. The vectors pin pool id,
+  asset order, reserves, and symmetric fee fields from the resource files. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.DexGoldenVectorsTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest`.
 - [x] 2026-06-27 SundaeSwap V3 trade-decoder negative coverage:
   `SundaeSwapV3TradeDecoderTest` now rejects matching-pool non-swap order variants, malformed
   consumed order datums, malformed current-pool datums, and real scoop spend-redeemer payloads when

@@ -18,7 +18,9 @@ package com.zw3rk.bean.index.dex;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.math.BigInteger;
@@ -31,12 +33,14 @@ import org.junit.jupiter.api.TestFactory;
 
 /**
  * The DEX pool golden-vector harness (ADR-0028, P2.T2.4 / rule 3): each vector is a pool UTxO
- * (value + coin + inline datum) with its expected decode, run through the live {@link DexRegistry}.
- * This is the extensible table — <b>append real on-chain captures here</b> (see {@code
+ * (value + coin + inline datum) with its expected decode, run through the relevant {@link
+ * DexRegistry}. This is the extensible table — <b>append real on-chain captures here</b> (see {@code
  * lode/research/dex/differential-harness.md} for the capture + the gated differential-vs-oracle
- * procedure the operator runs live). The seed vectors below are <em>schema-derived</em> (built to
- * the documented Minswap layouts), exercising the V1 (constant-fee, ADA pair) and V2
- * (fee-from-datum) paths end-to-end through registry identification + reserve/fee decode.
+ * procedure the operator runs live). Public vectors use {@link DexRegistry#mainnet()}; unregistered
+ * protocol vectors use an explicit test registry and assert the public registry still excludes them.
+ * The seed vectors below are <em>schema-derived</em> (built to the documented Minswap layouts),
+ * exercising the V1 (constant-fee, ADA pair) and V2 (fee-from-datum) paths end-to-end through
+ * registry identification + reserve/fee decode.
  */
 final class DexGoldenVectorsTest {
 
@@ -133,5 +137,47 @@ final class DexGoldenVectorsTest {
                       // ADA must be one side of these pairs.
                       assertEquals(Optional.empty(), p.assetA(), "ADA is side A for an ADA pair");
                     }));
+  }
+
+  @TestFactory
+  java.util.stream.Stream<DynamicTest> unregisteredSundaePoolVectors() {
+    DexRegistry registry = new DexRegistry(List.of(new SundaeSwapV3()));
+    return java.util.stream.Stream.of(
+            SundaeSwapV3FixtureSupport.nightUsdm(), SundaeSwapV3FixtureSupport.nightUsda())
+        .map(
+            c ->
+                DynamicTest.dynamicTest(
+                    "sundae-v3-" + c.pool().poolId(),
+                    () -> assertUnregisteredSundaePoolVector(registry, c)));
+  }
+
+  private static void assertUnregisteredSundaePoolVector(
+      DexRegistry registry, SundaeSwapV3FixtureSupport.Case c) {
+    Match m = c.pool().match();
+    assertTrue(
+        DexRegistry.mainnet().poolDexOf(m.assets()).isEmpty(),
+        "Sundae vectors must not expose Sundae through the public registry before registration");
+
+    DexDef def = registry.poolDexOf(m.assets()).orElseThrow();
+    assertEquals(Dex.SUNDAESWAP_V3, def.dex(), "identified DEX");
+    PoolState p =
+        def.decodePool(
+                m.assets(),
+                m.coin(),
+                m.datum().inline(),
+                m.address(),
+                m.createdAt().slot(),
+                1,
+                "golden-sundae")
+            .orElseThrow();
+
+    assertEquals(c.pool().poolId(), p.poolId(), "pool id");
+    assertEquals(c.pool().assetA(), p.assetA(), "asset A");
+    assertEquals(c.pool().expectedReserveA(), p.reserveA(), "reserve A");
+    assertEquals(c.pool().assetB(), p.assetB(), "asset B");
+    assertEquals(c.pool().expectedReserveB(), p.reserveB(), "reserve B");
+    assertEquals(c.pool().bidFee(), c.pool().askFee(), "fixture stays inside symmetric-fee gate");
+    assertEquals(c.pool().bidFee(), p.feeNumerator(), "fee numerator");
+    assertEquals(10_000, p.feeDenominator(), "fee denominator");
   }
 }

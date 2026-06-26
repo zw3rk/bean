@@ -105,7 +105,11 @@ public final class SundaeSwapV3FixtureSupport {
         required(p, "datum_hash"),
         inlineDatum,
         assetA,
+        bigInt(p, "expected_reserve_a"),
         assetB,
+        bigInt(p, "expected_reserve_b"),
+        intValue(p, "bid_fee"),
+        intValue(p, "ask_fee"),
         match);
   }
 
@@ -206,6 +210,10 @@ public final class SundaeSwapV3FixtureSupport {
     return Long.parseLong(required(p, key));
   }
 
+  private static int intValue(Properties p, String key) {
+    return Integer.parseInt(required(p, key));
+  }
+
   private static BigInteger bigInt(Properties p, String key) {
     return new BigInteger(required(p, key));
   }
@@ -240,7 +248,11 @@ public final class SundaeSwapV3FixtureSupport {
       String datumHashHex,
       byte[] inlineDatum,
       Optional<AssetId> assetA,
+      BigInteger expectedReserveA,
       Optional<AssetId> assetB,
+      BigInteger expectedReserveB,
+      int bidFee,
+      int askFee,
       Match match) {}
 
   public record OrderFixture(
