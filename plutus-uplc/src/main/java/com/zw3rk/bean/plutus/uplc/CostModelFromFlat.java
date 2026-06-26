@@ -113,6 +113,38 @@ public final class CostModelFromFlat {
     }
 
     /**
+     * Whether {@code consByteString}'s integer (byte) argument is reduced <b>modulo 256</b> (the
+     * "V1-meaning" / wrapping denotation) rather than range-checked to {@code [0,255]} (the
+     * "V2-meaning" / strict denotation).
+     *
+     * <p>This is a <em>semantics</em> property of the builtin, distinct from the cost-function
+     * shape this enum primarily carries — but keyed to the very same {@code
+     * BuiltinSemanticsVariant} upstream selects on. Verbatim from {@code IntersectMBO/plutus}
+     * {@code PlutusCore.Default.Builtins} ({@code toBuiltinMeaning … ConsByteString}):
+     *
+     * <pre>
+     *   DefaultFunSemanticsVariantA -> consByteStringMeaning_V1   -- BS.cons . fromIntegral (mod 256)
+     *   DefaultFunSemanticsVariantB -> consByteStringMeaning_V1   -- (wrap)
+     *   DefaultFunSemanticsVariantC -> consByteStringMeaning_V2   -- Word8 input, must be [0,255]
+     *   DefaultFunSemanticsVariantD -> consByteStringMeaning_V1   -- (wrap)
+     *   DefaultFunSemanticsVariantE -> consByteStringMeaning_V2   -- (strict)
+     * </pre>
+     *
+     * <p>So PlutusV1/V2 (variants A/B/D — every protocol version) <b>wrap</b>, while PlutusV3
+     * (variants C/E) is <b>strict</b>. A pre-Conway V2 script that passed {@code i &gt; 255} (or
+     * {@code i &lt; 0}) succeeded on-chain under the wrapping denotation; enforcing the strict
+     * check for it false-rejects an accepted tx (the from-genesis soak's 422 V2-SPEND
+     * CONS_BYTESTRING safe-direction failures). See {@code
+     * Regression_consbytestring_wrap_mod256_pre_variant_c}.
+     */
+    public boolean consByteStringWrapsByte() {
+      return switch (this) {
+        case VARIANT_A, VARIANT_B, VARIANT_D -> true; // consByteStringMeaning_V1
+        case VARIANT_C, VARIANT_E -> false; // consByteStringMeaning_V2 (strict)
+      };
+    }
+
+    /**
      * The builtin-semantics-variant template a {@code language} script uses at protocol-major
      * version {@code protocolMajor} — mirrors upstream {@code toSemVar}. PlutusV3 is variant E
      * regardless; V1/V2 step A→B→D at the Chang (9) and vanRossem (11) boundaries.

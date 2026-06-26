@@ -58,6 +58,29 @@ public final class Builtins {
    */
   public static UplcAst.Const evaluateBuiltin(
       UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
+    // Variant-less entry: the conformance / default path. The current upstream corpus is the strict
+    // (variant E / PlutusV3) shape, so default to it — keeping UPLC conformance 999/999 unchanged.
+    return evaluateBuiltin(builtin, args, CostModelFromFlat.CostModelTemplate.VARIANT_E);
+  }
+
+  /**
+   * As {@link #evaluateBuiltin(UplcAst.BuiltinFunction, List)}, but with the builtin-semantics
+   * {@code variant} a script is evaluated under. All builtins but {@code consByteString} are
+   * variant-invariant; {@code consByteString}'s integer-argument handling is PV/variant-keyed (wrap
+   * mod 256 under the PlutusV1/V2 "V1-meaning" variants A/B/D, strict {@code [0,255]} under the
+   * PlutusV3 "V2-meaning" variants C/E — see {@link
+   * CostModelFromFlat.CostModelTemplate#consByteStringWrapsByte()}). The {@link CekMachine} threads
+   * this from the active {@link CostModel}'s variant so a pre-Conway V1/V2 script is evaluated with
+   * the wrapping denotation the chain accepted.
+   *
+   * @param builtin the builtin function to evaluate
+   * @param args the value arguments (already evaluated constants)
+   * @param variant the builtin-semantics variant the script is evaluated under
+   */
+  public static UplcAst.Const evaluateBuiltin(
+      UplcAst.BuiltinFunction builtin,
+      List<UplcAst.Const> args,
+      CostModelFromFlat.CostModelTemplate variant) {
 
     return switch (builtin) {
       // ---- Integer arithmetic (0-9) ----
@@ -74,7 +97,7 @@ public final class Builtins {
 
       // ---- Bytestrings (10-15) ----
       case APPEND_BYTESTRING -> appendByteString(args);
-      case CONS_BYTESTRING -> consByteString(args);
+      case CONS_BYTESTRING -> consByteString(args, variant);
       case SLICE_BYTESTRING -> sliceByteString(args);
       case LENGTH_OF_BYTESTRING -> lengthOfByteString(args);
       case INDEX_BYTESTRING -> indexByteString(args);
@@ -338,14 +361,41 @@ public final class Builtins {
     return new UplcAst.Const.ByteStringValue(result);
   }
 
-  private static UplcAst.Const consByteString(List<UplcAst.Const> args) {
+  /**
+   * {@code consByteString(i, bs)} prepends a single byte derived from integer {@code i} to {@code
+   * bs}. The byte derivation is <b>semantics-variant-keyed</b>, matching upstream {@code
+   * PlutusCore.Default.Builtins} {@code toBuiltinMeaning … ConsByteString}:
+   *
+   * <ul>
+   *   <li><b>Wrapping</b> ({@code consByteStringMeaning_V1}, variants A/B/D = PlutusV1/V2 at every
+   *       protocol version): {@code i} is reduced <b>modulo 256</b> ({@code BS.cons . fromIntegral}
+   *       — Haskell {@code fromIntegral :: Integer -&gt; Word8} keeps the low 8 bits, two's
+   *       complement for negatives). Total: any {@code Integer} is accepted, never throws.
+   *   <li><b>Strict</b> ({@code consByteStringMeaning_V2}, variants C/E = PlutusV3): {@code i} must
+   *       be in {@code [0,255]} or evaluation fails.
+   * </ul>
+   *
+   * @see CostModelFromFlat.CostModelTemplate#consByteStringWrapsByte()
+   */
+  private static UplcAst.Const consByteString(
+      List<UplcAst.Const> args, CostModelFromFlat.CostModelTemplate variant) {
     checkArgCount(builtinName("consByteString"), args, 2);
     var byteVal = getInteger(args, 0, "consByteString");
     byte[] bs = getByteString(args, 1, "consByteString");
 
-    int b = byteVal.intValueExact();
-    if (b < 0 || b > 255) {
-      throw new IllegalArgumentException("consByteString: byte value must be 0-255, got " + b);
+    int b;
+    if (variant.consByteStringWrapsByte()) {
+      // V1-meaning (PlutusV1/V2): reduce modulo 256, never fail. BigInteger.mod takes a positive
+      // modulus and returns a non-negative result in [0,255] for any sign of i — exactly the
+      // Word8-truncation Haskell's `fromIntegral` performs (low 8 bits, two's complement).
+      b = byteVal.mod(BigInteger.valueOf(256)).intValueExact();
+    } else {
+      // V2-meaning (PlutusV3): strict [0,255]. .intValueExact() throws "BigInteger out of int
+      // range" for |i| ≥ 2^31 — a stricter rejection of the same out-of-range argument.
+      b = byteVal.intValueExact();
+      if (b < 0 || b > 255) {
+        throw new IllegalArgumentException("consByteString: byte value must be 0-255, got " + b);
+      }
     }
 
     byte[] result = new byte[bs.length + 1];

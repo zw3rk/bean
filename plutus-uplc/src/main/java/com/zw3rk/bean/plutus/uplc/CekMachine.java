@@ -778,7 +778,15 @@ public final class CekMachine {
     if (costModel != null) {
       costModel.addBuiltinCost(builtin, constArgs);
     }
-    UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs);
+    // Thread the active model's builtin-semantics variant into the denotation: variant-sensitive
+    // builtins (currently consByteString — wrap mod 256 under PlutusV1/V2 vs strict under PlutusV3)
+    // must use the variant the chain evaluated under. A null cost model (the bare conformance/
+    // counting path) defaults to the strict variant E, exactly as the variant-less entry does.
+    CostModelFromFlat.CostModelTemplate variant =
+        costModel != null
+            ? costModel.semanticsVariant()
+            : CostModelFromFlat.CostModelTemplate.VARIANT_E;
+    UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs, variant);
     return new CekValue.Con(result);
   }
 

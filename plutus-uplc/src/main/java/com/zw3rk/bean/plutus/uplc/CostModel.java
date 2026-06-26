@@ -85,6 +85,20 @@ public final class CostModel {
   private final BuiltinCostModel builtins;
 
   /**
+   * The builtin-<em>semantics</em> variant this model evaluates under — defaults to {@link
+   * CostModelFromFlat.CostModelTemplate#VARIANT_E} (the strict PlutusV3 / conformance shape, so the
+   * no-arg / ceiling-only / deployed-without-template constructors are byte-identical to before).
+   * The deployed phase-2 path supplies the PV-keyed variant ({@link
+   * CostModelFromFlat.CostModelTemplate#forLanguageAndProtocol}) so variant-sensitive denotations —
+   * currently only {@code consByteString} (wrap mod 256 under PlutusV1/V2 vs strict under PlutusV3)
+   * — match the chain. The cost-function <em>shape</em> still comes from {@link #builtins} / {@link
+   * #machine}; this field carries only the semantics signal the {@link CekMachine} threads to
+   * {@link Builtins#evaluateBuiltin(UplcAst.BuiltinFunction, java.util.List,
+   * CostModelFromFlat.CostModelTemplate)}.
+   */
+  private final CostModelFromFlat.CostModelTemplate variant;
+
+  /**
    * Per-category budget tally (machine-step kind / builtin / startup), or {@code null} when
    * disabled. Enabled with {@code -Dcardano.bean.cek.tally=true} for cost-divergence diagnosis — it
    * mirrors the reference CEK's {@code TallyingSt} so a per-category diff against the canonical
@@ -95,7 +109,7 @@ public final class CostModel {
 
   /** Counting mode with the default variant-E model: accumulate with no ceiling. */
   public CostModel() {
-    this(null, MACHINE, BUILTINS);
+    this(null, MACHINE, BUILTINS, CostModelFromFlat.CostModelTemplate.VARIANT_E);
   }
 
   /**
@@ -103,7 +117,7 @@ public final class CostModel {
    * {@code ceiling} is exceeded.
    */
   public CostModel(ExBudget ceiling) {
-    this(ceiling, MACHINE, BUILTINS);
+    this(ceiling, MACHINE, BUILTINS, CostModelFromFlat.CostModelTemplate.VARIANT_E);
   }
 
   /**
@@ -120,14 +134,46 @@ public final class CostModel {
    *     null} for counting mode
    */
   public CostModel(CostModelFromFlat.CostModelParts parts, ExBudget ceiling) {
-    this(ceiling, parts.machine(), parts.builtins());
+    this(ceiling, parts.machine(), parts.builtins(), CostModelFromFlat.CostModelTemplate.VARIANT_E);
+  }
+
+  /**
+   * As {@link #CostModel(CostModelFromFlat.CostModelParts, ExBudget)}, but recording the
+   * builtin-<em>semantics</em> {@code variant} the script is evaluated under (the deployed phase-2
+   * path's PV-keyed variant). The cost-function shape still comes from {@code parts}; {@code
+   * variant} only selects variant-sensitive denotations (currently {@code consByteString}).
+   *
+   * @param parts the reconstructed CEK machine costs + per-builtin cost functions
+   * @param ceiling the restricting ceiling (the redeemer's declared {@code exUnits}), or {@code
+   *     null} for counting mode
+   * @param variant the builtin-semantics variant
+   */
+  public CostModel(
+      CostModelFromFlat.CostModelParts parts,
+      ExBudget ceiling,
+      CostModelFromFlat.CostModelTemplate variant) {
+    this(ceiling, parts.machine(), parts.builtins(), variant);
   }
 
   /** The shared delegating constructor: install the (possibly deployed) model halves + ceiling. */
-  private CostModel(ExBudget ceiling, CekMachineCosts machine, BuiltinCostModel builtins) {
+  private CostModel(
+      ExBudget ceiling,
+      CekMachineCosts machine,
+      BuiltinCostModel builtins,
+      CostModelFromFlat.CostModelTemplate variant) {
     this.ceiling = ceiling;
     this.machine = machine;
     this.builtins = builtins;
+    this.variant = variant;
+  }
+
+  /**
+   * The builtin-semantics variant this model evaluates under (the {@link CekMachine} threads it to
+   * the variant-sensitive builtin denotations). Defaults to the strict variant-E (PlutusV3 /
+   * conformance) shape.
+   */
+  public CostModelFromFlat.CostModelTemplate semanticsVariant() {
+    return variant;
   }
 
   /**

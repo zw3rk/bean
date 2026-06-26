@@ -248,7 +248,12 @@ public final class Phase2Validator {
         CostModelFromFlat.CostModelTemplate.forLanguageAndProtocol(order, protocolMajor);
     CostModelFromFlat.CostModelParts parts =
         CostModel.fromFlatList(order, deployed.get(), template);
-    return new CostModel(parts, limit);
+    // Carry the same PV-keyed template as the builtin-SEMANTICS variant, not just the cost-function
+    // shape: consByteString's denotation wraps the byte mod 256 under PlutusV1/V2 (variants A/B/D)
+    // and is strict [0,255] under PlutusV3 (C/E). A pre-Conway V2 script passing i>255 (or i<0)
+    // succeeded on-chain under the wrapping denotation, so bean must evaluate it the same way — the
+    // from-genesis soak's 422 V2-SPEND CONS_BYTESTRING safe-direction false-rejects.
+    return new CostModel(parts, limit, template);
   }
 
   /**
