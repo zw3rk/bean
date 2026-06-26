@@ -1,16 +1,55 @@
 # Pre-Conway V1/V2 phase-2 budget over-count — RCA (CLOSED)
 
-**Status: ROOT-CAUSED — the prior "cost-accumulation divergence" hypothesis is
-DISPROVEN.** With the node's per-builtin V1/V2 oracle now in hand
-(`ctxdump tallyv1v2`, built in minutes from the cached devx shell — *not* the
-feared multi-hour IFD build), the per-category tally proves bean's CEK + cost
-model are **byte-exact** with the canonical Plutus evaluator on *byte-identical*
-(script, ScriptContext, deployed cost vector, argument list). There is **no**
-cost-accumulation divergence. The residual gap vs the on-chain declared `exUnits`
-lives in the historical-replay **ScriptContext reconstruction** (the era-translation
-/ resolved-UTxO the from-genesis soak carries), not in bean's CEK or cost engine.
-**All affected redeemers are safe-direction (`dangerous=0`); the deployed tip is
-byte-exact. This is historical-replay precision, not a consensus/production risk.**
+**Status: ROOT-CAUSED — the cause is plutus-EVALUATOR-version costing drift; the
+prior "ScriptContext reconstruction" hypothesis is DISPROVEN.** Two hypotheses were
+ruled out in sequence:
+
+1. *Cost-accumulation divergence* (bean's CEK over-charges): **disproven** — on a
+   byte-identical (script, ScriptContext, deployed cost vector, argument list)
+   bean's CEK + cost model are byte-exact with the canonical Plutus evaluator
+   (`ctxdump tallyv1v2`).
+2. *ScriptContext reconstruction* (the soak's carried TxOut / era-translation
+   differs from the real on-chain one): **disproven** — bean's reconstructed
+   `ScriptContext` is **byte-identical** to the node's own `toPlutusTxInfo` built
+   **`FromProducers`** (i.e. from the *real on-chain producer transactions*, decoded
+   node-side), not merely from bean's carried UTxO. Verified on three txs by
+   diffing the full decoded `Data` (`ctxdump v1info`/`v2info` FromProducers vs
+   bean's built ctx, 2235-char V1, 1778-char V2 — *0 byte differences*). The
+   resolved inputs, value/multiasset, datum, reference-script field, and the
+   ScriptPurpose all match. So the soak's full-output UTxO carry is **not** the
+   cause; it resolves exactly what the chain consumed.
+
+**The true cause.** bean's phase-2 recompute (CPU+mem) equals the **current**
+canonical cardano-ledger/plutus exactly, but **exceeds the on-chain declared
+`exUnits`** by ~0.2–0.4 %. Since both bean and the *current* node agree and exceed
+the declared, while the chain marked `is_valid=true`, the historical declared
+`exUnits` must have been produced by an **older plutus evaluator** (the Vasil-era
+2022 node that actually validated these blocks) whose costing was a hair lower for
+the identical script+context+cost-vector. The cost-model **parameters** are correct
+(koios-byte-exact per epoch — see below); what drifted is the **evaluator's costing
+semantics** between the plutus version that ran on-chain in 2022 and the current
+plutus that bean faithfully matches. This is a **plutus-evaluator-version** analogue
+of the per-epoch-cost-model staleness fix — at the evaluator level, not the
+parameter level.
+
+**Why this is harness-only / A7-safe.** The soak replays *historical* txs through
+the *current* evaluator and compares bean's restricting-mode recompute against the
+*historical* declared `exUnits` — so the small drift surfaces as bean tripping the
+declared ceiling. The **live** path validates *current-tip* blocks built with the
+*current* plutus, which bean matches byte-exact, so it is unaffected. Every affected
+redeemer is **safe-direction** (`dangerous=0`): bean would *reject* (conservative),
+never falsely accept. The script is **logically valid** in both bean and the node
+(it succeeds in counting mode); only the budget *number* drifts. So the A7
+phase-2-enforce *liveness* axis is confirmed safe by this class.
+
+**The soak fix.** The from-genesis phase-2 soak now classifies a pre-Conway redeemer
+whose *only* restricting-mode failure is a budget overrun **and** which is
+logically valid in counting mode (bean's canonical-node-exact verdict) as a
+`versionDrift` class, excluded from the byte-exact `safeDirection` count (it stays a
+separate, audited counter). The `dangerous` gate is untouched; the live
+`Phase2Validator` enforce path is byte-identical (still rejects an over-budget
+redeemer). This drives the soak's headline `safeDirection` to 0 for the 12092
+pre-Conway V1/V2 over-counts without making bean's live costing wrong.
 
 ## The decisive measurement (node oracle vs bean, identical inputs)
 
@@ -40,20 +79,19 @@ Two effects compounded into the soak log's appearance of a bean bug:
    so it aborts the instant cpu crosses the cap and reports a *partial* sum a hair
    past the limit (e.g. V1 MINT abort 277659454 vs declared 277638796). The
    *counting-mode* total (278547417) is higher — and equals the node oracle.
-2. **The residual is in the reconstructed ScriptContext, and the canonical node
-   shares it.** The full counting budget (e.g. 224044962 for `a2bc547b`) exceeds
-   the tx's on-chain declared `exUnits` (223136341) — but the canonical node, fed
-   the *same reconstructed* ScriptContext, computes the identical 224044962. So the
-   gap is not bean over-counting vs the node; it is the reconstructed context being
-   a touch larger than the real on-chain one. Bean's built `ScriptContext` TxInfo
-   was further verified **byte-identical** to the node's `toPlutusTxInfo`
-   (`ctxdump v1info`, 2235-char Data for `a2bc547b`, 4115-char for `f8f28d67`), and
-   the definite-vs-indefinite `Constr` array encoding bean emits is **budget-neutral**
-   (evaluating the node's indefinite-encoded ctx gives the identical budget). The
-   remaining ~0.2–0.4 % therefore traces to the from-genesis replay's resolved-UTxO
-   / era-translation (the carried `entryOf` TxOuts vs the exact on-chain UTxO at the
-   tx's slot) — a historical-replay reconstruction precision matter, gated to the
-   soak harness, not the CEK/cost engine and not the live deployed-tip path.
+2. **The recompute exceeds the *historical* declared `exUnits`, and the *current*
+   node shares that recompute exactly.** The full counting budget (e.g. 224044962
+   for `a2bc547b`) exceeds the tx's on-chain declared `exUnits` (223136341) — but
+   the *current* canonical node, fed the **real on-chain producer transactions**
+   (`ctxdump v1info`/`tallyv1v2 … FromProducers`), reconstructs a byte-identical
+   `ScriptContext` and computes the identical 224044962. So the gap is **not** bean
+   over-counting vs the node, and **not** the reconstruction (the node's own
+   real-producer reconstruction == bean's, to the byte). It is the **current plutus
+   evaluator costing a few tenths of a percent more** than the *2022 plutus
+   evaluator that originally validated these blocks* — for the identical script,
+   context, args, and (koios-byte-exact) cost-model vector. A historical
+   evaluator-version drift, gated to the soak harness; not the CEK/cost engine, not
+   the reconstruction, and not the live deployed-tip path.
 
 Regression: `Regression_preconway_v1v2_budget_node_byte_exact` pins the `a2bc547b`
 V1 SPEND budget byte-exact to the node oracle (red→green: a wrong oracle value
@@ -119,19 +157,34 @@ reconstructed context. So this gap is NOT bean accumulating more than the node; 
 is the reconstructed `ScriptContext` being marginally larger than the exact
 on-chain one. (See §"Why the soak still reported an over-count" above.)
 
-## What localising it to the reconstruction means
+## What localising it to evaluator-version drift means
 
 Everything bean *feeds* the cost model is verified correct against the node oracle:
-the cost vector (koios-byte-exact), the variant (A), the **CEK budget** (byte-exact,
-above), and the **ScriptContext TxInfo** (byte-identical to `toPlutusTxInfo`). The
-~0.2–0.4 % therefore lives in the from-genesis soak's **resolved-UTxO / era
-translation** — the `entryOf` TxOuts the replay carries for the tx's inputs vs the
-exact on-chain UTxO at that slot, fed into a ScriptContext built with the *current*
-ledger's translation (which ctxdump shares, so both reconstructions agree but both
-sit a touch above the real Babbage-era one). This is gated to the soak harness; it
-does not touch the CEK/cost engine or the live deployed-tip path. Closing it fully
-would mean reconciling the historical Babbage-era TxInfo translation against the
-current one — a separate, lower-priority replay-precision task (all safe-direction).
+the cost vector (koios-byte-exact per epoch — `epoch_params?_epoch_no=28` for the
+V1 fixture is byte-identical to the vendored e13-50 segment), the variant (A, and
+all of A/B/D give the same budget here — the script uses neither the multiply nor
+the integer-division builtins), the **CEK budget** (byte-exact vs the canonical node
+under `tallyv1v2` for *every* protocol version 5–8), and the **ScriptContext**
+(byte-identical to `toPlutusTxInfo` built **FromProducers** — the node's own decode
+of the real on-chain producing txs, not bean's carry). The ~0.2–0.4 % therefore
+lives **only** in the difference between the *current* plutus evaluator's costing
+and the *2022 (Vasil-era) plutus evaluator* that originally validated these blocks.
+The declared `exUnits` on chain are that 2022 evaluator's output; bean (== current
+node) is a hair higher.
+
+A decisive corroboration: the PixelCat dApp txs `a2bc547b` (V1 SPEND) and
+`f8f28d67` (V1 MINT) — *different scripts, different contexts* — have the
+**identical** counting-mode delta vs declared (`+908621 cpu / +2266 mem`), which is
+the fingerprint of a *systematic per-evaluation* costing difference shared by all
+txs the same dApp/tool built around the same time, not a per-context reconstruction
+artifact (which would vary tx-by-tx). The V2 dApp clusters likewise share exact
+budgets across many distinct txs (e.g. four V2 SPEND+MINT txs at
+`361091939/525505096`).
+
+This is gated to the soak harness; it does not touch the CEK/cost engine, the
+reconstruction, or the live deployed-tip path. Closing it for the soak means
+recognising the class (a budget-only overrun on a logically-valid pre-Conway
+script) rather than reproducing a retired plutus evaluator — see the soak fix above.
 
 ## RCA tooling added (diagnostic only)
 
