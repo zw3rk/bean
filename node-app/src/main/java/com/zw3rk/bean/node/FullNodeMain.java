@@ -18,6 +18,8 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -38,11 +40,13 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -740,7 +744,8 @@ public final class FullNodeMain {
     // folds + flushes + compacts + checkpoints, which is why this runs on its own cadence rather
     // than per block. Skipped when there is no overlay (a pure relay with no UTxO view).
     // ADR-0023 A1: the multi-fork follow sink (set below, ~the followSink composition) owns the
-    // volatile UTxO window in adoptHandle mode, so it — not the SnapshotUtxoLsm directly — drives the
+    // volatile UTxO window in adoptHandle mode, so it — not the SnapshotUtxoLsm directly — drives
+    // the
     // durable fold + checkpoint. The periodic + shutdown checkpoint persist through it when present
     // (else the legacy SnapshotUtxoLsm.persist for the non-SnapshotUtxoLsm / persist-only paths).
     final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
@@ -1569,6 +1574,25 @@ public final class FullNodeMain {
       // automatically — previously appended by hand in the deploy swap script. Gated on producer
       // mode: a pure relay/follower forges nothing, so it writes no restart row. Best effort.
       ProducerService.recordRestart(producerMode, network, BuildVersion.gitShort());
+
+      // M9 T2 (--leios-produce): build the live Leios producer service when a forging node opts in.
+      // It owns the EB forge / vote / aggregate / cert-embed loop (LeiosProducerService). DEFAULT
+      // OFF — when the flag is absent (or the node is not producing) this stays null, no Leios
+      // mini-protocol is served or consumed, and the forge embeds a null leios_cert (byte-for-byte
+      // the pre-Leios behaviour, so a magic-164 node from this branch is unaffected). The committee
+      // is built from the live per-pool stake distribution; gated on the ledger-state tracker being
+      // available (the σ source — present on the from-genesis devnet path). Defensive: any build
+      // failure disables Leios production, never the node.
+      final LeiosProducerService leiosProducer =
+          (cfg.leiosProduce() && producerMode)
+              ? buildLeiosProducerService(ledgerStateTracker, poolKeysDirs, network, mempool)
+              : null;
+      if (leiosProducer != null) {
+        System.out.println(
+            "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
+                + leiosProducer.status());
+      }
+
       if (producerMode) {
         ProducerWiring.startBlockProducer(
             poolKeysDirs,
@@ -1617,6 +1641,7 @@ public final class FullNodeMain {
             cfg.forgeVetoMode(),
             cfg.forgeMaxSlotsBehind(),
             cfg.forgeLateSpinMillis(),
+            leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
             running::get);
       }
 
@@ -1859,7 +1884,12 @@ public final class FullNodeMain {
             // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
             blockValidator,
             // CONS-1: the Praos header monitor (logs header-validation divergences; never rejects).
-            headerMonitor);
+            headerMonitor,
+            // M9 T2: when Leios production is on, consume peers' EBs + votes (the sink feeds our
+            // voting loop + aggregator) and serve OUR EBs/votes to the peer over the same mux (the
+            // producer store backs the Leios responder bundle). Both null ⇒ no Leios on this link.
+            leiosProducer != null ? leiosProducer.sink() : null,
+            leiosProducer != null ? leiosProducer.store() : null);
       }
     }
   }
@@ -2210,6 +2240,71 @@ public final class FullNodeMain {
               return m;
             })
         .orElseGet(Map::of);
+  }
+
+  /**
+   * The Linear Leios parameters in force on the devnet (CIP-0164 §10) — same shape as {@link
+   * LeiosT2ProductionIT} uses for the offline gate. {@code L_hdr=2 / L_vote=4 / L_diff=4} ⇒ a
+   * 6-slot equivocation window and a 14-slot certificate-inclusion deadline, comfortable on the
+   * 1-second slots of the magic-42 devnet (a cert is votable ~6 s after the EB and embeddable for
+   * ~14 s). σ_c=1/1 (the whole stake is on the committee) + τ=3/4 quorum. PIN-AT-BUILD: the values
+   * are governance-tunable; the arithmetic is stable. Used only when {@code --leios-produce} is
+   * set.
+   */
+  private static LeiosParams devnetLeiosParams() {
+    return new LeiosParams(2, 4, 4, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+  }
+
+  /**
+   * Build the live {@link LeiosProducerService} (M9 T2): the committee comes from the tracker's
+   * current per-epoch active-pool stake distribution; this bean's local pool ids are the cold-key
+   * Blake2b-224 hashes of the {@code --pool-keys} dirs (default {@code wallet/<network>}). Returns
+   * {@code null} when there is no stake distribution yet, no decodable local pool, or the build
+   * fails — Leios production then stays off and the node forges plain Dijkstra RBs. Never throws
+   * out (a Leios bring-up failure must not stop the node).
+   */
+  private static LeiosProducerService buildLeiosProducerService(
+      LedgerStateTracker tracker, List<Path> poolKeysDirs, String network, Mempool mempool) {
+    if (tracker == null) {
+      System.err.println(
+          "🌿 --leios-produce: no ledger-state tracker (no stake distribution) — Leios production"
+              + " disabled");
+      return null;
+    }
+    try {
+      long epoch = tracker.ledgerState().currentEpoch();
+      Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
+      if (pd.isEmpty() || pd.get().pools().isEmpty()) {
+        System.err.printf(
+            "🌿 --leios-produce: no active pool stake at epoch %d — Leios production disabled%n",
+            epoch);
+        return null;
+      }
+      // The whole devnet's active per-pool stake = the committee candidate set. PoolDistribution
+      // keys pools by their cold-key hash (the same id the genesis + our PoolKeys derive), so it is
+      // directly the (poolId, stake) set LeiosCommittee.select consumes.
+      List<PoolStake> distribution = new java.util.ArrayList<>();
+      for (PoolDistribution.PoolStake p : pd.get().pools()) {
+        distribution.add(new PoolStake(p.poolId(), p.totalStake()));
+      }
+      // This bean's own pool ids — the cold-key Blake2b-224 hashes of each --pool-keys dir.
+      List<Path> keyDirs =
+          poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
+      List<byte[]> localPoolIds = new java.util.ArrayList<>();
+      for (Path dir : keyDirs) {
+        try {
+          localPoolIds.add(Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()));
+        } catch (Exception e) {
+          System.err.println("🌿 --leios-produce: pool keys in " + dir + " not loaded: " + e);
+        }
+      }
+      return LeiosProducerService.build(
+              distribution, localPoolIds, devnetLeiosParams(), mempool, new LeiosProducerStore())
+          .orElse(null);
+    } catch (RuntimeException e) {
+      System.err.println("🌿 --leios-produce: Leios production disabled (build failed): " + e);
+      return null;
+    }
   }
 
   static LedgerStateTracker buildLedgerStateTracker(

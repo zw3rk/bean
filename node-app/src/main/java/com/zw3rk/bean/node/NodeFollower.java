@@ -34,6 +34,10 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
+import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyServer;
+import com.zw3rk.bean.network.protocols.leios.LeiosFetchServer;
+import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.LeiosVotesServer;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.leios.LeiosFollow;
 import com.zw3rk.bean.node.leios.LeiosFollowSink;
@@ -220,6 +224,44 @@ public final class NodeFollower {
       BlockValidator blockValidator,
       HeaderMonitor headerMonitor,
       LeiosFollowSink leiosSink) {
+    follow(
+        host,
+        port,
+        networkMagic,
+        chainDb,
+        running,
+        reconnectBackoffMillis,
+        mempool,
+        fallbackStart,
+        ledger,
+        blockValidator,
+        headerMonitor,
+        leiosSink,
+        null);
+  }
+
+  /**
+   * As above, plus an optional {@link LeiosProducerStore} (M9 T2 {@code --leios-produce}): when
+   * non-null, also serve OUR Leios layer back to the peer over this same connection — announce our
+   * forged EBs (LeiosBlockNotify), serve their bodies (LeiosFetch), and diffuse our committee votes
+   * (LeiosVotes), all from the producer store. Paired with {@code leiosSink} this makes the link a
+   * full-duplex Leios participant: we consume the peer's EBs/votes (sink) and they pull ours
+   * (store). Both null ⇒ no Leios on this connection (today's Preview/mainnet follow).
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      ChainDb chainDb,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      Mempool mempool,
+      Point fallbackStart,
+      BlockSink ledger,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      LeiosFollowSink leiosSink,
+      LeiosProducerStore leiosStore) {
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -284,6 +326,30 @@ public final class NodeFollower {
         // Leios ids. Ends with the connection, like the diffusion bundle above.
         if (leiosSink != null) {
           LeiosFollow.start(mux, leiosSink, running);
+        }
+        // M9 T2 (--leios-produce): serve OUR Leios layer to the peer over this same mux — announce
+        // our forged EBs (LeiosBlockNotify), serve their bodies (LeiosFetch), and diffuse our votes
+        // (LeiosVotes), all from the producer store. Each server runs on its own virtual thread and
+        // ends when the connection drops. Null ⇒ not producing Leios (no extra protocols opened).
+        if (leiosStore != null) {
+          Thread.ofVirtual()
+              .name("serve-leios-notify")
+              .start(
+                  new LeiosBlockNotifyServer(
+                          mux.responderChannel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), leiosStore)
+                      ::run);
+          Thread.ofVirtual()
+              .name("serve-leios-fetch")
+              .start(
+                  new LeiosFetchServer(mux.responderChannel(MiniProtocolId.LEIOS_FETCH), leiosStore)
+                      ::run);
+          Thread.ofVirtual()
+              .name("serve-leios-votes")
+              .start(
+                  new LeiosVotesServer(
+                          mux.responderChannel(MiniProtocolId.LEIOS_VOTES),
+                          leiosStore.votesSource())
+                      ::run);
         }
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));

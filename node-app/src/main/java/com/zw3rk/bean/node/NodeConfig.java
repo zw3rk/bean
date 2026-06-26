@@ -66,7 +66,9 @@ public record NodeConfig(
     Path relayAuthSkey,
     Path relayAuthCert,
     // Co-located instances (T1.3 #49): the root dir for this node's db/ + snapshots (--db-dir).
-    Path dbDir) {
+    Path dbDir,
+    // M9 (Leios): --leios-produce enables live EB/vote/cert production on a Dijkstra/Leios net.
+    boolean leiosProduce) {
 
   /**
    * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
@@ -316,6 +318,17 @@ public record NodeConfig(
     // colliding. null ⇒ FullNodeMain falls back to its historical `db/<network>` default, so an
     // existing deployment that omits the flag is byte-identical.
     Path dbDir = null;
+    // --leios-produce (M9 T2 live): turn this producer into a full Ouroboros Leios participant —
+    // forge Endorser Blocks from the mempool, serve + diffuse them, cast committee votes, aggregate
+    // a quorum certificate, and embed it on-chain in the Dijkstra ranking block
+    // (LeiosProducerService
+    // + ForgeLoop.setLeiosCertSource). DEFAULT OFF: with the flag absent the node forges plain
+    // Dijkstra RBs with a null leios_cert and opens no Leios mini-protocols — byte-for-byte the
+    // pre-Leios behaviour, so a magic-164 node built from this branch is unaffected. Only
+    // meaningful
+    // together with --producer (it has no effect on a non-forging node). Settable via
+    // BEAN_LEIOS_PRODUCE.
+    boolean leiosProduce = isEnvTrue(System.getenv("BEAN_LEIOS_PRODUCE"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -368,6 +381,7 @@ public record NodeConfig(
         case "--dns-timeout-ms" -> System.setProperty("bean.dns.lookup.timeout.ms", args[++i]);
         case "--dns-nonblocking" -> System.setProperty("bean.dns.nonblocking", "true");
         case "--db-dir" -> dbDir = Path.of(args[++i]);
+        case "--leios-produce" -> leiosProduce = true;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -405,7 +419,8 @@ public record NodeConfig(
         relays,
         relayAuthSkey,
         relayAuthCert,
-        dbDir);
+        dbDir,
+        leiosProduce);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

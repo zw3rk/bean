@@ -265,6 +265,7 @@ public final class ProducerService {
       BlockProducer.FollowEpochNonce followEpochNonce,
       BooleanSupplier mayForge,
       java.util.function.LongPredicate forgeableGate,
+      java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
       boolean spinToBoundary,
       long spinPreBoundaryMillis,
       com.zw3rk.bean.node.LatencyStats latency,
@@ -289,7 +290,8 @@ public final class ProducerService {
             onForged,
             sigmaForEpoch,
             followEpochNonce,
-            forgeableGate);
+            forgeableGate,
+            leiosCertSource);
     // A single pool never pays the multi-pool serial-VRF batch, so it needs no precomputed schedule
     // (null ⇒ the live per-slot path). The schedule optimization is wired only for the multi-pool
     // node (ProducerWiring), where the ~7-20 ms batch of 20 pools' VRF checks was the announce lag.
@@ -355,7 +357,8 @@ public final class ProducerService {
       Consumer<ForgeLoop.Forged> onForged,
       LongFunction<Ratio> sigmaForEpoch,
       BlockProducer.FollowEpochNonce followEpochNonce,
-      java.util.function.LongPredicate forgeableGate) {
+      java.util.function.LongPredicate forgeableGate,
+      java.util.function.LongFunction<Optional<byte[]>> leiosCertSource) {
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
         new ForgeLoop(
@@ -373,6 +376,12 @@ public final class ProducerService {
     // one point with that knowledge. null ⇒ veto OFF ⇒ the loop's default always-true gate.
     if (forgeableGate != null) {
       loop.setForgeableGate(forgeableGate);
+    }
+    // M9 T2.6 (Leios): install the certificate source so a forged Dijkstra RB embeds a ready quorum
+    // certificate (within its inclusion deadline) in body segment 4. null ⇒ the ForgeLoop's default
+    // always-empty source ⇒ a CBOR-null leios_cert (the pre-Leios behaviour, flag off).
+    if (leiosCertSource != null) {
+      loop.setLeiosCertSource(leiosCertSource);
     }
     // logLeaps=false (#104): the consolidated runner logs slot leaps once for the shared thread, so
     // each per-pool service stays quiet (else N pools would print the same line) but still COUNTS.

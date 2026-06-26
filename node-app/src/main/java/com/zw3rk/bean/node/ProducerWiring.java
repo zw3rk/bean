@@ -84,18 +84,19 @@ final class ProducerWiring {
    *       the selected chain, published from the winning per-peer validator on each adoption (the
    *       shared HeaderMonitor is not fed under multi-peer). Seeded from genesis by {@code
    *       LiveEpochNonce.seedIfUnset} so the first slot is not skipped — see below.
-   *   <li><b>from-genesis single-peer</b> ({@code fromGenesis}, override null): there is no follow η
-   *       yet — the HeaderMonitor is empty until a block is followed, and on an all-bean devnet bean
-   *       IS the η source. Return {@code null} so {@link BlockProducer} self-maintains η from the
-   *       seeded neutral nonce (it folds its own forged blocks; exact within the genesis epoch).
-   *       <b>WITHOUT this</b> the single-peer producer would read the empty HeaderMonitor →
+   *   <li><b>from-genesis single-peer</b> ({@code fromGenesis}, override null): there is no follow
+   *       η yet — the HeaderMonitor is empty until a block is followed, and on an all-bean devnet
+   *       bean IS the η source. Return {@code null} so {@link BlockProducer} self-maintains η from
+   *       the seeded neutral nonce (it folds its own forged blocks; exact within the genesis
+   *       epoch). <b>WITHOUT this</b> the single-peer producer would read the empty HeaderMonitor →
    *       {@code forEpoch(0)} is null every slot → it never forges: the genesis bootstrap deadlock
    *       (no η ⇒ no forge ⇒ no followed block ⇒ no η). This is the single-peer twin of the
    *       multi-peer {@code seedIfUnset} fix — both break the same chicken-and-egg from genesis.
    *   <li><b>snapshot single-peer</b> (override null, monitor present, not from-genesis): the
    *       HeaderMonitor maintains the network-matching η (G1a-verified) from every followed block;
-   *       return it only when the follow has reached the slot's epoch (it lags the tip by seconds at
-   *       a boundary), else null ⇒ the producer skips that slot rather than forge a stale-η block.
+   *       return it only when the follow has reached the slot's epoch (it lags the tip by seconds
+   *       at a boundary), else null ⇒ the producer skips that slot rather than forge a stale-η
+   *       block.
    * </ul>
    */
   static BlockProducer.FollowEpochNonce resolveFollowEpochNonce(
@@ -106,8 +107,7 @@ final class ProducerWiring {
     if (fromGenesis || headerMonitor == null) {
       return null;
     }
-    return epoch ->
-        headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+    return epoch -> headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
   }
 
   /**
@@ -156,6 +156,10 @@ final class ProducerWiring {
       NodeConfig.ForgeVetoMode forgeVetoMode,
       long forgeMaxSlotsBehind,
       long forgeLateSpinMillis,
+      // M9 T2 (--leios-produce): the live Leios producer service, or null when Leios production is
+      // off. When present, each forged RB also forges + publishes an EB (onForgeTick), and the
+      // forge embeds a ready quorum certificate (leiosCertSource → ForgeLoop.setLeiosCertSource).
+      com.zw3rk.bean.node.leios.LeiosProducerService leios,
       java.util.function.BooleanSupplier running) {
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -290,7 +294,8 @@ final class ProducerWiring {
                 ForgeSyncGate.MAX_SLOTS_BEHIND,
                 ForgeSyncGate.MAX_SLOTS_BEHIND_WALLCLOCK)) {
               long w = lastSyncWarnSlot.get();
-              if (dueForSyncWarn(w, wallClockSlot) && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+              if (dueForSyncWarn(w, wallClockSlot)
+                  && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
                 System.err.printf(
                     "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
                         + " (net signal %s) — catching up before forging%n",
@@ -317,7 +322,8 @@ final class ProducerWiring {
             long bestCand = bestCandidateBlockNo.getAsLong();
             if (!ForgeSyncGate.onBestValidatedChain(ourBlockNo, bestCand)) {
               long w = lastSyncWarnSlot.get();
-              if (dueForSyncWarn(w, wallClockSlot) && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
+              if (dueForSyncWarn(w, wallClockSlot)
+                  && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
                 System.err.printf(
                     "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain"
                         + " (block %d) — on a fork, skipping rather than forging a born-orphan%n",
@@ -518,6 +524,11 @@ final class ProducerWiring {
         }
       }
     }
+    // M9 T2.6: the shared Leios certificate source consulted on every Dijkstra forge (across all
+    // pools). null when --leios-produce is off ⇒ ProducerService leaves the ForgeLoop's default
+    // always-empty source (a CBOR-null leios_cert — the pre-Leios behaviour).
+    java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource =
+        leios != null ? leios::certForSlot : null;
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
@@ -580,12 +591,28 @@ final class ProducerWiring {
                 System.out.printf(
                     "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
               }
+              // M9 T2.1/T2.3: now that we have forged an RB for this slot, forge + publish the
+              // Endorser Block that this RB announces (from the live mempool), and cast/diffuse our
+              // committee vote for any EB whose equivocation window has opened. Best-effort: a
+              // Leios
+              // hiccup must never disturb the RB forge. Done once per forged RB (NB: with N local
+              // pools forging the shared chain only one wins each slot, so onForged fires once per
+              // landed RB — exactly one EB per RB).
+              if (leios != null) {
+                try {
+                  leios.onForgeTick(forged.slot());
+                } catch (RuntimeException e) {
+                  System.err.println("leios: EB forge/vote skipped on error: " + e);
+                }
+              }
             };
         // #104 consolidated driver with the T1.5 (#51) from-genesis-aware consensus seed: on the
         // snapshot path forgeEpochs/seedNonces/seedEpoch/forgeStabilityWindow/forgeActiveSlotCoeff
         // equal the snapshot-derived values master hard-coded here (byte-identical); on a
         // snapshot-less genesis devnet they are the shelley-genesis-derived seed (see the block
         // above). Either way the pool is driven by the ONE shared ProducerService.runConsolidated.
+        // The M9 T2.6 leiosCertSource is installed on the pool's ForgeLoop so a forged Dijkstra RB
+        // embeds a ready quorum cert (null ⇒ CBOR-null leios_cert; pre-Leios behaviour, flag off).
         poolProducers.add(
             ProducerService.buildPoolProducer(
                 chainDb,
@@ -603,7 +630,8 @@ final class ProducerWiring {
                 onForged,
                 sigmaForEpoch,
                 followEpochNonce,
-                forgeableGate));
+                forgeableGate,
+                leiosCertSource));
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
         // σ
         // the producer's leadership uses) in producer order, so the schedule's verdict is
