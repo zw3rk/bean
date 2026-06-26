@@ -465,13 +465,7 @@ public final class BeanIndexMain {
               new FsBlobStore(blobDir),
               anchorSink,
               AnchorMetadataParser.standard());
-      long now = Instant.now().getEpochSecond();
-      try {
-        archiveJob.reconcile(projection, network, now);
-      } catch (RuntimeException e) {
-        System.err.println(
-            "[bean-index] initial anchor archive reconcile failed (will retry): " + e.getMessage());
-      }
+      startInitialAnchorReconcile(archiveJob, projection, network);
       long reconcileSec =
           Long.parseLong(opts.getOrDefault("--anchor-reconcile-interval-sec", "3600"));
       if (reconcileSec > 0) {
@@ -521,6 +515,23 @@ public final class BeanIndexMain {
             case ChainEvent.RollBackwardToOrigin ignored -> projection.rollbackToOrigin();
           }
         });
+  }
+
+  static Thread startInitialAnchorReconcile(
+      AnchorArchiveJob archiveJob, LedgerProjection projection, String network) {
+    return Thread.ofVirtual()
+        .name("anchor-initial-reconcile")
+        .start(
+            () -> {
+              long now = Instant.now().getEpochSecond();
+              try {
+                archiveJob.reconcile(projection, network, now);
+              } catch (RuntimeException e) {
+                System.err.println(
+                    "[bean-index] initial anchor archive reconcile failed (will retry): "
+                        + e.getMessage());
+              }
+            });
   }
 
   /**

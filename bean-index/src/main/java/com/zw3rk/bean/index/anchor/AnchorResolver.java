@@ -17,8 +17,6 @@
 package com.zw3rk.bean.index.anchor;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -28,6 +26,10 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Fetches an off-chain document pinned on-chain by an anchor — a URL plus a Blake2b-256 hash — and
@@ -82,6 +84,7 @@ public final class AnchorResolver implements AnchorFetcher {
   private final HttpClient http;
   private final AddressPolicy policy;
   private final long maxBytes;
+  private final Duration requestTimeout;
 
   /** Production defaults: no redirects, 10s connect, block private addresses, 4 MiB cap. */
   public AnchorResolver() {
@@ -91,16 +94,26 @@ public final class AnchorResolver implements AnchorFetcher {
             .connectTimeout(Duration.ofSeconds(10))
             .build(),
         AddressPolicy.blockPrivate(),
-        4L << 20);
+        4L << 20,
+        Duration.ofSeconds(20));
   }
 
   public AnchorResolver(HttpClient http, AddressPolicy policy, long maxBytes) {
+    this(http, policy, maxBytes, Duration.ofSeconds(20));
+  }
+
+  public AnchorResolver(
+      HttpClient http, AddressPolicy policy, long maxBytes, Duration requestTimeout) {
     this.http = Objects.requireNonNull(http, "http");
     this.policy = Objects.requireNonNull(policy, "policy");
     if (maxBytes <= 0) {
       throw new IllegalArgumentException("maxBytes must be > 0");
     }
     this.maxBytes = maxBytes;
+    this.requestTimeout = Objects.requireNonNull(requestTimeout, "requestTimeout");
+    if (requestTimeout.isZero() || requestTimeout.isNegative()) {
+      throw new IllegalArgumentException("requestTimeout must be > 0");
+    }
   }
 
   /** Fetch {@code url}, verify its bytes against {@code expectedHash}, and return the verdict. */
@@ -134,30 +147,31 @@ public final class AnchorResolver implements AnchorFetcher {
       }
     }
 
-    HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20)).GET().build();
-    HttpResponse<InputStream> response;
+    HttpRequest request = HttpRequest.newBuilder(uri).timeout(requestTimeout).GET().build();
+    HttpResponse<byte[]> response;
+    CompletableFuture<HttpResponse<byte[]>> exchange =
+        http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
     try {
-      response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-    } catch (IOException e) {
+      response = exchange.get(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      exchange.cancel(true);
       return new Result(Verdict.UNFETCHABLE, null);
     } catch (InterruptedException e) {
+      exchange.cancel(true);
       Thread.currentThread().interrupt();
       return new Result(Verdict.UNFETCHABLE, null);
-    }
-    try (InputStream in = response.body()) {
-      if (response.statusCode() != 200) {
-        return new Result(Verdict.UNFETCHABLE, null); // 3xx (unfollowed) / 4xx / 5xx
-      }
-      int limit = (int) Math.min(maxBytes + 1, Integer.MAX_VALUE);
-      byte[] body = in.readNBytes(limit);
-      if (body.length > maxBytes) {
-        return new Result(Verdict.UNFETCHABLE, null); // oversize — reject, don't verify a prefix
-      }
-      return Arrays.equals(Blake2b.hash256(body), expectedHash)
-          ? new Result(Verdict.OK, body)
-          : new Result(Verdict.MISMATCH, null);
-    } catch (IOException e) {
+    } catch (ExecutionException e) {
       return new Result(Verdict.UNFETCHABLE, null);
     }
+    if (response.statusCode() != 200) {
+      return new Result(Verdict.UNFETCHABLE, null); // 3xx (unfollowed) / 4xx / 5xx
+    }
+    byte[] body = response.body();
+    if (body.length > maxBytes) {
+      return new Result(Verdict.UNFETCHABLE, null); // oversize — reject, don't verify
+    }
+    return Arrays.equals(Blake2b.hash256(body), expectedHash)
+        ? new Result(Verdict.OK, body)
+        : new Result(Verdict.MISMATCH, null);
   }
 }

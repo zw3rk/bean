@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
@@ -29,6 +30,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,7 @@ final class AnchorResolverTest {
   private HttpServer server;
   private byte[] responseBody = new byte[0];
   private int responseCode = 200;
+  private boolean stallBody = false;
 
   @BeforeEach
   void start() throws IOException {
@@ -50,6 +53,19 @@ final class AnchorResolverTest {
     server.createContext(
         "/",
         exchange -> {
+          if (stallBody) {
+            exchange.sendResponseHeaders(200, 64);
+            exchange.getResponseBody().write('x');
+            exchange.getResponseBody().flush();
+            try {
+              Thread.sleep(5_000);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            } finally {
+              exchange.close();
+            }
+            return;
+          }
           exchange.sendResponseHeaders(
               responseCode, responseBody.length == 0 ? -1 : responseBody.length);
           if (responseBody.length > 0) {
@@ -71,10 +87,15 @@ final class AnchorResolverTest {
 
   /** Allow-all address policy so the loopback stub is reachable in functional tests. */
   private AnchorResolver allowAll(long maxBytes) {
+    return allowAll(maxBytes, Duration.ofSeconds(20));
+  }
+
+  private AnchorResolver allowAll(long maxBytes, Duration requestTimeout) {
     return new AnchorResolver(
         HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
         addr -> true,
-        maxBytes);
+        maxBytes,
+        requestTimeout);
   }
 
   @Test
@@ -111,6 +132,18 @@ final class AnchorResolverTest {
     responseCode = 200;
     // maxBytes=16 < 100: must reject, never verify a truncated prefix.
     AnchorResolver.Result r = allowAll(16).resolve(url(), Blake2b.hash256(responseBody));
+    assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
+  }
+
+  @Test
+  void stalledResponseBodyIsBoundedByRequestTimeout() {
+    stallBody = true;
+
+    AnchorResolver.Result r =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(2),
+            () -> allowAll(1 << 20, Duration.ofMillis(150)).resolve(url(), new byte[32]));
+
     assertEquals(AnchorResolver.Verdict.UNFETCHABLE, r.verdict());
   }
 

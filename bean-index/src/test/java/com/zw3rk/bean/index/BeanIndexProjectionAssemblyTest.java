@@ -17,7 +17,15 @@
 package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.anchor.AnchorArchiveJob;
+import com.zw3rk.bean.index.anchor.AnchorMetadataParser;
+import com.zw3rk.bean.index.anchor.AnchorResolver;
+import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
+import com.zw3rk.bean.index.anchor.MetadataArchive;
 import com.zw3rk.bean.index.backend.ProjectionBundleStore;
 import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.cnt.AdaHandle;
@@ -25,11 +33,15 @@ import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.GovState;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 final class BeanIndexProjectionAssemblyTest {
@@ -54,6 +66,44 @@ final class BeanIndexProjectionAssemblyTest {
 
     bus.publish(new ChainEvent.RollBackward(base));
     assertTips(base, projections);
+  }
+
+  @Test
+  void initialAnchorReconcileDoesNotBlockRuntimeAssembly() throws Exception {
+    CountDownLatch fetchEntered = new CountDownLatch(1);
+    CountDownLatch releaseFetch = new CountDownLatch(1);
+    LedgerProjection projection = projectionWithPoolAnchor();
+    AnchorArchiveJob job =
+        new AnchorArchiveJob(
+            (url, hash) -> {
+              fetchEntered.countDown();
+              try {
+                releaseFetch.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              return new AnchorResolver.Result(AnchorResolver.Verdict.UNFETCHABLE, null);
+            },
+            (key, bytes) -> {},
+            new MetadataAnchorSink() {
+              @Override
+              public void accept(MetadataArchive.ArchiveRow row) {}
+
+              @Override
+              public void flush() {}
+            },
+            AnchorMetadataParser.standard());
+
+    Thread reconcile =
+        assertTimeoutPreemptively(
+            Duration.ofMillis(250),
+            () -> BeanIndexMain.startInitialAnchorReconcile(job, projection, "preview"));
+
+    assertTrue(fetchEntered.await(1, TimeUnit.SECONDS), "reconcile started in the background");
+    assertTrue(reconcile.isAlive(), "blocked fetcher stays off the caller thread");
+    releaseFetch.countDown();
+    reconcile.join(1_000);
+    assertFalse(reconcile.isAlive(), "reconcile exits after the fetcher unblocks");
   }
 
   private static void assertTips(
@@ -81,5 +131,22 @@ final class BeanIndexProjectionAssemblyTest {
             Map.of(),
             Map.of(),
             GovState.EMPTY));
+  }
+
+  private static LedgerProjection projectionWithPoolAnchor() {
+    byte[] poolId = Fixtures.hash28(0x0B);
+    byte[] vrf = Fixtures.hash32(0x0C);
+    Cert.PoolRegister.MetadataRef ref =
+        new Cert.PoolRegister.MetadataRef(
+            "https://pool.example/meta.json", Fixtures.hash32(0x0D));
+    LedgerProjection projection = new LedgerProjection();
+    projection.apply(
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref)))))));
+    return projection;
   }
 }
