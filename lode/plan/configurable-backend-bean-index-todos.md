@@ -301,8 +301,8 @@ Remaining discrete task queue:
 - [x] Inspect deployment-generated preview public listener ports before cutover.
 - [x] Inspect deployment-generated preview public domains before cutover.
 - [x] Inspect deployment-generated preview backend flags before cutover.
-- [ ] Record the exact cutover command, revision, and service state in `public-cutover.properties`.
-- [ ] Apply the preview public service cutover to LSM without deleting snapshot data or snapshot rollback configuration.
+- [x] Record the exact cutover command, revision, and service state in `public-cutover.properties`.
+- [x] Apply the preview public service cutover to LSM without deleting snapshot data or snapshot rollback configuration.
 - [ ] Capture post-cutover direct LSM smoke evidence in the same `OUT_DIR`.
 - [ ] Capture post-cutover public route smoke evidence in the same `OUT_DIR`.
 - [ ] Capture post-cutover snapshot comparison evidence in the same `OUT_DIR`.
@@ -315,6 +315,26 @@ Remaining discrete task queue:
 - [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` only after final validation and report generation pass.
 - [ ] Run `nix develop -c make docs-check` after the final lode report and todo updates.
 - [ ] Commit the final validated preview cutover evidence and todo updates.
+
+Current post-cutover execution queue:
+
+- [ ] Remove failed `curl_error_56` direct-smoke captures from `lsm-after/` or replace them with a fresh passing capture.
+- [ ] Probe the remote preview service loopback ports directly on `idx` to determine whether failures are service-side or SSH-forward-side.
+- [ ] Reopen SSH local forwards for Kupo, Rich, Ogmios, Ogmios WS, and UtxoRPC only after direct remote loopback probes pass.
+- [ ] Re-run `scripts/bean-index-preview-smoke.sh smoke-direct` into a temporary output directory and atomically copy the passing `lsm/` capture to `lsm-after/`.
+- [ ] Re-run `scripts/bean-index-preview-smoke.sh public-after` with the same `OUT_DIR`, `PUBLIC_BASE_URL`, and narrow `PUBLIC_MATCHES_PATH`.
+- [ ] Re-run `scripts/bean-index-preview-smoke.sh public-smoke` and verify every required public route has a non-empty valid JSON body and shape file.
+- [ ] Restart or attach a documented snapshot comparison runtime on alternate ports and run `scripts/bean-index-preview-smoke.sh snapshot-after`.
+- [ ] Recapture post-cutover restart evidence and confirm the LSM manifest and projection hashes are unchanged across restart.
+- [ ] Recapture post-cutover live-follow evidence and record an advanced served tip.
+- [ ] Recapture post-cutover UtxoRPC `FetchBlock` evidence for the followed block and verify the fetched hash matches the live-follow tip hash.
+- [ ] Recapture rollback-window evidence using the controlled rollback driver or approved synthetic fixture.
+- [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy the post-cutover restart, live, fetch, and rollback artifacts into `post-cutover/`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed item with new evidence or a harness correction.
+- [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
+- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` after validation and report generation pass.
+- [ ] Run `nix develop -c make docs-check`.
+- [ ] Commit the final validated post-cutover evidence, report, and todo updates.
 
 Step-by-step execution checklist:
 
@@ -338,8 +358,8 @@ Step-by-step execution checklist:
 - [x] Run `scripts/bean-index-preview-smoke.sh fetch-tip-block` and capture live `FetchBlock` evidence for the followed block.
 - [x] Fill in rollback evidence from a safe synthetic or observed rollback inside the live window.
 - [x] Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
-- [ ] Record the exact public cutover command, revision, or service state with `record-public-cutover`.
-- [ ] Switch preview public service to the LSM backend without deleting snapshot service data.
+- [x] Record the exact public cutover command, revision, or service state with `record-public-cutover`.
+- [x] Switch preview public service to the LSM backend without deleting snapshot service data.
 - [ ] Run fresh direct LSM smoke after cutover so public-after can compare against current LSM evidence.
 - [ ] Run `scripts/bean-index-preview-smoke.sh public-after` after preview public cutover.
 - [ ] Run `scripts/bean-index-preview-smoke.sh public-smoke` against the post-cutover public routes.
@@ -395,8 +415,8 @@ Live follow and rollback:
 
 Cutover:
 
-- [ ] Switch preview public service to LSM.
-- [ ] Keep snapshot service and data intact after cutover.
+- [x] Switch preview public service to LSM.
+- [x] Keep snapshot service and data intact after cutover.
 - [ ] Repeat restart, live-follow, and rollback-window checks after cutover.
 - [ ] Record preview smoke results in `lode/reports/`.
 
@@ -412,7 +432,7 @@ Public cutover micro-task queue:
 - [x] Record the infra revision that contains the LSM backend defaults.
 - [x] Verify generated preview service command in that clean infra worktree contains `--backend=lsm`, `--lsm-dir`, and `--immutabledb`.
 - [x] Verify generated preview service command in snapshot rollback mode still contains `--backend=snapshot` and a snapshot directory.
-- [ ] Deploy the clean infra revision to `idx` without including unrelated local infra changes.
+- [x] Deploy the clean infra revision to `idx` without including unrelated local infra changes.
 - [x] Convert or build `/srv/bean-index/fg/preview-fg.db` from the remote preview cardano-node immutable chunks.
 - [x] Verify `/srv/bean-index/fg/preview-fg.db` is a bean `ImmutableDb`, not a cardano-node chunk directory.
 - [x] Start the preview LSM build service or equivalent `bean-index --backend=lsm --build` command.
@@ -420,11 +440,11 @@ Public cutover micro-task queue:
 - [x] Verify `/srv/bean-index/lsm/preview/current` points at a complete LSM generation.
 - [x] Verify the remote LSM manifest network, schema version, tip, and projection bundle hashes.
 - [x] Verify the remote LSM projection bundle exists and every projection tip matches the LSM base tip.
-- [ ] Record the exact public cutover command, service state, and infra/application revisions with `scripts/bean-index-preview-smoke.sh record-public-cutover`.
-- [ ] Restart `bean-index-preview.service` onto the LSM backend.
-- [ ] Verify the restarted preview service command line contains `--backend=lsm`, the expected LSM dir, and the expected bean `ImmutableDb`.
-- [ ] Verify `bean-index-preview.service` reaches active/running state after the restart.
-- [ ] Verify the old snapshot directory and rollback configuration still exist after restart.
+- [x] Record the exact public cutover command, service state, and infra/application revisions with `scripts/bean-index-preview-smoke.sh record-public-cutover`.
+- [x] Restart `bean-index-preview.service` onto the LSM backend.
+- [x] Verify the restarted preview service command line contains `--backend=lsm`, the expected LSM dir, and the expected bean `ImmutableDb`.
+- [x] Verify `bean-index-preview.service` reaches active/running state after the restart.
+- [x] Verify the old snapshot directory and rollback configuration still exist after restart.
 - [ ] Capture post-cutover public `/health` and served tip from `https://preview.idx.kalxas.com`.
 - [ ] Capture post-cutover public `/matches` evidence with the configured narrow `PUBLIC_MATCHES_PATH`.
 - [ ] Capture post-cutover public `/rich/cnt/tokens?limit=0` evidence.
