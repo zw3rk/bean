@@ -77,6 +77,9 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 - [ ] After each non-Minswap DEX decoder/backfill, update `/v1/dex/coverage`, observatory copy, and
   route-level tests so the public UI states exactly which protocols are included.
+- [ ] After every future DEX/CNT production reload or Worker/static deploy, run public route evidence
+  checks and update this plan's verification log with route counts, representative decoded labels,
+  top-CNT registry metadata, and the `/v1/dex/coverage` protocol set.
 - [ ] Integrate this work back to `master` with linear history only: rebase or fast-forward, no merge
   commit.
 

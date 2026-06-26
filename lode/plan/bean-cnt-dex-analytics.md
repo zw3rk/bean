@@ -28,14 +28,20 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Public DEX/CNT API base URL is recorded: `https://sentry-api.kalxas.com`, including
   `/v1/dex/pools`, `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`
   examples below.
+- [x] Initial "when will DEX pools / top CNT show up?" visibility gap is resolved for mainnet:
+  ClickHouse export/load/deploy evidence and public route counts are recorded below. Future empty-route
+  regressions remain tracked as an operational gate.
 - [x] Production CIP-26 registry metadata load is tracked and complete for the current mainnet CNT
   table: Box B mirror, `--cip26-dir` export, staged ClickHouse swap, public evidence, and recurring
-  reload command are recorded in this plan.
+  reload command are recorded in this plan. If the public UI appears to lack CIP-26 data again, use the
+  recurring registry-health todo below before accepting the load as healthy.
 - [x] Reported raw DEX pair and top-CNT label regressions are tracked with public-route evidence and
   regression fixtures; current public rows prefer CIP-26 ticker/name and printable asset-name labels
   before raw-id fallbacks.
 - [x] Public observatory deploy evidence is recorded for DEX/CNT labels, coverage copy, known-mempool
   rendering, and `pending_order` stream rendering.
+- [x] Known-mempool body/timestamp UI questions are tracked: public rows now expose `last_seen`,
+  relative-age rendering, and body-availability state. Deterministic body capture remains open below.
 - [ ] Non-Minswap DEX rows remain missing until each protocol decoder is researched, golden-tested,
   registered, exported, loaded into ClickHouse, and shown in `/v1/dex/coverage`.
 - [ ] Mainnet inbound mempool capture is not yet deterministic; keep the controlled-node feed and
@@ -66,6 +72,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   deploy and ClickHouse DEX reload: sample `/v1/dex/pools` and `/v1/dex/pairs`, reject naked
   pool-NFT/CIP-67 label prefixes as primary text, and record whether any remaining raw-looking label
   is an expected shortened fallback for a nameless native asset.
+- [ ] After every DEX export/load/backfill, capture an operational evidence row with `dex_pool_state`
+  count, `dex_swap` count, public `/v1/dex/pools` sample, public `/v1/dex/coverage`, Worker version,
+  and the exact protocol set. If `/v1/dex/*` is unexpectedly empty, verify ClickHouse load state and
+  Worker environment before treating it as a decoder gap.
 - [ ] Track top-CNT label quality as an operational gate, not a one-time bug: the exact reported
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case must stay covered by public-route/UI
   regression tests, with label priority `CIP-26 ticker/name -> printable asset name -> shortened raw
