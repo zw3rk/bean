@@ -98,3 +98,65 @@ test("POST /v1/stream/pending-order routes authorized pushes to the per-network 
   assert.equal(new URL(calls[0].url).pathname, "/v1/stream/pending-order");
   assert.equal(calls[0].body, body);
 });
+
+test("GET /v1/mempool exposes observed-unconfirmed rows for public verification", async () => {
+  const { env } = fakeEnv();
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  let sql = "";
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async (_url, init) => {
+    sql = String(init?.body ?? "");
+    return new Response(
+      JSON.stringify({
+        data: [
+          {
+            tx_id: "ab".repeat(32),
+            first_seen: "2026-06-26 12:00:00",
+            last_seen: "2026-06-26 12:00:09",
+            size_bytes: 512,
+            sensors: 2,
+            have_body: 1,
+            unconfirmed_filter_applied: 1,
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  try {
+    const resp = await worker.fetch(
+      new Request("https://sentry.example/v1/mempool?network=mainnet"),
+      env as any,
+      ctx as any,
+    );
+
+    assert.equal(resp.status, 200);
+    assert.match(sql, /event_kind IN \('tx_id_seen', 'tx_body_seen'\)/);
+    assert.match(sql, /network = 'mainnet'/);
+    assert.match(sql, /max\(observed_at\) AS last_seen/);
+    assert.match(sql, /max\(event_kind = 'tx_body_seen'\) AS have_body/);
+    assert.match(sql, /toUInt8\(1\) AS unconfirmed_filter_applied/);
+    assert.deepEqual(await resp.json(), [
+      {
+        tx_id: "ab".repeat(32),
+        first_seen: "2026-06-26 12:00:00",
+        last_seen: "2026-06-26 12:00:09",
+        size_bytes: 512,
+        sensors: 2,
+        have_body: 1,
+        unconfirmed_filter_applied: 1,
+      },
+    ]);
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+});

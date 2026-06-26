@@ -21,6 +21,8 @@ schemas.
 - [ ] Capture public evidence that the known-mempool panel receives non-empty rows with `last_seen`
   timestamps and body-availability status; if either is missing, fix the capture/API path before
   marking the panel complete for mainnet.
+- [x] Make the streaming aggregate `panels` bundle fail-soft and expose a public mempool verification
+  route, so a single ClickHouse query failure cannot leave the observatory panel stuck at `loading...`.
 - [x] Add a clearer description for the quarantined UTxO-rule validator panel.
 - [x] Align quarantined validator labels and values consistently.
 - [x] Rewrite the deep-validator summary to distinguish expected lag/window rejects from genuine rejects.
@@ -63,3 +65,12 @@ open until those operator steps are actually complete.
   `/v1/dex/pools?network=mainnet` includes `pair_label: "PAW/CHICOIN"`,
   `/v1/dex/volume?network=mainnet` includes `pair_label: "SNEK/ADA"`, and
   `/v1/cnt/tokens?network=mainnet` returns top `label: "HOSKY"`.
+- [x] Worker mempool verification deploy: `7cc847c7-0890-4d1d-a57f-6a24536a624b`.
+- [x] `nix develop -c make sentry-api-cf-test` after adding `/v1/mempool`, fail-soft streamed panels,
+  and bounded observed-mempool fallback.
+- [x] Public stream evidence: `GET /v1/stream?network=preprod` emitted `event: panels`; the bundle
+  carried a `mempool` array instead of leaving the panel stuck at `loading...`.
+- [x] Public mempool route evidence: `GET /v1/mempool?network=preview` returned rows with `tx_id`,
+  `last_seen`, `have_body`, `size_bytes`, `sensors`, and `unconfirmed_filter_applied=0`. Mainnet and
+  preprod returned stable empty arrays at verification time; keep the mainnet non-empty capture todo
+  open until inbound mempool traffic is proven there.

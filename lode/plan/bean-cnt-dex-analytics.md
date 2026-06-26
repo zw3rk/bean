@@ -48,6 +48,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   least one decoded pending Minswap order and one consumed-output reconciliation.
 - [ ] Research SundaeSwap pool/order identifiers and datum shapes; capture real on-chain golden vectors
   before implementation.
+- [ ] For SundaeSwap V3, document script hash/pool NFT policy, CIP-67 labels, pool datum fields,
+  protocol-fee subtraction, order credential(s), and confidence/source links in
+  `lode/research/dex/sundaeswap.md`.
+- [ ] Capture SundaeSwap V3 golden vectors before implementation: at least one ADA/token pool, one
+  token/token pool if supported, one real scoop tx old/new pool pair, non-swap pool spends, order UTxO
+  datum samples, and an external oracle row for differential checking.
+- [ ] Decide and implement the DEX fee model extension needed by SundaeSwap V3 bid/ask/protocol fees
+  without regressing Minswap V1/V2 export/API rows.
 - [ ] Implement and test SundaeSwap decoder(s), add them to `DexRegistry`, then rerun/backfill DEX export
   and verify non-Minswap rows appear in ClickHouse.
 - [ ] Repeat the decoder/golden-vector/export/backfill cycle for WingRiders.

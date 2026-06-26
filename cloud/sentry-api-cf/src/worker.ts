@@ -37,6 +37,7 @@ import {
   doubleSpendsSql,
   forksSql,
   forkTreeSql,
+  mempoolRows,
   networksSql,
   poolsSql,
   propagationRecentSql,
@@ -331,6 +332,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
       }
 
       if (p === "/v1/double-spends") return json(await query(env, doubleSpendsSql(net)));
+      if (p === "/v1/mempool") return json(await mempoolRows(env, net));
 
       // DEX / CNT analytics (ADR-0028). Params validated here before they reach SQL.
       if (p === "/v1/dex/pools") return json(enrichDexRows(await query(env, dexPoolsSql(net))));

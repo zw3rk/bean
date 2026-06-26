@@ -362,26 +362,74 @@ export function mempoolSql(net?: string): string {
                   AND block_hash NOT IN (SELECT block_hash FROM loser_blocks)
               )
             )
-          SELECT tx_id, first_seen, last_seen, size_bytes, sensors, have_body
+          SELECT tx_id, first_seen, last_seen, size_bytes, sensors, have_body,
+                 toUInt8(1) AS unconfirmed_filter_applied
           FROM observed
           WHERE tx_id NOT IN (SELECT tx_id FROM included)
           ORDER BY last_seen DESC
           LIMIT 25`;
 }
 
+export function mempoolObservedSql(net?: string): string {
+  const scoped = netClause(net, "AND");
+  return `WITH observed AS (
+            SELECT tx_id, observed_at, tx_size_bytes AS size_bytes, sensor_id, toUInt8(0) AS have_body
+            FROM sentry.tx_id_seen
+            WHERE observed_at > now() - INTERVAL 30 MINUTE${scoped}
+              AND tx_id != ''
+            UNION ALL
+            SELECT JSONExtractString(payload, 'tx_id') AS tx_id,
+                   observed_at,
+                   JSONExtractUInt(payload, 'tx_size_bytes') AS size_bytes,
+                   sensor_id,
+                   toUInt8(1) AS have_body
+            FROM sentry.events
+            WHERE event_kind = 'tx_body_seen'
+              AND observed_at > now() - INTERVAL 30 MINUTE${scoped}
+              AND JSONExtractString(payload, 'tx_id') != ''
+          )
+          SELECT tx_id,
+                 min(observed_at) AS first_seen,
+                 max(observed_at) AS last_seen,
+                 toUInt32(max(size_bytes)) AS size_bytes,
+                 toUInt16(uniqExact(sensor_id)) AS sensors,
+                 max(have_body) AS have_body,
+                 toUInt8(0) AS unconfirmed_filter_applied
+          FROM observed
+          GROUP BY tx_id
+          ORDER BY last_seen DESC
+          LIMIT 25`;
+}
+
+async function safeQuery(env: ClickhouseEnv, sql: string): Promise<unknown[]> {
+  try {
+    return await query(env, sql);
+  } catch {
+    return [];
+  }
+}
+
+export async function mempoolRows(env: ClickhouseEnv, network?: string): Promise<unknown[]> {
+  try {
+    return await query(env, mempoolSql(network)) as unknown[];
+  } catch {
+    return await safeQuery(env, mempoolObservedSql(network));
+  }
+}
+
 export async function fetchPanels(env: ClickhouseEnv, network?: string): Promise<Record<string, unknown>> {
   const [networks, diffusion, validation, pools, sensors, doubleSpends, txSummary, txRejects, forkCount, mempool] =
     await Promise.all([
-      query(env, networksSql()),
-      query(env, diffusionSql(network)),
-      query(env, validationSql(network)),
-      query(env, poolsSql(network)),
-      query(env, sensorsSql(network)),
-      query(env, doubleSpendsSql(network)),
-      query(env, txValidationSummarySql(network)),
-      query(env, txValidationRejectsSql(network)),
-      query(env, forkCountSql(network)),
-      query(env, mempoolSql(network)),
+      safeQuery(env, networksSql()),
+      safeQuery(env, diffusionSql(network)),
+      safeQuery(env, validationSql(network)),
+      safeQuery(env, poolsSql(network)),
+      safeQuery(env, sensorsSql(network)),
+      safeQuery(env, doubleSpendsSql(network)),
+      safeQuery(env, txValidationSummarySql(network)),
+      safeQuery(env, txValidationRejectsSql(network)),
+      safeQuery(env, forkCountSql(network)),
+      mempoolRows(env, network),
     ]);
 
   return {

@@ -25,6 +25,8 @@ import {
   forksSql,
   forkTreeSql,
   mempoolSql,
+  mempoolObservedSql,
+  mempoolRows,
   networksSql,
   poolsSql,
   propagationRecentSql,
@@ -110,6 +112,7 @@ test("mempoolSql returns observed txs that are not yet in captured non-loser blo
   assert.match(sql, /AND network = 'preview'/);
   assert.match(sql, /JSONExtractString\(payload, 'tx_id'\) AS tx_id/);
   assert.match(sql, /max\(observed_at\) AS last_seen/);
+  assert.match(sql, /toUInt8\(1\) AS unconfirmed_filter_applied/);
   assert.match(sql, /GROUP BY tx_id/);
   assert.match(sql, /recent_blocks AS/);
   assert.match(sql, /event_kind = 'block_header_seen'/);
@@ -125,8 +128,23 @@ test("mempoolSql returns observed txs that are not yet in captured non-loser blo
   assert.match(sql, /ORDER BY last_seen DESC\s+LIMIT 25/);
 });
 
+test("mempoolObservedSql is the bounded fallback for recent seen tx evidence", () => {
+  const sql = mempoolObservedSql("mainnet");
+  assert.match(sql, /FROM sentry\.tx_id_seen/);
+  assert.match(sql, /FROM sentry\.events/);
+  assert.match(sql, /event_kind = 'tx_body_seen'/);
+  assert.match(sql, /INTERVAL 30 MINUTE/);
+  assert.match(sql, /AND network = 'mainnet'/);
+  assert.match(sql, /max\(observed_at\) AS last_seen/);
+  assert.match(sql, /max\(have_body\) AS have_body/);
+  assert.match(sql, /toUInt8\(0\) AS unconfirmed_filter_applied/);
+  assert.doesNotMatch(sql, /block_contents/);
+  assert.doesNotMatch(sql, /fork_branch/);
+});
+
 test("mempoolSql routes the network through the injection guard", () => {
   assert.throws(() => mempoolSql("x'; DROP TABLE sentry.events;--"));
+  assert.throws(() => mempoolObservedSql("x'; DROP TABLE sentry.events;--"));
 });
 
 test("txValidationSummarySql / txValidationRejectsSql read tx_validation_result FINAL", () => {
@@ -206,6 +224,55 @@ test("fetchPanels returns only the kept panels (waterfall/forks/fork-tree retire
     // txValidation is the two-query {summary, rejects} shape.
     const tv = bundle.txValidation as { summary: unknown; rejects: unknown };
     assert.ok("summary" in tv && "rejects" in tv, "txValidation = {summary, rejects}");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("fetchPanels is fail-soft when a panel query fails", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("clickhouse unavailable", { status: 503 });
+  try {
+    const bundle = await fetchPanels(ENV, "mainnet");
+    for (const key of [
+      "networks",
+      "diffusion",
+      "validation",
+      "pools",
+      "sensors",
+      "doubleSpends",
+      "forkCount",
+      "mempool",
+    ]) {
+      assert.deepEqual(bundle[key], [], `failed ${key} query falls back to []`);
+    }
+    assert.deepEqual(bundle.txValidation, { summary: [], rejects: [] });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("mempoolRows falls back to recent observed txs when precise filtering fails", async () => {
+  const origFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async (_url, init) => {
+    const sql = String(init?.body ?? "");
+    calls.push(sql);
+    if (/block_contents/.test(sql)) {
+      return new Response("too slow", { status: 503 });
+    }
+    return new Response(
+      JSON.stringify({ data: [{ tx_id: "ab".repeat(32), unconfirmed_filter_applied: 0 }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  try {
+    assert.deepEqual(await mempoolRows(ENV, "mainnet"), [
+      { tx_id: "ab".repeat(32), unconfirmed_filter_applied: 0 },
+    ]);
+    assert.equal(calls.length, 2);
+    assert.match(calls[0], /block_contents/);
+    assert.doesNotMatch(calls[1], /block_contents/);
   } finally {
     globalThis.fetch = origFetch;
   }
