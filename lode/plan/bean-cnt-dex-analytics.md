@@ -54,6 +54,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ### Open missing-item todo ledger (2026-06-27)
 
+- [ ] Deploy the latest DEX trades/order-detail slice to production before treating public
+  `/v1/dex/trades` as current: apply the additive ClickHouse `dex_swap` schema migration, deploy the
+  Worker/static bundle that contains the recent trades panel, and archive public evidence for
+  `https://sentry-api.kalxas.com/v1/dex/trades`.
+- [ ] Keep the public deployment gate fail-closed for the order-detail slice: if the Worker selects
+  `order_ref`/gross/minimum/payout columns before Box A ClickHouse has those columns, do not promote
+  the Worker; run the schema migration or reload path first, then rerun route tests and public
+  evidence.
 - [ ] Public DEX coverage is intentionally Minswap V1/V2-only today. For each non-Minswap protocol,
   finish research, golden vectors, decoder implementation, registration, ClickHouse backfill/load,
   public `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures.
@@ -416,9 +424,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `panel-format.js` now exposes `formatDexOrderDetailHtml` for additive `/v1/dex/trades`
   order-detail rows. The helper renders shortened order refs, gross input/output, minimum output,
   payout, and fee side with decoded asset labels, and falls back to `aggregate pool delta` for
-  legacy aggregate rows without `order_ref`. Newton's read-only UI audit confirmed the public SPA
-  currently renders only DEX pools and CNT tokens, so visible `/v1/dex/trades` table wiring remains a
-  separate public-coverage todo. Verification:
+  legacy aggregate rows without `order_ref`. A later 2026-06-27 entry wires the formatter into a
+  visible DEX trades panel; production deployment of that bundle remains tracked in the open
+  missing-item ledger above. Verification:
   `nix develop -c sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types
   test/panel-format.test.ts'`, `nix develop -c make sentry-api-cf-test`,
   `nix develop -c make docs-check`, and `git diff --check`.

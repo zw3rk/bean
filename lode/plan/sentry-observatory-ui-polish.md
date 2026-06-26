@@ -72,6 +72,9 @@ schemas.
 - [x] Record the public API base URL and route examples for `/v1/dex/*`, `/v1/cnt/*`,
   `/v1/dex/coverage`, and `/v1/mempool` so users do not have to infer the Cloudflare endpoint from
   deploy notes.
+- [ ] Deploy the latest recent-DEX-trades panel and order-detail-capable Worker/static bundle after
+  the Box A ClickHouse `dex_swap` schema migration is applied; then capture public route evidence for
+  `/v1/dex/trades`, `/v1/dex/pairs`, `/v1/dex/pools`, and `/v1/dex/coverage`.
 - [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
   Minswap-only until those decoder modules exist. Track per-protocol implementation in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
@@ -102,6 +105,9 @@ schemas.
 - [x] CIP-26 production metadata load: Box B mirror, exporter `--cip26-dir`, staged ClickHouse reload,
   public evidence script, and recurring reload runbook are tracked in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
+- [ ] Latest recent-DEX-trades/order-detail UI is implemented locally but not considered public until
+  the ClickHouse schema migration, Worker/static deploy, and public `/v1/dex/trades` evidence are
+  recorded.
 - [ ] Non-Minswap DEX visibility remains missing by design until each protocol decoder is researched,
   implemented, tested, registered, exported, loaded, and reflected in `/v1/dex/coverage`.
 - [ ] Keep the "only Minswap rows are visible" report open as a public coverage todo until
