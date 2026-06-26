@@ -80,6 +80,35 @@ schemas.
 - [ ] Integrate this work back to `master` with linear history only: rebase or fast-forward, no merge
   commit.
 
+## User-reported missing-item cross-check
+
+- [x] Wider `ON THE SPINE` click-to-expand block panel for large block numbers and selected-block
+  summaries.
+- [x] Multi-line transaction output values: ADA first, then one native asset per amount-first
+  `+ quantity asset` row, with long hex-like labels shortened by stable middle elision.
+- [x] Known-mempool panel body/timestamp clarity: relative `last_seen` age, body-availability copy,
+  and body-captured/id-only regression coverage.
+- [x] Quarantined validator panel clarity: description explains the UTxO-rule verdict surface, and
+  label/value alignment is consistent.
+- [x] Deep-validator copy separates expected tip-window/lag rejects from genuine reject signals.
+- [x] DEX pools and top-CNT visibility: mainnet ClickHouse export/load/deploy completed, public route
+  examples recorded, and empty-state copy names the export/load gate.
+- [x] Public DEX pair and top-CNT label regressions: reported raw pair fragments now resolve to
+  decoded labels where metadata permits, top CNT prefers CIP-26 ticker/name, and both have public
+  evidence/regression checks.
+- [x] CIP-26 production metadata load: Box B mirror, exporter `--cip26-dir`, staged ClickHouse reload,
+  public evidence script, and recurring reload runbook are tracked in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
+- [ ] Non-Minswap DEX visibility remains missing by design until each protocol decoder is researched,
+  implemented, tested, registered, exported, loaded, and reflected in `/v1/dex/coverage`.
+- [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
+  controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
+  evidence.
+- [ ] Public `pending_order` stream rendering remains missing until the browser stream client consumes
+  Chain Hub `pending_order` frames and displays them in the observatory.
+- [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, with no merge
+  commit.
+
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
 `scripts/cip26-cnt-reload.sh`, source-recording requirement, public API route examples, and
