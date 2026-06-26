@@ -1,0 +1,6 @@
+public-kupo-health	GET	200	https://preview.idx.kalxas.com/health
+public-kupo-matches	GET	200	https://preview.idx.kalxas.com/matches/00000000000000000000000000000000000000000000000000000000.*
+public-rich-cnt-tokens	GET	200	https://preview.idx.kalxas.com/rich/cnt/tokens?limit=0
+public-rich-dex-pools	GET	200	https://preview.idx.kalxas.com/rich/dex/pools
+public-ogmios-tip	POST	200	https://preview.idx.kalxas.com/ogmios
+public-utxorpc-readtip	POST	200	https://preview.idx.kalxas.com/utxorpc/utxorpc.v1alpha.sync.SyncService/ReadTip

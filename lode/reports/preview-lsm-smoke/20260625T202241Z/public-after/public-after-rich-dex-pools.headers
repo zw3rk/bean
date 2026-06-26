@@ -1,0 +1,7 @@
+HTTP/2 200 
+alt-svc: h3=":443"; ma=2592000
+content-type: application/json
+date: Fri, 26 Jun 2026 02:07:26 GMT
+via: 1.1 Caddy
+content-length: 2
+

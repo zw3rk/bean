@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "string",
+  "method": "string",
+  "result": {
+    "slot": "number",
+    "id": "string"
+  },
+  "id": "string"
+}

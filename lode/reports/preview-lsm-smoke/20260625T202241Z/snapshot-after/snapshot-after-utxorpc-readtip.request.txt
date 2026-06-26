@@ -1,0 +1,1 @@
+POST http://127.0.0.1:50161/utxorpc.v1alpha.sync.SyncService/ReadTip

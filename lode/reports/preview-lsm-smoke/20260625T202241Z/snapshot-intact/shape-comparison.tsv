@@ -1,0 +1,7 @@
+snapshot-kupo-health	shape-match
+snapshot-kupo-matches	shape-match
+snapshot-rich-cnt-tokens	shape-match
+snapshot-rich-dex-pools	shape-match
+snapshot-ogmios-health	shape-match
+snapshot-ogmios-tip	shape-match
+snapshot-utxorpc-readtip	shape-match

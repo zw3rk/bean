@@ -1,0 +1,1 @@
+GET https://preview.idx.kalxas.com/rich/dex/pools

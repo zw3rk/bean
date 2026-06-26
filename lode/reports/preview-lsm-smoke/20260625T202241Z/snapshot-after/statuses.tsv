@@ -1,0 +1,7 @@
+snapshot-after-kupo-health	GET	200	http://127.0.0.1:1642/health
+snapshot-after-kupo-matches	GET	200	http://127.0.0.1:1642/matches/00000000000000000000000000000000000000000000000000000000.*
+snapshot-after-rich-cnt-tokens	GET	200	http://127.0.0.1:1643/cnt/tokens?limit=0
+snapshot-after-rich-dex-pools	GET	200	http://127.0.0.1:1643/dex/pools
+snapshot-after-ogmios-health	GET	200	http://127.0.0.1:1637/health
+snapshot-after-ogmios-tip	POST	200	http://127.0.0.1:1637/
+snapshot-after-utxorpc-readtip	POST	200	http://127.0.0.1:50161/utxorpc.v1alpha.sync.SyncService/ReadTip

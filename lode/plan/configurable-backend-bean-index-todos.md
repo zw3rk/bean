@@ -303,38 +303,39 @@ Remaining discrete task queue:
 - [x] Inspect deployment-generated preview backend flags before cutover.
 - [x] Record the exact cutover command, revision, and service state in `public-cutover.properties`.
 - [x] Apply the preview public service cutover to LSM without deleting snapshot data or snapshot rollback configuration.
-- [ ] Capture post-cutover direct LSM smoke evidence in the same `OUT_DIR`.
-- [ ] Capture post-cutover public route smoke evidence in the same `OUT_DIR`.
-- [ ] Capture post-cutover snapshot comparison evidence in the same `OUT_DIR`.
-- [ ] Capture post-cutover restart evidence in the same `OUT_DIR`.
-- [ ] Capture post-cutover live-follow and matching `FetchBlock` evidence in the same `OUT_DIR`.
-- [ ] Capture post-cutover rollback-window evidence in the same `OUT_DIR`.
-- [ ] Finalize the post-cutover evidence namespace with `scripts/bean-index-preview-smoke.sh finalize-post-cutover`.
-- [ ] Validate the full evidence bundle with `scripts/bean-index-preview-smoke.sh validate-evidence`.
-- [ ] Write the final OKF lode report under `lode/reports/`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` only after final validation and report generation pass.
-- [ ] Run `nix develop -c make docs-check` after the final lode report and todo updates.
-- [ ] Commit the final validated preview cutover evidence and todo updates.
+- [x] Capture post-cutover direct LSM smoke evidence in the same `OUT_DIR`.
+- [x] Capture post-cutover public route smoke evidence in the same `OUT_DIR`.
+- [x] Capture post-cutover snapshot comparison evidence in the same `OUT_DIR`.
+- [x] Capture post-cutover restart evidence in the same `OUT_DIR`.
+- [x] Capture post-cutover live-follow and matching `FetchBlock` evidence in the same `OUT_DIR`.
+- [x] Capture post-cutover rollback-window evidence in the same `OUT_DIR`.
+- [x] Finalize the post-cutover evidence namespace with `scripts/bean-index-preview-smoke.sh finalize-post-cutover`.
+- [x] Validate the full evidence bundle with `scripts/bean-index-preview-smoke.sh validate-evidence`.
+- [x] Write the final OKF lode report under `lode/reports/`.
+- [x] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` only after final validation and report generation pass.
+- [x] Run `nix develop -c make docs-check` after the final lode report and todo updates.
+- [x] Commit the final validated preview cutover evidence and todo updates.
 
 Current post-cutover execution queue:
 
-- [ ] Remove failed `curl_error_56` direct-smoke captures from `lsm-after/` or replace them with a fresh passing capture.
-- [ ] Probe the remote preview service loopback ports directly on `idx` to determine whether failures are service-side or SSH-forward-side.
-- [ ] Reopen SSH local forwards for Kupo, Rich, Ogmios, Ogmios WS, and UtxoRPC only after direct remote loopback probes pass.
-- [ ] Re-run `scripts/bean-index-preview-smoke.sh smoke-direct` into a temporary output directory and atomically copy the passing `lsm/` capture to `lsm-after/`.
-- [ ] Re-run `scripts/bean-index-preview-smoke.sh public-after` with the same `OUT_DIR`, `PUBLIC_BASE_URL`, and narrow `PUBLIC_MATCHES_PATH`.
-- [ ] Re-run `scripts/bean-index-preview-smoke.sh public-smoke` and verify every required public route has a non-empty valid JSON body and shape file.
-- [ ] Restart or attach a documented snapshot comparison runtime on alternate ports and run `scripts/bean-index-preview-smoke.sh snapshot-after`.
-- [ ] Recapture post-cutover restart evidence and confirm the LSM manifest and projection hashes are unchanged across restart.
-- [ ] Recapture post-cutover live-follow evidence and record an advanced served tip.
-- [ ] Recapture post-cutover UtxoRPC `FetchBlock` evidence for the followed block and verify the fetched hash matches the live-follow tip hash.
-- [ ] Recapture rollback-window evidence using the controlled rollback driver or approved synthetic fixture.
-- [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy the post-cutover restart, live, fetch, and rollback artifacts into `post-cutover/`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed item with new evidence or a harness correction.
-- [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` after validation and report generation pass.
-- [ ] Run `nix develop -c make docs-check`.
-- [ ] Commit the final validated post-cutover evidence, report, and todo updates.
+- [x] Fix the preview startup blocker where initial anchor archive reconcile could prevent listener binding.
+- [x] Remove failed `curl_error_56` direct-smoke captures from `lsm-after/` or replace them with a fresh passing capture.
+- [x] Probe the remote preview service loopback ports directly on `idx` to determine whether failures are service-side or SSH-forward-side.
+- [x] Reopen SSH local forwards for Kupo, Rich, Ogmios, Ogmios WS, and UtxoRPC only after direct remote loopback probes pass.
+- [x] Re-run `scripts/bean-index-preview-smoke.sh smoke-direct` into a temporary output directory and atomically copy the passing `lsm/` capture to `lsm-after/`.
+- [x] Re-run `scripts/bean-index-preview-smoke.sh public-after` with the same `OUT_DIR`, `PUBLIC_BASE_URL`, and narrow `PUBLIC_MATCHES_PATH`.
+- [x] Re-run `scripts/bean-index-preview-smoke.sh public-smoke` and verify every required public route has a non-empty valid JSON body and shape file.
+- [x] Restart or attach a documented snapshot comparison runtime on alternate ports and run `scripts/bean-index-preview-smoke.sh snapshot-after`.
+- [x] Recapture post-cutover restart evidence and confirm the LSM manifest and projection hashes are unchanged across restart.
+- [x] Recapture post-cutover live-follow evidence and record an advanced served tip.
+- [x] Recapture post-cutover UtxoRPC `FetchBlock` evidence for the followed block and verify the fetched hash matches the live-follow tip hash.
+- [x] Recapture rollback-window evidence using the controlled rollback driver or approved synthetic fixture.
+- [x] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy the post-cutover restart, live, fetch, and rollback artifacts into `post-cutover/`.
+- [x] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed item with new evidence or a harness correction.
+- [x] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
+- [x] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` after validation and report generation pass.
+- [x] Run `nix develop -c make docs-check`.
+- [x] Commit the final validated post-cutover evidence, report, and todo updates.
 
 Step-by-step execution checklist:
 
@@ -360,16 +361,16 @@ Step-by-step execution checklist:
 - [x] Run `scripts/bean-index-preview-smoke.sh public-baseline` before preview public cutover.
 - [x] Record the exact public cutover command, revision, or service state with `record-public-cutover`.
 - [x] Switch preview public service to the LSM backend without deleting snapshot service data.
-- [ ] Run fresh direct LSM smoke after cutover so public-after can compare against current LSM evidence.
-- [ ] Run `scripts/bean-index-preview-smoke.sh public-after` after preview public cutover.
-- [ ] Run `scripts/bean-index-preview-smoke.sh public-smoke` against the post-cutover public routes.
-- [ ] Run `scripts/bean-index-preview-smoke.sh snapshot-after` to prove snapshot comparison service/data stayed intact.
-- [ ] Repeat restart, live-follow, `FetchBlock`, and rollback checks after public cutover.
-- [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy post-cutover evidence into `post-cutover/`.
+- [x] Run fresh direct LSM smoke after cutover so public-after can compare against current LSM evidence.
+- [x] Run `scripts/bean-index-preview-smoke.sh public-after` after preview public cutover.
+- [x] Run `scripts/bean-index-preview-smoke.sh public-smoke` against the post-cutover public routes.
+- [x] Run `scripts/bean-index-preview-smoke.sh snapshot-after` to prove snapshot comparison service/data stayed intact.
+- [x] Repeat restart, live-follow, `FetchBlock`, and rollback checks after public cutover.
+- [x] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` to copy post-cutover evidence into `post-cutover/`.
 - [x] Stop harness-started alternate-port runtimes with `scripts/bean-index-preview-smoke.sh stop-started-runtimes`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed evidence item.
-- [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR` and `REPORT_FILE`.
+- [x] Run `scripts/bean-index-preview-smoke.sh validate-evidence` and fix every failed evidence item.
+- [x] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
+- [x] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` with the same `OUT_DIR` and `REPORT_FILE`.
 
 Generation:
 
@@ -417,8 +418,8 @@ Cutover:
 
 - [x] Switch preview public service to LSM.
 - [x] Keep snapshot service and data intact after cutover.
-- [ ] Repeat restart, live-follow, and rollback-window checks after cutover.
-- [ ] Record preview smoke results in `lode/reports/`.
+- [x] Repeat restart, live-follow, and rollback-window checks after cutover.
+- [x] Record preview smoke results in `lode/reports/`.
 
 Public cutover micro-task queue:
 
@@ -445,29 +446,29 @@ Public cutover micro-task queue:
 - [x] Verify the restarted preview service command line contains `--backend=lsm`, the expected LSM dir, and the expected bean `ImmutableDb`.
 - [x] Verify `bean-index-preview.service` reaches active/running state after the restart.
 - [x] Verify the old snapshot directory and rollback configuration still exist after restart.
-- [ ] Capture post-cutover public `/health` and served tip from `https://preview.idx.kalxas.com`.
-- [ ] Capture post-cutover public `/matches` evidence with the configured narrow `PUBLIC_MATCHES_PATH`.
-- [ ] Capture post-cutover public `/rich/cnt/tokens?limit=0` evidence.
-- [ ] Capture post-cutover public `/rich/dex/pools` evidence.
-- [ ] Capture post-cutover public Ogmios tip evidence.
-- [ ] Capture post-cutover public UtxoRPC `ReadTip` evidence.
-- [ ] Capture post-cutover direct LSM route evidence that `public-after` can compare against.
-- [ ] Run `scripts/bean-index-preview-smoke.sh public-after` with the shared `OUT_DIR`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh public-smoke` with the shared `OUT_DIR`.
-- [ ] Restart or confirm the snapshot comparison runtime on alternate ports after cutover.
-- [ ] Run `scripts/bean-index-preview-smoke.sh snapshot-after` with the shared `OUT_DIR`.
-- [ ] Re-run post-cutover LSM restart evidence and confirm manifest/projection hashes are unchanged.
-- [ ] Re-run post-cutover live-follow evidence and capture an advanced live tip.
-- [ ] Re-run post-cutover UtxoRPC `FetchBlock` evidence for the followed block and verify the hash matches.
-- [ ] Re-run post-cutover rollback-window evidence using the controlled rollback driver or approved synthetic fixture.
-- [ ] Confirm post-cutover rollback evidence includes before/after tip, overlay, projection, event log, and properties artifacts.
-- [ ] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` with the shared `OUT_DIR`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh validate-evidence` with the shared `OUT_DIR`.
-- [ ] Fix every failed validation item by recapturing evidence or correcting the harness, then re-run validation.
-- [ ] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
-- [ ] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` only after validation and report generation pass.
-- [ ] Run `nix develop -c make docs-check` after the final lode report and todo updates.
-- [ ] Commit the final validated cutover evidence, report, and todo updates.
+- [x] Capture post-cutover public `/health` and served tip from `https://preview.idx.kalxas.com`.
+- [x] Capture post-cutover public `/matches` evidence with the configured narrow `PUBLIC_MATCHES_PATH`.
+- [x] Capture post-cutover public `/rich/cnt/tokens?limit=0` evidence.
+- [x] Capture post-cutover public `/rich/dex/pools` evidence.
+- [x] Capture post-cutover public Ogmios tip evidence.
+- [x] Capture post-cutover public UtxoRPC `ReadTip` evidence.
+- [x] Capture post-cutover direct LSM route evidence that `public-after` can compare against.
+- [x] Run `scripts/bean-index-preview-smoke.sh public-after` with the shared `OUT_DIR`.
+- [x] Run `scripts/bean-index-preview-smoke.sh public-smoke` with the shared `OUT_DIR`.
+- [x] Restart or confirm the snapshot comparison runtime on alternate ports after cutover.
+- [x] Run `scripts/bean-index-preview-smoke.sh snapshot-after` with the shared `OUT_DIR`.
+- [x] Re-run post-cutover LSM restart evidence and confirm manifest/projection hashes are unchanged.
+- [x] Re-run post-cutover live-follow evidence and capture an advanced live tip.
+- [x] Re-run post-cutover UtxoRPC `FetchBlock` evidence for the followed block and verify the hash matches.
+- [x] Re-run post-cutover rollback-window evidence using the controlled rollback driver or approved synthetic fixture.
+- [x] Confirm post-cutover rollback evidence includes before/after tip, overlay, projection, event log, and properties artifacts.
+- [x] Run `scripts/bean-index-preview-smoke.sh finalize-post-cutover` with the shared `OUT_DIR`.
+- [x] Run `scripts/bean-index-preview-smoke.sh validate-evidence` with the shared `OUT_DIR`.
+- [x] Fix every failed validation item by recapturing evidence or correcting the harness, then re-run validation.
+- [x] Run `scripts/bean-index-preview-smoke.sh write-lode-report` with `REPORT_FILE` under `lode/reports/`.
+- [x] Run `scripts/bean-index-preview-smoke.sh complete-validated-todos` only after validation and report generation pass.
+- [x] Run `nix develop -c make docs-check` after the final lode report and todo updates.
+- [x] Commit the final validated cutover evidence, report, and todo updates.
 
 ## Verification Tasks
 

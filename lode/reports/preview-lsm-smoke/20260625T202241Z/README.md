@@ -5,27 +5,11 @@ title: "Preview LSM smoke evidence bundle"
 
 # Preview LSM Smoke Report
 
-- timestamp: `20260625T220135Z`
+- timestamp: `20260626T022021Z`
 - network: `preview`
 - LSM dir: `/srv/bean-index/lsm/preview/current`
 - ImmutableDB: `/srv/bean-index/fg/preview-fg.db`
 - report dir: `/Users/angerman/Projects/iohk/cardano-bean/lode/reports/preview-lsm-smoke/20260625T202241Z`
-
-## Rollback Driver Probe
-
-After adding the controlled N2N rollback driver, the local smoke generation was probed with:
-
-```sh
-nix develop -c timeout 20s gradle :bean-index:rollbackDriver \
-  -ProllbackDriverArgs="--lsm-dir=/tmp/bean-index-preview-lsm-20260625T202241Z --immutabledb=/tmp/bean-preview-immutable-20260625T202241Z --relay-magic=2 --port=0 --forward-count=1 --rollback-delay-ms=0" \
-  --no-daemon
-```
-
-Result: blocked for this local evidence bundle. The local bean `ImmutableDb` ends at the LSM base
-tip and does not contain block `4406762`, the first post-base block required by
-`--forward-count=1`. Rollback evidence remains open until the driver is run against a preview
-`ImmutableDb` that extends at least one block beyond the selected LSM generation, or until an
-observed live rollback is captured with the same evidence shape.
 
 ## Artifacts
 
@@ -56,7 +40,9 @@ observed live rollback is captured with the same evidence shape.
 - live-follow-latest.json
 - local-lsm-build-env.properties
 - local-turbo-sync-env.properties
+- lsm-after.remote-smoke.README.md
 - lsm-after/counts.tsv
+- lsm-after/dex-route-evidence.txt
 - lsm-after/environment.properties
 - lsm-after/lsm-after-kupo-health.body
 - lsm-after/lsm-after-kupo-health.headers
@@ -104,6 +90,7 @@ observed live rollback is captured with the same evidence shape.
 - lsm-after/lsm-after-utxorpc-readtip.stderr
 - lsm-after/statuses.tsv
 - lsm-after/tip-evidence.properties
+- lsm-after/tip-vs-manifest.properties
 - lsm-before/counts.tsv
 - lsm-before/environment.properties
 - lsm-before/lsm-before-kupo-health.body
@@ -208,9 +195,59 @@ observed live rollback is captured with the same evidence shape.
 - lsm/tip-evidence.properties
 - lsm/tip-vs-manifest.properties
 - port-overlap.properties
+- post-cutover/evidence.properties
+- post-cutover/live-follow-after.json
+- post-cutover/live-follow-evidence.properties
+- post-cutover/lsm-utxorpc-fetchblock.body
+- post-cutover/lsm-utxorpc-fetchblock.properties
+- post-cutover/public-after.statuses.tsv
+- post-cutover/restart-evidence.properties
+- post-cutover/rollback-evidence.properties
 - preflight.properties
 - preflight/environment.properties
 - preflight/preflight.tsv
+- public-after/counts.tsv
+- public-after/environment.properties
+- public-after/public-after-kupo-health.body
+- public-after/public-after-kupo-health.headers
+- public-after/public-after-kupo-health.meta.tsv
+- public-after/public-after-kupo-health.request.txt
+- public-after/public-after-kupo-health.shape.json
+- public-after/public-after-kupo-health.stderr
+- public-after/public-after-kupo-matches.body
+- public-after/public-after-kupo-matches.headers
+- public-after/public-after-kupo-matches.meta.tsv
+- public-after/public-after-kupo-matches.request.txt
+- public-after/public-after-kupo-matches.shape.json
+- public-after/public-after-kupo-matches.stderr
+- public-after/public-after-ogmios-tip.body
+- public-after/public-after-ogmios-tip.headers
+- public-after/public-after-ogmios-tip.meta.tsv
+- public-after/public-after-ogmios-tip.request.json
+- public-after/public-after-ogmios-tip.request.txt
+- public-after/public-after-ogmios-tip.shape.json
+- public-after/public-after-ogmios-tip.stderr
+- public-after/public-after-rich-cnt-tokens.body
+- public-after/public-after-rich-cnt-tokens.headers
+- public-after/public-after-rich-cnt-tokens.meta.tsv
+- public-after/public-after-rich-cnt-tokens.request.txt
+- public-after/public-after-rich-cnt-tokens.shape.json
+- public-after/public-after-rich-cnt-tokens.stderr
+- public-after/public-after-rich-dex-pools.body
+- public-after/public-after-rich-dex-pools.headers
+- public-after/public-after-rich-dex-pools.meta.tsv
+- public-after/public-after-rich-dex-pools.request.txt
+- public-after/public-after-rich-dex-pools.shape.json
+- public-after/public-after-rich-dex-pools.stderr
+- public-after/public-after-utxorpc-readtip.body
+- public-after/public-after-utxorpc-readtip.headers
+- public-after/public-after-utxorpc-readtip.meta.tsv
+- public-after/public-after-utxorpc-readtip.request.json
+- public-after/public-after-utxorpc-readtip.request.txt
+- public-after/public-after-utxorpc-readtip.shape.json
+- public-after/public-after-utxorpc-readtip.stderr
+- public-after/statuses.tsv
+- public-after/tip-evidence.properties
 - public-before/counts.tsv
 - public-before/environment.properties
 - public-before/public-before-kupo-health.body
@@ -253,11 +290,110 @@ observed live rollback is captured with the same evidence shape.
 - public-before/public-before-utxorpc-readtip.stderr
 - public-before/statuses.tsv
 - public-before/tip-evidence.properties
+- public-comparison/count-comparison.tsv
+- public-comparison/public-verdict.properties
+- public-comparison/shape-comparison.tsv
+- public-comparison/status-comparison.tsv
+- public-comparison/url-comparison.tsv
+- public-cutover-preflight/README.md
+- public-cutover-preflight/clean-worktree-log.txt
+- public-cutover-preflight/clean-worktree-status.txt
+- public-cutover-preflight/files.txt
+- public-cutover-preflight/generated-command-verdict.properties
+- public-cutover-preflight/generated-execstart.txt
+- public-cutover-preflight/generated-launcher.txt
+- public-cutover-preflight/preflight.properties
+- public-cutover-preflight/preview-lsm-service-eval.json
+- public-cutover-preflight/preview-snapshot-service-eval.json
+- public-cutover-preflight/public-health-before-cutover.txt
+- public-cutover-preflight/remote-disk-and-paths-before.txt
+- public-cutover-preflight/remote-precutover-verdict.properties
+- public-cutover-preflight/remote-preview-cmdline-before.txt
+- public-cutover-preflight/remote-service-state-before.txt
+- public-cutover-preflight/ssh-default-user-check.properties
+- public-cutover-preflight/ssh-default-user-check.stderr
+- public-cutover-preflight/ssh-default-user-check.stdout
+- public-cutover-preflight/ssh-root-check-fixed.txt
+- public-cutover-preflight/ssh-root-check.properties
+- public-cutover-preflight/ssh-root-check.stderr
+- public-cutover-preflight/ssh-root-check.stdout
+- public-cutover-state/service-state.txt
+- public-cutover.properties
+- public-lsm-comparison/public-lsm-verdict.properties
+- public-lsm-comparison/shape-comparison.tsv
+- public-lsm-comparison/status-comparison.tsv
+- public/counts.tsv
+- public/environment.properties
+- public/public-kupo-health.body
+- public/public-kupo-health.headers
+- public/public-kupo-health.meta.tsv
+- public/public-kupo-health.request.txt
+- public/public-kupo-health.shape.json
+- public/public-kupo-health.stderr
+- public/public-kupo-matches.body
+- public/public-kupo-matches.headers
+- public/public-kupo-matches.meta.tsv
+- public/public-kupo-matches.request.txt
+- public/public-kupo-matches.shape.json
+- public/public-kupo-matches.stderr
+- public/public-ogmios-tip.body
+- public/public-ogmios-tip.headers
+- public/public-ogmios-tip.meta.tsv
+- public/public-ogmios-tip.request.json
+- public/public-ogmios-tip.request.txt
+- public/public-ogmios-tip.shape.json
+- public/public-ogmios-tip.stderr
+- public/public-rich-cnt-tokens.body
+- public/public-rich-cnt-tokens.headers
+- public/public-rich-cnt-tokens.meta.tsv
+- public/public-rich-cnt-tokens.request.txt
+- public/public-rich-cnt-tokens.shape.json
+- public/public-rich-cnt-tokens.stderr
+- public/public-rich-dex-pools.body
+- public/public-rich-dex-pools.headers
+- public/public-rich-dex-pools.meta.tsv
+- public/public-rich-dex-pools.request.txt
+- public/public-rich-dex-pools.shape.json
+- public/public-rich-dex-pools.stderr
+- public/public-utxorpc-readtip.body
+- public/public-utxorpc-readtip.headers
+- public/public-utxorpc-readtip.meta.tsv
+- public/public-utxorpc-readtip.request.json
+- public/public-utxorpc-readtip.request.txt
+- public/public-utxorpc-readtip.shape.json
+- public/public-utxorpc-readtip.stderr
+- public/statuses.tsv
+- public/tip-evidence.properties
+- remote-generation/README.md
+- remote-generation/files.txt
+- remote-generation/preview-fg-db-verification.txt
+- remote-generation/preview-fg-sync.command.properties
+- remote-generation/preview-fg-sync.log.tail
+- remote-generation/preview-fg-verdict.properties
+- remote-lsm-generation/README.md
+- remote-lsm-generation/files.txt
+- remote-lsm-generation/preview-bundle-build.command.properties
+- remote-lsm-generation/preview-bundle-build.log.tail
+- remote-lsm-generation/preview-lsm-build.command.properties
+- remote-lsm-generation/preview-lsm-build.log.tail
+- remote-lsm-generation/preview-lsm-generation-verification.txt
+- remote-lsm-generation/preview-lsm-verdict.properties
 - restart-after-projection-files.tsv
 - restart-after.properties
 - restart-before-projection-files.tsv
 - restart-before.properties
 - restart-evidence.properties
+- rollback-evidence.properties
+- rollback/after-overlay.json
+- rollback/after-projection.json
+- rollback/after-tip.json
+- rollback/before-overlay.json
+- rollback/before-projection.json
+- rollback/before-tip.json
+- rollback/driver.pid
+- rollback/driver.stderr.log
+- rollback/driver.stdout.log
+- rollback/event.log
 - runtime/lsm-after.command
 - runtime/lsm-after.environment.properties
 - runtime/lsm-after.log
@@ -276,6 +412,58 @@ observed live rollback is captured with the same evidence shape.
 - runtime/snapshot.pid
 - runtime/stop-evidence.properties
 - side-by-side.properties
+- snapshot-after/counts.tsv
+- snapshot-after/environment.properties
+- snapshot-after/snapshot-after-kupo-health.body
+- snapshot-after/snapshot-after-kupo-health.headers
+- snapshot-after/snapshot-after-kupo-health.meta.tsv
+- snapshot-after/snapshot-after-kupo-health.request.txt
+- snapshot-after/snapshot-after-kupo-health.shape.json
+- snapshot-after/snapshot-after-kupo-health.stderr
+- snapshot-after/snapshot-after-kupo-matches.body
+- snapshot-after/snapshot-after-kupo-matches.headers
+- snapshot-after/snapshot-after-kupo-matches.meta.tsv
+- snapshot-after/snapshot-after-kupo-matches.request.txt
+- snapshot-after/snapshot-after-kupo-matches.shape.json
+- snapshot-after/snapshot-after-kupo-matches.stderr
+- snapshot-after/snapshot-after-ogmios-health.body
+- snapshot-after/snapshot-after-ogmios-health.headers
+- snapshot-after/snapshot-after-ogmios-health.meta.tsv
+- snapshot-after/snapshot-after-ogmios-health.request.txt
+- snapshot-after/snapshot-after-ogmios-health.shape.json
+- snapshot-after/snapshot-after-ogmios-health.stderr
+- snapshot-after/snapshot-after-ogmios-tip.body
+- snapshot-after/snapshot-after-ogmios-tip.headers
+- snapshot-after/snapshot-after-ogmios-tip.meta.tsv
+- snapshot-after/snapshot-after-ogmios-tip.request.json
+- snapshot-after/snapshot-after-ogmios-tip.request.txt
+- snapshot-after/snapshot-after-ogmios-tip.shape.json
+- snapshot-after/snapshot-after-ogmios-tip.stderr
+- snapshot-after/snapshot-after-rich-cnt-tokens.body
+- snapshot-after/snapshot-after-rich-cnt-tokens.headers
+- snapshot-after/snapshot-after-rich-cnt-tokens.meta.tsv
+- snapshot-after/snapshot-after-rich-cnt-tokens.request.txt
+- snapshot-after/snapshot-after-rich-cnt-tokens.shape.json
+- snapshot-after/snapshot-after-rich-cnt-tokens.stderr
+- snapshot-after/snapshot-after-rich-dex-pools.body
+- snapshot-after/snapshot-after-rich-dex-pools.headers
+- snapshot-after/snapshot-after-rich-dex-pools.meta.tsv
+- snapshot-after/snapshot-after-rich-dex-pools.request.txt
+- snapshot-after/snapshot-after-rich-dex-pools.shape.json
+- snapshot-after/snapshot-after-rich-dex-pools.stderr
+- snapshot-after/snapshot-after-utxorpc-readtip.body
+- snapshot-after/snapshot-after-utxorpc-readtip.headers
+- snapshot-after/snapshot-after-utxorpc-readtip.meta.tsv
+- snapshot-after/snapshot-after-utxorpc-readtip.request.json
+- snapshot-after/snapshot-after-utxorpc-readtip.request.txt
+- snapshot-after/snapshot-after-utxorpc-readtip.shape.json
+- snapshot-after/snapshot-after-utxorpc-readtip.stderr
+- snapshot-after/statuses.tsv
+- snapshot-after/tip-evidence.properties
+- snapshot-intact/count-comparison.tsv
+- snapshot-intact/shape-comparison.tsv
+- snapshot-intact/snapshot-intact.properties
+- snapshot-intact/status-comparison.tsv
 - snapshot/counts.tsv
 - snapshot/environment.properties
 - snapshot/snapshot-kupo-health.body
@@ -324,5 +512,8 @@ observed live rollback is captured with the same evidence shape.
 - snapshot/snapshot-utxorpc-readtip.stderr
 - snapshot/statuses.tsv
 - snapshot/tip-evidence.properties
+- todo-evidence.md
+- todo-evidence.tsv
+- todo-finalization.md
 - turbo-sync-evidence.properties
 - turbo-sync.log
