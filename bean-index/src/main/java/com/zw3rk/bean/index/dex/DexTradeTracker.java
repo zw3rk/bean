@@ -19,9 +19,11 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -84,6 +86,8 @@ public final class DexTradeTracker {
   }
 
   private final DexRegistry registry;
+  private final QueryIndex contextIndex;
+  private final List<DexTransactionContextTradeDecoder> contextTradeDecoders;
   private final int maxRollbackDepth;
   private final Map<String, PoolState> prevPool = new HashMap<>(); // DEX:poolId -> last seen state
   private final Map<String, Stats> byPair = new HashMap<>(); // pairKey -> volume + count
@@ -96,10 +100,23 @@ public final class DexTradeTracker {
   }
 
   public DexTradeTracker(DexRegistry registry, int maxRollbackDepth) {
+    this(registry, maxRollbackDepth, null, DexTransactionContextTradeDecoders.none());
+  }
+
+  public DexTradeTracker(
+      DexRegistry registry,
+      int maxRollbackDepth,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders) {
     this.registry = Objects.requireNonNull(registry, "registry");
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
+    this.contextTradeDecoders = List.copyOf(contextTradeDecoders);
+    if (!this.contextTradeDecoders.isEmpty() && contextIndex == null) {
+      throw new IllegalArgumentException("contextIndex is required with context trade decoders");
+    }
+    this.contextIndex = contextIndex;
     this.maxRollbackDepth = maxRollbackDepth;
   }
 
@@ -125,6 +142,8 @@ public final class DexTradeTracker {
     Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry);
 
     Undo undo = new Undo(tip);
+    Set<String> recordedTrades = new HashSet<>();
+    recordContextTrades(block, undo, recordedTrades);
     blockPools.forEach(
         (poolId, current) -> {
           PoolState previous = prevPool.put(poolId, current);
@@ -137,7 +156,9 @@ public final class DexTradeTracker {
                 }
               });
           if (previous != null) {
-            Swaps.fromDelta(previous, current).ifPresent(trade -> recordTrade(trade, undo));
+            Swaps.fromDelta(previous, current)
+                .filter(trade -> recordedTrades.add(tradeKey(trade)))
+                .ifPresent(trade -> recordTrade(trade, undo));
           }
         });
 
@@ -146,6 +167,29 @@ public final class DexTradeTracker {
       undoLog.removeFirst();
     }
     tip = block.point();
+  }
+
+  private void recordContextTrades(IngestBlock block, Undo undo, Set<String> recordedTrades) {
+    if (contextIndex == null || contextTradeDecoders.isEmpty()) {
+      return;
+    }
+    for (BlockTransaction btx : block.transactions()) {
+      if (!btx.valid()) {
+        continue;
+      }
+      for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
+        try {
+          for (DexTrade trade :
+              decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex)) {
+            if (recordedTrades.add(tradeKey(trade))) {
+              recordTrade(trade, undo);
+            }
+          }
+        } catch (RuntimeException ignored) {
+          // Optional context decoders are additive; malformed protocol context must fail closed.
+        }
+      }
+    }
   }
 
   private void recordTrade(DexTrade trade, Undo undo) {
@@ -266,6 +310,22 @@ public final class DexTradeTracker {
 
   private static String side(Optional<AssetId> s) {
     return s.map(AssetId::toString).orElse("ada");
+  }
+
+  static String tradeKey(DexTrade t) {
+    return t.dex()
+        + "|"
+        + t.poolId()
+        + "|"
+        + t.txId()
+        + "|"
+        + t.assetIn()
+        + "|"
+        + t.amountIn()
+        + "|"
+        + t.assetOut()
+        + "|"
+        + t.amountOut();
   }
 
   /** A pair's cumulative ADA-denominated volume + trade count. */

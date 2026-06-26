@@ -120,4 +120,47 @@ final class DexCntEnricherTest {
     assertTrue(rows.pools().stream().anyMatch(p -> p.dex() == Dex.MINSWAP_V1));
     assertTrue(rows.pools().stream().anyMatch(p -> p.dex() == Dex.MINSWAP_V2));
   }
+
+  @Test
+  void optionalContextDecoderEmitsSundaeSwapWithoutPublicPoolRow() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    DexCntEnricher.BlockDexRows defaultRows =
+        new DexCntEnricher(DexRegistry.mainnet()).enrich(c.block());
+    assertTrue(defaultRows.pools().isEmpty(), "Sundae pools are still hidden from mainnet registry");
+    assertTrue(defaultRows.swaps().isEmpty(), "context decoder is opt-in");
+
+    DexCntEnricher enricher =
+        new DexCntEnricher(
+            DexRegistry.mainnet(), c.index(), DexTransactionContextTradeDecoders.sundaeSwapV3());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.block());
+
+    assertTrue(rows.pools().isEmpty(), "context path does not publish a pool-state row yet");
+    assertEquals(1, rows.swaps().size());
+    DexTrade trade = rows.swaps().getFirst();
+    assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
+    assertEquals(c.scoop().expectedDeltaA(), trade.amountIn());
+    assertEquals(c.scoop().expectedDeltaB().negate(), trade.amountOut());
+    String row = DexCntEnricher.swapRow("mainnet", trade);
+    assertTrue(row.contains("\"dex\":\"SUNDAESWAP_V3\""), row);
+    assertTrue(row.contains("\"ada_volume\":0"), row);
+    assertTrue(row.contains("\"slot_no\":" + c.scoop().slot()), row);
+    assertTrue(row.contains("\"block_no\":" + c.scoop().blockNo()), row);
+    assertTrue(row.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), row);
+  }
+
+  @Test
+  void optionalContextDecoderResolvesHashOnlySpentDatums() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    DexCntEnricher enricher =
+        new DexCntEnricher(
+            DexRegistry.mainnet(),
+            c.hashOnlyDatumIndex(),
+            DexTransactionContextTradeDecoders.sundaeSwapV3());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.block());
+
+    assertEquals(1, rows.swaps().size());
+    assertEquals(Dex.SUNDAESWAP_V3, rows.swaps().getFirst().dex());
+  }
 }

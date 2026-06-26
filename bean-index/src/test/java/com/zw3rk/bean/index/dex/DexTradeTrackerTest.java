@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -131,5 +132,40 @@ final class DexTradeTrackerTest {
     assertThrows(
         IllegalArgumentException.class, () -> restored.rollbackTo(Fixtures.point(100, 0xA1)));
     assertEquals(BigInteger.valueOf(100), restored.volume(key).orElseThrow().adaVolume());
+  }
+
+  @Test
+  void optionalContextDecoderRecordsSundaeTradeWithoutPublicRegistryExposure() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    DexTradeTracker defaultTracker =
+        new DexTradeTracker(DexRegistry.mainnet(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    defaultTracker.apply(c.block());
+    assertTrue(defaultTracker.pairs().isEmpty(), "Sundae is not public registry-backed yet");
+
+    DexTradeTracker tracker =
+        new DexTradeTracker(
+            DexRegistry.mainnet(),
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            c.index(),
+            DexTransactionContextTradeDecoders.sundaeSwapV3());
+    tracker.apply(c.block());
+
+    String key = tracker.pairs().iterator().next();
+    DexTrade trade = tracker.recentTrades(key).getFirst();
+    assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
+    assertEquals(c.pool().poolId(), trade.poolId());
+    assertEquals(c.pool().assetA(), trade.assetIn());
+    assertEquals(c.scoop().expectedDeltaA(), trade.amountIn());
+    assertEquals(c.pool().assetB(), trade.assetOut());
+    assertEquals(c.scoop().expectedDeltaB().negate(), trade.amountOut());
+    assertEquals(c.scoop().slot(), trade.slot());
+    assertEquals(c.scoop().blockNo(), trade.blockNo());
+    assertEquals(c.scoop().txId(), trade.txId());
+    assertEquals(BigInteger.ZERO, trade.adaVolume().orElse(BigInteger.ZERO));
+    assertEquals(BigInteger.ZERO, tracker.volume(key).orElseThrow().adaVolume());
+    assertEquals(1, tracker.volume(key).orElseThrow().tradeCount());
+
+    tracker.rollbackToOrigin();
+    assertTrue(tracker.pairs().isEmpty());
   }
 }

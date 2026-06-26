@@ -21,6 +21,8 @@ import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.cnt.CntAssetRows;
 import com.zw3rk.bean.index.dex.DexCntEnricher;
 import com.zw3rk.bean.index.dex.DexRegistry;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -37,6 +39,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -57,15 +60,27 @@ public final class CntDexExportMain {
     Path cip26Dir = optionalPath(opts.get("--cip26-dir"));
     Cip26Registry cip26 = cip26(cip26Dir);
     Path offHeapIndex = optionalPath(opts.get("--off-heap-index"));
+    boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
+    List<DexTransactionContextTradeDecoder> contextTradeDecoders =
+        sundaeContextTrades
+            ? DexTransactionContextTradeDecoders.sundaeSwapV3()
+            : DexTransactionContextTradeDecoders.none();
 
     try (JsonEachRowSinks.RowSink sink = sink(opts)) {
       InMemoryIndex memoryIndex = null;
       long applied = 0;
       if (!cntOnly) {
-        try (ImmutableDb db = new ImmutableDb(immutableDb)) {
+        try (ImmutableDb db = new ImmutableDb(immutableDb);
+            OffHeapIndex contextOffHeap =
+                sundaeContextTrades && offHeapIndex != null
+                    ? OffHeapIndex.openExisting(offHeapIndex)
+                    : null) {
           InMemoryIndex replayMemoryIndex = offHeapIndex == null ? new InMemoryIndex() : null;
           memoryIndex = replayMemoryIndex;
-          DexCntEnricher dex = new DexCntEnricher(DexRegistry.forNetwork(network));
+          QueryIndex contextIndex = contextOffHeap != null ? contextOffHeap : replayMemoryIndex;
+          DexCntEnricher dex =
+              new DexCntEnricher(
+                  DexRegistry.forNetwork(network), contextIndex, contextTradeDecoders);
           applied =
               ImmutableDbBackfill.run(
                   db,
@@ -73,14 +88,7 @@ public final class CntDexExportMain {
                     if (replayMemoryIndex != null) {
                       replayMemoryIndex.apply(block);
                     }
-                    DexCntEnricher.BlockDexRows rows = dex.enrich(block);
-                    rows.pools()
-                        .forEach(
-                            p ->
-                                sink.accept(
-                                    "dex_pool_state", DexCntEnricher.poolStateRow(network, p)));
-                    rows.swaps()
-                        .forEach(s -> sink.accept("dex_swap", DexCntEnricher.swapRow(network, s)));
+                    writeDexRows(network, dex, block, sink);
                   },
                   MultiEraBlockDecoder.allEras(),
                   null);
@@ -102,6 +110,31 @@ public final class CntDexExportMain {
               + " cnt_asset_rows="
               + cntRows);
     }
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      JsonEachRowSinks.RowSink sink) {
+    DexCntEnricher dex =
+        new DexCntEnricher(
+            DexRegistry.forNetwork(network), contextIndex, contextTradeDecoders);
+    long applied = 0;
+    for (IngestBlock block : blocks) {
+      writeDexRows(network, dex, block, sink);
+      applied++;
+    }
+    return applied;
+  }
+
+  private static void writeDexRows(
+      String network, DexCntEnricher dex, IngestBlock block, JsonEachRowSinks.RowSink sink) {
+    DexCntEnricher.BlockDexRows rows = dex.enrich(block);
+    rows.pools()
+        .forEach(p -> sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, p)));
+    rows.swaps().forEach(s -> sink.accept("dex_swap", DexCntEnricher.swapRow(network, s)));
   }
 
   private static void warnMissingCip26(Path cip26Dir, int cntRows) {

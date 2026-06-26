@@ -17,9 +17,12 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -43,6 +46,8 @@ import java.util.Optional;
 public final class DexCntEnricher {
 
   private final DexRegistry registry;
+  private final QueryIndex contextIndex;
+  private final List<DexTransactionContextTradeDecoder> contextTradeDecoders;
   private final Map<String, PoolState> prevPool =
       new HashMap<>(); // DEX:poolId -> last state (for swaps)
 
@@ -51,7 +56,19 @@ public final class DexCntEnricher {
   }
 
   public DexCntEnricher(DexRegistry registry) {
+    this(registry, null, DexTransactionContextTradeDecoders.none());
+  }
+
+  public DexCntEnricher(
+      DexRegistry registry,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders) {
     this.registry = Objects.requireNonNull(registry, "registry");
+    this.contextTradeDecoders = List.copyOf(contextTradeDecoders);
+    if (!this.contextTradeDecoders.isEmpty() && contextIndex == null) {
+      throw new IllegalArgumentException("contextIndex is required with context trade decoders");
+    }
+    this.contextIndex = contextIndex;
   }
 
   /** A block's DEX rows: every touched pool's state + each net swap. */
@@ -62,14 +79,40 @@ public final class DexCntEnricher {
     Map<String, PoolState> pools = Pools.latestPerPool(block, registry);
     List<PoolState> poolRows = new ArrayList<>(pools.values());
     List<DexTrade> swaps = new ArrayList<>();
+    HashSet<String> swapKeys = new HashSet<>();
+    contextTrades(block).stream()
+        .filter(t -> swapKeys.add(DexTradeTracker.tradeKey(t)))
+        .forEach(swaps::add);
     pools.forEach(
         (poolId, current) -> {
           PoolState previous = prevPool.put(poolId, current);
           if (previous != null) {
-            Swaps.fromDelta(previous, current).ifPresent(swaps::add);
+            Swaps.fromDelta(previous, current)
+                .filter(t -> swapKeys.add(DexTradeTracker.tradeKey(t)))
+                .ifPresent(swaps::add);
           }
         });
     return new BlockDexRows(poolRows, swaps);
+  }
+
+  private List<DexTrade> contextTrades(IngestBlock block) {
+    if (contextIndex == null || contextTradeDecoders.isEmpty()) {
+      return List.of();
+    }
+    List<DexTrade> out = new ArrayList<>();
+    for (BlockTransaction btx : block.transactions()) {
+      if (!btx.valid()) {
+        continue;
+      }
+      for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
+        try {
+          out.addAll(decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex));
+        } catch (RuntimeException ignored) {
+          // Optional context decoders are additive; malformed protocol context must fail closed.
+        }
+      }
+    }
+    return out;
   }
 
   /** A {@code sentry.dex_pool_state} JSONEachRow line. */

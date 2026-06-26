@@ -52,9 +52,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   finish research, golden vectors, decoder implementation, registration, ClickHouse backfill/load,
   public `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures.
 - [ ] SundaeSwap V3 remains the first non-Minswap decoder target: the bounded transaction-context
-  decoder seam is implemented, but consumed order/pool context still must be wired through
-  `DexTradeTracker`, `DexCntEnricher`, and `CntDexExportMain`; decide whether `DexTrade`/`dex_swap`
-  must be extended for order-level trades, and only then register/backfill public Sundae rows.
+  decoder seam is implemented and wired behind an explicit experimental flag, but exact public
+  order-level rows still need a schema/API extension before registration/backfill.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
@@ -236,12 +235,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `Swaps.fromDelta()`: `SundaeSwapV3TradeDecoder` decodes the current pool output from a real scoop
   transaction and emits the aggregate `DexTrade` only when exactly one consumed `Swap` order datum
   agrees with pool id, direction, offer amount, and minimum received amount.
-- [ ] Thread the transaction-context trade decoder through `DexTradeTracker`, `DexCntEnricher`, and
-  `CntDexExportMain`; if consumed order UTxOs are required, pass/use `QueryIndex.getMatch()`,
-  datum lookup, and spent-output metadata instead of relying only on block output deltas.
-- [ ] Decide whether current `DexTrade`/`dex_swap` rows can faithfully represent Sundae order-level
-  trades. If not, extend `DexTrade`, ClickHouse schema/load verification, Worker SQL/API responses,
-  and panel formatting before public registration.
+- [x] Thread the transaction-context trade decoder through `DexTradeTracker`, `DexCntEnricher`, and
+  `CntDexExportMain` behind `--experimental-sundae-v3-context-trades`; consumed old-pool and order
+  outputs are resolved only by `Transaction.Input` -> `OutputRef.of(input)` ->
+  `QueryIndex.getMatch(ref)`, with inline and hash-only datum lookup, and Sundae remains hidden from
+  `DexRegistry.mainnet()`.
+- [x] Decide whether current `DexTrade`/`dex_swap` rows can faithfully represent Sundae order-level
+  trades: no. The current row shape is an aggregate pool-delta trade and deliberately fails closed on
+  multiple matching orders, so public order-level Sundae rows require a schema/API extension.
+- [ ] Extend `DexTrade`, ClickHouse schema/load verification, Worker SQL/API responses, and panel
+  formatting for exact Sundae order-level gross input/output, payout, fee-side, and order-ref fields
+  before public registration.
 - [x] Add initial `SundaeSwapV3TradeDecoderTest` coverage with two positive real scoop
   reconstructions plus negative no-order, wrong-order, duplicate matching order, and insufficient
   offer fixtures.
@@ -250,7 +254,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   registration.
 - [ ] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
-  fixtures and cannot silently fall back to Minswap-style reserve deltas.
+  fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
+  real-fixture tracker/enricher/export plumbing plus registry tripwires; golden-vector and sentry
+  pending/filled coverage remain open.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
@@ -320,6 +326,18 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 context-trade tracker/export threading:
+  `DexTradeTracker`, `DexCntEnricher`, and `CntDexExportMain` now accept optional transaction-context
+  trade decoders. `--experimental-sundae-v3-context-trades` enables the hidden Sundae V3 path without
+  adding Sundae to `DexRegistry.mainnet()`. The context decoder resolves only the spending
+  transaction's own inputs through `QueryIndex.getMatch(OutputRef.of(input))`, supports inline and
+  hash-only datums, and fails closed. Targeted verification passed:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.CntDexExportMainTest --tests
+  com.zw3rk.bean.index.dex.DexRegistryTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest`.
 - [x] 2026-06-27 SundaeSwap V3 transaction-context trade seam:
   `SundaeSwapV3TradeDecoder` now decodes the current pool output from a real scoop transaction and
   validates the aggregate reserve-delta trade against exactly one consumed `Swap` order datum.

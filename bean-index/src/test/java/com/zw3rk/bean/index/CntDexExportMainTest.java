@@ -21,7 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
+import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -121,6 +124,34 @@ final class CntDexExportMainTest {
                       "--network=mainnet", "--cnt-only", "--out-dir=" + dir.resolve("out")
                     }));
     assertTrue(ex.getMessage().contains("--cnt-only requires --off-heap-index"), ex.getMessage());
+  }
+
+  @Test
+  void dexExportHelperWritesSundaeContextSwapRows(@TempDir Path dir) throws Exception {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    Path outDir = dir.resolve("dex-out");
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(c.block()),
+              c.index(),
+              DexTransactionContextTradeDecoders.sundaeSwapV3(),
+              sink);
+    }
+
+    assertEquals(1, applied);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_pool_state.jsonl")),
+        "Sundae pool rows stay hidden until registry/backfill is explicitly enabled");
+    String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(swap.contains("\"dex\":\"SUNDAESWAP_V3\""), swap);
+    assertTrue(swap.contains("\"ada_volume\":0"), swap);
+    assertTrue(swap.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), swap);
+    assertTrue(swap.contains("\"slot_no\":" + c.scoop().slot()), swap);
+    assertTrue(swap.contains("\"block_no\":" + c.scoop().blockNo()), swap);
   }
 
   private static String[] args(Path indexDir, Path outDir, Path workDir, String... extra) {

@@ -121,6 +121,21 @@ final class DexRegistryTest {
     assertFalse(DexRegistry.forNetwork("mainnet").defs().isEmpty());
     assertTrue(
         DexRegistry.forNetwork("MAINNET").defs().stream().anyMatch(d -> d.dex() == Dex.MINSWAP_V2));
+    assertTrue(
+        DexRegistry.mainnet().defs().stream().noneMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
+    assertTrue(
+        DexRegistry.forNetwork("mainnet").defs().stream()
+            .noneMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
+  }
+
+  @Test
+  void mainnetDoesNotExposeSundaeOrdersUntilRegistrationGateCompletes() {
+    byte[] cred = HexFormat.of().parseHex(SundaeSwapV3.ORDER_CRED_HEX);
+    byte[] addr = new byte[29];
+    addr[0] = 0x71;
+    System.arraycopy(cred, 0, addr, 1, 28);
+
+    assertTrue(registry.orderDexOf(addr).isEmpty());
   }
 
   @Test

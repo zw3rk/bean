@@ -27,6 +27,13 @@ with scoop reconstruction coverage in
 passes the output address, and Sundae V3 rejects spoofed pool values unless the payment
 credential matches the pool script.
 
+Update 2026-06-27, context threading: `DexTradeTracker`, `DexCntEnricher`, and
+`CntDexExportMain` can opt into the hidden Sundae V3 transaction-context decoder with
+`--experimental-sundae-v3-context-trades`. The decoder does not scan by address or policy; it walks
+only the spending transaction's inputs and resolves each one with `QueryIndex.getMatch(OutputRef)`.
+It accepts inline datums and hash-only datums resolved through `QueryIndex.datum(hash)`. This is an
+operator/developer seam for backfill experiments, not public protocol registration.
+
 Fee compatibility decision (2026-06-27): the current public/exported pool-state shape has one
 symmetric fee (`fee_numerator`/`fee_denominator`). Until the directional fee schema is implemented,
 the unregistered Sundae V3 decoder accepts only pools whose bid and ask fees are equal and rejects
@@ -175,10 +182,14 @@ Remaining fixture gaps:
 - [x] Add a bounded transaction-context trade decoder seam that combines old pool state, a real
   scoop transaction's new pool output, and consumed `Swap` order datums before emitting the aggregate
   reserve-delta `DexTrade`.
-- Thread the transaction-context seam through `DexTradeTracker`, `DexCntEnricher`, and
-  `CntDexExportMain` once the required spent-output datum lookup is available.
-- Decide whether aggregate `DexTrade`/`dex_swap` rows are sufficient for public Sundae trade rows, or
-  extend the schema/API for exact order-level gross input/output, payout, and fee-side details.
+- [x] Thread the transaction-context seam through `DexTradeTracker`, `DexCntEnricher`, and
+  `CntDexExportMain` behind `--experimental-sundae-v3-context-trades`, using per-input
+  `QueryIndex.getMatch()` plus datum lookup.
+- [x] Decide whether aggregate `DexTrade`/`dex_swap` rows are sufficient for public Sundae trade
+  rows: they are not sufficient for exact order-level rows. Keep them as aggregate experimental rows
+  only until the schema/API can publish order ref, gross input/output, payout, and fee-side details.
+- Extend the schema/API for exact order-level gross input/output, payout, order ref, and fee-side
+  details before public Sundae registration.
 - Wire decoded order intent into the production pending-order stream after live inbound mempool
   evidence exists and Sundae registration is gated.
 - Add active `dex` golden vectors and negative fixtures before production registration.

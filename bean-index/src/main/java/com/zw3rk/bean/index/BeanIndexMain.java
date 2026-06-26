@@ -31,6 +31,8 @@ import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
@@ -280,8 +282,10 @@ public final class BeanIndexMain {
     DexRegistry dexRegistry = DexRegistry.forNetwork(network);
     DexPoolTracker dexPools =
         new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    List<DexTransactionContextTradeDecoder> contextTradeDecoders = contextTradeDecoders(opts);
     DexTradeTracker dexTrades =
-        new DexTradeTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+        new DexTradeTracker(
+            dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, index, contextTradeDecoders);
     projectionSeed
         .bundle()
         .ifPresent(
@@ -320,8 +324,10 @@ public final class BeanIndexMain {
       DexRegistry dexRegistry = DexRegistry.forNetwork(network);
       DexPoolTracker dexPools =
           new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders = contextTradeDecoders(opts);
       DexTradeTracker dexTrades =
-          new DexTradeTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+          new DexTradeTracker(
+              dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, index, contextTradeDecoders);
       LedgerProjection ledgerProjection = new LedgerProjection();
       System.out.println("[bean-index] LSM from-genesis fold → " + lsmDir);
       long applied =
@@ -357,6 +363,13 @@ public final class BeanIndexMain {
   }
 
   record LsmBuildArtifacts(IndexPoint tip, List<ProjectionSnapshot> projectionSnapshots) {}
+
+  private static List<DexTransactionContextTradeDecoder> contextTradeDecoders(
+      Map<String, String> opts) {
+    return opts.containsKey("--experimental-sundae-v3-context-trades")
+        ? DexTransactionContextTradeDecoders.sundaeSwapV3()
+        : DexTransactionContextTradeDecoders.none();
+  }
 
   static LsmBuildArtifacts writeLsmBuildArtifacts(
       Path lsmDir,
