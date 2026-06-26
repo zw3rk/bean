@@ -275,6 +275,9 @@ tasks.register<JavaExec>("v2CtxRca") {
     if (project.hasProperty("bsDump")) {
         systemProperty("cardano.bean.rca.bsdump", project.property("bsDump").toString())
     }
+    if (project.hasProperty("cekTrace")) {
+        systemProperty("cardano.bean.cek.trace", project.property("cekTrace").toString())
+    }
     if (project.hasProperty("v2Args")) {
         args((project.property("v2Args") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }
