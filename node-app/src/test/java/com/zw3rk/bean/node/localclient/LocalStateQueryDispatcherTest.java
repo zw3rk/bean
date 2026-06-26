@@ -224,4 +224,58 @@ final class LocalStateQueryDispatcherTest {
     assertArrayEquals(hex("81 82" + b1 + b2), d.answer(hex("82 00 82 00 82 06 81 10")));
   }
 
+  // ----- I2: Delegations+Rewards (tag 10, real) + StakeDelegDeposits (tag 22) -----
+
+  @Test
+  void delegationsAndRewardsReturnsRealMapsForRegisteredCred() {
+    // keyHash(0xaa) delegates to pool h28(0x07) with reward balance 1_000_000.
+    java.util.Map<com.zw3rk.bean.ledger.conway.Credential, byte[]> dels =
+        new java.util.LinkedHashMap<>();
+    dels.put(com.zw3rk.bean.ledger.conway.Credential.keyHash(h28(0xaa)), h28(0x07));
+    java.util.Map<com.zw3rk.bean.ledger.conway.Credential, Long> rews =
+        new java.util.LinkedHashMap<>();
+    rews.put(com.zw3rk.bean.ledger.conway.Credential.keyHash(h28(0xaa)), 1_000_000L);
+    byte[] dr = StakingQueryCodec.encodeDelegationsAndRewards(dels, rews);
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] delegationsAndRewardsCbor(byte[] arg) {
+            return dr;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    String credAa = "82 00 581c" + "aa".repeat(28);
+    String poolHash = "581c" + "07".repeat(28);
+    String coin = "1a000f4240";
+    // [1, [ {credAa: poolHash}, {credAa: 1_000_000} ]]
+    assertArrayEquals(
+        hex("81 82 a1" + credAa + poolHash + " a1" + credAa + coin),
+        d.answer(hex("82 00 82 00 82 06 82 0a 80")));
+  }
+
+  @Test
+  void stakeDelegDepositsEmptyForUnsyncedNode() {
+    // era 6 → GetStakeDelegDeposits [2,22,creds]. Unsynced → empty map, wrapped → 81 a0.
+    assertArrayEquals(hex("81 a0"), preview.answer(hex("82 00 82 00 82 06 82 16 80")));
+  }
+
+  @Test
+  void stakeDelegDepositsReturnsDepositPerRegisteredCred() {
+    // keyHash(0xaa) registered → deposit 2_000_000; the dispatcher wraps the map in the envelope.
+    java.util.Map<com.zw3rk.bean.ledger.conway.Credential, Long> deposits =
+        new java.util.LinkedHashMap<>();
+    deposits.put(com.zw3rk.bean.ledger.conway.Credential.keyHash(h28(0xaa)), 2_000_000L);
+    byte[] enc = StakingQueryCodec.encodeDeposits(deposits);
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] stakeDelegDepositsCbor(byte[] arg) {
+            return enc;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    String credAa = "82 00 581c" + "aa".repeat(28);
+    String dep = "1a001e8480"; // 2_000_000
+    assertArrayEquals(hex("81 a1" + credAa + dep), d.answer(hex("82 00 82 00 82 06 82 16 80")));
+  }
 }

@@ -99,9 +99,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@code QueryIfCurrent}: {@code [2, eraIndex, innerEraQuery]} — an era-specific (Conway) query.
    * The inner Shelley query is {@code [2, 6, addrs]} GetUTxOByAddress / {@code [2, 15, txins]}
    * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1, 16]}
-   * GetStakePools / {@code [1, 3]} GetCurrentPParams. Results carry the current-era success envelope
-   * {@code [1, result]} (encodeEitherMismatch Right with the HardFork enabled). Conway era (index 6)
-   * only — non-Conway is rejected (a clear failure, not a wrong answer).
+   * GetStakePools / {@code [2, 22, creds]} GetStakeDelegDeposits / {@code [1, 3]} GetCurrentPParams.
+   * Results carry the current-era success envelope {@code [1, result]} (encodeEitherMismatch Right
+   * with the HardFork enabled). Conway era (index 6) only — non-Conway is rejected (a clear failure,
+   * not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
@@ -120,12 +121,17 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // synced node), else an empty map — what an unfunded / no-ledger node holds.
           case 6 -> utxoOrEmpty(state.utxoByAddressCbor(arg));
           case 15 -> utxoOrEmpty(state.utxoByTxInCbor(arg));
-          // GetFilteredDelegationsAndRewardAccounts — `transaction build` issues this for a tx with
-          // stake certs/withdrawals, to learn whether the stake credentials are already registered
-          // (so it can size the key deposit). The result is [delegations, rewardAccounts].
+          // GetFilteredDelegationsAndRewardAccounts — `transaction build` / `query stake-address-
+          // info` issues this for a tx with stake certs/withdrawals, to learn whether the stake
+          // credentials are already registered (so it can size the key deposit) and their reward
+          // balances. The result is [delegations, rewardAccounts] (two maps keyed by credential).
           case 10 -> delegationsAndRewardsOrEmpty(state.delegationsAndRewardsCbor(arg));
           // GetStakePools (no arg) — `query stake-pools`. Result is set<bytes28> (pool key hashes).
           case 16 -> stakePoolsOrEmpty(state.stakePoolsCbor());
+          // GetStakeDelegDeposits — `transaction build` / `query stake-address-info` issues this to
+          // size the stake-deposit refund. Result is map<credential, coin> (the deposit per
+          // registered queried credential); empty means none registered.
+          case 22 -> stakeDelegDepositsOrEmpty(state.stakeDelegDepositsCbor(arg));
           default ->
               throw new UnsupportedOperationException(
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
@@ -160,6 +166,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static byte[] stakePoolsOrEmpty(byte[] pools) {
     return pools != null ? pools : new CborWriter().writeArrayHeader(0).toByteArray();
+  }
+
+  /**
+   * {@code GetStakeDelegDeposits} result = {@code map<credential, coin>} (deposit per registered
+   * queried credential). Empty answers "none of the queried credentials are registered" — what a
+   * node not tracking the delegation state, or a fresh registration, sees.
+   */
+  private static byte[] stakeDelegDepositsOrEmpty(byte[] deposits) {
+    return deposits != null ? deposits : new CborWriter().writeMapHeader(0).toByteArray();
   }
 
   /** The synced node's real protocol parameters, else the built-in deployed-Conway default. */
