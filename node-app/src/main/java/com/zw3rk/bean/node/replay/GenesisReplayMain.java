@@ -186,6 +186,13 @@ public final class GenesisReplayMain {
       // gov-tracker stays the fallback when no table is vendored.
       EpochCostModelTable exactTable =
           network != null ? EpochCostModelTable.forNetwork(network) : null;
+      // ADR-0027 G4 — the ENACTED protocol-version source for the block's epoch (koios-verified).
+      // The block header advertises an upgrade BEFORE consensus enacts it, so across a hard-fork
+      // window the header PV runs ahead of the enacted PV; the cost-model variant (V3 C vs E) must
+      // use the ENACTED version. Vendored per network (today preprod); null ⇒ fall back to the
+      // header PV.
+      EnactedProtocolVersion enactedPv =
+          network != null ? EnactedProtocolVersion.forNetwork(network) : null;
       // Opt-in concurrent phase-2 evaluation (-Dcardano.bean.phase2.parallel=N). Unset/0 keeps the
       // sequential path (today's exact behaviour). N>0 offloads each script tx's CEK evaluation to
       // a
@@ -196,16 +203,25 @@ public final class GenesisReplayMain {
       // and static paths stay sequential.
       int phase2Parallel = Integer.getInteger("cardano.bean.phase2.parallel", 0);
       if (exactTable != null) {
+        // The enacted-PV source (G4): the koios-verified per-epoch enacted PV when vendored for the
+        // network, else null ⇒ the soak falls back to the block-header PV.
+        Phase2GenesisSoak.EnactedPv enactedPvSource = enactedPv != null ? enactedPv::forSlot : null;
         phase2Soak =
             new Phase2GenesisSoak(
-                staticFallback, exactTable::forSlot, slotTime, 200, phase2Parallel);
+                staticFallback,
+                exactTable::forSlot,
+                enactedPvSource,
+                slotTime,
+                200,
+                phase2Parallel);
         System.out.printf(
             "[phase2] enabled — EXACT per-epoch cost models (vendored koios %s, epochs %d-%d,"
-                + " %d change points), SlotTime=%s, eval=%s%n",
+                + " %d change points), enacted-PV=%s, SlotTime=%s, eval=%s%n",
             network,
             exactTable.firstEpoch(),
             exactTable.lastEpoch(),
             exactTable.segmentCount(),
+            enactedPv != null ? "koios per-epoch" : "block header",
             network != null ? network : "raw-slot (no --network)",
             phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else if (perEpoch) {

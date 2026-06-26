@@ -161,6 +161,21 @@ public final class Phase2GenesisSoak {
   }
 
   /**
+   * The <b>enacted</b> protocol major per slot (ADR-0027 G4 — the V3 variant-C fix). The block
+   * header advertises an upgrade <em>before</em> consensus enacts it, so in the hard-fork window
+   * the header PV runs ahead of the enacted PV; the cost-model variant (V3 C vs E) and the PV9
+   * deposit-cert must use the <b>enacted</b> version, which this supplies. Implemented in
+   * production by {@link EnactedProtocolVersion} (the koios-verified per-epoch enacted-PV table); a
+   * regression injects a deterministic lookup. {@code null} ⇒ fall back to the block-header PV (the
+   * pre-G4 behaviour).
+   */
+  @FunctionalInterface
+  public interface EnactedPv {
+    /** The enacted protocol major in force at the epoch the absolute {@code slot} falls in. */
+    int forSlot(long slot);
+  }
+
+  /**
    * The static fallback cost-model pparams (the Incr 1/G2 behavior). Used when no {@link #perEpoch}
    * source is wired (the unit fixture, or {@code --phase2} without genesis files), and when {@link
    * #checkConwayBlock(ConwayBlockBody)} is driven without an epoch.
@@ -182,6 +197,15 @@ public final class Phase2GenesisSoak {
    * per-epoch selection without driving a full from-genesis enactment.
    */
   private final PerEpochCostModel perEpoch;
+
+  /**
+   * The enacted protocol-version source (ADR-0027 G4), or {@code null} to fall back to the block
+   * header's advertised PV. When wired, {@link #observeChunk} costs each Conway block under the
+   * <b>enacted</b> PV for its epoch (the koios-verified {@link EnactedProtocolVersion}) — so a
+   * pre-vanRossem V3 division script in the HF window is costed under variant C (the enacted PV10),
+   * not variant E (the header's advertised PV11).
+   */
+  private final EnactedPv enactedPv;
 
   /** The network slot→POSIX conversion for the ScriptContext validity interval. */
   private final SlotTime slotTime;
@@ -271,7 +295,14 @@ public final class Phase2GenesisSoak {
    */
   public Phase2GenesisSoak(
       ProtocolParams pparams, PerEpochCostModel perEpoch, SlotTime slotTime, int progressEvery) {
-    this(pparams, null, perEpoch, slotTime, progressEvery, 0);
+    this(
+        pparams,
+        (Phase2CostModelTracker) null,
+        perEpoch,
+        (EnactedPv) null,
+        slotTime,
+        progressEvery,
+        0);
   }
 
   /**
@@ -288,7 +319,34 @@ public final class Phase2GenesisSoak {
       SlotTime slotTime,
       int progressEvery,
       int parallelism) {
-    this(pparams, null, perEpoch, slotTime, progressEvery, parallelism);
+    this(pparams, null, perEpoch, null, slotTime, progressEvery, parallelism);
+  }
+
+  /**
+   * The byte-exact source (vendored cost-model table) <b>with an enacted-PV source</b> (ADR-0027 G4
+   * — the V3 variant-C fix): the soak costs each Conway block under the cost model {@code perEpoch}
+   * selects for its epoch AND the <b>enacted</b> protocol version {@code enactedPv} reports for its
+   * epoch (not the block header's advertised PV, which runs ahead across a hard-fork window). The
+   * production driver wires {@code enactedPv} from the koios-verified {@link
+   * EnactedProtocolVersion}. {@code parallelism > 0} offloads phase-2 evaluation to that many
+   * workers; {@code 0} is sequential.
+   *
+   * @param pparams the static fallback for any block whose epoch is unresolvable (may be {@code
+   *     null})
+   * @param perEpoch the exact per-epoch cost-model source (the vendored table)
+   * @param enactedPv the enacted-PV source, or {@code null} to fall back to the block-header PV
+   * @param slotTime the network slot→POSIX conversion, or {@code null} for the legacy raw-slot path
+   * @param progressEvery print a running tally every N script-bearing Conway blocks (0 = silent)
+   * @param parallelism worker count for concurrent phase-2 evaluation (0 = sequential)
+   */
+  public Phase2GenesisSoak(
+      ProtocolParams pparams,
+      PerEpochCostModel perEpoch,
+      EnactedPv enactedPv,
+      SlotTime slotTime,
+      int progressEvery,
+      int parallelism) {
+    this(pparams, null, perEpoch, enactedPv, slotTime, progressEvery, parallelism);
   }
 
   /**
@@ -303,29 +361,32 @@ public final class Phase2GenesisSoak {
       PerEpochCostModel perEpoch,
       SlotTime slotTime,
       int progressEvery) {
-    this(pparams, tracker, perEpoch, slotTime, progressEvery, 0);
+    this(pparams, tracker, perEpoch, null, slotTime, progressEvery, 0);
   }
 
   /**
    * The full constructor: the {@code tracker} drives the from-genesis governance fold (the
-   * gov-derived fallback), the {@code perEpoch} lookup selects the model per slot. When the exact
-   * vendored table is the source, {@code tracker} is {@code null} (no fold) and {@code perEpoch} is
-   * the table. A regression passes a {@code null} tracker and a deterministic {@code perEpoch} to
-   * assert the per-epoch selection in isolation. {@code parallelism > 0} offloads phase-2
-   * evaluation to that many worker threads (see {@link #pool}); {@code 0} is the sequential path
-   * (the default for every other constructor). Package-visible — production callers use the public
-   * constructors.
+   * gov-derived fallback), the {@code perEpoch} lookup selects the model per slot, and {@code
+   * enactedPv} (when non-null) supplies the enacted protocol version per slot (ADR-0027 G4 — else
+   * the block-header PV is used). When the exact vendored table is the source, {@code tracker} is
+   * {@code null} (no fold) and {@code perEpoch} is the table. A regression passes a {@code null}
+   * tracker and a deterministic {@code perEpoch}/{@code enactedPv} to assert the per-epoch
+   * selection in isolation. {@code parallelism > 0} offloads phase-2 evaluation to that many worker
+   * threads (see {@link #pool}); {@code 0} is the sequential path (the default for every other
+   * constructor). Package-visible — production callers use the public constructors.
    */
   Phase2GenesisSoak(
       ProtocolParams pparams,
       Phase2CostModelTracker tracker,
       PerEpochCostModel perEpoch,
+      EnactedPv enactedPv,
       SlotTime slotTime,
       int progressEvery,
       int parallelism) {
     this.pparams = pparams;
     this.tracker = tracker;
     this.perEpoch = perEpoch;
+    this.enactedPv = enactedPv;
     this.slotTime = slotTime;
     this.progressEvery = progressEvery;
     this.pool = parallelism > 0 ? newPool(parallelism) : null;
@@ -394,12 +455,19 @@ public final class Phase2GenesisSoak {
         if (arm >= 6) { // Babbage(6)/Conway(7): a Praos header carrying protocol_version
           BlockHeader h = BlockHeader.decodeConway(header);
           slot = h.slot();
-          // The from-genesis staking replay has no HardForkCombinator enactment, so the block
-          // header is the PV source. The major selects the PlutusV1/V2 cost-model variant (B for
-          // pv9/10, D for pv11; B↔D differ on the division builtins) so a division-using V1/V2
-          // script at an earlier PV is costed under exactly the shape its protocol version dictated
-          // (G4), not the PV-11 default.
-          protocolMajor = Math.toIntExact(h.protocolMajor());
+          // The protocol major selects the cost-model variant (PlutusV1/V2: B for pv9/10, D for
+          // pv11; PlutusV3: C for pv9/10, E for pv11 — both split on the legacy integer-division
+          // builtins) so a division-using script at an earlier PV is costed under exactly the shape
+          // its protocol version dictated (G4), not the PV-11 default. Prefer the ENACTED PV for
+          // the
+          // block's epoch (the koios-verified EnactedProtocolVersion): a producer advertises an
+          // upgrade in its header BEFORE consensus enacts it, so across a hard-fork window the
+          // header PV runs AHEAD of the enacted PV (e.g. a header advertising pv11 while the
+          // enacted
+          // pv is still 10) — costing a pre-vanRossem V3 division under E (the header) instead of C
+          // (the enacted) reproduces the V3 budget over-count. When no enacted-PV source is wired,
+          // fall back to the header PV (the from-genesis staking replay has no HFC enactment).
+          protocolMajor = protocolMajorFor(slot, h.protocolMajor());
         } else {
           slot = TPraosHeader.decode(header).slot(); // the pre-Babbage segwit eras (no phase-2 yet)
         }
@@ -436,6 +504,23 @@ public final class Phase2GenesisSoak {
       return pparams;
     }
     return perEpoch.forSlot(slot);
+  }
+
+  /**
+   * The protocol major to cost a Conway block at absolute {@code slot} under — the cost-model
+   * variant selector (ADR-0027 G4). Prefers the <b>enacted</b> PV for the block's epoch (the
+   * koios-verified {@link #enactedPv} source) over the {@code headerProtocolMajor} the producer
+   * advertised, because across a hard-fork window the header runs <em>ahead</em> of the enacted
+   * version (e.g. a header advertising pv11 while the enacted pv is still 10) — and the ledger
+   * costs scripts under the enacted version. When no enacted-PV source is wired, the block header
+   * is the PV source (the from-genesis staking replay has no HardForkCombinator enactment).
+   * Package-visible so a regression can assert the header-ahead-of-enacted override in isolation.
+   */
+  int protocolMajorFor(long slot, long headerProtocolMajor) {
+    if (enactedPv != null) {
+      return enactedPv.forSlot(slot);
+    }
+    return Math.toIntExact(headerProtocolMajor);
   }
 
   /**
