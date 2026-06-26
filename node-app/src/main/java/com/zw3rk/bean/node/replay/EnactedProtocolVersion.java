@@ -39,11 +39,19 @@ import java.util.List;
  * split fixes.
  *
  * <p><b>The enacted-PV schedule (preprod — koios ground truth).</b> Verified against koios {@code
- * epoch_params}: {@code protocol_major} is {@code 9} for epochs 163–180, {@code 10} for 181–293,
- * {@code 11} for 294+ (epochs ≤162 are Babbage, {@code 8}). NOTE these PV boundaries (e181, e294)
- * do NOT align with the {@code cost_models} RLE change points the {@link EpochCostModelTable} keys
- * on (e180, e289) — so the enacted PV genuinely needs its own per-epoch boundaries, not the
- * cost-model table's segments.
+ * epoch_params} {@code protocol_major} across the full pre-Conway + Conway history (ADR-0027 G3 —
+ * the pre-Conway backfill): {@code 2} (Shelley) at e4, {@code 3} (Allegra) at e5, {@code 4} (Mary)
+ * at e6, {@code 5} (Alonzo) at e7–8, {@code 6} (Alonzo) at e9–11, {@code 7} (Babbage) at e12–50,
+ * {@code 8} (Babbage) at e51–162, {@code 9} (Conway Chang) at e163–180, {@code 10} at e181–293,
+ * {@code 11} (vanRossem) at e294+. NOTE these PV boundaries do NOT align with the {@code
+ * cost_models} RLE change points the {@link EpochCostModelTable} keys on
+ * (e7/e13/e51/e163/e180/e289) — so the enacted PV genuinely needs its own per-epoch boundaries, not
+ * the cost-model table's segments. The pre-Chang PVs (Alonzo pv5/6, Babbage pv7/8) all select
+ * cost-model variant A for V1/V2 (the {@code pv < changPV(9)} arm of {@link
+ * com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate#forLanguageAndProtocol}), so
+ * the exact pre-Conway PV mostly matters as the correct era/variant witness; refining it from the
+ * old lumped "{@code ≤162 = 8}" placeholder to the real pv5/6/7/8 boundaries keeps the lookup
+ * faithful to the chain (and future-proofs any PV-keyed pre-Conway logic).
  *
  * <p><b>Immutable + thread-confined.</b> The boundaries are network constants; {@link #forSlot} /
  * {@link #forEpoch} are pure lookups, safe to share across the soak's worker threads.
@@ -68,9 +76,10 @@ public final class EnactedProtocolVersion {
    * it. Today only {@code preprod} (the from-genesis soak network) is vendored; other networks
    * return {@code null} so the soak falls back to the block-header PV.
    *
-   * <p>preprod (koios-verified): Conway PV9 from e163, PV10 from e181, PV11 from e294. Epochs
-   * before e163 are Babbage (PV8) — no Conway script can appear there, so the first boundary is PV8
-   * to keep the lookup total (any pre-Conway slot maps to it).
+   * <p>preprod (koios-verified, full history — ADR-0027 G3): Shelley PV2 from e4, Allegra PV3 from
+   * e5, Mary PV4 from e6, Alonzo PV5 from e7, PV6 from e9, Babbage PV7 from e12, PV8 from e51,
+   * Conway PV9 from e163, PV10 from e181, PV11 from e294. The first boundary is PV1 (Byron) from
+   * epoch 0 to keep the lookup total — any slot before the first recorded boundary maps to it.
    */
   public static EnactedProtocolVersion forNetwork(String network) {
     if (!"preprod".equals(network)) {
@@ -79,7 +88,14 @@ public final class EnactedProtocolVersion {
     return new EnactedProtocolVersion(
         EpochSchedule.forNetwork("preprod"),
         List.of(
-            new Boundary(0, 8), // pre-Conway (Byron→Babbage) — PV8; keeps the lookup total
+            new Boundary(0, 1), // Byron (pre-Shelley) — PV1; keeps the lookup total
+            new Boundary(4, 2), // Shelley HF (PV2): epoch 4
+            new Boundary(5, 3), // Allegra HF (PV3): epoch 5
+            new Boundary(6, 4), // Mary HF (PV4): epoch 6
+            new Boundary(7, 5), // Alonzo HF (PV5): epochs 7–8 (PlutusV1 activates)
+            new Boundary(9, 6), // intra-Alonzo PV6: epochs 9–11
+            new Boundary(12, 7), // Babbage HF (PV7): epochs 12–50 (PlutusV2 reported from e13)
+            new Boundary(51, 8), // intra-Babbage PV8 (Valentine): epochs 51–162
             new Boundary(163, 9), // Chang HF enacted (Conway, PV9): epochs 163–180
             new Boundary(181, 10), // intra-Conway PV10: epochs 181–293
             new Boundary(294, 11))); // vanRossem HF enacted (PV11): epochs 294+

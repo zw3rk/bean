@@ -34,9 +34,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The <b>exact</b> on-chain {@code cost_models} per Conway epoch, vendored from koios {@code
- * epoch_params} (ground truth) — the byte-exact per-epoch cost-model source for the from-genesis
- * phase-2 soak (ADR-0027 G2.5/G4).
+ * The <b>exact</b> on-chain {@code cost_models} per epoch — across <b>all phase-2 eras</b>
+ * (PlutusV1 from Alonzo, V1/V2 from Babbage, V1/V2/V3 from Conway — ADR-0027 G3, the pre-Conway
+ * backfill), vendored from koios {@code epoch_params} (ground truth) — the byte-exact per-epoch
+ * cost-model source for the from-genesis phase-2 soak (ADR-0027 G2.5/G4).
+ *
+ * <p>A run-length segment carries only the languages active at that epoch ({@code PlutusV1} alone
+ * in the Alonzo segment; {@code PlutusV1}+{@code PlutusV2} in the Babbage segments; all three in
+ * the Conway segments) — {@link #paramsFor} skips an absent language, so an Alonzo block resolves
+ * its V1 model and a Babbage block its V1/V2, exactly as the chain had them.
  *
  * <p><b>Why this exists.</b> {@link Phase2CostModelTracker} folds the live-follow governance state
  * machine from genesis to <em>derive</em> the per-epoch {@code cost_models}, seeding V3 from {@code
