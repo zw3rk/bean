@@ -101,10 +101,16 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
 - [ ] Non-Minswap DEX visibility remains missing by design until each protocol decoder is researched,
   implemented, tested, registered, exported, loaded, and reflected in `/v1/dex/coverage`.
+- [ ] Keep the "only Minswap rows are visible" report open as a public coverage todo until
+  non-Minswap rows are deployed, `/v1/dex/coverage` names those protocols, and the observatory copy
+  no longer implies broader coverage than the loaded decoder set.
 - [ ] Non-Minswap DEX label quality remains tracked after every future backfill: if public rows expose
   raw pair fragments, classify each as missing CIP-26 metadata, CIP-67/CIP-68 decoding, printable
   asset-name fallback, curated protocol alias, or expected shortened raw fallback before marking the
   protocol's public coverage complete.
+- [ ] Keep route/UI regression coverage for the reported DEX pair-label class after every DEX reload:
+  `/v1/dex/pools` and `/v1/dex/pairs` must prefer decoded labels and must not show pool-NFT/CIP-67
+  prefixes such as `000de140`/`0014df10` as the primary pair text.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
   controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
   evidence.
@@ -116,6 +122,13 @@ schemas.
 - [ ] CIP-26 label quality is complete for the current mainnet load, but remains a recurring
   production todo: every CNT refresh must use the Box B mirror plus `--cip26-dir`, fail closed on
   zero registry rows, staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence.
+- [ ] Keep the exact top-CNT raw-label report covered as a recurring UI/API guard: the
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must render `HOSKY` while registry metadata is
+  present, preserve raw and decimals-adjusted supply fields, and fall back to a shortened raw id only
+  when no registry, CIP-67/CIP-68, or printable-name label exists.
+- [ ] If the public UI appears to lack a CIP-26 registry metadata load, verify the Box B mirror
+  source commit, `--cip26-dir` export argument, ClickHouse `cip26_rows`, and public evidence script
+  before accepting the deploy as healthy.
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, with no merge
   commit.
 

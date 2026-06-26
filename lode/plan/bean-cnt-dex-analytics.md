@@ -51,6 +51,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Public DEX coverage is intentionally Minswap V1/V2-only today. For each non-Minswap protocol,
   finish research, golden vectors, decoder implementation, registration, ClickHouse backfill/load,
   public `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures.
+- [ ] Keep the "why do we only see Minswap?" user-facing gap open until non-Minswap protocols are
+  visible in production data and `/v1/dex/coverage` names the exact included protocol set. The
+  experimental Sundae transaction-context decoder does not count as public coverage until its
+  schema/API, registration, export, ClickHouse load, route tests, and observatory copy are complete.
 - [ ] SundaeSwap V3 remains the first non-Minswap decoder target: the bounded transaction-context
   decoder seam is implemented and wired behind an explicit experimental flag, but exact public
   order-level rows still need a schema/API extension before registration/backfill.
@@ -58,10 +62,22 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
   route/UI regression fixtures.
+- [ ] Keep a public-route regression and evidence check for DEX pair labels after every Worker/static
+  deploy and ClickHouse DEX reload: sample `/v1/dex/pools` and `/v1/dex/pairs`, reject naked
+  pool-NFT/CIP-67 label prefixes as primary text, and record whether any remaining raw-looking label
+  is an expected shortened fallback for a nameless native asset.
+- [ ] Track top-CNT label quality as an operational gate, not a one-time bug: the exact reported
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case must stay covered by public-route/UI
+  regression tests, with label priority `CIP-26 ticker/name -> printable asset name -> shortened raw
+  fallback` and both raw supply plus decimals-adjusted display preserved.
 - [ ] Keep the CIP-26 registry metadata path in the recurring production todo flow: refresh the Box B
   mirror, run CNT-only export with `--cip26-dir`, validate non-zero registry rows before promotion,
   staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence so top-CNT labels do not regress to
   fingerprints or raw asset IDs.
+- [ ] If a public CNT row appears to lack CIP-26 metadata, first verify the active registry mirror
+  commit, export command includes `--cip26-dir`, staged table has `cip26_rows > 0`, and
+  `scripts/cip26-public-evidence.sh` passes before treating it as an unknown/unregistered asset
+  fallback.
 - [ ] Make mainnet mempool body capture deterministic, not opportunistic: run the controlled-node
   inbound feed, prove `tx_body_seen` and object-store body availability, and archive dated evidence
   under `lode/reports/`.
