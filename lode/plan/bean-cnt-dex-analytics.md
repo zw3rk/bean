@@ -45,10 +45,21 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rows or regressing holder/supply counts.
 - [ ] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty
   `ticker`/`name`/`decimals` for registered assets, with decoded asset-name fallback still present.
+- [ ] Verify the production top-CNT rows after the CIP-26 reload: the primary label must prefer
+  registry ticker/name, then printable asset-name bytes, then an explicit shortened raw id/fingerprint;
+  include evidence for the previously raw-looking `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`
+  row and confirm raw supply versus decimal-adjusted supply formatting.
+- [ ] Audit existing mainnet DEX pair labels that still look like short hex fragments
+  (`7ccb5f1c63/be18c25cdb`-style). For each sample, decide whether the fix is CIP-26 metadata,
+  printable-name decoding, a curated alias, or a new protocol decoder/backfill; add the samples as
+  regression fixtures before changing the renderer/exporter.
 - [ ] Capture public evidence that the known-mempool observatory panel has fresh `last_seen`
   timestamps and correct body-availability status after the inbound mempool feed is live.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
+- [ ] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
+  until the next protocol-specific `DexDef` modules are implemented and the ClickHouse export is
+  backfilled.
 - [ ] Research SundaeSwap pool/order identifiers and datum shapes; capture real on-chain golden vectors
   before implementation.
 - [ ] For SundaeSwap V3, document script hash/pool NFT policy, CIP-67 labels, pool datum fields,

@@ -37,6 +37,16 @@ schemas.
 - [x] Add/export-test a warning for CNT exports run without `--cip26-dir`.
 - [ ] Rerun the mainnet CNT-only export with `--cip26-dir`, reload ClickHouse `cnt_asset`, and verify
   registered assets have curated ticker/name/decimals publicly.
+- [ ] After the CIP-26-enriched reload, verify the top-CNT panel does not present a raw fingerprint or
+  hex asset id as the primary label when a registry name/ticker or printable asset-name fallback exists;
+  include holder count, raw supply, and decimal-adjusted display evidence for the previous
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` top-row case.
+- [ ] Audit public DEX pair labels such as `7ccb5f1c63/be18c25cdb`: classify each as missing
+  registry metadata, unprintable asset-name bytes, or a missing DEX decoder/backfill issue, then either
+  render the curated/decoded label or an explicitly shortened raw fallback.
+- [ ] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows are
+  Minswap V1/V2 only until additional protocol decoders are researched, implemented, tested, and
+  backfilled.
 - [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
   Minswap-only until those decoder modules exist. Track per-protocol implementation in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
