@@ -267,7 +267,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   offer fixtures.
 - [ ] Extend `SundaeSwapV3TradeDecoderTest` with non-swap rejection, malformed datum/redeemer
   negatives, payout/gross amount assertions, and selected bid/ask fee side before public Sundae
-  registration.
+  registration. Current coverage includes non-swap rejection, malformed consumed-order and
+  current-pool datum negatives, real scoop redeemer payload negatives, and gross-offer versus payout
+  assertions; selected bid/ask fee-side coverage remains open.
 - [ ] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
@@ -342,6 +344,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 trade-decoder negative coverage:
+  `SundaeSwapV3TradeDecoderTest` now rejects matching-pool non-swap order variants, malformed
+  consumed order datums, malformed current-pool datums, and real scoop spend-redeemer payloads when
+  they are presented as order evidence. The positive real scoop assertions also pin gross order offer
+  versus net pool input and actual payout versus the order minimum receive, documenting the gap that
+  the future order-level schema/API extension must close. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest`.
 - [x] 2026-06-27 SundaeSwap V3 projection snapshot compatibility:
   `ProjectionBundleStoreTest` now round-trips a `SUNDAESWAP_V3` token/token `DexTrade` with
   zero ADA volume through the dex-trades projection bundle, proving the snapshot format stores

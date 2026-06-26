@@ -19,13 +19,16 @@ package com.zw3rk.bean.index.dex;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -106,6 +109,52 @@ final class SundaeSwapV3TradeDecoderTest {
             .isEmpty());
   }
 
+  @Test
+  void rejectsNonSwapOrderVariantsEvenWhenPoolIdMatchesTheScoop() {
+    for (long alternative : List.of(0L, 2L, 3L, 4L, 5L)) {
+      assertTrue(
+          decode(NIGHT_USDM, List.of(nonSwapOrderDatum(NIGHT_USDM, alternative))).isEmpty(),
+          "non-swap order alternative " + alternative + " must not reconstruct a trade");
+    }
+  }
+
+  @Test
+  void rejectsMalformedConsumedOrderDatumWithoutThrowing() {
+    assertTrue(decode(NIGHT_USDM, List.of(new byte[] {0x01, 0x02})).isEmpty());
+    assertTrue(decode(NIGHT_USDM, List.of(orderDatumWithPoolIdLength(27))).isEmpty());
+  }
+
+  @Test
+  void rejectsMalformedCurrentPoolDatumWithoutThrowing() {
+    Transaction malformedCurrentPool = withOutputDatum(NIGHT_USDM.tx(), 0, new byte[] {0x01, 0x02});
+
+    assertTrue(
+        DECODER
+            .decode(
+                NIGHT_USDM.scoop().slot(),
+                NIGHT_USDM.scoop().blockNo(),
+                malformedCurrentPool,
+                NIGHT_USDM.previousPool(),
+                List.of(NIGHT_USDM.order().inlineDatum()))
+            .isEmpty());
+  }
+
+  @Test
+  void rejectsRealScoopRedeemerPayloadsAsOrderDatumEvidence() {
+    List<byte[]> redeemers =
+        ConwayTx.decodeTransaction(NIGHT_USDM.scoop().txCbor()).witnessSet().redeemers().stream()
+            .filter(r -> r.tag() == WitnessSet.Redeemer.Tag.SPEND)
+            .map(WitnessSet.Redeemer::redeemerCbor)
+            .toList();
+    assertTrue(redeemers.size() >= 2, "fixture must include spend redeemers");
+
+    for (byte[] redeemer : redeemers) {
+      assertTrue(
+          decode(NIGHT_USDM, List.of(redeemer)).isEmpty(),
+          "redeemer payload is not a consumed order datum");
+    }
+  }
+
   private static void assertTrade(FixtureCase c) {
     DexTrade trade = decode(c, List.of(c.order().inlineDatum())).orElseThrow();
 
@@ -120,8 +169,22 @@ final class SundaeSwapV3TradeDecoderTest {
     assertEquals(c.scoop().slot(), trade.slot());
     assertEquals(c.scoop().blockNo(), trade.blockNo());
     assertEquals(c.scoop().txId(), trade.txId());
-    assertTrue(c.order().offerAmount().compareTo(trade.amountIn()) >= 0);
-    assertTrue(trade.amountOut().compareTo(c.order().minimumReceiveAmount()) >= 0);
+    assertEquals(c.scoop().orderOfferAmount(), c.order().offerAmount());
+    assertEquals(c.scoop().orderMinimumReceiveAmount(), c.order().minimumReceiveAmount());
+    assertEquals(
+        c.order().offerAmount().subtract(trade.amountIn()),
+        c.scoop().orderOfferAmount().subtract(c.scoop().expectedDeltaA()),
+        "fixture pins gross order offer minus net pool input");
+    assertEquals(
+        trade.amountOut().subtract(c.order().minimumReceiveAmount()),
+        c.scoop().expectedDeltaB().negate().subtract(c.scoop().orderMinimumReceiveAmount()),
+        "fixture pins actual payout above the order minimum receive");
+    assertTrue(
+        c.order().offerAmount().compareTo(trade.amountIn()) >= 0,
+        "current DexTrade stores net pool input, not exact gross order input");
+    assertTrue(
+        trade.amountOut().compareTo(c.order().minimumReceiveAmount()) >= 0,
+        "current DexTrade stores observed pool output, not just the order minimum");
   }
 
   private static Optional<DexTrade> decode(FixtureCase c, List<byte[]> orderDatums) {
@@ -188,7 +251,105 @@ final class SundaeSwapV3TradeDecoderTest {
         longValue(p, "block_no"),
         bigInt(p, "expected_delta_a"),
         bigInt(p, "expected_delta_b"),
+        bigInt(p, "order_offer_amount"),
+        bigInt(p, "order_minimum_receive_amount"),
         hex(p, "tx_cbor"));
+  }
+
+  private static byte[] nonSwapOrderDatum(FixtureCase c, long orderAlternative) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(6);
+    writePoolIdent(w, Optional.of(HEX.parseHex(c.previousPool().poolId())));
+    writeIgnoredOwner(w);
+    w.writeUInt(2_000_000L);
+    writeIgnoredDestination(w);
+    writeConstr(w, orderAlternative, 0);
+    w.writeUInt(0);
+    return w.toByteArray();
+  }
+
+  private static byte[] orderDatumWithPoolIdLength(int n) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(6);
+    writePoolIdent(w, Optional.of(new byte[n]));
+    writeIgnoredOwner(w);
+    w.writeUInt(2_000_000L);
+    writeIgnoredDestination(w);
+    writeConstr(w, 1, 2);
+    writeSingleton(w, Optional.empty(), 1);
+    writeSingleton(w, NIGHT_USDM.previousPool().assetB(), 1);
+    w.writeUInt(0);
+    return w.toByteArray();
+  }
+
+  private static void writePoolIdent(CborWriter w, Optional<byte[]> poolId) {
+    if (poolId.isEmpty()) {
+      w.writeTag(122).writeArrayHeader(0); // Option.None
+    } else {
+      w.writeTag(121).writeArrayHeader(1).writeBytes(poolId.get()); // Option.Some
+    }
+  }
+
+  private static void writeIgnoredOwner(CborWriter w) {
+    w.writeTag(121).writeArrayHeader(0);
+  }
+
+  private static void writeIgnoredDestination(CborWriter w) {
+    w.writeTag(122).writeArrayHeader(0); // Destination.Self
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    if (alternative >= 0 && alternative <= 6) {
+      w.writeTag(121 + alternative).writeArrayHeader(fields);
+    } else {
+      w.writeTag(102).writeArrayHeader(2).writeUInt(alternative).writeArrayHeader(fields);
+    }
+  }
+
+  private static void writeSingleton(CborWriter w, Optional<AssetId> asset, long amount) {
+    w.writeArrayHeader(3);
+    if (asset.isEmpty()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      w.writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+    }
+    w.writeUInt(amount);
+  }
+
+  private static Transaction withOutputDatum(Transaction tx, int outputIndex, byte[] inlineDatum) {
+    List<Transaction.Output> outputs = new ArrayList<>(tx.outputs());
+    Transaction.Output original = outputs.get(outputIndex);
+    outputs.set(
+        outputIndex,
+        new Transaction.Output(
+            original.address(),
+            original.value(),
+            original.serializedSize(),
+            original.valueSize(),
+            original.referenceScript(),
+            original.referenceScriptHash(),
+            new Transaction.Output.OutputDatum(null, inlineDatum),
+            original.refScriptSize()));
+    return new Transaction(
+        tx.txId(),
+        tx.inputs(),
+        List.copyOf(outputs),
+        tx.fee(),
+        tx.withdrawals(),
+        tx.donation(),
+        tx.certificates(),
+        tx.collateral(),
+        tx.requiredSigners(),
+        tx.validityInterval(),
+        tx.mint(),
+        tx.referenceInputs(),
+        tx.networkId(),
+        tx.currentTreasuryValue(),
+        tx.requiredKeyWitnesses(),
+        tx.withdrawalEntries(),
+        tx.requiredScriptWitnesses(),
+        tx.hasGovernanceActions(),
+        tx.governance());
   }
 
   private static Optional<AssetId> assetRef(Properties p, String prefix) {
@@ -279,5 +440,7 @@ final class SundaeSwapV3TradeDecoderTest {
       long blockNo,
       BigInteger expectedDeltaA,
       BigInteger expectedDeltaB,
+      BigInteger orderOfferAmount,
+      BigInteger orderMinimumReceiveAmount,
       byte[] txCbor) {}
 }
