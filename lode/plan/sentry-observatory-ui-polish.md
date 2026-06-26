@@ -5,7 +5,7 @@ title: "bean-sentry observatory UI polish"
 
 # bean-sentry observatory UI polish
 
-**Status:** implementation in progress (2026-06-26).  
+**Status:** UI implemented and tested (2026-06-26); DEX/CNT production data load remains operator-run.  
 **Scope:** clarify the public observatory panels without changing the underlying capture or ClickHouse
 schemas.
 
@@ -27,5 +27,5 @@ schemas.
 
 ## Verification
 
-- `nix develop -c make sentry-api-cf-test`
-- Branch integration check against `origin/master` before deciding whether to rebase or fast-forward merge.
+- [x] `nix develop -c make sentry-api-cf-test`
+- [x] Branch integration check against `origin/master` and local `master`.
