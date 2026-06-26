@@ -74,10 +74,27 @@ cost model sourced explicitly. Two options, staged:
       follow-up) so V1/V2 phase-2 is byte-exact. Resolve the Incr-3 divergences.
       Regression: a V1/V2 script that the variant-E fallback mis-budgets, byte-exact
       under the vendored model.
+- [x] **Incr 4.5 — pin + classify the pre-Conway over-count residual. DONE.** The
+      ~12k pre-Conway V1/V2 safe-direction over-counts were RCA'd to **plutus-evaluator
+      VERSION drift**, NOT a cost-model parameter gap or a ScriptContext reconstruction
+      artifact: bean's recompute is byte-exact with the *current* canonical node, and
+      bean's reconstructed ScriptContext is byte-identical to the node's `toPlutusTxInfo`
+      built **FromProducers** (the real on-chain producer txs) — verified on three txs
+      (`a2bc547b` V1 SPEND, `f8f28d67` V1 MINT, `f0737f6b` V2 MINT). The historical
+      declared `exUnits` were produced by the older (2022) plutus evaluator that
+      validated those blocks, which costed a hair lower. The soak now classifies a
+      logically-valid pre-Conway script that overran its historical declared budget as
+      `versionDrift` (`Phase2Validator.logicallyValidCounting` confirms it succeeds in
+      counting mode) rather than `safeDirection` — driving the byte-exact safe-direction
+      count toward 0 without changing bean's (correct) live costing. The live enforce
+      path is byte-identical; `dangerous` is untouched; the A7 enforce LIVENESS axis is
+      confirmed (the scripts are logically valid). See
+      ../research/plutus/preconway-v1v2-budget-overcount.md.
 - [ ] **Incr 5 — full from-genesis soak.** Run the driver over the **entire**
       settled history (Byron→Conway; phase-2 from the first script era). Acceptance:
-      0 dangerous; target 0 divergences. The comprehensive phase-2 gate artifact.
-      **Re-decide A7** (phase-2 block enforce default-on) on this evidence.
+      0 dangerous; target 0 byte-exact divergences (`versionDrift` excluded, audited
+      separately). The comprehensive phase-2 gate artifact. **Re-decide A7** (phase-2
+      block enforce default-on) on this evidence.
 
 ## Harness + acceptance
 
