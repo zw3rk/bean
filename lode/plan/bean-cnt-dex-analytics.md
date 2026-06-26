@@ -279,7 +279,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
   real-fixture tracker/enricher/export plumbing, projection snapshot round-trip coverage, and
   registry tripwires, unregistered Sundae pool golden vectors, and local Minswap pending/filled sink
-  reconciliation; Sundae pending/filled and exact order-level trade coverage remain open.
+  reconciliation. `PendingDexOrderPushSinkTest` also covers real Sundae order-datum pending/filled
+  events behind a test-only registry injection while asserting the default mainnet registry still
+  suppresses Sundae; exact order-level trade coverage remains open.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
@@ -350,6 +352,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 pending/filled sink fixture:
+  `PendingDexOrderPushSink` now has a package-private registry injection seam used only by tests.
+  `PendingDexOrderPushSinkTest` loads a real consumed SundaeSwap V3 NIGHT/USDM order datum fixture,
+  proves the default mainnet registry does not post it before public registration, then proves a
+  test-only Sundae registry emits both `status:"pending"` and `status:"filled"` stream events with
+  decoded intent. Verification:
+  `nix develop -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`.
 - [x] 2026-06-27 WingRiders primary CDDL source pin:
   [`wingriders.md`](../research/dex/wingriders.md) now records the exact
   `WingRiders/cardano-datum-registry` `main` revision

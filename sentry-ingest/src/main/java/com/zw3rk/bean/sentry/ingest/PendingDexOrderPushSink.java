@@ -34,7 +34,9 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 
 /** Best-effort latency sink: mempool {@code TxBodySeen} → pending DEX order stream events. */
 public final class PendingDexOrderPushSink implements MetadataSink {
@@ -45,6 +47,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
   private final String coordinatorUrl;
   private final String chainhubUrl;
   private final String bearer;
+  private final Function<String, DexRegistry> registryFactory;
   private final Map<String, Boolean> seen =
       new LinkedHashMap<>(1024, 0.75f, true) {
         @Override
@@ -61,10 +64,19 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       };
 
   public PendingDexOrderPushSink(String coordinatorUrl, String chainhubUrl, String bearer) {
+    this(coordinatorUrl, chainhubUrl, bearer, DexRegistry::forNetwork);
+  }
+
+  PendingDexOrderPushSink(
+      String coordinatorUrl,
+      String chainhubUrl,
+      String bearer,
+      Function<String, DexRegistry> registryFactory) {
     this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     this.coordinatorUrl = trimSlash(coordinatorUrl);
     this.chainhubUrl = trimSlash(chainhubUrl);
     this.bearer = bearer == null ? "" : bearer;
+    this.registryFactory = Objects.requireNonNull(registryFactory, "registryFactory");
   }
 
   @Override
@@ -93,7 +105,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       }
       reconcileConsumed(network, decoded.body());
       for (var order :
-          new PendingOrderDetector(DexRegistry.forNetwork(network)).detect(decoded.body(), txId)) {
+          new PendingOrderDetector(registryFactory.apply(network)).detect(decoded.body(), txId)) {
         String key = network + ":" + PendingOrders.key(order);
         synchronized (seen) {
           if (seen.putIfAbsent(key, Boolean.TRUE) != null) {

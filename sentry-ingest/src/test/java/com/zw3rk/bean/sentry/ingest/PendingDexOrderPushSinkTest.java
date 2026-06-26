@@ -23,16 +23,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.dex.DexRegistry;
+import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +55,8 @@ final class PendingDexOrderPushSinkTest {
   private static final byte[] TOKEN_NAME = "TOKEN".getBytes(StandardCharsets.UTF_8);
   private static final BigInteger BATCHER_FEE = BigInteger.valueOf(2_000_000L);
   private static final BigInteger DEPOSIT_ADA = BigInteger.valueOf(2_000_000L);
+  private static final SundaeOrderFixture SUNDAE_NIGHT_USDM =
+      loadSundaeOrderFixture("/dex/sundae-v3/orders/swap-night-usdm-11cc.properties");
 
   private HttpServer server;
   private final List<Recorded> requests = new CopyOnWriteArrayList<>();
@@ -99,6 +105,13 @@ final class PendingDexOrderPushSinkTest {
     int port = server.getAddress().getPort();
     String url = "http://127.0.0.1:" + port;
     return new PendingDexOrderPushSink(url, url, "stream-token");
+  }
+
+  private PendingDexOrderPushSink sinkWithSundaeRegistry() {
+    int port = server.getAddress().getPort();
+    String url = "http://127.0.0.1:" + port;
+    return new PendingDexOrderPushSink(
+        url, url, "stream-token", ignored -> new DexRegistry(List.of(new SundaeSwapV3())));
   }
 
   private static SentryEvent txBodyEvent(String rawObjectKey) {
@@ -261,6 +274,54 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void defaultMainnetRegistryDoesNotPostSundaeOrderBeforePublicRegistration()
+      throws InterruptedException {
+    coordinatorBody = sundaeOrderTransaction(SUNDAE_NIGHT_USDM);
+    String txId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", txId, "raw/mainnet/tx/" + txId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
+      assertNoHubPost();
+    }
+  }
+
+  @Test
+  void customRegistryPostsSundaePendingAndFilledOrdersFromRealDatumFixture()
+      throws InterruptedException {
+    byte[] pendingTx = sundaeOrderTransaction(SUNDAE_NIGHT_USDM);
+    String pendingTxId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(pendingTx).rawBody()));
+    coordinatorBody = pendingTx;
+
+    try (PendingDexOrderPushSink sink = sinkWithSundaeRegistry()) {
+      sink.accept(txBodyEvent("mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for Sundae order");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "Sundae pending-order push happened");
+
+      coordinatorHit = new CountDownLatch(1);
+      hubHit = new CountDownLatch(1);
+      coordinatorBody = spendingTransaction(pendingTxId, 0);
+      String spendingTxId =
+          HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+
+      sink.accept(txBodyEvent("mainnet", spendingTxId, "raw/mainnet/tx/" + spendingTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for spending tx");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "Sundae filled-order push happened");
+    }
+
+    List<Recorded> posts =
+        requests.stream().filter(r -> r.path().equals("/v1/stream/pending-order")).toList();
+    assertEquals(2, posts.size(), posts.toString());
+    assertSundaeOrderPost(posts.get(0), "pending", pendingTxId);
+    assertSundaeOrderPost(posts.get(1), "filled", pendingTxId);
+  }
+
+  @Test
   void blankRawObjectKeyTriggersNoFetch() throws InterruptedException {
     try (PendingDexOrderPushSink sink = sink()) {
       sink.accept(txBodyEvent(""));
@@ -290,6 +351,27 @@ final class PendingDexOrderPushSinkTest {
             .writeUInt(1)
             .writeArrayHeader(1)
             .writeEncoded(minswapV1OrderOutput())
+            .writeUInt(2)
+            .writeUInt(170_000L)
+            .writeUInt(15)
+            .writeUInt(1)
+            .toByteArray();
+    return standaloneTransaction(rawBody);
+  }
+
+  private static byte[] sundaeOrderTransaction(SundaeOrderFixture order) {
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x22))
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(sundaeOrderOutput(order))
             .writeUInt(2)
             .writeUInt(170_000L)
             .writeUInt(15)
@@ -340,6 +422,49 @@ final class PendingDexOrderPushSinkTest {
         .toByteArray();
   }
 
+  private static byte[] sundaeOrderOutput(SundaeOrderFixture order) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeBytes(Bech32.decode(order.address()).data())
+        .writeUInt(1)
+        .writeUInt(order.coin())
+        .writeUInt(2)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeCborInCbor(order.inlineDatum())
+        .toByteArray();
+  }
+
+  private static void assertSundaeOrderPost(Recorded post, String status, String txId) {
+    assertEquals("POST", post.method());
+    assertEquals("network=mainnet", post.rawQuery());
+    assertEquals("Bearer stream-token", post.auth());
+    assertTrue(post.body().contains("\"status\":\"" + status + "\""), post.body());
+    assertTrue(post.body().contains("\"dex\":\"SUNDAESWAP_V3\""), post.body());
+    assertTrue(post.body().contains("\"tx_id\":\"" + txId + "\""), post.body());
+    assertTrue(post.body().contains("\"output_index\":0"), post.body());
+    assertTrue(post.body().contains("\"pool_id\":\"" + SUNDAE_NIGHT_USDM.poolId() + "\""));
+    assertTrue(
+        post.body()
+            .contains(
+                "\"offer\":{\"asset\":\""
+                    + SUNDAE_NIGHT_USDM.offerAsset()
+                    + "\",\"amount\":\""
+                    + SUNDAE_NIGHT_USDM.offerAmount()
+                    + "\"}"),
+        post.body());
+    assertTrue(
+        post.body()
+            .contains(
+                "\"minimum_receive\":{\"asset\":\""
+                    + SUNDAE_NIGHT_USDM.minimumReceiveAsset()
+                    + "\",\"amount\":\""
+                    + SUNDAE_NIGHT_USDM.minimumReceiveAmount()
+                    + "\"}"),
+        post.body());
+  }
+
   private static byte[] orderDatum(
       long stepAlt,
       byte[] desiredAsset,
@@ -381,4 +506,55 @@ final class PendingDexOrderPushSinkTest {
     Arrays.fill(b, (byte) fill);
     return b;
   }
+
+  private static SundaeOrderFixture loadSundaeOrderFixture(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = PendingDexOrderPushSinkTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return new SundaeOrderFixture(
+        required(p, "address"),
+        longValue(p, "coin"),
+        required(p, "pool_id"),
+        hex(p, "inline_datum"),
+        assetId(p, "offer"),
+        required(p, "offer_amount"),
+        assetId(p, "minimum_receive"),
+        required(p, "minimum_receive_amount"));
+  }
+
+  private static String assetId(Properties p, String prefix) {
+    return required(p, prefix + "_policy") + "." + required(p, prefix + "_name");
+  }
+
+  private static byte[] hex(Properties p, String key) {
+    return HEX.parseHex(required(p, key));
+  }
+
+  private static long longValue(Properties p, String key) {
+    return Long.parseLong(required(p, key));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
+  private record SundaeOrderFixture(
+      String address,
+      long coin,
+      String poolId,
+      byte[] inlineDatum,
+      String offerAsset,
+      String offerAmount,
+      String minimumReceiveAsset,
+      String minimumReceiveAmount) {}
 }
