@@ -415,11 +415,11 @@ Public cutover micro-task queue:
 - [ ] Deploy the clean infra revision to `idx` without including unrelated local infra changes.
 - [x] Convert or build `/srv/bean-index/fg/preview-fg.db` from the remote preview cardano-node immutable chunks.
 - [x] Verify `/srv/bean-index/fg/preview-fg.db` is a bean `ImmutableDb`, not a cardano-node chunk directory.
-- [ ] Start the preview LSM build service or equivalent `bean-index --backend=lsm --build` command.
-- [ ] Monitor the LSM build service to completion and capture its journal/status evidence.
-- [ ] Verify `/srv/bean-index/lsm/preview/current` points at a complete LSM generation.
-- [ ] Verify the remote LSM manifest network, schema version, tip, and projection bundle hashes.
-- [ ] Verify the remote LSM projection bundle exists and every projection tip matches the LSM base tip.
+- [x] Start the preview LSM build service or equivalent `bean-index --backend=lsm --build` command.
+- [x] Monitor the LSM build service to completion and capture its journal/status evidence.
+- [x] Verify `/srv/bean-index/lsm/preview/current` points at a complete LSM generation.
+- [x] Verify the remote LSM manifest network, schema version, tip, and projection bundle hashes.
+- [x] Verify the remote LSM projection bundle exists and every projection tip matches the LSM base tip.
 - [ ] Record the exact public cutover command, service state, and infra/application revisions with `scripts/bean-index-preview-smoke.sh record-public-cutover`.
 - [ ] Restart `bean-index-preview.service` onto the LSM backend.
 - [ ] Verify the restarted preview service command line contains `--backend=lsm`, the expected LSM dir, and the expected bean `ImmutableDb`.

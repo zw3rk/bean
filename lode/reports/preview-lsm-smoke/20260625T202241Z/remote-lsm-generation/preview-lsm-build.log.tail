@@ -1,0 +1,36 @@
+[bean-index] LSM from-genesis fold → /srv/bean-index/lsm/preview/generations/20260626T010614Z
+[backfill] 250,000/4,416,985 blocks (5.7%) · 4,031 blk/s · ETA 17m13s · 249,999 applied · slot 5,212,925
+[backfill] 500,000/4,416,985 blocks (11.3%) · 3,370 blk/s · ETA 19m22s · 499,999 applied · slot 11,034,433
+[backfill] 750,000/4,416,985 blocks (17.0%) · 2,977 blk/s · ETA 20m31s · 749,999 applied · slot 16,973,361
+[backfill] 1,000,000/4,416,985 blocks (22.6%) · 3,573 blk/s · ETA 15m56s · 999,999 applied · slot 22,788,598
+[backfill] 1,250,000/4,416,985 blocks (28.3%) · 4,273 blk/s · ETA 12m21s · 1,249,999 applied · slot 28,699,381
+[backfill] 1,500,000/4,416,985 blocks (34.0%) · 4,496 blk/s · ETA 10m48s · 1,499,999 applied · slot 34,624,905
+[backfill] 1,750,000/4,416,985 blocks (39.6%) · 4,782 blk/s · ETA 9m17s · 1,749,999 applied · slot 40,747,955
+[backfill] 2,000,000/4,416,985 blocks (45.3%) · 4,641 blk/s · ETA 8m40s · 1,999,999 applied · slot 46,755,763
+[backfill] 2,250,000/4,416,985 blocks (50.9%) · 4,939 blk/s · ETA 7m18s · 2,249,999 applied · slot 53,310,929
+[backfill] 2,500,000/4,416,985 blocks (56.6%) · 5,287 blk/s · ETA 6m02s · 2,499,999 applied · slot 60,134,170
+[backfill] 2,750,000/4,416,985 blocks (62.3%) · 5,582 blk/s · ETA 4m58s · 2,749,999 applied · slot 67,030,171
+[backfill] 3,000,000/4,416,985 blocks (67.9%) · 5,832 blk/s · ETA 4m02s · 2,999,999 applied · slot 73,861,308
+[backfill] 3,250,000/4,416,985 blocks (73.6%) · 5,970 blk/s · ETA 3m15s · 3,249,999 applied · slot 81,007,415
+[backfill] 3,500,000/4,416,985 blocks (79.2%) · 6,164 blk/s · ETA 2m28s · 3,499,999 applied · slot 88,032,748
+[backfill] 3,750,000/4,416,985 blocks (84.9%) · 6,372 blk/s · ETA 1m44s · 3,749,999 applied · slot 95,663,411
+[backfill] 4,000,000/4,416,985 blocks (90.6%) · 6,499 blk/s · ETA 1m04s · 3,999,999 applied · slot 103,418,417
+[backfill] 4,250,000/4,416,985 blocks (96.2%) · 6,716 blk/s · ETA 0m24s · 4,249,999 applied · slot 111,246,032
+[bean-index] backfill done (4416985 blocks); compacting LSM runs…
+[bean-index] compaction done in 7.2 min
+[bean-index] folded 4416985 blocks into LSM; matches=25215185; tip=IndexPoint[slot=115778452, hash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74]
+[index-memory] mode=off-heap (mmap bytes)
+  matches (UTxO set) :      25,215,185 entries   10,551,545,565 B
+  secondary indexes  :
+    byAddress       :     1,985,787 keys       25,215,185 refs    2,465,310,239 B
+    byPaymentCred   :     1,969,172 keys       25,210,246 refs    2,142,870,926 B
+    byStakeCred     :       271,403 keys       11,496,964 refs      977,241,956 B
+    byAsset         :       612,544 keys       40,922,000 refs    3,728,851,022 B
+    byPolicy        :        60,608 keys       26,752,133 refs    2,247,179,188 B
+    byCreatingTx    :     6,641,983 keys       25,215,185 refs    2,218,936,296 B
+    bySpendingTx    :     6,642,462 keys       22,144,526 refs    1,948,718,304 B
+    (total)         :    18,183,959 keys      176,956,239 refs   15,729,107,931 B
+  txById             :       6,642,462 txs          690,816,064 B
+  datums=3,166,756 scripts=1,088,625 metadata=832,129 assetSupplies=612,544
+  TOTAL mmap         : 26,971,469,560 B (27.0 GB)
+ln: failed to create symbolic link '': No such file or directory

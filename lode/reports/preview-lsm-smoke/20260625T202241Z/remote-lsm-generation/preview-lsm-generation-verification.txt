@@ -1,0 +1,157 @@
+--current--
+/srv/bean-index/lsm/preview/generations/20260626T010614Z
+--generation--
+/srv/bean-index/lsm/preview/generations/20260626T010614Z
+--du--
+27G	/srv/bean-index/lsm/preview/generations/20260626T010614Z
+--manifest--
+#bean-index LSM backend manifest
+#Fri Jun 26 01:24:15 UTC 2026
+gitSha=unknown
+immutableDb=/srv/bean-index/fg/preview-fg.db
+network=preview
+projection.0.name=handle
+projection.0.path=handle.cbor
+projection.0.sha256=7f0885827de6e9aa1e92b8604da591504f33bd785db0a8f37edd170bf33e8837
+projection.0.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.0.tipSlot=115778452
+projection.0.version=1
+projection.1.name=dex-pools
+projection.1.path=dex-pools.cbor
+projection.1.sha256=2ac3d66f7bff39eac7bc786201c0e215a280c200a9ce149d0be521c0ce4b3473
+projection.1.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.1.tipSlot=115778452
+projection.1.version=1
+projection.2.name=dex-trades
+projection.2.path=dex-trades.cbor
+projection.2.sha256=349db9faeb5436dc7742a44b9a0ec9b6c6dd37e04e45ec77a4b75a37ebf8fce3
+projection.2.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.2.tipSlot=115778452
+projection.2.version=1
+projection.3.name=ledger
+projection.3.path=ledger.cbor
+projection.3.sha256=681d7356ed502e787dd293ee61cecf789c55af90652174fb6abf44933c54a099
+projection.3.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.3.tipSlot=115778452
+projection.3.version=1
+projection.count=4
+schemaVersion=1
+tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+tipSlot=115778452
+--projection-manifest--
+#bean-index LSM projection bundle manifest
+#Fri Jun 26 01:24:15 UTC 2026
+gitSha=unknown
+immutableDb=/srv/bean-index/fg/preview-fg.db
+network=preview
+projection.0.name=handle
+projection.0.path=handle.cbor
+projection.0.sha256=7f0885827de6e9aa1e92b8604da591504f33bd785db0a8f37edd170bf33e8837
+projection.0.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.0.tipSlot=115778452
+projection.0.version=1
+projection.1.name=dex-pools
+projection.1.path=dex-pools.cbor
+projection.1.sha256=2ac3d66f7bff39eac7bc786201c0e215a280c200a9ce149d0be521c0ce4b3473
+projection.1.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.1.tipSlot=115778452
+projection.1.version=1
+projection.2.name=dex-trades
+projection.2.path=dex-trades.cbor
+projection.2.sha256=349db9faeb5436dc7742a44b9a0ec9b6c6dd37e04e45ec77a4b75a37ebf8fce3
+projection.2.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.2.tipSlot=115778452
+projection.2.version=1
+projection.3.name=ledger
+projection.3.path=ledger.cbor
+projection.3.sha256=681d7356ed502e787dd293ee61cecf789c55af90652174fb6abf44933c54a099
+projection.3.tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+projection.3.tipSlot=115778452
+projection.3.version=1
+projection.count=4
+schemaVersion=1
+tipHash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74
+tipSlot=115778452
+--projection-files--
+bean-index-projections.properties	1409
+dex-pools.cbor	116
+dex-trades.cbor	119
+handle.cbor	795657
+ledger.cbor	6622948
+--projection-sha256--
+3f957a5ae8f472fd9bc14974b53bc4a1ef3a4d05846bfe6a7c37d4ed6e50b759  /srv/bean-index/lsm/preview/generations/20260626T010614Z/projections/bean-index-projections.properties
+2ac3d66f7bff39eac7bc786201c0e215a280c200a9ce149d0be521c0ce4b3473  /srv/bean-index/lsm/preview/generations/20260626T010614Z/projections/dex-pools.cbor
+349db9faeb5436dc7742a44b9a0ec9b6c6dd37e04e45ec77a4b75a37ebf8fce3  /srv/bean-index/lsm/preview/generations/20260626T010614Z/projections/dex-trades.cbor
+7f0885827de6e9aa1e92b8604da591504f33bd785db0a8f37edd170bf33e8837  /srv/bean-index/lsm/preview/generations/20260626T010614Z/projections/handle.cbor
+681d7356ed502e787dd293ee61cecf789c55af90652174fb6abf44933c54a099  /srv/bean-index/lsm/preview/generations/20260626T010614Z/projections/ledger.cbor
+--top-files--
+assetFirstMint/assetFirstMint-0.sbloom
+assetFirstMint/assetFirstMint-0.sdat
+assetFirstMint/assetFirstMint-0.sidx
+assetFirstMint/assetFirstMint.manifest
+assetSupply/assetSupply-0.sbloom
+assetSupply/assetSupply-0.sdat
+assetSupply/assetSupply-0.sidx
+assetSupply/assetSupply.manifest
+bean-index-lsm.properties
+byAddress/byAddress-16.sbloom
+byAddress/byAddress-16.sdat
+byAddress/byAddress-16.sidx
+byAddress/byAddress.manifest
+byAsset/byAsset-23.sbloom
+byAsset/byAsset-23.sdat
+byAsset/byAsset-23.sidx
+byAsset/byAsset.manifest
+byCreatingTx/byCreatingTx-14.sbloom
+byCreatingTx/byCreatingTx-14.sdat
+byCreatingTx/byCreatingTx-14.sidx
+byCreatingTx/byCreatingTx.manifest
+byPaymentCred/byPaymentCred-13.sbloom
+byPaymentCred/byPaymentCred-13.sdat
+byPaymentCred/byPaymentCred-13.sidx
+byPaymentCred/byPaymentCred.manifest
+byPolicy/byPolicy-21.sbloom
+byPolicy/byPolicy-21.sdat
+byPolicy/byPolicy-21.sidx
+byPolicy/byPolicy.manifest
+bySpendingTx/bySpendingTx-12.sbloom
+bySpendingTx/bySpendingTx-12.sdat
+bySpendingTx/bySpendingTx-12.sidx
+bySpendingTx/bySpendingTx.manifest
+byStakeCred/byStakeCred-6.sbloom
+byStakeCred/byStakeCred-6.sdat
+byStakeCred/byStakeCred-6.sidx
+byStakeCred/byStakeCred.manifest
+datumByHash/datumByHash-5.sbloom
+datumByHash/datumByHash-5.sdat
+datumByHash/datumByHash-5.sidx
+datumByHash/datumByHash.manifest
+matches/matches-54.sbloom
+matches/matches-54.sdat
+matches/matches-54.sidx
+matches/matches.manifest
+metadataBySlot/metadataBySlot-4.sbloom
+metadataBySlot/metadataBySlot-4.sdat
+metadataBySlot/metadataBySlot-4.sidx
+metadataBySlot/metadataBySlot.manifest
+projections/bean-index-projections.properties
+projections/dex-pools.cbor
+projections/dex-trades.cbor
+projections/handle.cbor
+projections/ledger.cbor
+scriptByHash/scriptByHash-4.sbloom
+scriptByHash/scriptByHash-4.sdat
+scriptByHash/scriptByHash-4.sidx
+scriptByHash/scriptByHash.manifest
+spentAt/spentAt-20.sbloom
+spentAt/spentAt-20.sdat
+spentAt/spentAt-20.sidx
+spentAt/spentAt.manifest
+tip
+txById/txById-5.sbloom
+txById/txById-5.sdat
+txById/txById-5.sidx
+txById/txById.manifest
+--disk--
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/md/root    438G  263G  176G  60% /
