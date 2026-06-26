@@ -134,6 +134,34 @@ public final class V2CtxRcaMain {
               flat, datum, redeemer, ctx));
       return;
     }
+    if (args.length >= 1 && args[0].equals("evalV1V2dep")) {
+      // Mode 3c: the pre-Conway V1/V2 BUDGET RCA. Evaluate a V1/V2 script under the DEPLOYED koios
+      // cost vector folded onto an explicit semantics variant (A for Alonzo/Babbage pv<9), with the
+      // per-category tally — reproduces the all-era soak's pre-Conway over-count and pins the
+      // diverging builtin. The Data args are applied in order (SPEND = datum,redeemer,ctx;
+      // mint/cert/reward = redeemer,ctx).
+      // usage: evalV1V2dep <scriptFlat.hex-file> <langId 0|1> <variant A|B|D> <vector.csv-file>
+      //                    <ctx.hex-file> [<datum.hex>] [<redeemer.hex>]
+      byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
+      int langId = Integer.parseInt(args[2].trim());
+      String variant = "VARIANT_" + args[3].trim().toUpperCase(java.util.Locale.ROOT);
+      long[] vector = parseCsvLongs(Files.readString(Path.of(args[4])).trim());
+      byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[5])).trim());
+      java.util.List<byte[]> argData = new ArrayList<>();
+      // Optional datum + redeemer precede the ctx for a SPEND; for mint/cert/reward pass only the
+      // redeemer (one extra positional arg) before the ctx, or none for a bare 1-arg apply.
+      if (args.length > 6 && !args[6].isEmpty()) {
+        argData.add(HEX.parseHex(args[6].trim())); // datum (SPEND) or redeemer (2-arg)
+      }
+      if (args.length > 7 && !args[7].isEmpty()) {
+        argData.add(HEX.parseHex(args[7].trim())); // redeemer (SPEND 3-arg)
+      }
+      argData.add(ctx);
+      System.out.println(
+          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV1V2Deployed(
+              flat, langId, vector, variant, argData));
+      return;
+    }
     if (args.length >= 1 && args[0].equals("producers")) {
       // Mode 2: capture the assembled raw tx CBOR of a comma-separated set of producer txids, for
       // ctxdump's FromProducers UTxO source (byte-exact node-side TxOut decode).
@@ -250,6 +278,10 @@ public final class V2CtxRcaMain {
     }
     datumHashCount.forEach(
         (h, c) -> sb.append("  datumHash=").append(h).append(" count=").append(c).append('\n'));
+    // Raw datum CBOR (the V1/V2 SPEND first arg) — needed by the evalV1V2dep budget RCA seam.
+    for (byte[] d : ws.plutusDatums()) {
+      sb.append("  datumCbor=").append(HEX.formatHex(d)).append('\n');
+    }
 
     // Resolved inputs (what TxInfo.inputs encodes) — H2 evidence.
     sb.append("\n-- resolved inputs (sorted TxIn order) --\n");
@@ -344,10 +376,18 @@ public final class V2CtxRcaMain {
         continue;
       }
       try {
-        // No SlotTime in this harness — the validity interval emits raw slots; the MINT/CERT
-        // shape we are diffing does not depend on it, and ctxdump can be matched on the structural
-        // fields. (If a time-locked field matters we re-run with SlotTime.)
-        byte[] ctx = ScriptContextBuilder.buildContext(lang, r, tx, ws, utxo, null, protocolMajor);
+        // SlotTime: -Dcardano.bean.rca.network=<net> wires the network slot→POSIX conversion so the
+        // validity-interval (POSIXTime) field of the ScriptContext matches the soak's byte-for-byte
+        // (the soak ALWAYS wires SlotTime — the 8b228174 validRange→POSIX fix). Without it the
+        // interval emits raw slots, which changes the ctx Data the script deconstructs → a different
+        // budget. For the pre-Conway BUDGET RCA the validRange size matters, so wire it.
+        String rcaNet = System.getProperty("cardano.bean.rca.network");
+        com.zw3rk.bean.ledger.conway.SlotTime slotTime =
+            rcaNet == null
+                ? null
+                : com.zw3rk.bean.ledger.conway.SlotTime.forNetwork(rcaNet);
+        byte[] ctx =
+            ScriptContextBuilder.buildContext(lang, r, tx, ws, utxo, slotTime, protocolMajor);
         sb.append("  scriptContext=").append(HEX.formatHex(ctx)).append('\n');
         sb.append("  redeemerData=")
             .append(r.redeemerCbor() == null ? "" : HEX.formatHex(r.redeemerCbor()))
@@ -520,12 +560,16 @@ public final class V2CtxRcaMain {
           ImmutableChunk.blockSlices(MemorySegment.ofArray(chunkBytes));
       for (ImmutableChunk.BlockSlice slice : slices) {
         int arm = slice.eraTag();
-        if (arm != CONWAY_ARM) {
+        // Accept every Shelley-era+ arm (Alonzo arm 5 / Babbage arm 6 / Conway arm 7), not just
+        // Conway: the pre-Conway phase-2 budget RCA targets Alonzo (PlutusV1) / Babbage (PlutusV1/V2)
+        // script txs, which live in the pre-Conway arms. Decode with the pre-Conway flag (arm <
+        // CONWAY_ARM) so the era-appropriate tx layout is parsed — mirrors pass-2 below.
+        if (arm < 2) {
           continue;
         }
         byte[] raw = slice.raw().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
         SegwitBlock block = SegwitBlock.decode(raw);
-        ConwayBlockBody body = ConwayBlockBody.decode(block.segments(), false);
+        ConwayBlockBody body = ConwayBlockBody.decode(block.segments(), arm < CONWAY_ARM);
         for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
           if (java.util.Arrays.equals(bt.tx().txId(), targetTxId)) {
             targetChunk = ci;
@@ -639,6 +683,22 @@ public final class V2CtxRcaMain {
     System.out.println(
         com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV2TwoArg(
             flat, redeemerData, ctx));
+  }
+
+  /** Parse a comma- or whitespace-separated list of longs (the evalV1V2dep cost vector file). */
+  private static long[] parseCsvLongs(String s) {
+    String[] toks = s.split("[,\\s]+");
+    java.util.List<Long> out = new ArrayList<>();
+    for (String t : toks) {
+      if (!t.isEmpty()) {
+        out.add(Long.parseLong(t.trim()));
+      }
+    }
+    long[] arr = new long[out.size()];
+    for (int i = 0; i < arr.length; i++) {
+      arr[i] = out.get(i);
+    }
+    return arr;
   }
 
   private static List<Path> listChunks(Path immutableDir) throws IOException {

@@ -222,6 +222,68 @@ public final class ScriptDataBuilderBridge {
     return sb.toString();
   }
 
+  /**
+   * Pre-Conway V1/V2 budget RCA seam: evaluate a V1/V2 script under an explicit <b>deployed</b>
+   * cost vector (the on-chain koios per-epoch {@code cost_models[langId]}) folded onto an explicit
+   * semantics-variant {@code template} (variant A for Alonzo/Babbage pv&lt;9), with the per-category
+   * tally — so the all-era from-genesis soak's pre-Conway budget over-count can be reproduced and
+   * the diverging builtin pinned. Applies the calling convention by arg-count: {@code argData} is
+   * the ordered list of {@code Data} args ({@code [datum, redeemer, ctx]} for a SPEND, {@code
+   * [redeemer, ctx]} for mint/cert/reward). Counting mode (no ceiling) — totals, not enforcement.
+   *
+   * <p>Diagnostic only (mirrors {@link #evalV3OneArgDeployed}); never on a production path.
+   *
+   * @param scriptFlat the peeled flat-encoded validator
+   * @param langId on-chain language id ({@code 0=V1}, {@code 1=V2})
+   * @param flatVector the deployed koios cost vector for that language
+   * @param variant the semantics-variant template name ({@code VARIANT_A}/{@code B}/{@code D})
+   * @param argData the ordered {@code Data} arguments to apply
+   */
+  public static String evalV1V2Deployed(
+      byte[] scriptFlat, int langId, long[] flatVector, String variant, java.util.List<byte[]> argData) {
+    UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
+    UplcAst.Term applied = program.term();
+    for (byte[] d : argData) {
+      applied = new UplcAst.Term.Apply(applied, dataConst(d));
+    }
+    var lang =
+        langId == 0
+            ? com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1
+            : com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V2;
+    var template =
+        com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate.valueOf(variant);
+    var parts =
+        com.zw3rk.bean.plutus.uplc.CostModel.fromFlatList(lang, flatVector, template);
+    var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null);
+    String verdict;
+    try {
+      CekMachine.evaluateWithBudget(applied, cost);
+      verdict = "EVAL SUCCESS";
+    } catch (RuntimeException e) {
+      verdict = "EVAL ERROR — " + e.getMessage();
+    }
+    var total = cost.total();
+    StringBuilder sb = new StringBuilder();
+    sb.append(verdict).append('\n');
+    sb.append("budget cpu=").append(total.cpu()).append(" mem=").append(total.memory()).append('\n');
+    var byCat = cost.tallyByCategory();
+    if (byCat != null) {
+      sb.append("per-category:\n");
+      byCat.forEach(
+          (cat, b) ->
+              sb.append("  ")
+                  .append(cat)
+                  .append(" cpu=")
+                  .append(b.cpu())
+                  .append(" mem=")
+                  .append(b.memory())
+                  .append('\n'));
+    } else {
+      sb.append("(per-category tally disabled — set -Dcardano.bean.cek.tally=true)\n");
+    }
+    return sb.toString();
+  }
+
   private static UplcAst.Term dataConst(byte[] data) {
     return new UplcAst.Term.Constant(new UplcAst.Const.DataValue(data));
   }

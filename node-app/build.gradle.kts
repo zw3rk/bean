@@ -284,6 +284,11 @@ tasks.register<JavaExec>("v2CtxRca") {
     if (project.hasProperty("pvOverride")) {
         systemProperty("cardano.bean.rca.pvOverride", project.property("pvOverride").toString())
     }
+    // Wire the network SlotTime (slot→POSIX) for the ScriptContext validity interval, so the lean
+    // dump's ctx matches the soak byte-for-byte (the pre-Conway budget RCA).
+    if (project.hasProperty("rcaNetwork")) {
+        systemProperty("cardano.bean.rca.network", project.property("rcaNetwork").toString())
+    }
     if (project.hasProperty("v2Args")) {
         args((project.property("v2Args") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }
