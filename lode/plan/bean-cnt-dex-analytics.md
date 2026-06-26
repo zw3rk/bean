@@ -174,6 +174,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Add a positive `PendingDexOrderPushSink` regression fixture with a real encoded Minswap V1
   transaction body fetched from the coordinator mock, proving a posted `pending_order` event with
   decoded `intent`.
+- [x] Add a local `PendingDexOrderPushSink` filled-order regression: after one fetched Minswap V1
+  order body posts `status:"pending"`, a later fetched body that spends the same order output posts
+  `status:"filled"` with the original decoded intent. The live inbound mainnet proof above remains
+  open.
 - [x] Update the public stream client to handle `pending_order` frames from Chain Hub so the proof can
   be visible in the UI, not only in raw WebSocket/SSE capture.
 - [x] Add local decoded intent plumbing for pending-order overlay events: `DexDef.decodeOrderIntent`,
@@ -274,8 +278,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
   real-fixture tracker/enricher/export plumbing, projection snapshot round-trip coverage, and
-  registry tripwires plus unregistered Sundae pool golden vectors; sentry pending/filled and
-  exact order-level trade coverage remain open.
+  registry tripwires, unregistered Sundae pool golden vectors, and local Minswap pending/filled sink
+  reconciliation; Sundae pending/filled and exact order-level trade coverage remain open.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
@@ -345,6 +349,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 pending-order sink filled reconciliation:
+  `PendingDexOrderPushSinkTest` now proves the local latency path emits both sides of the overlay: a
+  fetched encoded Minswap V1 order transaction posts `status:"pending"`, then a later fetched
+  transaction spending that order output posts `status:"filled"` with the original order id and
+  decoded intent. Verification:
+  `nix develop -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`.
 - [x] 2026-06-27 SundaeSwap V3 pool golden-vector coverage:
   `DexGoldenVectorsTest` now runs the durable NIGHT/USDM and NIGHT/USDA Sundae pool fixtures through
   an explicit test-only `DexRegistry(List.of(new SundaeSwapV3()))`, while asserting

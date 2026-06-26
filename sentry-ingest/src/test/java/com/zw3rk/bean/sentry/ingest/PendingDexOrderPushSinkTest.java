@@ -220,6 +220,47 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void laterFetchedBodySpendingPendingOrderPostsFilledOrder() throws InterruptedException {
+    byte[] pendingTx = minswapV1OrderTransaction();
+    String pendingTxId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(pendingTx).rawBody()));
+    coordinatorBody = pendingTx;
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for pending tx");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
+
+      coordinatorHit = new CountDownLatch(1);
+      hubHit = new CountDownLatch(1);
+      coordinatorBody = spendingTransaction(pendingTxId, 0);
+      String spendingTxId =
+          HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+
+      sink.accept(txBodyEvent("mainnet", spendingTxId, "raw/mainnet/tx/" + spendingTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for spending tx");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "filled-order push happened");
+    }
+
+    List<Recorded> posts =
+        requests.stream().filter(r -> r.path().equals("/v1/stream/pending-order")).toList();
+    assertEquals(2, posts.size(), posts.toString());
+    assertTrue(posts.get(0).body().contains("\"status\":\"pending\""), posts.get(0).body());
+    Recorded filled = posts.get(1);
+    assertEquals("POST", filled.method());
+    assertEquals("network=mainnet", filled.rawQuery());
+    assertEquals("Bearer stream-token", filled.auth());
+    assertTrue(filled.body().contains("\"status\":\"filled\""), filled.body());
+    assertTrue(filled.body().contains("\"tx_id\":\"" + pendingTxId + "\""), filled.body());
+    assertTrue(filled.body().contains("\"output_index\":0"), filled.body());
+    assertTrue(
+        filled.body().contains("\"minimum_receive\":{\"asset\":\"" + HEX.formatHex(TOKEN_POLICY)),
+        filled.body());
+  }
+
+  @Test
   void blankRawObjectKeyTriggersNoFetch() throws InterruptedException {
     try (PendingDexOrderPushSink sink = sink()) {
       sink.accept(txBodyEvent(""));
@@ -254,6 +295,28 @@ final class PendingDexOrderPushSinkTest {
             .writeUInt(15)
             .writeUInt(1)
             .toByteArray();
+    return standaloneTransaction(rawBody);
+  }
+
+  private static byte[] spendingTransaction(String consumedTxId, long consumedOutputIndex) {
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(HEX.parseHex(consumedTxId))
+            .writeUInt(consumedOutputIndex)
+            .writeUInt(2)
+            .writeUInt(170_000L)
+            .writeUInt(15)
+            .writeUInt(1)
+            .toByteArray();
+    return standaloneTransaction(rawBody);
+  }
+
+  private static byte[] standaloneTransaction(byte[] rawBody) {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(rawBody)
