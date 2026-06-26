@@ -50,6 +50,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rows or regressing holder/supply counts.
 - [x] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty
   `ticker`/`name`/`decimals` for registered assets, with decoded asset-name fallback still present.
+- [ ] Turn CIP-26 mirror refresh plus CNT-only staged ClickHouse replacement into a recurring
+  production operation or explicit operator cadence, with the registry source commit, export path,
+  staged-swap validation, and public `/v1/cnt/*` evidence recorded for every run.
 - [x] Verify the production top-CNT rows after the CIP-26 reload: the primary label must prefer
   registry ticker/name, then printable asset-name bytes, then an explicit shortened raw id/fingerprint;
   include evidence for the previously raw-looking `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`
@@ -60,8 +63,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   (`7ccb5f1c63/be18c25cdb`-style). For each sample, decide whether the fix is CIP-26 metadata,
   printable-name decoding, a curated alias, or a new protocol decoder/backfill; add the samples as
   regression fixtures before changing the renderer/exporter.
+- [ ] Make mainnet inbound mempool capture deterministic by connecting a controlled cardano-node to the
+  sentry inbound port via `localRoots` as described in
+  [sentry-mempool-feed.md](../runbooks/sentry-mempool-feed.md), or by registering the sentry as a
+  normal relay peer.
 - [ ] Capture public evidence that the known-mempool observatory panel has fresh `last_seen`
   timestamps and correct body-availability status after the inbound mempool feed is live.
+- [ ] Verify the known-mempool panel body column against live rows: `have_body`, `size_bytes`,
+  `sensors`, and relative age must be visible and must describe body availability rather than raw
+  body contents.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
 - [x] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
@@ -75,17 +85,60 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Capture SundaeSwap V3 golden vectors before implementation: at least one ADA/token pool, one
   token/token pool if supported, one real scoop tx old/new pool pair, non-swap pool spends, order UTxO
   datum samples, and an external oracle row for differential checking.
-- [ ] Decide and implement the DEX fee model extension needed by SundaeSwap V3 bid/ask/protocol fees
-  without regressing Minswap V1/V2 export/API rows.
-- [ ] Implement and test SundaeSwap decoder(s), add them to `DexRegistry`, then rerun/backfill DEX export
-  and verify non-Minswap rows appear in ClickHouse.
+- [ ] Decide whether active `DexDef.decodePool`/`Pools.latestPerPool` must receive the full output and
+  address so Sundae pool-state decoding can enforce the pool payment credential, or document why
+  pool-NFT-only identification is sufficient for production.
+- [ ] Decide the production SundaeSwap V3 fee representation: either extend the model for directional
+  bid/ask/protocol fees or deliberately reject/document rows whose bid and ask fee cannot fit the
+  current symmetric `feeNumerator`/`feeDenominator` shape.
+- [ ] If directional fees are in scope, update `PoolState`, projection bundle persistence, `DexApi`,
+  `DexCntEnricher`, ClickHouse schema/load verification, Cloudflare Worker responses, and differential
+  scripts without regressing Minswap V1/V2 export/API rows.
+- [ ] Implement and test the SundaeSwap V3 pool-state decoder, including pool NFT label matching,
+  datum asset ordering, ADA protocol-fee subtraction, and negative tests for wrong policy, missing pool
+  NFT, wrong CIP-67 label, malformed/missing inline datum, extra traded assets, `protocol_fees > coin`,
+  and datum pool-id mismatch.
+- [ ] Implement and test the SundaeSwap V3 order/trade decoder, including pending-order intent decode
+  and consumed-output reconciliation fixtures.
+- [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
+  transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
+  correctly.
+- [ ] Register SundaeSwap V3 in `DexRegistry` once the pool and order/trade paths have positive,
+  negative, and regression tests.
+- [ ] Rerun/backfill DEX export after registering SundaeSwap V3, load ClickHouse, and verify
+  non-Minswap pool/trade rows appear publicly without regressing Minswap V1/V2 counts or labels.
 - [ ] After SundaeSwap V3 backfill, update `/v1/dex/coverage`, public observatory copy, and route tests
   so users can tell Sundae rows are included and not confused with Minswap-only coverage.
-- [ ] Repeat the decoder/golden-vector/export/backfill cycle for WingRiders.
-- [ ] Repeat the decoder/golden-vector/export/backfill cycle for MuesliSwap.
-- [ ] Repeat the decoder/golden-vector/export/backfill cycle for GeniusYield.
-- [ ] Repeat the decoder/golden-vector/export/backfill cycle for Splash/Spectrum.
-- [ ] Repeat the decoder/golden-vector/export/backfill cycle for VyFinance.
+- [ ] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
+  result under `lode/research/dex/`.
+- [ ] Capture WingRiders golden vectors for pool states, swaps, non-swap spends, pending orders, and an
+  external oracle row.
+- [ ] Implement, test, and register WingRiders decoder(s), then backfill ClickHouse and verify public
+  rows plus `/v1/dex/coverage`.
+- [ ] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
+  result under `lode/research/dex/`.
+- [ ] Capture MuesliSwap golden vectors for pool/order-book states, swaps, non-swap spends, pending
+  orders, and an external oracle row.
+- [ ] Implement, test, and register MuesliSwap decoder(s), then backfill ClickHouse and verify public
+  rows plus `/v1/dex/coverage`.
+- [ ] Research GeniusYield identifiers, order-book/liquidity shapes, fees, and script credentials;
+  record the result under `lode/research/dex/`.
+- [ ] Capture GeniusYield golden vectors for state UTxOs, trades, non-trade spends, pending orders, and
+  an external oracle row.
+- [ ] Implement, test, and register GeniusYield decoder(s), then backfill ClickHouse and verify public
+  rows plus `/v1/dex/coverage`.
+- [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
+  record the result under `lode/research/dex/`.
+- [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
+  and an external oracle row.
+- [ ] Implement, test, and register Splash/Spectrum decoder(s), then backfill ClickHouse and verify
+  public rows plus `/v1/dex/coverage`.
+- [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
+  result under `lode/research/dex/`.
+- [ ] Capture VyFinance golden vectors for pool states, swaps, non-swap spends, pending orders, and an
+  external oracle row.
+- [ ] Implement, test, and register VyFinance decoder(s), then backfill ClickHouse and verify public
+  rows plus `/v1/dex/coverage`.
 
 ## CIP-26 production export runbook
 
