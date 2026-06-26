@@ -78,6 +78,25 @@ public final class HandshakeServer {
       supported.add(version);
     }
     handshakeChannel.send(Handshake.refuseVersionMismatch(supported));
-    return new HandshakeResult.Refused("no common version with network magic " + networkMagic);
+    // Name what the peer offered so a refusal is diagnosable even for tunnelled peers that all
+    // present as 127.0.0.1: their version range + network magic(s). A mismatch then identifies the
+    // culprit (e.g. a preprod peer, magic 1, dialing a preview port — the refusal flood seen live).
+    return new HandshakeResult.Refused(
+        "no common version with network magic "
+            + networkMagic
+            + "; peer offered "
+            + describe(proposal));
+  }
+
+  /** Compact, log-friendly summary of a peer's proposal: its version range and distinct magic(s). */
+  private static String describe(NavigableMap<Integer, VersionData> proposal) {
+    if (proposal.isEmpty()) {
+      return "nothing (empty proposal)";
+    }
+    java.util.TreeSet<Long> magics = new java.util.TreeSet<>();
+    for (VersionData v : proposal.values()) {
+      magics.add(v.networkMagic());
+    }
+    return "versions " + proposal.firstKey() + ".." + proposal.lastKey() + ", magic(s) " + magics;
   }
 }
