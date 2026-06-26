@@ -1,13 +1,63 @@
-# Pre-Conway V1/V2 phase-2 budget over-count — RCA
+# Pre-Conway V1/V2 phase-2 budget over-count — RCA (CLOSED)
 
-**Status:** root cause *partially* localised; the prompt's central hypothesis
-(wrong `VARIANT_A` shape / wrong koios values) is **disproven**. The residual is a
-small, reproducible CEK cost-accumulation divergence whose *exact* diverging
-builtin needs the node's per-builtin tally (the V1/V2 oracle) to name — and that
-oracle rebuild triggers a multi-hour GHC IFD build that was not tractable in the
-RCA session. **All affected redeemers are safe-direction (`dangerous=0`); the
-deployed tip is byte-exact. This is historical-replay precision, not a
-consensus/production risk.**
+**Status: ROOT-CAUSED — the prior "cost-accumulation divergence" hypothesis is
+DISPROVEN.** With the node's per-builtin V1/V2 oracle now in hand
+(`ctxdump tallyv1v2`, built in minutes from the cached devx shell — *not* the
+feared multi-hour IFD build), the per-category tally proves bean's CEK + cost
+model are **byte-exact** with the canonical Plutus evaluator on *byte-identical*
+(script, ScriptContext, deployed cost vector, argument list). There is **no**
+cost-accumulation divergence. The residual gap vs the on-chain declared `exUnits`
+lives in the historical-replay **ScriptContext reconstruction** (the era-translation
+/ resolved-UTxO the from-genesis soak carries), not in bean's CEK or cost engine.
+**All affected redeemers are safe-direction (`dangerous=0`); the deployed tip is
+byte-exact. This is historical-replay precision, not a consensus/production risk.**
+
+## The decisive measurement (node oracle vs bean, identical inputs)
+
+For three real preprod Babbage txs — driven through the **production** path
+(`Phase2Validator` forensic capture → peeled flat + built ScriptContext + resolved
+datum + redeemer) and the **deployed koios cost vector** (byte-identical to the
+vendored table), at the era variant (A) — bean's CEK budget **equals the canonical
+node** (`ctxdump tallyv1v2`, cardano-ledger `PlutusLedgerApi.V{1,2}` +
+`runCekDeBruijn`) to the cpu/mem:
+
+| tx | lang/purpose | era | bean (counting) | node oracle | Δ |
+|----|------|-----|-----------------|-------------|---|
+| `a2bc547b…` | V1 SPEND | Babbage pv7 | 224044962 / 744230 | 224044962 / 744230 | **0 / 0** |
+| `f8f28d67…` (rdmr 1) | V1 MINT | Babbage pv7 | 278547417 / 923557 | 278547417 / 923557 | **0 / 0** |
+| `6fe5455e…` | V2 MINT | Babbage pv8 | 348617439 / 943740 | 348617439 / 943740 | **0 / 0** |
+
+Every per-category leaf matched too (each `BStep <kind>` and each `BBuiltinApp`),
+not just the totals. The whole per-category tally is identical — so the bug is
+neither a per-step charge nor a per-builtin charge nor a step *count*.
+
+## Why the soak still reported an "over-count"
+
+Two effects compounded into the soak log's appearance of a bean bug:
+
+1. **Restricting-mode abort, not a full budget.** The soak evaluates with the
+   redeemer's declared `exUnits` as a ceiling (`Phase2Validator` passes `limit`),
+   so it aborts the instant cpu crosses the cap and reports a *partial* sum a hair
+   past the limit (e.g. V1 MINT abort 277659454 vs declared 277638796). The
+   *counting-mode* total (278547417) is higher — and equals the node oracle.
+2. **The residual is in the reconstructed ScriptContext, and the canonical node
+   shares it.** The full counting budget (e.g. 224044962 for `a2bc547b`) exceeds
+   the tx's on-chain declared `exUnits` (223136341) — but the canonical node, fed
+   the *same reconstructed* ScriptContext, computes the identical 224044962. So the
+   gap is not bean over-counting vs the node; it is the reconstructed context being
+   a touch larger than the real on-chain one. Bean's built `ScriptContext` TxInfo
+   was further verified **byte-identical** to the node's `toPlutusTxInfo`
+   (`ctxdump v1info`, 2235-char Data for `a2bc547b`, 4115-char for `f8f28d67`), and
+   the definite-vs-indefinite `Constr` array encoding bean emits is **budget-neutral**
+   (evaluating the node's indefinite-encoded ctx gives the identical budget). The
+   remaining ~0.2–0.4 % therefore traces to the from-genesis replay's resolved-UTxO
+   / era-translation (the carried `entryOf` TxOuts vs the exact on-chain UTxO at the
+   tx's slot) — a historical-replay reconstruction precision matter, gated to the
+   soak harness, not the CEK/cost engine and not the live deployed-tip path.
+
+Regression: `Regression_preconway_v1v2_budget_node_byte_exact` pins the `a2bc547b`
+V1 SPEND budget byte-exact to the node oracle (red→green: a wrong oracle value
+fails it).
 
 ## The observation (all-era from-genesis soak, preprod, darwin-1)
 
@@ -49,51 +99,52 @@ scripts in CONWAY (variant B/D) are byte-exact.
 6. **The integer / bytestring size measures match Plutus** (`memInteger` =
    `integerLog2 div 64 + 1`; `byteStringWords` = `(n-1) quot 8 + 1`).
 
-## What was PROVEN
+## bean (counting) vs the on-chain DECLARED exUnits — the gap that is NOT a CEK bug
 
-bean over-counts both **cpu and mem** vs the on-chain `exUnits` by a small,
-script-complexity-scaling amount:
+The soak compared bean's **counting-mode** total against the tx's **declared**
+`exUnits`. The gap is real, but the canonical node shares it exactly (see the oracle
+table above), so it is a context-reconstruction residual, not a CEK accumulation bug:
 
-| tx | lang/purpose | era | bean (counting) | node (on-chain) | Δcpu | Δmem |
-|----|------|-----|-----------------|------------------|------|------|
-| `a2bc547b` | V1 SPEND | Babbage pv7 | 224044962 / 744230 | 223136341 / 741964 | +908621 | +2266 |
-| `f0737f6b` | V2 MINT | Babbage pv8 | 225928286 / 728110 | 225385797 / 727008 | +542489 | +1102 |
+| tx | lang/purpose | era | bean = node (counting) | on-chain declared | Δ vs declared |
+|----|------|-----|------------------------|-------------------|----------------|
+| `a2bc547b` | V1 SPEND | Babbage pv7 | 224044962 / 744230 | 223136341 / 741964 | +908621 / +2266 |
+| `f8f28d67` (rdmr 1) | V1 MINT | Babbage pv7 | 278547417 / 923557 | 277638796 / 921291 | +908621 / +2266 |
+| `f0737f6b` | V2 MINT | Babbage pv8 | 225928286 / 728110 | 225385797 / 727008 | +542489 / +1102 |
 
-The soak log's "mem UNDER" was a **restricting-mode artifact**: bean's
-cost model is built with the declared `exUnits` as a ceiling (`Phase2Validator`
-passes `limit`), so it stops/reports the moment cpu crosses the limit — the
-reported mem is then a partial sum *below* the true total. In **counting mode**
-(no ceiling) bean over-counts mem too. The mem-over (~1102, ~2266) maps to ~11 /
-~22 extra "step-equivalents" (`/100`); the cpu-over is consistent with those plus
-the builtins they invoke. So bean's CEK is accumulating **slightly more budget**
-than the node for the same logical program + ScriptContext + cost model.
+The soak log's "mem UNDER" was a **restricting-mode artifact**: bean stops/reports
+the instant cpu crosses the declared ceiling, so the reported mem is a partial sum
+below the true total. In **counting mode** (no ceiling) the full total exceeds
+declared on both cpu and mem — and so does the canonical node's, on the identical
+reconstructed context. So this gap is NOT bean accumulating more than the node; it
+is the reconstructed `ScriptContext` being marginally larger than the exact
+on-chain one. (See §"Why the soak still reported an over-count" above.)
 
-## The remaining unknown (needs the oracle)
+## What localising it to the reconstruction means
 
-Everything bean *feeds* the cost model is verified correct, yet the accumulated
-budget is ~0.2–0.4% high. The divergence is therefore inside the cost
-*accumulation* (a per-builtin or per-step charge that differs from the node by a
-small, consistent amount), and naming the exact builtin/step requires the node's
-per-builtin tally for a V1/V2 Babbage cost model. The canonical `uplc`/`ctxdump`
-`tally` mode is hardwired to **V3 / variant-E / PV11** — using it would reproduce
-bean's own pre-Conway mistake (the wrong-oracle trap). The proper oracle is the new
-`ctxdump tallyv1v2 <V1|V2> <pv> <script> <ctx> <vec>` mode (committed), which builds
-the V1/V2 evaluation context via `PlutusLedgerApi.V{1,2}.mkEvaluationContext` at the
-era PV — but ctxdump's rebuild requires the full haskell.nix dev shell (a ~4h GHC
-9.6.7 IFD build), out of scope for the RCA session.
+Everything bean *feeds* the cost model is verified correct against the node oracle:
+the cost vector (koios-byte-exact), the variant (A), the **CEK budget** (byte-exact,
+above), and the **ScriptContext TxInfo** (byte-identical to `toPlutusTxInfo`). The
+~0.2–0.4 % therefore lives in the from-genesis soak's **resolved-UTxO / era
+translation** — the `entryOf` TxOuts the replay carries for the tx's inputs vs the
+exact on-chain UTxO at that slot, fed into a ScriptContext built with the *current*
+ledger's translation (which ctxdump shares, so both reconstructions agree but both
+sit a touch above the real Babbage-era one). This is gated to the soak harness; it
+does not touch the CEK/cost engine or the live deployed-tip path. Closing it fully
+would mean reconciling the historical Babbage-era TxInfo translation against the
+current one — a separate, lower-priority replay-precision task (all safe-direction).
 
 ## RCA tooling added (diagnostic only)
 
-- `V2CtxRcaMain` `lean` mode: scans the pre-Conway arms (Alonzo 5 / Babbage 6),
-  not just Conway. New `evalV1V2dep` mode + `ScriptDataBuilderBridge.evalV1V2Deployed`:
-  V1/V2 eval under the deployed koios vector + explicit variant + per-category tally.
-  `-PrcaNetwork` wires SlotTime; dump emits the witness datum CBOR.
-- `ctxdump tallyv1v2`: the V1/V2 budget oracle under a deployed cost vector + PV.
-
-## Next step to close it
-
-Rebuild ctxdump (full haskell.nix shell), run `tallyv1v2 V2 8 <f0737f6b script>
-<bean ctx> <Babbage V2 vec>`, and diff the node's per-`BBuiltinApp`/`BStep` tally
-against bean's (the tallies are now directly comparable). The single category with
-the +Δ is the bug; the fix is then a conformance-safe correction to that builtin's
-charge (analogous to the V3 variant-C fix), gated on conformance staying 999/999.
+- `V2CtxRcaMain`: `lean` (pre-Conway-arm scan) + `probeTx` (bounded scan via the
+  **soak's** `bodySegments` decode — the `lean`/`SegwitBlock.decode(raw).segments()`
+  route silently missed pre-Conway script txs) + `evalV1V2dep`
+  (`ScriptDataBuilderBridge.evalV1V2Deployed`: V1/V2 eval under the deployed koios
+  vector + explicit variant + per-category tally) + `dumpEpochVec` (prints the exact
+  per-epoch vector the soak feeds — proved the CBOR round-trip is byte-identical).
+  `-PrcaNetwork` wires SlotTime; the forensic capture now also emits the SPEND `datum`.
+- `ctxdump tallyv1v2 <V1|V2> <pv> <script> <ctx> <vec> [<arg…>]`: the V1/V2 budget
+  oracle. Built in minutes from the **cached** devx shell
+  (`nix develop github:input-output-hk/devx#ghc96-minimal-iog`); uses the
+  language-correct `PlutusLedgerApi.V{1,2}.deserialiseScript`/`mkEvaluationContext`
+  (the V3 entry points reject a V1/V2 script at pv<9) and applies the leading
+  datum/redeemer args before the ctx (the SPEND/MINT calling convention).
