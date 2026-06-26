@@ -41,10 +41,10 @@ schemas.
   hex asset id as the primary label when a registry name/ticker or printable asset-name fallback exists;
   include holder count, raw supply, and decimal-adjusted display evidence for the previous
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` top-row case.
-- [ ] Audit public DEX pair labels such as `7ccb5f1c63/be18c25cdb`: classify each as missing
+- [x] Audit public DEX pair labels such as `7ccb5f1c63/be18c25cdb`: classify each as missing
   registry metadata, unprintable asset-name bytes, or a missing DEX decoder/backfill issue, then either
   render the curated/decoded label or an explicitly shortened raw fallback.
-- [ ] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows are
+- [x] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows are
   Minswap V1/V2 only until additional protocol decoders are researched, implemented, tested, and
   backfilled.
 - [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
@@ -88,3 +88,15 @@ open until those operator steps are actually complete.
   `cardano-foundation/cardano-token-registry` `master`
   commit `62c3a2ef67aa4561d9c5e379e1724051a1d219e9`, `7966` mapping files, refreshed
   `2026-06-26T13:37:47Z`.
+- [x] DEX coverage deploy: Worker `bean-sentry-api`, version
+  `0419aa9b-4b54-4aa5-b98d-649a73f4b79e`; public
+  `/v1/dex/coverage?network=mainnet` reports `MINSWAP_V1`/`MINSWAP_V2` and names the required
+  protocol-specific decoder/export/backfill work for other DEXs.
+- [x] Public DEX label audit after CIP-67 display fix deploy: Worker `bean-sentry-api`, version
+  `1d14e931-635c-40bf-ac4e-7fd281a021fe`; `PAW/CHICOIN` resolves from the original
+  `7ccb5f1c63.../be18c25cdb...` row, `USDM/USDA` resolves from a valid `0014df10...` CIP-67 row,
+  and the first 200 mainnet pool rows have zero `0014df10`/`000de140`/`000643b0` prefix leaks.
+  The remaining raw-looking sample is a nameless native asset rendered as the explicit shortened raw
+  policy fallback `f609983...69b82cf8d`.
+- [x] `nix develop -c make sentry-api-cf-test` after DEX coverage route, route-level label regression
+  tests, and CIP-67/CIP-68 display decoding: `150` tests passed.

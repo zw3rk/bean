@@ -49,7 +49,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   registry ticker/name, then printable asset-name bytes, then an explicit shortened raw id/fingerprint;
   include evidence for the previously raw-looking `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`
   row and confirm raw supply versus decimal-adjusted supply formatting.
-- [ ] Audit existing mainnet DEX pair labels that still look like short hex fragments
+- [x] Audit existing mainnet DEX pair labels that still look like short hex fragments
   (`7ccb5f1c63/be18c25cdb`-style). For each sample, decide whether the fix is CIP-26 metadata,
   printable-name decoding, a curated alias, or a new protocol decoder/backfill; add the samples as
   regression fixtures before changing the renderer/exporter.
@@ -57,7 +57,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   timestamps and correct body-availability status after the inbound mempool feed is live.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
-- [ ] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
+- [x] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
   until the next protocol-specific `DexDef` modules are implemented and the ClickHouse export is
   backfilled.
 - [ ] Research SundaeSwap pool/order identifiers and datum shapes; capture real on-chain golden vectors
@@ -116,6 +116,76 @@ CNT-only refresh after DEX rows are already loaded:
 ```sh
 nix develop -c gradle :bean-index:cntDexExport \
   -PcntDexExportArgs="--network=mainnet --cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --cip26-dir=${CIP26_MAPPINGS_DIR} --out-dir=sentry-cnt-mainnet-$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+Safe ClickHouse replacement for a production CNT-only reload:
+
+`sentry.cnt_asset` is a `ReplacingMergeTree(updated_at)` keyed by
+`(network, policy_id, asset_name)`. Public routes use `FINAL`, but blindly appending a replacement
+snapshot leaves physical duplicates and can let a stale row win if timestamps tie. For production,
+load the CIP-26-enriched export into a staging table, copy other networks across, validate, then swap
+with `RENAME TABLE`.
+
+```sh
+NETWORK=mainnet
+OUT=/home/angerman/cardano-bean/sentry-cnt-mainnet-<timestamp>
+FILE_ROWS=$(wc -l < "$OUT/cnt_asset.jsonl" | tr -d ' ')
+RUN_ID=$(date -u +%Y%m%d_%H%M%S)
+STAGE="sentry.cnt_asset_reload_${RUN_ID}"
+BACKUP="sentry.cnt_asset_before_cip26_${RUN_ID}"
+CH=(clickhouse-client) # add --host/--port/--user flags for Box A when needed
+
+"${CH[@]}" --multiquery --query "
+DROP TABLE IF EXISTS ${STAGE};
+CREATE TABLE ${STAGE}
+(
+  network LowCardinality(String), policy_id String, asset_name String, fingerprint String,
+  supply UInt256, holder_count UInt64, first_mint_slot UInt64,
+  ticker String, decimals UInt32, name String, updated_at DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, policy_id, asset_name);
+INSERT INTO ${STAGE}
+SELECT * FROM sentry.cnt_asset FINAL WHERE network != '${NETWORK}';
+"
+
+"${CH[@]}" --input_format_defaults_for_omitted_fields=1 \
+  --query "INSERT INTO ${STAGE} FORMAT JSONEachRow" < "$OUT/cnt_asset.jsonl"
+```
+
+Pre-swap checks:
+
+```sh
+"${CH[@]}" --query "
+SELECT count() AS rows,
+       uniqExact(tuple(network, policy_id, asset_name)) AS keys,
+       countIf(ticker != '' OR name != '' OR decimals != 0) AS cip26_rows
+FROM ${STAGE} FINAL WHERE network='${NETWORK}'"
+
+"${CH[@]}" --query "
+SELECT count() AS core_mismatches
+FROM (SELECT * FROM sentry.cnt_asset FINAL WHERE network='${NETWORK}') o
+INNER JOIN (SELECT * FROM ${STAGE} FINAL WHERE network='${NETWORK}') n
+USING (network, policy_id, asset_name)
+WHERE n.supply != o.supply OR n.holder_count != o.holder_count
+   OR n.first_mint_slot != o.first_mint_slot"
+```
+
+Require `rows == keys == $FILE_ROWS`, `cip26_rows > 0`, and `core_mismatches == 0` when replacing a
+metadata-only snapshot from the same LSM state. Then atomically swap and verify:
+
+```sh
+"${CH[@]}" --query "RENAME TABLE sentry.cnt_asset TO ${BACKUP}, ${STAGE} TO sentry.cnt_asset"
+
+NETWORK=mainnet CNTDEX="$OUT" REQUIRE_CIP26_METADATA=1 \
+  config/sentry-clickhouse/cnt-dex-verify.sh -- "${CH[@]:1}"
+```
+
+Rollback:
+
+```sh
+BAD="sentry.cnt_asset_bad_${RUN_ID}"
+"${CH[@]}" --query "RENAME TABLE sentry.cnt_asset TO ${BAD}, ${BACKUP} TO sentry.cnt_asset"
 ```
 
 Derive Cardano Native Token (CNT) and DEX analytics — *which* tokens, price, trades,
