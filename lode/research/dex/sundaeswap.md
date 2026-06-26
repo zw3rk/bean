@@ -8,8 +8,14 @@ title: "SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps"
 Reference for the bean DEX decoder backlog
 ([../../plan/bean-cnt-dex-analytics.md](../../plan/bean-cnt-dex-analytics.md)). This is
 research-ready, not production-registered in the active `dex` pipeline:
-`DexRegistry.mainnet()` currently registers only Minswap V1/V2, and `Dex` has no Sundae
-entry yet.
+`DexRegistry.mainnet()` currently registers only Minswap V1/V2.
+
+Update 2026-06-27: `bean-index` now has an unregistered active
+`com.zw3rk.bean.index.dex.SundaeSwapV3` pool-state decoder and
+`Dex.SUNDAESWAP_V3`. The decoder is deliberately not in `DexRegistry.mainnet()` until the
+directional fee model, order/trade decoder, DEX export/backfill, and public coverage work are
+finished. Focused regression tests live in
+[`SundaeSwapV3PoolDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3PoolDecoderTest.java).
 
 ## Confirmed identifiers
 
@@ -90,15 +96,17 @@ The active decoder work should fix that comment when the fixture is promoted int
 
 ## Active decoder work remaining
 
-- Add `SUNDAESWAP_V3` to `Dex`.
-- Implement `SundaeSwapV3 implements DexDef`.
+- [x] Add `SUNDAESWAP_V3` to `Dex`.
+- [x] Implement `SundaeSwapV3 implements DexDef` for pool-state decoding.
 - Register it in `DexRegistry.mainnet()`.
-- Implement `poolIdOf()` by detecting policy `e030...312b` plus label-222 prefix
+- [x] Implement `poolIdOf()` by detecting policy `e030...312b` plus label-222 prefix
   `000de140`, returning the 56-hex inner id.
-- Override `decodePool()` to parse datum assets, preserve canonical order, subtract
-  `protocol_fees`, and reject malformed or no-inline pool datums.
+- [x] Override `decodePool()` to parse datum assets, preserve canonical order, subtract
+  `protocol_fees`, and reject malformed or no-inline pool datums. Current tests also reject wrong
+  policy, missing pool NFT, wrong CIP-67 label, extra traded assets, `protocol_fees > coin`,
+  datum pool-id mismatch, and unequal bid/ask fees while the symmetric fee model remains in place.
 - Extend the fee model for directional bid/ask fees.
-- Implement `isOrderAddress()` by matching payment credential `fa6a58...f3077`.
+- [x] Implement `isOrderAddress()` by matching payment credential `fa6a58...f3077`.
 - Decode order datums for Swap, Deposit, Withdrawal, Donation, Record, and Strategy where
   trade/order analytics need them.
 - Add active `dex` golden vectors and negative fixtures before production registration.

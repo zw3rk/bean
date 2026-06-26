@@ -94,7 +94,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] If directional fees are in scope, update `PoolState`, projection bundle persistence, `DexApi`,
   `DexCntEnricher`, ClickHouse schema/load verification, Cloudflare Worker responses, and differential
   scripts without regressing Minswap V1/V2 export/API rows.
-- [ ] Implement and test the SundaeSwap V3 pool-state decoder, including pool NFT label matching,
+- [x] Implement and test the SundaeSwap V3 pool-state decoder, including pool NFT label matching,
   datum asset ordering, ADA protocol-fee subtraction, and negative tests for wrong policy, missing pool
   NFT, wrong CIP-67 label, malformed/missing inline datum, extra traded assets, `protocol_fees > coin`,
   and datum pool-id mismatch.
@@ -111,34 +111,64 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   so users can tell Sundae rows are included and not confused with Minswap-only coverage.
 - [ ] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
   result under `lode/research/dex/`.
+- [ ] For WingRiders, decide initial protocol scope before implementation: constant-product pools only
+  versus stableswap too, and how to represent swap/protocol/project/reserve fees, `agentFeeAda`, and
+  any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
 - [ ] Capture WingRiders golden vectors for pool states, swaps, non-swap spends, pending orders, and an
   external oracle row.
 - [ ] Implement, test, and register WingRiders decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [ ] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
   result under `lode/research/dex/`.
+- [ ] Split MuesliSwap implementation scope into AMM pools and order-book trades: the order-book path
+  has no pool reserve series and likely needs tx-level datum/redeemer/payout decoding plus a schema/API
+  shape beyond `dex_pool_state` and reserve-delta `dex_swap`.
 - [ ] Capture MuesliSwap golden vectors for pool/order-book states, swaps, non-swap spends, pending
   orders, and an external oracle row.
 - [ ] Implement, test, and register MuesliSwap decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [ ] Research GeniusYield identifiers, order-book/liquidity shapes, fees, and script credentials;
   record the result under `lode/research/dex/`.
+- [ ] For GeniusYield, model partial-order/order-book execution separately from AMM pool analytics:
+  capture consumed order datums, redeemers, payouts, maker/taker fees, config/reference inputs, and
+  decide the schema/API shape before adding registry coverage.
 - [ ] Capture GeniusYield golden vectors for state UTxOs, trades, non-trade spends, pending orders, and
   an external oracle row.
 - [ ] Implement, test, and register GeniusYield decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
   record the result under `lode/research/dex/`.
+- [ ] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
+  fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
+  new pool/trade model or an explicit scoped initial exclusion.
 - [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
   and an external oracle row.
 - [ ] Implement, test, and register Splash/Spectrum decoder(s), then backfill ClickHouse and verify
   public rows plus `/v1/dex/coverage`.
 - [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
   result under `lode/research/dex/`.
+- [ ] Obtain primary VyFinance deployed contract sources, validator hashes, audit appendix, or official
+  hash list before implementation; do not register VyFinance from secondary/app-observed identifiers
+  alone.
 - [ ] Capture VyFinance golden vectors for pool states, swaps, non-swap spends, pending orders, and an
   external oracle row.
 - [ ] Implement, test, and register VyFinance decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
+
+## Active verification log
+
+- [x] 2026-06-27 SundaeSwap V3 pool-state decoder:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexRegistryTest` passed, covering the live ADA/ChairmanMeow pool,
+  synthetic token/token asset ordering, order credential matching, and fail-closed negative fixtures.
+- [x] 2026-06-27 DEX package regression:
+  `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*'` passed with
+  Sundae V3 intentionally unregistered from `DexRegistry.mainnet()` until fee-model, order/trade,
+  export/backfill, and public coverage todos are complete.
+- [x] 2026-06-27 bean-index regression:
+  `nix develop -c gradle :bean-index:test` passed after adding the unregistered Sundae V3 pool-state
+  decoder.
 
 ## CIP-26 production export runbook
 

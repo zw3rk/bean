@@ -1,0 +1,270 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.cnt.PlutusData;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import java.math.BigInteger;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * SundaeSwap V3 pool-state decoder.
+ *
+ * <p>The active public registry does not register this decoder yet: Sundae V3 needs directional fee
+ * modeling and order/trade reconstruction before production backfill. This implementation pins the
+ * pool UTxO semantics so that work has positive and negative coverage.
+ */
+public final class SundaeSwapV3 implements DexDef {
+
+  static final byte[] POOL_POLICY =
+      HexFormat.of().parseHex("e0302560ced2fdcbfcb2602697df970cd0d6a38f94b32703f51c312b");
+  static final byte[] POOL_NFT_LABEL = HexFormat.of().parseHex("000de140"); // CIP-67 label 222
+  static final int POOL_ID_BYTES = 28;
+  static final int POOL_NFT_NAME_BYTES = POOL_NFT_LABEL.length + POOL_ID_BYTES;
+  static final String ORDER_CRED_HEX =
+      "fa6a58bbe2d0ff05534431c8e2f0ef2cbdc1602a8456e4b13c8f3077";
+
+  private static final int FEE_DENOMINATOR = 10_000;
+  private static final int FIELD_IDENTIFIER = 0;
+  private static final int FIELD_ASSETS = 1;
+  private static final int FIELD_BID_FEE = 3;
+  private static final int FIELD_ASK_FEE = 4;
+  private static final int FIELD_PROTOCOL_FEES = 7;
+
+  @Override
+  public Dex dex() {
+    return Dex.SUNDAESWAP_V3;
+  }
+
+  @Override
+  public Optional<String> poolIdOf(MultiAsset value) {
+    String poolId = null;
+    for (Map.Entry<AssetId, BigInteger> e : value.quantities().entrySet()) {
+      AssetId a = e.getKey();
+      if (e.getValue().signum() <= 0 || !Arrays.equals(a.policyId(), POOL_POLICY)) {
+        continue;
+      }
+      byte[] name = a.assetName();
+      if (name.length != POOL_NFT_NAME_BYTES || !startsWith(name, POOL_NFT_LABEL)) {
+        continue;
+      }
+      String id = HexFormat.of().formatHex(Arrays.copyOfRange(name, POOL_NFT_LABEL.length, name.length));
+      if (poolId != null && !poolId.equals(id)) {
+        return Optional.empty();
+      }
+      poolId = id;
+    }
+    return Optional.ofNullable(poolId);
+  }
+
+  @Override
+  public boolean isOrderAddress(byte[] address) {
+    return CardanoAddress.paymentCredentialHex(address).map(ORDER_CRED_HEX::equals).orElse(false);
+  }
+
+  @Override
+  public boolean isSystemAsset(AssetId asset) {
+    return Arrays.equals(asset.policyId(), POOL_POLICY);
+  }
+
+  @Override
+  public Fee feeOf(byte[] inlineDatum) {
+    return parseDatum(inlineDatum).map(PoolDatum::fee).orElse(new Fee(0, FEE_DENOMINATOR));
+  }
+
+  @Override
+  public Optional<PoolState> decodePool(
+      MultiAsset value, long coin, byte[] inlineDatum, long slot, long blockNo, String txId) {
+    Optional<String> poolId = poolIdOf(value);
+    if (poolId.isEmpty()) {
+      return Optional.empty();
+    }
+    Optional<PoolDatum> datum = parseDatum(inlineDatum);
+    if (datum.isEmpty() || !poolId.get().equals(datum.get().poolIdHex())) {
+      return Optional.empty();
+    }
+    AssetRef a = datum.get().assetA();
+    AssetRef b = datum.get().assetB();
+    if (a.equals(b)) {
+      return Optional.empty();
+    }
+    if (!valueMatchesDatumAssets(value, a, b)) {
+      return Optional.empty();
+    }
+    Optional<BigInteger> reserveA = reserve(value, coin, datum.get().protocolFees(), a);
+    Optional<BigInteger> reserveB = reserve(value, coin, datum.get().protocolFees(), b);
+    if (reserveA.isEmpty() || reserveB.isEmpty()) {
+      return Optional.empty();
+    }
+    Fee fee = datum.get().fee();
+    return Optional.of(
+        new PoolState(
+            dex(),
+            poolId.get(),
+            a.asset(),
+            reserveA.get(),
+            b.asset(),
+            reserveB.get(),
+            fee.numerator(),
+            fee.denominator(),
+            slot,
+            blockNo,
+            txId));
+  }
+
+  private static Optional<BigInteger> reserve(
+      MultiAsset value, long coin, BigInteger protocolFees, AssetRef asset) {
+    if (asset.isAda()) {
+      BigInteger reserve = BigInteger.valueOf(coin).subtract(protocolFees);
+      return reserve.signum() > 0 ? Optional.of(reserve) : Optional.empty();
+    }
+    BigInteger amount = value.quantities().get(asset.asset().orElseThrow());
+    return amount != null && amount.signum() > 0 ? Optional.of(amount) : Optional.empty();
+  }
+
+  private boolean valueMatchesDatumAssets(MultiAsset value, AssetRef a, AssetRef b) {
+    for (Map.Entry<AssetId, BigInteger> e : value.quantities().entrySet()) {
+      if (e.getValue().signum() <= 0 || isSystemAsset(e.getKey())) {
+        continue;
+      }
+      if (!a.matches(e.getKey()) && !b.matches(e.getKey())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static Optional<PoolDatum> parseDatum(byte[] inlineDatum) {
+    if (inlineDatum == null) {
+      return Optional.empty();
+    }
+    try {
+      PlutusData data = PlutusData.decode(inlineDatum);
+      if (!(data instanceof PlutusData.Constr c)
+          || c.alternative() != 0
+          || c.fields().size() <= FIELD_PROTOCOL_FEES) {
+        return Optional.empty();
+      }
+      byte[] id = bytes(c.fields().get(FIELD_IDENTIFIER)).orElse(null);
+      Optional<List<AssetRef>> assets = assetPair(c.fields().get(FIELD_ASSETS));
+      Optional<BigInteger> bid = integer(c.fields().get(FIELD_BID_FEE));
+      Optional<BigInteger> ask = integer(c.fields().get(FIELD_ASK_FEE));
+      Optional<BigInteger> protocolFees = integer(c.fields().get(FIELD_PROTOCOL_FEES));
+      if (id == null
+          || id.length != POOL_ID_BYTES
+          || assets.isEmpty()
+          || bid.isEmpty()
+          || ask.isEmpty()
+          || protocolFees.isEmpty()
+          || bid.get().signum() < 0
+          || ask.get().signum() < 0
+          || protocolFees.get().signum() < 0
+          || !bid.get().equals(ask.get())) {
+        return Optional.empty();
+      }
+      int fee = bid.get().intValueExact();
+      return Optional.of(
+          new PoolDatum(
+              HexFormat.of().formatHex(id),
+              assets.get().get(0),
+              assets.get().get(1),
+              new Fee(fee, FEE_DENOMINATOR),
+              protocolFees.get()));
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<List<AssetRef>> assetPair(PlutusData data) {
+    if (!(data instanceof PlutusData.DataList list) || list.items().size() != 2) {
+      return Optional.empty();
+    }
+    Optional<AssetRef> a = assetRef(list.items().get(0));
+    Optional<AssetRef> b = assetRef(list.items().get(1));
+    if (a.isEmpty() || b.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(List.of(a.get(), b.get()));
+  }
+
+  private static Optional<AssetRef> assetRef(PlutusData data) {
+    List<PlutusData> fields;
+    if (data instanceof PlutusData.DataList list) {
+      fields = list.items();
+    } else if (data instanceof PlutusData.Constr c && c.alternative() == 0) {
+      fields = c.fields();
+    } else {
+      return Optional.empty();
+    }
+    if (fields.size() != 2) {
+      return Optional.empty();
+    }
+    Optional<byte[]> policy = bytes(fields.get(0));
+    Optional<byte[]> name = bytes(fields.get(1));
+    if (policy.isEmpty() || name.isEmpty()) {
+      return Optional.empty();
+    }
+    if (policy.get().length == 0 && name.get().length == 0) {
+      return Optional.of(AssetRef.ADA);
+    }
+    if (policy.get().length != 28 || name.get().length > 32) {
+      return Optional.empty();
+    }
+    return Optional.of(new AssetRef(Optional.of(new AssetId(policy.get(), name.get()))));
+  }
+
+  private static Optional<byte[]> bytes(PlutusData data) {
+    return data instanceof PlutusData.DataBytes b ? Optional.of(b.bytes()) : Optional.empty();
+  }
+
+  private static Optional<BigInteger> integer(PlutusData data) {
+    return data instanceof PlutusData.DataInt i ? Optional.of(i.value()) : Optional.empty();
+  }
+
+  private static boolean startsWith(byte[] actual, byte[] prefix) {
+    if (actual.length < prefix.length) {
+      return false;
+    }
+    for (int i = 0; i < prefix.length; i++) {
+      if (actual[i] != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private record PoolDatum(
+      String poolIdHex, AssetRef assetA, AssetRef assetB, Fee fee, BigInteger protocolFees) {}
+
+  private record AssetRef(Optional<AssetId> asset) {
+    static final AssetRef ADA = new AssetRef(Optional.empty());
+
+    boolean isAda() {
+      return asset.isEmpty();
+    }
+
+    boolean matches(AssetId other) {
+      return asset.filter(a -> a.equals(other)).isPresent();
+    }
+  }
+}
