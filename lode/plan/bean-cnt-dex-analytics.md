@@ -333,6 +333,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain order datum fixtures for `Swap`
   and explicit non-swap classification/rejection for `Deposit`, `Withdrawal`, `Donation`, `Record`,
   `Strategy`, and stake-address variants.
+- [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
+  datums so readiness tests distinguish recognized non-swap variants from malformed data:
+  `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail
+  constructors are classified, while `decodeSwapOrder` remains fail-closed for every non-swap kind.
+  Real non-swap fixtures and stake-address variant evidence remain open in the todo above.
 - [x] Add real consumed SundaeSwap V3 `Swap` order datum fixtures for the pure order-intent decoder:
   `swap-night-usdm-11cc.properties` and `swap-night-usda-d442.properties` decode offered and minimum
   received assets/amounts from mainnet inline datums. Non-swap real fixtures remain open.
@@ -466,6 +471,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c bash scripts/test/cip26-public-evidence-test.sh`,
   `nix develop -c bash -c 'shellcheck scripts/cip26-public-evidence.sh
   scripts/test/cip26-public-evidence-test.sh'`, and `git diff --check`.
+- [x] 2026-06-27 SundaeSwap V3 order-kind classifier:
+  `SundaeSwapV3.classifyOrder` now classifies structurally valid order datums by detail constructor
+  before swap decoding. Regression coverage proves `Swap` is recognized, `Strategy`, `Deposit`,
+  `Withdrawal`, `Donation`, and `Record` are classified but still rejected by `decodeSwapOrder`,
+  unknown detail constructors are reported as `UNKNOWN`, and malformed datums/pool ids stay empty.
+  Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest`.
 - [x] 2026-06-27 Sundae real-fixture fallback coverage audit:
   The code/test-side requirement that Sundae real-fixture trade and pending/filled paths cannot
   silently fall back to generic Minswap-style reserve deltas is complete. Evidence lives in

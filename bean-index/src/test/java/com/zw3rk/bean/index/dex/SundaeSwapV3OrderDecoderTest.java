@@ -86,6 +86,31 @@ final class SundaeSwapV3OrderDecoderTest {
   }
 
   @Test
+  void classifiesSupportedOrderDetailVariantsSeparatelyFromMalformedDatums() {
+    byte[] swap =
+        orderDatum(
+            Optional.of(POOL_ID),
+            singleton(Optional.empty(), 5_000_000L),
+            singleton(Optional.of(CHAIRMAN_MEOW), 11_000L));
+
+    assertEquals(Optional.of(SundaeSwapV3.OrderKind.SWAP), DEF.classifyOrder(swap));
+    assertEquals(
+        Optional.of(SundaeSwapV3.OrderKind.STRATEGY), DEF.classifyOrder(nonSwapOrderDatum(0)));
+    assertEquals(
+        Optional.of(SundaeSwapV3.OrderKind.DEPOSIT), DEF.classifyOrder(nonSwapOrderDatum(2)));
+    assertEquals(
+        Optional.of(SundaeSwapV3.OrderKind.WITHDRAWAL), DEF.classifyOrder(nonSwapOrderDatum(3)));
+    assertEquals(
+        Optional.of(SundaeSwapV3.OrderKind.DONATION), DEF.classifyOrder(nonSwapOrderDatum(4)));
+    assertEquals(
+        Optional.of(SundaeSwapV3.OrderKind.RECORD), DEF.classifyOrder(nonSwapOrderDatum(5)));
+    assertEquals(
+        Optional.of(SundaeSwapV3.OrderKind.UNKNOWN), DEF.classifyOrder(nonSwapOrderDatum(6)));
+    assertEquals(Optional.empty(), DEF.classifyOrder(new byte[] {0x01, 0x02}));
+    assertEquals(Optional.empty(), DEF.classifyOrder(orderDatumWithPoolIdLength(27)));
+  }
+
+  @Test
   void unsupportedOrderVariantsAndMalformedDatumDecodeToEmpty() {
     assertTrue(DEF.decodeSwapOrder(new byte[] {0x01, 0x02}).isEmpty());
     assertTrue(DEF.decodeSwapOrder(orderDatumWithPoolIdLength(27)).isEmpty());

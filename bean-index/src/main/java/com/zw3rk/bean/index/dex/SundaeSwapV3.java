@@ -232,21 +232,12 @@ public final class SundaeSwapV3 implements DexDef {
       return Optional.empty();
     }
     try {
-      PlutusData data = PlutusData.decode(inlineDatum);
-      if (!(data instanceof PlutusData.Constr order)
-          || order.alternative() != 0
-          || order.fields().size() != 6) {
+      Optional<ParsedOrderDatum> parsed = parseOrderDatum(inlineDatum);
+      if (parsed.isEmpty() || parsed.get().kind() != OrderKind.SWAP) {
         return Optional.empty();
       }
-      Optional<Optional<String>> poolIdent =
-          orderPoolIdent(order.fields().get(ORDER_FIELD_POOL_IDENT));
-      if (poolIdent.isEmpty()) {
-        return Optional.empty();
-      }
-      PlutusData details = order.fields().get(ORDER_FIELD_DETAILS);
-      if (!(details instanceof PlutusData.Constr swap)
-          || swap.alternative() != ORDER_DETAIL_SWAP
-          || swap.fields().size() != 2) {
+      PlutusData.Constr swap = parsed.get().details();
+      if (swap.fields().size() != 2) {
         return Optional.empty();
       }
       Optional<OrderAsset> offer = singletonValue(swap.fields().get(0));
@@ -256,10 +247,49 @@ public final class SundaeSwapV3 implements DexDef {
           || offer.get().asset().equals(minReceived.get().asset())) {
         return Optional.empty();
       }
-      return Optional.of(new SwapOrder(poolIdent.get(), offer.get(), minReceived.get()));
+      return Optional.of(new SwapOrder(parsed.get().poolId(), offer.get(), minReceived.get()));
     } catch (RuntimeException e) {
       return Optional.empty();
     }
+  }
+
+  /**
+   * Classify a structurally valid Sundae V3 order datum by its detail constructor.
+   *
+   * <p>This lets readiness tests prove recognized non-swap orders stay fail-closed without confusing
+   * them with malformed datums. Unknown detail constructors are reported as {@link
+   * OrderKind#UNKNOWN}.
+   */
+  public Optional<OrderKind> classifyOrder(byte[] inlineDatum) {
+    if (inlineDatum == null) {
+      return Optional.empty();
+    }
+    try {
+      return parseOrderDatum(inlineDatum).map(ParsedOrderDatum::kind);
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<ParsedOrderDatum> parseOrderDatum(byte[] inlineDatum) {
+    PlutusData data = PlutusData.decode(inlineDatum);
+    if (!(data instanceof PlutusData.Constr order)
+        || order.alternative() != 0
+        || order.fields().size() != 6) {
+      return Optional.empty();
+    }
+    Optional<Optional<String>> poolIdent =
+        orderPoolIdent(order.fields().get(ORDER_FIELD_POOL_IDENT));
+    if (poolIdent.isEmpty()) {
+      return Optional.empty();
+    }
+    PlutusData details = order.fields().get(ORDER_FIELD_DETAILS);
+    if (!(details instanceof PlutusData.Constr detail)) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new ParsedOrderDatum(
+            poolIdent.get(), OrderKind.fromAlternative(detail.alternative()), detail));
   }
 
   private static Optional<BigInteger> reserve(
@@ -457,6 +487,38 @@ public final class SundaeSwapV3 implements DexDef {
     DECODED
   }
 
+  public enum OrderKind {
+    STRATEGY,
+    SWAP,
+    DEPOSIT,
+    WITHDRAWAL,
+    DONATION,
+    RECORD,
+    UNKNOWN;
+
+    static OrderKind fromAlternative(long alternative) {
+      if (alternative == 0) {
+        return STRATEGY;
+      }
+      if (alternative == ORDER_DETAIL_SWAP) {
+        return SWAP;
+      }
+      if (alternative == 2) {
+        return DEPOSIT;
+      }
+      if (alternative == 3) {
+        return WITHDRAWAL;
+      }
+      if (alternative == 4) {
+        return DONATION;
+      }
+      if (alternative == 5) {
+        return RECORD;
+      }
+      return UNKNOWN;
+    }
+  }
+
   public record PoolDecodeDiagnostic(
       PoolDecodeStatus status,
       Optional<String> poolId,
@@ -488,6 +550,9 @@ public final class SundaeSwapV3 implements DexDef {
 
   private record PoolDatum(
       String poolIdHex, AssetRef assetA, AssetRef assetB, Fee fee, BigInteger protocolFees) {}
+
+  private record ParsedOrderDatum(
+      Optional<String> poolId, OrderKind kind, PlutusData.Constr details) {}
 
   public record SwapOrder(Optional<String> poolId, OrderAsset offer, OrderAsset minReceived) {}
 
