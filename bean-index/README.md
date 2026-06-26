@@ -126,6 +126,10 @@ nix develop -c gradle :bean-index:cntDexExport \
 # Mainnet CNT-only refresh after DEX rows are already loaded:
 nix develop -c gradle :bean-index:cntDexExport \
   -PcntDexExportArgs="--network=mainnet --cnt-only --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --cip26-dir=${CIP26_MAPPINGS_DIR} --out-dir=sentry-cnt-mainnet"
+
+# Experimental Sundae-only DEX export for the staged backfill helper:
+nix develop -c gradle :bean-index:cntDexExport \
+  -PcntDexExportArgs="--network=mainnet --dex-only --dex=SUNDAESWAP_V3 --immutabledb=/path/to/db/immutable --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --experimental-sundae-v3-context-trades --out-dir=sentry-dex-sundae-v3"
 ```
 
 Key flags (`BeanIndexMain`): `--snapshot=<dir>`, `--network=preview|preprod|mainnet`,
@@ -135,7 +139,9 @@ submit), the surface ports (`--kupo-port`, `--ogmios-port`, `--ogmios-ws-port`, 
 
 Export flags (`CntDexExportMain`): `--network=<net>`, `--immutabledb=<dir>`, `--out-dir=<dir>`,
 `--off-heap-index=<dir>`, `--cnt-only`, `--cnt-work-dir=<dir>`, and
-`--cip26-dir=<mappings-dir>` for production CNT metadata enrichment.
+`--cip26-dir=<mappings-dir>` for production CNT metadata enrichment. `--dex-only --dex=<DEX>`
+writes protocol-specific DEX rows without CNT output; `--dex=SUNDAESWAP_V3` additionally requires
+`--experimental-sundae-v3-context-trades`.
 
 DEX export coverage currently means Minswap V1/V2. SundaeSwap, WingRiders, MuesliSwap, GeniusYield,
 Splash/Spectrum, and VyFinance rows will not appear until their protocol-specific `DexDef` decoders

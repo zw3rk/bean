@@ -85,6 +85,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   export with `--experimental-sundae-v3-context-trades` to files, filter only
   `dex=="SUNDAESWAP_V3"` rows, load a staging table, anti-join into canonical rows, and reject any
   accidental full Minswap reload or duplicate append.
+- [x] Add fail-closed DEX-only exporter flags for the Sundae backfill path: `--dex-only` requires an
+  explicit `--dex=<DEX>`, `--dex=<DEX>` cannot be mixed into CNT/full exports, and
+  `--dex=SUNDAESWAP_V3` requires `--experimental-sundae-v3-context-trades` so raw backfill artifacts
+  are protocol-specific before the shell helper's validation filter runs.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -424,6 +428,19 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 DEX-only exporter hardening:
+  `CntDexExportMain` now has a fail-closed `--dex-only --dex=<DEX>` mode. It rejects `--dex-only`
+  without an explicit DEX, rejects `--dex=<DEX>` on full/CNT exports, rejects `--cnt-only` combined
+  with `--dex-only`, and requires `--experimental-sundae-v3-context-trades` for
+  `--dex=SUNDAESWAP_V3`. The row writer filters both pool-state and swap rows before they reach the
+  sink, skips CNT generation in DEX-only mode, and avoids building a replay UTxO mirror unless CNT or
+  context decoding needs it. `scripts/sundae-v3-backfill-load.sh` now passes the fail-closed flags
+  when it runs the exporter itself, while still validating existing mixed raw exports with `jq`.
+  Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.CntDexExportMainTest`, `nix develop -c bash
+  scripts/test/sundae-v3-backfill-load-test.sh`, `nix develop -c bash -c 'shellcheck
+  scripts/sundae-v3-backfill-load.sh scripts/test/sundae-v3-backfill-load-test.sh'`,
+  `nix develop -c make docs-check`, and `git diff --check`.
 - [x] 2026-06-27 SundaeSwap V3 safe backfill/load helper:
   `scripts/sundae-v3-backfill-load.sh` is the guarded operator path for Sundae-only production
   backfills. It can run `cntDexExport` with `--experimental-sundae-v3-context-trades` to files, or
@@ -770,7 +787,9 @@ curl -sf "https://sentry-api.kalxas.com/v1/mempool?network=mainnet"
 
 Do not load a raw experimental `cntDexExport` directory with
 `config/sentry-clickhouse/load.sh`: that path would append every Minswap `dex_swap` row again. The
-Sundae path must create a filtered artifact and promote only `SUNDAESWAP_V3` rows.
+Sundae path must create a filtered artifact and promote only `SUNDAESWAP_V3` rows. The helper's own
+export path passes `--dex-only --dex=SUNDAESWAP_V3 --experimental-sundae-v3-context-trades`; the
+JSONL filter remains as a second guard and for older mixed raw exports.
 
 Dry-run the operator plan:
 

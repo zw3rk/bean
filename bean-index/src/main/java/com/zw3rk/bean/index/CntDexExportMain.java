@@ -19,6 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.cnt.CntAssetRows;
+import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexCntEnricher;
 import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
@@ -40,7 +41,9 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 
@@ -53,14 +56,18 @@ public final class CntDexExportMain {
     Map<String, String> opts = parse(args);
     String network = required(opts, "--network");
     boolean cntOnly = opts.containsKey("--cnt-only");
+    boolean dexOnly = opts.containsKey("--dex-only");
+    Optional<Dex> dexFilter = dexFilter(opts);
+    boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
+    validateMode(cntOnly, dexOnly, dexFilter, sundaeContextTrades);
+
     Path immutableDb = optionalPath(opts.get("--immutabledb"));
     if (!cntOnly && immutableDb == null) {
       throw new IllegalArgumentException("missing --immutabledb");
     }
     Path cip26Dir = optionalPath(opts.get("--cip26-dir"));
-    Cip26Registry cip26 = cip26(cip26Dir);
+    Cip26Registry cip26 = dexOnly ? new Cip26Registry() : cip26(cip26Dir);
     Path offHeapIndex = optionalPath(opts.get("--off-heap-index"));
-    boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
     List<DexTransactionContextTradeDecoder> contextTradeDecoders =
         sundaeContextTrades
             ? DexTransactionContextTradeDecoders.sundaeSwapV3()
@@ -75,7 +82,10 @@ public final class CntDexExportMain {
                 sundaeContextTrades && offHeapIndex != null
                     ? OffHeapIndex.openExisting(offHeapIndex)
                     : null) {
-          InMemoryIndex replayMemoryIndex = offHeapIndex == null ? new InMemoryIndex() : null;
+          InMemoryIndex replayMemoryIndex =
+              offHeapIndex == null && (!dexOnly || !contextTradeDecoders.isEmpty())
+                  ? new InMemoryIndex()
+                  : null;
           memoryIndex = replayMemoryIndex;
           QueryIndex contextIndex = contextOffHeap != null ? contextOffHeap : replayMemoryIndex;
           DexCntEnricher dex =
@@ -88,7 +98,7 @@ public final class CntDexExportMain {
                     if (replayMemoryIndex != null) {
                       replayMemoryIndex.apply(block);
                     }
-                    writeDexRows(network, dex, block, sink);
+                    writeDexRows(network, dex, block, sink, dexFilter);
                   },
                   MultiEraBlockDecoder.allEras(),
                   null);
@@ -97,14 +107,18 @@ public final class CntDexExportMain {
         throw new IllegalArgumentException("--cnt-only requires --off-heap-index=<dir>");
       }
 
-      int cntRows =
-          offHeapIndex == null
-              ? writeCntRows(network, memoryIndex, cip26, sink)
-              : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, sink, opts);
-      warnMissingCip26(cip26Dir, cntRows);
+      int cntRows = 0;
+      if (!dexOnly) {
+        cntRows =
+            offHeapIndex == null
+                ? writeCntRows(network, memoryIndex, cip26, sink)
+                : writeCntRowsFromOffHeap(network, offHeapIndex, cip26, sink, opts);
+        warnMissingCip26(cip26Dir, cntRows);
+      }
       System.out.println(
           "[cnt-dex-export] network="
               + network
+              + dexFilter.map(d -> " dex=" + d.name()).orElse("")
               + " blocks="
               + applied
               + " cnt_asset_rows="
@@ -118,23 +132,78 @@ public final class CntDexExportMain {
       QueryIndex contextIndex,
       List<DexTransactionContextTradeDecoder> contextTradeDecoders,
       JsonEachRowSinks.RowSink sink) {
+    return exportDexRows(
+        network, blocks, contextIndex, contextTradeDecoders, sink, Optional.empty());
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      JsonEachRowSinks.RowSink sink,
+      Optional<Dex> dexFilter) {
     DexCntEnricher dex =
         new DexCntEnricher(
             DexRegistry.forNetwork(network), contextIndex, contextTradeDecoders);
     long applied = 0;
     for (IngestBlock block : blocks) {
-      writeDexRows(network, dex, block, sink);
+      writeDexRows(network, dex, block, sink, dexFilter);
       applied++;
     }
     return applied;
   }
 
   private static void writeDexRows(
-      String network, DexCntEnricher dex, IngestBlock block, JsonEachRowSinks.RowSink sink) {
+      String network,
+      DexCntEnricher dex,
+      IngestBlock block,
+      JsonEachRowSinks.RowSink sink,
+      Optional<Dex> dexFilter) {
     DexCntEnricher.BlockDexRows rows = dex.enrich(block);
     rows.pools()
+        .stream()
+        .filter(p -> matchesDexFilter(p.dex(), dexFilter))
         .forEach(p -> sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, p)));
-    rows.swaps().forEach(s -> sink.accept("dex_swap", DexCntEnricher.swapRow(network, s)));
+    rows.swaps()
+        .stream()
+        .filter(s -> matchesDexFilter(s.dex(), dexFilter))
+        .forEach(s -> sink.accept("dex_swap", DexCntEnricher.swapRow(network, s)));
+  }
+
+  private static boolean matchesDexFilter(Dex dex, Optional<Dex> dexFilter) {
+    return dexFilter.isEmpty() || dexFilter.get() == dex;
+  }
+
+  private static void validateMode(
+      boolean cntOnly, boolean dexOnly, Optional<Dex> dexFilter, boolean sundaeContextTrades) {
+    if (cntOnly && dexOnly) {
+      throw new IllegalArgumentException("--cnt-only and --dex-only are mutually exclusive");
+    }
+    if (dexOnly && dexFilter.isEmpty()) {
+      throw new IllegalArgumentException("--dex-only requires --dex=<DEX>");
+    }
+    if (dexFilter.isPresent() && !dexOnly) {
+      throw new IllegalArgumentException("--dex=<DEX> requires --dex-only");
+    }
+    if (dexFilter.filter(Dex.SUNDAESWAP_V3::equals).isPresent() && !sundaeContextTrades) {
+      throw new IllegalArgumentException(
+          "--dex=SUNDAESWAP_V3 requires --experimental-sundae-v3-context-trades");
+    }
+  }
+
+  private static Optional<Dex> dexFilter(Map<String, String> opts) {
+    String value = opts.get("--dex");
+    if (value == null || value.isBlank()) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(Dex.valueOf(value.trim().toUpperCase(Locale.ROOT)));
+    } catch (IllegalArgumentException e) {
+      String expected = Arrays.stream(Dex.values()).map(Dex::name).toList().toString();
+      throw new IllegalArgumentException(
+          "unknown --dex=" + value + "; expected one of " + expected);
+    }
   }
 
   private static void warnMissingCip26(Path cip26Dir, int cntRows) {

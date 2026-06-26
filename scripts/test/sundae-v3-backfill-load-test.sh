@@ -39,6 +39,51 @@ fi
 grep -F 'filtered_pool_rows=1' "$filtered/sundae-v3-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=1' "$filtered/sundae-v3-backfill.properties" >/dev/null
 
+fake_bin="$TMP/fake-bean-index"
+cat >"$fake_bin" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" >"${FAKE_ARGS_FILE:?}"
+out_dir=""
+for arg in "$@"; do
+  case "$arg" in
+    --out-dir=*) out_dir="${arg#--out-dir=}" ;;
+  esac
+done
+[ -n "$out_dir" ] || exit 1
+mkdir -p "$out_dir"
+cat >"$out_dir/dex_swap.jsonl" <<'JSON'
+{"network":"mainnet","dex":"SUNDAESWAP_V3","pool_id":"sun","pair":"aa.4e49474854|bb.5553444d","asset_in":"aa.4e49474854","amount_in":100,"asset_out":"bb.5553444d","amount_out":90,"ada_volume":0,"slot_no":20,"block_no":2,"tx_id":"02","order_ref":"abcd#0","order_gross_input":100,"order_gross_output":90,"order_min_output":80,"order_payout":90,"order_fee_side":"symmetric"}
+JSON
+EOF
+chmod +x "$fake_bin"
+mkdir -p "$TMP/immutable" "$TMP/offheap"
+fake_raw="$TMP/raw-dex-only"
+fake_filtered="$TMP/filtered-dex-only"
+FAKE_ARGS_FILE="$TMP/fake.args" BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$fake_raw" \
+  --filtered-dir="$fake_filtered" \
+  --immutabledb="$TMP/immutable" \
+  --off-heap-index="$TMP/offheap" \
+  --allow-empty-pools \
+  --run-id=test_dex_only \
+  --filter-only >"$TMP/fake-filter.out"
+grep -Fx -- '--dex-only' "$TMP/fake.args" >/dev/null
+grep -Fx -- '--dex=SUNDAESWAP_V3' "$TMP/fake.args" >/dev/null
+grep -Fx -- '--experimental-sundae-v3-context-trades' "$TMP/fake.args" >/dev/null
+grep -F 'OK filtered Sundae rows: pools=0 swaps=1' "$TMP/fake-filter.out" >/dev/null
+[ -f "$fake_filtered/dex_pool_state.jsonl" ] || {
+  echo "expected empty filtered pool file" >&2
+  exit 1
+}
+[ ! -s "$fake_filtered/dex_pool_state.jsonl" ] || {
+  echo "expected empty filtered pool file for context-only export" >&2
+  exit 1
+}
+grep -F 'raw_pool_other_dex_rows=0' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
+grep -F 'raw_swap_other_dex_rows=0' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
+
 raw_no_sundae="$TMP/raw-no-sundae"
 mkdir -p "$raw_no_sundae"
 grep -F '"dex":"MINSWAP_V1"' "$raw/dex_pool_state.jsonl" >"$raw_no_sundae/dex_pool_state.jsonl"

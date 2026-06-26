@@ -32,9 +32,11 @@ Environment:
   BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
   CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
 
-The raw export must be produced with --experimental-sundae-v3-context-trades. This script rejects
-filtered swap rows without order_ref, because public Sundae rows must be exact order-context rows, not
-aggregate reserve-delta fallback rows.
+When this script runs cntDexExport, it uses --dex-only --dex=SUNDAESWAP_V3 and
+--experimental-sundae-v3-context-trades. Existing raw exports are still filtered and validated, but
+they must include the experimental context rows. This script rejects filtered swap rows without
+order_ref, because public Sundae rows must be exact order-context rows, not aggregate reserve-delta
+fallback rows.
 EOF
 }
 
@@ -146,6 +148,8 @@ run_export_if_needed() {
 
   export_args=(
     "--network=$NETWORK"
+    "--dex-only"
+    "--dex=$DEX"
     "--immutabledb=$IMMUTABLEDB"
     "--off-heap-index=$OFF_HEAP_INDEX"
     "--out-dir=$EXPORT_DIR"
@@ -263,7 +267,11 @@ filter_export() {
   [ -z "$tmp_left" ] || fail "partial tmp export left behind: $tmp_left"
   rm -rf "$FILTERED_DIR"
   mkdir -p "$FILTERED_DIR"
-  filter_dex_file "$EXPORT_DIR/dex_pool_state.jsonl" "$FILTERED_DIR/dex_pool_state.jsonl"
+  if [ -f "$EXPORT_DIR/dex_pool_state.jsonl" ]; then
+    filter_dex_file "$EXPORT_DIR/dex_pool_state.jsonl" "$FILTERED_DIR/dex_pool_state.jsonl"
+  else
+    : >"$FILTERED_DIR/dex_pool_state.jsonl"
+  fi
   filter_dex_file "$EXPORT_DIR/dex_swap.jsonl" "$FILTERED_DIR/dex_swap.jsonl"
   validate_filtered_files
 

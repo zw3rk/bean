@@ -23,21 +23,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
+import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Focused CNT/DEX exporter coverage for CIP-26 registry metadata behavior. */
 final class CntDexExportMainTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final byte[] MIN_POOL_NFT_POLICY =
+      HEX.parseHex("0be55d262b29f564998ff81efe21bdc0022621c12f15af08d0f2ddb1");
+  private static final byte[] MIN_TOKEN_POLICY = minTokenPolicy();
 
   @Test
   void cip26DirPopulatesCntAssetRows(@TempDir Path dir) throws Exception {
@@ -127,6 +139,91 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void dexOnlyRequiresExplicitDex(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("--dex-only requires --dex=<DEX>"), ex.getMessage());
+  }
+
+  @Test
+  void dexFilterRequiresDexOnly(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex=MINSWAP_V1",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("--dex=<DEX> requires --dex-only"), ex.getMessage());
+  }
+
+  @Test
+  void cntOnlyAndDexOnlyAreMutuallyExclusive(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--cnt-only",
+                      "--dex-only",
+                      "--dex=MINSWAP_V1",
+                      "--off-heap-index=" + dir.resolve("index"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("mutually exclusive"), ex.getMessage());
+  }
+
+  @Test
+  void sundaeDexOnlyRequiresContextTradeFlag(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=SUNDAESWAP_V3",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(
+        ex.getMessage().contains("--experimental-sundae-v3-context-trades"), ex.getMessage());
+  }
+
+  @Test
+  void unknownDexFilterIsRejected(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=NOT_A_DEX",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("unknown --dex=NOT_A_DEX"), ex.getMessage());
+  }
+
+  @Test
   void dexExportHelperWritesSundaeContextSwapRows(@TempDir Path dir) throws Exception {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
     Path outDir = dir.resolve("dex-out");
@@ -163,6 +260,58 @@ final class CntDexExportMainTest {
     assertTrue(swap.contains("\"order_fee_side\":\"symmetric\""), swap);
   }
 
+  @Test
+  void dexExportHelperFiltersRowsToRequestedDex(@TempDir Path dir) throws Exception {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    List<IngestBlock> blocks =
+        List.of(
+            minswapPoolBlock(100, 0xA1, 1, 0x10, 1_000_000L, 100),
+            minswapPoolBlock(200, 0xB2, 2, 0x20, 1_100_000L, 91),
+            c.block());
+
+    Path sundaeOut = dir.resolve("sundae-only");
+    long sundaeApplied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(sundaeOut)) {
+      sundaeApplied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              blocks,
+              c.index(),
+              DexTransactionContextTradeDecoders.sundaeSwapV3(),
+              sink,
+              Optional.of(Dex.SUNDAESWAP_V3));
+    }
+
+    assertEquals(3, sundaeApplied);
+    assertFalse(
+        Files.exists(sundaeOut.resolve("dex_pool_state.jsonl")),
+        "Sundae context-only export must not leak Minswap pool rows");
+    String sundaeSwap =
+        Files.readString(sundaeOut.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(sundaeSwap.contains("\"dex\":\"SUNDAESWAP_V3\""), sundaeSwap);
+    assertFalse(sundaeSwap.contains("\"dex\":\"MINSWAP_V1\""), sundaeSwap);
+
+    Path minswapOut = dir.resolve("minswap-only");
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(minswapOut)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          blocks,
+          c.index(),
+          DexTransactionContextTradeDecoders.sundaeSwapV3(),
+          sink,
+          Optional.of(Dex.MINSWAP_V1));
+    }
+
+    String minswapPool =
+        Files.readString(minswapOut.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    String minswapSwap =
+        Files.readString(minswapOut.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(minswapPool.contains("\"dex\":\"MINSWAP_V1\""), minswapPool);
+    assertTrue(minswapSwap.contains("\"dex\":\"MINSWAP_V1\""), minswapSwap);
+    assertFalse(minswapPool.contains("\"dex\":\"SUNDAESWAP_V3\""), minswapPool);
+    assertFalse(minswapSwap.contains("\"dex\":\"SUNDAESWAP_V3\""), minswapSwap);
+  }
+
   private static String[] args(Path indexDir, Path outDir, Path workDir, String... extra) {
     String[] base =
         new String[] {
@@ -176,6 +325,28 @@ final class CntDexExportMainTest {
     System.arraycopy(base, 0, args, 0, base.length);
     System.arraycopy(extra, 0, args, base.length, extra.length);
     return args;
+  }
+
+  private static byte[] minTokenPolicy() {
+    byte[] policy = new byte[28];
+    policy[0] = (byte) 0xCC;
+    return policy;
+  }
+
+  private static IngestBlock minswapPoolBlock(
+      long slot, int hashFill, long blockNo, int txid, long ada, long min) {
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                new AssetId(MIN_POOL_NFT_POLICY, "p".getBytes(StandardCharsets.UTF_8)),
+                BigInteger.ONE,
+                new AssetId(MIN_TOKEN_POLICY, "MIN".getBytes(StandardCharsets.UTF_8)),
+                BigInteger.valueOf(min)));
+    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
   }
 
   private static void buildOneAssetIndex(Path indexDir, AssetId asset) throws IOException {
