@@ -313,9 +313,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   unregistered pending-order path, covering pool id `Some`/`None`, ADA/native-asset singleton values,
   malformed datums, invalid singleton values, all non-swap order constructors, and the fact that
   `DexRegistry.mainnet()` still does not detect Sundae orders until registration is deliberately gated.
-- [ ] Implement and test the SundaeSwap V3 order/trade decoder, including pending-order intent decode
+- [x] Implement and test the SundaeSwap V3 order/trade decoder, including pending-order intent decode
   in the production stream, consumed-output reconciliation fixtures, non-swap order variants, real
-  on-chain order datums, and scoop-transaction reconstruction.
+  on-chain order datums, and scoop-transaction reconstruction. This is complete for the hidden
+  symmetric-fee context path: `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA
+  scoops plus malformed/redeemer/non-swap negatives, and `PendingDexOrderPushSinkTest` covers
+  test-registry Sundae pending/filled stream events while the default mainnet registry remains gated.
+  Real non-swap fixtures, directional fee support, public registration, and production backfill remain
+  separate open todos below.
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain order datum fixtures for `Swap`
   and explicit non-swap classification/rejection for `Deposit`, `Withdrawal`, `Donation`, `Record`,
   `Strategy`, and stake-address variants.
@@ -433,6 +438,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 Sundae hidden symmetric order/trade decoder audit:
+  The Sundae V3 order/trade decoder implementation todo is complete for the hidden symmetric-fee
+  context path. `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA scoop
+  reconstruction, matching consumed order datums, malformed consumed-order/current-pool datums,
+  real redeemer payload rejection, duplicate matching order rejection, insufficient-offer rejection,
+  non-swap constructor rejection, gross input/output, payout, minimum-output, order-ref, and symmetric
+  fee-side assertions. `PendingDexOrderPushSinkTest` covers real Sundae order-datum pending/filled
+  stream events behind test registry injection while default mainnet still suppresses Sundae.
+  Directional fees, real non-swap fixtures, public registration, and production backfill remain open
+  todos.
 - [x] 2026-06-27 Sundae real-fixture fallback coverage audit:
   The code/test-side requirement that Sundae real-fixture trade and pending/filled paths cannot
   silently fall back to generic Minswap-style reserve deltas is complete. Evidence lives in
