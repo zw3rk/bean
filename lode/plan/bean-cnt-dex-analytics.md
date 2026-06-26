@@ -51,10 +51,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Public DEX coverage is intentionally Minswap V1/V2-only today. For each non-Minswap protocol,
   finish research, golden vectors, decoder implementation, registration, ClickHouse backfill/load,
   public `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures.
-- [ ] SundaeSwap V3 remains the first non-Minswap decoder target: complete the transaction-context
-  trade decoder, wire consumed order/pool context through `DexTradeTracker`, `DexCntEnricher`, and
-  `CntDexExportMain`, decide whether `DexTrade`/`dex_swap` must be extended for order-level trades,
-  and only then register/backfill public Sundae rows.
+- [ ] SundaeSwap V3 remains the first non-Minswap decoder target: the bounded transaction-context
+  decoder seam is implemented, but consumed order/pool context still must be wired through
+  `DexTradeTracker`, `DexCntEnricher`, and `CntDexExportMain`; decide whether `DexTrade`/`dex_swap`
+  must be extended for order-level trades, and only then register/backfill public Sundae rows.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
@@ -232,17 +232,22 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Add real consumed SundaeSwap V3 `Swap` order datum fixtures for the pure order-intent decoder:
   `swap-night-usdm-11cc.properties` and `swap-night-usda-d442.properties` decode offered and minimum
   received assets/amounts from mainnet inline datums. Non-swap real fixtures remain open.
-- [ ] Add a transaction-context SundaeSwap V3 trade decoder seam beside reserve-delta
-  `Swaps.fromDelta()`, because scoop trades need consumed order UTxOs, old/new pool outputs, payout
-  outputs, gross input/output, and bid-vs-ask fee side.
+- [x] Add a transaction-context SundaeSwap V3 trade decoder seam beside reserve-delta
+  `Swaps.fromDelta()`: `SundaeSwapV3TradeDecoder` decodes the current pool output from a real scoop
+  transaction and emits the aggregate `DexTrade` only when exactly one consumed `Swap` order datum
+  agrees with pool id, direction, offer amount, and minimum received amount.
 - [ ] Thread the transaction-context trade decoder through `DexTradeTracker`, `DexCntEnricher`, and
   `CntDexExportMain`; if consumed order UTxOs are required, pass/use `QueryIndex.getMatch()`,
   datum lookup, and spent-output metadata instead of relying only on block output deltas.
 - [ ] Decide whether current `DexTrade`/`dex_swap` rows can faithfully represent Sundae order-level
   trades. If not, extend `DexTrade`, ClickHouse schema/load verification, Worker SQL/API responses,
   and panel formatting before public registration.
-- [ ] Add `SundaeSwapV3TradeDecoderTest` with positive scoop reconstruction, non-swap rejection,
-  malformed datum/redeemer negatives, payout/gross amount assertions, and selected bid/ask fee side.
+- [x] Add initial `SundaeSwapV3TradeDecoderTest` coverage with two positive real scoop
+  reconstructions plus negative no-order, wrong-order, duplicate matching order, and insufficient
+  offer fixtures.
+- [ ] Extend `SundaeSwapV3TradeDecoderTest` with non-swap rejection, malformed datum/redeemer
+  negatives, payout/gross amount assertions, and selected bid/ask fee side before public Sundae
+  registration.
 - [ ] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas.
@@ -315,6 +320,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 transaction-context trade seam:
+  `SundaeSwapV3TradeDecoder` now decodes the current pool output from a real scoop transaction and
+  validates the aggregate reserve-delta trade against exactly one consumed `Swap` order datum.
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest` passed, covering the NIGHT/USDM and
+  NIGHT/USDA mainnet scoop fixtures plus missing, mismatched, duplicate, and insufficient-offer
+  consumed-order negatives. The decoder remains unregistered and unthreaded through export/runtime.
 - [x] 2026-06-27 deterministic mempool config/runbook prep:
   `cloud/sentry-fly/README.md` now documents the inbound-capable Fly deployment, mainnet port `3000`,
   controlled-node `localRoots` proof path, and `global-dedup` body upload expectation.

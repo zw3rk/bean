@@ -13,11 +13,16 @@ research-ready, not production-registered in the active `dex` pipeline:
 Update 2026-06-27: `bean-index` now has an unregistered active
 `com.zw3rk.bean.index.dex.SundaeSwapV3` pool-state decoder and
 `Dex.SUNDAESWAP_V3`. The decoder is deliberately not in `DexRegistry.mainnet()` until the
-directional fee model, order/trade decoder, DEX export/backfill, and public coverage work are
-finished. Focused regression tests live in
+directional fee model, export/runtime threading, DEX export/backfill, and public coverage work are
+finished. `SundaeSwapV3TradeDecoder` also exists as an unregistered transaction-context seam: it
+decodes the current pool output from a scoop transaction and emits the existing aggregate `DexTrade`
+only when exactly one consumed `Swap` order datum matches pool id, direction, offer amount, and
+minimum-receive amount. Focused regression tests live in
 [`SundaeSwapV3PoolDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3PoolDecoderTest.java)
 and
-[`SundaeSwapV3OrderDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3OrderDecoderTest.java).
+[`SundaeSwapV3OrderDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3OrderDecoderTest.java),
+with scoop reconstruction coverage in
+[`SundaeSwapV3TradeDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3TradeDecoderTest.java).
 `DexDef` now also has an address-aware `decodePool` overload; `Pools.latestPerPool`
 passes the output address, and Sundae V3 rejects spoofed pool values unless the payment
 credential matches the pool script.
@@ -167,24 +172,29 @@ Remaining fixture gaps:
 - Decode Deposit, Withdrawal, Donation, Record, and Strategy order datums where trade/order
   analytics need them.
 - [x] Add real mainnet `Swap` order datum fixtures to the pure order-intent decoder.
+- [x] Add a bounded transaction-context trade decoder seam that combines old pool state, a real
+  scoop transaction's new pool output, and consumed `Swap` order datums before emitting the aggregate
+  reserve-delta `DexTrade`.
+- Thread the transaction-context seam through `DexTradeTracker`, `DexCntEnricher`, and
+  `CntDexExportMain` once the required spent-output datum lookup is available.
+- Decide whether aggregate `DexTrade`/`dex_swap` rows are sufficient for public Sundae trade rows, or
+  extend the schema/API for exact order-level gross input/output, payout, and fee-side details.
 - Wire decoded order intent into the production pending-order stream after live inbound mempool
   evidence exists and Sundae registration is gated.
 - Add active `dex` golden vectors and negative fixtures before production registration.
 
 ## Golden data still missing
 
-- Real active `dex` ADA/token pool row with tx ref, block/slot, address, full value, inline
-  datum, expected reserves, bid/ask fees, protocol fees, and pool id.
-- Token/token pool fixture if V3 token/token pools are present on mainnet.
-- Real scoop transaction with old/new pool UTxOs to prove swap reconstruction and
-  bid-vs-ask fee selection.
+- Directional-fee/gross-output oracle data for a real scoop, including the selected bid-vs-ask fee
+  side, payout output, protocol fee, and external comparison row.
 - Non-swap pool spends: fee withdrawal, fee update, deposit, withdrawal, donation, record.
 - Order UTxO datum samples for Swap, Deposit, Withdrawal, and Strategy, including
-  stake-address variants.
+  stake-address variants. Swap fixtures are present; non-swap and stake-address variants remain
+  open.
 - External oracle comparison row from a Sundae/Cardano primary source or an already
   approved repository fixture.
 - Negative fixtures: wrong policy, missing pool NFT, malformed datum, no inline datum,
-  extra traded assets, and `protocol_fees > coin`.
+  extra traded assets, `protocol_fees > coin`, malformed spend redeemers, and non-swap order spends.
 
 ## Sources
 
