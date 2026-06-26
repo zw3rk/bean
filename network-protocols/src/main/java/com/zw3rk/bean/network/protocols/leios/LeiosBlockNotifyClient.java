@@ -26,6 +26,11 @@ import java.util.function.Consumer;
  * offered data over {@link LeiosFetch} (the {@link FreshestFirstFetchPolicy} chooses which offer
  * first).
  *
+ * <p><b>Credit-windowed streaming.</b> The consumer grants {@code credit} offers, consumes them,
+ * and re-grants another window once the current one is exhausted — staying in lockstep with the
+ * (blocking) producer so a live follower keeps receiving offers indefinitely rather than stalling
+ * after the first window. {@code Done} ends the stream.
+ *
  * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosBlockNotify}; loopback-exercised.
  */
 public final class LeiosBlockNotifyClient {
@@ -44,6 +49,7 @@ public final class LeiosBlockNotifyClient {
   /** Request offers and deliver each (a {@code BlockOffer} or {@code BlockTxsOffer}) until Done. */
   public void run(Consumer<LeiosBlockNotify> offerSink) {
     channel.send(new LeiosBlockNotify.RequestNext(credit).encode());
+    int remaining = credit; // offers left in the current window before re-granting
     while (channel.isOpen()) {
       LeiosBlockNotify msg = channel.receive(LeiosBlockNotify::decode);
       switch (msg) {
@@ -54,6 +60,11 @@ public final class LeiosBlockNotifyClient {
         }
         case LeiosBlockNotify.RequestNext ignored ->
             throw new ProtocolException("consumer received a RequestNext on LeiosBlockNotify");
+      }
+      // An offer was consumed; replenish credit at the window boundary to keep streaming.
+      if (--remaining == 0) {
+        channel.send(new LeiosBlockNotify.RequestNext(credit).encode());
+        remaining = credit;
       }
     }
   }

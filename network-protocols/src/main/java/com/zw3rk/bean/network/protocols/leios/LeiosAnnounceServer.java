@@ -18,24 +18,39 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
-import java.util.List;
+import java.util.Optional;
 
 /**
  * Producer (responder) side of {@link LeiosAnnounce}: on each credit grant, send the next batch of
  * EB announcements from a {@link Source}; when the source is exhausted, end the stream with Done.
+ *
+ * <p><b>Credit-windowed streaming.</b> On {@code RequestNext(n)} the producer serves up to {@code
+ * n} announcements, <em>blocking</em> on {@link Source#awaitNext()} until each one is available (or
+ * the source finishes), then loops back for the next grant. Announcements published after a credit
+ * grant are still pushed within the window, so a live follower streams continuously rather than
+ * stalling after the first window (see {@link LeiosAnnounceClient}).
  *
  * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosAnnounce}; exercised over a real mux via
  * loopback ({@code LeiosAnnounceLoopbackTest}), the same harness the other mini-protocols use.
  */
 public final class LeiosAnnounceServer {
 
-  /** Supplies EB announcements to diffuse. */
+  /**
+   * Supplies EB announcements to diffuse.
+   *
+   * <p><b>Synchronization contract.</b> {@link #awaitNext()} blocks the server thread until the
+   * next announcement is available (returns it, removed) or the source is finished and drained
+   * (returns empty), waking promptly when an announcement is published or the source is marked
+   * finished.
+   */
   public interface Source {
-    /** Up to {@code max} announcements to send now (may be empty if none are ready yet). */
-    List<LeiosAnnounce.BlockAnnouncement> poll(int max);
-
-    /** Whether no further announcements will ever come (ends the stream with Done). */
-    boolean finished();
+    /**
+     * Block until the next announcement is available (returns it, removed from the queue) or the
+     * source is finished and drained (returns empty).
+     *
+     * @throws InterruptedException if the waiting thread is interrupted
+     */
+    Optional<LeiosAnnounce.BlockAnnouncement> awaitNext() throws InterruptedException;
   }
 
   private final MuxChannel channel;
@@ -52,17 +67,20 @@ public final class LeiosAnnounceServer {
       while (channel.isOpen()) {
         LeiosAnnounce msg = channel.receive(LeiosAnnounce::decode);
         if (msg instanceof LeiosAnnounce.RequestNext rn) {
-          for (LeiosAnnounce.BlockAnnouncement a : source.poll(rn.credit())) {
-            channel.send(a.encode());
-          }
-          if (source.finished()) {
-            channel.send(new LeiosAnnounce.Done().encode());
-            return;
+          for (int served = 0; served < rn.credit(); served++) {
+            Optional<LeiosAnnounce.BlockAnnouncement> next = source.awaitNext();
+            if (next.isEmpty()) {
+              channel.send(new LeiosAnnounce.Done().encode());
+              return; // source finished and drained
+            }
+            channel.send(next.get().encode());
           }
         }
       }
     } catch (MuxException closed) {
       // peer/channel went away — nothing more to serve.
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
     }
   }
 }

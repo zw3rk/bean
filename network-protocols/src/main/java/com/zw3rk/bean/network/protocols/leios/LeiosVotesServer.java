@@ -18,23 +18,37 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
-import java.util.List;
+import java.util.Optional;
 
 /**
  * Producer (responder) side of {@link LeiosVotes}: serve committee votes from a {@link Source} on
  * each credit grant, ending with Done when exhausted.
  *
+ * <p><b>Credit-windowed streaming.</b> On {@code RequestNext(n)} the producer serves up to {@code
+ * n} votes, <em>blocking</em> on {@link Source#awaitNext()} until each one is available (or the
+ * source finishes), then loops back for the next grant. Votes published after a credit grant are
+ * still pushed within the window, so a live follower streams continuously rather than stalling
+ * after the first window (see {@link LeiosVotesClient}).
+ *
  * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosVotes}; loopback-exercised.
  */
 public final class LeiosVotesServer {
 
-  /** Supplies committee votes to diffuse. */
+  /**
+   * Supplies committee votes to diffuse.
+   *
+   * <p><b>Synchronization contract.</b> {@link #awaitNext()} blocks the server thread until the
+   * next vote is available (returns it, removed) or the source is finished and drained (returns
+   * empty), waking promptly when a vote is published or the source is marked finished.
+   */
   public interface Source {
-    /** Up to {@code max} votes to send now (may be empty if none are ready yet). */
-    List<LeiosVote> poll(int max);
-
-    /** Whether no further votes will ever come (ends the stream with Done). */
-    boolean finished();
+    /**
+     * Block until the next vote is available (returns it, removed from the queue) or the source is
+     * finished and drained (returns empty).
+     *
+     * @throws InterruptedException if the waiting thread is interrupted
+     */
+    Optional<LeiosVote> awaitNext() throws InterruptedException;
   }
 
   private final MuxChannel channel;
@@ -51,17 +65,20 @@ public final class LeiosVotesServer {
       while (channel.isOpen()) {
         LeiosVotes msg = channel.receive(LeiosVotes::decode);
         if (msg instanceof LeiosVotes.RequestNext rn) {
-          for (LeiosVote v : source.poll(rn.credit())) {
-            channel.send(new LeiosVotes.Vote(v).encode());
-          }
-          if (source.finished()) {
-            channel.send(new LeiosVotes.Done().encode());
-            return;
+          for (int served = 0; served < rn.credit(); served++) {
+            Optional<LeiosVote> next = source.awaitNext();
+            if (next.isEmpty()) {
+              channel.send(new LeiosVotes.Done().encode());
+              return; // source finished and drained
+            }
+            channel.send(new LeiosVotes.Vote(next.get()).encode());
           }
         }
       }
     } catch (MuxException closed) {
       // channel went away — nothing more to serve.
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
     }
   }
 }

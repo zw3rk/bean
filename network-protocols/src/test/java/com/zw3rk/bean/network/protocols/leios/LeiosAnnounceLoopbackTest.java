@@ -22,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -47,25 +50,9 @@ final class LeiosAnnounceLoopbackTest {
       ebHash[0] = (byte) i;
       announcements.add(new LeiosAnnounce.BlockAnnouncement(100 + i, ebHash, 1000 + i));
     }
-    // Source: hand out the whole batch once, then report finished.
-    LeiosAnnounceServer.Source source =
-        new LeiosAnnounceServer.Source() {
-          private boolean drained = false;
-
-          @Override
-          public List<LeiosAnnounce.BlockAnnouncement> poll(int max) {
-            if (drained) {
-              return List.of();
-            }
-            drained = true;
-            return List.copyOf(announcements);
-          }
-
-          @Override
-          public boolean finished() {
-            return drained;
-          }
-        };
+    // Source: hand out the whole batch once (blocking awaitNext), then end the stream.
+    Deque<LeiosAnnounce.BlockAnnouncement> queue = new ArrayDeque<>(announcements);
+    LeiosAnnounceServer.Source source = () -> Optional.ofNullable(queue.pollFirst());
 
     List<LeiosAnnounce.BlockAnnouncement> received = new CopyOnWriteArrayList<>();
     CountDownLatch done = new CountDownLatch(n);

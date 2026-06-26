@@ -18,23 +18,42 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
-import java.util.List;
+import java.util.Optional;
 
 /**
  * Producer (responder) side of {@link LeiosBlockNotify}: serve availability offers from a {@link
  * Source} on each credit grant, ending with Done when exhausted.
  *
+ * <p><b>Credit-windowed streaming.</b> On {@code RequestNext(n)} the producer serves up to {@code
+ * n} offers, <em>blocking</em> on {@link Source#awaitNext()} until each one is available (or the
+ * source finishes). This is what makes a live follower stream continuously: offers published
+ * <em>after</em> a credit grant are still pushed within the same window, and once the window is
+ * exhausted the producer loops back for the next {@code RequestNext} (the consumer re-grants in
+ * lockstep — see {@link LeiosBlockNotifyClient}). If the source finishes (and is drained), the
+ * stream ends with {@code Done}.
+ *
  * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosBlockNotify}; loopback-exercised.
  */
 public final class LeiosBlockNotifyServer {
 
-  /** Supplies EB-body / EB-txs availability offers to diffuse. */
+  /**
+   * Supplies EB-body / EB-txs availability offers to diffuse.
+   *
+   * <p><b>Synchronization contract.</b> {@link #awaitNext()} <em>blocks</em> the calling (server)
+   * thread until at least one offer is available — which it then removes and returns — or the
+   * source is finished and fully drained, in which case it returns {@link Optional#empty()}. It
+   * must wake promptly when a new offer is published or the source is marked finished.
+   * Implementations are responsible for their own thread safety (the producer publishes from forge
+   * threads while the server thread awaits).
+   */
   public interface Source {
-    /** Up to {@code max} offers to send now (may be empty if none are ready yet). */
-    List<LeiosBlockNotify> poll(int max);
-
-    /** Whether no further offers will ever come (ends the stream with Done). */
-    boolean finished();
+    /**
+     * Block until the next offer is available (returns it, removed from the queue) or the source is
+     * finished and drained (returns empty).
+     *
+     * @throws InterruptedException if the waiting thread is interrupted
+     */
+    Optional<LeiosBlockNotify> awaitNext() throws InterruptedException;
   }
 
   private final MuxChannel channel;
@@ -51,17 +70,22 @@ public final class LeiosBlockNotifyServer {
       while (channel.isOpen()) {
         LeiosBlockNotify msg = channel.receive(LeiosBlockNotify::decode);
         if (msg instanceof LeiosBlockNotify.RequestNext rn) {
-          for (LeiosBlockNotify offer : source.poll(rn.credit())) {
-            channel.send(offer.encode());
+          // Serve up to `credit` offers this window, blocking-awaiting each one.
+          for (int served = 0; served < rn.credit(); served++) {
+            Optional<LeiosBlockNotify> next = source.awaitNext();
+            if (next.isEmpty()) {
+              channel.send(new LeiosBlockNotify.Done().encode());
+              return; // source finished and drained
+            }
+            channel.send(next.get().encode());
           }
-          if (source.finished()) {
-            channel.send(new LeiosBlockNotify.Done().encode());
-            return;
-          }
+          // Window exhausted without finishing: loop back for the next RequestNext.
         }
       }
     } catch (MuxException closed) {
       // channel went away — nothing more to serve.
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
     }
   }
 }

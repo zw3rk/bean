@@ -24,6 +24,11 @@ import java.util.function.Consumer;
  * Consumer (initiator) side of {@link LeiosVotes}: grant credit, then drain committee votes into a
  * sink (which feeds the {@code EbCertifier}) until the stream ends.
  *
+ * <p><b>Credit-windowed streaming.</b> The consumer grants {@code credit} votes, consumes them, and
+ * re-grants another window once the current one is exhausted — staying in lockstep with the
+ * (blocking) producer so a live follower keeps receiving votes indefinitely. {@code Done} ends the
+ * stream.
+ *
  * <p>PIN-AT-BUILD: wire + credit semantics per {@link LeiosVotes}; loopback-exercised, not against
  * a live peer.
  */
@@ -43,6 +48,7 @@ public final class LeiosVotesClient {
   /** Request votes and deliver each to {@code sink} until the producer sends Done. */
   public void run(Consumer<LeiosVote> sink) {
     channel.send(new LeiosVotes.RequestNext(credit).encode());
+    int remaining = credit; // votes left in the current window before re-granting
     while (channel.isOpen()) {
       LeiosVotes msg = channel.receive(LeiosVotes::decode);
       switch (msg) {
@@ -52,6 +58,11 @@ public final class LeiosVotesClient {
         }
         case LeiosVotes.RequestNext ignored ->
             throw new ProtocolException("consumer received a RequestNext on LeiosVotes");
+      }
+      // A vote was consumed; replenish credit at the window boundary to keep streaming.
+      if (--remaining == 0) {
+        channel.send(new LeiosVotes.RequestNext(credit).encode());
+        remaining = credit;
       }
     }
   }
