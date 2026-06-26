@@ -214,9 +214,25 @@ public final class V2CtxRcaMain {
       throws IOException {
     Transaction tx = bt.tx();
     WitnessSet ws = bt.witnessSet();
+    // The block's protocol major selects the PV-conditional ScriptContext translation — notably the
+    // Conway bootstrap-phase (PV9) deposit drop on a deposit-carrying stake (de)registration's V3
+    // TxCert Maybe Lovelace (cardano-ledger transTxCert; ScriptContextBuilder#txCertV3). Without it
+    // a PV9 CERT validator sees Just where the node sees Nothing and errors.
+    int protocolMajor =
+        com.zw3rk.bean.consensus.PraosHeader.decode(block.header()).protocolMajor();
+    // Diagnostic override: the block HEADER's protocol_version is the producer's advertised
+    // version,
+    // which can run ahead of the ENACTED ledger pvMajor that the node's transTxCert actually uses
+    // (e.g. preprod's Conway bootstrap window — producers advertised 10 while the enacted pv was
+    // still 9). -Dcardano.bean.rca.pvOverride lets the RCA pin the ledger pv to reproduce the node.
+    String pvOverride = System.getProperty("cardano.bean.rca.pvOverride");
+    if (pvOverride != null) {
+      protocolMajor = Integer.parseInt(pvOverride.trim());
+    }
     StringBuilder sb = new StringBuilder();
     sb.append("txid=").append(HEX.formatHex(tx.txId())).append('\n');
     sb.append("is_valid=").append(bt.valid()).append('\n');
+    sb.append("protocolMajor=").append(protocolMajor).append('\n');
     sb.append("v1Scripts=")
         .append(ws.plutusV1Scripts().size())
         .append(" v2Scripts=")
@@ -331,7 +347,7 @@ public final class V2CtxRcaMain {
         // No SlotTime in this harness — the validity interval emits raw slots; the MINT/CERT
         // shape we are diffing does not depend on it, and ctxdump can be matched on the structural
         // fields. (If a time-locked field matters we re-run with SlotTime.)
-        byte[] ctx = ScriptContextBuilder.buildContext(lang, r, tx, ws, utxo, null);
+        byte[] ctx = ScriptContextBuilder.buildContext(lang, r, tx, ws, utxo, null, protocolMajor);
         sb.append("  scriptContext=").append(HEX.formatHex(ctx)).append('\n');
         sb.append("  redeemerData=")
             .append(r.redeemerCbor() == null ? "" : HEX.formatHex(r.redeemerCbor()))
@@ -347,7 +363,7 @@ public final class V2CtxRcaMain {
         sb.append("  PRODUCTION EVAL: ")
             .append(
                 com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalRedeemerProduction(
-                    lang, r, tx, ws, utxo))
+                    lang, r, tx, ws, utxo, protocolMajor))
             .append('\n');
       } catch (RuntimeException e) {
         sb.append("  BUILD THREW: ").append(e).append('\n');

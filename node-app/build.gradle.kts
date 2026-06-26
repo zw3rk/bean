@@ -278,6 +278,12 @@ tasks.register<JavaExec>("v2CtxRca") {
     if (project.hasProperty("cekTrace")) {
         systemProperty("cardano.bean.cek.trace", project.property("cekTrace").toString())
     }
+    // Pin the ledger protocol major for the PV-conditional ScriptContext translation (the Conway
+    // bootstrap-phase deposit drop) when the header's advertised version runs ahead of the enacted
+    // pv. Diagnostic only — the soak/live path uses the real per-block / enacted version.
+    if (project.hasProperty("pvOverride")) {
+        systemProperty("cardano.bean.rca.pvOverride", project.property("pvOverride").toString())
+    }
     if (project.hasProperty("v2Args")) {
         args((project.property("v2Args") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }

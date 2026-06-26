@@ -394,7 +394,8 @@ ordered script-before-key; the golden orders key-first for V1/V2 — `sortedWith
   (`Finite 1684445839004000`). Needs the slot→POSIX conversion (era slot-length + system-start).
 - **txCerts (V3)** — a `RegStaking` deposit is `Just <deposit>` in bean but `Nothing` in the golden:
   the **PV9 bootstrap** phase omitted the deposit; bean emits it (correct for PV10+ mainnet). A
-  protocol-version artifact of the (older) golden, not a bean bug.
+  protocol-version artifact of the (older) golden, not a bean bug. **[SUPERSEDED — now PV-conditional;
+  see "V3 txCerts deposit — PV9 bootstrap drop" at the end of this doc.]**
 - **V3 wdrl multi-withdrawal** — for txs with many withdrawals the golden's `Map Credential` ordering
   is neither pure key-first, script-first, nor hash-order; an unresolved ledger ordering subtlety
   (single-withdrawal V3 + all V1/V2 are byte-exact).
@@ -418,7 +419,10 @@ so the `Maybe ScriptHash` field surfaces native reference scripts too. This is a
   (`ScriptDataBuilder#validityInterval`). The one genuine deferred correctness item.
 - `V3.txCerts` — a tag-7 `reg_cert` deposit: bean `Just deposit` (current ledger master / PV10+),
   golden `Nothing` (Conway-bootstrap translation). bean's cert decode is tag-based and correct
-  (tag-0→`Nothing`, tag-7→`Just`). **Not a bean bug** — a golden-generation artifact.
+  (tag-0→`Nothing`, tag-7→`Just`). **Not a bean bug** — a golden-generation artifact. **[SUPERSEDED —
+  the deposit `Maybe` is now PV-conditional (`Nothing` at protocolMajor==9); see the "V3 txCerts
+  deposit — PV9 bootstrap drop" section at the end of this doc. The golden is PV9 and this comparison
+  builds at the default post-bootstrap PV, so the residual persists for the golden test only.]**
 - `V3.wdrl` (multi-entry order) — the golden's order is **interleaved** script/key runs, impossible
   for a `Data.Map RewardAccount` (which always iterates fully ordered). bean follows current ledger
   master (`unsafeFromList . map . Map.toList` → ledger `Credential` Ord = script-first, hash-asc
@@ -607,3 +611,51 @@ the structural golden with the plutus-Data** and never tested the V1/V2 wrapping
 silently matched. V1/V2 now use `record(B)` (bean `Constr 0 [B]` / golden cborg `[0,B]`). Regression
 `Regression_phase2_v1v2_txid_wrapping`. Still-open separate live-PV11 classes (NOT this fix): V2/V3
 `Encountered error term` and phase-1 `ExtraneousScriptWitnessesUTXOW`.
+
+## V3 txCerts deposit — PV9 bootstrap drop (FIXED, PV-conditional)
+
+The earlier "V3.txCerts deposit `Just` vs golden `Nothing` — golden-generation artifact, not a bean
+bug" classification (above, §residuals) was **wrong, and is now superseded**: it is a real,
+**protocol-version-conditional** translation. cardano-ledger Conway `transTxCert`
+(`IntersectMBO/cardano-ledger@master` `Conway/TxInfo.hs`, fetched 2026-06-26) emits the deposit/refund
+`Maybe Lovelace` of a **deposit-carrying** stake registration (`RegDepositTxCert`, on-chain tag 7) and
+deregistration (`UnRegDepositTxCert`, tag 8) as **`Nothing` during the Conway bootstrap phase**
+(`hardforkConwayBootstrapPhase pv = pvMajor pv == 9`, a deliberately-preserved PV9 bug — cardano-ledger
+issue #4863, "can never be removed for Conway"), and `Just deposit` only at PV10+:
+
+```haskell
+RegDepositTxCert _ deposit -> ... | hardforkConwayBootstrapPhase pv = Nothing | otherwise = Just deposit
+UnRegDepositTxCert _ refund -> ... | hardforkConwayBootstrapPhase pv = Nothing | otherwise = Just refund
+```
+
+The bare Shelley `RegTxCert`/`UnRegTxCert` (tags 0/1) are `Nothing` at every version; `RegDepositDelegTxCert`
+(tags 11/12/13) carries an **unconditional bare `Lovelace`** (not a `Maybe`) — neither is touched.
+
+bean emitted `Just deposit` at all PVs (`ScriptContextBuilder.txCertV3` via `maybeLovelace`). At PV9 a V3
+CERT validator that inspects the cert's deposit `Maybe` saw `Just` where the node saw `Nothing` — a
+different `TxInfo` cert — and `error`ed ("Encountered error term"), false-rejecting a `is_valid=true` tx.
+
+**Fix.** Thread the per-block protocol major down `apply`/`buildContext` → `txInfoV3`/`scriptInfoV3`/
+`scriptPurposeV3` → `certsV3`/`certAt` → `txCertV3`, and emit the deposit `Maybe` via `maybeDeposit(coin,
+bootstrap)` = `Just` only when present **and** `protocolMajor != 9`. `Phase2Validator.evaluateScripts`
+already carries `protocolMajor`; it now flows into `apply`. Non-deposit cert translations are unchanged.
+Regression `Regression_v3_pv9_deposit_cert` (RED on always-`Just`, GREEN with the bootstrap branch).
+
+**Proven on the real tx** `d4fb0cf2600c2beb8569d5d127beef02f315dcf14d9f32a9343e9f9a8b8dd2b4` (preprod,
+ImmutableDB chunk 3291; the darwin-1 soak's `SAFE-DIRECTION … redeemer 0 (V3 CERT): Encountered error
+term`). Its single cert is a deposit-carrying `RegStaking` (deposit 2_000_000). Via the `v2CtxRca`
+harness (which now reads the block PV from the header + a `-PpvOverride` diagnostic pin):
+- PV10 ctx (deposit `Just 2000000`, CBOR `…d879811a001e8480…`) → `evalV3` **ERROR — Encountered error term**.
+- PV9 ctx (deposit `Nothing`, CBOR `…d87a80…`) → `evalV3` **SUCCESS, budget cpu=10428716 mem=35268** —
+  byte-exact with the redeemer's declared `exUnits=(mem=35268,steps=10428716)`.
+
+**Enacted-vs-advertised PV caveat (separate soak-harness gap, NOT a ScriptContextBuilder bug).** This
+block's *header* advertises `protocol_version major = 10`, but the node accepted it, so the **enacted**
+ledger pv `transTxCert` used was still **9** (preprod's Conway bootstrap window — producers advertise the
+version they've upgraded to before it is consensus-enacted). `Phase2GenesisSoak` currently sources the PV
+from the **block header** (it has no HardForkCombinator enactment; correct for the cost-model *variant*
+B/D selection, whose boundary coincides). For the bootstrap-only deposit drop the relevant pv is the
+**enacted** one — so to clear *this* block in the from-genesis soak, the soak must feed the enacted pv (9)
+during the bootstrap window rather than the header's advertised 10. That is a soak-PV-source change
+(enacted-pv tracking), tracked separately; the `ScriptContextBuilder` translation itself is now correct
+and byte-exact for whatever pv it is given.
