@@ -81,6 +81,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   malformed/unsupported counts, and the decision whether the symmetric-only gate is acceptable before
   registration/backfill. A 2026-06-27 interactive run was stopped before producing counts, so this
   evidence remains missing.
+- [x] Make the Sundae pool-audit command archive-ready before rerunning it on Box B:
+  `SundaeSwapV3PoolAuditMain` accepts `--out=<file>`, writes the same JSON line it prints, preserves
+  the artifact even when `--fail-on-asymmetric-fees` trips, rejects unknown valued arguments, and has
+  an off-heap CLI regression test.
 - [x] Write a safe SundaeSwap V3 backfill/load runbook before touching production ClickHouse:
   export with `--experimental-sundae-v3-context-trades` to files, filter only
   `dex=="SUNDAESWAP_V3"` rows, load a staging table, anti-join into canonical rows, and reject any
@@ -837,6 +841,19 @@ scripts/sundae-v3-backfill-load.sh \
 After promotion, capture the operational evidence row required above: pre/post Minswap swap counts,
 Sundae staged/promoted counts, duplicate-swap verification, public `/v1/dex/trades` populated
 `order_ref` sample, `/v1/dex/coverage`, Worker version, and DEX pair-label evidence.
+
+Archive the Box B pool-audit gate before promotion. Use `--out` so failed asymmetric-fee gates still
+leave a durable JSON artifact for `lode/reports/`:
+
+```sh
+RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
+nix develop -c gradle :bean-index:sundaeV3PoolAudit \
+  -PsundaeV3PoolAuditArgs="--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out=lode/reports/sundae-v3-pool-audit-${RUN_ID}.json --fail-on-asymmetric-fees"
+```
+
+If the command exits non-zero because `asymmetric_fees > 0`, keep the JSON artifact and leave
+Sundae public registration/backfill blocked until the directional-fee schema decision is closed or
+the exclusion is explicitly accepted.
 
 ## CIP-26 production export runbook
 

@@ -17,22 +17,33 @@
 package com.zw3rk.bean.index.dex;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.dex.SundaeSwapV3.PoolDecodeStatus;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** SundaeSwap V3 registration-gate audit over unspent pool-policy UTxOs. */
 final class SundaeSwapV3PoolAuditTest {
@@ -121,6 +132,82 @@ final class SundaeSwapV3PoolAuditTest {
             .status());
   }
 
+  @Test
+  void cliScansOffHeapIndexAndWritesAuditArtifact(@TempDir Path dir) throws Exception {
+    Path indexDir = dir.resolve("index");
+    writeAuditFixtureIndex(indexDir);
+    Path out = dir.resolve("reports").resolve("sundae-v3-pool-audit.json");
+
+    String stdout =
+        captureOut(
+            () ->
+                SundaeSwapV3PoolAuditMain.main(
+                    new String[] {"--off-heap-index=" + indexDir, "--out=" + out}));
+
+    String artifact = Files.readString(out, StandardCharsets.UTF_8);
+    assertEquals(stdout, artifact, "the archive file is the exact emitted JSON line");
+    assertTrue(artifact.contains("\"pool_candidates\":2"), artifact);
+    assertTrue(artifact.contains("\"decoded\":1"), artifact);
+    assertTrue(artifact.contains("\"asymmetric_fees\":1"), artifact);
+  }
+
+  @Test
+  void cliWritesAuditArtifactBeforeFailingAsymmetricGate(@TempDir Path dir) throws Exception {
+    Path indexDir = dir.resolve("index");
+    writeAuditFixtureIndex(indexDir);
+    Path out = dir.resolve("audit").resolve("failed-gate.json");
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                SundaeSwapV3PoolAuditMain.main(
+                    new String[] {
+                      "--off-heap-index=" + indexDir,
+                      "--out=" + out,
+                      "--fail-on-asymmetric-fees"
+                    }));
+
+    assertTrue(ex.getMessage().contains("asymmetric-fee pool candidates"), ex.getMessage());
+    String artifact = Files.readString(out, StandardCharsets.UTF_8);
+    assertTrue(artifact.contains("\"asymmetric_fees\":1"), artifact);
+  }
+
+  @Test
+  void cliRejectsUnknownValuedArguments() {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SundaeSwapV3PoolAuditMain.main(new String[] {"--unknown=value"}));
+
+    assertTrue(ex.getMessage().contains("unknown argument"), ex.getMessage());
+  }
+
+  private static void writeAuditFixtureIndex(Path indexDir) throws Exception {
+    try (OffHeapIndex index = new OffHeapIndex(indexDir, 4096, 10)) {
+      Transaction.Output decoded =
+          poolOutput(datum(30, 30), scriptAddress(SundaeSwapV3.POOL_POLICY));
+      Transaction.Output asymmetric =
+          poolOutput(datum(30, 31), scriptAddress(SundaeSwapV3.POOL_POLICY));
+      index.apply(
+          new IngestBlock(
+              point(100),
+              1,
+              List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(decoded, asymmetric))))));
+      index.compact();
+    }
+  }
+
+  private static Transaction.Output poolOutput(byte[] datum, byte[] address) {
+    return new Transaction.Output(
+        address,
+        new Transaction.Value(738_123_299L, poolValue()),
+        0,
+        0,
+        null,
+        new Transaction.Output.OutputDatum(null, datum));
+  }
+
   private static Match poolMatch(int n, byte[] datum, byte[] address) {
     Match.DatumRef datumRef =
         datum == null ? Match.DatumRef.NONE : Match.DatumRef.ofInline(new byte[32], datum);
@@ -206,5 +293,24 @@ final class SundaeSwapV3PoolAuditTest {
     byte[] tx = new byte[32];
     Arrays.fill(tx, (byte) n);
     return tx;
+  }
+
+  private static String captureOut(ThrowingRunnable action) throws Exception {
+    PrintStream previous = System.out;
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (PrintStream capture = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+      System.setOut(capture);
+      try {
+        action.run();
+      } finally {
+        System.setOut(previous);
+      }
+    }
+    return bytes.toString(StandardCharsets.UTF_8);
+  }
+
+  @FunctionalInterface
+  private interface ThrowingRunnable {
+    void run() throws Exception;
   }
 }

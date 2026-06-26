@@ -17,6 +17,8 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.OffHeapIndex;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -29,13 +31,22 @@ public final class SundaeSwapV3PoolAuditMain {
   public static void main(String[] args) throws Exception {
     Map<String, String> opts = parse(args);
     Path indexDir = optionalPath(opts.get("--off-heap-index"));
+    Path out = optionalPath(opts.get("--out"));
     if (indexDir == null) {
       throw new IllegalArgumentException(
-          "usage: --off-heap-index=<dir> [--fail-on-asymmetric-fees]");
+          "usage: --off-heap-index=<dir> [--out=<file>] [--fail-on-asymmetric-fees]");
     }
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       SundaeSwapV3PoolAudit.Summary summary = SundaeSwapV3PoolAudit.scan(index);
-      System.out.println(summary.toJson());
+      String json = summary.toJson();
+      System.out.println(json);
+      if (out != null) {
+        Path parent = out.toAbsolutePath().getParent();
+        if (parent != null) {
+          Files.createDirectories(parent);
+        }
+        Files.writeString(out, json + System.lineSeparator(), StandardCharsets.UTF_8);
+      }
       if (opts.containsKey("--fail-on-asymmetric-fees") && summary.asymmetricFees() > 0) {
         throw new IllegalStateException(
             SundaeSwapV3PoolAudit.failureAdvice(summary).orElse("asymmetric-fee pools found"));
@@ -46,7 +57,8 @@ public final class SundaeSwapV3PoolAuditMain {
   private static Map<String, String> parse(String[] args) {
     Map<String, String> out = new LinkedHashMap<>();
     for (String arg : args) {
-      if (arg.startsWith("--") && arg.contains("=")) {
+      if ((arg.startsWith("--off-heap-index=") || arg.startsWith("--out="))
+          && arg.contains("=")) {
         int eq = arg.indexOf('=');
         out.put(arg.substring(0, eq), arg.substring(eq + 1));
       } else if ("--fail-on-asymmetric-fees".equals(arg)) {
