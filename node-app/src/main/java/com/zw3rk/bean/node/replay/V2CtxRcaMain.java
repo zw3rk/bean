@@ -283,6 +283,17 @@ public final class V2CtxRcaMain {
         sb.append("  scriptContext=").append(HEX.formatHex(ctx)).append('\n');
         sb.append("  redeemerData=")
             .append(r.redeemerCbor() == null ? "" : HEX.formatHex(r.redeemerCbor())).append('\n');
+        // RCA (work/ecdsa-rca): also drive the FULL production application — the exact 3-arg
+        // (datum, redeemer, ctx) shape Phase2Validator uses for a V1/V2 SPEND (the evalV2 harness
+        // mode only applies 2 args, so it never reaches a spending validator's body, masking the
+        // VERIFY_ECDSA failure). This is the faithful repro: peel the script, apply via
+        // ScriptContextBuilder.apply, evaluate under bean's CEK. The ECDSA-input capture
+        // (-Dcardano.bean.ecdsa.rca=true) fires here on the bytes the builtin actually receives.
+        sb.append("  PRODUCTION EVAL: ")
+            .append(
+                com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge
+                    .evalRedeemerProduction(lang, r, tx, ws, utxo))
+            .append('\n');
       } catch (RuntimeException e) {
         sb.append("  BUILD THREW: ").append(e).append('\n');
       }

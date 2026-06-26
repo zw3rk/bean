@@ -41,6 +41,36 @@ public final class ScriptDataBuilderBridge {
   }
 
   /**
+   * RCA (work/ecdsa-rca, diagnostic): drive the FULL production phase-2 application for a single
+   * redeemer — resolve the validator the way {@link Phase2Validator} does (witness OR reference
+   * script), peel + flat-decode it, apply via {@link ScriptContextBuilder#apply} (the correct
+   * calling convention: V1/V2 SPEND = 3 args {@code (datum, redeemer, ctx)}, mint/cert/reward = 2,
+   * V3 = 1), and evaluate under bean's CEK. Unlike {@link #evalV2TwoArg}, which applies only 2 args
+   * and so never reaches a spending validator's body, this reaches the real validator body — the
+   * faithful repro for the VERIFY_ECDSA RCA. Returns a one-line verdict.
+   */
+  public static String evalRedeemerProduction(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      java.util.Map<Transaction.Input, UtxoEntry> utxo) {
+    WitnessSet.PlutusScript scr =
+        Phase2Validator.resolveScriptForRedeemer(redeemer, tx, ws, utxo);
+    if (scr == null) {
+      return "ERROR — no resolvable script for redeemer";
+    }
+    try {
+      UplcAst.Program prog = UplcFlatDecoder.decode(Phase2Validator.peelToFlat(scr.cbor()));
+      UplcAst.Term applied = ScriptContextBuilder.apply(prog, lang, redeemer, tx, ws, utxo, null);
+      CekMachine.EvalResult r = CekMachine.evaluateWithBudget(applied);
+      return "SUCCESS cpu=" + r.budget().cpu() + " mem=" + r.budget().memory();
+    } catch (RuntimeException e) {
+      return "ERROR — " + e.getMessage();
+    }
+  }
+
+  /**
    * Apply a V2 minting/cert script under the 2-arg convention {@code (program redeemerData ctx)}
    * and run it under bean's CEK (default variant-E cost model). Returns a one-line success/error
    * verdict — the cross-eval that proves the ScriptContext, not the CEK/flat-decoder, is the cause.

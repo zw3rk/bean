@@ -278,6 +278,10 @@ tasks.register<JavaExec>("v2CtxRca") {
     if (project.hasProperty("cekTrace")) {
         systemProperty("cardano.bean.cek.trace", project.property("cekTrace").toString())
     }
+    // RCA: forward the ECDSA-builtin input-capture flag (work/ecdsa-rca, diagnostic-only).
+    if (project.hasProperty("ecdsaRca")) {
+        systemProperty("cardano.bean.ecdsa.rca", project.property("ecdsaRca").toString())
+    }
     if (project.hasProperty("v2Args")) {
         args((project.property("v2Args") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }

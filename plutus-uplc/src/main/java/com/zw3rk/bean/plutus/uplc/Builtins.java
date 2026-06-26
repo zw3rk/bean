@@ -970,6 +970,17 @@ public final class Builtins {
     byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
     byte[] message = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
+    // RCA instrumentation (work/ecdsa-rca, diagnostic-only, gated): log the exact
+    // (pubKey, message, signature) bytes handed to the builtin so they can be
+    // independently re-verified against a reference libsecp256k1. Never on by default.
+    if (Boolean.getBoolean("cardano.bean.ecdsa.rca")) {
+      HexFormat hx = HexFormat.of();
+      System.err.printf(
+          "[ecdsa-rca] pubKey(%d)=%s message(%d)=%s signature(%d)=%s%n",
+          publicKey.length, hx.formatHex(publicKey),
+          message.length, hx.formatHex(message),
+          signature.length, hx.formatHex(signature));
+    }
     if (message.length != 32)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: message must be 32 bytes");
     if (signature.length != 64)

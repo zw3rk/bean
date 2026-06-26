@@ -389,6 +389,25 @@ public final class Phase2Validator {
   }
 
   /**
+   * RCA hook (work/ecdsa-rca, diagnostic): expose the production script-resolution for a single
+   * redeemer so the single-tx RCA harness can drive the exact validator {@link #findScript} would
+   * pick (witness OR reference script), with no behavioural change to production. Collects the
+   * witness-set Plutus scripts exactly as {@link #validate} does, then delegates to {@link
+   * #findScript}.
+   */
+  public static WitnessSet.PlutusScript resolveScriptForRedeemer(
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    List<WitnessSet.PlutusScript> allScripts = new ArrayList<>();
+    allScripts.addAll(witnessSet.plutusV1Scripts());
+    allScripts.addAll(witnessSet.plutusV2Scripts());
+    allScripts.addAll(witnessSet.plutusV3Scripts());
+    return findScript(redeemer, tx, allScripts, utxo);
+  }
+
+  /**
    * Find the Plutus script for a redeemer based on its tag and index, matching by credential hash
    * (Blake2b-224(languageTag || scriptCbor)).
    */
