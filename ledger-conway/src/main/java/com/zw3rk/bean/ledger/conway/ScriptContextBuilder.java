@@ -206,11 +206,11 @@ public final class ScriptContextBuilder {
     return switch (lang) {
       case V1 ->
           scriptContextV1V2(
-              txInfoV1(tx, ws, utxo, sortedInputs, slotTime),
+              txInfoV1(tx, ws, utxo, sortedInputs, slotTime, protocolMajor),
               purposeV1V2(redeemer, sortedInputs, tx));
       case V2 ->
           scriptContextV1V2(
-              txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime),
+              txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
               purposeV1V2(redeemer, sortedInputs, tx));
       case V3 ->
           scriptContextV3(
@@ -750,7 +750,8 @@ public final class ScriptContextBuilder {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       List<Transaction.Input> sortedInputs,
-      SlotTime slotTime) {
+      SlotTime slotTime,
+      int protocolMajor) {
     return constr(
         0,
         List.of(
@@ -760,7 +761,7 @@ public final class ScriptContextBuilder {
             mintValueV1V2(tx.mint()),
             list(dcertsV1V2(tx)), // dcert: [DCert] (legacy V1/V2 translation, B4)
             list(withdrawalsV1(tx)), // wdrl: [(StakingCredential, Integer)]
-            validityInterval(tx.validityInterval(), slotTime),
+            validityInterval(tx.validityInterval(), slotTime, protocolMajor),
             list(signatories(tx)),
             list(datumAssocList(ws)), // data assoc list
             constr(0, List.of(b(tx.txId()))))); // id: V1 TxId = Constr 0 [B]
@@ -772,7 +773,8 @@ public final class ScriptContextBuilder {
       Map<Transaction.Input, UtxoEntry> utxo,
       List<Transaction.Input> sortedInputs,
       List<Transaction.Input> sortedRefInputs,
-      SlotTime slotTime) {
+      SlotTime slotTime,
+      int protocolMajor) {
     return constr(
         0,
         List.of(
@@ -783,7 +785,7 @@ public final class ScriptContextBuilder {
             mintValueV1V2(tx.mint()),
             list(dcertsV1V2(tx)), // dcert: [DCert] (legacy V1/V2 translation, B4)
             map(withdrawalsV2(tx)), // wdrl: Map StakingCredential Integer
-            validityInterval(tx.validityInterval(), slotTime),
+            validityInterval(tx.validityInterval(), slotTime, protocolMajor),
             list(signatories(tx)),
             map(redeemersV2(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
             map(datumMap(ws)), // data Map
@@ -808,7 +810,7 @@ public final class ScriptContextBuilder {
             mintValueV3(tx.mint()), // no ada entry
             list(certsV3(tx, protocolMajor)), // txCerts: [TxCert]
             map(withdrawalsV3(tx)), // wdrl: Map Credential Lovelace
-            validityInterval(tx.validityInterval(), slotTime),
+            validityInterval(tx.validityInterval(), slotTime, protocolMajor),
             list(signatories(tx)),
             map(
                 redeemersV3(

@@ -177,11 +177,31 @@ public final class ScriptDataBuilder {
   // ---- Validity interval ---------------------------------------------------
 
   /**
-   * Encode a {@code POSIXTimeRange} from a {@link Transaction.ValidityInterval}. The ledger builds:
-   * empty ⇒ {@code (NegInf, incl)..(PosInf, incl)}; lower {@code t} ⇒ {@code Finite t} inclusive;
-   * upper {@code t} (Conway) ⇒ {@code Finite t} <b>exclusive</b>. Interval = Constr 0 [lower,
-   * upper]; each bound = Constr 0 [Extended, Closure(Bool)]; Extended: NegInf=0, Finite=1[a],
-   * PosInf=2.
+   * Encode a {@code POSIXTimeRange} from a {@link Transaction.ValidityInterval}, exactly mirroring
+   * cardano-ledger's {@code transVITime} (Cardano.Ledger.Alonzo.TxInfo — reused verbatim by
+   * Conway). The ledger builds, by interval shape:
+   *
+   * <ul>
+   *   <li>empty ({@code SNothing SNothing}) ⇒ {@code always} = {@code (NegInf, incl)..(PosInf,
+   *       incl)};
+   *   <li>lower-only ({@code SJust i, SNothing}) ⇒ {@code from t} = {@code (Finite t,
+   *       incl)..(PosInf, incl)};
+   *   <li>upper-only ({@code SNothing, SJust i}) ⇒ closure of the upper bound is
+   *       <b>protocol-version dependent</b>: {@code Finite t} <b>exclusive</b> when {@code
+   *       translateUpperBoundFor PlutusScripts pv} (i.e. {@code pvMajor > 8} — Conway/PV9+), else
+   *       {@code Finite t} <b>inclusive</b> ({@code PV1.to t}) for Alonzo/Babbage (PV≤8). bean
+   *       previously emitted the exclusive Conway form unconditionally, so a pre-Conway {@code
+   *       ttl}-checking validator whose deadline equals the upper endpoint took the failure branch
+   *       — a single safe-direction divergence in the all-era soak
+   *       (Regression_phase2_validrange_upperbound_preconway_inclusive);
+   *   <li>both bounds ({@code SJust i, SJust j}) ⇒ lower inclusive, upper <b>always exclusive</b>
+   *       in <em>every</em> era (the ledger's intentionally-preserved {@code strictUpperBound}
+   *       quirk — its test {@code transVITimeUpperBoundIsClosed} pins that this both-bounds path is
+   *       *not* version-gated).
+   * </ul>
+   *
+   * Interval = Constr 0 [lower, upper]; each bound = Constr 0 [Extended, Closure(Bool)]; Extended:
+   * NegInf=0, Finite=1[a], PosInf=2; Closure Bool: False=Constr 0 (open), True=Constr 1 (closed).
    *
    * <p>phase-2 sees POSIX <em>time</em>; the ledger converts the slot bounds via the era slot
    * schedule ({@code transValidityInterval} → {@code epochInfoSlotToUTCTime}). When a {@link
@@ -189,21 +209,35 @@ public final class ScriptDataBuilder {
    * with {@code null} the raw slot is emitted (legacy — structurally exact, numerically a slot).
    */
   static byte[] validityInterval(Transaction.ValidityInterval vi) {
-    return validityInterval(vi, null);
+    return validityInterval(vi, null, ScriptContextBuilder.DEFAULT_PROTOCOL_MAJOR);
   }
 
   static byte[] validityInterval(Transaction.ValidityInterval vi, SlotTime slotTime) {
+    return validityInterval(vi, slotTime, ScriptContextBuilder.DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  static byte[] validityInterval(
+      Transaction.ValidityInterval vi, SlotTime slotTime, int protocolMajor) {
+    boolean hasLower = vi.start().isPresent();
+    boolean hasUpper = vi.end().isPresent();
     byte[] lower =
-        vi.start().isPresent()
+        hasLower
             ? constr(
                 0,
                 List.of(constr(1, List.of(i(posix(vi.start().getAsLong(), slotTime)))), bool(true)))
             : constr(0, List.of(constr(0, List.of()), bool(true)));
+    // Upper-bound closure: exclusive for Conway+ (pvMajor > 8) OR whenever a lower bound is also
+    // present (the both-bounds path is unconditionally strictUpperBound in every era); inclusive
+    // only for the pre-Conway upper-bound-only case (PV1.to t in Alonzo/Babbage). Mirrors
+    // HardForks.translateUpperBoundForPlutusScripts (pvMajor pv > 8).
+    boolean upperExclusive = hasLower || protocolMajor > 8;
     byte[] upper =
-        vi.end().isPresent()
+        hasUpper
             ? constr(
                 0,
-                List.of(constr(1, List.of(i(posix(vi.end().getAsLong(), slotTime)))), bool(false)))
+                List.of(
+                    constr(1, List.of(i(posix(vi.end().getAsLong(), slotTime)))),
+                    bool(!upperExclusive)))
             : constr(0, List.of(constr(2, List.of()), bool(true)));
     return constr(0, List.of(lower, upper));
   }

@@ -659,3 +659,65 @@ B/D selection, whose boundary coincides). For the bootstrap-only deposit drop th
 during the bootstrap window rather than the header's advertised 10. That is a soak-PV-source change
 (enacted-pv tracking), tracked separately; the `ScriptContextBuilder` translation itself is now correct
 and byte-exact for whatever pv it is given.
+
+## Pre-Conway `validRange` upper bound is INCLUSIVE (`transVITime` PV gate)
+
+The all-era from-genesis soak's **last** remaining safe-direction divergence —
+`SAFE-DIRECTION 97c841af…d6cc02: bean INVALID but is_valid=true — redeemer 0 (V2 SPEND): Encountered
+error term` (a single Babbage tx out of 3.6M script txs; **not** the bignum CHOOSE_DATA bug, **not**
+consByteString) — is a `ScriptContext` field bug in the `txInfoValidRange` **upper-bound closure**.
+
+cardano-ledger's `transVITime` (`Cardano.Ledger.Alonzo.TxInfo`, reused verbatim by Conway's
+`TxInfo.hs`) builds the POSIXTimeRange by interval shape, and the **upper-bound-only** case is
+protocol-version-gated on `HardForks.translateUpperBoundForPlutusScripts pv` (= `pvMajor pv > 8`):
+
+```haskell
+transVITime _ _ _ (ValidityInterval SNothing SNothing) = pure PV1.always           -- (-inf,incl)..(+inf,incl)
+transVITime _ ei s (ValidityInterval (SJust i) SNothing) = PV1.from <$> slotToPOSIXTime …  -- (Finite,incl)..(+inf,incl)
+transVITime pp ei s (ValidityInterval SNothing (SJust i)) = do
+  t <- slotToPOSIXTime ei s i
+  pure $ if HardForks.translateUpperBoundForPlutusScripts (pp ^. ppProtocolVersionL)
+           then PV1.Interval (PV1.LowerBound PV1.NegInf True) (PV1.strictUpperBound t)  -- EXCLUSIVE (PV>=9)
+           else PV1.to t                                                               -- INCLUSIVE (PV<=8)
+transVITime _ ei s (ValidityInterval (SJust i) (SJust j)) =                            -- BOTH bounds:
+  PV1.Interval <$> (PV1.lowerBound <$> …) <*> (PV1.strictUpperBound <$> …)              -- always EXCLUSIVE, every era
+```
+
+So for an `invalidHereafter`-only interval, an **Alonzo/Babbage (PV≤8)** script sees a **closed**
+upper bound and a **Conway (PV≥9)** script an **open** one. The both-bounds path is unconditionally
+`strictUpperBound` in every era — the ledger's intentionally-preserved legacy quirk, pinned by its own
+`transVITimeUpperBoundIsClosed`/`transVITimeUpperBoundIsOpen` tests
+(`eras/alonzo/test-suite/.../TxInfo.hs`).
+
+bean emitted the exclusive (Conway) form **unconditionally** (`ScriptDataBuilder.validityInterval`
+hard-coded `bool(false)` for the upper bound). The straggler's V2 SPEND validator computes
+`to deadline` from a redeemer-carried deadline and compares it for **equality** (`Eq Interval`,
+`fEqInterval0_c`) against `txInfoValidRange`; `to t` has an **inclusive** upper bound, so the equality
+only holds when `validRange`'s upper bound is inclusive too. The tx is Babbage (PV8) with an
+upper-only validity interval (`invalidHereafter` slot 28191799 ⇒ POSIX `1683874999000`, exactly the
+redeemer deadline) — the node emitted inclusive, the equality held, `is_valid=true`. bean emitted
+exclusive, the equality failed, and the validator's wrapper `check` fell through to
+`traceError "PT5"` ⇒ "Encountered error term".
+
+**Fix.** Thread the per-block `protocolMajor` into `validityInterval` (`txInfoV1`/`txInfoV2` gained the
+param; `txInfoV3` already had it) and make the upper-bound closure `inclusive` for the upper-only case
+when `protocolMajor <= 8`; the both-bounds path stays exclusive in every era. The default (non-phase-2)
+`validityInterval`/`buildContext` overloads keep `DEFAULT_PROTOCOL_MAJOR` (11 ⇒ exclusive), so the
+`TranslationGolden` (Conway-generated goldens) and `ScriptContextBuilderTest` behaviour is unchanged.
+Regression `Regression_phase2_validrange_upperbound_preconway_inclusive` (RED on the PV8 upper-only
+case, GREEN after; also pins PV9/11 exclusive + the always-exclusive both-bounds path).
+
+**Proven on the real tx** `97c841af58e7d00afbbb88f3604eed776dc639b1fd12fdb687f07d3524d6cc02` (preprod,
+ImmutableDB chunk 1305, PV8). A controlled A/B over bean's `evalV2spend` against the **SlotTime-wired
+POSIX** ctx the production builder emits (datum `Constr 0 [1]`, the captured redeemer, the `ace7b196…`
+reference-script spend validator):
+- upper bound **inclusive** (closure `Constr 1`, the fix / node PV8 form) → **EVAL SUCCESS, budget
+  cpu=823736344 mem=3483348**.
+- same POSIX ctx, upper bound **exclusive** (closure `Constr 0`, bean's pre-fix form) → **EVAL ERROR —
+  Encountered error term**.
+
+The only differing bit is the upper-bound closure — isolating the closure (not the SlotTime POSIX
+conversion, which is byte-exact: `posixMillis(28191799) = 1683874999000`) as the sole cause. (Harness
+note: `v2CtxRca`'s `PRODUCTION EVAL` line calls `evalRedeemerProduction` with `slotTime=null`, so it
+emits raw slots and is not a faithful repro of the soak's SlotTime-wired eval — drive `evalV2spend`
+against the printed POSIX `scriptContext=` instead, as above.)
