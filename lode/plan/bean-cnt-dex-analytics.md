@@ -168,7 +168,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
   result under [`muesliswap.md`](../research/dex/muesliswap.md). Initial source trail and model gaps
   are recorded; deployed mainnet identifiers and live fixtures still need confirmation.
-- [ ] Split MuesliSwap implementation scope into AMM pools and order-book trades: the order-book path
+- [x] Split MuesliSwap implementation scope into AMM pools and order-book trades: the order-book path
   has no pool reserve series and likely needs tx-level datum/redeemer/payout decoding plus a schema/API
   shape beyond `dex_pool_state` and reserve-delta `dex_swap`.
 - [ ] Capture MuesliSwap golden vectors for pool/order-book states, swaps, non-swap spends, pending
@@ -216,6 +216,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   --api-base=https://sentry-api.kalxas.com` returned `rows=100`, `cip26_rows=80`,
   HOSKY as `label=HOSKY`, `ticker=HOSKY`, `supply=1000000000000001`, `holders=153340`, and the
   reported DEX sample as `pair_label=PAW/CHICOIN`.
+- [x] 2026-06-27 MuesliSwap primary-source scope split:
+  `lode/research/dex/muesliswap.md` now records official V1/V1.1 order-validator addresses and
+  payment credentials, the legacy order-book datum/redeemer semantics, AMM constant-product pool and
+  batch-order datum shapes, and the implementation boundary: AMM pool rows first, legacy order-book
+  trades as a separate schema/API family after fixtures and model work.
 - [x] 2026-06-27 SundaeSwap V3 pool-state decoder:
   `nix develop -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests

@@ -29,24 +29,60 @@ Minswap-shaped pool decoder.
 
 ## Identifiers still to capture
 
-- Payment credentials for order validators V1 and V1.1.
+- Order validator V1 address: `addr1w84psng20ejqcj6a4gljemu9re65waefct7cnahlhmtcwnq63kxyq`
+  with script payment credential
+  `ea184d0a7e640c4b5daa3f2cef851e75477729c2fd89f6ffbed7874c`.
+- Order validator V1.1 address: `addr1wy2mjh76em44qurn5x73nzqrxua7ataasftql0u2h6g88lc3gtgpz`
+  with script payment credential
+  `15b95fdaceeb507073a1bd198803373beeafbd82560fbf8abe9073ff`.
 - Any V2/audited order validator addresses not covered by the older repo.
 - AMM pool, factory, pool NFT, LP/liquidity policies, and batch-order script credentials.
 - Datum-hash versus inline-datum behavior for both order and pool outputs.
 
 ## Datum and model notes
 
-The order validator source models an order with creator, buy currency, buy token, and buy amount;
-actions include cancel and full match. Matching consumes two script inputs, so trades are not
-pool-reserve deltas.
+Pinned source read on 2026-06-27:
+
+- Legacy order-book `Order = { oCreator, oBuyCurrency, oBuyToken, oBuyAmount }`.
+- `OrderAction = CancelOrder | FullMatch`.
+- `OrderDatum = { odOrder }`.
+- `CancelOrder` requires the creator signature.
+- `FullMatch` requires exactly two script inputs at the same validator address and requires the
+  creator to receive the ordered value plus `1_500_000` lovelace.
 
 The AMM repository describes pools built around a constant-product pool datum with coin A/B, total
 liquidity, and swap fee, plus batch-order datums for deposit, withdraw, one-side-deposit, receiver,
 batcher fee, output ADA, pool NFT token name, and script version.
 
+Pinned AMM source read on 2026-06-27:
+
+- `PoolDatum = { pdCoinA, pdCoinB, pdTotalLiquidity, pdSwapFee }`.
+- `PoolRedeemer = ApplyPool { apBatcherAddress, apLicenseIndex } | DirectSwap { dsLicenseIndex }`.
+- `PoolParams = { ppNftSymbol, ppLiquiditySymbol, ppFactoryCoin, ppBatcherLicenseSymbol,
+  ppSwapperLicenseSymbol }`.
+- Batch-order `OrderStep = Deposit | Withdraw | OneSideDeposit`.
+- Batch-order `OrderDatum = { odSender, odReceiver, odReceiverDatumHash, odStep, odBatcherFee,
+  odOutputADA, odPoolNftTokenName, odScriptVersion }`, with `scriptVersion = "MuesliSwap_AMM"`.
+
 Current bean DEX analytics can fit the AMM pool state more naturally than the order-book path. The
 order-book path likely needs tx-level decoding of inputs, datum witnesses, redeemers, and payouts,
 plus a schema/API shape beyond `dex_pool_state` and reserve-delta `dex_swap`.
+
+## Scope decision
+
+Initial implementation scope is **MuesliSwap AMM constant-product pools only**, after deployed pool
+identifiers and live fixtures are captured. That path can plausibly produce `PoolState` rows from the
+pool UTxO value plus `PoolDatum`.
+
+Legacy order-book support is a separate analytics family. It must not be registered as DEX pool
+coverage and should not be forced through reserve-delta swap reconstruction, because `FullMatch`
+consumes paired order UTxOs rather than mutating a standing pool. It needs tx-level order-book trade
+rows or a schema/API extension that records consumed order datums, redeemers, payout outputs, and
+creator/taker semantics.
+
+AMM batch orders are not swaps by themselves. Treat `Deposit`, `Withdraw`, and `OneSideDeposit` as
+non-swap order intents until paired with a pool old/new state or a direct-swap fixture. Fail closed on
+them in the first decoder.
 
 ## Golden vectors needed
 
