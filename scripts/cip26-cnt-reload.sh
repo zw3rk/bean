@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# Recurring production operation: refresh CIP-26 metadata, export CNT-only rows, and staged-swap
+# sentry.cnt_asset in ClickHouse.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/cip26-cnt-reload.sh [options] [-- clickhouse-client args...]
+
+Options:
+  --network=<net>              Network to refresh (default: $NETWORK or mainnet)
+  --registry-mirror=<dir>      CIP-26 mirror root (default: /srv/bean-index/cip26-registry)
+  --registry-repo=<url>        Registry git repo passed to cip26-registry-refresh.sh
+  --registry-ref=<ref>         Registry git ref passed to cip26-registry-refresh.sh
+  --off-heap-index=<dir>       Existing bean off-heap/LSM index (default: /srv/bean-index/fg/<net>-lsm-idx)
+  --out-dir=<dir>              Export directory (default: sentry-cnt-<net>-cip26-<run-id>)
+  --cnt-work-dir=<dir>         Export work directory (default: <out-dir>.work)
+  --run-id=<id>                SQL-safe run id (default: UTC timestamp)
+  --skip-registry-refresh      Reuse existing <registry-mirror>/mappings
+  --export-only                Stop after export artifact validation; do not touch ClickHouse
+  --dry-run                    Print the planned operation and exit
+  -h, --help                   Show this help
+
+Environment:
+  BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
+  EXPECTED_CNT_ROWS            Optional exact cnt_asset.jsonl row count guard.
+  REQUIRE_CIP26_METADATA       Require non-zero ticker/name/decimals rows (default: 1).
+
+Default operator cadence: run weekly after refreshing the registry mirror, and also after any
+urgent token-registry metadata fix that needs public observatory correction.
+EOF
+}
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+NETWORK="${NETWORK:-mainnet}"
+RUN_ID="${RUN_ID:-$(date -u +%Y%m%d_%H%M%S)}"
+REGISTRY_MIRROR="${REGISTRY_MIRROR:-/srv/bean-index/cip26-registry}"
+REGISTRY_REPO="${REGISTRY_REPO:-}"
+REGISTRY_REF="${REGISTRY_REF:-}"
+OFF_HEAP_INDEX="${OFF_HEAP_INDEX:-}"
+OUT_DIR="${OUT_DIR:-}"
+CNT_WORK_DIR="${CNT_WORK_DIR:-}"
+REQUIRE_CIP26_METADATA="${REQUIRE_CIP26_METADATA:-1}"
+EXPECTED_CNT_ROWS="${EXPECTED_CNT_ROWS:-}"
+SKIP_REGISTRY_REFRESH=0
+EXPORT_ONLY=0
+DRY_RUN=0
+CH_ARGS=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --network=*) NETWORK="${1#--network=}" ;;
+    --registry-mirror=*) REGISTRY_MIRROR="${1#--registry-mirror=}" ;;
+    --registry-repo=*) REGISTRY_REPO="${1#--registry-repo=}" ;;
+    --registry-ref=*) REGISTRY_REF="${1#--registry-ref=}" ;;
+    --off-heap-index=*) OFF_HEAP_INDEX="${1#--off-heap-index=}" ;;
+    --out-dir=*) OUT_DIR="${1#--out-dir=}" ;;
+    --cnt-work-dir=*) CNT_WORK_DIR="${1#--cnt-work-dir=}" ;;
+    --run-id=*) RUN_ID="${1#--run-id=}" ;;
+    --skip-registry-refresh) SKIP_REGISTRY_REFRESH=1 ;;
+    --export-only) EXPORT_ONLY=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      CH_ARGS=("$@")
+      break
+      ;;
+    *)
+      usage
+      fail "unknown argument: $1"
+      ;;
+  esac
+  shift
+done
+
+case "$NETWORK" in
+  ""|*[!a-z0-9_-]*) fail "NETWORK must contain only lowercase letters, digits, underscores, or hyphens" ;;
+esac
+case "$RUN_ID" in
+  ""|*[!A-Za-z0-9_]*) fail "run id must contain only letters, digits, and underscores" ;;
+esac
+case "$REQUIRE_CIP26_METADATA" in
+  0|1) ;;
+  *) fail "REQUIRE_CIP26_METADATA must be 0 or 1" ;;
+esac
+
+if [ -z "$OFF_HEAP_INDEX" ]; then
+  OFF_HEAP_INDEX="/srv/bean-index/fg/${NETWORK}-lsm-idx"
+fi
+if [ -z "$OUT_DIR" ]; then
+  OUT_DIR="sentry-cnt-${NETWORK}-cip26-${RUN_ID}"
+fi
+if [ -z "$CNT_WORK_DIR" ]; then
+  CNT_WORK_DIR="${OUT_DIR}.work"
+fi
+CIP26_MAPPINGS_DIR="${REGISTRY_MIRROR}/mappings"
+
+print_plan() {
+  cat <<EOF
+network=$NETWORK
+run_id=$RUN_ID
+registry_mirror=$REGISTRY_MIRROR
+cip26_mappings_dir=$CIP26_MAPPINGS_DIR
+off_heap_index=$OFF_HEAP_INDEX
+out_dir=$OUT_DIR
+cnt_work_dir=$CNT_WORK_DIR
+require_cip26_metadata=$REQUIRE_CIP26_METADATA
+expected_cnt_rows=$EXPECTED_CNT_ROWS
+export_only=$EXPORT_ONLY
+skip_registry_refresh=$SKIP_REGISTRY_REFRESH
+bean_index_bin=${BEAN_INDEX_BIN:-}
+clickhouse_args=${CH_ARGS[*]:-}
+EOF
+}
+
+if [ "$DRY_RUN" = "1" ]; then
+  print_plan
+  exit 0
+fi
+
+if [ "$SKIP_REGISTRY_REFRESH" = "0" ]; then
+  refresh_args=("$REGISTRY_MIRROR")
+  [ -n "$REGISTRY_REPO" ] && refresh_args+=("--repo=$REGISTRY_REPO")
+  [ -n "$REGISTRY_REF" ] && refresh_args+=("--ref=$REGISTRY_REF")
+  "$ROOT/scripts/cip26-registry-refresh.sh" "${refresh_args[@]}"
+fi
+
+[ -d "$CIP26_MAPPINGS_DIR" ] || fail "missing CIP-26 mappings dir: $CIP26_MAPPINGS_DIR"
+[ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
+
+export_args=(
+  "--network=$NETWORK"
+  "--cnt-only"
+  "--off-heap-index=$OFF_HEAP_INDEX"
+  "--cip26-dir=$CIP26_MAPPINGS_DIR"
+  "--cnt-work-dir=$CNT_WORK_DIR"
+  "--out-dir=$OUT_DIR"
+)
+
+if [ -n "${BEAN_INDEX_BIN:-}" ]; then
+  BEAN_MAIN=com.zw3rk.bean.index.CntDexExportMain "$BEAN_INDEX_BIN" "${export_args[@]}"
+else
+  for arg in "${export_args[@]}"; do
+    case "$arg" in
+      *[[:space:]]*)
+        fail "Gradle cntDexExport args cannot contain whitespace; set BEAN_INDEX_BIN for this path: $arg"
+        ;;
+    esac
+  done
+  gradle_arg_string="${export_args[*]}"
+  nix develop -c gradle :bean-index:cntDexExport -PcntDexExportArgs="$gradle_arg_string"
+fi
+
+cnt_file="$OUT_DIR/cnt_asset.jsonl"
+[ -f "$cnt_file" ] || fail "missing final CNT export: $cnt_file"
+
+tmp_left="$(find "$OUT_DIR" -type f -name '*.tmp' -print -quit)"
+[ -z "$tmp_left" ] || fail "partial tmp export left behind: $tmp_left"
+for dex_file in dex_pool_state.jsonl dex_swap.jsonl dex_pool_state.jsonl.tmp dex_swap.jsonl.tmp; do
+  [ ! -e "$OUT_DIR/$dex_file" ] || fail "--cnt-only export unexpectedly wrote $OUT_DIR/$dex_file"
+done
+
+read -r file_rows metadata_rows < <(
+  awk '
+    /"ticker":"[^"]+"/ || /"name":"[^"]+"/ || /"decimals":[1-9][0-9]*/ { metadata++ }
+    { rows++ }
+    END { printf "%d %d\n", rows, metadata }
+  ' "$cnt_file"
+)
+
+[ "$file_rows" != "0" ] || fail "CNT export has zero rows: $cnt_file"
+if [ -n "$EXPECTED_CNT_ROWS" ] && [ "$file_rows" != "$EXPECTED_CNT_ROWS" ]; then
+  fail "CNT row count mismatch: file=$file_rows expected=$EXPECTED_CNT_ROWS"
+fi
+if [ "$REQUIRE_CIP26_METADATA" = "1" ] && [ "$metadata_rows" = "0" ]; then
+  fail "CNT export has no CIP-26 metadata rows; refusing production reload"
+fi
+
+echo "✓ CNT export validated: rows=$file_rows cip26_rows=$metadata_rows out_dir=$OUT_DIR"
+
+if [ "$EXPORT_ONLY" = "1" ]; then
+  exit 0
+fi
+
+CH=(clickhouse-client "${CH_ARGS[@]}")
+STAGE="sentry.cnt_asset_reload_${RUN_ID}_cip26"
+BACKUP="sentry.cnt_asset_before_cip26_${RUN_ID}_cip26"
+
+"${CH[@]}" --multiquery --query "
+DROP TABLE IF EXISTS ${STAGE};
+CREATE TABLE ${STAGE}
+(
+  network LowCardinality(String), policy_id String, asset_name String, fingerprint String,
+  supply UInt256, holder_count UInt64, first_mint_slot UInt64,
+  ticker String, decimals UInt32, name String, updated_at DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (network, policy_id, asset_name);
+INSERT INTO ${STAGE}
+SELECT * FROM sentry.cnt_asset FINAL WHERE network != '${NETWORK}';
+"
+
+"${CH[@]}" --input_format_defaults_for_omitted_fields=1 \
+  --query "INSERT INTO ${STAGE} FORMAT JSONEachRow" < "$cnt_file"
+
+read -r stage_rows stage_keys stage_cip26_rows < <(
+  "${CH[@]}" --query "
+SELECT count() AS rows,
+       uniqExact(tuple(network, policy_id, asset_name)) AS keys,
+       countIf(ticker != '' OR name != '' OR decimals != 0) AS cip26_rows
+FROM ${STAGE} FINAL WHERE network='${NETWORK}'
+FORMAT TSV"
+)
+
+core_mismatches="$("${CH[@]}" --query "
+SELECT count()
+FROM (SELECT * FROM sentry.cnt_asset FINAL WHERE network='${NETWORK}') o
+INNER JOIN (SELECT * FROM ${STAGE} FINAL WHERE network='${NETWORK}') n
+USING (network, policy_id, asset_name)
+WHERE n.supply != o.supply OR n.holder_count != o.holder_count
+   OR n.first_mint_slot != o.first_mint_slot
+")"
+
+[ "$stage_rows" = "$file_rows" ] || fail "stage row count mismatch: stage=$stage_rows file=$file_rows"
+[ "$stage_keys" = "$file_rows" ] || fail "stage key count mismatch: keys=$stage_keys file=$file_rows"
+if [ "$REQUIRE_CIP26_METADATA" = "1" ] && [ "$stage_cip26_rows" = "0" ]; then
+  fail "stage has no CIP-26 metadata rows"
+fi
+[ "$core_mismatches" = "0" ] || fail "stage core field mismatches against current cnt_asset: $core_mismatches"
+
+"${CH[@]}" --query "RENAME TABLE sentry.cnt_asset TO ${BACKUP}, ${STAGE} TO sentry.cnt_asset"
+
+NETWORK="$NETWORK" CNTDEX="$OUT_DIR" REQUIRE_CIP26_METADATA="$REQUIRE_CIP26_METADATA" \
+  "$ROOT/config/sentry-clickhouse/cnt-dex-verify.sh" -- "${CH_ARGS[@]}"
+
+echo "✓ CIP-26 CNT reload complete: backup=${BACKUP}"

@@ -87,6 +87,22 @@ cat "$REGISTRY_MIRROR/source.properties"
 Record `source.properties` next to the export artifact path in the operator lode note before loading
 ClickHouse rows.
 
+For the recurring production CNT metadata refresh, use the scripted staged replacement:
+
+```sh
+BOX_A_CLICKHOUSE_HOST=box-a-clickhouse-host
+NETWORK=mainnet \
+EXPECTED_CNT_ROWS=10313963 \
+scripts/cip26-cnt-reload.sh \
+  --registry-mirror=/srv/bean-index/cip26-registry \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --out-dir=/home/angerman/cardano-bean/sentry-cnt-mainnet-cip26-$(date -u +%Y%m%dT%H%M%SZ) \
+  -- --host "$BOX_A_CLICKHOUSE_HOST" --user sentry_loader
+```
+
+Use `--export-only` for artifact validation without the ClickHouse swap. The script is the canonical
+weekly/urgent-fix operation for CIP-26 CNT metadata refreshes.
+
 ```sh
 # Snapshot bootstrap, then live-follow a relay (recommended):
 nix develop -c gradle :bean-index:indexServe \

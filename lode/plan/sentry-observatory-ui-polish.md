@@ -34,6 +34,8 @@ schemas.
 - [x] Provision a stable CIP-26 token-registry mirror on Box B and record its path/source commit.
 - [x] Update the CNT/DEX export runbook so production CNT exports pass `--cip26-dir=<mappings-dir>`
   and document the degraded no-registry output mode.
+- [x] Add the recurring CIP-26 CNT reload operation to the todo/runbook path so future registry
+  metadata refreshes are scripted, staged, validated, and recorded instead of ad-hoc.
 - [x] Add/export-test a warning for CNT exports run without `--cip26-dir`.
 - [x] Rerun the mainnet CNT-only export with `--cip26-dir`, reload ClickHouse `cnt_asset`, and verify
   registered assets have curated ticker/name/decimals publicly.
@@ -55,6 +57,9 @@ schemas.
 - [x] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows are
   Minswap V1/V2 only until additional protocol decoders are researched, implemented, tested, and
   backfilled.
+- [x] Record the public API base URL and route examples for `/v1/dex/*`, `/v1/cnt/*`,
+  `/v1/dex/coverage`, and `/v1/mempool` so users do not have to infer the Cloudflare endpoint from
+  deploy notes.
 - [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
   Minswap-only until those decoder modules exist. Track per-protocol implementation in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
@@ -64,9 +69,10 @@ schemas.
   commit.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
-now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`, source-recording requirement,
-and production `cntDexExport` commands. The mainnet CIP-26 reload was completed on
-2026-06-26T15:55Z; keep future reloads on the same staged-swap path.
+now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
+`scripts/cip26-cnt-reload.sh`, source-recording requirement, public API route examples, and
+production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was completed on
+2026-06-26T15:55Z; keep future reloads on the scripted staged-swap path.
 
 ## Verification
 

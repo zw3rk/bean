@@ -50,9 +50,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rows or regressing holder/supply counts.
 - [x] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty
   `ticker`/`name`/`decimals` for registered assets, with decoded asset-name fallback still present.
-- [ ] Turn CIP-26 mirror refresh plus CNT-only staged ClickHouse replacement into a recurring
+- [x] Turn CIP-26 mirror refresh plus CNT-only staged ClickHouse replacement into a recurring
   production operation or explicit operator cadence, with the registry source commit, export path,
-  staged-swap validation, and public `/v1/cnt/*` evidence recorded for every run.
+  staged-swap validation, and public `/v1/cnt/*` evidence recorded for every run:
+  `scripts/cip26-cnt-reload.sh` is the canonical weekly/urgent-fix operator command and is covered by
+  `scripts/test/cip26-cnt-reload-test.sh`.
 - [x] Verify the production top-CNT rows after the CIP-26 reload: the primary label must prefer
   registry ticker/name, then printable asset-name bytes, then an explicit shortened raw id/fingerprint;
   include evidence for the previously raw-looking `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`
@@ -77,6 +79,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
   until the next protocol-specific `DexDef` modules are implemented and the ClickHouse export is
   backfilled.
+- [x] Record the public Sentry API base and route examples so `/v1/dex/*`, `/v1/cnt/*`,
+  `/v1/dex/coverage`, and `/v1/mempool` are discoverable outside the dashboard:
+  `https://sentry-api.kalxas.com`.
 - [x] Research SundaeSwap V3 pool/order identifiers and datum shapes in
   [sundaeswap.md](../research/dex/sundaeswap.md); golden vectors remain separate open work.
 - [x] For SundaeSwap V3, document script hash/pool NFT policy, CIP-67 labels, pool datum fields,
@@ -187,6 +192,23 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   the current production pool row schema remains symmetric (`fee_numerator`/`fee_denominator`), so
   the unregistered Sundae V3 decoder accepts equal bid/ask fees and rejects unequal bid/ask fees
   fail-closed until the directional-fee schema work is explicitly completed.
+- [x] 2026-06-27 recurring CIP-26 CNT reload operation:
+  `nix develop -c bash scripts/test/cip26-cnt-reload-test.sh`, `nix develop -c make lint`,
+  `nix develop -c make docs-check`, and `git diff --check` passed after adding
+  `scripts/cip26-cnt-reload.sh`, its smoke/negative test, and the lint hook.
+
+## Public Sentry API routes
+
+The public Cloudflare Worker base URL is `https://sentry-api.kalxas.com`. The dashboard uses these
+same routes:
+
+```sh
+curl -sf "https://sentry-api.kalxas.com/v1/dex/pools?network=mainnet"
+curl -sf "https://sentry-api.kalxas.com/v1/dex/coverage?network=mainnet"
+curl -sf "https://sentry-api.kalxas.com/v1/dex/volume?network=mainnet"
+curl -sf "https://sentry-api.kalxas.com/v1/cnt/tokens?network=mainnet"
+curl -sf "https://sentry-api.kalxas.com/v1/mempool?network=mainnet"
+```
 
 ## CIP-26 production export runbook
 
@@ -213,6 +235,26 @@ cat "$REGISTRY_MIRROR/source.properties"
 Record `source.properties` and the export `--out-dir` in the production lode note before loading
 `cnt_asset` rows. Those values identify the exact registry input used for `ticker`, `name`, and
 `decimals`.
+
+Canonical recurring production operation:
+
+```sh
+BOX_A_CLICKHOUSE_HOST=box-a-clickhouse-host
+NETWORK=mainnet \
+EXPECTED_CNT_ROWS=10313963 \
+scripts/cip26-cnt-reload.sh \
+  --registry-mirror=/srv/bean-index/cip26-registry \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --out-dir=/home/angerman/cardano-bean/sentry-cnt-mainnet-cip26-$(date -u +%Y%m%dT%H%M%SZ) \
+  -- --host "$BOX_A_CLICKHOUSE_HOST" --user sentry_loader
+```
+
+Run this weekly after the registry mirror refresh, and immediately after any urgent token-registry
+metadata correction that should be reflected publicly. The script refreshes the mirror unless
+`--skip-registry-refresh` is passed, runs a CNT-only export, rejects missing metadata/partial files/DEX
+side effects, loads a staging table, checks row/key counts and core-field equality, atomically swaps
+`sentry.cnt_asset`, and invokes `config/sentry-clickhouse/cnt-dex-verify.sh`. Use `--export-only` to
+validate the mirror and export artifact without touching ClickHouse.
 
 Canonical mainnet production export:
 
