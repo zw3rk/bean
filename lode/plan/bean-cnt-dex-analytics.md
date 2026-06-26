@@ -119,6 +119,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Capture SundaeSwap V3 golden vectors before implementation: at least one ADA/token pool, one
   token/token pool if supported, one real scoop tx old/new pool pair, non-swap pool spends, order UTxO
   datum samples, and an external oracle row for differential checking.
+- [ ] Add durable SundaeSwap V3 fixture files under `bean-index/src/test/resources/dex/sundae-v3/`
+  instead of embedding more long hex strings in Java tests: pool UTxOs, order UTxOs, scoop
+  transactions, non-swap pool spends, redeemers/witness datums, expected rows, and oracle comparison
+  metadata.
 - [x] Decide whether active `DexDef.decodePool`/`Pools.latestPerPool` must receive the full output and
   address so Sundae pool-state decoding can enforce the pool payment credential, or document why
   pool-NFT-only identification is sufficient for production.
@@ -139,6 +143,23 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Implement and test the SundaeSwap V3 order/trade decoder, including pending-order intent decode
   in the production stream, consumed-output reconciliation fixtures, non-swap order variants, real
   on-chain order datums, and scoop-transaction reconstruction.
+- [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain order datum fixtures for `Swap`
+  and explicit non-swap classification/rejection for `Deposit`, `Withdrawal`, `Donation`, `Record`,
+  `Strategy`, and stake-address variants.
+- [ ] Add a transaction-context SundaeSwap V3 trade decoder seam beside reserve-delta
+  `Swaps.fromDelta()`, because scoop trades need consumed order UTxOs, old/new pool outputs, payout
+  outputs, gross input/output, and bid-vs-ask fee side.
+- [ ] Thread the transaction-context trade decoder through `DexTradeTracker`, `DexCntEnricher`, and
+  `CntDexExportMain`; if consumed order UTxOs are required, pass/use `QueryIndex.getMatch()`,
+  datum lookup, and spent-output metadata instead of relying only on block output deltas.
+- [ ] Decide whether current `DexTrade`/`dex_swap` rows can faithfully represent Sundae order-level
+  trades. If not, extend `DexTrade`, ClickHouse schema/load verification, Worker SQL/API responses,
+  and panel formatting before public registration.
+- [ ] Add `SundaeSwapV3TradeDecoderTest` with positive scoop reconstruction, non-swap rejection,
+  malformed datum/redeemer negatives, payout/gross amount assertions, and selected bid/ask fee side.
+- [ ] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
+  sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
+  fixtures and cannot silently fall back to Minswap-style reserve deltas.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
