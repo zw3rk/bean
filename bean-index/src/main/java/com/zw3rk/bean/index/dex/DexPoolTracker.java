@@ -190,6 +190,10 @@ public final class DexPoolTracker {
         state.reserveB(),
         state.feeNumerator(),
         state.feeDenominator(),
+        state.bidFeeNumerator(),
+        state.bidFeeDenominator(),
+        state.askFeeNumerator(),
+        state.askFeeDenominator(),
         state.slot(),
         state.blockNo(),
         state.txId());

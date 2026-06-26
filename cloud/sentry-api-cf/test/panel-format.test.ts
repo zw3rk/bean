@@ -16,6 +16,7 @@ import {
   formatAge,
   formatCntSupply,
   formatDexOrderDetailHtml,
+  formatDexPoolFee,
   formatMempoolBodyHtml,
   formatMempoolSize,
   formatOutputValueHtml,
@@ -82,6 +83,32 @@ test("DEX order-detail helper renders exact order rows and aggregate fallback", 
   assert.match(html, /min 299,000,000\u00a0USDM/);
   assert.match(html, /payout 299,818,735\u00a0USDM · fee symmetric/);
   assert.equal(formatDexOrderDetailHtml({ order_ref: "" }), `<span class="l">aggregate pool delta</span>`);
+});
+
+test("DEX pool fee helper renders symmetric and directional fees", () => {
+  assert.equal(
+    formatDexPoolFee({
+      fee_numerator: 30,
+      fee_denominator: 10000,
+      bid_fee_numerator: 30,
+      bid_fee_denominator: 10000,
+      ask_fee_numerator: 30,
+      ask_fee_denominator: 10000,
+    }),
+    "30/10000",
+  );
+  assert.equal(
+    formatDexPoolFee({
+      fee_numerator: 30,
+      fee_denominator: 10000,
+      bid_fee_numerator: 25,
+      bid_fee_denominator: 10000,
+      ask_fee_numerator: 35,
+      ask_fee_denominator: 10000,
+    }),
+    "bid 25/10000 · ask 35/10000",
+  );
+  assert.equal(formatDexPoolFee({ fee_numerator: 3, fee_denominator: 1000 }), "3/1000");
 });
 
 test("formatOutputValueHtml stacks ADA and native assets amount-first", () => {

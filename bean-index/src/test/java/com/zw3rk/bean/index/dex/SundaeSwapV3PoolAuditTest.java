@@ -83,17 +83,17 @@ final class SundaeSwapV3PoolAuditTest {
     assertEquals(6, summary.policyMatches());
     assertEquals(5, summary.unspentPolicyMatches(), "spent pool outputs are historical, not live");
     assertEquals(4, summary.poolCandidates(), "reference tokens are not pool candidates");
-    assertEquals(1, summary.decoded());
+    assertEquals(2, summary.decoded());
     assertEquals(1, summary.asymmetricFees());
-    assertEquals(1, summary.count(PoolDecodeStatus.DECODED));
-    assertEquals(1, summary.count(PoolDecodeStatus.ASYMMETRIC_FEES));
+    assertEquals(2, summary.count(PoolDecodeStatus.DECODED));
+    assertEquals(0, summary.count(PoolDecodeStatus.ASYMMETRIC_FEES));
     assertEquals(1, summary.count(PoolDecodeStatus.MISSING_INLINE_DATUM));
     assertEquals(1, summary.count(PoolDecodeStatus.WRONG_POOL_ADDRESS));
     assertEquals(0, summary.count(PoolDecodeStatus.NOT_POOL_CANDIDATE));
   }
 
   @Test
-  void reportJsonIncludesStableGateCountsAndFailureAdvice() {
+  void reportJsonIncludesDirectionalFeeCountsWithoutFailureAdvice() {
     SundaeSwapV3PoolAudit.Summary summary =
         SundaeSwapV3PoolAudit.scan(
             List.of(
@@ -105,17 +105,17 @@ final class SundaeSwapV3PoolAuditTest {
     assertTrue(json.contains("\"dex\":\"SUNDAESWAP_V3\""));
     assertTrue(json.contains("\"pool_policy\":\"" + SundaeSwapV3.POOL_CRED_HEX + "\""));
     assertTrue(json.contains("\"pool_candidates\":2"));
-    assertTrue(json.contains("\"decoded\":1"));
+    assertTrue(json.contains("\"decoded\":2"));
     assertTrue(json.contains("\"asymmetric_fees\":1"));
-    assertTrue(json.contains("\"statuses\":{\"asymmetric_fees\":1,\"decoded\":1}"));
-    assertTrue(SundaeSwapV3PoolAudit.failureAdvice(summary).orElseThrow().contains("asymmetric"));
+    assertTrue(json.contains("\"statuses\":{\"decoded\":2}"));
+    assertTrue(SundaeSwapV3PoolAudit.failureAdvice(summary).isEmpty());
   }
 
   @Test
-  void symmetricOnlyDecoderBehaviorRemainsFailClosedForAsymmetricFees() {
+  void directionalFeeDecoderBehaviorDecodesAsymmetricFees() {
     SundaeSwapV3 def = new SundaeSwapV3();
 
-    assertTrue(
+    PoolState state =
         def.decodePool(
                 poolValue(),
                 738_123_299L,
@@ -124,9 +124,12 @@ final class SundaeSwapV3PoolAuditTest {
                 1,
                 1,
                 "tx")
-            .isEmpty());
+            .orElseThrow();
+    assertTrue(state.hasDirectionalFees());
+    assertEquals(30, state.bidFeeNumerator());
+    assertEquals(31, state.askFeeNumerator());
     assertEquals(
-        PoolDecodeStatus.ASYMMETRIC_FEES,
+        PoolDecodeStatus.DECODED,
         def.diagnosePool(
                 poolValue(), 738_123_299L, datum(30, 31), scriptAddress(SundaeSwapV3.POOL_POLICY))
             .status());
@@ -147,30 +150,23 @@ final class SundaeSwapV3PoolAuditTest {
     String artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertEquals(stdout, artifact, "the archive file is the exact emitted JSON line");
     assertTrue(artifact.contains("\"pool_candidates\":2"), artifact);
-    assertTrue(artifact.contains("\"decoded\":1"), artifact);
+    assertTrue(artifact.contains("\"decoded\":2"), artifact);
     assertTrue(artifact.contains("\"asymmetric_fees\":1"), artifact);
   }
 
   @Test
-  void cliWritesAuditArtifactBeforeFailingAsymmetricGate(@TempDir Path dir) throws Exception {
+  void cliDirectionalFeeGateWritesArtifactWithoutFailingRepresentableRows(@TempDir Path dir)
+      throws Exception {
     Path indexDir = dir.resolve("index");
     writeAuditFixtureIndex(indexDir);
-    Path out = dir.resolve("audit").resolve("failed-gate.json");
+    Path out = dir.resolve("audit").resolve("directional-fees.json");
 
-    IllegalStateException ex =
-        assertThrows(
-            IllegalStateException.class,
-            () ->
-                SundaeSwapV3PoolAuditMain.main(
-                    new String[] {
-                      "--off-heap-index=" + indexDir,
-                      "--out=" + out,
-                      "--fail-on-asymmetric-fees"
-                    }));
+    SundaeSwapV3PoolAuditMain.main(
+        new String[] {"--off-heap-index=" + indexDir, "--out=" + out, "--fail-on-asymmetric-fees"});
 
-    assertTrue(ex.getMessage().contains("asymmetric-fee pool candidates"), ex.getMessage());
     String artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertTrue(artifact.contains("\"asymmetric_fees\":1"), artifact);
+    assertTrue(artifact.contains("\"decoded\":2"), artifact);
   }
 
   @Test

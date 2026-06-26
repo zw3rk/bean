@@ -78,6 +78,9 @@ final class SundaeSwapV3PoolDecoderTest {
     assertEquals(LIVE.expectedReserveB(), p.reserveB());
     assertEquals(LIVE.bidFee(), p.feeNumerator(), "live fixture has equal bid/ask fees");
     assertEquals(10_000, p.feeDenominator());
+    assertEquals(LIVE.bidFee(), p.bidFeeNumerator());
+    assertEquals(LIVE.askFee(), p.askFeeNumerator());
+    assertFalse(p.hasDirectionalFees());
   }
 
   @Test
@@ -291,20 +294,22 @@ final class SundaeSwapV3PoolDecoderTest {
   }
 
   @Test
-  void directionalFeesAreRejectedUntilPoolStateCanRepresentThem() {
+  void directionalFeesDecodeIntoBidAndAskFeeFields() {
     byte[] directionalFee =
         datum(POOL_ID, Optional.empty(), Optional.of(CHAIRMAN_MEOW), 30, 31, 177_896_000L);
 
-    assertTrue(
+    PoolState p =
         DEF.decodePool(
-                liveValue(),
-                738_123_299L,
-                directionalFee,
-                scriptAddress(SundaeSwapV3.POOL_POLICY),
-                1,
-                1,
-                "tx")
-            .isEmpty());
+                liveValue(), 738_123_299L, directionalFee, scriptAddress(SundaeSwapV3.POOL_POLICY), 1, 1, "tx")
+            .orElseThrow();
+
+    assertEquals(30, p.feeNumerator(), "legacy fee keeps the bid side for old consumers");
+    assertEquals(10_000, p.feeDenominator());
+    assertEquals(30, p.bidFeeNumerator());
+    assertEquals(10_000, p.bidFeeDenominator());
+    assertEquals(31, p.askFeeNumerator());
+    assertEquals(10_000, p.askFeeDenominator());
+    assertTrue(p.hasDirectionalFees());
   }
 
   private static MultiAsset liveValue() {

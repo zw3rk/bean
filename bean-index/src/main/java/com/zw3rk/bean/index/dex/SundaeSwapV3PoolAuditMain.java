@@ -47,9 +47,10 @@ public final class SundaeSwapV3PoolAuditMain {
         }
         Files.writeString(out, json + System.lineSeparator(), StandardCharsets.UTF_8);
       }
-      if (opts.containsKey("--fail-on-asymmetric-fees") && summary.asymmetricFees() > 0) {
-        throw new IllegalStateException(
-            SundaeSwapV3PoolAudit.failureAdvice(summary).orElse("asymmetric-fee pools found"));
+      if (opts.containsKey("--fail-on-asymmetric-fees")) {
+        SundaeSwapV3PoolAudit.failureAdvice(summary).ifPresent(advice -> {
+          throw new IllegalStateException(advice);
+        });
       }
     }
   }

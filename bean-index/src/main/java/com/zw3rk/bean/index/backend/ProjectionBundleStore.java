@@ -341,7 +341,7 @@ public final class ProjectionBundleStore {
 
   private static byte[] encodePoolState(PoolState state) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(11)
+    w.writeArrayHeader(15)
         .writeText(state.dex().name())
         .writeText(state.poolId());
     writeAsset(w, state.assetA());
@@ -350,6 +350,10 @@ public final class ProjectionBundleStore {
     w.writeInteger(state.reserveB())
         .writeUInt(state.feeNumerator())
         .writeUInt(state.feeDenominator())
+        .writeUInt(state.bidFeeNumerator())
+        .writeUInt(state.bidFeeDenominator())
+        .writeUInt(state.askFeeNumerator())
+        .writeUInt(state.askFeeDenominator())
         .writeUInt(state.slot())
         .writeUInt(state.blockNo())
         .writeText(state.txId());
@@ -357,16 +361,41 @@ public final class ProjectionBundleStore {
   }
 
   private static PoolState readPoolState(CborReader r) {
-    requireArray(r, 11, "pool state");
+    long n = r.readArrayHeader();
+    if (n != 11 && n != 15) {
+      throw new IllegalStateException("pool state expected 11 or 15 entries but found " + n);
+    }
+    Dex dex = Dex.valueOf(r.readTextString());
+    String poolId = r.readTextString();
+    Optional<AssetId> assetA = readAsset(r);
+    BigInteger reserveA = r.readBigInteger();
+    Optional<AssetId> assetB = readAsset(r);
+    BigInteger reserveB = r.readBigInteger();
+    int feeNumerator = Math.toIntExact(r.readUInt());
+    int feeDenominator = Math.toIntExact(r.readUInt());
+    int bidFeeNumerator = feeNumerator;
+    int bidFeeDenominator = feeDenominator;
+    int askFeeNumerator = feeNumerator;
+    int askFeeDenominator = feeDenominator;
+    if (n == 15) {
+      bidFeeNumerator = Math.toIntExact(r.readUInt());
+      bidFeeDenominator = Math.toIntExact(r.readUInt());
+      askFeeNumerator = Math.toIntExact(r.readUInt());
+      askFeeDenominator = Math.toIntExact(r.readUInt());
+    }
     return new PoolState(
-        Dex.valueOf(r.readTextString()),
-        r.readTextString(),
-        readAsset(r),
-        r.readBigInteger(),
-        readAsset(r),
-        r.readBigInteger(),
-        Math.toIntExact(r.readUInt()),
-        Math.toIntExact(r.readUInt()),
+        dex,
+        poolId,
+        assetA,
+        reserveA,
+        assetB,
+        reserveB,
+        feeNumerator,
+        feeDenominator,
+        bidFeeNumerator,
+        bidFeeDenominator,
+        askFeeNumerator,
+        askFeeDenominator,
         r.readUInt(),
         r.readUInt(),
         r.readTextString());

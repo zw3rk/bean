@@ -122,9 +122,12 @@ schemas.
 - [x] Box B clean source export now has the archive-ready Sundae V3 audit/export tools:
   `/home/angerman/cardano-bean-18dd36163` produced the archived mainnet pool-audit artifact. The
   installed service bundle remains a separate deployment path.
-- [ ] Sundae V3 public backfill remains blocked after the Box B audit because 11 asymmetric-fee pool
-  candidates require the directional-fee schema extension or an explicit exclusion decision before
-  `/v1/dex/coverage` can name Sundae publicly.
+- [x] Sundae V3 directional-fee schema/UI blocker from the Box B audit is resolved locally: the 11
+  asymmetric-fee candidates can now be represented with explicit bid/ask fee fields instead of being
+  rejected by the pool decoder.
+- [ ] Sundae V3 public backfill remains blocked on production rollout evidence: apply the additive
+  pool-state schema, rerun/archive the pool audit with current code, run the filtered backfill/load,
+  prove populated order-detail rows publicly, and only then let `/v1/dex/coverage` name Sundae.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.
@@ -167,9 +170,11 @@ schemas.
 - [ ] Public DEX rows are currently expected to be Minswap V1/V2-only. Keep the "only Minswap pools"
   report open until non-Minswap rows are loaded, `/v1/dex/coverage` names the new protocol set, and
   the dashboard copy matches that coverage.
-- [ ] SundaeSwap V3 public visibility remains blocked on the directional-fee gate: either implement
-  bid/ask fee support through storage/export/API/UI or record a reviewed exclusion policy for the 11
-  asymmetric-fee pool candidates before public registration/backfill.
+- [x] SundaeSwap V3 directional-fee support is implemented locally through storage/export/API/UI:
+  bid/ask fee fields are preserved for asymmetric pools and rendered in the DEX pools panel.
+- [ ] SundaeSwap V3 public visibility is still missing until production applies the additive
+  ClickHouse schema, reruns the pool audit with current code, performs the filtered Sundae
+  backfill/load, updates `/v1/dex/coverage`, and archives public route/UI evidence.
 - [ ] Populated DEX order-detail evidence is still missing: after a Sundae/non-Minswap backfill, prove
   public `/v1/dex/trades` rows with non-empty `order_ref`, gross input/output, minimum output,
   payout, fee side, decoded pair labels, and visible dashboard rendering.

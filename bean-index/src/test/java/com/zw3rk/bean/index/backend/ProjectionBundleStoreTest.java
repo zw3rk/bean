@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.backend;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -67,6 +68,8 @@ final class ProjectionBundleStoreTest {
     assertEquals(
         BigInteger.valueOf(1_000_000L),
         restored.dexPools().latest().get("MINSWAP_V1:p").reserveA());
+    assertEquals(995, restored.dexPools().latest().get("MINSWAP_V1:p").bidFeeNumerator());
+    assertEquals(997, restored.dexPools().latest().get("MINSWAP_V1:p").askFeeNumerator());
     assertEquals(
         BigInteger.valueOf(100),
         restored.dexTrades().byPair().get("ada|token").adaVolume());
@@ -148,6 +151,34 @@ final class ProjectionBundleStoreTest {
     assertEquals("legacy-p", trade.poolId());
     assertEquals(BigInteger.valueOf(100), trade.amountIn());
     assertTrue(trade.orderDetail().isEmpty());
+  }
+
+  @Test
+  void readsLegacyDexPoolSnapshotWithSymmetricFeeDefaults() throws Exception {
+    Path file = tmp.resolve("legacy-dex-pools.cbor");
+    IndexPoint tip = tip();
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(5)
+        .writeText("bean-index-projection")
+        .writeUInt(ProjectionBundleStore.FORMAT_VERSION)
+        .writeText(ProjectionBundleStore.DEX_POOLS);
+    writePoint(w, tip);
+    w.writeArrayHeader(2);
+    writePoint(w, tip);
+    w.writeMapHeader(1).writeText("MINSWAP_V1:legacy-p");
+    writeLegacyPoolState(w, tip);
+    Files.write(file, w.toByteArray());
+
+    DexPoolTracker.Snapshot restored = ProjectionBundleStore.readDexPools(file);
+
+    PoolState pool = restored.latest().get("MINSWAP_V1:legacy-p");
+    assertEquals(997, pool.feeNumerator());
+    assertEquals(1000, pool.feeDenominator());
+    assertEquals(997, pool.bidFeeNumerator());
+    assertEquals(1000, pool.bidFeeDenominator());
+    assertEquals(997, pool.askFeeNumerator());
+    assertEquals(1000, pool.askFeeDenominator());
+    assertFalse(pool.hasDirectionalFees());
   }
 
   @Test
@@ -275,6 +306,10 @@ final class ProjectionBundleStoreTest {
         BigInteger.valueOf(10_000L),
         997,
         1000,
+        995,
+        1000,
+        997,
+        1000,
         tip.slot(),
         1,
         "tx");
@@ -318,6 +353,21 @@ final class ProjectionBundleStoreTest {
         .writeInteger(BigInteger.valueOf(100));
     writeAsset(w, Optional.of(asset()));
     w.writeInteger(BigInteger.TEN)
+        .writeUInt(tip.slot())
+        .writeUInt(1)
+        .writeText("legacy-tx");
+  }
+
+  private static void writeLegacyPoolState(CborWriter w, IndexPoint tip) {
+    w.writeArrayHeader(11)
+        .writeText(Dex.MINSWAP_V1.name())
+        .writeText("legacy-p")
+        .writeNull()
+        .writeInteger(BigInteger.valueOf(1_000_000L));
+    writeAsset(w, Optional.of(asset()));
+    w.writeInteger(BigInteger.valueOf(10_000L))
+        .writeUInt(997)
+        .writeUInt(1000)
         .writeUInt(tip.slot())
         .writeUInt(1)
         .writeText("legacy-tx");

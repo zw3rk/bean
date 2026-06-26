@@ -74,10 +74,11 @@ public final class SundaeSwapV3PoolAudit {
       }
       poolCandidates++;
       statuses.merge(status, 1L, Long::sum);
+      if (diagnostic.hasDirectionalFees()) {
+        asymmetricFees++;
+      }
       if (status == PoolDecodeStatus.DECODED) {
         decoded++;
-      } else if (status == PoolDecodeStatus.ASYMMETRIC_FEES) {
-        asymmetricFees++;
       }
     }
 
@@ -142,7 +143,7 @@ public final class SundaeSwapV3PoolAudit {
   }
 
   public static Optional<String> failureAdvice(Summary summary) {
-    if (summary.asymmetricFees() > 0) {
+    if (summary.count(PoolDecodeStatus.ASYMMETRIC_FEES) > 0) {
       return Optional.of(
           "SundaeSwap V3 has asymmetric-fee pool candidates; extend directional fee schema before"
               + " registration/backfill or document why these rows are intentionally excluded.");

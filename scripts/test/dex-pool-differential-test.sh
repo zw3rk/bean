@@ -16,7 +16,11 @@ cat > "$TMP/oracle.json" <<'JSON'
     "asset_b": "aa.bb",
     "reserve_b": "2",
     "fee_numerator": 30,
-    "fee_denominator": 10000
+    "fee_denominator": 10000,
+    "bid_fee_numerator": 30,
+    "bid_fee_denominator": 10000,
+    "ask_fee_numerator": 40,
+    "ask_fee_denominator": 10000
   }
 ]
 JSON
@@ -32,6 +36,10 @@ cat > "$TMP/bean-match.json" <<'JSON'
     "reserve_b": "2",
     "fee_numerator": 30,
     "fee_denominator": 10000,
+    "bid_fee_numerator": 30,
+    "bid_fee_denominator": 10000,
+    "ask_fee_numerator": 40,
+    "ask_fee_denominator": 10000,
     "slot_no": 1
   }
 ]
@@ -43,11 +51,15 @@ cat > "$TMP/bean-mismatch.json" <<'JSON'
     "dex": "MINSWAP_V2",
     "pool_id": "p",
     "asset_a": "lovelace",
-    "reserve_a": 9,
+    "reserve_a": 1,
     "asset_b": "aa.bb",
     "reserve_b": "2",
     "fee_numerator": 30,
-    "fee_denominator": 10000
+    "fee_denominator": 10000,
+    "bid_fee_numerator": 30,
+    "bid_fee_denominator": 10000,
+    "ask_fee_numerator": 41,
+    "ask_fee_denominator": 10000
   }
 ]
 JSON

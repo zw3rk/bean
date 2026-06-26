@@ -126,6 +126,8 @@ final class DexCntEnricherTest {
     assertTrue(poolRow.contains("\"asset_a\":\"lovelace\""), "ADA side rendered as lovelace");
     assertTrue(poolRow.contains("\"reserve_a\":1100"), "ADA reserve = coin");
     assertTrue(poolRow.contains("\"fee_numerator\":3"));
+    assertTrue(poolRow.contains("\"bid_fee_numerator\":3"));
+    assertTrue(poolRow.contains("\"ask_fee_numerator\":3"));
 
     String swapRow = DexCntEnricher.swapRow("preview", r2.swaps().get(0));
     assertTrue(swapRow.contains("\"ada_volume\":100"), "100 ADA volume");

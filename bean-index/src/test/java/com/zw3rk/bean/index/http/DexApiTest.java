@@ -83,6 +83,8 @@ final class DexApiTest {
 
     String one = api.pool(hex("p1")).orElseThrow();
     assertTrue(one.contains("\"fee_numerator\":3"), "V1 fee 3/1000");
+    assertTrue(one.contains("\"bid_fee_numerator\":3"), "symmetric V1 bid fee mirrors legacy fee");
+    assertTrue(one.contains("\"ask_fee_numerator\":3"), "symmetric V1 ask fee mirrors legacy fee");
     assertTrue(api.pool("deadbeef").isEmpty(), "unknown pool is absent");
   }
 

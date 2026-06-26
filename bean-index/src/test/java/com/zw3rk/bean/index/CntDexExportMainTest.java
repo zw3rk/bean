@@ -307,6 +307,8 @@ final class CntDexExportMainTest {
     String minswapSwap =
         Files.readString(minswapOut.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
     assertTrue(minswapPool.contains("\"dex\":\"MINSWAP_V1\""), minswapPool);
+    assertTrue(minswapPool.contains("\"bid_fee_numerator\""), minswapPool);
+    assertTrue(minswapPool.contains("\"ask_fee_numerator\""), minswapPool);
     assertTrue(minswapSwap.contains("\"dex\":\"MINSWAP_V1\""), minswapSwap);
     assertFalse(minswapPool.contains("\"dex\":\"SUNDAESWAP_V3\""), minswapPool);
     assertFalse(minswapSwap.contains("\"dex\":\"SUNDAESWAP_V3\""), minswapSwap);

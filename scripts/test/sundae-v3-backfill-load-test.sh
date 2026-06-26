@@ -10,7 +10,7 @@ write_raw_export() {
   mkdir -p "$dir"
   cat >"$dir/dex_pool_state.jsonl" <<'EOF'
 {"network":"mainnet","dex":"MINSWAP_V1","pool_id":"min","asset_a":"lovelace","reserve_a":1,"asset_b":"aa.4d494e","reserve_b":2,"fee_numerator":3,"fee_denominator":1000,"slot_no":10,"block_no":1,"tx_id":"01"}
-{"network":"mainnet","dex":"SUNDAESWAP_V3","pool_id":"sun","asset_a":"aa.4e49474854","reserve_a":10,"asset_b":"bb.5553444d","reserve_b":20,"fee_numerator":5,"fee_denominator":10000,"slot_no":20,"block_no":2,"tx_id":"02"}
+{"network":"mainnet","dex":"SUNDAESWAP_V3","pool_id":"sun","asset_a":"aa.4e49474854","reserve_a":10,"asset_b":"bb.5553444d","reserve_b":20,"fee_numerator":5,"fee_denominator":10000,"bid_fee_numerator":5,"bid_fee_denominator":10000,"ask_fee_numerator":7,"ask_fee_denominator":10000,"slot_no":20,"block_no":2,"tx_id":"02"}
 EOF
   cat >"$dir/dex_swap.jsonl" <<'EOF'
 {"network":"mainnet","dex":"MINSWAP_V1","pool_id":"min","pair":"SUNDAESWAP_V3_TEST|aa.4d494e","asset_in":"lovelace","amount_in":1,"asset_out":"aa.4d494e","amount_out":2,"ada_volume":1,"slot_no":10,"block_no":1,"tx_id":"01","order_ref":"","order_gross_input":0,"order_gross_output":0,"order_min_output":0,"order_payout":0,"order_fee_side":""}
@@ -31,6 +31,7 @@ write_raw_export "$raw"
 
 grep -F 'OK filtered Sundae rows: pools=1 swaps=1' "$TMP/filter.out" >/dev/null
 grep -F '"dex":"SUNDAESWAP_V3"' "$filtered/dex_pool_state.jsonl" >/dev/null
+grep -F '"ask_fee_numerator":7' "$filtered/dex_pool_state.jsonl" >/dev/null
 grep -F '"dex":"SUNDAESWAP_V3"' "$filtered/dex_swap.jsonl" >/dev/null
 if grep -F '"dex":"MINSWAP_V1"' "$filtered/dex_pool_state.jsonl" "$filtered/dex_swap.jsonl" >/dev/null; then
   echo "filtered output leaked Minswap rows" >&2

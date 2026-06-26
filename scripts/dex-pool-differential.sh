@@ -28,7 +28,11 @@ normalize='
       asset_b,
       reserve_b: (.reserve_b | tostring),
       fee_numerator,
-      fee_denominator
+      fee_denominator,
+      bid_fee_numerator: (.bid_fee_numerator // .fee_numerator),
+      bid_fee_denominator: (.bid_fee_denominator // .fee_denominator),
+      ask_fee_numerator: (.ask_fee_numerator // .fee_numerator),
+      ask_fee_denominator: (.ask_fee_denominator // .fee_denominator)
     })
 '
 

@@ -30,6 +30,7 @@ echo "▸ applying schema"
 
 # The nested per-event payload object is stored as a JSON String.
 JSON_OBJ_AS_STR="--input_format_json_read_objects_as_strings=1"
+JSON_DEFAULTS="--input_format_defaults_for_omitted_fields=1"
 
 load() { # table file [extra-settings]
   if [ -f "$2" ]; then
@@ -57,7 +58,7 @@ load tx_double_spend         "$VALID/tx_double_spend.jsonl"
 # CNT/DEX analytics produced by `gradle :bean-index:cntDexExport`. The exporter overwrites its
 # JSONL files atomically; operators should still avoid re-loading the same dex_swap file into an
 # already-populated ClickHouse table because sentry.dex_swap is append-only.
-load dex_pool_state "$CNTDEX/dex_pool_state.jsonl"
-load dex_swap       "$CNTDEX/dex_swap.jsonl"
-load cnt_asset      "$CNTDEX/cnt_asset.jsonl"
+load dex_pool_state "$CNTDEX/dex_pool_state.jsonl" "$JSON_DEFAULTS"
+load dex_swap       "$CNTDEX/dex_swap.jsonl" "$JSON_DEFAULTS"
+load cnt_asset      "$CNTDEX/cnt_asset.jsonl" "$JSON_DEFAULTS"
 echo "✓ loaded. Try the queries in $HERE/queries.sql"

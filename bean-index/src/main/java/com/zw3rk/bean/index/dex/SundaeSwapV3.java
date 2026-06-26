@@ -30,9 +30,9 @@ import java.util.Optional;
 /**
  * SundaeSwap V3 pool-state decoder.
  *
- * <p>The active public registry does not register this decoder yet: Sundae V3 needs directional fee
- * modeling and order/trade reconstruction before production backfill. This implementation pins the
- * pool UTxO semantics so that work has positive and negative coverage.
+ * <p>The active public registry does not register this decoder yet: Sundae V3 needs public
+ * registration/backfill evidence. This implementation pins the pool UTxO semantics so that work has
+ * positive and negative coverage.
  */
 public final class SundaeSwapV3 implements DexDef {
 
@@ -139,6 +139,8 @@ public final class SundaeSwapV3 implements DexDef {
       return Optional.empty();
     }
     Fee fee = datum.get().fee();
+    Fee bidFee = datum.get().bidFee();
+    Fee askFee = datum.get().askFee();
     return Optional.of(
         new PoolState(
             dex(),
@@ -149,6 +151,10 @@ public final class SundaeSwapV3 implements DexDef {
             reserveB.get(),
             fee.numerator(),
             fee.denominator(),
+            bidFee.numerator(),
+            bidFee.denominator(),
+            askFee.numerator(),
+            askFee.denominator(),
             slot,
             blockNo,
             txId));
@@ -200,12 +206,9 @@ public final class SundaeSwapV3 implements DexDef {
       return PoolDecodeDiagnostic.withFees(
           PoolDecodeStatus.SAME_ASSET_PAIR, poolId.get(), datum.bidFee(), datum.askFee());
     }
-    if (!datum.bidFee().equals(datum.askFee())) {
-      return PoolDecodeDiagnostic.withFees(
-          PoolDecodeStatus.ASYMMETRIC_FEES, poolId.get(), datum.bidFee(), datum.askFee());
-    }
     try {
       datum.bidFee().intValueExact();
+      datum.askFee().intValueExact();
     } catch (ArithmeticException e) {
       return PoolDecodeDiagnostic.withFees(
           PoolDecodeStatus.MALFORMED_DATUM, poolId.get(), datum.bidFee(), datum.askFee());
@@ -327,18 +330,19 @@ public final class SundaeSwapV3 implements DexDef {
   private static Optional<PoolDatum> parseDatum(byte[] inlineDatum) {
     try {
       Optional<RawPoolDatum> raw = parseRawDatum(inlineDatum);
-      if (raw.isEmpty() || !raw.get().bidFee().equals(raw.get().askFee())) {
-        // The current PoolState/export/API shape has one symmetric fee. Reject directional-fee
-        // pools until that schema is extended, rather than publishing an ambiguous fee.
+      if (raw.isEmpty()) {
         return Optional.empty();
       }
-      int fee = raw.get().bidFee().intValueExact();
+      int bidFee = raw.get().bidFee().intValueExact();
+      int askFee = raw.get().askFee().intValueExact();
       return Optional.of(
           new PoolDatum(
               raw.get().poolIdHex(),
               raw.get().assetA(),
               raw.get().assetB(),
-              new Fee(fee, FEE_DENOMINATOR),
+              new Fee(bidFee, FEE_DENOMINATOR),
+              new Fee(bidFee, FEE_DENOMINATOR),
+              new Fee(askFee, FEE_DENOMINATOR),
               raw.get().protocolFees()));
     } catch (RuntimeException e) {
       return Optional.empty();
@@ -538,6 +542,10 @@ public final class SundaeSwapV3 implements DexDef {
       return new PoolDecodeDiagnostic(
           status, Optional.of(poolId), Optional.of(bidFee), Optional.of(askFee));
     }
+
+    boolean hasDirectionalFees() {
+      return bidFee.isPresent() && askFee.isPresent() && !bidFee.get().equals(askFee.get());
+    }
   }
 
   private record RawPoolDatum(
@@ -549,7 +557,13 @@ public final class SundaeSwapV3 implements DexDef {
       BigInteger protocolFees) {}
 
   private record PoolDatum(
-      String poolIdHex, AssetRef assetA, AssetRef assetB, Fee fee, BigInteger protocolFees) {}
+      String poolIdHex,
+      AssetRef assetA,
+      AssetRef assetB,
+      Fee fee,
+      Fee bidFee,
+      Fee askFee,
+      BigInteger protocolFees) {}
 
   private record ParsedOrderDatum(
       Optional<String> poolId, OrderKind kind, PlutusData.Constr details) {}

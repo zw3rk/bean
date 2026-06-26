@@ -21,13 +21,13 @@ production `dex_swap` data.
   - `/srv/bean-index/fg/mainnet-lsm-idx`
   - `/srv/bean-index/fg/mainnet-fg.db`
 - The Cardano Token Registry mirror exists at `/srv/bean-index/cip26-registry/mappings`.
-- Box A ClickHouse schema has the additive order-detail columns in `sentry.dex_swap`.
+- Box A ClickHouse schema has the additive bid/ask fee columns in `sentry.dex_pool_state` and the
+  additive order-detail columns in `sentry.dex_swap`.
 - The public Worker/static bundle can serve `/v1/dex/trades` order-detail fields.
 
 ## 1. Archive The Pool-Audit Gate
 
-Run this on Box B before export or load. Keep the JSON artifact even when the asymmetric-fee gate
-fails.
+Run this on Box B before export or load. Keep the JSON artifact even if the audit exits non-zero.
 
 ```sh
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
@@ -43,8 +43,11 @@ The artifact must include:
 - `asymmetric_fees`
 - `statuses`
 
-If `asymmetric_fees > 0`, do not register/backfill Sundae publicly until the directional-fee schema
-decision is complete or the exclusion is explicitly accepted in lode.
+With the directional-fee schema extension in place, non-zero `asymmetric_fees` is informational: those
+rows should also be counted as decoded, and the bid/ask values must be present in exported
+`dex_pool_state` rows. If the audit exits non-zero because an unsupported status remains, do not
+register/backfill Sundae publicly until that status is fixed or the exclusion is explicitly accepted in
+lode.
 
 ## 2. Create A Filtered Artifact
 

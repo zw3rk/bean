@@ -37,9 +37,43 @@ public record PoolState(
     BigInteger reserveB,
     int feeNumerator,
     int feeDenominator,
+    int bidFeeNumerator,
+    int bidFeeDenominator,
+    int askFeeNumerator,
+    int askFeeDenominator,
     long slot,
     long blockNo,
     String txId) {
+
+  public PoolState(
+      Dex dex,
+      String poolId,
+      Optional<AssetId> assetA,
+      BigInteger reserveA,
+      Optional<AssetId> assetB,
+      BigInteger reserveB,
+      int feeNumerator,
+      int feeDenominator,
+      long slot,
+      long blockNo,
+      String txId) {
+    this(
+        dex,
+        poolId,
+        assetA,
+        reserveA,
+        assetB,
+        reserveB,
+        feeNumerator,
+        feeDenominator,
+        feeNumerator,
+        feeDenominator,
+        feeNumerator,
+        feeDenominator,
+        slot,
+        blockNo,
+        txId);
+  }
 
   /** Internal identity key: pool ids are DEX-local, so state maps must include the DEX. */
   public String key() {
@@ -65,5 +99,10 @@ public record PoolState(
 
   public boolean isAdaB() {
     return assetB.isEmpty();
+  }
+
+  /** Whether the pool exposes different bid and ask fee schedules. */
+  public boolean hasDirectionalFees() {
+    return bidFeeNumerator != askFeeNumerator || bidFeeDenominator != askFeeDenominator;
   }
 }

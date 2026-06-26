@@ -57,9 +57,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Public DEX coverage is still Minswap V1/V2-only. Keep the user report "we only see Minswap"
   open until at least one non-Minswap decoder is registered, exported, loaded, and visible in
   `/v1/dex/coverage` with public route evidence.
-- [ ] SundaeSwap V3 is the first non-Minswap target, but public registration/backfill is blocked by
-  the directional-fee decision: support bid/ask fee fields end-to-end or record a reviewed exclusion
-  policy for the 11 asymmetric-fee candidates from the archived mainnet audit.
+- [x] SundaeSwap V3 directional-fee representation is implemented locally: `PoolState`,
+  projection bundles, `DexApi`, `DexCntEnricher`, ClickHouse schema/load paths, Worker `/v1/dex/pools`,
+  dashboard fee rendering, and differential scripts now carry explicit bid/ask fee fields.
+- [ ] SundaeSwap V3 is still not public coverage until the additive ClickHouse schema is applied in
+  production, the filtered Sundae backfill/load runs, `/v1/dex/coverage` names Sundae, and public
+  route evidence proves decoded pools plus populated `order_ref` trade rows.
 - [ ] Public exact DEX order-detail rows remain missing until the Sundae/non-Minswap backfill writes
   non-empty `order_ref` rows and `scripts/cip26-public-evidence.sh --require-dex-order-detail`
   passes against `https://sentry-api.kalxas.com`.
@@ -111,12 +114,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   reserve-delta fallback-capable: `DexTradeTracker` and `DexCntEnricher` must emit exactly one
   order-context trade when the context decoder is present, and emit no trade when it is absent.
 - [x] Archive the Box B mainnet Sundae pool-audit output for
-  `/srv/bean-index/fg/mainnet-lsm-idx`, including decoded pool count, asymmetric-fee skips,
+  `/srv/bean-index/fg/mainnet-lsm-idx`, including decoded pool count, directional-fee counts,
   malformed/unsupported counts, and the decision whether the symmetric-only gate is acceptable before
   registration/backfill. Artifact:
   [sundae-v3-pool-audit-20260626T231004Z.json](../reports/sundae-v3-pool-audit-20260626T231004Z.json).
-  The symmetric-only gate is not acceptable for public registration/backfill yet because the audit
-  found 11 asymmetric-fee candidates; keep the directional-fee/exclusion decision open below.
+  The symmetric-only gate was not acceptable for public registration/backfill because the audit found
+  11 asymmetric-fee candidates; the directional-fee implementation todo below now closes that local
+  representability gap, while production rerun/backfill evidence remains open.
 - [x] Make the Sundae pool-audit command archive-ready before rerunning it on Box B:
   `SundaeSwapV3PoolAuditMain` accepts `--out=<file>`, writes the same JSON line it prints, preserves
   the artifact even when `--fail-on-asymmetric-fees` trips, rejects unknown valued arguments, and has
@@ -352,7 +356,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Decide the production SundaeSwap V3 fee representation: either extend the model for directional
   bid/ask/protocol fees or deliberately reject/document rows whose bid and ask fee cannot fit the
   current symmetric `feeNumerator`/`feeDenominator` shape.
-- [ ] If directional fees are in scope, update `PoolState`, projection bundle persistence, `DexApi`,
+- [x] If directional fees are in scope, update `PoolState`, projection bundle persistence, `DexApi`,
   `DexCntEnricher`, ClickHouse schema/load verification, Cloudflare Worker responses, and differential
   scripts without regressing Minswap V1/V2 export/API rows.
 - [x] Implement and test the SundaeSwap V3 pool-state decoder, including pool NFT label matching,
@@ -369,8 +373,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   symmetric-fee context path: `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA
   scoops plus malformed/redeemer/non-swap negatives, and `PendingDexOrderPushSinkTest` covers
   test-registry Sundae pending/filled stream events while the default mainnet registry remains gated.
-  Real non-swap fixtures, directional fee support, public registration, and production backfill remain
-  separate open todos below.
+  Real non-swap fixtures, public registration, and production backfill remain separate open todos
+  below.
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain order datum fixtures for `Swap`
   and explicit non-swap classification/rejection for `Deposit`, `Withdrawal`, `Donation`, `Record`,
   `Strategy`, and stake-address variants.
@@ -407,7 +411,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   current-pool datum negatives, real scoop redeemer payload negatives, and gross-offer versus payout
   assertions. The real fixtures now also pin consumed order refs and prove they stay within the
   symmetric bid/ask fee gate; selected directional fee-side coverage remains open because the current
-  real scoop fixtures have equal bid/ask fees and the public row schema has no fee-side field yet.
+  real scoop fixtures have equal bid/ask fees and no asymmetric real order fixture pins side
+  selection yet.
 - [x] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
@@ -425,11 +430,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
   because bid and ask fees differ: the Box B mainnet audit found 11 asymmetric-fee candidates out of
   2070 pool candidates.
-- [ ] Resolve the Sundae V3 directional-fee gate before public registration/backfill: either complete
+- [x] Resolve the Sundae V3 directional-fee gate before public registration/backfill: either complete
   the directional-fee schema/export/API/UI extension or record an explicit, reviewed exclusion policy
   for the 11 asymmetric-fee candidates from the archived mainnet audit.
+- [ ] Apply the additive `dex_pool_state` bid/ask fee schema in production before the Sundae backfill,
+  then rerun the Box B pool audit with current code and archive the new artifact showing asymmetric
+  fee candidates decode instead of failing the registration gate.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
-  counts unspent pool candidates by decoder status, and reports asymmetric-fee skips separately so
+  counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:
   `:bean-index:sundaeV3PoolAudit -PsundaeV3PoolAuditArgs="--off-heap-index=<dir>"`.
 - [ ] Rerun/backfill DEX export after registering SundaeSwap V3, load ClickHouse, and verify
@@ -496,6 +504,27 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 directional-fee schema/API/UI extension:
+  `PoolState` now stores legacy fee plus explicit `bid_fee_*` and `ask_fee_*` fields; the old
+  11-argument constructor and 11-field projection bundle reader default those directional fields to
+  the symmetric legacy fee. Sundae pool decoding accepts unequal bid/ask fees, exports them through
+  `DexCntEnricher`, serves them through `DexApi` and the Cloudflare `/v1/dex/pools` SQL, renders
+  symmetric versus directional pool fees in the dashboard, and compares them in the DEX differential
+  script. The generic ClickHouse loader now enables omitted-field defaults for DEX/CNT JSONEachRow
+  loads so older exports do not silently zero additive columns. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolAuditTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.backend.ProjectionBundleStoreTest --tests
+  com.zw3rk.bean.index.http.DexApiTest --tests
+  com.zw3rk.bean.index.CntDexExportMainTest`,
+  `nix develop -c make sentry-api-cf-test`,
+  `nix develop -c bash scripts/test/dex-pool-differential-test.sh`,
+  `nix develop -c bash scripts/test/sundae-v3-backfill-load-test.sh`, and
+  `nix develop -c bash -c 'shellcheck scripts/dex-pool-differential.sh
+  scripts/sundae-v3-backfill-load.sh scripts/test/dex-pool-differential-test.sh
+  scripts/test/sundae-v3-backfill-load-test.sh config/sentry-clickhouse/load.sh'`.
 - [x] 2026-06-27 Sundae hidden symmetric order/trade decoder audit:
   The Sundae V3 order/trade decoder implementation todo is complete for the hidden symmetric-fee
   context path. `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA scoop
@@ -504,8 +533,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   non-swap constructor rejection, gross input/output, payout, minimum-output, order-ref, and symmetric
   fee-side assertions. `PendingDexOrderPushSinkTest` covers real Sundae order-datum pending/filled
   stream events behind test registry injection while default mainnet still suppresses Sundae.
-  Directional fees, real non-swap fixtures, public registration, and production backfill remain open
-  todos.
+  Directional pool-state fees are now covered by the later schema/API/UI entry above; real non-swap
+  fixtures, public registration, and production backfill remain open todos.
 - [x] 2026-06-27 populated order-detail public evidence guard:
   `scripts/cip26-public-evidence.sh` now has opt-in `--require-dex-order-detail` coverage for the
   post-backfill proof step. The guard fetches `/v1/dex/trades` only when requested and requires a
@@ -540,7 +569,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `policy_matches=556613`, `unspent_policy_matches=6968`, `pool_candidates=2070`, `decoded=661`,
   `asymmetric_fees=11`, `missing_reserve=34`, and `protocol_fees_exceed_coin=1364`. The command
   exited non-zero by design with `--fail-on-asymmetric-fees`, so Sundae public registration/backfill
-  remains blocked on the directional-fee/exclusion decision.
+  remained blocked on the directional-fee/exclusion decision at that point. Current code now supports
+  directional fees; rerun the audit before production backfill and archive the new artifact.
 - [x] 2026-06-27 Sundae real-fixture fallback coverage audit:
   The code/test-side requirement that Sundae real-fixture trade and pending/filled paths cannot
   silently fall back to generic Minswap-style reserve deltas is complete. Evidence lives in
@@ -798,9 +828,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
   'com.zw3rk.bean.index.dex.*'` and `nix develop -c gradle :bean-index:test` passed.
 - [x] 2026-06-27 SundaeSwap V3 fee compatibility decision:
-  the current production pool row schema remains symmetric (`fee_numerator`/`fee_denominator`), so
-  the unregistered Sundae V3 decoder accepts equal bid/ask fees and rejects unequal bid/ask fees
-  fail-closed until the directional-fee schema work is explicitly completed.
+  the earlier production pool row schema was symmetric (`fee_numerator`/`fee_denominator`), so the
+  unregistered Sundae V3 decoder initially accepted equal bid/ask fees and rejected unequal bid/ask
+  fees fail-closed. The later 2026-06-27 directional-fee entry above supersedes that implementation
+  gate with additive bid/ask support.
 - [x] 2026-06-27 recurring CIP-26 CNT reload operation:
   `nix develop -c bash scripts/test/cip26-cnt-reload-test.sh`, `nix develop -c make lint`,
   `nix develop -c make docs-check`, and `git diff --check` passed after adding
@@ -810,7 +841,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolAuditTest --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest` passed after adding
   `:bean-index:sundaeV3PoolAudit`, structured decoder diagnostics, and regression coverage proving
-  asymmetric-fee pools remain fail-closed while the audit counts them separately.
+  asymmetric-fee pools remained fail-closed while the audit counted them separately. The later
+  directional-fee implementation supersedes this gate.
 - [x] 2026-06-27 pending-order reconciliation hardening:
   `nix develop -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.PendingOrdersTest :sentry-ingest:test --tests
@@ -967,8 +999,8 @@ After promotion, capture the operational evidence row required above: pre/post M
 Sundae staged/promoted counts, duplicate-swap verification, public `/v1/dex/trades` populated
 `order_ref` sample, `/v1/dex/coverage`, Worker version, and DEX pair-label evidence.
 
-Archive the Box B pool-audit gate before promotion. Use `--out` so failed asymmetric-fee gates still
-leave a durable JSON artifact for `lode/reports/`:
+Archive the Box B pool-audit gate before promotion. Use `--out` so any failed audit gate still leaves
+a durable JSON artifact for `lode/reports/`:
 
 ```sh
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
@@ -976,9 +1008,10 @@ nix develop -c gradle :bean-index:sundaeV3PoolAudit \
   -PsundaeV3PoolAuditArgs="--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out=lode/reports/sundae-v3-pool-audit-${RUN_ID}.json --fail-on-asymmetric-fees"
 ```
 
-If the command exits non-zero because `asymmetric_fees > 0`, keep the JSON artifact and leave
-Sundae public registration/backfill blocked until the directional-fee schema decision is closed or
-the exclusion is explicitly accepted.
+With the directional-fee schema extension in place, non-zero `asymmetric_fees` is informational and
+should decode as `DECODED`. If the command exits non-zero, keep the JSON artifact and leave Sundae
+public registration/backfill blocked until the reported unsupported decoder status is fixed or
+explicitly excluded.
 
 ## CIP-26 production export runbook
 

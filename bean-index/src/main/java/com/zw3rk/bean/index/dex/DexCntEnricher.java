@@ -142,6 +142,10 @@ public final class DexCntEnricher {
     num(b, "reserve_b", p.reserveB()).append(',');
     num(b, "fee_numerator", p.feeNumerator()).append(',');
     num(b, "fee_denominator", p.feeDenominator()).append(',');
+    num(b, "bid_fee_numerator", p.bidFeeNumerator()).append(',');
+    num(b, "bid_fee_denominator", p.bidFeeDenominator()).append(',');
+    num(b, "ask_fee_numerator", p.askFeeNumerator()).append(',');
+    num(b, "ask_fee_denominator", p.askFeeDenominator()).append(',');
     num(b, "slot_no", p.slot()).append(',');
     num(b, "block_no", p.blockNo()).append(',');
     field(b, "tx_id", p.txId());

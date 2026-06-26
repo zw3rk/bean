@@ -371,6 +371,10 @@ CREATE TABLE IF NOT EXISTS sentry.dex_pool_state
     reserve_b       UInt256,
     fee_numerator   UInt32,
     fee_denominator UInt32,
+    bid_fee_numerator   UInt32 DEFAULT fee_numerator,
+    bid_fee_denominator UInt32 DEFAULT fee_denominator,
+    ask_fee_numerator   UInt32 DEFAULT fee_numerator,
+    ask_fee_denominator UInt32 DEFAULT fee_denominator,
     slot_no         UInt64,                   -- the version: the latest-slot row per pool wins
     block_no        UInt64,
     tx_id           String,
@@ -378,6 +382,11 @@ CREATE TABLE IF NOT EXISTS sentry.dex_pool_state
 )
 ENGINE = ReplacingMergeTree(slot_no)
 ORDER BY (network, dex, pool_id);
+
+ALTER TABLE sentry.dex_pool_state ADD COLUMN IF NOT EXISTS bid_fee_numerator UInt32 DEFAULT fee_numerator AFTER fee_denominator;
+ALTER TABLE sentry.dex_pool_state ADD COLUMN IF NOT EXISTS bid_fee_denominator UInt32 DEFAULT fee_denominator AFTER bid_fee_numerator;
+ALTER TABLE sentry.dex_pool_state ADD COLUMN IF NOT EXISTS ask_fee_numerator UInt32 DEFAULT fee_numerator AFTER bid_fee_denominator;
+ALTER TABLE sentry.dex_pool_state ADD COLUMN IF NOT EXISTS ask_fee_denominator UInt32 DEFAULT fee_denominator AFTER ask_fee_numerator;
 
 -- Every reconstructed swap (append-only); volume + OHLC roll up from here.
 CREATE TABLE IF NOT EXISTS sentry.dex_swap

@@ -339,9 +339,13 @@ FORMAT TSV"
 
   "${CH[@]}" --query "
 INSERT INTO sentry.dex_pool_state
-  (network, dex, pool_id, asset_a, reserve_a, asset_b, reserve_b, fee_numerator, fee_denominator, slot_no, block_no, tx_id)
-SELECT s.network, s.dex, s.pool_id, s.asset_a, s.reserve_a, s.asset_b, s.reserve_b, s.fee_numerator,
-       s.fee_denominator, s.slot_no, s.block_no, s.tx_id
+  (network, dex, pool_id, asset_a, reserve_a, asset_b, reserve_b, fee_numerator, fee_denominator,
+   bid_fee_numerator, bid_fee_denominator, ask_fee_numerator, ask_fee_denominator,
+   slot_no, block_no, tx_id)
+SELECT s.network, s.dex, s.pool_id, s.asset_a, s.reserve_a, s.asset_b, s.reserve_b,
+       s.fee_numerator, s.fee_denominator,
+       s.bid_fee_numerator, s.bid_fee_denominator, s.ask_fee_numerator, s.ask_fee_denominator,
+       s.slot_no, s.block_no, s.tx_id
 FROM ${pool_stage} AS s
 LEFT JOIN
 (

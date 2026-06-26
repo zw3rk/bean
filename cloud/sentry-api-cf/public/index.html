@@ -359,6 +359,7 @@
         dexPairKey,
         formatCntSupply,
         formatDexOrderDetailHtml,
+        formatDexPoolFee,
         formatOutputValueHtml,
         pairDisplayLabel,
       } from "./panel-format.js";
@@ -577,7 +578,8 @@
             "dexpools",
             (Array.isArray(pools) ? pools : []).slice(0, 25).map((p) =>
               `<tr><td>${esc(p.dex)}</td><td>${sideLabel(p.asset_a, p.asset_a_label)}/${sideLabel(p.asset_b, p.asset_b_label)}</td>` +
-              `<td style="text-align:right">${ada(p.reserve_a)}</td><td style="text-align:right">${esc(p.reserve_b)}</td></tr>`).join(""),
+              `<td style="text-align:right">${ada(p.reserve_a)}</td><td style="text-align:right">${esc(p.reserve_b)}</td>` +
+              `<td style="text-align:right">${esc(formatDexPoolFee(p))}</td></tr>`).join(""),
             dexEmptyMessage(n));
         } catch { fill("dexpools", "", "unavailable"); }
         try {

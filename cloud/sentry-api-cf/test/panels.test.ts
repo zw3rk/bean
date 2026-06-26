@@ -304,6 +304,8 @@ test("dexPoolsSql reads the latest pool state (FINAL) from dex_pool_state", () =
   const sql = dexPoolsSql();
   assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
   assert.match(sql, /toString\(reserve_a\) AS reserve_a/);
+  assert.match(sql, /bid_fee_numerator/);
+  assert.match(sql, /ask_fee_numerator/);
   assert.match(sql, /ORDER BY reserve_a DESC/);
 });
 

@@ -185,6 +185,18 @@ export function formatDexOrderDetailHtml(row, esc = escapeHtml) {
   return `<span class="value-lines">${lines.join("")}</span>`;
 }
 
+export function formatDexPoolFee(row) {
+  const feeN = integerString(row?.fee_numerator);
+  const feeD = integerString(row?.fee_denominator);
+  const bidN = integerString(row?.bid_fee_numerator) || feeN;
+  const bidD = integerString(row?.bid_fee_denominator) || feeD;
+  const askN = integerString(row?.ask_fee_numerator) || feeN;
+  const askD = integerString(row?.ask_fee_denominator) || feeD;
+  if (!bidN || !bidD || !askN || !askD) return "-";
+  if (bidN === askN && bidD === askD) return `${bidN}/${bidD}`;
+  return `bid ${bidN}/${bidD} · ask ${askN}/${askD}`;
+}
+
 function formatDexOrderAmount(amount, assetLabel) {
   const raw = integerString(amount);
   const qty = raw ? groupDigits(raw) : String(amount ?? "?");

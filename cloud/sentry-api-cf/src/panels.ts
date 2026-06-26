@@ -171,6 +171,7 @@ export function dexPoolsSql(net?: string): string {
   return (
     `SELECT network, dex, pool_id, asset_a, toString(reserve_a) AS reserve_a,
             asset_b, toString(reserve_b) AS reserve_b, fee_numerator, fee_denominator,
+            bid_fee_numerator, bid_fee_denominator, ask_fee_numerator, ask_fee_denominator,
             slot_no, block_no, tx_id
      FROM sentry.dex_pool_state FINAL${netClause(net, "WHERE")}
      ORDER BY reserve_a DESC LIMIT 200`

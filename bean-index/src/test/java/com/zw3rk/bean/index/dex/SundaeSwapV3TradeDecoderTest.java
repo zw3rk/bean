@@ -94,6 +94,10 @@ final class SundaeSwapV3TradeDecoderTest {
             previous.reserveB(),
             previous.feeNumerator(),
             previous.feeDenominator(),
+            previous.bidFeeNumerator(),
+            previous.bidFeeDenominator(),
+            previous.askFeeNumerator(),
+            previous.askFeeDenominator(),
             previous.slot(),
             previous.blockNo(),
             previous.txId());
@@ -183,6 +187,8 @@ final class SundaeSwapV3TradeDecoderTest {
         "current real scoop fixtures stay inside the symmetric-fee gate");
     assertEquals(c.previousPoolFixture().bidFee(), c.previousPool().feeNumerator());
     assertEquals(10_000, c.previousPool().feeDenominator());
+    assertEquals(c.previousPoolFixture().bidFee(), c.previousPool().bidFeeNumerator());
+    assertEquals(c.previousPoolFixture().askFee(), c.previousPool().askFeeNumerator());
     assertEquals(c.scoop().orderOfferAmount(), c.order().offerAmount());
     assertEquals(c.scoop().orderMinimumReceiveAmount(), c.order().minimumReceiveAmount());
     assertEquals(
