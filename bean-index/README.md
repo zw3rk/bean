@@ -100,8 +100,11 @@ scripts/cip26-cnt-reload.sh \
   -- --host "$BOX_A_CLICKHOUSE_HOST" --user sentry_loader
 ```
 
-Use `--export-only` for artifact validation without the ClickHouse swap. The script is the canonical
-weekly/urgent-fix operation for CIP-26 CNT metadata refreshes.
+After the ClickHouse swap, the script runs `scripts/cip26-public-evidence.sh` against
+`https://sentry-api.kalxas.com` to prove the public CNT route has registry-enriched rows and, on
+mainnet, that the known HOSKY and PAW/CHICOIN samples are not rendered as raw ids. Use `--export-only`
+for artifact validation without the ClickHouse swap. The script is the canonical weekly/urgent-fix
+operation for CIP-26 CNT metadata refreshes.
 
 ```sh
 # Snapshot bootstrap, then live-follow a relay (recommended):

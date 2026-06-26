@@ -56,14 +56,14 @@ schemas.
 - [x] Audit public DEX pair labels such as `7ccb5f1c63/be18c25cdb`: classify each as missing
   registry metadata, unprintable asset-name bytes, or a missing DEX decoder/backfill issue, then either
   render the curated/decoded label or an explicitly shortened raw fallback.
-- [ ] Re-check the public DEX pools panel for the reported `7ccb5f1c63/be18c25cdb`-style pair labels:
+- [x] Re-check the public DEX pools panel for the reported `7ccb5f1c63/be18c25cdb`-style pair labels:
   capture the live API row, confirm whether this is a stale Worker/static deploy, stale ClickHouse
   load, or an expected shortened raw fallback, and update route/UI regression fixtures before the fix.
-- [ ] Re-check the public top-CNT panel for the reported
+- [x] Re-check the public top-CNT panel for the reported
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` primary label and raw-looking supply display:
   verify CIP-26 ticker/name/decimals are present in the active public route and fix the stale
   registry/export/load/Worker/panel stage if not.
-- [ ] Add an explicit public evidence check for the CIP-26 load after every CNT refresh: the top-CNT
+- [x] Add an explicit public evidence check for the CIP-26 load after every CNT refresh: the top-CNT
   route must include at least one known registry-enriched row and the previously reported raw asset
   must not appear as the primary label when registry or printable-byte metadata is available.
 - [x] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows are
@@ -163,3 +163,7 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   `GET /v1/stream?network=mainnet` panels bundle carried `mempool_count=4`. The first row had
   `last_seen:"2026-06-26 17:04:14.348730368"`, `have_body:0`, `size_bytes:0`, `sensors:1`, and
   `unconfirmed_filter_applied:0`, so the public panel receives fresh id-only/body-availability rows.
+- [x] Public DEX/CNT regression re-audit: `nix develop -c bash scripts/cip26-public-evidence.sh
+  --network=mainnet --api-base=https://sentry-api.kalxas.com` returned `rows=100`, `cip26_rows=80`,
+  `label=HOSKY`, `ticker=HOSKY`, `supply=1000000000000001`, `holders=153340`, and
+  `pair_label=PAW/CHICOIN` for the reported `7ccb5f1c63/be18c25cdb` pool sample.

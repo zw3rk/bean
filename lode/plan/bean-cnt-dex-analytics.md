@@ -65,22 +65,22 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   (`7ccb5f1c63/be18c25cdb`-style). For each sample, decide whether the fix is CIP-26 metadata,
   printable-name decoding, a curated alias, or a new protocol decoder/backfill; add the samples as
   regression fixtures before changing the renderer/exporter.
-- [ ] Re-audit the public mainnet DEX pool response for the reported
+- [x] Re-audit the public mainnet DEX pool response for the reported
   `7ccb5f1c63/be18c25cdb`-style pair labels: capture the raw `/v1/dex/pools?network=mainnet`
   row, identify whether the deployed Worker/static bundle is stale, the ClickHouse row lacks enriched
   asset metadata, or the pair is falling through to an unprintable raw-id fallback, then add/adjust a
   route-level regression fixture before fixing the renderer/exporter/deploy path.
-- [ ] Re-audit the public top-CNT response for the reported
+- [x] Re-audit the public top-CNT response for the reported
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` raw-looking label and
   `153340 / 10000000000000001` display: capture `/v1/cnt/tokens?network=mainnet`, verify the active
   ClickHouse table has the CIP-26-enriched ticker/name/decimals for that asset, and fix whichever
   stage is stale (registry mirror, CNT export, staged ClickHouse swap, Worker response, or panel
   formatter).
-- [ ] Audit the production CIP-26 metadata load end-to-end after the public label regression report:
+- [x] Audit the production CIP-26 metadata load end-to-end after the public label regression report:
   record the active registry mirror commit, export command including `--cip26-dir`, staged table name,
   loaded `assets_with_registry_metadata` count, and public route evidence; add a fail-closed operator
   check so an unenriched CNT export cannot be promoted over the enriched table.
-- [ ] Add public-route regression coverage for short raw DEX pair fallbacks and top-CNT label priority
+- [x] Add public-route regression coverage for short raw DEX pair fallbacks and top-CNT label priority
   using the exact reported samples, so a stale deploy or missing CIP-26 load cannot reintroduce
   `7ccb5f1c63/be18c25cdb` pair labels or fingerprint-only CNT labels as the primary display text.
 - [ ] Make mainnet inbound mempool capture deterministic by connecting a controlled cardano-node to the
@@ -208,6 +208,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 public DEX/CNT label regression re-audit and guard:
+  `nix develop -c bash scripts/test/cip26-public-evidence-test.sh` passed after adding
+  `scripts/cip26-public-evidence.sh` and wiring it into `scripts/cip26-cnt-reload.sh` as the
+  post-swap public evidence check. The live run
+  `nix develop -c bash scripts/cip26-public-evidence.sh --network=mainnet
+  --api-base=https://sentry-api.kalxas.com` returned `rows=100`, `cip26_rows=80`,
+  HOSKY as `label=HOSKY`, `ticker=HOSKY`, `supply=1000000000000001`, `holders=153340`, and the
+  reported DEX sample as `pair_label=PAW/CHICOIN`.
 - [x] 2026-06-27 SundaeSwap V3 pool-state decoder:
   `nix develop -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
@@ -337,8 +345,9 @@ Run this weekly after the registry mirror refresh, and immediately after any urg
 metadata correction that should be reflected publicly. The script refreshes the mirror unless
 `--skip-registry-refresh` is passed, runs a CNT-only export, rejects missing metadata/partial files/DEX
 side effects, loads a staging table, checks row/key counts and core-field equality, atomically swaps
-`sentry.cnt_asset`, and invokes `config/sentry-clickhouse/cnt-dex-verify.sh`. Use `--export-only` to
-validate the mirror and export artifact without touching ClickHouse.
+`sentry.cnt_asset`, invokes `config/sentry-clickhouse/cnt-dex-verify.sh`, and then runs
+`scripts/cip26-public-evidence.sh` against the public API. Use `--export-only` to validate the mirror
+and export artifact without touching ClickHouse.
 
 Canonical mainnet production export:
 
@@ -415,6 +424,8 @@ metadata-only snapshot from the same LSM state. Then atomically swap and verify:
 
 NETWORK=mainnet CNTDEX="$OUT" REQUIRE_CIP26_METADATA=1 \
   config/sentry-clickhouse/cnt-dex-verify.sh -- "${CH[@]:1}"
+
+scripts/cip26-public-evidence.sh --network=mainnet --api-base=https://sentry-api.kalxas.com
 ```
 
 Rollback:

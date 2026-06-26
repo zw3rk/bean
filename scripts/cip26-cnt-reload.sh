@@ -18,7 +18,9 @@ Options:
   --out-dir=<dir>              Export directory (default: sentry-cnt-<net>-cip26-<run-id>)
   --cnt-work-dir=<dir>         Export work directory (default: <out-dir>.work)
   --run-id=<id>                SQL-safe run id (default: UTC timestamp)
+  --public-api-base=<url>      Public API base for post-reload evidence (default: $PUBLIC_API_BASE or https://sentry-api.kalxas.com)
   --skip-registry-refresh      Reuse existing <registry-mirror>/mappings
+  --skip-public-evidence       Do not query public /v1/cnt/* and /v1/dex/* after the ClickHouse swap
   --export-only                Stop after export artifact validation; do not touch ClickHouse
   --dry-run                    Print the planned operation and exit
   -h, --help                   Show this help
@@ -48,7 +50,9 @@ OUT_DIR="${OUT_DIR:-}"
 CNT_WORK_DIR="${CNT_WORK_DIR:-}"
 REQUIRE_CIP26_METADATA="${REQUIRE_CIP26_METADATA:-1}"
 EXPECTED_CNT_ROWS="${EXPECTED_CNT_ROWS:-}"
+PUBLIC_API_BASE="${PUBLIC_API_BASE:-https://sentry-api.kalxas.com}"
 SKIP_REGISTRY_REFRESH=0
+SKIP_PUBLIC_EVIDENCE=0
 EXPORT_ONLY=0
 DRY_RUN=0
 CH_ARGS=()
@@ -63,7 +67,9 @@ while [ "$#" -gt 0 ]; do
     --out-dir=*) OUT_DIR="${1#--out-dir=}" ;;
     --cnt-work-dir=*) CNT_WORK_DIR="${1#--cnt-work-dir=}" ;;
     --run-id=*) RUN_ID="${1#--run-id=}" ;;
+    --public-api-base=*) PUBLIC_API_BASE="${1#--public-api-base=}" ;;
     --skip-registry-refresh) SKIP_REGISTRY_REFRESH=1 ;;
+    --skip-public-evidence) SKIP_PUBLIC_EVIDENCE=1 ;;
     --export-only) EXPORT_ONLY=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h|--help)
@@ -116,8 +122,10 @@ out_dir=$OUT_DIR
 cnt_work_dir=$CNT_WORK_DIR
 require_cip26_metadata=$REQUIRE_CIP26_METADATA
 expected_cnt_rows=$EXPECTED_CNT_ROWS
+public_api_base=$PUBLIC_API_BASE
 export_only=$EXPORT_ONLY
 skip_registry_refresh=$SKIP_REGISTRY_REFRESH
+skip_public_evidence=$SKIP_PUBLIC_EVIDENCE
 bean_index_bin=${BEAN_INDEX_BIN:-}
 clickhouse_args=${CH_ARGS[*]:-}
 EOF
@@ -242,5 +250,9 @@ fi
 
 NETWORK="$NETWORK" CNTDEX="$OUT_DIR" REQUIRE_CIP26_METADATA="$REQUIRE_CIP26_METADATA" \
   "$ROOT/config/sentry-clickhouse/cnt-dex-verify.sh" -- "${CH_ARGS[@]}"
+
+if [ "$SKIP_PUBLIC_EVIDENCE" = "0" ]; then
+  "$ROOT/scripts/cip26-public-evidence.sh" --network="$NETWORK" --api-base="$PUBLIC_API_BASE"
+fi
 
 echo "✓ CIP-26 CNT reload complete: backup=${BACKUP}"
