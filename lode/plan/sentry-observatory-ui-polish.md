@@ -116,9 +116,12 @@ schemas.
   no longer implies broader coverage than the loaded decoder set.
 - [ ] SundaeSwap V3 public visibility remains missing even after the context-only fallback guard:
   archive the mainnet pool audit output, run the filtered Sundae-only ClickHouse backfill/load helper
-  from [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#sundae-v3-safe-backfill-runbook), prove
+  from the [Sundae V3 backfill runbook](../runbooks/sundae-v3-backfill.md), prove
   populated `order_ref` rows in `/v1/dex/trades`, and update `/v1/dex/coverage` plus panel copy to
   name Sundae explicitly.
+- [ ] Box B still needs the updated source or bundle with archive-ready Sundae V3 audit/export tools
+  before the mainnet audit/backfill can be rerun; a 2026-06-27 probe found the deployed bundle did
+  not contain `SundaeSwapV3PoolAuditMain`.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.

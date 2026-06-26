@@ -88,11 +88,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Write a safe SundaeSwap V3 backfill/load runbook before touching production ClickHouse:
   export with `--experimental-sundae-v3-context-trades` to files, filter only
   `dex=="SUNDAESWAP_V3"` rows, load a staging table, anti-join into canonical rows, and reject any
-  accidental full Minswap reload or duplicate append.
+  accidental full Minswap reload or duplicate append. Canonical operator steps live in
+  [Runbook - SundaeSwap V3 DEX backfill](../runbooks/sundae-v3-backfill.md).
 - [x] Add fail-closed DEX-only exporter flags for the Sundae backfill path: `--dex-only` requires an
   explicit `--dex=<DEX>`, `--dex=<DEX>` cannot be mixed into CNT/full exports, and
   `--dex=SUNDAESWAP_V3` requires `--experimental-sundae-v3-context-trades` so raw backfill artifacts
   are protocol-specific before the shell helper's validation filter runs.
+- [ ] Update Box B source or the installed bundle before rerunning the mainnet Sundae pool audit and
+  filtered backfill; the 2026-06-27 remote probe found the checked-out/deployed code did not include
+  `SundaeSwapV3PoolAuditMain`, so the audit artifact cannot be produced there yet.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -815,6 +819,11 @@ curl -sf "https://sentry-api.kalxas.com/v1/mempool?network=mainnet"
 ```
 
 ## Sundae V3 safe backfill runbook
+
+Canonical operator runbook:
+[Runbook - SundaeSwap V3 DEX backfill](../runbooks/sundae-v3-backfill.md). Keep that runbook as the
+source of truth for commands; this section only records the safety invariants and evidence gates in
+the analytics todo plan.
 
 Do not load a raw experimental `cntDexExport` directory with
 `config/sentry-clickhouse/load.sh`: that path would append every Minswap `dex_swap` row again. The

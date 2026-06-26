@@ -1,0 +1,130 @@
+---
+type: Runbook
+title: "Runbook - SundaeSwap V3 DEX backfill"
+---
+
+# SundaeSwap V3 DEX backfill
+
+This runbook is the guarded path for publishing experimental SundaeSwap V3 rows into the public
+Sentry DEX cache. It is intentionally narrower than the full CNT/DEX reload path: only
+`SUNDAESWAP_V3` rows are exported, validated, staged, and promoted.
+
+Do not point `config/sentry-clickhouse/load.sh` at a raw experimental `cntDexExport` directory. A
+full raw directory can contain already-loaded Minswap rows, and loading it directly can duplicate
+production `dex_swap` data.
+
+## Preconditions
+
+- Box B has the updated `bean-index` source or bundle containing `SundaeSwapV3PoolAuditMain` with
+  `--out=<file>` and `CntDexExportMain` with `--dex-only --dex=<DEX>`.
+- Box B has the settled stores:
+  - `/srv/bean-index/fg/mainnet-lsm-idx`
+  - `/srv/bean-index/fg/mainnet-fg.db`
+- The Cardano Token Registry mirror exists at `/srv/bean-index/cip26-registry/mappings`.
+- Box A ClickHouse schema has the additive order-detail columns in `sentry.dex_swap`.
+- The public Worker/static bundle can serve `/v1/dex/trades` order-detail fields.
+
+## 1. Archive The Pool-Audit Gate
+
+Run this on Box B before export or load. Keep the JSON artifact even when the asymmetric-fee gate
+fails.
+
+```sh
+RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
+nix develop -c gradle :bean-index:sundaeV3PoolAudit \
+  -PsundaeV3PoolAuditArgs="--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out=lode/reports/sundae-v3-pool-audit-${RUN_ID}.json --fail-on-asymmetric-fees"
+```
+
+The artifact must include:
+
+- `dex:"SUNDAESWAP_V3"`
+- `pool_candidates`
+- `decoded`
+- `asymmetric_fees`
+- `statuses`
+
+If `asymmetric_fees > 0`, do not register/backfill Sundae publicly until the directional-fee schema
+decision is complete or the exclusion is explicitly accepted in lode.
+
+## 2. Create A Filtered Artifact
+
+First run the helper in dry-run mode:
+
+```sh
+scripts/sundae-v3-backfill-load.sh \
+  --network=mainnet \
+  --raw-out-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-$(date -u +%Y%m%dT%H%M%SZ) \
+  --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-$(date -u +%Y%m%dT%H%M%SZ) \
+  --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --cip26-dir=/srv/bean-index/cip26-registry/mappings \
+  --dry-run
+```
+
+Then run filter-only:
+
+```sh
+scripts/sundae-v3-backfill-load.sh \
+  --network=mainnet \
+  --raw-out-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-<run> \
+  --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-<run> \
+  --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --cip26-dir=/srv/bean-index/cip26-registry/mappings \
+  --allow-empty-pools \
+  --filter-only
+```
+
+The helper runs `cntDexExport` with:
+
+```text
+--dex-only --dex=SUNDAESWAP_V3 --experimental-sundae-v3-context-trades
+```
+
+It then validates the JSONL artifact with `jq`. Review
+`sundae-v3-backfill.properties`; it must record non-zero `filtered_swap_rows`, zero non-Sundae rows,
+the expected `network`, and non-empty `order_ref` values.
+
+## 3. Promote Through Staging Tables
+
+Promote only after the audit gate and manual filtered-artifact review pass:
+
+```sh
+scripts/sundae-v3-backfill-load.sh \
+  --network=mainnet \
+  --export-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-<run> \
+  --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-<run> \
+  --allow-empty-pools \
+  --apply-schema \
+  -- --host "$BOX_A_CLICKHOUSE_HOST" --user sentry_loader
+```
+
+The helper loads staging tables, rejects duplicate staged swap keys, and inserts into canonical
+ClickHouse via anti-join on `(network,dex,pool_id,tx_id,slot_no,order_ref)`.
+
+## 4. Archive Public Evidence
+
+Record these in the production lode note after promotion:
+
+- pool-audit artifact path and summary counts
+- raw export directory and filtered directory
+- `filtered_pool_rows` and `filtered_swap_rows`
+- pre/post Minswap `dex_swap` counts
+- Sundae staged/promoted counts
+- duplicate-swap verification
+- Worker version
+- public `/v1/dex/trades` row with populated `order_ref`
+- public `/v1/dex/coverage`
+- public DEX pair-label evidence
+
+Public route checks:
+
+```sh
+curl -sf "https://sentry-api.kalxas.com/v1/dex/trades?network=mainnet&dex=SUNDAESWAP_V3"
+curl -sf "https://sentry-api.kalxas.com/v1/dex/coverage?network=mainnet"
+curl -sf "https://sentry-api.kalxas.com/v1/dex/pools?network=mainnet"
+curl -sf "https://sentry-api.kalxas.com/v1/dex/pairs?network=mainnet"
+```
+
+The public coverage route must not claim Sundae support until rows are loaded, labels are audited,
+and the route/UI regression fixtures name the included protocol set.
