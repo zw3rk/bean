@@ -73,6 +73,21 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   decoder seam plus additive order-detail schema/API are implemented behind explicit experimental
   gates, but public coverage still needs final UI presentation, registration, export, ClickHouse
   backfill/load, deploy evidence, and `/v1/dex/coverage` updates.
+- [x] Before public SundaeSwap V3 registration, make the registered DEX context-only rather than
+  reserve-delta fallback-capable: `DexTradeTracker` and `DexCntEnricher` must emit exactly one
+  order-context trade when the context decoder is present, and emit no trade when it is absent.
+- [ ] Archive the Box B mainnet Sundae pool-audit output for
+  `/srv/bean-index/fg/mainnet-lsm-idx`, including decoded pool count, asymmetric-fee skips,
+  malformed/unsupported counts, and the decision whether the symmetric-only gate is acceptable before
+  registration/backfill. A 2026-06-27 interactive run was stopped before producing counts, so this
+  evidence remains missing.
+- [ ] Write a safe SundaeSwap V3 backfill/load runbook before touching production ClickHouse:
+  export with `--experimental-sundae-v3-context-trades` to files, filter only
+  `dex=="SUNDAESWAP_V3"` rows, load a staging table, anti-join into canonical rows, and reject any
+  accidental full Minswap reload or duplicate append.
+- [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
+  `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
+  decoded labels, and `/v1/dex/coverage` all agree.
 - [x] Add the additive Sundae order-detail model: `DexTrade` optional order detail, consumed
   `order_ref`, projection-bundle backward compatibility, tracker dedupe that preserves one row per
   consumed order, and explicit defaults for Minswap/legacy rows.
@@ -409,6 +424,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 context-only fallback guard:
+  `SundaeSwapV3` now declares that reserve-delta-only swap reconstruction is not production-safe.
+  `DexTradeTracker` and `DexCntEnricher` suppress generic `Swaps.fromDelta()` fallback for any
+  registered DEX with that flag. Registered-Sundae regression tests seed the previous pool, apply the
+  real scoop block, and prove the context decoder emits exactly one order-detail trade; companion
+  negative tests prove the same registered pool emits no trade when the context decoder is absent.
+  Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest` and
+  `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*'`.
 - [x] 2026-06-27 public DEX trades/order-detail deployment:
   Box A ClickHouse `sentry.dex_swap` was migrated with the six additive order-detail columns
   (`order_ref`, `order_gross_input`, `order_gross_output`, `order_min_output`, `order_payout`,

@@ -107,12 +107,20 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
 - [x] Latest recent-DEX-trades/order-detail UI is implemented locally but not considered public until
   the ClickHouse schema migration, Worker/static deploy, and public `/v1/dex/trades` evidence are
-  recorded.
+  recorded. The bundle is now deployed; populated order-detail rows still depend on a
+  non-Minswap/Sundae backfill.
 - [ ] Non-Minswap DEX visibility remains missing by design until each protocol decoder is researched,
   implemented, tested, registered, exported, loaded, and reflected in `/v1/dex/coverage`.
 - [ ] Keep the "only Minswap rows are visible" report open as a public coverage todo until
   non-Minswap rows are deployed, `/v1/dex/coverage` names those protocols, and the observatory copy
   no longer implies broader coverage than the loaded decoder set.
+- [ ] SundaeSwap V3 public visibility remains missing even after the context-only fallback guard:
+  archive the mainnet pool audit output, run a filtered Sundae-only ClickHouse backfill/load, prove
+  populated `order_ref` rows in `/v1/dex/trades`, and update `/v1/dex/coverage` plus panel copy to
+  name Sundae explicitly.
+- [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
+  `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
+  pair/asset labels in the deployed dashboard.
 - [ ] Non-Minswap DEX label quality remains tracked after every future backfill: if public rows expose
   raw pair fragments, classify each as missing CIP-26 metadata, CIP-67/CIP-68 decoding, printable
   asset-name fallback, curated protocol alias, or expected shortened raw fallback before marking the

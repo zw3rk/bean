@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -55,6 +56,26 @@ final class DexCntEnricherTest {
         Fixtures.point(slot, hashFill),
         blockNo,
         List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  private static DexRegistry registryWithSundae() {
+    return new DexRegistry(List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3()));
+  }
+
+  private static IngestBlock previousSundaePoolBlock(SundaeSwapV3FixtureSupport.Case c) {
+    Match match = c.pool().match();
+    Transaction.Output out =
+        new Transaction.Output(
+            match.address(),
+            new Transaction.Value(match.coin(), match.assets()),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, c.pool().inlineDatum()));
+    return new IngestBlock(
+        Fixtures.point(c.scoop().slot() - 1, 0x51),
+        c.scoop().blockNo() - 1,
+        List.of(Fixtures.btx(Fixtures.tx(0x51, List.of(), List.of(out)))));
   }
 
   private static IngestBlock v1AndV2CollisionBlock() {
@@ -181,5 +202,43 @@ final class DexCntEnricherTest {
 
     assertEquals(1, rows.swaps().size());
     assertEquals(Dex.SUNDAESWAP_V3, rows.swaps().getFirst().dex());
+  }
+
+  @Test
+  void registeredContextOnlySundaeExportsOneExactTradeAndPoolRow() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    DexCntEnricher enricher =
+        new DexCntEnricher(
+            registryWithSundae(), c.index(), DexTransactionContextTradeDecoders.sundaeSwapV3());
+
+    DexCntEnricher.BlockDexRows seedRows = enricher.enrich(previousSundaePoolBlock(c));
+    assertEquals(1, seedRows.pools().size());
+    assertTrue(seedRows.swaps().isEmpty());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.block());
+
+    assertEquals(1, rows.pools().size());
+    assertEquals(1, rows.swaps().size(), "exact context row must not be duplicated by fallback");
+    DexTrade trade = rows.swaps().getFirst();
+    assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
+    assertEquals(c.pool().poolId(), trade.poolId());
+    assertEquals(c.scoop().expectedDeltaA(), trade.amountIn());
+    assertEquals(c.scoop().expectedDeltaB().negate(), trade.amountOut());
+    DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+    assertEquals(c.order().ref().txIdHex() + "#" + c.order().ref().index(), detail.orderRef());
+  }
+
+  @Test
+  void registeredContextOnlySundaeDoesNotExportReserveDeltaWithoutContextDecoder() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    DexCntEnricher enricher = new DexCntEnricher(registryWithSundae());
+
+    assertEquals(1, enricher.enrich(previousSundaePoolBlock(c)).pools().size());
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.block());
+
+    assertEquals(1, rows.pools().size());
+    assertTrue(
+        rows.swaps().isEmpty(),
+        "registered context-only DEXs must fail closed instead of exporting reserve-delta swaps");
   }
 }

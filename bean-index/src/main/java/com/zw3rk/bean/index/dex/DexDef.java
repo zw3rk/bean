@@ -42,6 +42,14 @@ public interface DexDef {
   }
 
   /**
+   * True when reserve-delta-only swap reconstruction is not production-safe for this DEX. These
+   * protocols must emit trades through a transaction-context decoder, or fail closed with no trade.
+   */
+  default boolean requiresContextTradeDecoder() {
+    return false;
+  }
+
+  /**
    * If {@code value} is a pool UTxO of this DEX, its pool id as lowercase hex (the per-pool
    * identifier — the pool-NFT/LP asset name); otherwise empty. Robust identification is by the
    * pool's identity NFT in the value, not by address (stake parts vary across pools).

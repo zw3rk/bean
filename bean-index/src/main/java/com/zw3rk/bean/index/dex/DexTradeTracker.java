@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Derives {@link DexTrade}s from the pool stream and aggregates them per trading pair — a
@@ -88,6 +89,7 @@ public final class DexTradeTracker {
   private final DexRegistry registry;
   private final QueryIndex contextIndex;
   private final List<DexTransactionContextTradeDecoder> contextTradeDecoders;
+  private final Set<Dex> contextOnlyDexes;
   private final int maxRollbackDepth;
   private final Map<String, PoolState> prevPool = new HashMap<>(); // DEX:poolId -> last seen state
   private final Map<String, Stats> byPair = new HashMap<>(); // pairKey -> volume + count
@@ -113,6 +115,11 @@ public final class DexTradeTracker {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
     this.contextTradeDecoders = List.copyOf(contextTradeDecoders);
+    this.contextOnlyDexes =
+        registry.defs().stream()
+            .filter(DexDef::requiresContextTradeDecoder)
+            .map(DexDef::dex)
+            .collect(Collectors.toUnmodifiableSet());
     if (!this.contextTradeDecoders.isEmpty() && contextIndex == null) {
       throw new IllegalArgumentException("contextIndex is required with context trade decoders");
     }
@@ -156,9 +163,7 @@ public final class DexTradeTracker {
                 }
               });
           if (previous != null) {
-            Swaps.fromDelta(previous, current)
-                .filter(trade -> recordedTrades.add(tradeKey(trade)))
-                .ifPresent(trade -> recordTrade(trade, undo));
+            recordReserveDeltaTrade(previous, current, undo, recordedTrades);
           }
         });
 
@@ -190,6 +195,16 @@ public final class DexTradeTracker {
         }
       }
     }
+  }
+
+  private void recordReserveDeltaTrade(
+      PoolState previous, PoolState current, Undo undo, Set<String> recordedTrades) {
+    if (contextOnlyDexes.contains(current.dex())) {
+      return;
+    }
+    Swaps.fromDelta(previous, current)
+        .filter(trade -> recordedTrades.add(tradeKey(trade)))
+        .ifPresent(trade -> recordTrade(trade, undo));
   }
 
   private void recordTrade(DexTrade trade, Undo undo) {

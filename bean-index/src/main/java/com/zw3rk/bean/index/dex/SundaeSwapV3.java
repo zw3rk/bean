@@ -60,6 +60,11 @@ public final class SundaeSwapV3 implements DexDef {
   }
 
   @Override
+  public boolean requiresContextTradeDecoder() {
+    return true;
+  }
+
+  @Override
   public Optional<String> poolIdOf(MultiAsset value) {
     String poolId = null;
     for (Map.Entry<AssetId, BigInteger> e : value.quantities().entrySet()) {

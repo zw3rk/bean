@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Folds captured blocks into the rows the public ClickHouse cache wants (ADR-0028 P3.T3.2): per
@@ -48,6 +50,7 @@ public final class DexCntEnricher {
   private final DexRegistry registry;
   private final QueryIndex contextIndex;
   private final List<DexTransactionContextTradeDecoder> contextTradeDecoders;
+  private final Set<Dex> contextOnlyDexes;
   private final Map<String, PoolState> prevPool =
       new HashMap<>(); // DEX:poolId -> last state (for swaps)
 
@@ -65,6 +68,11 @@ public final class DexCntEnricher {
       List<DexTransactionContextTradeDecoder> contextTradeDecoders) {
     this.registry = Objects.requireNonNull(registry, "registry");
     this.contextTradeDecoders = List.copyOf(contextTradeDecoders);
+    this.contextOnlyDexes =
+        registry.defs().stream()
+            .filter(DexDef::requiresContextTradeDecoder)
+            .map(DexDef::dex)
+            .collect(Collectors.toUnmodifiableSet());
     if (!this.contextTradeDecoders.isEmpty() && contextIndex == null) {
       throw new IllegalArgumentException("contextIndex is required with context trade decoders");
     }
@@ -87,12 +95,19 @@ public final class DexCntEnricher {
         (poolId, current) -> {
           PoolState previous = prevPool.put(poolId, current);
           if (previous != null) {
-            Swaps.fromDelta(previous, current)
+            reserveDeltaTrade(previous, current)
                 .filter(t -> swapKeys.add(DexTradeTracker.tradeKey(t)))
                 .ifPresent(swaps::add);
           }
         });
     return new BlockDexRows(poolRows, swaps);
+  }
+
+  private Optional<DexTrade> reserveDeltaTrade(PoolState previous, PoolState current) {
+    if (contextOnlyDexes.contains(current.dex())) {
+      return Optional.empty();
+    }
+    return Swaps.fromDelta(previous, current);
   }
 
   private List<DexTrade> contextTrades(IngestBlock block) {

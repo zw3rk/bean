@@ -25,6 +25,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -61,6 +62,26 @@ final class DexTradeTrackerTest {
         Fixtures.point(slot, hashFill),
         blockNo,
         List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  private static DexRegistry registryWithSundae() {
+    return new DexRegistry(List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3()));
+  }
+
+  private static IngestBlock previousSundaePoolBlock(SundaeSwapV3FixtureSupport.Case c) {
+    Match match = c.pool().match();
+    Transaction.Output out =
+        new Transaction.Output(
+            match.address(),
+            new Transaction.Value(match.coin(), match.assets()),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, c.pool().inlineDatum()));
+    return new IngestBlock(
+        Fixtures.point(c.scoop().slot() - 1, 0x51),
+        c.scoop().blockNo() - 1,
+        List.of(Fixtures.btx(Fixtures.tx(0x51, List.of(), List.of(out)))));
   }
 
   @Test
@@ -174,5 +195,50 @@ final class DexTradeTrackerTest {
 
     tracker.rollbackToOrigin();
     assertTrue(tracker.pairs().isEmpty());
+  }
+
+  @Test
+  void registeredContextOnlySundaeUsesExactContextTradeOnly() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    DexTradeTracker tracker =
+        new DexTradeTracker(
+            registryWithSundae(),
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            c.index(),
+            DexTransactionContextTradeDecoders.sundaeSwapV3());
+
+    tracker.apply(previousSundaePoolBlock(c));
+    assertTrue(tracker.pairs().isEmpty(), "first registered Sundae pool sighting is not a trade");
+
+    tracker.apply(c.block());
+
+    assertEquals(1, tracker.pairs().size(), "exact context row must not be duplicated by fallback");
+    String key = tracker.pairs().iterator().next();
+    assertEquals(1, tracker.recentTrades(key).size());
+    DexTrade trade = tracker.recentTrades(key).getFirst();
+    assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
+    assertEquals(c.pool().poolId(), trade.poolId());
+    assertEquals(c.pool().assetA(), trade.assetIn());
+    assertEquals(c.scoop().expectedDeltaA(), trade.amountIn());
+    assertEquals(c.pool().assetB(), trade.assetOut());
+    assertEquals(c.scoop().expectedDeltaB().negate(), trade.amountOut());
+    assertEquals(
+        c.order().ref().txIdHex() + "#" + c.order().ref().index(),
+        trade.orderDetail().orElseThrow().orderRef());
+    assertEquals(1, tracker.volume(key).orElseThrow().tradeCount());
+  }
+
+  @Test
+  void registeredContextOnlySundaeDoesNotUseReserveDeltaWithoutContextDecoder() {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    DexTradeTracker tracker =
+        new DexTradeTracker(registryWithSundae(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    tracker.apply(previousSundaePoolBlock(c));
+    tracker.apply(c.block());
+
+    assertTrue(
+        tracker.pairs().isEmpty(),
+        "registered context-only DEXs must fail closed instead of emitting reserve-delta trades");
   }
 }
