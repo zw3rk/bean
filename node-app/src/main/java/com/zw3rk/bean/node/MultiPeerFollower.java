@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -1030,18 +1032,50 @@ public final class MultiPeerFollower {
     if (chainDb.get(anchorHash).isEmpty()) {
       return false; // a non-empty, non-fallback anchor absent from our chain — fail loud, don't seed
     }
-    List<BlockHeader> trusted = new ArrayList<>();
-    Optional<StoredBlock> cur = chainDb.next(null);
-    while (cur.isPresent()) {
-      StoredBlock b = cur.get();
-      trusted.add(BlockHeader.decode(b.header()));
-      if (Arrays.equals(b.hash(), anchorHash)) {
-        break;
-      }
-      cur = chainDb.next(b.hash());
-    }
-    validator.fastForwardThrough(trusted);
+    // Stream the settled headers (start → anchor) one at a time: fastForwardThrough folds each into
+    // the validator's nonce/opcert state and discards it, so memory stays O(1). The earlier eager
+    // List<BlockHeader> materialised the whole settled chain per connect; N concurrent connects in a
+    // far-behind catch-up then exhausted the heap (the catch-up OOM, #174 — a heap dump showed ~7
+    // ArrayList<BlockHeader> retaining 2.6M+ headers). Still one CPU walk per connect (tip-nonce
+    // cache is the future optimisation), but no longer unbounded in memory.
+    validator.fastForwardThrough(trustedHeaderStream(chainDb::next, anchorHash));
     return true;
+  }
+
+  /**
+   * A <b>lazy</b> stream of decoded settled headers from the chain start to (and including) {@code
+   * anchorHash}: it decodes one header per {@code next()} and never materialises the chain, so a
+   * consumer that folds-and-discards (like {@link PeerHeaderValidator#fastForwardThrough}) runs in
+   * O(1) memory regardless of chain length. Mirrors the prior eager walk exactly — same headers,
+   * same order, emits the anchor's header then stops. Package-visible + parameterised by the {@code
+   * next} walker so a test can drive it with a counting source and assert the laziness (the
+   * catch-up-OOM regression, #174).
+   */
+  static Iterable<BlockHeader> trustedHeaderStream(
+      Function<byte[], Optional<StoredBlock>> next, byte[] anchorHash) {
+    return () ->
+        new Iterator<>() {
+          private Optional<StoredBlock> cur = next.apply(null);
+          private boolean stopped = false;
+
+          @Override
+          public boolean hasNext() {
+            return !stopped && cur.isPresent();
+          }
+
+          @Override
+          public BlockHeader next() {
+            StoredBlock b = cur.get();
+            BlockHeader h = BlockHeader.decode(b.header());
+            if (Arrays.equals(b.hash(), anchorHash)) {
+              stopped =
+                  true; // emit the anchor's header, then stop (matches the prior break-after-add)
+            } else {
+              cur = next.apply(b.hash());
+            }
+            return h;
+          }
+        };
   }
 
   /**
