@@ -109,8 +109,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   datum asset ordering, ADA protocol-fee subtraction, and negative tests for wrong policy, missing pool
   NFT, wrong CIP-67 label, malformed/missing inline datum, extra traded assets, `protocol_fees > coin`,
   and datum pool-id mismatch.
+- [x] Implement and test a bounded, pure SundaeSwap V3 `Swap` order-intent datum decoder for the
+  unregistered pending-order path, covering pool id `Some`/`None`, ADA/native-asset singleton values,
+  malformed datums, invalid singleton values, all non-swap order constructors, and the fact that
+  `DexRegistry.mainnet()` still does not detect Sundae orders until registration is deliberately gated.
 - [ ] Implement and test the SundaeSwap V3 order/trade decoder, including pending-order intent decode
-  and consumed-output reconciliation fixtures.
+  in the production stream, consumed-output reconciliation fixtures, non-swap order variants, real
+  on-chain order datums, and scoop-transaction reconstruction.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
@@ -221,6 +226,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c make sentry-api-cf-test` passed after adding `formatMempoolSize`,
   `formatMempoolBodyHtml`, body-captured/id-only panel assertions, and fallback `/v1/mempool` row
   field coverage.
+- [x] 2026-06-27 SundaeSwap V3 pure swap-order decoder:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
+  com.zw3rk.bean.index.dex.DexRegistryTest` and
+  `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*'` passed, then
+  `nix develop -c gradle :bean-index:test` passed after adding the unregistered `Swap`
+  order-intent decoder and keeping full Sundae registration/trade analytics gated.
 
 ## Public Sentry API routes
 

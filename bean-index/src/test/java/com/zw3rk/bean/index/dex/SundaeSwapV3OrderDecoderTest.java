@@ -1,0 +1,228 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/** SundaeSwap V3 order-datum decoding for the unregistered pending-order path. */
+final class SundaeSwapV3OrderDecoderTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final SundaeSwapV3 DEF = new SundaeSwapV3();
+  private static final byte[] POOL_ID =
+      HEX.parseHex("865c2402b4b4fa28357c91ce0bd0ef409b49cb7a312be852675cf2d5");
+  private static final AssetId CHAIRMAN_MEOW =
+      asset("eda69ce0f80d0f2ff78892b07fe648ec5bf5375afc1ed545278cb150", "43686169726d616e4d656f77");
+
+  @Test
+  void decodesSwapOrderIntentWithSpecificPoolId() {
+    byte[] datum =
+        orderDatum(
+            Optional.of(POOL_ID),
+            singleton(Optional.empty(), 5_000_000L),
+            singleton(Optional.of(CHAIRMAN_MEOW), 11_000L));
+
+    SundaeSwapV3.SwapOrder order = DEF.decodeSwapOrder(datum).orElseThrow();
+
+    assertEquals(HEX.formatHex(POOL_ID), order.poolId().orElseThrow());
+    assertTrue(order.offer().isAda());
+    assertEquals(BigInteger.valueOf(5_000_000L), order.offer().amount());
+    assertEquals(CHAIRMAN_MEOW, order.minReceived().asset().orElseThrow());
+    assertEquals(BigInteger.valueOf(11_000L), order.minReceived().amount());
+  }
+
+  @Test
+  void decodesSwapOrderIntentWithoutSpecificPoolId() {
+    byte[] datum =
+        orderDatum(
+            Optional.empty(),
+            singleton(Optional.of(CHAIRMAN_MEOW), 10_000L),
+            singleton(Optional.empty(), 4_000_000L));
+
+    SundaeSwapV3.SwapOrder order = DEF.decodeSwapOrder(datum).orElseThrow();
+
+    assertTrue(order.poolId().isEmpty());
+    assertEquals(CHAIRMAN_MEOW, order.offer().asset().orElseThrow());
+    assertTrue(order.minReceived().isAda());
+  }
+
+  @Test
+  void unsupportedOrderVariantsAndMalformedDatumDecodeToEmpty() {
+    assertTrue(DEF.decodeSwapOrder(new byte[] {0x01, 0x02}).isEmpty());
+    assertTrue(DEF.decodeSwapOrder(orderDatumWithPoolIdLength(27)).isEmpty());
+    assertTrue(
+        DEF.decodeSwapOrder(nonSwapOrderDatum(0)).isEmpty(), "Strategy is not a swap intent");
+    assertTrue(DEF.decodeSwapOrder(nonSwapOrderDatum(2)).isEmpty(), "Deposit is not a swap intent");
+    assertTrue(
+        DEF.decodeSwapOrder(nonSwapOrderDatum(3)).isEmpty(), "Withdrawal is not a swap intent");
+    assertTrue(
+        DEF.decodeSwapOrder(nonSwapOrderDatum(4)).isEmpty(), "Donation is not a swap intent");
+    assertTrue(DEF.decodeSwapOrder(nonSwapOrderDatum(5)).isEmpty(), "Record is not a swap intent");
+  }
+
+  @Test
+  void invalidSingletonValuesDecodeToEmpty() {
+    assertTrue(
+        DEF.decodeSwapOrder(
+                orderDatum(
+                    Optional.of(POOL_ID),
+                    singleton(Optional.empty(), 0),
+                    singleton(Optional.of(CHAIRMAN_MEOW), 1)))
+            .isEmpty());
+    assertTrue(
+        DEF.decodeSwapOrder(
+                orderDatum(
+                    Optional.of(POOL_ID),
+                    singleton(Optional.empty(), 1),
+                    singleton(Optional.empty(), 2)))
+            .isEmpty());
+  }
+
+  @Test
+  void customRegistryCanDetectSundaeOrderOutputButMainnetStillCannot() {
+    byte[] datum =
+        orderDatum(
+            Optional.of(POOL_ID),
+            singleton(Optional.empty(), 5_000_000L),
+            singleton(Optional.of(CHAIRMAN_MEOW), 11_000L));
+    byte[] orderAddress = scriptAddr(HEX.parseHex(SundaeSwapV3.ORDER_CRED_HEX));
+    Transaction tx =
+        Fixtures.tx(
+            0x55,
+            List.of(),
+            List.of(
+                Fixtures.datumOut(
+                    orderAddress, 7_000_000L, new Transaction.Output.OutputDatum(null, datum))));
+
+    assertTrue(new PendingOrderDetector().detect(tx, "tx-mainnet").isEmpty());
+
+    List<PendingDexOrder> orders =
+        new PendingOrderDetector(new DexRegistry(List.of(new SundaeSwapV3())))
+            .detect(tx, "tx-sundae");
+
+    assertEquals(1, orders.size());
+    assertEquals(Dex.SUNDAESWAP_V3, orders.get(0).dex());
+    assertEquals("tx-sundae", orders.get(0).txId());
+    assertArrayEquals(datum, orders.get(0).datum().orElseThrow());
+    assertTrue(DEF.decodeSwapOrder(orders.get(0).datum().orElseThrow()).isPresent());
+  }
+
+  @Test
+  void wrongOrderCredentialIsNotDetected() {
+    byte[] wrong = HEX.parseHex(SundaeSwapV3.ORDER_CRED_HEX);
+    wrong[0] ^= 1;
+    Transaction tx =
+        Fixtures.tx(0x56, List.of(), List.of(Fixtures.adaOut(scriptAddr(wrong), 7_000_000L)));
+
+    assertTrue(
+        new PendingOrderDetector(new DexRegistry(List.of(new SundaeSwapV3())))
+            .detect(tx, "tx-wrong")
+            .isEmpty());
+  }
+
+  private static byte[] orderDatum(
+      Optional<byte[]> poolId, byte[] offerSingleton, byte[] minReceivedSingleton) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(6);
+    writePoolIdent(w, poolId);
+    writeIgnoredOwner(w);
+    w.writeUInt(2_000_000L); // max_protocol_fee, ignored by the swap-intent decoder
+    writeIgnoredDestination(w);
+    w.writeTag(122).writeArrayHeader(2); // Order.Swap, alternative 1
+    w.writeEncoded(offerSingleton).writeEncoded(minReceivedSingleton);
+    w.writeUInt(0); // extension, ignored
+    return w.toByteArray();
+  }
+
+  private static byte[] nonSwapOrderDatum(long orderAlternative) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(6);
+    writePoolIdent(w, Optional.of(POOL_ID));
+    writeIgnoredOwner(w);
+    w.writeUInt(2_000_000L);
+    writeIgnoredDestination(w);
+    writeConstr(w, orderAlternative, 0);
+    w.writeUInt(0);
+    return w.toByteArray();
+  }
+
+  private static byte[] orderDatumWithPoolIdLength(int n) {
+    return orderDatum(
+        Optional.of(new byte[n]),
+        singleton(Optional.empty(), 1),
+        singleton(Optional.of(CHAIRMAN_MEOW), 1));
+  }
+
+  private static byte[] singleton(Optional<AssetId> asset, long amount) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(3);
+    if (asset.isEmpty()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      w.writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+    }
+    w.writeUInt(amount);
+    return w.toByteArray();
+  }
+
+  private static void writePoolIdent(CborWriter w, Optional<byte[]> poolId) {
+    if (poolId.isEmpty()) {
+      w.writeTag(122).writeArrayHeader(0); // Option.None
+    } else {
+      w.writeTag(121).writeArrayHeader(1).writeBytes(poolId.get()); // Option.Some
+    }
+  }
+
+  private static void writeIgnoredOwner(CborWriter w) {
+    w.writeTag(121).writeArrayHeader(0);
+  }
+
+  private static void writeIgnoredDestination(CborWriter w) {
+    w.writeTag(122).writeArrayHeader(0); // Destination.Self
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    if (alternative >= 0 && alternative <= 6) {
+      w.writeTag(121 + alternative).writeArrayHeader(fields);
+    } else {
+      w.writeTag(102).writeArrayHeader(2).writeUInt(alternative).writeArrayHeader(fields);
+    }
+  }
+
+  private static AssetId asset(String policyHex, String nameHex) {
+    return new AssetId(HEX.parseHex(policyHex), HEX.parseHex(nameHex));
+  }
+
+  private static byte[] scriptAddr(byte[] cred) {
+    byte[] addr = new byte[29];
+    addr[0] = 0x71;
+    System.arraycopy(cred, 0, addr, 1, 28);
+    return addr;
+  }
+}

@@ -15,7 +15,9 @@ Update 2026-06-27: `bean-index` now has an unregistered active
 `Dex.SUNDAESWAP_V3`. The decoder is deliberately not in `DexRegistry.mainnet()` until the
 directional fee model, order/trade decoder, DEX export/backfill, and public coverage work are
 finished. Focused regression tests live in
-[`SundaeSwapV3PoolDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3PoolDecoderTest.java).
+[`SundaeSwapV3PoolDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3PoolDecoderTest.java)
+and
+[`SundaeSwapV3OrderDecoderTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3OrderDecoderTest.java).
 `DexDef` now also has an address-aware `decodePool` overload; `Pools.latestPerPool`
 passes the output address, and Sundae V3 rejects spoofed pool values unless the payment
 credential matches the pool script.
@@ -67,14 +69,24 @@ model or a deliberately documented compatibility choice before registration.
 `OrderDatum = Constr(0, [pool_ident, owner, max_protocol_fee, destination, details,
 extension])`.
 
-`details` variants from the contract types:
+`pool_ident` is Aiken `Option<Ident>` where `Some = Constr(0, [bytes])`,
+`None = Constr(1, [])`, and `Ident = ByteArray`. `destination` is
+`Fixed = Constr(0, [Address, Datum])` or `Self = Constr(1, [])`.
 
-- `Swap { offer, min_received }`
-- `Deposit { assets }`
-- `Withdrawal { amount }`
-- `Donation { assets }`
-- `Record { policy }`
-- `Strategy`
+`details` constructor indexes from the contract types and blueprint:
+
+- `0 Strategy { auth }`
+- `1 Swap { offer, min_received }`
+- `2 Deposit { assets }`
+- `3 Withdrawal { amount }`
+- `4 Donation { assets }`
+- `5 Record { policy }`
+
+`SingletonValue = (PolicyId, AssetName, Int)` encodes as a Plutus data list:
+`[policy_id_bytes, asset_name_bytes, amount_int]`, not as a constructor. The active
+unregistered decoder currently supports only `details = Constr(1, [offer, min_received])`
+for pure `Swap` intent extraction; Deposit, Withdrawal, Donation, Record, and Strategy remain
+open for full order/trade analytics.
 
 Match order UTxOs by the payment credential `fa6a58...f3077`, not a full bech32 address,
 because stake parts can vary.
@@ -121,8 +133,13 @@ The active decoder work should fix that comment when the fixture is promoted int
 - Extend the fee model for directional bid/ask fees before registering/backfilling any pools where
   unequal bid/ask fees are material.
 - [x] Implement `isOrderAddress()` by matching payment credential `fa6a58...f3077`.
-- Decode order datums for Swap, Deposit, Withdrawal, Donation, Record, and Strategy where
-  trade/order analytics need them.
+- [x] Decode pure `Swap` order datums into pool id, offered asset/amount, and minimum received
+  asset/amount for the unregistered pending-order path, using official constructor indexes and
+  fail-closed synthetic positive/negative fixtures.
+- Decode Deposit, Withdrawal, Donation, Record, and Strategy order datums where trade/order
+  analytics need them.
+- Wire decoded order intent into the production pending-order stream after live inbound mempool
+  evidence exists and Sundae registration is gated.
 - Add active `dex` golden vectors and negative fixtures before production registration.
 
 ## Golden data still missing

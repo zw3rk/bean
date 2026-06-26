@@ -50,6 +50,9 @@ public final class SundaeSwapV3 implements DexDef {
   private static final int FIELD_BID_FEE = 3;
   private static final int FIELD_ASK_FEE = 4;
   private static final int FIELD_PROTOCOL_FEES = 7;
+  private static final int ORDER_FIELD_POOL_IDENT = 0;
+  private static final int ORDER_FIELD_DETAILS = 4;
+  private static final int ORDER_DETAIL_SWAP = 1;
 
   @Override
   public Dex dex() {
@@ -205,6 +208,42 @@ public final class SundaeSwapV3 implements DexDef {
         PoolDecodeStatus.DECODED, poolId.get(), datum.bidFee(), datum.askFee());
   }
 
+  /** Decode the intent of a Sundae V3 swap order datum. Non-swap order variants are ignored. */
+  public Optional<SwapOrder> decodeSwapOrder(byte[] inlineDatum) {
+    if (inlineDatum == null) {
+      return Optional.empty();
+    }
+    try {
+      PlutusData data = PlutusData.decode(inlineDatum);
+      if (!(data instanceof PlutusData.Constr order)
+          || order.alternative() != 0
+          || order.fields().size() != 6) {
+        return Optional.empty();
+      }
+      Optional<Optional<String>> poolIdent =
+          orderPoolIdent(order.fields().get(ORDER_FIELD_POOL_IDENT));
+      if (poolIdent.isEmpty()) {
+        return Optional.empty();
+      }
+      PlutusData details = order.fields().get(ORDER_FIELD_DETAILS);
+      if (!(details instanceof PlutusData.Constr swap)
+          || swap.alternative() != ORDER_DETAIL_SWAP
+          || swap.fields().size() != 2) {
+        return Optional.empty();
+      }
+      Optional<OrderAsset> offer = singletonValue(swap.fields().get(0));
+      Optional<OrderAsset> minReceived = singletonValue(swap.fields().get(1));
+      if (offer.isEmpty()
+          || minReceived.isEmpty()
+          || offer.get().asset().equals(minReceived.get().asset())) {
+        return Optional.empty();
+      }
+      return Optional.of(new SwapOrder(poolIdent.get(), offer.get(), minReceived.get()));
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
   private static Optional<BigInteger> reserve(
       MultiAsset value, long coin, BigInteger protocolFees, AssetRef asset) {
     if (asset.isAda()) {
@@ -336,6 +375,36 @@ public final class SundaeSwapV3 implements DexDef {
     return Optional.of(new AssetRef(Optional.of(new AssetId(policy.get(), name.get()))));
   }
 
+  private static Optional<Optional<String>> orderPoolIdent(PlutusData data) {
+    if (!(data instanceof PlutusData.Constr option)) {
+      return Optional.empty();
+    }
+    if (option.alternative() == 1 && option.fields().isEmpty()) {
+      return Optional.of(Optional.empty());
+    }
+    if (option.alternative() != 0 || option.fields().size() != 1) {
+      return Optional.empty();
+    }
+    Optional<byte[]> id = bytes(option.fields().get(0));
+    if (id.isEmpty() || id.get().length != POOL_ID_BYTES) {
+      return Optional.empty();
+    }
+    return Optional.of(Optional.of(HexFormat.of().formatHex(id.get())));
+  }
+
+  private static Optional<OrderAsset> singletonValue(PlutusData data) {
+    if (!(data instanceof PlutusData.DataList tuple) || tuple.items().size() != 3) {
+      return Optional.empty();
+    }
+    Optional<AssetRef> asset =
+        assetRef(new PlutusData.DataList(List.of(tuple.items().get(0), tuple.items().get(1))));
+    Optional<BigInteger> amount = integer(tuple.items().get(2));
+    if (asset.isEmpty() || amount.isEmpty() || amount.get().signum() <= 0) {
+      return Optional.empty();
+    }
+    return Optional.of(new OrderAsset(asset.get().asset(), amount.get()));
+  }
+
   private static Optional<byte[]> bytes(PlutusData data) {
     return data instanceof PlutusData.DataBytes b ? Optional.of(b.bytes()) : Optional.empty();
   }
@@ -401,6 +470,14 @@ public final class SundaeSwapV3 implements DexDef {
 
   private record PoolDatum(
       String poolIdHex, AssetRef assetA, AssetRef assetB, Fee fee, BigInteger protocolFees) {}
+
+  public record SwapOrder(Optional<String> poolId, OrderAsset offer, OrderAsset minReceived) {}
+
+  public record OrderAsset(Optional<AssetId> asset, BigInteger amount) {
+    public boolean isAda() {
+      return asset.isEmpty();
+    }
+  }
 
   private record AssetRef(Optional<AssetId> asset) {
     static final AssetRef ADA = new AssetRef(Optional.empty());
