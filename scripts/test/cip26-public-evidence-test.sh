@@ -52,6 +52,17 @@ const leakedCip67Pair = {
   asset_b_label: "0014df10",
   pair_label: "000de140/0014df10",
 };
+const topAggregatePair = {
+  network: "mainnet",
+  asset_a: "lovelace",
+  asset_b: "29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6.4d494e",
+  asset_a_label: "ADA",
+  asset_b_label: "MIN",
+  pair_label: "ADA/MIN",
+  pool_count: 4,
+  reserve_a: "4101270290161",
+  reserve_b: "211151890809440",
+};
 
 function responseRows(pathname) {
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
@@ -65,6 +76,9 @@ function responseRows(pathname) {
     return [hosky];
   }
   if (pathname === "/v1/dex/pools") {
+    if (mode === "missing-paw-pools") {
+      return [];
+    }
     if (mode === "raw-dex-pools") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
     }
@@ -80,7 +94,7 @@ function responseRows(pathname) {
     if (mode === "cip67-pairs") {
       return [pawChicoin, leakedCip67Pair];
     }
-    return [{ ...pawChicoin, pool_count: 1, reserve_a: "10", reserve_b: "20" }];
+    return [topAggregatePair];
   }
   if (pathname === "/v1/dex/coverage") {
     if (mode === "missing-minswap-v2") {
@@ -122,7 +136,7 @@ grep -F 'public CNT evidence: network=mainnet rows=1 cip26_rows=1' "$TMP/good.ou
 grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
-grep -F 'public mainnet DEX pairs evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
+grep -F 'public mainnet DEX pairs evidence: checked 1 aggregate row(s) for raw-label leaks' "$TMP/good.out" >/dev/null
 
 printf 'no-metadata\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -148,6 +162,15 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   --api-base="$API_BASE" \
   --require-mainnet-samples >/dev/null 2>&1; then
   echo "expected public evidence to fail with raw DEX pools pair label" >&2
+  exit 1
+fi
+
+printf 'missing-paw-pools\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >/dev/null 2>&1; then
+  echo "expected public evidence to fail without PAW/CHICOIN on DEX pools" >&2
   exit 1
 fi
 

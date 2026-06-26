@@ -16,8 +16,9 @@ Options:
 
 The check fails when the public CNT route has no registry-enriched rows. It also verifies the public
 DEX coverage claim. On mainnet it proves that the previously reported HOSKY fingerprint is not the
-primary label and that the PAW/CHICOIN DEX pair is decoded on both DEX pool and pair routes rather
-than rendered as short hex fragments.
+primary label and that the PAW/CHICOIN DEX pair is decoded on the DEX pool route rather than
+rendered as short hex fragments. The DEX pairs route is an aggregate top-N view, so it is checked for
+raw-label leaks but is not required to contain that exact single-pool sample.
 EOF
 }
 
@@ -210,7 +211,6 @@ if (requireMainnetSamples) {
   }
 
   assertPawChicoinDecoded(findPawChicoin(dexPoolRows), "DEX pools");
-  assertPawChicoinDecoded(findPawChicoin(dexPairRows), "DEX pairs");
 }
 
 console.log(`✓ public CNT evidence: network=${network} rows=${cntRows.length} cip26_rows=${cip26Rows.length}`);
@@ -219,6 +219,6 @@ if (requireMainnetSamples) {
   const hosky = cntRows.find((row) => row.fingerprint === hoskyFingerprint);
   console.log(`✓ public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=${hosky.supply} holders=${hosky.holder_count}`);
   console.log("✓ public mainnet DEX pools evidence: pair_label=PAW/CHICOIN");
-  console.log("✓ public mainnet DEX pairs evidence: pair_label=PAW/CHICOIN");
+  console.log(`✓ public mainnet DEX pairs evidence: checked ${dexPairRows.length} aggregate row(s) for raw-label leaks`);
 }
 NODE
