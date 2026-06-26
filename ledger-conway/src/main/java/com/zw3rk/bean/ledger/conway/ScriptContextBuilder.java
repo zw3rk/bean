@@ -52,6 +52,24 @@ public final class ScriptContextBuilder {
 
   private ScriptContextBuilder() {}
 
+  /**
+   * The Conway bootstrap-phase protocol major: {@code hardforkConwayBootstrapPhase pv = pvMajor pv
+   * == 9} (cardano-ledger {@code Cardano.Ledger.Core.TxCert}). During this phase the V3 {@code
+   * transTxCert} drops the deposit/refund of a deposit-carrying stake (de)registration (a
+   * deliberately-preserved PV9 bug, cardano-ledger issue #4863 — "can never be removed for
+   * Conway"). See {@link #txCertV3}.
+   */
+  private static final int CONWAY_BOOTSTRAP_PV = 9;
+
+  /**
+   * The default protocol major for callers that have no per-block protocol version handy (tests,
+   * forensic capture, the standalone {@code DCert}/voting helpers). Any value other than {@link
+   * #CONWAY_BOOTSTRAP_PV} selects the post-bootstrap (current/mainnet) translation — the deposit
+   * {@code Maybe} is emitted as {@code Just deposit}. The phase-2 validator/soak path threads the
+   * real per-block protocol version instead (see {@link Phase2Validator}).
+   */
+  static final int DEFAULT_PROTOCOL_MAJOR = 11; // van-Rossem; any non-9 value ⇒ post-bootstrap
+
   /** Ascending by (txId bytes, index) — the ledger's {@code TxIn} ordering for txInfo inputs. */
   private static final Comparator<Transaction.Input> TXIN_ORDER =
       Comparator.<Transaction.Input, byte[]>comparing(
@@ -88,7 +106,8 @@ public final class ScriptContextBuilder {
 
   /**
    * As above, with a {@link SlotTime} for the validity-interval slot→POSIX conversion ({@code null}
-   * emits raw slots — legacy).
+   * emits raw slots — legacy). Defaults to the post-bootstrap protocol major (see {@link
+   * #DEFAULT_PROTOCOL_MAJOR}); the phase-2 path uses the {@code protocolMajor} overload below.
    */
   public static UplcAst.Term apply(
       UplcAst.Program program,
@@ -98,10 +117,30 @@ public final class ScriptContextBuilder {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime) {
+    return apply(program, lang, redeemer, tx, ws, utxo, slotTime, DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  /**
+   * As above, with the per-block {@code protocolMajor} version. It controls the V3 {@code
+   * txInfoTxCerts} deposit translation: a deposit-carrying stake (de)registration's {@code Maybe
+   * Lovelace} is {@code Nothing} during the Conway bootstrap phase ({@code protocolMajor == 9}) and
+   * {@code Just deposit} otherwise — matching cardano-ledger Conway {@code transTxCert} (see {@link
+   * #txCertV3}). The phase-2 validator/soak path MUST pass the real per-block protocol version.
+   */
+  public static UplcAst.Term apply(
+      UplcAst.Program program,
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor) {
 
     byte[] redeemerData = redeemer.redeemerCbor();
     byte[] spendingDatum = resolveSpendingDatum(redeemer, tx, utxo, ws);
-    UplcAst.Term ctxArg = dataArg(buildContext(lang, redeemer, tx, ws, utxo, slotTime));
+    UplcAst.Term ctxArg =
+        dataArg(buildContext(lang, redeemer, tx, ws, utxo, slotTime, protocolMajor));
 
     return switch (lang) {
       case V1, V2 -> {
@@ -132,7 +171,9 @@ public final class ScriptContextBuilder {
 
   /**
    * As above, with a {@link SlotTime} for the validity-interval slot→POSIX conversion. A {@code
-   * null} {@code slotTime} emits raw slots (legacy).
+   * null} {@code slotTime} emits raw slots (legacy). Defaults to the post-bootstrap protocol major
+   * (see {@link #DEFAULT_PROTOCOL_MAJOR}); the phase-2 path uses the {@code protocolMajor}
+   * overload.
    */
   public static byte[] buildContext(
       WitnessSet.PlutusScript.Language lang,
@@ -141,6 +182,23 @@ public final class ScriptContextBuilder {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime) {
+    return buildContext(lang, redeemer, tx, ws, utxo, slotTime, DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  /**
+   * As above, with the per-block {@code protocolMajor} version (see the {@link #apply} overload).
+   * It controls only the V3 {@code txInfoTxCerts} deposit translation ({@code Nothing} during the
+   * Conway bootstrap phase, {@code protocolMajor == 9}); the rest of the context is
+   * version-agnostic here. Public for tests and the forensic phase-2 capture.
+   */
+  public static byte[] buildContext(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor) {
 
     List<Transaction.Input> sortedInputs = sortedInputs(tx.inputs());
     List<Transaction.Input> sortedRefInputs = sortedInputs(tx.referenceInputs());
@@ -156,7 +214,7 @@ public final class ScriptContextBuilder {
               purposeV1V2(redeemer, sortedInputs, tx));
       case V3 ->
           scriptContextV3(
-              txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime),
+              txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
               orUnit(redeemer.redeemerCbor()),
               // The V3 ScriptInfo.SpendingScript carries the SAME Maybe Datum the node feeds —
               // Conway
@@ -168,7 +226,11 @@ public final class ScriptContextBuilder {
               // and errored — a self-inflicted phase-2 divergence; see Cardano.Ledger.Babbage.UTxO
               // getBabbageSpendingDatum + lode/research/plutus/phase2-live-differential.md.)
               scriptInfoV3(
-                  redeemer, sortedInputs, tx, resolveSpendingDatum(redeemer, tx, utxo, ws)));
+                  redeemer,
+                  sortedInputs,
+                  tx,
+                  resolveSpendingDatum(redeemer, tx, utxo, ws),
+                  protocolMajor));
     };
   }
 
@@ -304,7 +366,8 @@ public final class ScriptContextBuilder {
       WitnessSet.Redeemer redeemer,
       List<Transaction.Input> sortedInputs,
       Transaction tx,
-      byte[] spendingDatum) {
+      byte[] spendingDatum,
+      int protocolMajor) {
     return switch (redeemer.tag()) {
       case SPEND ->
           constr(
@@ -314,8 +377,8 @@ public final class ScriptContextBuilder {
                   spendingDatum == null ? nothing() : just(spendingDatum)));
       case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
       case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx)))); // bare cred (B3)
-      case CERT ->
-          constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index()))); // (idx, TxCert)
+      case CERT -> // CertifyingScript=Constr 3 [Integer idx, TxCert]
+          constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index(), protocolMajor)));
       // VotingScript=Constr 4 [Voter], ProposingScript=Constr 5 [Integer idx, ProposalProcedure].
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
       case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
@@ -381,12 +444,16 @@ public final class ScriptContextBuilder {
    * the V3 {@code ScriptInfo}, a Spending purpose carries no datum.)
    */
   private static byte[] scriptPurposeV3(
-      WitnessSet.Redeemer redeemer, List<Transaction.Input> sortedInputs, Transaction tx) {
+      WitnessSet.Redeemer redeemer,
+      List<Transaction.Input> sortedInputs,
+      Transaction tx,
+      int protocolMajor) {
     return switch (redeemer.tag()) {
       case SPEND -> constr(1, List.of(txOutRef(spentInput(redeemer, sortedInputs))));
       case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
       case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx))));
-      case CERT -> constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index())));
+      case CERT ->
+          constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index(), protocolMajor)));
       // Voting=Constr 4 [Voter], Proposing=Constr 5 [Integer idx, ProposalProcedure] (B5a/B5b).
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
       case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
@@ -422,10 +489,13 @@ public final class ScriptContextBuilder {
 
   /** V3 redeemers map: {@code Map ScriptPurpose Redeemer} (V3 purpose key, redeemer Data value). */
   private static List<byte[][]> redeemersV3(
-      Transaction tx, WitnessSet ws, List<Transaction.Input> sortedInputs) {
+      Transaction tx, WitnessSet ws, List<Transaction.Input> sortedInputs, int protocolMajor) {
     List<byte[][]> out = new ArrayList<>();
     for (WitnessSet.Redeemer r : sortedRedeemers(ws)) {
-      out.add(new byte[][] {scriptPurposeV3(r, sortedInputs, tx), orUnit(r.redeemerCbor())});
+      out.add(
+          new byte[][] {
+            scriptPurposeV3(r, sortedInputs, tx, protocolMajor), orUnit(r.redeemerCbor())
+          });
     }
     return out;
   }
@@ -726,7 +796,8 @@ public final class ScriptContextBuilder {
       Map<Transaction.Input, UtxoEntry> utxo,
       List<Transaction.Input> sortedInputs,
       List<Transaction.Input> sortedRefInputs,
-      SlotTime slotTime) {
+      SlotTime slotTime,
+      int protocolMajor) {
     return constr(
         0,
         List.of(
@@ -735,11 +806,13 @@ public final class ScriptContextBuilder {
             list(outputsV2(tx)),
             i(tx.fee()), // fee is bare Lovelace in V3
             mintValueV3(tx.mint()), // no ada entry
-            list(certsV3(tx)), // txCerts: [TxCert]
+            list(certsV3(tx, protocolMajor)), // txCerts: [TxCert]
             map(withdrawalsV3(tx)), // wdrl: Map Credential Lovelace
             validityInterval(tx.validityInterval(), slotTime),
             list(signatories(tx)),
-            map(redeemersV3(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
+            map(
+                redeemersV3(
+                    tx, ws, sortedInputs, protocolMajor)), // redeemers: Map Purpose Redeemer
             map(datumMap(ws)),
             b(tx.txId()),
             map(votesV3(tx)), // votes: Map Voter (Map GovActionId Vote)
@@ -832,10 +905,10 @@ public final class ScriptContextBuilder {
    * makeIsDataSchemaIndexed ''TxCert} (verified — see {@link Cert}). The legacy V1/V2 {@code DCert}
    * list is {@link #dcertsV1V2} (a strictly narrower 1:1 translation).
    */
-  private static List<byte[]> certsV3(Transaction tx) {
+  private static List<byte[]> certsV3(Transaction tx, int protocolMajor) {
     List<byte[]> out = new ArrayList<>();
     for (Cert c : tx.certificates().certs()) {
-      out.add(txCertV3(c));
+      out.add(txCertV3(c, protocolMajor));
     }
     return out;
   }
@@ -855,13 +928,34 @@ public final class ScriptContextBuilder {
     return out;
   }
 
-  /** A single V3 {@code TxCert} as {@code Data}. */
-  private static byte[] txCertV3(Cert c) {
+  /**
+   * A single V3 {@code TxCert} as {@code Data}, at protocol-major version {@code protocolMajor}.
+   *
+   * <p>The deposit/refund {@code Maybe Lovelace} of a <em>deposit-carrying</em> stake registration
+   * ({@code RegDepositTxCert}, on-chain tag 7) and deregistration ({@code UnRegDepositTxCert}, tag
+   * 8) is <b>{@code Nothing} during the Conway bootstrap phase</b> ({@code protocolMajor == 9},
+   * {@code hardforkConwayBootstrapPhase}), and {@code Just deposit} otherwise — matching upstream
+   * cardano-ledger Conway {@code transTxCert} ({@code Conway/TxInfo.hs}) exactly:
+   *
+   * <pre>{@code
+   * RegDepositTxCert _ deposit -> ... transDeposit | bootstrap = Nothing | otherwise = Just deposit
+   * UnRegDepositTxCert _ refund -> ... transRefund | bootstrap = Nothing | otherwise = Just refund
+   * }</pre>
+   *
+   * This is a deliberately-preserved PV9 bug (cardano-ledger issue #4863 — "can never be removed
+   * for Conway"). The bare Shelley register/deregister (tags 0/1, with an absent {@code
+   * OptionalLong}) are {@code Nothing} at every version, and {@code RegDeleg} (tags 11/12/13)
+   * carries an unconditional bare {@code Lovelace} — neither is touched by the bootstrap
+   * conditional. Package-visible so {@code regression.Regression_v3_pv9_deposit_cert} can assert
+   * the per-PV {@code Maybe}.
+   */
+  static byte[] txCertV3(Cert c, int protocolMajor) {
+    boolean bootstrap = protocolMajor == CONWAY_BOOTSTRAP_PV;
     return switch (c) {
       case Cert.RegStaking r ->
-          constr(0, List.of(credential(r.stake()), maybeLovelace(r.deposit())));
+          constr(0, List.of(credential(r.stake()), maybeDeposit(r.deposit(), bootstrap)));
       case Cert.UnRegStaking r ->
-          constr(1, List.of(credential(r.stake()), maybeLovelace(r.refund())));
+          constr(1, List.of(credential(r.stake()), maybeDeposit(r.refund(), bootstrap)));
       case Cert.DelegStaking d ->
           constr(2, List.of(credential(d.stake()), delegatee(d.delegatee())));
       case Cert.RegDeleg d ->
@@ -877,19 +971,26 @@ public final class ScriptContextBuilder {
   }
 
   /**
-   * The V3 {@code TxCert} for the certificate at {@code index} (the {@code Certifying} purpose).
+   * The V3 {@code TxCert} for the certificate at {@code index} (the {@code Certifying} purpose), at
+   * protocol-major version {@code protocolMajor} (see {@link #txCertV3} for the PV9 deposit rule).
    */
-  private static byte[] certAt(Transaction tx, int index) {
+  private static byte[] certAt(Transaction tx, int index, int protocolMajor) {
     List<Cert> certs = tx.certificates().certs();
     if (index < 0 || index >= certs.size()) {
       return constr(0, List.of()); // out of range (no modelled cert) — placeholder
     }
-    return txCertV3(certs.get(index));
+    return txCertV3(certs.get(index), protocolMajor);
   }
 
-  /** {@code Maybe Lovelace}: {@code Just (I coin)} or {@code Nothing}. */
-  private static byte[] maybeLovelace(java.util.OptionalLong coin) {
-    return coin.isPresent() ? just(i(coin.getAsLong())) : nothing();
+  /**
+   * The {@code Maybe Lovelace} deposit/refund of a deposit-carrying stake (de)registration. An
+   * absent {@code OptionalLong} (the bare Shelley register/deregister, tags 0/1) is always {@code
+   * Nothing}; a present deposit (tags 7/8) is {@code Nothing} during the Conway {@code bootstrap}
+   * phase (protocol major 9) and {@code Just (I coin)} otherwise — cardano-ledger {@code
+   * transTxCert} (see {@link #txCertV3}).
+   */
+  private static byte[] maybeDeposit(java.util.OptionalLong coin, boolean bootstrap) {
+    return coin.isPresent() && !bootstrap ? just(i(coin.getAsLong())) : nothing();
   }
 
   /** A {@code Delegatee}: DelegStake=0[pool], DelegVote=1[DRep], DelegStakeVote=2[pool, DRep]. */
@@ -1047,16 +1148,16 @@ public final class ScriptContextBuilder {
 
   /**
    * Witness datums <b>deduplicated by hash</b> and sorted ascending by Blake2b-256 hash: list of
-   * {@code (DatumHash, Datum)} entries. The node's witness datum set is a {@code Map DatumHash Data}
-   * ({@code TxDats}, Alonzo {@code TxWits.hs} — {@code TxDatsRaw (Map DataHash Data)}), and both V1
-   * {@code txInfoData} ({@code map transDataPair (Map.toList (unTxDats …))}, Alonzo {@code
+   * {@code (DatumHash, Datum)} entries. The node's witness datum set is a {@code Map DatumHash
+   * Data} ({@code TxDats}, Alonzo {@code TxWits.hs} — {@code TxDatsRaw (Map DataHash Data)}), and
+   * both V1 {@code txInfoData} ({@code map transDataPair (Map.toList (unTxDats …))}, Alonzo {@code
    * TxInfo.hs}) and the V2/V3 {@code Map} are built from that map — so a transaction carrying the
    * <em>same datum twice</em> on the wire collapses to a single entry. Bean decodes {@code
    * plutus_data} as a flat list ({@code ConwayTx} witness key 4), so without this dedup it emits a
-   * duplicate {@code txInfoData} entry, inflating the ScriptContext a script folds over (a constant,
-   * input-independent phase-2 ExBudget over-count — the safe-direction Class A V1-SPEND memory
-   * cluster). A {@code LinkedHashMap} keyed by the hash (hex) keeps the first datum per hash; the
-   * subsequent sort makes the result independent of first-seen order anyway. Regression:
+   * duplicate {@code txInfoData} entry, inflating the ScriptContext a script folds over (a
+   * constant, input-independent phase-2 ExBudget over-count — the safe-direction Class A V1-SPEND
+   * memory cluster). A {@code LinkedHashMap} keyed by the hash (hex) keeps the first datum per
+   * hash; the subsequent sort makes the result independent of first-seen order anyway. Regression:
    * {@code Regression_duplicate_witness_datum_dedup}.
    */
   private static List<DatumEntry> sortedDatums(WitnessSet ws) {

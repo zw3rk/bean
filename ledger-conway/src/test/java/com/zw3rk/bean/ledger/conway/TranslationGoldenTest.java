@@ -487,10 +487,14 @@ final class TranslationGoldenTest {
     // residuals below, which are not bean bugs — bean matches current cardano-ledger master / live
     // mainnet, while this vendored golden encodes generation-time behaviour bean deliberately does
     // not reproduce:
-    //  - V3.txCerts  — a tag-7 reg_cert deposit: bean emits `Just deposit` (PV10+ / current
-    // ledger),
-    //    the golden `Nothing` (Conway-bootstrap translation). bean's cert decode is tag-based and
-    //    correct (tag-0 → Nothing, tag-7 → Just).
+    //  - V3.txCerts  — a tag-7 reg_cert deposit. The deposit Maybe is now PV-conditional in bean
+    //    (ScriptContextBuilder#txCertV3 / maybeDeposit): `Nothing` during the Conway bootstrap
+    // phase
+    //    (protocolMajor == 9, cardano-ledger transTxCert / issue #4863), `Just deposit` at PV10+.
+    //    This test builds at the default (post-bootstrap) PV, so bean emits `Just deposit` while
+    // the
+    //    golden was generated at PV9 (`Nothing`) — a generation-PV mismatch, not a bean bug. The
+    //    PV-conditional translation itself is verified by Regression_v3_pv9_deposit_cert.
     //  - V3.wdrl     — multi-withdrawal ORDER. The golden's order is interleaved script/key runs,
     //    impossible for a `Data.Map RewardAccount`; an artifact of the golden's generation. bean
     //    follows current ledger master: `unsafeFromList . map . Map.toList` → ledger Credential Ord

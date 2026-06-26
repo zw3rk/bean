@@ -148,7 +148,14 @@ public final class Phase2Validator {
         // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
         UplcAst.Term applied =
             ScriptContextBuilder.apply(
-                program, script.language(), redeemer, tx, witnessSet, utxo, slotTime);
+                program,
+                script.language(),
+                redeemer,
+                tx,
+                witnessSet,
+                utxo,
+                slotTime,
+                protocolMajor);
 
         // Evaluate within the redeemer's DECLARED budget (restricting mode): a script that
         // overruns its declared exUnits aborts (BudgetExhausted, caught below → failed), exactly
@@ -174,7 +181,7 @@ public final class Phase2Validator {
                 + redeemer.tag()
                 + "): "
                 + e.getMessage());
-        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, e);
+        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, e);
         failed.set(i);
         allValid = false;
       }
@@ -324,6 +331,7 @@ public final class Phase2Validator {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
+      int protocolMajor,
       Exception err) {
     String dir = System.getProperty("cardano.bean.phase2.capture");
     WitnessSet.Redeemer.Tag tag = redeemer.tag();
@@ -334,7 +342,8 @@ public final class Phase2Validator {
     try {
       java.util.HexFormat hex = java.util.HexFormat.of();
       byte[] ctx =
-          ScriptContextBuilder.buildContext(script.language(), redeemer, tx, ws, utxo, slotTime);
+          ScriptContextBuilder.buildContext(
+              script.language(), redeemer, tx, ws, utxo, slotTime, protocolMajor);
       // The validator hash the redeemer SHOULD resolve to (mint policy id, or the spent output's
       // payment credential). If this differs from script.scriptHash() bean ran the wrong script.
       String expected = expectedValidatorHash(tag, redeemer, tx, utxo);

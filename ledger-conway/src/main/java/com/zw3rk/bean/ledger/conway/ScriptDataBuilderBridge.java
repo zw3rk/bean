@@ -57,13 +57,32 @@ public final class ScriptDataBuilderBridge {
       Transaction tx,
       WitnessSet ws,
       java.util.Map<Transaction.Input, UtxoEntry> utxo) {
+    return evalRedeemerProduction(
+        lang, redeemer, tx, ws, utxo, ScriptContextBuilder.DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  /**
+   * As above, with the per-block {@code protocolMajor} — so the harness reproduces the real
+   * PV-conditional ScriptContext (the Conway bootstrap PV9 deposit drop; see {@link
+   * ScriptContextBuilder#apply(com.zw3rk.bean.plutus.uplc.UplcAst.Program,
+   * WitnessSet.PlutusScript.Language, WitnessSet.Redeemer, Transaction, WitnessSet, java.util.Map,
+   * SlotTime, int)}).
+   */
+  public static String evalRedeemerProduction(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      java.util.Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor) {
     WitnessSet.PlutusScript scr = Phase2Validator.resolveScriptForRedeemer(redeemer, tx, ws, utxo);
     if (scr == null) {
       return "ERROR — no resolvable script for redeemer";
     }
     try {
       UplcAst.Program prog = UplcFlatDecoder.decode(Phase2Validator.peelToFlat(scr.cbor()));
-      UplcAst.Term applied = ScriptContextBuilder.apply(prog, lang, redeemer, tx, ws, utxo, null);
+      UplcAst.Term applied =
+          ScriptContextBuilder.apply(prog, lang, redeemer, tx, ws, utxo, null, protocolMajor);
       CekMachine.EvalResult r = CekMachine.evaluateWithBudget(applied);
       return "SUCCESS cpu=" + r.budget().cpu() + " mem=" + r.budget().memory();
     } catch (RuntimeException e) {
