@@ -113,7 +113,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] After SundaeSwap V3 backfill, update `/v1/dex/coverage`, public observatory copy, and route tests
   so users can tell Sundae rows are included and not confused with Minswap-only coverage.
 - [ ] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
-  result under `lode/research/dex/`.
+  result under [`wingriders.md`](../research/dex/wingriders.md). Initial source trail and model gaps
+  are recorded; deployed mainnet identifiers and live fixtures still need confirmation.
 - [ ] For WingRiders, decide initial protocol scope before implementation: constant-product pools only
   versus stableswap too, and how to represent swap/protocol/project/reserve fees, `agentFeeAda`, and
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
@@ -122,7 +123,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Implement, test, and register WingRiders decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [ ] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
-  result under `lode/research/dex/`.
+  result under [`muesliswap.md`](../research/dex/muesliswap.md). Initial source trail and model gaps
+  are recorded; deployed mainnet identifiers and live fixtures still need confirmation.
 - [ ] Split MuesliSwap implementation scope into AMM pools and order-book trades: the order-book path
   has no pool reserve series and likely needs tx-level datum/redeemer/payout decoding plus a schema/API
   shape beyond `dex_pool_state` and reserve-delta `dex_swap`.
@@ -131,7 +133,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Implement, test, and register MuesliSwap decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [ ] Research GeniusYield identifiers, order-book/liquidity shapes, fees, and script credentials;
-  record the result under `lode/research/dex/`.
+  record the result under [`geniusyield.md`](../research/dex/geniusyield.md). Initial source trail and
+  model gaps are recorded; live fixture confirmation remains open.
 - [ ] For GeniusYield, model partial-order/order-book execution separately from AMM pool analytics:
   capture consumed order datums, redeemers, payouts, maker/taker fees, config/reference inputs, and
   decide the schema/API shape before adding registry coverage.
@@ -140,7 +143,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Implement, test, and register GeniusYield decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
-  record the result under `lode/research/dex/`.
+  record the result under [`splash-spectrum.md`](../research/dex/splash-spectrum.md). Initial source
+  trail and model gaps are recorded; deployed family/version confirmation remains open.
 - [ ] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
@@ -149,7 +153,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Implement, test, and register Splash/Spectrum decoder(s), then backfill ClickHouse and verify
   public rows plus `/v1/dex/coverage`.
 - [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
-  result under `lode/research/dex/`.
+  result under [`vyfinance.md`](../research/dex/vyfinance.md). Current blocker: no primary deployed
+  contract source/hash list has been found yet.
 - [ ] Obtain primary VyFinance deployed contract sources, validator hashes, audit appendix, or official
   hash list before implementation; do not register VyFinance from secondary/app-observed identifiers
   alone.

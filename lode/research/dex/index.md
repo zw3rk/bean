@@ -10,5 +10,10 @@ title: "research/dex/ index"
 
 - 📁 [oracle-fixtures/](oracle-fixtures/index.md)
 - [DEX decoder — golden vectors & differential oracle](differential-harness.md)
+- [GeniusYield - decoder research checklist](geniusyield.md)
 - [Minswap — on-chain identifiers & datum schemas (mainnet)](minswap.md)
+- [MuesliSwap - decoder research checklist](muesliswap.md)
+- [Splash/Spectrum - decoder research checklist](splash-spectrum.md)
 - [SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps](sundaeswap.md)
+- [VyFinance - decoder research checklist](vyfinance.md)
+- [WingRiders - decoder research checklist](wingriders.md)
