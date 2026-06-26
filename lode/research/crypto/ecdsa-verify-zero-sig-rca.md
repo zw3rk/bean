@@ -6,8 +6,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # RCA — `verifyEcdsaSecp256k1Signature` false-rejects an in-range non-verifying signature
 
-**Status: ROOT-CAUSED (do NOT fix here — for the senior engineer to direct the fix).**
-Branch `work/ecdsa-rca`. Diagnostic instrumentation only; no production behaviour changed.
+**Status: FIXED** (branch `work/ecdsa-rca`). Root cause below; resolution in
+[§Resolution](#resolution).
 
 ## Symptom
 
@@ -133,3 +133,30 @@ nix develop -c bash -c "javac -cp $BCJAR -d /tmp lode/research/crypto/EcdsaRef.j
   $(python3 -c 'print(\"00\"*64)')"
 #   → [native libsecp256k1] … verify=0 -> REJECT     (returns False, not a parse error)
 ```
+
+## Resolution
+
+The fix is in `Builtins.verifyEcdsaSecp256k1(...)`: the **`signum() <= 0` (zero) sub-conditions
+were dropped**; the **`compareTo(SECP256K1_N) >= 0` (overflow) throws are kept** (the only
+range condition that is a script error, mirroring `secp256k1_ecdsa_signature_parse_compact`). A
+well-formed compact signature that does not verify — including `r==0` / `s==0` — now flows to
+BouncyCastle's `ECDSASigner.verifySignature`, which **returns `false`** (verified empirically: it
+does not throw for any in-range non-verifying r/s, including all-zero), so the builtin yields the
+boolean `False`. A script ERROR is reserved for: `r >= N` / `s >= N` (parse overflow), a non-32-byte
+message, and a bad public-key encoding — unchanged.
+
+**Sibling-builtin audit** (same throw-vs-False conflation): `verifySchnorrSecp256k1` (→
+`SchnorrBip340`) and `verifyEd25519` (→ `Ed25519`) were both found **already correct** — they throw
+only on wrong-length / unparseable inputs and return `False` for a well-formed non-verifying
+signature. Guarded by regression cases so they cannot regress toward the ECDSA bug.
+
+**Verification.** Regression `Regression_ecdsa_zero_sig` (red→green: only the zero-sig case failed
+on the old code). UPLC conformance 999/999 and `CipReferenceVectorsTest` 96/96 unchanged. The target
+tx `97b31e35…` flips from `PRODUCTION EVAL: ERROR — … r out of range` to
+`PRODUCTION EVAL: SUCCESS` for all three V2-SPEND redeemers (the lean harness drives the full
+production 3-arg apply; the `PRODUCTION EVAL` line is the authoritative before/after — the 2-arg
+`evalV2` mode never reaches the validator body).
+
+The diagnostic-only `-Dcardano.bean.ecdsa.rca` input-capture logging (and the `-PecdsaRca` gradle
+forwarding) has been removed from the production builtin; the repro above is superseded — re-run the
+`v2CtxRca lean` task and read the `PRODUCTION EVAL` line directly.

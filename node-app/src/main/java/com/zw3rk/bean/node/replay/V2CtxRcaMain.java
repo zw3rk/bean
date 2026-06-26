@@ -76,15 +76,18 @@ public final class V2CtxRcaMain {
       byte[] purpose =
           com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.mintPurpose(policy);
       byte[] ctx =
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.scriptContextV1V2(txInfo, purpose);
+          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.scriptContextV1V2(
+              txInfo, purpose);
       Files.writeString(Path.of(args[3]), HEX.formatHex(ctx) + "\n");
       System.out.println("wrapped V2 MINT ctx → " + args[3]);
       return;
     }
     if (args.length >= 1 && args[0].equals("evalV3")) {
-      // Mode 6: apply a V3 script (1-arg: ctx) under bean's CEK against a supplied ScriptContext and
+      // Mode 6: apply a V3 script (1-arg: ctx) under bean's CEK against a supplied ScriptContext
+      // and
       // print the consumed budget + per-category tally (enable with -Dcardano.bean.cek.tally=true),
-      // for a cost-accounting diff vs ctxdump's `tally`. usage: evalV3 <scriptFlat.hex-file> <ctx.hex-file>
+      // for a cost-accounting diff vs ctxdump's `tally`. usage: evalV3 <scriptFlat.hex-file>
+      // <ctx.hex-file>
       byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
       byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[2])).trim());
       System.out.println(
@@ -97,18 +100,21 @@ public final class V2CtxRcaMain {
       // usage: evalV3d <scriptFlat.hex-file> <ctx.hex-file> <v3vector.csv-file>
       byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
       byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[2])).trim());
-      String[] toks = Files.readString(Path.of(args[3])).trim().replaceAll("[\\[\\]\\s]", "").split(",");
+      String[] toks =
+          Files.readString(Path.of(args[3])).trim().replaceAll("[\\[\\]\\s]", "").split(",");
       long[] v3 = new long[toks.length];
       for (int i = 0; i < toks.length; i++) {
         v3[i] = Long.parseLong(toks[i]);
       }
       System.out.println(
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV3OneArgDeployed(flat, ctx, v3));
+          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV3OneArgDeployed(
+              flat, ctx, v3));
       return;
     }
     if (args.length >= 1 && args[0].equals("evalV2")) {
       // Mode 3: apply a V2 MINT/CERT script (2-arg convention: redeemer, ctx) under bean's CEK
-      // against a supplied ScriptContext, to prove the context — not the CEK/decoder — is the cause.
+      // against a supplied ScriptContext, to prove the context — not the CEK/decoder — is the
+      // cause.
       // usage: evalV2 <scriptFlat.hex-file> <redeemerData.hex> <ctx.hex-file>
       evalV2Mode(args);
       return;
@@ -137,8 +143,8 @@ public final class V2CtxRcaMain {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
 
     List<Path> chunks = listChunks(immutableDir);
-    System.out.printf("scanning %d chunks for tx %s (stopChunk=%d)%n", chunks.size(), args[1],
-        stopChunk);
+    System.out.printf(
+        "scanning %d chunks for tx %s (stopChunk=%d)%n", chunks.size(), args[1], stopChunk);
 
     for (int ci = 0; ci < chunks.size() && ci <= stopChunk; ci++) {
       byte[] chunkBytes = Files.readAllBytes(chunks.get(ci));
@@ -196,9 +202,13 @@ public final class V2CtxRcaMain {
     StringBuilder sb = new StringBuilder();
     sb.append("txid=").append(HEX.formatHex(tx.txId())).append('\n');
     sb.append("is_valid=").append(bt.valid()).append('\n');
-    sb.append("v1Scripts=").append(ws.plutusV1Scripts().size())
-        .append(" v2Scripts=").append(ws.plutusV2Scripts().size())
-        .append(" v3Scripts=").append(ws.plutusV3Scripts().size()).append('\n');
+    sb.append("v1Scripts=")
+        .append(ws.plutusV1Scripts().size())
+        .append(" v2Scripts=")
+        .append(ws.plutusV2Scripts().size())
+        .append(" v3Scripts=")
+        .append(ws.plutusV3Scripts().size())
+        .append('\n');
     // Datum-witness inventory (a duplicate datum — same hash twice — over-counts txInfoData: the
     // node's TxDats is a Map keyed by hash and dedups, bean's plutusDatums() is a flat list).
     sb.append("datums(plutusDatums.size=").append(ws.plutusDatums().size()).append("):\n");
@@ -207,33 +217,46 @@ public final class V2CtxRcaMain {
       String h = HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(d));
       datumHashCount.merge(h, 1, Integer::sum);
     }
-    datumHashCount.forEach((h, c) ->
-        sb.append("  datumHash=").append(h).append(" count=").append(c).append('\n'));
+    datumHashCount.forEach(
+        (h, c) -> sb.append("  datumHash=").append(h).append(" count=").append(c).append('\n'));
 
     // Resolved inputs (what TxInfo.inputs encodes) — H2 evidence.
     sb.append("\n-- resolved inputs (sorted TxIn order) --\n");
     for (Transaction.Input in : ScriptContextBuilder.sortedInputs(tx.inputs())) {
       UtxoEntry e = utxo.get(in);
-      sb.append("  in=").append(HEX.formatHex(in.txId())).append('#').append(in.index())
-          .append(" resolved=").append(e != null);
+      sb.append("  in=")
+          .append(HEX.formatHex(in.txId()))
+          .append('#')
+          .append(in.index())
+          .append(" resolved=")
+          .append(e != null);
       if (e != null) {
-        sb.append(" coin=").append(e.coin())
+        sb.append(" coin=")
+            .append(e.coin())
             .append(" payCred=")
-            .append(e.paymentCredential() == null ? "null"
-                : (e.paymentCredential().isScript() ? "script:" : "key:")
-                    + HEX.formatHex(e.paymentCredential().hash()))
-            .append(" assets=").append(e.assets() == null ? "null" : "present")
-            .append(" datum=").append(e.datum() == null ? "none"
-                : (e.datum().inline() != null ? "inline" : "hash"))
-            .append(" refScript=").append(e.referenceScriptHash() != null);
+            .append(
+                e.paymentCredential() == null
+                    ? "null"
+                    : (e.paymentCredential().isScript() ? "script:" : "key:")
+                        + HEX.formatHex(e.paymentCredential().hash()))
+            .append(" assets=")
+            .append(e.assets() == null ? "null" : "present")
+            .append(" datum=")
+            .append(e.datum() == null ? "none" : (e.datum().inline() != null ? "inline" : "hash"))
+            .append(" refScript=")
+            .append(e.referenceScriptHash() != null);
       }
       sb.append('\n');
     }
     sb.append("\n-- reference inputs --\n");
     for (Transaction.Input in : ScriptContextBuilder.sortedInputs(tx.referenceInputs())) {
       UtxoEntry e = utxo.get(in);
-      sb.append("  refIn=").append(HEX.formatHex(in.txId())).append('#').append(in.index())
-          .append(" resolved=").append(e != null);
+      sb.append("  refIn=")
+          .append(HEX.formatHex(in.txId()))
+          .append('#')
+          .append(in.index())
+          .append(" resolved=")
+          .append(e != null);
       if (e != null) {
         sb.append(" refScript=").append(e.referenceScriptHash() != null);
       }
@@ -250,7 +273,10 @@ public final class V2CtxRcaMain {
     }
     policies.sort(java.util.Arrays::compareUnsigned);
     for (int k = 0; k < policies.size(); k++) {
-      sb.append("  [").append(k).append("] policy=").append(HEX.formatHex(policies.get(k)))
+      sb.append("  [")
+          .append(k)
+          .append("] policy=")
+          .append(HEX.formatHex(policies.get(k)))
           .append('\n');
     }
 
@@ -258,18 +284,30 @@ public final class V2CtxRcaMain {
     List<WitnessSet.Redeemer> rds = ws.redeemers();
     for (int i = 0; i < rds.size(); i++) {
       WitnessSet.Redeemer r = rds.get(i);
-      sb.append("  redeemer[").append(i).append("] tag=").append(r.tag())
-          .append(" index=").append(r.index())
-          .append(" exUnits=(mem=").append(r.exUnitsMem())
-          .append(",steps=").append(r.exUnitsSteps()).append(")\n");
+      sb.append("  redeemer[")
+          .append(i)
+          .append("] tag=")
+          .append(r.tag())
+          .append(" index=")
+          .append(r.index())
+          .append(" exUnits=(mem=")
+          .append(r.exUnitsMem())
+          .append(",steps=")
+          .append(r.exUnitsSteps())
+          .append(")\n");
     }
 
     // Build the V2 (and any-version) ScriptContext per redeemer, the production way.
     for (int i = 0; i < rds.size(); i++) {
       WitnessSet.Redeemer r = rds.get(i);
       WitnessSet.PlutusScript.Language lang = languageOf(r, ws, tx, utxo);
-      sb.append("\n==== redeemer[").append(i).append("] tag=").append(r.tag())
-          .append(" lang=").append(lang).append(" ====\n");
+      sb.append("\n==== redeemer[")
+          .append(i)
+          .append("] tag=")
+          .append(r.tag())
+          .append(" lang=")
+          .append(lang)
+          .append(" ====\n");
       if (lang == null) {
         sb.append("  (no resolvable Plutus script for this redeemer)\n");
         continue;
@@ -278,21 +316,23 @@ public final class V2CtxRcaMain {
         // No SlotTime in this harness — the validity interval emits raw slots; the MINT/CERT
         // shape we are diffing does not depend on it, and ctxdump can be matched on the structural
         // fields. (If a time-locked field matters we re-run with SlotTime.)
-        byte[] ctx =
-            ScriptContextBuilder.buildContext(lang, r, tx, ws, utxo, null);
+        byte[] ctx = ScriptContextBuilder.buildContext(lang, r, tx, ws, utxo, null);
         sb.append("  scriptContext=").append(HEX.formatHex(ctx)).append('\n');
         sb.append("  redeemerData=")
-            .append(r.redeemerCbor() == null ? "" : HEX.formatHex(r.redeemerCbor())).append('\n');
-        // RCA (work/ecdsa-rca): also drive the FULL production application — the exact 3-arg
-        // (datum, redeemer, ctx) shape Phase2Validator uses for a V1/V2 SPEND (the evalV2 harness
-        // mode only applies 2 args, so it never reaches a spending validator's body, masking the
-        // VERIFY_ECDSA failure). This is the faithful repro: peel the script, apply via
-        // ScriptContextBuilder.apply, evaluate under bean's CEK. The ECDSA-input capture
-        // (-Dcardano.bean.ecdsa.rca=true) fires here on the bytes the builtin actually receives.
+            .append(r.redeemerCbor() == null ? "" : HEX.formatHex(r.redeemerCbor()))
+            .append('\n');
+        // Also drive the FULL production application — the exact 3-arg (datum, redeemer, ctx) shape
+        // Phase2Validator uses for a V1/V2 SPEND (the evalV2 harness mode only applies 2 args, so
+        // it
+        // never reaches a spending validator's body, which masked the VERIFY_ECDSA false-reject
+        // this
+        // harness root-caused). This is the faithful repro: peel the script, apply via
+        // ScriptContextBuilder.apply, evaluate under bean's CEK — the PRODUCTION EVAL line below is
+        // the authoritative per-redeemer verdict on the real validator body.
         sb.append("  PRODUCTION EVAL: ")
             .append(
-                com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge
-                    .evalRedeemerProduction(lang, r, tx, ws, utxo))
+                com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalRedeemerProduction(
+                    lang, r, tx, ws, utxo))
             .append('\n');
       } catch (RuntimeException e) {
         sb.append("  BUILD THREW: ").append(e).append('\n');
@@ -307,9 +347,12 @@ public final class V2CtxRcaMain {
     allWitScripts.addAll(ws.plutusV2Scripts());
     allWitScripts.addAll(ws.plutusV3Scripts());
     for (WitnessSet.PlutusScript s : allWitScripts) {
-      sb.append("  lang=").append(s.language())
-          .append(" hash=").append(HEX.formatHex(s.scriptHash()))
-          .append(" flat=").append(HEX.formatHex(Phase2Validator.peelToFlat(s.cbor())))
+      sb.append("  lang=")
+          .append(s.language())
+          .append(" hash=")
+          .append(HEX.formatHex(s.scriptHash()))
+          .append(" flat=")
+          .append(HEX.formatHex(Phase2Validator.peelToFlat(s.cbor())))
           .append('\n');
       Files.writeString(
           outDir.resolve("witscript-" + HEX.formatHex(s.scriptHash()) + ".flat"),
@@ -322,10 +365,16 @@ public final class V2CtxRcaMain {
       UtxoEntry e = utxo.get(in);
       if (e != null && e.referenceScript() != null) {
         WitnessSet.PlutusScript s = e.referenceScript();
-        sb.append("  in=").append(HEX.formatHex(in.txId())).append('#').append(in.index())
-            .append(" lang=").append(s.language())
-            .append(" hash=").append(HEX.formatHex(s.scriptHash()))
-            .append(" flat=").append(HEX.formatHex(Phase2Validator.peelToFlat(s.cbor())))
+        sb.append("  in=")
+            .append(HEX.formatHex(in.txId()))
+            .append('#')
+            .append(in.index())
+            .append(" lang=")
+            .append(s.language())
+            .append(" hash=")
+            .append(HEX.formatHex(s.scriptHash()))
+            .append(" flat=")
+            .append(HEX.formatHex(Phase2Validator.peelToFlat(s.cbor())))
             .append('\n');
         Files.writeString(
             outDir.resolve("refscript-" + HEX.formatHex(s.scriptHash()) + ".flat"),
@@ -347,10 +396,10 @@ public final class V2CtxRcaMain {
     for (Transaction.Input in : tx.collateral().inputs()) {
       producerTxids.add(HEX.formatHex(in.txId()));
     }
-    Files.writeString(
-        outDir.resolve("producer-txids.txt"), String.join(",", producerTxids) + "\n");
+    Files.writeString(outDir.resolve("producer-txids.txt"), String.join(",", producerTxids) + "\n");
     sb.append("\n-- producer txids (for ctxdump producers mode) --\n")
-        .append(String.join(",", producerTxids)).append('\n');
+        .append(String.join(",", producerTxids))
+        .append('\n');
 
     Files.writeString(outDir.resolve("v2ctx-rca-" + HEX.formatHex(tx.txId()) + ".txt"), sb);
     System.out.print(sb);
@@ -413,8 +462,8 @@ public final class V2CtxRcaMain {
    * whole-chain UTxO. Pass 1 finds the target and records the producer txids of its inputs,
    * reference-inputs and collateral; pass 2 re-scans (bounded by the target's chunk) collecting
    * ONLY those producers' outputs (via {@link LedgerValidator#entryOf}, byte-identical to what the
-   * soak feeds), then drives the production builder. Heap is O(#producers + #blockTxs), not
-   * O(whole UTxO) — safe on a tight box.
+   * soak feeds), then drives the production builder. Heap is O(#producers + #blockTxs), not O(whole
+   * UTxO) — safe on a tight box.
    */
   private static void leanMode(String[] args) throws IOException {
     if (args.length < 4) {
@@ -521,7 +570,10 @@ public final class V2CtxRcaMain {
    * witness-only check returns null for an otherwise valid redeemer.
    */
   private static WitnessSet.PlutusScript.Language languageOf(
-      WitnessSet.Redeemer r, WitnessSet ws, Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+      WitnessSet.Redeemer r,
+      WitnessSet ws,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo) {
     if (!ws.plutusV3Scripts().isEmpty()) {
       return WitnessSet.PlutusScript.Language.V3;
     }

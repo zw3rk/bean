@@ -970,17 +970,14 @@ public final class Builtins {
     byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
     byte[] message = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
     byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
-    // RCA instrumentation (work/ecdsa-rca, diagnostic-only, gated): log the exact
-    // (pubKey, message, signature) bytes handed to the builtin so they can be
-    // independently re-verified against a reference libsecp256k1. Never on by default.
-    if (Boolean.getBoolean("cardano.bean.ecdsa.rca")) {
-      HexFormat hx = HexFormat.of();
-      System.err.printf(
-          "[ecdsa-rca] pubKey(%d)=%s message(%d)=%s signature(%d)=%s%n",
-          publicKey.length, hx.formatHex(publicKey),
-          message.length, hx.formatHex(message),
-          signature.length, hx.formatHex(signature));
-    }
+    // Failure semantics must match the canonical Plutus denotation
+    // (PlutusCore/Crypto/Secp256k1.hs) + libsecp256k1: a script ERROR arises ONLY from a
+    // malformed input — a non-32-byte message, a bad public-key encoding, or a compact-signature
+    // PARSE OVERFLOW (r >= N or s >= N, which secp256k1_ecdsa_signature_parse_compact rejects). A
+    // well-formed-but-non-verifying signature — INCLUDING r==0 / s==0 (which parse fine; an
+    // all-zero signature is a common on-chain optional/threshold-sig slot) — must evaluate to the
+    // boolean FALSE, NOT abort the script (verifyDSIGN = Left _ ⇒ False). See
+    // lode/research/crypto/ecdsa-verify-zero-sig-rca.md.
     if (message.length != 32)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: message must be 32 bytes");
     if (signature.length != 64)
@@ -990,13 +987,17 @@ public final class Builtins {
         new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 0, 32));
     java.math.BigInteger s =
         new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 32, 64));
-    if (r.signum() <= 0 || r.compareTo(SECP256K1_N) >= 0)
+    // Compact-parse overflow is the ONLY range condition that is a script error (r,s in [0, N)).
+    if (r.compareTo(SECP256K1_N) >= 0)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: r out of range");
-    if (s.signum() <= 0 || s.compareTo(SECP256K1_N) >= 0)
+    if (s.compareTo(SECP256K1_N) >= 0)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: s out of range");
-    // Reject high-S signatures (BIP62 low-S rule)
+    // Reject high-S signatures (BIP62 low-S rule): a parseable but non-canonical sig ⇒ False.
     if (s.compareTo(SECP256K1_N_HALF) > 0) return new UplcAst.Const.BoolValue(false);
     try {
+      // BouncyCastle's ECDSASigner.verifySignature returns false (does not throw) for any in-range
+      // non-verifying signature, including r==0 / s==0 — so a well-formed sig that simply fails to
+      // verify yields the boolean False, matching libsecp256k1.
       boolean valid =
           com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
       return new UplcAst.Const.BoolValue(valid);

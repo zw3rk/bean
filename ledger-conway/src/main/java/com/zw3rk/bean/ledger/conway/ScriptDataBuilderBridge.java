@@ -41,13 +41,15 @@ public final class ScriptDataBuilderBridge {
   }
 
   /**
-   * RCA (work/ecdsa-rca, diagnostic): drive the FULL production phase-2 application for a single
-   * redeemer — resolve the validator the way {@link Phase2Validator} does (witness OR reference
-   * script), peel + flat-decode it, apply via {@link ScriptContextBuilder#apply} (the correct
-   * calling convention: V1/V2 SPEND = 3 args {@code (datum, redeemer, ctx)}, mint/cert/reward = 2,
-   * V3 = 1), and evaluate under bean's CEK. Unlike {@link #evalV2TwoArg}, which applies only 2 args
-   * and so never reaches a spending validator's body, this reaches the real validator body — the
-   * faithful repro for the VERIFY_ECDSA RCA. Returns a one-line verdict.
+   * Harness seam: drive the FULL production phase-2 application for a single redeemer — resolve the
+   * validator the way {@link Phase2Validator} does (witness OR reference script), peel +
+   * flat-decode it, apply via {@link ScriptContextBuilder#apply} (the correct calling convention:
+   * V1/V2 SPEND = 3 args {@code (datum, redeemer, ctx)}, mint/cert/reward = 2, V3 = 1), and
+   * evaluate under bean's CEK. Unlike {@link #evalV2TwoArg}, which applies only 2 args and so never
+   * reaches a spending validator's body, this reaches the real validator body — the faithful per-tx
+   * repro the VERIFY_ECDSA RCA needed (the all-zero-signature false-reject only surfaces inside the
+   * validator body). Returns a one-line verdict. Used by the single-tx harness ({@code
+   * V2CtxRcaMain}).
    */
   public static String evalRedeemerProduction(
       WitnessSet.PlutusScript.Language lang,
@@ -55,8 +57,7 @@ public final class ScriptDataBuilderBridge {
       Transaction tx,
       WitnessSet ws,
       java.util.Map<Transaction.Input, UtxoEntry> utxo) {
-    WitnessSet.PlutusScript scr =
-        Phase2Validator.resolveScriptForRedeemer(redeemer, tx, ws, utxo);
+    WitnessSet.PlutusScript scr = Phase2Validator.resolveScriptForRedeemer(redeemer, tx, ws, utxo);
     if (scr == null) {
       return "ERROR — no resolvable script for redeemer";
     }
@@ -89,9 +90,9 @@ public final class ScriptDataBuilderBridge {
   }
 
   /**
-   * Apply a V3 script under the 1-arg convention {@code (program ctx)} — the V3 ScriptContext is the
-   * single argument — and run it under bean's CEK with the default variant-E cost model (the PV11
-   * PlutusV3 shape, matching ctxdump's "variant E" tally). Reports the consumed budget AND the
+   * Apply a V3 script under the 1-arg convention {@code (program ctx)} — the V3 ScriptContext is
+   * the single argument — and run it under bean's CEK with the default variant-E cost model (the
+   * PV11 PlutusV3 shape, matching ctxdump's "variant E" tally). Reports the consumed budget AND the
    * per-category tally even when evaluation errors (mirroring ctxdump's {@code tally} mode, which
    * tallies up to the error), so bean's per-builtin / per-step ExBudget can be diffed against the
    * node's for a cost-accounting RCA. Counting mode (no ceiling) — we compare totals, not enforce.
@@ -110,14 +111,23 @@ public final class ScriptDataBuilderBridge {
     var total = cost.total();
     StringBuilder sb = new StringBuilder();
     sb.append(verdict).append('\n');
-    sb.append("budget cpu=").append(total.cpu()).append(" mem=").append(total.memory()).append('\n');
+    sb.append("budget cpu=")
+        .append(total.cpu())
+        .append(" mem=")
+        .append(total.memory())
+        .append('\n');
     var byCat = cost.tallyByCategory();
     if (byCat != null) {
       sb.append("per-category:\n");
       byCat.forEach(
           (cat, b) ->
-              sb.append("  ").append(cat).append(" cpu=").append(b.cpu())
-                  .append(" mem=").append(b.memory()).append('\n'));
+              sb.append("  ")
+                  .append(cat)
+                  .append(" cpu=")
+                  .append(b.cpu())
+                  .append(" mem=")
+                  .append(b.memory())
+                  .append('\n'));
     } else {
       sb.append("(per-category tally disabled — set -Dcardano.bean.cek.tally=true)\n");
     }
@@ -148,14 +158,23 @@ public final class ScriptDataBuilderBridge {
     var total = cost.total();
     StringBuilder sb = new StringBuilder();
     sb.append(verdict).append('\n');
-    sb.append("budget cpu=").append(total.cpu()).append(" mem=").append(total.memory()).append('\n');
+    sb.append("budget cpu=")
+        .append(total.cpu())
+        .append(" mem=")
+        .append(total.memory())
+        .append('\n');
     var byCat = cost.tallyByCategory();
     if (byCat != null) {
       sb.append("per-category:\n");
       byCat.forEach(
           (cat, b) ->
-              sb.append("  ").append(cat).append(" cpu=").append(b.cpu())
-                  .append(" mem=").append(b.memory()).append('\n'));
+              sb.append("  ")
+                  .append(cat)
+                  .append(" cpu=")
+                  .append(b.cpu())
+                  .append(" mem=")
+                  .append(b.memory())
+                  .append('\n'));
     }
     return sb.toString();
   }

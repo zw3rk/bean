@@ -87,8 +87,8 @@ public final class Phase2Validator {
    * As above, with the {@code protocolMajor} version that selects the PlutusV1/V2 cost-model
    * semantics variant (the consensus-correct path for replaying multi-era history — G4). For the
    * live Conway tip this is the current deployed protocol version; the from-genesis phase-2 driver
-   * passes each block's protocol version so a V1 (Alonzo, variant A) or V2 (Babbage→Conway,
-   * variant A→B→D) script is costed under exactly the shape its protocol version dictated.
+   * passes each block's protocol version so a V1 (Alonzo, variant A) or V2 (Babbage→Conway, variant
+   * A→B→D) script is costed under exactly the shape its protocol version dictated.
    */
   public static Result evaluateScripts(
       Transaction tx,
@@ -184,9 +184,9 @@ public final class Phase2Validator {
   }
 
   /**
-   * As {@link #costModelFor(WitnessSet.PlutusScript.Language, ProtocolParams, ExBudget, int)} at the
-   * {@link #DEFAULT_PROTOCOL_MAJOR} (the current deployed Conway tip). Retained for callers/tests
-   * that do not track the protocol version.
+   * As {@link #costModelFor(WitnessSet.PlutusScript.Language, ProtocolParams, ExBudget, int)} at
+   * the {@link #DEFAULT_PROTOCOL_MAJOR} (the current deployed Conway tip). Retained for
+   * callers/tests that do not track the protocol version.
    */
   static CostModel costModelFor(
       WitnessSet.PlutusScript.Language language, ProtocolParams pparams, ExBudget limit) {
@@ -194,8 +194,9 @@ public final class Phase2Validator {
   }
 
   /**
-   * Build the restricting-mode {@link CostModel} a script of {@code language} must be costed with at
-   * protocol-major version {@code protocolMajor}, bounded by the redeemer's declared {@code limit}.
+   * Build the restricting-mode {@link CostModel} a script of {@code language} must be costed with
+   * at protocol-major version {@code protocolMajor}, bounded by the redeemer's declared {@code
+   * limit}.
    *
    * <p>If the active protocol parameters carry a deployed cost model for the script's Plutus
    * language (the on-chain {@code cost_models} vector), the model is reconstructed from it — the
@@ -204,11 +205,11 @@ public final class Phase2Validator {
    * bijection); PlutusV1/V2 → the legacy integer-division shape, variant A/B/D selected by {@code
    * protocolMajor} ({@code <9 → A}, {@code 9–10 → B}, {@code ≥11 → D}) — mirroring upstream {@code
    * PlutusLedgerApi.V{1,2}.EvaluationContext.toSemVar}. The V1/V2 templates carry the 10 legacy
-   * integer-division leaves ({@code divideInteger}/{@code modInteger}/{@code quotientInteger}/{@code
-   * remainderInteger}), so the deployed vector folds on with <strong>no {@code maxBound} padding</strong> —
-   * fixing the variant-E fallback's tiny over-budget that false-"budget exhausted" a real V1/V2
-   * division script (observed live at Preview slot 115548977; from-genesis preprod soak's ~16k
-   * safe-direction V2 divergences — see ADR-0027).
+   * integer-division leaves ({@code divideInteger}/{@code modInteger}/{@code
+   * quotientInteger}/{@code remainderInteger}), so the deployed vector folds on with <strong>no
+   * {@code maxBound} padding</strong> — fixing the variant-E fallback's tiny over-budget that
+   * false-"budget exhausted" a real V1/V2 division script (observed live at Preview slot 115548977;
+   * from-genesis preprod soak's ~16k safe-direction V2 divergences — see ADR-0027).
    *
    * <p>Only when the model is absent — {@code pparams} is {@code null} (some callers pass null),
    * pre-Conway snapshots, or pparams that never carried cost models — does it fall back to the
@@ -389,11 +390,12 @@ public final class Phase2Validator {
   }
 
   /**
-   * RCA hook (work/ecdsa-rca, diagnostic): expose the production script-resolution for a single
-   * redeemer so the single-tx RCA harness can drive the exact validator {@link #findScript} would
-   * pick (witness OR reference script), with no behavioural change to production. Collects the
-   * witness-set Plutus scripts exactly as {@link #validate} does, then delegates to {@link
-   * #findScript}.
+   * Harness seam: expose the production script-resolution for a single redeemer so the single-tx
+   * phase-2 RCA harness ({@code V2CtxRcaMain}) can drive the exact validator {@link #findScript}
+   * would pick (witness OR reference script), with no behavioural change to production. Collects
+   * the witness-set Plutus scripts exactly as {@link #validate} does, then delegates to {@link
+   * #findScript}. Used by the harness to reproduce per-tx phase-2 divergences against the real
+   * production resolution path.
    */
   public static WitnessSet.PlutusScript resolveScriptForRedeemer(
       WitnessSet.Redeemer redeemer,
