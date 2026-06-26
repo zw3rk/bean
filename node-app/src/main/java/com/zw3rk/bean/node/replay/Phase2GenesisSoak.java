@@ -812,8 +812,8 @@ public final class Phase2GenesisSoak {
   /**
    * The marker substring of a {@link com.zw3rk.bean.ledger.conway.Phase2Validator}
    * restricting-mode budget-exhaustion error ({@code CostModel.BudgetExhausted#getMessage}). A
-   * redeemer that failed only with this — not a real evaluation error — overran its <em>declared</em>
-   * exUnits rather than failing logically.
+   * redeemer that failed only with this — not a real evaluation error — overran its
+   * <em>declared</em> exUnits rather than failing logically.
    */
   private static final String BUDGET_EXHAUSTED_MARKER = "execution budget exhausted";
 
@@ -823,16 +823,17 @@ public final class Phase2GenesisSoak {
    * declared exUnits), not a real byte-exact divergence. Two conditions must both hold:
    *
    * <ol>
-   *   <li><b>Budget-only failure.</b> Every recorded error is a {@code BudgetExhausted} (the {@value
-   *       #BUDGET_EXHAUSTED_MARKER} marker) — a redeemer that failed for any other reason (a genuine
-   *       evaluation error, an unresolved script) is a real divergence and stays {@code
+   *   <li><b>Budget-only failure.</b> Every recorded error is a {@code BudgetExhausted} (the
+   *       {@value #BUDGET_EXHAUSTED_MARKER} marker) — a redeemer that failed for any other reason
+   *       (a genuine evaluation error, an unresolved script) is a real divergence and stays {@code
    *       safeDirection}. A result with no errors is not this class either (it would have been
    *       {@code valid}).
    *   <li><b>Logically valid in counting mode.</b> Re-evaluating every redeemer with <em>no</em>
-   *       ceiling ({@link com.zw3rk.bean.ledger.conway.Phase2Validator#logicallyValidCounting})
-   *       succeeds — bean's counting-mode verdict is byte-exact with the canonical
-   *       cardano-ledger/plutus evaluator, so a {@code true} means bean and the chain agree the tx
-   *       is logically valid and only the budget number drifted.
+   *       ceiling ({@link
+   *       com.zw3rk.bean.ledger.conway.Phase2Validator#logicallyValidCounting}) succeeds —
+   *       bean's counting-mode verdict is byte-exact with the canonical cardano-ledger/plutus
+   *       evaluator, so a {@code true} means bean and the chain agree the tx is logically valid and
+   *       only the budget number drifted.
    * </ol>
    *
    * Both must hold so a real over-strict false-reject (which would fail logically in counting mode
@@ -1078,10 +1079,10 @@ public final class Phase2GenesisSoak {
   }
 
   /**
-   * Logically-valid pre-Conway scripts that overran their <em>historical</em> declared exUnits under
-   * the current plutus evaluator (bean matches the canonical node byte-exact; the older
-   * block-validating evaluator costed a hair lower) — a plutus-evaluator <b>version drift</b>, NOT a
-   * byte-exact divergence and NOT dangerous. See preconway-v1v2-budget-overcount.md.
+   * Logically-valid pre-Conway scripts that overran their <em>historical</em> declared exUnits
+   * under the current plutus evaluator (bean matches the canonical node byte-exact; the older
+   * block-validating evaluator costed a hair lower) — a plutus-evaluator <b>version drift</b>, NOT
+   * a byte-exact divergence and NOT dangerous. See preconway-v1v2-budget-overcount.md.
    */
   public long versionDrift() {
     return versionDrift.sum();

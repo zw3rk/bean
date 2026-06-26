@@ -269,7 +269,8 @@ final class Phase2GenesisSoakTest {
     // Regression (the G2 from-genesis soak found this): observeChunk decoded via BlockView — the
     // Conway-only block-fetch view, whose bodySegments() is EMPTY for the earlier segwit eras — so
     // ConwayBlockBody.decode threw ArrayIndexOutOfBoundsException at the FIRST non-Byron (Shelley)
-    // block. observeChunk must decode EVERY segwit era from the cardanoBlock body segments directly.
+    // block. observeChunk must decode EVERY segwit era from the cardanoBlock body segments
+    // directly.
     // Feed a minimal empty Shelley block (arm 2 — Shelley/Allegra/Mary's 4-item shape, no
     // invalid_transactions) then a minimal empty Conway block (the Conway arm — 5 items) through
     // observeChunk: it must not throw, must carry the Shelley block, and must count the Conway one.
@@ -280,15 +281,22 @@ final class Phase2GenesisSoakTest {
     };
     // [arm, [header, bodies=[], witnessSets=[], aux={}, invalid=[]]]
     byte[] conway = {
-      (byte) 0x82, (byte) conwayArm, (byte) 0x85,
-      (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0xA0, (byte) 0x80
+      (byte) 0x82,
+      (byte) conwayArm,
+      (byte) 0x85,
+      (byte) 0x80,
+      (byte) 0x80,
+      (byte) 0x80,
+      (byte) 0xA0,
+      (byte) 0x80
     };
     Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
     soak.observeChunk(
         List.of(
             new ImmutableChunk.BlockSlice(2, MemorySegment.ofArray(shelley)),
             new ImmutableChunk.BlockSlice(conwayArm, MemorySegment.ofArray(conway))));
-    assertEquals(1, soak.conwayBlocks(), "the Conway block decoded + observed (no BlockView crash)");
+    assertEquals(
+        1, soak.conwayBlocks(), "the Conway block decoded + observed (no BlockView crash)");
     assertEquals(0, soak.conwayScriptTxs(), "both blocks empty — no script txs");
     assertEquals(0, soak.dangerous(), "no dangerous divergence");
   }

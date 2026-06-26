@@ -195,20 +195,21 @@ public final class Phase2Validator {
    * <b>counting mode</b> (no declared-exUnits ceiling) and report whether every script <em>succeeds
    * logically</em> — i.e. terminates without an evaluation error. This is the canonical "is this
    * transaction phase-2-valid?" question with the budget number factored out: bean's counting-mode
-   * result is byte-exact with the canonical cardano-ledger/plutus evaluator (verified per-builtin vs
-   * {@code ctxdump tallyv1v2}), so a {@code true} here means bean and the node <em>agree the script
-   * is valid</em>, independent of how much budget it consumes.
+   * result is byte-exact with the canonical cardano-ledger/plutus evaluator (verified per-builtin
+   * vs {@code ctxdump tallyv1v2}), so a {@code true} here means bean and the node <em>agree the
+   * script is valid</em>, independent of how much budget it consumes.
    *
    * <p><b>Why this exists.</b> {@link #evaluateScripts} runs <em>restricting</em> mode (the
-   * redeemer's declared {@code exUnits} as the ceiling) — the consensus path the live node enforces.
-   * But the from-genesis soak replays <em>historical</em> txs whose declared {@code exUnits} were
-   * computed by the <em>older plutus evaluator</em> that validated those blocks; the current
-   * evaluator (which bean matches byte-exact) costs a few tenths of a percent more, so a logically
-   * valid pre-Conway script trips the historical ceiling and shows as a {@code BudgetExhausted}
-   * "failure" that is purely an evaluator-version costing drift, not a logical divergence (see
-   * lode/research/plutus/preconway-v1v2-budget-overcount.md). The soak uses this method to recognise
-   * that class: a restricting-mode {@code BudgetExhausted}-only failure whose counting-mode verdict
-   * is {@code true} is a version-drift safe-direction, not a byte-exact divergence.
+   * redeemer's declared {@code exUnits} as the ceiling) — the consensus path the live node
+   * enforces. But the from-genesis soak replays <em>historical</em> txs whose declared {@code
+   * exUnits} were computed by the <em>older plutus evaluator</em> that validated those blocks; the
+   * current evaluator (which bean matches byte-exact) costs a few tenths of a percent more, so a
+   * logically valid pre-Conway script trips the historical ceiling and shows as a {@code
+   * BudgetExhausted} "failure" that is purely an evaluator-version costing drift, not a logical
+   * divergence (see lode/research/plutus/preconway-v1v2-budget-overcount.md). The soak uses this
+   * method to recognise that class: a restricting-mode {@code BudgetExhausted}-only failure whose
+   * counting-mode verdict is {@code true} is a version-drift safe-direction, not a byte-exact
+   * divergence.
    *
    * <p>This does not touch {@link #evaluateScripts} (the live enforce path stays byte-identical and
    * still rejects an over-budget redeemer). It is a separate, read-only re-evaluation. Returns
@@ -240,7 +241,14 @@ public final class Phase2Validator {
         UplcAst.Program program = UplcFlatDecoder.decode(peelToFlat(script.cbor()));
         UplcAst.Term applied =
             ScriptContextBuilder.apply(
-                program, script.language(), redeemer, tx, witnessSet, utxo, slotTime, protocolMajor);
+                program,
+                script.language(),
+                redeemer,
+                tx,
+                witnessSet,
+                utxo,
+                slotTime,
+                protocolMajor);
         // Counting mode: a NULL ceiling means "measure, never abort", so a script that merely needs
         // more than its (historical) declared budget still evaluates to completion — and only a
         // genuine evaluation error (a real phase-2 failure) surfaces. Same deployed/PV-correct cost

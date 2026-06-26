@@ -80,7 +80,9 @@ final class Regression_preconway_budget_version_drift {
   /** The current-evaluator counting budget (bean == canonical node oracle). */
   private static final ExBudget COUNTING_BUDGET = new ExBudget(224044962L, 744230L);
 
-  /** The HISTORICAL on-chain declared exUnits (the older-evaluator output) — the restricting cap. */
+  /**
+   * The HISTORICAL on-chain declared exUnits (the older-evaluator output) — the restricting cap.
+   */
   private static final ExBudget DECLARED_EXUNITS = new ExBudget(223136341L, 741964L);
 
   private static final String FIXTURE_DIR = "/phase2/preconway-budget/";
@@ -112,7 +114,8 @@ final class Regression_preconway_budget_version_drift {
 
   /** Build the applied V1 SPEND term: program (datum) (redeemer) (context). */
   private static UplcAst.Term appliedFixtureTerm() {
-    UplcAst.Program program = UplcFlatDecoder.decode(HEX.parseHex(readFixture("a2bc547b-v1spend.flat")));
+    UplcAst.Program program =
+        UplcFlatDecoder.decode(HEX.parseHex(readFixture("a2bc547b-v1spend.flat")));
     UplcAst.Term applied = program.term();
     applied = new UplcAst.Term.Apply(applied, dataConst(readFixture("a2bc547b-v1spend.datum")));
     applied = new UplcAst.Term.Apply(applied, dataConst(readFixture("a2bc547b-v1spend.redeemer")));
