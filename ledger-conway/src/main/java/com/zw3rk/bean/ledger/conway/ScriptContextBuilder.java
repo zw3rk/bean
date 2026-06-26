@@ -23,6 +23,8 @@ import com.zw3rk.bean.plutus.uplc.UplcAst;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -1043,12 +1045,27 @@ public final class ScriptContextBuilder {
     return out;
   }
 
-  /** Witness datums sorted ascending by Blake2b-256 hash: list of (DatumHash, Datum) entries. */
+  /**
+   * Witness datums <b>deduplicated by hash</b> and sorted ascending by Blake2b-256 hash: list of
+   * {@code (DatumHash, Datum)} entries. The node's witness datum set is a {@code Map DatumHash Data}
+   * ({@code TxDats}, Alonzo {@code TxWits.hs} — {@code TxDatsRaw (Map DataHash Data)}), and both V1
+   * {@code txInfoData} ({@code map transDataPair (Map.toList (unTxDats …))}, Alonzo {@code
+   * TxInfo.hs}) and the V2/V3 {@code Map} are built from that map — so a transaction carrying the
+   * <em>same datum twice</em> on the wire collapses to a single entry. Bean decodes {@code
+   * plutus_data} as a flat list ({@code ConwayTx} witness key 4), so without this dedup it emits a
+   * duplicate {@code txInfoData} entry, inflating the ScriptContext a script folds over (a constant,
+   * input-independent phase-2 ExBudget over-count — the safe-direction Class A V1-SPEND memory
+   * cluster). A {@code LinkedHashMap} keyed by the hash (hex) keeps the first datum per hash; the
+   * subsequent sort makes the result independent of first-seen order anyway. Regression:
+   * {@code Regression_duplicate_witness_datum_dedup}.
+   */
   private static List<DatumEntry> sortedDatums(WitnessSet ws) {
-    List<DatumEntry> entries = new ArrayList<>(ws.plutusDatums().size());
+    Map<String, DatumEntry> byHash = new LinkedHashMap<>(ws.plutusDatums().size());
     for (byte[] datum : ws.plutusDatums()) {
-      entries.add(new DatumEntry(Blake2b.hash256(datum), datum));
+      byte[] hash = Blake2b.hash256(datum);
+      byHash.putIfAbsent(HexFormat.of().formatHex(hash), new DatumEntry(hash, datum));
     }
+    List<DatumEntry> entries = new ArrayList<>(byHash.values());
     entries.sort((x, y) -> Arrays.compareUnsigned(x.hash(), y.hash()));
     return entries;
   }
