@@ -52,6 +52,40 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, never a merge
   commit.
 
+### Current user-facing missing-item ledger (2026-06-27)
+
+- [ ] Public DEX coverage is still Minswap V1/V2-only. Keep the user report "we only see Minswap"
+  open until at least one non-Minswap decoder is registered, exported, loaded, and visible in
+  `/v1/dex/coverage` with public route evidence.
+- [ ] SundaeSwap V3 is the first non-Minswap target, but public registration/backfill is blocked by
+  the directional-fee decision: support bid/ask fee fields end-to-end or record a reviewed exclusion
+  policy for the 11 asymmetric-fee candidates from the archived mainnet audit.
+- [ ] Public exact DEX order-detail rows remain missing until the Sundae/non-Minswap backfill writes
+  non-empty `order_ref` rows and `scripts/cip26-public-evidence.sh --require-dex-order-detail`
+  passes against `https://sentry-api.kalxas.com`.
+- [ ] Non-Minswap DEX pair labels remain a recurring decode-quality gate. After every new protocol
+  backfill, audit `/v1/dex/pools` and `/v1/dex/pairs` for raw fragments like
+  `7ccb5f1c63/be18c25cdb`, pool-NFT/CIP-67 prefixes, or missing ticker/name labels, then fix via
+  CIP-26, CIP-67/CIP-68, printable asset-name decoding, curated protocol metadata, or an explicit
+  shortened raw fallback.
+- [ ] Top-CNT label quality is complete for the current mainnet CIP-26 load, but remains an
+  operational todo after every CNT refresh: the reported
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must continue to render `HOSKY` with raw and
+  decimals-adjusted supply preserved, and the public evidence script must fail if a loaded registry
+  row falls back to a fingerprint or raw asset id.
+- [ ] If the public UI appears to lack CIP-26 registry metadata again, treat it as a production-load
+  health issue first: verify the Box B mirror source commit, exporter `--cip26-dir` argument,
+  ClickHouse `cip26_rows`, staged-swap promotion, Worker route response, and
+  `scripts/cip26-public-evidence.sh` before classifying the asset as genuinely unregistered.
+- [ ] Keep the public route map discoverable when answering DEX questions: base URL
+  `https://sentry-api.kalxas.com`, with `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`,
+  `/v1/dex/volume`, `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`.
+- [ ] Deterministic mainnet mempool body capture and live pending/filled DEX order proof remain open
+  until the controlled-node feed produces captured bodies, decoded orders, consumed-output
+  reconciliation, public stream evidence, and visible browser rendering.
+- [ ] Preserve linear history for this branch: rebase or fast-forward into `master`; do not create a
+  merge commit.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public

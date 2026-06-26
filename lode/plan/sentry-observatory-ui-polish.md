@@ -162,6 +162,36 @@ schemas.
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, with no merge
   commit.
 
+## Current Open User-Facing Missing Items
+
+- [ ] Public DEX rows are currently expected to be Minswap V1/V2-only. Keep the "only Minswap pools"
+  report open until non-Minswap rows are loaded, `/v1/dex/coverage` names the new protocol set, and
+  the dashboard copy matches that coverage.
+- [ ] SundaeSwap V3 public visibility remains blocked on the directional-fee gate: either implement
+  bid/ask fee support through storage/export/API/UI or record a reviewed exclusion policy for the 11
+  asymmetric-fee pool candidates before public registration/backfill.
+- [ ] Populated DEX order-detail evidence is still missing: after a Sundae/non-Minswap backfill, prove
+  public `/v1/dex/trades` rows with non-empty `order_ref`, gross input/output, minimum output,
+  payout, fee side, decoded pair labels, and visible dashboard rendering.
+- [ ] DEX pair-label quality remains open for future protocols. If public rows show raw fragments
+  like `7ccb5f1c63/be18c25cdb` or pool-NFT/CIP-67 prefixes, classify and fix the source through
+  registry metadata, CIP-67/CIP-68 decoding, printable asset-name fallback, curated protocol metadata,
+  or an explicit shortened raw fallback.
+- [ ] CNT/CIP-26 quality is complete for the current mainnet load but stays in the recurring todo
+  path: every CNT reload must refresh/use the Box B registry mirror, pass `--cip26-dir`, validate
+  non-zero registry rows, promote through staging, and prove the top CNT still renders `HOSKY` instead
+  of the reported raw fingerprint.
+- [ ] If the UI appears to have no CIP-26 registry metadata, verify the mirror source commit,
+  exporter arguments, ClickHouse `cip26_rows`, Worker response, and public evidence script before
+  treating the row as an unknown-token fallback.
+- [ ] Keep the public API route answer visible in this todo path: `https://sentry-api.kalxas.com`
+  serves `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, `/v1/dex/volume`,
+  `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`.
+- [ ] Deterministic mainnet mempool and live pending/filled DEX order proof remain missing until
+  captured bodies, decoded intents, consumed-output reconciliation, public stream evidence, and
+  browser rendering are archived.
+- [ ] Preserve linear history when landing this branch: rebase or fast-forward only, no merge commit.
+
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
 `scripts/cip26-cnt-reload.sh`, source-recording requirement, public API route examples, and
