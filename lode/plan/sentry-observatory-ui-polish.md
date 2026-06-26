@@ -24,12 +24,19 @@ schemas.
 - [x] Add explicit DEX/CNT empty-state copy that names the operator-run ClickHouse export/load gate.
 - [x] Run the operator production path for DEX/CNT visibility: export/load `dex_pool_state`, `dex_swap`,
   and `cnt_asset` into Box A ClickHouse, then deploy the Cloudflare Worker/static assets.
+- [x] Decode printable native-asset names for DEX pairs and CNT rows in the API/UI while preserving raw
+  asset IDs. Examples verified live: `PAW/CHICOIN`, `SNEK/ADA`, top CNT `HOSKY`.
+- [ ] Load CIP-26 registry metadata into the production CNT export so ticker/name/decimals are curated
+  fields rather than only asset-name fallbacks.
+- [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
+  Minswap-only until those decoder modules exist.
 
 ## Verification
 
 - [x] `nix develop -c make sentry-api-cf-test`
 - [x] Branch integration check against `origin/master` and local `master`.
 - [x] Cloudflare deploy: Worker `bean-sentry-api`, version `59068fc4-3b0b-4bbf-b0ea-67f9b78ba1de`.
+- [x] Cloudflare label-fix deploy: Worker `bean-sentry-api`, version `cc582655-c88a-483e-a647-658092b10c15`.
 - [x] Box A mainnet DEX/CNT counts after load: `dex_pool_state FINAL=13,194`, `dex_swap=4,952,296`,
   `cnt_asset FINAL=10,313,963`.
 - [x] CNT export file matched ClickHouse: `10,313,963` rows from
@@ -37,3 +44,7 @@ schemas.
 - [x] Public endpoints returned non-empty rows:
   `https://sentry-api.kalxas.com/v1/dex/pools?network=mainnet` and
   `https://sentry-api.kalxas.com/v1/cnt/tokens?network=mainnet`.
+- [x] Public label verification returned decoded names:
+  `/v1/dex/pools?network=mainnet` includes `pair_label: "PAW/CHICOIN"`,
+  `/v1/dex/volume?network=mainnet` includes `pair_label: "SNEK/ADA"`, and
+  `/v1/cnt/tokens?network=mainnet` returns top `label: "HOSKY"`.

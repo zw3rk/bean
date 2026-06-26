@@ -1,3 +1,8 @@
+---
+type: Report
+title: "Preview LSM todo finalization"
+---
+
 # Preview LSM Todo Finalization
 
 - PASS evidence rows: `184`
@@ -8,4 +13,3 @@
 See [`todo-evidence.md`](todo-evidence.md).
 
 ## Current Open Todo Lines
-

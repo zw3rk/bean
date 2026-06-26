@@ -21,6 +21,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 >   feed (SSE push + consumed-output set) is gated on the sentry inbound fix
 >   ([[sentry-mempool-capture-inbound]]); per-order V2 intent decode needs a live-datum check.*
 
+## Active todos after mainnet load (2026-06-26)
+
+- [x] Deploy additive API/UI labels for DEX and CNT rows: preserve raw `policy.assetNameHex`/fingerprint
+  fields, add `asset_*_label`, `pair_label`, `asset_name_label`, and `label` fallbacks from printable
+  on-chain asset-name bytes. Verified live: `PAW/CHICOIN`, `SNEK/ADA`, and top CNT `HOSKY`.
+- [ ] Load registry-backed CNT metadata in production exports: pass/populate the CIP-26 registry source so
+  `ticker`, `name`, and `decimals` are filled in ClickHouse, not only decoded from asset-name bytes.
+- [ ] Add non-Minswap DEX decoders in priority order (SundaeSwap, WingRiders, MuesliSwap, GeniusYield,
+  Splash/Spectrum, VyFinance), each with real on-chain golden vectors and an external-oracle diff before
+  production export/load.
+
 Derive Cardano Native Token (CNT) and DEX analytics — *which* tokens, price, trades,
 volume, liquidity/TVL — from data cardano-bean already captures and folds. This is a
 **decoding + aggregation** build, **not** a capture build: every byte we need (token

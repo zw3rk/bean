@@ -217,7 +217,7 @@ The evidence validator passed for every mapped preview smoke todo item.
 
 ## Evidence Table
 
-See [`todo-evidence.md`](todo-evidence.md).
+See [`todo-evidence.md`](preview-lsm-smoke/20260625T202241Z/todo-evidence.md).
 
 ## Current Open Todo Lines
 
