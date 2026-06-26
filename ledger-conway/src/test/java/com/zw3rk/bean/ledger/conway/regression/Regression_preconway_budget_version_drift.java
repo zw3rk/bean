@@ -33,10 +33,18 @@ import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression — the pre-Conway phase-2 over-count is a plutus-EVALUATOR-VERSION drift, recognised by
- * a counting-mode re-evaluation. This pins the decisive property the from-genesis phase-2 soak's
- * {@code versionDrift} classification rests on (the orchestrator re-runs the soak to confirm
- * 12092→0 safe-direction).
+ * Regression — a logically-valid pre-Conway phase-2 script that overran its <em>historical</em>
+ * declared exUnits (recognised by a counting-mode re-evaluation) is classified {@code
+ * versionDrift}, not {@code safeDirection}. This pins the decisive property the from-genesis
+ * phase-2 soak's classification rests on (the orchestrator re-runs the soak to confirm 12092→0
+ * safe-direction).
+ *
+ * <p><b>NB on the name.</b> "versionDrift" is a misnomer: subsequent source-grounded RCA proved the
+ * plutus evaluator, cost model, AND cardano-ledger context translation are all byte-identical
+ * 2022→now — so it is NOT an evaluator-version drift. The residual is a
+ * ScriptContext/resolved-input <em>reconstruction</em> difference. See
+ * lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md. The assertions below remain
+ * valid (restricting-at-declared overruns; counting-mode succeeds); only the cause is reframed.
  *
  * <p><b>The class.</b> The RCA (lode/research/plutus/preconway-v1v2-budget-overcount.md) proved
  * bean's phase-2 recompute is byte-exact with the <em>current</em> canonical cardano-ledger/plutus

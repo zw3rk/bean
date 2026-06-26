@@ -1,7 +1,21 @@
-# Pre-Conway V1/V2 phase-2 budget over-count — RCA (CLOSED)
+---
+type: Research
+title: "Pre-Conway V1/V2 phase-2 budget over-count — RCA (SUPERSEDED, retained as record)"
+---
 
-**Status: ROOT-CAUSED — the cause is plutus-EVALUATOR-version costing drift; the
-prior "ScriptContext reconstruction" hypothesis is DISPROVEN.** Two hypotheses were
+# Pre-Conway V1/V2 phase-2 budget over-count — RCA (SUPERSEDED)
+
+> **⚠️ SUPERSEDED — the "evaluator-version drift" conclusion below is REFUTED.** Three
+> independent source-grounded investigations proved the plutus-core evaluator + builtin cost
+> functions, the cost-model parameters, AND the cardano-ledger `toPlutusTxInfo` translation
+> are **byte-identical** between Vasil-2022 and current for a Babbage PlutusV1 PV7 script —
+> so there is **no evaluator-version drift**. The residual is a **ScriptContext /
+> resolved-input reconstruction difference** (ironically the hypothesis this doc marked
+> "DISPROVEN"). See **[`preconway-v1v2-budget-no-evaluator-drift.md`](preconway-v1v2-budget-no-evaluator-drift.md)**
+> for the corrected RCA. The text below is retained as the investigation record only.
+
+**Status (superseded): claimed plutus-EVALUATOR-version costing drift; the
+prior "ScriptContext reconstruction" hypothesis was marked DISPROVEN.** Two hypotheses were
 ruled out in sequence:
 
 1. *Cost-accumulation divergence* (bean's CEK over-charges): **disproven** — on a
