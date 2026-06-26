@@ -114,7 +114,7 @@ schemas.
 - [ ] Keep route/UI regression coverage for the reported DEX pair-label class after every DEX reload:
   `/v1/dex/pools` and `/v1/dex/pairs` must prefer decoded labels and must not show pool-NFT/CIP-67
   prefixes such as `000de140`/`0014df10` as the primary pair text.
-- [ ] Extend the public evidence script and Worker tests so every DEX/CNT deploy checks
+- [x] Extend the public evidence script and Worker tests so every DEX/CNT deploy checks
   `/v1/dex/pairs`, `/v1/dex/coverage`, the expected current protocol set, and the reported
   `7ccb5f1c63/be18c25cdb` raw-label class before accepting the public UI as healthy.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
@@ -229,3 +229,8 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   --network=mainnet --api-base=https://sentry-api.kalxas.com` returned `rows=100`, `cip26_rows=80`,
   `label=HOSKY`, `ticker=HOSKY`, `supply=1000000000000001`, `holders=153340`, and
   `pair_label=PAW/CHICOIN` for the reported `7ccb5f1c63/be18c25cdb` pool sample.
+- [x] Public DEX pairs/coverage evidence guard: `nix develop -c bash
+  scripts/test/cip26-public-evidence-test.sh` and `nix develop -c make sentry-api-cf-test` passed
+  after extending the public evidence script to check `/v1/dex/pairs`, `/v1/dex/coverage`,
+  `MINSWAP_V1`/`MINSWAP_V2` coverage, the reported raw `7ccb5f1c63/be18c25cdb` label class, and
+  pool-NFT/CIP-67 prefix leaks such as `000de140`/`0014df10`.

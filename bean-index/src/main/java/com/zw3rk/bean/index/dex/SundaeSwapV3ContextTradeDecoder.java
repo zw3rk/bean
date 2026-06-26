@@ -48,23 +48,24 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
     Objects.requireNonNull(index, "index");
     try {
       List<PoolState> previousPools = new ArrayList<>();
-      List<byte[]> orderDatums = new ArrayList<>();
+      List<SundaeSwapV3TradeDecoder.ConsumedOrder> orders = new ArrayList<>();
       for (Transaction.Input input : tx.inputs()) {
-        Optional<Match> match = index.getMatch(OutputRef.of(input));
+        OutputRef ref = OutputRef.of(input);
+        Optional<Match> match = index.getMatch(ref);
         if (match.isEmpty()) {
           continue;
         }
         addPreviousPool(previousPools, match.get(), index);
-        addOrderDatum(orderDatums, match.get(), index);
+        addOrder(orders, ref, match.get(), index);
       }
-      if (previousPools.isEmpty() || orderDatums.isEmpty()) {
+      if (previousPools.isEmpty() || orders.isEmpty()) {
         return List.of();
       }
       Map<String, DexTrade> out = new LinkedHashMap<>();
       for (PoolState previous : previousPools) {
         tradeDecoder
-            .decode(slot, blockNo, tx, previous, orderDatums)
-            .ifPresent(t -> out.put(key(t), t));
+            .decodeConsumedOrders(slot, blockNo, tx, previous, orders)
+            .ifPresent(t -> out.put(DexTradeTracker.tradeKey(t), t));
       }
       return List.copyOf(out.values());
     } catch (RuntimeException e) {
@@ -88,11 +89,17 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
         .ifPresent(previousPools::add);
   }
 
-  private void addOrderDatum(List<byte[]> orderDatums, Match match, QueryIndex index) {
+  private void addOrder(
+      List<SundaeSwapV3TradeDecoder.ConsumedOrder> orders,
+      OutputRef ref,
+      Match match,
+      QueryIndex index) {
     if (!def.isOrderAddress(match.address())) {
       return;
     }
-    datum(match, index).ifPresent(orderDatums::add);
+    datum(match, index)
+        .map(datum -> new SundaeSwapV3TradeDecoder.ConsumedOrder(orderRef(ref), datum))
+        .ifPresent(orders::add);
   }
 
   private Optional<byte[]> datum(Match match, QueryIndex index) {
@@ -104,19 +111,7 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
     return hash == null ? Optional.empty() : index.datum(hash);
   }
 
-  private static String key(DexTrade t) {
-    return t.dex()
-        + "|"
-        + t.poolId()
-        + "|"
-        + t.txId()
-        + "|"
-        + t.assetIn()
-        + "|"
-        + t.amountIn()
-        + "|"
-        + t.assetOut()
-        + "|"
-        + t.amountOut();
+  private static String orderRef(OutputRef ref) {
+    return ref.txIdHex() + "#" + ref.index();
   }
 }

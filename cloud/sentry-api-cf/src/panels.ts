@@ -204,7 +204,12 @@ export function dexTradesSql(pair: string, limit: number, net?: string): string 
   return (
     `SELECT network, dex, pool_id, pair, asset_in, toString(amount_in) AS amount_in,
             asset_out, toString(amount_out) AS amount_out, toString(ada_volume) AS ada_volume,
-            slot_no, block_no, tx_id
+            slot_no, block_no, tx_id, order_ref,
+            toString(order_gross_input) AS order_gross_input,
+            toString(order_gross_output) AS order_gross_output,
+            toString(order_min_output) AS order_min_output,
+            toString(order_payout) AS order_payout,
+            order_fee_side
      FROM sentry.dex_swap
      WHERE pair = '${pair}'${netClause(net, "AND")}
      ORDER BY slot_no DESC, tx_id DESC LIMIT ${limit}`

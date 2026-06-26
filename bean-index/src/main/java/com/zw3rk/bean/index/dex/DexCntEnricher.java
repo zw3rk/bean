@@ -147,7 +147,13 @@ public final class DexCntEnricher {
     num(b, "ada_volume", t.adaVolume().orElse(BigInteger.ZERO)).append(',');
     num(b, "slot_no", t.slot()).append(',');
     num(b, "block_no", t.blockNo()).append(',');
-    field(b, "tx_id", t.txId());
+    field(b, "tx_id", t.txId()).append(',');
+    field(b, "order_ref", orderText(t, DexTrade.OrderDetail::orderRef)).append(',');
+    num(b, "order_gross_input", orderAmount(t, DexTrade.OrderDetail::grossInputAmount)).append(',');
+    num(b, "order_gross_output", orderAmount(t, DexTrade.OrderDetail::grossOutputAmount)).append(',');
+    num(b, "order_min_output", orderAmount(t, DexTrade.OrderDetail::minimumOutputAmount)).append(',');
+    num(b, "order_payout", orderAmount(t, DexTrade.OrderDetail::payoutAmount)).append(',');
+    field(b, "order_fee_side", orderText(t, DexTrade.OrderDetail::feeSide));
     return b.append('}').toString();
   }
 
@@ -166,5 +172,15 @@ public final class DexCntEnricher {
                     + "."
                     + HexFormat.of().formatHex(a.assetName()))
         .orElse("lovelace");
+  }
+
+  private static String orderText(
+      DexTrade trade, java.util.function.Function<DexTrade.OrderDetail, String> field) {
+    return trade.orderDetail().map(field).orElse("");
+  }
+
+  private static BigInteger orderAmount(
+      DexTrade trade, java.util.function.Function<DexTrade.OrderDetail, BigInteger> field) {
+    return trade.orderDetail().map(field).orElse(BigInteger.ZERO);
   }
 }

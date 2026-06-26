@@ -62,25 +62,29 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   experimental Sundae transaction-context decoder does not count as public coverage until its
   schema/API, registration, export, ClickHouse load, route tests, and observatory copy are complete.
 - [ ] SundaeSwap V3 remains the first non-Minswap decoder target: the bounded transaction-context
-  decoder seam is implemented and wired behind an explicit experimental flag, but exact public
-  order-level rows still need a schema/API extension before registration/backfill.
-- [ ] Add the additive Sundae order-detail model: `DexTrade` optional order detail, consumed
+  decoder seam plus additive order-detail schema/API are implemented behind explicit experimental
+  gates, but public coverage still needs final UI presentation, registration, export, ClickHouse
+  backfill/load, deploy evidence, and `/v1/dex/coverage` updates.
+- [x] Add the additive Sundae order-detail model: `DexTrade` optional order detail, consumed
   `order_ref`, projection-bundle backward compatibility, tracker dedupe that preserves one row per
   consumed order, and explicit defaults for Minswap/legacy rows.
-- [ ] Add the ClickHouse order-detail storage path: idempotent `dex_swap` schema migration for
+- [x] Add the ClickHouse order-detail storage path: idempotent `dex_swap` schema migration for
   `order_ref`, gross input/output, minimum output, payout, and fee-side columns; export/load rows from
   `DexCntEnricher`; and update duplicate-row verification so distinct order refs in one tx are not
   false positives.
-- [ ] Serve Sundae order-detail fields through the public API before any Sundae registration:
+- [x] Serve Sundae order-detail fields through the public API before any Sundae registration:
   Worker SQL, `/v1/dex/trades` JSON shape, route-level tests, and compatibility expectations for
   deployments where existing rows have empty order-detail columns.
 - [ ] Add UI/panel formatting for exact order-detail rows when public Sundae trades are enabled:
   order ref, gross input/output, min output, payout, and fee side must be readable without confusing
   aggregate pool-delta rows for exact order fills.
-- [ ] Verify the Sundae order-detail slice with focused regression tests:
+- [x] Verify the Sundae order-detail slice with focused local regression tests:
   `SundaeSwapV3TradeDecoderTest`, `DexCntEnricherTest`, `DexTradeTrackerTest`,
-  `CntDexExportMainTest`, `ProjectionBundleStoreTest`, Worker SQL/route tests, and
-  `scripts/cip26-public-evidence.sh` after deploy.
+  `CntDexExportMainTest`, `ProjectionBundleStoreTest`, Worker SQL/route tests, and public evidence
+  shell-test coverage.
+- [ ] After deploying an order-detail-capable Worker/schema/backfill, run
+  `scripts/cip26-public-evidence.sh` against the public API and archive route evidence for
+  `/v1/dex/trades` rows that include populated order-detail fields.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
@@ -89,11 +93,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   deploy and ClickHouse DEX reload: sample `/v1/dex/pools` and `/v1/dex/pairs`, reject naked
   pool-NFT/CIP-67 label prefixes as primary text, and record whether any remaining raw-looking label
   is an expected shortened fallback for a nameless native asset.
-- [ ] Extend `scripts/cip26-public-evidence.sh` and its shell tests to cover `/v1/dex/pairs` and
+- [x] Extend `scripts/cip26-public-evidence.sh` and its shell tests to cover `/v1/dex/pairs` and
   `/v1/dex/coverage`: require the expected protocol set for the current production coverage, reject
   naked pool-NFT/CIP-67 prefixes such as `000de140`/`0014df10`, and keep the reported
   `7ccb5f1c63/be18c25cdb` label class as a public evidence guard.
-- [ ] Add Worker route-level regression coverage for `/v1/dex/pairs` decoded labels so a stale
+- [x] Add Worker route-level regression coverage for `/v1/dex/pairs` decoded labels so a stale
   deploy, stale ClickHouse load, or missing label fallback is caught before public release.
 - [ ] After every DEX export/load/backfill, capture an operational evidence row with `dex_pool_state`
   count, `dex_swap` count, public `/v1/dex/pools` sample, public `/v1/dex/coverage`, Worker version,
@@ -296,9 +300,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Decide whether current `DexTrade`/`dex_swap` rows can faithfully represent Sundae order-level
   trades: no. The current row shape is an aggregate pool-delta trade and deliberately fails closed on
   multiple matching orders, so public order-level Sundae rows require a schema/API extension.
-- [ ] Extend `DexTrade`, ClickHouse schema/load verification, Worker SQL/API responses, and panel
-  formatting for exact Sundae order-level gross input/output, payout, fee-side, and order-ref fields
-  before public registration.
+- [x] Extend `DexTrade`, ClickHouse schema/load verification, and Worker SQL/API responses for exact
+  Sundae order-level gross input/output, payout, fee-side, and order-ref fields before public
+  registration. Public panel formatting and production deploy/backfill evidence remain open in the
+  missing-item ledger above.
 - [x] Add initial `SundaeSwapV3TradeDecoderTest` coverage with two positive real scoop
   reconstructions plus negative no-order, wrong-order, duplicate matching order, and insufficient
   offer fixtures.
@@ -393,6 +398,32 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 SundaeSwap V3 additive order-detail schema/API:
+  `DexTrade` now carries optional `OrderDetail` fields, `SundaeSwapV3TradeDecoder` fills them from
+  consumed order refs, `DexCntEnricher` emits additive ClickHouse JSONEachRow columns, and
+  `ProjectionBundleStore` writes the 10-field projection format while still reading legacy 9-field
+  trades. `config/sentry-clickhouse/schema.sql` adds idempotent `ALTER TABLE ... ADD COLUMN IF NOT
+  EXISTS` migrations, and `cnt-dex-verify.sh` includes `order_ref` in duplicate-swap grouping so
+  multiple order rows in one tx are not false positives. Worker `/v1/dex/trades` SQL and route tests
+  now preserve order-detail fields while retaining asset labels. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.CntDexExportMainTest --tests
+  com.zw3rk.bean.index.backend.ProjectionBundleStoreTest`,
+  `nix develop -c make sentry-api-cf-test`, `nix develop -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`, `nix develop -c make docs-check`,
+  and `git diff --check`.
+- [x] 2026-06-27 public DEX pairs/coverage evidence guard:
+  `scripts/cip26-public-evidence.sh` now fetches `/v1/dex/pairs` and `/v1/dex/coverage`, requires the
+  current production coverage set to include `MINSWAP_V1` and `MINSWAP_V2`, rejects raw
+  `7ccb5f1c63/be18c25cdb` pair labels, and rejects leaked pool-NFT/CIP-67 prefixes such as
+  `000de140` and `0014df10` on both pools and pairs routes. The fake API smoke test covers positive
+  rows plus no-registry, raw-HOSKY, raw-pools, raw-pairs, CIP-67-pools, CIP-67-pairs, and
+  missing-coverage negative modes. Verification:
+  `nix develop -c bash scripts/test/cip26-public-evidence-test.sh` and
+  `nix develop -c make sentry-api-cf-test`.
 - [x] 2026-06-27 SundaeSwap V3 real scoop fixture accounting:
   `SundaeSwapV3TradeDecoderTest` now asserts each real NIGHT/USDM and NIGHT/USDA scoop fixture's
   `consumed_order_ref` matches the loaded order datum fixture, verifies the decoded pool remains inside

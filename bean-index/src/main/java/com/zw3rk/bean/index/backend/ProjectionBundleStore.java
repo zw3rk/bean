@@ -374,7 +374,7 @@ public final class ProjectionBundleStore {
 
   private static byte[] encodeDexTrade(DexTrade trade) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(9)
+    w.writeArrayHeader(10)
         .writeText(trade.dex().name())
         .writeText(trade.poolId());
     writeAsset(w, trade.assetIn());
@@ -384,21 +384,37 @@ public final class ProjectionBundleStore {
         .writeUInt(trade.slot())
         .writeUInt(trade.blockNo())
         .writeText(trade.txId());
+    writeOrderDetail(w, trade.orderDetail());
     return w.toByteArray();
   }
 
   private static DexTrade readDexTrade(CborReader r) {
-    requireArray(r, 9, "dex trade");
+    long n = r.readArrayHeader();
+    if (n != 9 && n != 10) {
+      throw new IllegalStateException("dex trade expected 9 or 10 entries but found " + n);
+    }
+    Dex dex = Dex.valueOf(r.readTextString());
+    String poolId = r.readTextString();
+    Optional<AssetId> assetIn = readAsset(r);
+    BigInteger amountIn = r.readBigInteger();
+    Optional<AssetId> assetOut = readAsset(r);
+    BigInteger amountOut = r.readBigInteger();
+    long slot = r.readUInt();
+    long blockNo = r.readUInt();
+    String txId = r.readTextString();
+    Optional<DexTrade.OrderDetail> orderDetail =
+        n == 10 ? readOrderDetail(r) : Optional.empty();
     return new DexTrade(
-        Dex.valueOf(r.readTextString()),
-        r.readTextString(),
-        readAsset(r),
-        r.readBigInteger(),
-        readAsset(r),
-        r.readBigInteger(),
-        r.readUInt(),
-        r.readUInt(),
-        r.readTextString());
+        dex,
+        poolId,
+        assetIn,
+        amountIn,
+        assetOut,
+        amountOut,
+        slot,
+        blockNo,
+        txId,
+        orderDetail);
   }
 
   private static DexTradeTracker.PairVolume readPairVolume(CborReader r) {
@@ -689,6 +705,36 @@ public final class ProjectionBundleStore {
     }
     requireArray(r, 2, "asset");
     return Optional.of(new AssetId(readBytes(r), readBytes(r)));
+  }
+
+  private static void writeOrderDetail(CborWriter w, Optional<DexTrade.OrderDetail> detail) {
+    if (detail.isEmpty()) {
+      w.writeNull();
+      return;
+    }
+    DexTrade.OrderDetail d = detail.get();
+    w.writeArrayHeader(6)
+        .writeText(d.orderRef())
+        .writeInteger(d.grossInputAmount())
+        .writeInteger(d.grossOutputAmount())
+        .writeInteger(d.minimumOutputAmount())
+        .writeInteger(d.payoutAmount())
+        .writeText(d.feeSide());
+  }
+
+  private static Optional<DexTrade.OrderDetail> readOrderDetail(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return Optional.empty();
+    }
+    requireArray(r, 6, "dex trade order detail");
+    return Optional.of(
+        new DexTrade.OrderDetail(
+            r.readTextString(),
+            r.readBigInteger(),
+            r.readBigInteger(),
+            r.readBigInteger(),
+            r.readBigInteger(),
+            r.readTextString()));
   }
 
   private static void writeOptionalAnchor(CborWriter w, Optional<Cert.Anchor> anchor) {

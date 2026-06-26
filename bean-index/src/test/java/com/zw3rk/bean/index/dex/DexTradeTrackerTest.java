@@ -161,6 +161,13 @@ final class DexTradeTrackerTest {
     assertEquals(c.scoop().slot(), trade.slot());
     assertEquals(c.scoop().blockNo(), trade.blockNo());
     assertEquals(c.scoop().txId(), trade.txId());
+    DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+    assertEquals(c.order().ref().txIdHex() + "#" + c.order().ref().index(), detail.orderRef());
+    assertEquals(c.order().offerAmount(), detail.grossInputAmount());
+    assertEquals(trade.amountOut(), detail.grossOutputAmount());
+    assertEquals(c.order().minimumReceiveAmount(), detail.minimumOutputAmount());
+    assertEquals(trade.amountOut(), detail.payoutAmount());
+    assertEquals("symmetric", detail.feeSide());
     assertEquals(BigInteger.ZERO, trade.adaVolume().orElse(BigInteger.ZERO));
     assertEquals(BigInteger.ZERO, tracker.volume(key).orElseThrow().adaVolume());
     assertEquals(1, tracker.volume(key).orElseThrow().tradeCount());

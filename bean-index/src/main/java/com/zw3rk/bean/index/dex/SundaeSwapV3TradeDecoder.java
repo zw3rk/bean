@@ -55,9 +55,23 @@ public final class SundaeSwapV3TradeDecoder {
       Transaction tx,
       PoolState previousPool,
       List<byte[]> consumedOrderDatums) {
+    return decodeConsumedOrders(
+        slot,
+        blockNo,
+        tx,
+        previousPool,
+        consumedOrderDatums.stream().map(datum -> new ConsumedOrder("", datum)).toList());
+  }
+
+  public Optional<DexTrade> decodeConsumedOrders(
+      long slot,
+      long blockNo,
+      Transaction tx,
+      PoolState previousPool,
+      List<ConsumedOrder> consumedOrders) {
     Objects.requireNonNull(tx, "tx");
     Objects.requireNonNull(previousPool, "previousPool");
-    Objects.requireNonNull(consumedOrderDatums, "consumedOrderDatums");
+    Objects.requireNonNull(consumedOrders, "consumedOrders");
     if (previousPool.dex() != Dex.SUNDAESWAP_V3) {
       return Optional.empty();
     }
@@ -69,8 +83,8 @@ public final class SundaeSwapV3TradeDecoder {
     if (trade.isEmpty()) {
       return Optional.empty();
     }
-    return exactlyOneMatchingOrder(previousPool.poolId(), trade.get(), consumedOrderDatums)
-        .map(ignored -> trade.get());
+    return exactlyOneMatchingOrder(previousPool.poolId(), trade.get(), consumedOrders)
+        .map(match -> trade.get().withOrderDetail(orderDetail(trade.get(), match)));
   }
 
   private Optional<PoolState> currentPool(long slot, long blockNo, Transaction tx, String poolId) {
@@ -86,15 +100,26 @@ public final class SundaeSwapV3TradeDecoder {
     return matches.size() == 1 ? Optional.of(matches.get(0)) : Optional.empty();
   }
 
-  private Optional<SundaeSwapV3.SwapOrder> exactlyOneMatchingOrder(
-      String poolId, DexTrade trade, List<byte[]> consumedOrderDatums) {
-    List<SundaeSwapV3.SwapOrder> matching = new ArrayList<>();
-    for (byte[] datum : consumedOrderDatums) {
-      def.decodeSwapOrder(datum)
+  private Optional<MatchedOrder> exactlyOneMatchingOrder(
+      String poolId, DexTrade trade, List<ConsumedOrder> consumedOrders) {
+    List<MatchedOrder> matching = new ArrayList<>();
+    for (ConsumedOrder consumed : consumedOrders) {
+      def.decodeSwapOrder(consumed.datum())
           .filter(order -> matches(poolId, trade, order))
+          .map(order -> new MatchedOrder(consumed, order))
           .ifPresent(matching::add);
     }
     return matching.size() == 1 ? Optional.of(matching.get(0)) : Optional.empty();
+  }
+
+  private static DexTrade.OrderDetail orderDetail(DexTrade trade, MatchedOrder match) {
+    return new DexTrade.OrderDetail(
+        match.consumed().ref(),
+        match.order().offer().amount(),
+        trade.amountOut(),
+        match.order().minReceived().amount(),
+        trade.amountOut(),
+        "symmetric");
   }
 
   private static boolean matches(String poolId, DexTrade trade, SundaeSwapV3.SwapOrder order) {
@@ -116,4 +141,19 @@ public final class SundaeSwapV3TradeDecoder {
   private static boolean sameAsset(Optional<AssetId> a, Optional<AssetId> b) {
     return Objects.equals(a, b);
   }
+
+  public record ConsumedOrder(String ref, byte[] datum) {
+    public ConsumedOrder {
+      Objects.requireNonNull(ref, "ref");
+      Objects.requireNonNull(datum, "datum");
+      datum = datum.clone();
+    }
+
+    @Override
+    public byte[] datum() {
+      return datum.clone();
+    }
+  }
+
+  private record MatchedOrder(ConsumedOrder consumed, SundaeSwapV3.SwapOrder order) {}
 }

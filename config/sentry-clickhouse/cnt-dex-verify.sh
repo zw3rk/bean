@@ -76,10 +76,10 @@ WHERE network = '${NETWORK}' AND (ticker != '' OR name != '' OR decimals != 0)
 fi
 
 q "duplicate dex_swap rows that would inflate volume" "
-SELECT network, dex, pool_id, tx_id, slot_no, count() AS copies
+SELECT network, dex, pool_id, tx_id, slot_no, order_ref, count() AS copies
 FROM sentry.dex_swap
 WHERE network = '${NETWORK}'
-GROUP BY network, dex, pool_id, tx_id, slot_no
+GROUP BY network, dex, pool_id, tx_id, slot_no, order_ref
 HAVING copies > 1
 ORDER BY copies DESC, slot_no DESC
 LIMIT 20
@@ -89,10 +89,10 @@ duplicate_swaps="$("${CH[@]}" --query "
 SELECT count()
 FROM
 (
-  SELECT network, dex, pool_id, tx_id, slot_no
+  SELECT network, dex, pool_id, tx_id, slot_no, order_ref
   FROM sentry.dex_swap
   WHERE network = '${NETWORK}'
-  GROUP BY network, dex, pool_id, tx_id, slot_no
+  GROUP BY network, dex, pool_id, tx_id, slot_no, order_ref
   HAVING count() > 1
 )")"
 if [ "$duplicate_swaps" != "0" ]; then

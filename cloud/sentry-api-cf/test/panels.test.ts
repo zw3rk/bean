@@ -332,6 +332,16 @@ test("dexTradesSql returns recent swaps for a validated pair", () => {
   assert.match(sql, /FROM sentry\.dex_swap/);
   assert.match(sql, /WHERE pair = 'ada\|cc\.4d494e'/);
   assert.match(sql, /AND network = 'preview'/);
+  for (const col of [
+    "order_ref",
+    "order_gross_input",
+    "order_gross_output",
+    "order_min_output",
+    "order_payout",
+    "order_fee_side",
+  ]) {
+    assert.ok(sql.includes(col), `selects ${col}`);
+  }
   assert.match(sql, /ORDER BY slot_no DESC, tx_id DESC LIMIT 25/);
 });
 

@@ -152,6 +152,15 @@ final class CntDexExportMainTest {
     assertTrue(swap.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), swap);
     assertTrue(swap.contains("\"slot_no\":" + c.scoop().slot()), swap);
     assertTrue(swap.contains("\"block_no\":" + c.scoop().blockNo()), swap);
+    assertTrue(
+        swap.contains(
+            "\"order_ref\":\"" + c.order().ref().txIdHex() + "#" + c.order().ref().index() + "\""),
+        swap);
+    assertTrue(swap.contains("\"order_gross_input\":" + c.order().offerAmount()), swap);
+    assertTrue(swap.contains("\"order_gross_output\":" + c.scoop().expectedDeltaB().negate()), swap);
+    assertTrue(swap.contains("\"order_min_output\":" + c.order().minimumReceiveAmount()), swap);
+    assertTrue(swap.contains("\"order_payout\":" + c.scoop().expectedDeltaB().negate()), swap);
+    assertTrue(swap.contains("\"order_fee_side\":\"symmetric\""), swap);
   }
 
   private static String[] args(Path indexDir, Path outDir, Path workDir, String... extra) {

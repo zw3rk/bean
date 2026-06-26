@@ -38,6 +38,20 @@ const pawChicoin = {
   asset_b_label: "CHICOIN",
   pair_label: "PAW/CHICOIN",
 };
+const dexCoverage = {
+  network: "mainnet",
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
+  current_production_rows: "Production DEX rows currently come from Minswap V1/V2 decoders.",
+  next_decoders: ["SUNDAESWAP_V3"],
+};
+const leakedCip67Pair = {
+  network: "mainnet",
+  asset_a: "000de140f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0.504f4f4c",
+  asset_b: "0014df10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.5553444d",
+  asset_a_label: "000de140",
+  asset_b_label: "0014df10",
+  pair_label: "000de140/0014df10",
+};
 
 function responseRows(pathname) {
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
@@ -51,10 +65,28 @@ function responseRows(pathname) {
     return [hosky];
   }
   if (pathname === "/v1/dex/pools") {
-    if (mode === "raw-dex") {
+    if (mode === "raw-dex-pools") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
     }
+    if (mode === "cip67-pools") {
+      return [pawChicoin, leakedCip67Pair];
+    }
     return [pawChicoin];
+  }
+  if (pathname === "/v1/dex/pairs") {
+    if (mode === "raw-dex-pairs") {
+      return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
+    }
+    if (mode === "cip67-pairs") {
+      return [pawChicoin, leakedCip67Pair];
+    }
+    return [{ ...pawChicoin, pool_count: 1, reserve_a: "10", reserve_b: "20" }];
+  }
+  if (pathname === "/v1/dex/coverage") {
+    if (mode === "missing-minswap-v2") {
+      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1"] };
+    }
+    return dexCoverage;
   }
   return { error: "not found" };
 }
@@ -62,7 +94,8 @@ function responseRows(pathname) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const body = responseRows(url.pathname);
-  res.writeHead(Array.isArray(body) ? 200 : 404, { "content-type": "application/json" });
+  const notFound = !Array.isArray(body) && body && typeof body === "object" && "error" in body;
+  res.writeHead(notFound ? 404 : 200, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
 });
 
@@ -86,8 +119,10 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
   --require-mainnet-samples >"$TMP/good.out"
 
 grep -F 'public CNT evidence: network=mainnet rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
+grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
-grep -F 'public mainnet DEX evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
+grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
+grep -F 'public mainnet DEX pairs evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
 
 printf 'no-metadata\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -107,12 +142,48 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   exit 1
 fi
 
-printf 'raw-dex\n' >"$mode_file"
+printf 'raw-dex-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
   --require-mainnet-samples >/dev/null 2>&1; then
-  echo "expected public evidence to fail with raw DEX pair label" >&2
+  echo "expected public evidence to fail with raw DEX pools pair label" >&2
+  exit 1
+fi
+
+printf 'raw-dex-pairs\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >/dev/null 2>&1; then
+  echo "expected public evidence to fail with raw DEX pairs pair label" >&2
+  exit 1
+fi
+
+printf 'cip67-pools\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >/dev/null 2>&1; then
+  echo "expected public evidence to fail with leaked DEX pools CIP-67 prefix" >&2
+  exit 1
+fi
+
+printf 'cip67-pairs\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >/dev/null 2>&1; then
+  echo "expected public evidence to fail with leaked DEX pairs CIP-67 prefix" >&2
+  exit 1
+fi
+
+printf 'missing-minswap-v2\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >/dev/null 2>&1; then
+  echo "expected public evidence to fail without MINSWAP_V2 coverage" >&2
   exit 1
 fi
 

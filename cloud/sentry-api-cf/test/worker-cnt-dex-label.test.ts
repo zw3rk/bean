@@ -94,6 +94,111 @@ test("GET /v1/dex/pools strips valid CIP-67 prefixes from pair labels", async ()
   ]);
 });
 
+test("GET /v1/dex/trades preserves additive Sundae order-detail fields", async () => {
+  const rows = await routeJson("/v1/dex/trades?network=mainnet&pair=aa.4e49474854|bb.5553444d", [
+    {
+      network: "mainnet",
+      dex: "SUNDAESWAP_V3",
+      pool_id: "sundae-pool",
+      pair: "aa.4e49474854|bb.5553444d",
+      asset_in: "aa.4e49474854",
+      amount_in: "9660600159",
+      asset_out: "bb.5553444d",
+      amount_out: "299818735",
+      ada_volume: "0",
+      slot_no: 13598080,
+      block_no: 125,
+      tx_id: "ecbc1058",
+      order_ref: "11cc2058#0",
+      order_gross_input: "9660600159",
+      order_gross_output: "299818735",
+      order_min_output: "299000000",
+      order_payout: "299818735",
+      order_fee_side: "symmetric",
+    },
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      dex: "SUNDAESWAP_V3",
+      pool_id: "sundae-pool",
+      pair: "aa.4e49474854|bb.5553444d",
+      asset_in: "aa.4e49474854",
+      amount_in: "9660600159",
+      asset_out: "bb.5553444d",
+      amount_out: "299818735",
+      ada_volume: "0",
+      slot_no: 13598080,
+      block_no: 125,
+      tx_id: "ecbc1058",
+      order_ref: "11cc2058#0",
+      order_gross_input: "9660600159",
+      order_gross_output: "299818735",
+      order_min_output: "299000000",
+      order_payout: "299818735",
+      order_fee_side: "symmetric",
+      asset_in_label: "NIGHT",
+      asset_out_label: "USDM",
+      pair_label: "NIGHT/USDM",
+    },
+  ]);
+});
+
+test("GET /v1/dex/pairs enriches exact PAW/CHICOIN row while preserving raw asset ids", async () => {
+  const rows = await routeJson("/v1/dex/pairs?network=mainnet", [
+    {
+      network: "mainnet",
+      asset_a: "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157",
+      asset_b: "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e",
+      pool_count: 2,
+      reserve_a: "100",
+      reserve_b: "200",
+    },
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      asset_a: "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157",
+      asset_b: "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e",
+      pool_count: 2,
+      reserve_a: "100",
+      reserve_b: "200",
+      asset_a_label: "PAW",
+      asset_b_label: "CHICOIN",
+      pair_label: "PAW/CHICOIN",
+    },
+  ]);
+});
+
+test("GET /v1/dex/pairs strips valid CIP-67 prefixes from pair labels", async () => {
+  const rows = await routeJson("/v1/dex/pairs?network=mainnet", [
+    {
+      network: "mainnet",
+      asset_a: "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad.0014df105553444d",
+      asset_b: "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456.55534441",
+      pool_count: 1,
+      reserve_a: "300",
+      reserve_b: "400",
+    },
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      asset_a: "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad.0014df105553444d",
+      asset_b: "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456.55534441",
+      pool_count: 1,
+      reserve_a: "300",
+      reserve_b: "400",
+      asset_a_label: "USDM",
+      asset_b_label: "USDA",
+      pair_label: "USDM/USDA",
+    },
+  ]);
+});
+
 test("GET /v1/cnt/tokens keeps the top HOSKY row readable before registry metadata reload", async () => {
   const rows = await routeJson("/v1/cnt/tokens?network=mainnet", [
     {

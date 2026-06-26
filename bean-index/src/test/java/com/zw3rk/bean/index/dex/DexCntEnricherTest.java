@@ -110,6 +110,12 @@ final class DexCntEnricherTest {
     assertTrue(swapRow.contains("\"ada_volume\":100"), "100 ADA volume");
     assertTrue(swapRow.contains("\"pair\":\""), "canonical pair key present");
     assertTrue(swapRow.contains("\"dex\":\"MINSWAP_V1\""));
+    assertTrue(swapRow.contains("\"order_ref\":\"\""), swapRow);
+    assertTrue(swapRow.contains("\"order_gross_input\":0"), swapRow);
+    assertTrue(swapRow.contains("\"order_gross_output\":0"), swapRow);
+    assertTrue(swapRow.contains("\"order_min_output\":0"), swapRow);
+    assertTrue(swapRow.contains("\"order_payout\":0"), swapRow);
+    assertTrue(swapRow.contains("\"order_fee_side\":\"\""), swapRow);
   }
 
   @Test
@@ -141,12 +147,25 @@ final class DexCntEnricherTest {
     assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
     assertEquals(c.scoop().expectedDeltaA(), trade.amountIn());
     assertEquals(c.scoop().expectedDeltaB().negate(), trade.amountOut());
+    DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+    assertEquals(c.order().ref().txIdHex() + "#" + c.order().ref().index(), detail.orderRef());
+    assertEquals(c.order().offerAmount(), detail.grossInputAmount());
+    assertEquals(trade.amountOut(), detail.grossOutputAmount());
+    assertEquals(c.order().minimumReceiveAmount(), detail.minimumOutputAmount());
+    assertEquals(trade.amountOut(), detail.payoutAmount());
+    assertEquals("symmetric", detail.feeSide());
     String row = DexCntEnricher.swapRow("mainnet", trade);
     assertTrue(row.contains("\"dex\":\"SUNDAESWAP_V3\""), row);
     assertTrue(row.contains("\"ada_volume\":0"), row);
     assertTrue(row.contains("\"slot_no\":" + c.scoop().slot()), row);
     assertTrue(row.contains("\"block_no\":" + c.scoop().blockNo()), row);
     assertTrue(row.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), row);
+    assertTrue(row.contains("\"order_ref\":\"" + detail.orderRef() + "\""), row);
+    assertTrue(row.contains("\"order_gross_input\":" + c.order().offerAmount()), row);
+    assertTrue(row.contains("\"order_gross_output\":" + trade.amountOut()), row);
+    assertTrue(row.contains("\"order_min_output\":" + c.order().minimumReceiveAmount()), row);
+    assertTrue(row.contains("\"order_payout\":" + trade.amountOut()), row);
+    assertTrue(row.contains("\"order_fee_side\":\"symmetric\""), row);
   }
 
   @Test

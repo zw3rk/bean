@@ -325,7 +325,9 @@ public final class DexTradeTracker {
         + "|"
         + t.assetOut()
         + "|"
-        + t.amountOut();
+        + t.amountOut()
+        + "|"
+        + t.orderDetail().map(DexTrade.OrderDetail::orderRef).orElse("");
   }
 
   /** A pair's cumulative ADA-denominated volume + trade count. */
@@ -358,7 +360,8 @@ public final class DexTradeTracker {
         trade.amountOut(),
         trade.slot(),
         trade.blockNo(),
-        trade.txId());
+        trade.txId(),
+        trade.orderDetail());
   }
 
   private static Optional<AssetId> copyAsset(Optional<AssetId> asset) {

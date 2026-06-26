@@ -170,6 +170,13 @@ final class SundaeSwapV3TradeDecoderTest {
     assertEquals(c.scoop().blockNo(), trade.blockNo());
     assertEquals(c.scoop().txId(), trade.txId());
     assertEquals(c.scoop().consumedOrderRef(), c.order().ref());
+    DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+    assertEquals(c.order().ref(), detail.orderRef());
+    assertEquals(c.order().offerAmount(), detail.grossInputAmount());
+    assertEquals(trade.amountOut(), detail.grossOutputAmount());
+    assertEquals(c.order().minimumReceiveAmount(), detail.minimumOutputAmount());
+    assertEquals(trade.amountOut(), detail.payoutAmount());
+    assertEquals("symmetric", detail.feeSide());
     assertEquals(
         c.previousPoolFixture().bidFee(),
         c.previousPoolFixture().askFee(),
@@ -195,8 +202,18 @@ final class SundaeSwapV3TradeDecoderTest {
   }
 
   private static Optional<DexTrade> decode(FixtureCase c, List<byte[]> orderDatums) {
-    return DECODER.decode(
-        c.scoop().slot(), c.scoop().blockNo(), c.tx(), c.previousPool(), orderDatums);
+    return DECODER.decodeConsumedOrders(
+        c.scoop().slot(),
+        c.scoop().blockNo(),
+        c.tx(),
+        c.previousPool(),
+        orderDatums.stream()
+            .map(datum -> new SundaeSwapV3TradeDecoder.ConsumedOrder(orderRef(c, datum), datum))
+            .toList());
+  }
+
+  private static String orderRef(FixtureCase c, byte[] datum) {
+    return java.util.Arrays.equals(datum, c.order().inlineDatum()) ? c.order().ref() : "";
   }
 
   private static FixtureCase loadCase(

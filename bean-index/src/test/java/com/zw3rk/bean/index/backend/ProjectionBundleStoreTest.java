@@ -71,6 +71,9 @@ final class ProjectionBundleStoreTest {
         BigInteger.valueOf(100),
         restored.dexTrades().byPair().get("ada|token").adaVolume());
     assertEquals(1, restored.dexTrades().recent().get("ada|token").size());
+    assertTrue(
+        restored.dexTrades().recent().get("ada|token").getFirst().orderDetail().isEmpty(),
+        "legacy aggregate trades keep empty order detail");
     assertArrayEquals(Fixtures.hash32(0x0C), restored.ledger().pools().get(poolHex()));
     assertEquals(Optional.of(300L), restored.ledger().poolParams().get(poolHex()).retiredEpoch());
     assertEquals(1, restored.ledger().gov().tabledCount());
@@ -105,7 +108,46 @@ final class ProjectionBundleStoreTest {
     assertEquals(trade.amountIn(), restoredTrade.amountIn());
     assertEquals(trade.assetOut(), restoredTrade.assetOut());
     assertEquals(trade.amountOut(), restoredTrade.amountOut());
+    assertEquals(trade.orderDetail(), restoredTrade.orderDetail());
+    DexTrade.OrderDetail detail = restoredTrade.orderDetail().orElseThrow();
+    assertEquals("11cc2058#0", detail.orderRef());
+    assertEquals(BigInteger.valueOf(9_660_600_159L), detail.grossInputAmount());
+    assertEquals(BigInteger.valueOf(299_818_735L), detail.grossOutputAmount());
+    assertEquals(BigInteger.valueOf(299_000_000L), detail.minimumOutputAmount());
+    assertEquals(BigInteger.valueOf(299_818_735L), detail.payoutAmount());
+    assertEquals("symmetric", detail.feeSide());
     assertTrue(restoredTrade.adaVolume().isEmpty());
+  }
+
+  @Test
+  void readsLegacyDexTradeSnapshotWithoutOrderDetail() throws Exception {
+    Path file = tmp.resolve("legacy-dex-trades.cbor");
+    IndexPoint tip = tip();
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(5)
+        .writeText("bean-index-projection")
+        .writeUInt(ProjectionBundleStore.FORMAT_VERSION)
+        .writeText(ProjectionBundleStore.DEX_TRADES);
+    writePoint(w, tip);
+    w.writeArrayHeader(4);
+    writePoint(w, tip);
+    w.writeMapHeader(0);
+    w.writeMapHeader(1)
+        .writeText("ada|token")
+        .writeArrayHeader(2)
+        .writeInteger(BigInteger.valueOf(100))
+        .writeUInt(1);
+    w.writeMapHeader(1).writeText("ada|token").writeArrayHeader(1);
+    writeLegacyDexTrade(w, tip);
+    Files.write(file, w.toByteArray());
+
+    DexTradeTracker.Snapshot restored = ProjectionBundleStore.readDexTrades(file);
+
+    DexTrade trade = restored.recent().get("ada|token").getFirst();
+    assertEquals(Dex.MINSWAP_V1, trade.dex());
+    assertEquals("legacy-p", trade.poolId());
+    assertEquals(BigInteger.valueOf(100), trade.amountIn());
+    assertTrue(trade.orderDetail().isEmpty());
   }
 
   @Test
@@ -252,12 +294,45 @@ final class ProjectionBundleStoreTest {
         BigInteger.valueOf(299_818_735L),
         tip.slot(),
         1,
-        "sundae-tx");
+        "sundae-tx",
+        Optional.of(
+            new DexTrade.OrderDetail(
+                "11cc2058#0",
+                BigInteger.valueOf(9_660_600_159L),
+                BigInteger.valueOf(299_818_735L),
+                BigInteger.valueOf(299_000_000L),
+                BigInteger.valueOf(299_818_735L),
+                "symmetric")));
   }
 
   private static AssetId sundaeAsset(int policyFill, String name) {
     return new AssetId(
         Fixtures.hash28(policyFill), name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  private static void writeLegacyDexTrade(CborWriter w, IndexPoint tip) {
+    w.writeArrayHeader(9)
+        .writeText(Dex.MINSWAP_V1.name())
+        .writeText("legacy-p")
+        .writeNull()
+        .writeInteger(BigInteger.valueOf(100));
+    writeAsset(w, Optional.of(asset()));
+    w.writeInteger(BigInteger.TEN)
+        .writeUInt(tip.slot())
+        .writeUInt(1)
+        .writeText("legacy-tx");
+  }
+
+  private static void writeAsset(CborWriter w, Optional<AssetId> asset) {
+    if (asset.isEmpty()) {
+      w.writeNull();
+      return;
+    }
+    w.writeArrayHeader(2).writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+  }
+
+  private static void writePoint(CborWriter w, IndexPoint point) {
+    w.writeArrayHeader(2).writeUInt(point.slot()).writeBytes(point.hash());
   }
 
   private static IndexPoint tip() {

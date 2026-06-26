@@ -394,11 +394,24 @@ CREATE TABLE IF NOT EXISTS sentry.dex_swap
     slot_no     UInt64,
     block_no    UInt64,
     tx_id       String,
+    order_ref          String DEFAULT '',       -- tx_id#index of the consumed order UTxO when known
+    order_gross_input  UInt256 DEFAULT 0,       -- order datum offer amount; 0 for aggregate-only rows
+    order_gross_output UInt256 DEFAULT 0,       -- observed gross output for this order when known
+    order_min_output   UInt256 DEFAULT 0,       -- order datum minimum receive amount when known
+    order_payout       UInt256 DEFAULT 0,       -- actual payout amount when known
+    order_fee_side     LowCardinality(String) DEFAULT '',
     observed_at DateTime DEFAULT now()
 )
 ENGINE = MergeTree
 PARTITION BY (network, toYYYYMM(observed_at))
 ORDER BY (network, pair, slot_no, tx_id);
+
+ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_ref String DEFAULT '' AFTER tx_id;
+ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_gross_input UInt256 DEFAULT 0 AFTER order_ref;
+ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_gross_output UInt256 DEFAULT 0 AFTER order_gross_input;
+ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_min_output UInt256 DEFAULT 0 AFTER order_gross_output;
+ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_payout UInt256 DEFAULT 0 AFTER order_min_output;
+ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_fee_side LowCardinality(String) DEFAULT '' AFTER order_payout;
 
 -- Per-token (CNT) registry + analytics (ReplacingMergeTree keeps the latest by updated_at).
 CREATE TABLE IF NOT EXISTS sentry.cnt_asset

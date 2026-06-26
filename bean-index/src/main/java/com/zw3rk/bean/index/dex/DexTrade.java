@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -39,7 +40,35 @@ public record DexTrade(
     BigInteger amountOut,
     long slot,
     long blockNo,
-    String txId) {
+    String txId,
+    Optional<OrderDetail> orderDetail) {
+
+  public DexTrade {
+    orderDetail = orderDetail == null ? Optional.empty() : orderDetail;
+  }
+
+  public DexTrade(
+      Dex dex,
+      String poolId,
+      Optional<AssetId> assetIn,
+      BigInteger amountIn,
+      Optional<AssetId> assetOut,
+      BigInteger amountOut,
+      long slot,
+      long blockNo,
+      String txId) {
+    this(
+        dex,
+        poolId,
+        assetIn,
+        amountIn,
+        assetOut,
+        amountOut,
+        slot,
+        blockNo,
+        txId,
+        Optional.empty());
+  }
 
   /** The ADA-side amount of this trade (the natural volume denominator), if either side is ADA. */
   public Optional<BigInteger> adaVolume() {
@@ -50,5 +79,42 @@ public record DexTrade(
       return Optional.of(amountOut);
     }
     return Optional.empty();
+  }
+
+  public DexTrade withOrderDetail(OrderDetail detail) {
+    Objects.requireNonNull(detail, "detail");
+    return new DexTrade(
+        dex,
+        poolId,
+        assetIn,
+        amountIn,
+        assetOut,
+        amountOut,
+        slot,
+        blockNo,
+        txId,
+        Optional.of(detail));
+  }
+
+  /**
+   * Per-order fields layered on top of the aggregate pool-delta row. For AMMs that only expose a net
+   * reserve delta this is absent; transaction-context decoders can fill it when one consumed order is
+   * proven to explain the pool movement.
+   */
+  public record OrderDetail(
+      String orderRef,
+      BigInteger grossInputAmount,
+      BigInteger grossOutputAmount,
+      BigInteger minimumOutputAmount,
+      BigInteger payoutAmount,
+      String feeSide) {
+    public OrderDetail {
+      Objects.requireNonNull(orderRef, "orderRef");
+      Objects.requireNonNull(grossInputAmount, "grossInputAmount");
+      Objects.requireNonNull(grossOutputAmount, "grossOutputAmount");
+      Objects.requireNonNull(minimumOutputAmount, "minimumOutputAmount");
+      Objects.requireNonNull(payoutAmount, "payoutAmount");
+      Objects.requireNonNull(feeSide, "feeSide");
+    }
   }
 }
