@@ -74,6 +74,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Verify the known-mempool panel body column against live rows: `have_body`, `size_bytes`,
   `sensors`, and relative age must be visible and must describe body availability rather than raw
   body contents.
+- [x] Add local known-mempool route/UI regression coverage for body-captured and id-only rows,
+  including `last_seen`, `size_bytes`, `sensors`, `have_body`, hidden size for id-only rows, and
+  relative-age/body-availability rendering.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
 - [x] Harden pending-order consumed-output reconciliation by replacing the current string-format
@@ -214,6 +217,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   com.zw3rk.bean.index.dex.PendingOrdersTest :sentry-ingest:test --tests
   com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest` passed after replacing the
   consumed-input string-rendering dependency with `PendingOrders.key(Transaction.Input)`.
+- [x] 2026-06-27 known-mempool panel regression coverage:
+  `nix develop -c make sentry-api-cf-test` passed after adding `formatMempoolSize`,
+  `formatMempoolBodyHtml`, body-captured/id-only panel assertions, and fallback `/v1/mempool` row
+  field coverage.
 
 ## Public Sentry API routes
 

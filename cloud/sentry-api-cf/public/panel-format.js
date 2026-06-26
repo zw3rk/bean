@@ -115,6 +115,22 @@ export function formatAge(lastSeen, nowMs = Date.now()) {
   return `${days}d ago`;
 }
 
+export function formatMempoolSize(row) {
+  if (!hasMempoolBody(row)) return "-";
+  const size = Number(row?.size_bytes ?? 0);
+  return Number.isFinite(size) && size >= 0 ? `${Math.trunc(size).toLocaleString()} B` : "-";
+}
+
+export function formatMempoolBodyHtml(row) {
+  return hasMempoolBody(row)
+    ? `<span class="tk">body captured</span>`
+    : `<span class="l">id only</span>`;
+}
+
+function hasMempoolBody(row) {
+  return Number(row?.have_body ?? 0) !== 0;
+}
+
 export function assetDisplayName(token) {
   const raw = String(token?.name || token?.policy || "?");
   if (/^[0-9a-fA-F]{32,}$/.test(raw)) return shortHash(raw, 7, 9);

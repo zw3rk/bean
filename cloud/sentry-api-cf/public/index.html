@@ -169,7 +169,7 @@
     </footer>
 
     <script type="module">
-      import { formatAge, shortHash } from "./panel-format.js";
+      import { formatAge, formatMempoolBodyHtml, formatMempoolSize, shortHash } from "./panel-format.js";
 
       // fly region → [lat, lon] for the sensor world-map.
       const REGIONS = { sjc:[37.3,-121.9], iad:[39,-77.5], fra:[50.1,8.7], ams:[52.4,4.9], lhr:[51.5,-0.1],
@@ -254,7 +254,7 @@
         const mem = data.mempool || [];
         if (mem.length) {
           rows("mempool", ["tx id", "last seen", "size", "sensors", "body"], mem,
-            (m) => [`<td class="hash">${short(m.tx_id)}</td>`, `<td>${formatAge(m.last_seen)}</td>`, `<td class="num">${Number(m.have_body) ? num(m.size_bytes) + " B" : "-"}</td>`, `<td class="num">${m.sensors}</td>`, `<td>${Number(m.have_body) ? `<span class="tk">body captured</span>` : `<span class="l">id only</span>`}</td>`]);
+            (m) => [`<td class="hash">${short(m.tx_id)}</td>`, `<td>${formatAge(m.last_seen)}</td>`, `<td class="num">${formatMempoolSize(m)}</td>`, `<td class="num">${m.sensors}</td>`, `<td>${formatMempoolBodyHtml(m)}</td>`]);
         } else {
           document.getElementById("mempool").innerHTML = `<tbody><tr><td class="l">no recently observed unconfirmed txs outside captured blocks</td></tr></tbody>`;
         }

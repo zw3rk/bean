@@ -14,6 +14,8 @@ import {
   dexEmptyMessage,
   formatAge,
   formatCntSupply,
+  formatMempoolBodyHtml,
+  formatMempoolSize,
   formatOutputValueHtml,
   pairDisplayLabel,
   shortHash,
@@ -30,6 +32,14 @@ test("formatAge renders seconds, minutes, hours, and invalid timestamps", () => 
   assert.equal(formatAge("2026-06-26T11:52:00Z", now), "8m ago");
   assert.equal(formatAge("2026-06-26T08:00:00Z", now), "4h ago");
   assert.equal(formatAge("not a date", now), "-");
+});
+
+test("mempool panel helpers distinguish body capture from id-only sightings", () => {
+  assert.equal(formatMempoolSize({ have_body: 1, size_bytes: 16384 }), "16,384 B");
+  assert.equal(formatMempoolBodyHtml({ have_body: 1 }), `<span class="tk">body captured</span>`);
+  assert.equal(formatMempoolSize({ have_body: 0, size_bytes: 16384 }), "-");
+  assert.equal(formatMempoolBodyHtml({ have_body: 0 }), `<span class="l">id only</span>`);
+  assert.equal(formatMempoolSize({ have_body: 1, size_bytes: "bad" }), "-");
 });
 
 test("formatOutputValueHtml stacks ADA and native assets amount-first", () => {

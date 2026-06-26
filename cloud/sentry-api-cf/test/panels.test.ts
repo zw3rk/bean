@@ -262,13 +262,33 @@ test("mempoolRows falls back to recent observed txs when precise filtering fails
       return new Response("too slow", { status: 503 });
     }
     return new Response(
-      JSON.stringify({ data: [{ tx_id: "ab".repeat(32), unconfirmed_filter_applied: 0 }] }),
+      JSON.stringify({
+        data: [
+          {
+            tx_id: "ab".repeat(32),
+            first_seen: "2026-06-26T11:59:00Z",
+            last_seen: "2026-06-26T12:00:00Z",
+            size_bytes: 0,
+            sensors: 1,
+            have_body: 0,
+            unconfirmed_filter_applied: 0,
+          },
+        ],
+      }),
       { status: 200, headers: { "content-type": "application/json" } },
     );
   };
   try {
     assert.deepEqual(await mempoolRows(ENV, "mainnet"), [
-      { tx_id: "ab".repeat(32), unconfirmed_filter_applied: 0 },
+      {
+        tx_id: "ab".repeat(32),
+        first_seen: "2026-06-26T11:59:00Z",
+        last_seen: "2026-06-26T12:00:00Z",
+        size_bytes: 0,
+        sensors: 1,
+        have_body: 0,
+        unconfirmed_filter_applied: 0,
+      },
     ]);
     assert.equal(calls.length, 2);
     assert.match(calls[0], /block_contents/);

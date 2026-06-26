@@ -18,6 +18,8 @@ schemas.
 - [x] Keep token quantities amount-first (`7,219,555,968,259 NIGHT`) to match ledger value reading order.
 - [x] Show mempool `last_seen` as a relative age (`18s ago`, `8m ago`, etc.).
 - [x] Make the mempool body column explicit that the panel shows body availability, not raw body contents.
+- [x] Add panel-format regression coverage for known-mempool rows with and without fetched bodies:
+  relative age, body captured/id-only labels, and hidden size for id-only rows.
 - [ ] Capture public evidence that the known-mempool panel receives non-empty rows with `last_seen`
   timestamps and body-availability status; if either is missing, fix the capture/API path before
   marking the panel complete for mainnet.
@@ -100,6 +102,9 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   `last_seen`, `have_body`, `size_bytes`, `sensors`, and `unconfirmed_filter_applied=0`. Mainnet and
   preprod returned stable empty arrays at verification time; keep the mainnet non-empty capture todo
   open until inbound mempool traffic is proven there.
+- [x] Known-mempool panel regression: `nix develop -c make sentry-api-cf-test` passed after adding
+  pure `formatMempoolSize`/`formatMempoolBodyHtml` coverage for body-captured and id-only rows, plus
+  fallback `/v1/mempool` row fields.
 - [x] Box B CIP-26 mirror provisioned at `/srv/bean-index/cip26-registry/mappings`; source
   `cardano-foundation/cardano-token-registry` `master`
   commit `62c3a2ef67aa4561d9c5e379e1724051a1d219e9`, `7966` mapping files, refreshed
