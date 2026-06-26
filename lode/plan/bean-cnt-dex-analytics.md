@@ -321,10 +321,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rows plus `/v1/dex/coverage`.
 - [ ] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
   result under [`muesliswap.md`](../research/dex/muesliswap.md). Initial source trail and model gaps
-  are recorded; deployed mainnet identifiers and live fixtures still need confirmation.
+  are recorded, primary source revisions and blob hashes are pinned, and deployed mainnet identifiers
+  plus live fixtures still need confirmation.
 - [x] Split MuesliSwap implementation scope into AMM pools and order-book trades: the order-book path
   has no pool reserve series and likely needs tx-level datum/redeemer/payout decoding plus a schema/API
   shape beyond `dex_pool_state` and reserve-delta `dex_swap`.
+- [x] Pin MuesliSwap primary source revisions and key blobs for legacy order-book and AMM source:
+  order validator addresses/plutus/source, AMM pool/batch-order types, on-chain modules, and script
+  generator. This does not close the deployed mainnet identifier and live-fixture blocker above.
 - [ ] Capture MuesliSwap golden vectors for pool/order-book states, swaps, non-swap spends, pending
   orders, and an external oracle row.
 - [ ] Implement, test, and register MuesliSwap decoder(s), then backfill ClickHouse and verify public
@@ -364,6 +368,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 MuesliSwap primary source pin:
+  [`muesliswap.md`](../research/dex/muesliswap.md) now records exact `main` revisions for
+  `MuesliSwapTeam/muesliswap-cardano-contracts`
+  `bdd5b2f344697b3d866d12918e1a03c9009bc3e9` and
+  `MuesliSwapTeam/muesliswap-cardano-pool-contracts`
+  `19f5418d385f698b5caa758b5dc9804d52e89aed`, plus blob hashes for legacy order validator address,
+  plutus, and source files, and AMM pool/batch-order types and on-chain modules. Remaining blocker:
+  those source pins do not prove the deployed mainnet AMM credentials, policy IDs, reference inputs, or
+  live fixtures needed before implementation.
 - [x] 2026-06-27 SundaeSwap V3 pending/filled sink fixture:
   `PendingDexOrderPushSink` now has a package-private registry injection seam used only by tests.
   `PendingDexOrderPushSinkTest` loads a real consumed SundaeSwap V3 NIGHT/USDM order datum fixture,

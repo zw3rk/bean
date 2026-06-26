@@ -27,6 +27,37 @@ Minswap-shaped pool decoder.
 - Batch-order types:
   <https://github.com/MuesliSwapTeam/muesliswap-cardano-pool-contracts/blob/main/dex/src/MuesliSwapPools/BatchOrder/Types.hs>
 
+Pinned source revisions (verified 2026-06-27):
+
+- `MuesliSwapTeam/muesliswap-cardano-contracts` `main`
+  `bdd5b2f344697b3d866d12918e1a03c9009bc3e9`.
+- `MuesliSwapTeam/muesliswap-cardano-pool-contracts` `main`
+  `19f5418d385f698b5caa758b5dc9804d52e89aed`.
+
+Pinned order-book source blobs:
+
+- `order_validator_v1.addr` blob `8155dd217c33b3f5003433f42019031a7dad7351`.
+- `order_validator_v1.plutus` blob `84c51ab035fa6c6b6d23cc410aad1922f01e1cee`.
+- `order_validator_v1.1.addr` blob `2cc107c08aac3f22209c0c0d4262a4d4db4b70cd`.
+- `order_validator_v1.1.plutus` blob `b470bdccf0ec07312a524870a6ba828a3b007e37`.
+- `order-validator/src/Cardano/MuesliSwapOrderValidator/OrderValidator.hs` blob
+  `65167e2bc03af6337d05ff6e61fd7840b9fc7441`.
+
+Pinned AMM source blobs:
+
+- `dex/src/MuesliSwapPools/MuesliSwapPools.hs` blob
+  `9359657f812fd753e5d94f7094f4008c3d859219`.
+- `dex/src/MuesliSwapPools/ConstantProductPool/Types.hs` blob
+  `bedec4df0f2c5383a68511b0f9cad5539aac25df`.
+- `dex/src/MuesliSwapPools/ConstantProductPool/OnChain.hs` blob
+  `7e75df13a033fdd57de10e5fadb4e6e9d9f5d83b`.
+- `dex/src/MuesliSwapPools/BatchOrder/Types.hs` blob
+  `7d86a9f13e866a7da7bcfcab3dae8764225f382d`.
+- `dex/src/MuesliSwapPools/BatchOrder/OnChain.hs` blob
+  `061cb162f4cbb42d09cad7644e1d2105138f55f9`.
+- `dex/src/MuesliSwapPools/Types/Coin.hs` blob
+  `260c381b10bb47603bedc964d8bb10ade8c2ca91`.
+
 ## Identifiers still to capture
 
 - Order validator V1 address: `addr1w84psng20ejqcj6a4gljemu9re65waefct7cnahlhmtcwnq63kxyq`
@@ -38,6 +69,9 @@ Minswap-shaped pool decoder.
 - Any V2/audited order validator addresses not covered by the older repo.
 - AMM pool, factory, pool NFT, LP/liquidity policies, and batch-order script credentials.
 - Datum-hash versus inline-datum behavior for both order and pool outputs.
+- Proof that the pinned AMM scripts above are the deployed mainnet contracts. The source generator writes
+  pool, factory, NFT, liquidity, and batch-order scripts, but the repository pin alone does not publish
+  live payment credentials, policy IDs, or reference inputs.
 
 ## Datum and model notes
 
