@@ -283,19 +283,26 @@ final class LeiosT2ProductionIT {
   private static EndorserBlock fetchEbOverLoopback(LeiosProducerStore store, byte[] ebHash)
       throws IOException, InterruptedException {
     try (Loopback muxes = new Loopback()) {
+      // The producer is the RESPONDER on both Leios mini-protocols (sends M=1, receives the
+      // follower's M=0 requests), so the servers take responderChannel(...), not channel(...) —
+      // an initiator/initiator pairing routes the follower's RequestNext to an unread queue and
+      // both sides block forever. The store was markComplete()'d, so the notify stream ends with
+      // Done after the lone offer and the synchronous client run returns cleanly.
       CountDownLatch served = new CountDownLatch(2);
       Thread.ofVirtual()
           .start(
               () -> {
                 new LeiosBlockNotifyServer(
-                        muxes.server.channel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), store)
+                        muxes.server.responderChannel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), store)
                     .run();
                 served.countDown();
               });
       Thread.ofVirtual()
           .start(
               () -> {
-                new LeiosFetchServer(muxes.server.channel(MiniProtocolId.LEIOS_FETCH), store).run();
+                new LeiosFetchServer(
+                        muxes.server.responderChannel(MiniProtocolId.LEIOS_FETCH), store)
+                    .run();
                 served.countDown();
               });
 

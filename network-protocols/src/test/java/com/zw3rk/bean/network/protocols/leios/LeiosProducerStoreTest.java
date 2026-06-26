@@ -118,14 +118,15 @@ final class LeiosProducerStoreTest {
           .start(
               () -> {
                 new LeiosBlockNotifyServer(
-                        muxes.server.channel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), store)
+                        muxes.server.responderChannel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), store)
                     .run();
                 served.countDown();
               });
       Thread.ofVirtual()
           .start(
               () -> {
-                new LeiosFetchServer(muxes.server.channel(MiniProtocolId.LEIOS_FETCH), store).run();
+                new LeiosFetchServer(muxes.server.responderChannel(MiniProtocolId.LEIOS_FETCH), store)
+                    .run();
                 served.countDown();
               });
 
