@@ -55,7 +55,7 @@
       #chain g[data-hash]:hover rect { filter:brightness(1.45); }
       /* click-to-expand block detail (under the chain) */
       #blockdetail { margin-top:14px; background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--accent);
-                     border-radius:8px; padding:12px 16px; font-size:13px; max-width:680px; }
+                     border-radius:8px; padding:12px 16px; font-size:13px; width:min(100%, 980px); }
       #blockdetail[hidden] { display:none; }
       #blockdetail .bd-head { display:flex; align-items:baseline; gap:12px; margin-bottom:8px; }
       #blockdetail .bd-head .n { font-size:18px; color:var(--accent); font-variant-numeric:tabular-nums; }
@@ -85,7 +85,8 @@
       #blockdetail .bd-tx-detail .dl { color:var(--dim); text-transform:uppercase; letter-spacing:.5px; font-size:10px; margin-bottom:3px; }
       #blockdetail .bd-tx-detail .dr { display:flex; gap:10px; padding:1px 0; }
       #blockdetail .bd-tx-detail .da { color:var(--fg); word-break:break-all; }
-      #blockdetail .bd-tx-detail .dv { margin-left:auto; color:var(--accent); white-space:nowrap; font-variant-numeric:tabular-nums; }
+      #blockdetail .bd-tx-detail .dv { margin-left:auto; color:var(--accent); white-space:nowrap; font-variant-numeric:tabular-nums; text-align:right; }
+      #blockdetail .bd-tx-detail .value-lines { display:flex; flex-direction:column; align-items:flex-end; line-height:1.45; white-space:normal; }
       #blockdetail .bd-tx-detail .as { color:var(--warn); }
 
       /* ── the secondary panel grid ─────────────────────────────────────────────────────────────── */
@@ -98,6 +99,10 @@
       th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
       th { color:var(--dim); font-weight:600; }
       td.num { text-align:right; font-variant-numeric:tabular-nums; }
+      #validation th, #validation td { text-align:left; }
+      #validation td.metric { font-variant-numeric:tabular-nums; }
+      .panel-note { margin:-4px 0 10px; color:var(--dim); font-size:12px; max-width:980px; }
+      .meta { color:var(--dim); }
       .hash { color:var(--dim); }
       .tk { color:var(--accent); }
       .l { color:var(--dim); }
@@ -144,7 +149,7 @@
         <h2>block propagation — header first-seen spread across the sensor fleet</h2>
         <div class="big" id="diffusion"><span class="l">loading…</span></div>
       </section>
-      <section class="panel wide"><h2>quarantined validator — UTXO-rule verdicts</h2><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>quarantined validator — UTXO-rule verdicts</h2><p class="panel-note">Block-level UTxO checks from the isolated validator. Accepted counts passed blocks; double-spent and unresolved mark quarantined findings for investigation.</p><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
       <section class="panel wide"><h2>observed unconfirmed mempool — seen flowing, not in captured recent blocks</h2><table id="mempool"><tbody><tr><td class="l">loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>DEX pools — reserves &amp; fee (latest)</h2><table id="dexpools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
@@ -163,14 +168,16 @@
       raw bodies on <a href="https://coordinator.kalxas.com">coordinator.kalxas.com</a> · live
     </footer>
 
-    <script>
+    <script type="module">
+      import { formatAge, shortHash } from "./panel-format.js";
+
       // fly region → [lat, lon] for the sensor world-map.
       const REGIONS = { sjc:[37.3,-121.9], iad:[39,-77.5], fra:[50.1,8.7], ams:[52.4,4.9], lhr:[51.5,-0.1],
         sin:[1.4,103.8], syd:[-33.9,151.2], bom:[19.1,72.9], jnb:[-26.2,28], nrt:[35.7,139.7], gru:[-23.5,-46.6],
         yyz:[43.7,-79.4], lax:[34,-118.2], ord:[41.9,-87.6], cdg:[49,2.5], hkg:[22.3,114.2], scl:[-33.4,-70.6],
         dfw:[32.8,-96.8], sea:[47.6,-122.3], maa:[13,80.2], qro:[20.6,-100.4], otp:[44.5,26.1], waw:[52.2,21],
         den:[39.7,-104.9], atl:[33.6,-84.4], ewr:[40.7,-74.2], mad:[40.4,-3.7], phx:[33.4,-112] };
-      const short = (h) => (h && h.length > 16 ? h.slice(0, 8) + "…" + h.slice(-6) : h || "");
+      const short = (h) => shortHash(h);
       const num = (n) => Number(n).toLocaleString();
       window.num = num; // the module script (selector) reuses it
 
@@ -220,8 +227,8 @@
           .map((m) => `<div><div class="v" style="${m.bad ? "color:var(--bad)" : ""}">${m.v}</div><div class="l">${m.l}</div></div>`)
           .join("");
 
-        rows("validation", ["network", "blocks", "accepted", "double-spent", "unresolved"], val,
-          (v) => [`<td>${v.network}</td>`, `<td class="num">${num(v.blocks)}</td>`, `<td class="num tk">${num(v.accepted)}</td>`, `<td class="num ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="num hash">${num(v.unresolved)}</td>`]);
+        rows("validation", ["network", "blocks checked", "accepted", "double-spent", "unresolved"], val,
+          (v) => [`<td>${v.network}</td>`, `<td class="metric">${num(v.blocks)}</td>`, `<td class="metric tk">${num(v.accepted)}</td>`, `<td class="metric ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="metric hash">${num(v.unresolved)}</td>`]);
 
         const tvSummary = (txval && txval.summary) || [];
         const tvRejects = (txval && txval.rejects) || [];
@@ -231,24 +238,25 @@
         // is expected noise. Text-parsing missed cases like "tx not yet valid"; the class never does.
         const flagged = tvRejects.filter((r) => r.reject_class === "genuine");
         const expected = tvRejects.length - flagged.length;
+        const introHtml = `<div class="panel-note">Dry-runs captured transaction bodies against a later live UTxO tip. Lag/window rejects are expected; genuine rejects are the rows worth investigating.</div>`;
         const sumHtml = tvSummary.length
-          ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> accept · ${num(s.rejects)} reject`).join(" &nbsp;·&nbsp; ") + `</div>`
-          : `<span class="l">deep tx-validation not active yet — the dry-run validator (ADR-0025) isn't deployed, so there are no verdicts. This means "no producer yet", not "0 txs would be rejected".</span>`;
+          ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> would pass · ${num(s.rejects)} rejected in dry-run`).join(" &nbsp;·&nbsp; ") + `</div>`
+          : `<span class="l">deep tx-validation not active yet - the dry-run validator (ADR-0025) isn't deployed, so there are no verdicts. This means "no producer yet", not "0 txs would be rejected".</span>`;
         const noteHtml = tvRejects.length
-          ? `<div class="meta" style="margin-top:6px">${num(expected)} expected (UTxO-lag / expired / not-yet-valid against the later tip) · ${flagged.length ? `<span style="color:var(--bad)">${flagged.length} flagged (genuine)</span>` : `<span style="color:var(--accent)">✓ 0 flagged (no captured tx a node would reject for a real reason)</span>`}</div>`
-          : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">✓ no rejects yet</div>` : "");
+          ? `<div class="meta" style="margin-top:6px">${num(expected)} expected lag/window rejects (missing input at this tip, expired, or not-yet-valid) · ${flagged.length ? `<span style="color:var(--bad)">${flagged.length} genuine reject${flagged.length === 1 ? "" : "s"} flagged</span>` : `<span style="color:var(--accent)">0 genuine rejects flagged</span>`}</div>`
+          : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">0 rejects in the current sample</div>` : "");
         const rejHtml = flagged.length
           ? `<table><tbody>` + flagged.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
           : "";
-        document.getElementById("txvalidation").innerHTML = sumHtml + noteHtml + rejHtml;
+        document.getElementById("txvalidation").innerHTML = introHtml + sumHtml + noteHtml + rejHtml;
 
         // observed-unconfirmed mempool (#61): recent txs the fleet saw, minus captured non-loser blocks.
         const mem = data.mempool || [];
         if (mem.length) {
-          rows("mempool", ["tx id", "size", "sensors", "body"], mem,
-            (m) => [`<td class="hash">${short(m.tx_id)}</td>`, `<td class="num">${Number(m.have_body) ? num(m.size_bytes) + " B" : "—"}</td>`, `<td class="num">${m.sensors}</td>`, `<td>${Number(m.have_body) ? `<span class="tk">✓ body</span>` : `<span class="l">id only</span>`}</td>`]);
+          rows("mempool", ["tx id", "last seen", "size", "sensors", "body"], mem,
+            (m) => [`<td class="hash">${short(m.tx_id)}</td>`, `<td>${formatAge(m.last_seen)}</td>`, `<td class="num">${Number(m.have_body) ? num(m.size_bytes) + " B" : "-"}</td>`, `<td class="num">${m.sensors}</td>`, `<td>${Number(m.have_body) ? `<span class="tk">body captured</span>` : `<span class="l">id only</span>`}</td>`]);
         } else {
-          document.getElementById("mempool").innerHTML = `<tbody><tr><td class="l">no recently observed txs outside captured blocks</td></tr></tbody>`;
+          document.getElementById("mempool").innerHTML = `<tbody><tr><td class="l">no recently observed unconfirmed txs outside captured blocks</td></tr></tbody>`;
         }
         // (The pools "block production" + "capture fleet" tables were removed — low value. `pools` still
         // feeds window.__poolBy above for block-maker names; `sensors` still feeds the world-map dots below.)
@@ -284,6 +292,7 @@
     -->
     <script type="module">
       import { connectChainStream } from "./chain-stream.js";
+      import { cntEmptyMessage, dexEmptyMessage, formatOutputValueHtml } from "./panel-format.js";
 
       const API = "https://sentry-api.kalxas.com";
       const netselEl = document.getElementById("netsel");
@@ -408,12 +417,10 @@
       const PURPOSE = ["spend", "mint", "cert", "reward", "vote", "propose"];
       const adaOf = (c) => (Number(c) / 1e6).toFixed(6).replace(/\.?0+$/, "") + " ₳";
       const shortAddr = (a) => (a && a.length > 30 ? a.slice(0, 20) + "…" + a.slice(-8) : a || "—");
-      const tokenLabel = (t) => `${t.name || t.policy.slice(0, 10) + "…"} ${Number(t.amount).toLocaleString()}`;
       function renderTxDetail(d) {
         if (!d || d.decoded === false) return `<div class="l">tx detail unavailable for this block</div>`;
         const outs = (d.outs || []).map((o) => {
-          const toks = (o.tokens || []).length ? ` <span class="as">+ ${o.tokens.map(tokenLabel).join(" · ")}</span>` : "";
-          return `<div class="dr"><span class="da">${shortAddr(o.addr)}</span><span class="dv">${adaOf(o.coin)}${toks}</span></div>`;
+          return `<div class="dr"><span class="da">${shortAddr(o.addr)}</span><span class="dv">${formatOutputValueHtml(o, adaOf)}</span></div>`;
         }).join("");
         const mint = (d.mint || []).map((t) =>
           `<div class="dr"><span class="da">${t.name || t.policy.slice(0, 10) + "…"}</span><span class="dv" style="${t.amount < 0 ? "color:var(--bad)" : "color:var(--warn)"}">${t.amount > 0 ? "+" : ""}${Number(t.amount).toLocaleString()}</span></div>`).join("");
@@ -489,7 +496,7 @@
             (Array.isArray(pools) ? pools : []).slice(0, 25).map((p) =>
               `<tr><td>${esc(p.dex)}</td><td>${sideLabel(p.asset_a)}/${sideLabel(p.asset_b)}</td>` +
               `<td style="text-align:right">${ada(p.reserve_a)}</td><td style="text-align:right">${esc(p.reserve_b)}</td></tr>`).join(""),
-            "no pools yet");
+            dexEmptyMessage(n));
         } catch { fill("dexpools", "", "unavailable"); }
         try {
           const toks = await (await fetch(API + "/v1/cnt/tokens?network=" + encodeURIComponent(n))).json();
@@ -498,7 +505,7 @@
             (Array.isArray(toks) ? toks : []).slice(0, 25).map((t) =>
               `<tr><td>${esc(t.ticker || t.name || t.fingerprint || String(t.policy_id || "").slice(0, 12))}</td>` +
               `<td style="text-align:right">${esc(t.holder_count)}</td><td style="text-align:right">${esc(t.supply)}</td></tr>`).join(""),
-            "no tokens yet");
+            cntEmptyMessage(n));
         } catch { fill("cnttokens", "", "unavailable"); }
       }
 

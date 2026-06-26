@@ -109,6 +109,7 @@ test("mempoolSql returns observed txs that are not yet in captured non-loser blo
   assert.match(sql, /INTERVAL 30 MINUTE/);
   assert.match(sql, /AND network = 'preview'/);
   assert.match(sql, /JSONExtractString\(payload, 'tx_id'\) AS tx_id/);
+  assert.match(sql, /max\(observed_at\) AS last_seen/);
   assert.match(sql, /GROUP BY tx_id/);
   assert.match(sql, /recent_blocks AS/);
   assert.match(sql, /event_kind = 'block_header_seen'/);

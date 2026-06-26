@@ -1,0 +1,56 @@
+// Copyright 2026 zw3rk pte. ltd.
+// Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+// SPDX-License-Identifier: Apache-2.0
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  assetDisplayName,
+  cntEmptyMessage,
+  dexEmptyMessage,
+  formatAge,
+  formatOutputValueHtml,
+  shortHash,
+} from "../public/panel-format.js";
+
+test("shortHash uses an ASCII middle elision with configurable head/tail", () => {
+  assert.equal(shortHash("000de1406b3f5bb4fae5dbd157876f649aec5f9d7840fbb479dfa167f05752b1", 7, 9), "000de14...7f05752b1");
+  assert.equal(shortHash("short", 7, 9), "short");
+});
+
+test("formatAge renders seconds, minutes, hours, and invalid timestamps", () => {
+  const now = Date.parse("2026-06-26T12:00:00Z");
+  assert.equal(formatAge("2026-06-26T11:59:42Z", now), "18s ago");
+  assert.equal(formatAge("2026-06-26T11:52:00Z", now), "8m ago");
+  assert.equal(formatAge("2026-06-26T08:00:00Z", now), "4h ago");
+  assert.equal(formatAge("not a date", now), "-");
+});
+
+test("formatOutputValueHtml stacks ADA and native assets amount-first", () => {
+  const html = formatOutputValueHtml(
+    {
+      coin: 6_131_300_006,
+      tokens: [
+        { policy: "aa", name: "NIGHT", amount: 7_219_555_968_259 },
+        { policy: "bb", name: "000de1406b3f5bb4fae5dbd157876f649aec5f9d7840fbb479dfa167f05752b1", amount: 1 },
+        { policy: "cc", name: "USDA", amount: 224_013_540_182 },
+      ],
+    },
+    (coin) => `${(Number(coin) / 1e6).toFixed(6)} ₳`,
+  );
+
+  assert.match(html, /6131\.300006 ₳/);
+  assert.match(html, /\+ 7,219,555,968,259\u00a0NIGHT/);
+  assert.match(html, /\+ 1\u00a0000de14\.\.\.7f05752b1/);
+  assert.match(html, /\+ 224,013,540,182\u00a0USDA/);
+});
+
+test("assetDisplayName falls back to shortened policy for unnamed assets", () => {
+  assert.equal(assetDisplayName({ policy: "abcdef0123456789abcdef0123456789", name: "", amount: 1 }), "abcdef0...123456789");
+});
+
+test("DEX/CNT empty states name the production data gate", () => {
+  assert.match(dexEmptyMessage("mainnet"), /mainnet: no DEX rows yet/);
+  assert.match(dexEmptyMessage("mainnet"), /ClickHouse export\/load/);
+  assert.match(cntEmptyMessage("preview"), /preview: no token rows yet/);
+});
