@@ -76,11 +76,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Before public SundaeSwap V3 registration, make the registered DEX context-only rather than
   reserve-delta fallback-capable: `DexTradeTracker` and `DexCntEnricher` must emit exactly one
   order-context trade when the context decoder is present, and emit no trade when it is absent.
-- [ ] Archive the Box B mainnet Sundae pool-audit output for
+- [x] Archive the Box B mainnet Sundae pool-audit output for
   `/srv/bean-index/fg/mainnet-lsm-idx`, including decoded pool count, asymmetric-fee skips,
   malformed/unsupported counts, and the decision whether the symmetric-only gate is acceptable before
-  registration/backfill. A 2026-06-27 interactive run was stopped before producing counts, so this
-  evidence remains missing.
+  registration/backfill. Artifact:
+  [sundae-v3-pool-audit-20260626T231004Z.json](../reports/sundae-v3-pool-audit-20260626T231004Z.json).
+  The symmetric-only gate is not acceptable for public registration/backfill yet because the audit
+  found 11 asymmetric-fee candidates; keep the directional-fee/exclusion decision open below.
 - [x] Make the Sundae pool-audit command archive-ready before rerunning it on Box B:
   `SundaeSwapV3PoolAuditMain` accepts `--out=<file>`, writes the same JSON line it prints, preserves
   the artifact even when `--fail-on-asymmetric-fees` trips, rejects unknown valued arguments, and has
@@ -98,9 +100,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   explicit `--dex=<DEX>`, `--dex=<DEX>` cannot be mixed into CNT/full exports, and
   `--dex=SUNDAESWAP_V3` requires `--experimental-sundae-v3-context-trades` so raw backfill artifacts
   are protocol-specific before the shell helper's validation filter runs.
-- [ ] Update Box B source or the installed bundle before rerunning the mainnet Sundae pool audit and
-  filtered backfill; the 2026-06-27 remote probe found the checked-out/deployed code did not include
-  `SundaeSwapV3PoolAuditMain`, so the audit artifact cannot be produced there yet.
+- [x] Update Box B source before rerunning the mainnet Sundae pool audit: clean source export
+  `/home/angerman/cardano-bean-18dd36163` contained `SundaeSwapV3PoolAuditMain` and
+  `scripts/sundae-v3-backfill-load.sh`, and produced the archived audit artifact above. The installed
+  service bundle is still separate from this source-export path.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -385,9 +388,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   correctly.
 - [ ] Register SundaeSwap V3 in `DexRegistry` once the pool and order/trade paths have positive,
   negative, and regression tests.
-- [ ] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
-  because bid and ask fees differ; either prove the symmetric-only compatibility gate does not hide
-  relevant production rows or complete the directional-fee schema extension first.
+- [x] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
+  because bid and ask fees differ: the Box B mainnet audit found 11 asymmetric-fee candidates out of
+  2070 pool candidates.
+- [ ] Resolve the Sundae V3 directional-fee gate before public registration/backfill: either complete
+  the directional-fee schema/export/API/UI extension or record an explicit, reviewed exclusion policy
+  for the 11 asymmetric-fee candidates from the archived mainnet audit.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
   counts unspent pool candidates by decoder status, and reports asymmetric-fee skips separately so
   the registration/backfill gate above is not a manual one-off query:
@@ -492,6 +498,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   com.zw3rk.bean.storage.LsmSortedStoreTest :bean-index:test --tests
   com.zw3rk.bean.index.OffHeapIndexTest --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolAuditTest` and `git diff --check`.
+- [x] 2026-06-27 Box B SundaeSwap V3 pool-audit artifact:
+  Clean source export `/home/angerman/cardano-bean-18dd36163` on Box B exposed
+  `:bean-index:sundaeV3PoolAudit` and wrote
+  [sundae-v3-pool-audit-20260626T231004Z.json](../reports/sundae-v3-pool-audit-20260626T231004Z.json)
+  for `/srv/bean-index/fg/mainnet-lsm-idx`. Summary:
+  `policy_matches=556613`, `unspent_policy_matches=6968`, `pool_candidates=2070`, `decoded=661`,
+  `asymmetric_fees=11`, `missing_reserve=34`, and `protocol_fees_exceed_coin=1364`. The command
+  exited non-zero by design with `--fail-on-asymmetric-fees`, so Sundae public registration/backfill
+  remains blocked on the directional-fee/exclusion decision.
 - [x] 2026-06-27 Sundae real-fixture fallback coverage audit:
   The code/test-side requirement that Sundae real-fixture trade and pending/filled paths cannot
   silently fall back to generic Minswap-style reserve deltas is complete. Evidence lives in
