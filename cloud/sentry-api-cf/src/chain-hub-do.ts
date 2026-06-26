@@ -126,20 +126,58 @@ export type PendingOrderEvent = {
   tx_id: string;
   output_index: number;
   coin: number | string;
+  intent?: PendingOrderIntent;
+};
+
+export type PendingOrderIntent = {
+  kind: "swap_exact_in" | "swap_exact_out";
+  pool_id?: string;
+  offer: PendingOrderIntentAmount;
+  minimum_receive: PendingOrderIntentAmount;
+  direction?: string;
+};
+
+export type PendingOrderIntentAmount = {
+  asset: string;
+  amount: number | string;
 };
 
 function isNonNegativeIntegerString(v: string): boolean {
   return /^(0|[1-9][0-9]*)$/.test(v);
 }
 
+function isNonNegativeInteger(v: unknown): boolean {
+  return typeof v === "number"
+    ? Number.isSafeInteger(v) && v >= 0
+    : typeof v === "string" && isNonNegativeIntegerString(v);
+}
+
+function isAssetId(v: unknown): boolean {
+  return typeof v === "string" && (v === "lovelace" || /^[0-9a-f]{56}\.[0-9a-f]{0,64}$/.test(v));
+}
+
+function isPendingOrderIntentAmount(v: unknown): v is PendingOrderIntentAmount {
+  if (typeof v !== "object" || v === null) return false;
+  const a = v as Record<string, unknown>;
+  return isAssetId(a.asset) && isNonNegativeInteger(a.amount);
+}
+
+function isPendingOrderIntent(v: unknown): v is PendingOrderIntent {
+  if (typeof v !== "object" || v === null) return false;
+  const i = v as Record<string, unknown>;
+  return (
+    (i.kind === "swap_exact_in" || i.kind === "swap_exact_out") &&
+    (i.pool_id === undefined || (typeof i.pool_id === "string" && /^[0-9a-f]+$/.test(i.pool_id))) &&
+    isPendingOrderIntentAmount(i.offer) &&
+    isPendingOrderIntentAmount(i.minimum_receive) &&
+    (i.direction === undefined || typeof i.direction === "string")
+  );
+}
+
 /** Minimal structural guard for the pending-order stream overlay. */
 export function isPendingOrderEvent(v: unknown): v is PendingOrderEvent {
   if (typeof v !== "object" || v === null) return false;
   const o = v as Record<string, unknown>;
-  const coin =
-    typeof o.coin === "number"
-      ? Number.isSafeInteger(o.coin) && o.coin >= 0
-      : typeof o.coin === "string" && isNonNegativeIntegerString(o.coin);
   return (
     typeof o.network === "string" &&
     (o.status === "pending" || o.status === "filled" || o.status === "expired") &&
@@ -148,7 +186,8 @@ export function isPendingOrderEvent(v: unknown): v is PendingOrderEvent {
     /^[0-9a-f]{64}$/.test(o.tx_id) &&
     Number.isSafeInteger(o.output_index) &&
     o.output_index >= 0 &&
-    coin
+    isNonNegativeInteger(o.coin) &&
+    (o.intent === undefined || isPendingOrderIntent(o.intent))
   );
 }
 

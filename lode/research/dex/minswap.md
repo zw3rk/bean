@@ -27,6 +27,12 @@ the payment script hash, not a full bech32** (stake parts vary). Confidence flag
   `[3]step Step`, `[4]batcherFee Int`, `[5]depositADA Int`. Step Constr: 0 `SwapExactIn[desiredAsset,minReceived]`,
   1 `SwapExactOut[desiredAsset,expectedReceived]`, 2 `Deposit[minLP]`, 3 `Withdraw[minA,minB]`, 4 `ZapIn[desiredAsset,minLP]`.
 
+Implementation note (2026-06-27): `bean-index` decodes Minswap V1 `SwapExactIn` and
+`SwapExactOut` pending-order intent for the overlay event path. The offered ADA amount is
+`coin - batcherFee - depositADA`; otherwise the offered native asset is the positive non-desired
+asset in the order UTxO value. This is covered by synthetic positive/negative tests; the live
+mainnet pending-order proof remains gated on deterministic inbound mempool traffic.
+
 ## V2 (multi-validator AMM)
 - **Pool** payment script hash `ea07b733d932129c378af627436e7cbc2ef0bf96e0036bb51b3bde6b`
   (`script1agrmwv7exgffcdu27cn5xmnuhsh0p0ukuqpkhdgm800xksw7e2w`).
@@ -45,6 +51,12 @@ the payment script hash, not a full bech32** (stake parts vary). Confidence flag
   `[4]successReceiverDatum`, `[5]lpAsset Asset` (binds order→pool), `[6]step Step`, `[7]maxBatcherFee Int`,
   `[8]expiredSettingOpt Option`. Step types (indices to confirm vs SDK enum): SwapExactIn, StopLoss, OCO, SwapExactOut,
   Deposit, Withdraw, ZapOut, PartialSwap, WithdrawImbalance, SwapMultiRouting, Donation.
+
+Implementation note (2026-06-27): V2 pending-order intent is still not decoded in `bean-index`.
+The contract/SDK exposes `lpAsset`, direction, amount option, and minimum received for
+`SwapExactIn`, but publishing asset-labeled offer/receive amounts requires tying that order to the
+pool asset pair; add live fixtures and a pool-state lookup plan before enabling V2 intent in the
+public overlay.
 
 ## Swap shape (both)
 A single batcher tx consumes `1 pool UTxO + N order UTxOs` → `1 new pool UTxO + 1 payout per order + batcher change`.

@@ -87,6 +87,19 @@ public final class SundaeSwapV3 implements DexDef {
   }
 
   @Override
+  public Optional<DexOrderIntent> decodeOrderIntent(
+      MultiAsset value, long coin, byte[] inlineDatum) {
+    return decodeSwapOrder(inlineDatum)
+        .map(
+            order ->
+                DexOrderIntent.swapExactIn(
+                    order.poolId(),
+                    new DexOrderIntent.AssetAmount(order.offer().asset(), order.offer().amount()),
+                    new DexOrderIntent.AssetAmount(
+                        order.minReceived().asset(), order.minReceived().amount())));
+  }
+
+  @Override
   public boolean isSystemAsset(AssetId asset) {
     return Arrays.equals(asset.policyId(), POOL_POLICY);
   }

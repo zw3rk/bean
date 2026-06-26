@@ -46,6 +46,7 @@ final class PendingOrderDetectorTest {
     assertEquals(0, orders.get(0).outputIndex());
     assertEquals(5_000_000L, orders.get(0).coin());
     assertEquals("tx1", orders.get(0).txId());
+    assertTrue(orders.get(0).intent().isEmpty());
   }
 
   @Test

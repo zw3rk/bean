@@ -27,4 +27,16 @@ import java.util.Optional;
  * pre-confirmation, hashed ones only once spent).
  */
 public record PendingDexOrder(
-    Dex dex, String txId, int outputIndex, MultiAsset value, long coin, Optional<byte[]> datum) {}
+    Dex dex,
+    String txId,
+    int outputIndex,
+    MultiAsset value,
+    long coin,
+    Optional<byte[]> datum,
+    Optional<DexOrderIntent> intent) {
+
+  public PendingDexOrder(
+      Dex dex, String txId, int outputIndex, MultiAsset value, long coin, Optional<byte[]> datum) {
+    this(dex, txId, outputIndex, value, coin, datum, Optional.empty());
+  }
+}

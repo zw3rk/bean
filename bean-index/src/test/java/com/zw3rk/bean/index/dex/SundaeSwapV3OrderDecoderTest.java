@@ -131,6 +131,10 @@ final class SundaeSwapV3OrderDecoderTest {
     assertEquals("tx-sundae", orders.get(0).txId());
     assertArrayEquals(datum, orders.get(0).datum().orElseThrow());
     assertTrue(DEF.decodeSwapOrder(orders.get(0).datum().orElseThrow()).isPresent());
+    DexOrderIntent intent = orders.get(0).intent().orElseThrow();
+    assertEquals("swap_exact_in", intent.kind());
+    assertTrue(intent.offer().isAda());
+    assertEquals(CHAIRMAN_MEOW, intent.minimumReceive().asset().orElseThrow());
   }
 
   @Test

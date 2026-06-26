@@ -51,6 +51,8 @@ public final class PendingOrderDetector {
       Optional<DexDef> def = registry.orderDexOf(out.address());
       if (def.isPresent()) {
         byte[] inline = out.datum() == null ? null : out.datum().inline();
+        Optional<DexOrderIntent> intent =
+            def.get().decodeOrderIntent(out.value().multiAsset(), out.value().coin(), inline);
         orders.add(
             new PendingDexOrder(
                 def.get().dex(),
@@ -58,7 +60,8 @@ public final class PendingOrderDetector {
                 i,
                 out.value().multiAsset(),
                 out.value().coin(),
-                Optional.ofNullable(inline)));
+                Optional.ofNullable(inline),
+                intent));
       }
     }
     return orders;

@@ -20,6 +20,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -54,7 +55,58 @@ public final class PendingOrders {
         + order.outputIndex()
         + ",\"coin\":"
         + order.coin()
+        + order.intent().map(i -> ",\"intent\":" + intentJson(i)).orElse("")
         + "}";
+  }
+
+  private static String intentJson(DexOrderIntent intent) {
+    return "{"
+        + "\"kind\":"
+        + quote(intent.kind())
+        + intent.poolId().map(p -> ",\"pool_id\":" + quote(p)).orElse("")
+        + ",\"offer\":"
+        + amountJson(intent.offer())
+        + ",\"minimum_receive\":"
+        + amountJson(intent.minimumReceive())
+        + intent.direction().map(d -> ",\"direction\":" + quote(d)).orElse("")
+        + "}";
+  }
+
+  private static String amountJson(DexOrderIntent.AssetAmount amount) {
+    return "{"
+        + "\"asset\":"
+        + quote(assetId(amount.asset()))
+        + ",\"amount\":"
+        + quote(amount.amount().toString())
+        + "}";
+  }
+
+  private static String assetId(Optional<com.zw3rk.bean.ledger.conway.AssetId> asset) {
+    return asset.map(com.zw3rk.bean.ledger.conway.AssetId::toString).orElse("lovelace");
+  }
+
+  private static String quote(String value) {
+    StringBuilder b = new StringBuilder(value.length() + 2).append('"');
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      switch (c) {
+        case '"' -> b.append("\\\"");
+        case '\\' -> b.append("\\\\");
+        case '\b' -> b.append("\\b");
+        case '\f' -> b.append("\\f");
+        case '\n' -> b.append("\\n");
+        case '\r' -> b.append("\\r");
+        case '\t' -> b.append("\\t");
+        default -> {
+          if (c < 0x20) {
+            b.append(String.format("\\u%04x", (int) c));
+          } else {
+            b.append(c);
+          }
+        }
+      }
+    }
+    return b.append('"').toString();
   }
 
   /** A pending order's UTxO key ({@code txId#index}) — matched against the consumed-output set. */

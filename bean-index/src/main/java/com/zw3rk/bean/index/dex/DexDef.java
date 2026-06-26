@@ -52,6 +52,16 @@ public interface DexDef {
   boolean isOrderAddress(byte[] address);
 
   /**
+   * Decode a pending order's normalized swap intent from its output pieces. Empty means either this
+   * DEX has no production-safe order decoder yet, the datum is missing/malformed, or the order is
+   * not a supported swap variant.
+   */
+  default Optional<DexOrderIntent> decodeOrderIntent(
+      MultiAsset value, long coin, byte[] inlineDatum) {
+    return Optional.empty();
+  }
+
+  /**
    * Whether {@code asset} is one of this DEX's system assets (pool-identity NFT / LP token /
    * factory) — excluded when reading the pool's two reserves out of the UTxO value.
    */

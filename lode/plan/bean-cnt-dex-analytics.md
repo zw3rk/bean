@@ -79,6 +79,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   relative-age/body-availability rendering.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
+- [x] Add local decoded intent plumbing for pending-order overlay events: `DexDef.decodeOrderIntent`,
+  optional `PendingDexOrder.intent`, additive `intent` JSON in the pending/filled stream event,
+  Cloudflare Worker schema validation for that optional intent, Minswap V1 `SwapExactIn`/`SwapExactOut`
+  synthetic decoder coverage, and Sundae custom-registry intent coverage. The live mainnet proof above
+  remains open until inbound mempool rows carry real decoded orders and reconciliation events.
 - [x] Harden pending-order consumed-output reconciliation by replacing the current string-format
   dependency between `PendingOrders.key()` and `Transaction.Input.toString()` with a typed helper and
   regression test, so filled-order updates cannot break if ledger input rendering changes.
@@ -235,6 +240,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*'` passed, then
   `nix develop -c gradle :bean-index:test` passed after adding the unregistered `Swap`
   order-intent decoder and keeping full Sundae registration/trade analytics gated.
+- [x] 2026-06-27 pending-order decoded intent plumbing:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MinswapV1OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
+  com.zw3rk.bean.index.dex.PendingOrdersTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest` and
+  `nix develop -c make sentry-api-cf-test` passed after adding optional decoded intent to pending-order
+  overlay events, Minswap V1 exact-in/out synthetic coverage, and Worker validation for the additive
+  intent schema. Follow-up checks `nix develop -c gradle :bean-index:test --tests
+  'com.zw3rk.bean.index.dex.*'`, `nix develop -c gradle :bean-index:test`,
+  `nix develop -c make docs-check`, and `git diff --check` also passed.
 
 ## Public Sentry API routes
 

@@ -143,6 +143,28 @@ test("isPendingOrderEvent: accepts the minimal pending DEX order payload", () =>
   );
 });
 
+test("isPendingOrderEvent: accepts a bounded decoded intent payload", () => {
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V1",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "9000000",
+      intent: {
+        kind: "swap_exact_in",
+        offer: { asset: "lovelace", amount: "5000000" },
+        minimum_receive: {
+          asset: "00".repeat(28) + ".0102",
+          amount: "42",
+        },
+      },
+    }),
+    true,
+  );
+});
+
 test("isPendingOrderEvent: rejects malformed pending order payloads", () => {
   assert.equal(isPendingOrderEvent({ status: "pending" }), false);
   assert.equal(
@@ -186,6 +208,22 @@ test("isPendingOrderEvent: rejects malformed pending order payloads", () => {
       tx_id: "ab".repeat(32),
       output_index: 1,
       coin: "-1",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V1",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "2500000",
+      intent: {
+        kind: "swap_exact_in",
+        offer: { asset: "lovelace", amount: "-1" },
+        minimum_receive: { asset: "00".repeat(28) + ".0102", amount: "42" },
+      },
     }),
     false,
   );

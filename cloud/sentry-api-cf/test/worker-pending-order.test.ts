@@ -80,6 +80,11 @@ test("POST /v1/stream/pending-order routes authorized pushes to the per-network 
     tx_id: "ab".repeat(32),
     output_index: 0,
     coin: "2500000",
+    intent: {
+      kind: "swap_exact_in",
+      offer: { asset: "lovelace", amount: "5000000" },
+      minimum_receive: { asset: "00".repeat(28) + ".0102", amount: "42" },
+    },
   });
   const resp = await worker.fetch(
     new Request("https://sentry.example/v1/stream/pending-order?network=mainnet", {
