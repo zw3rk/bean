@@ -124,6 +124,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/peer-generational-curation.md](plan/peer-generational-curation.md) — Generational peer curation (#135)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
+- [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish
 - [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework
 - [plan/staking-ledger-from-genesis.md](plan/staking-ledger-from-genesis.md) — Staking ledger from genesis — to certify recurring RATIFY
 - [plan/sync-from-genesis.md](plan/sync-from-genesis.md) — Sync from genesis — full historical validation (M8)
@@ -181,6 +182,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/dex/differential-harness.md](research/dex/differential-harness.md) — DEX decoder — golden vectors & differential oracle
 - [research/dex/minswap.md](research/dex/minswap.md) — Minswap — on-chain identifiers & datum schemas (mainnet)
 - [research/dex/oracle-fixtures/README.md](research/dex/oracle-fixtures/README.md) — DEX Oracle Fixture Format
+- [research/dex/sundaeswap.md](research/dex/sundaeswap.md) — SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
 - [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer

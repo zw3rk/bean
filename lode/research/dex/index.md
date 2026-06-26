@@ -11,3 +11,4 @@ title: "research/dex/ index"
 - 📁 [oracle-fixtures/](oracle-fixtures/index.md)
 - [DEX decoder — golden vectors & differential oracle](differential-harness.md)
 - [Minswap — on-chain identifiers & datum schemas (mainnet)](minswap.md)
+- [SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps](sundaeswap.md)

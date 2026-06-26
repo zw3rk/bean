@@ -1,0 +1,129 @@
+---
+type: Research
+title: "SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps"
+---
+
+# SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps
+
+Reference for the bean DEX decoder backlog
+([../../plan/bean-cnt-dex-analytics.md](../../plan/bean-cnt-dex-analytics.md)). This is
+research-ready, not production-registered in the active `dex` pipeline:
+`DexRegistry.mainnet()` currently registers only Minswap V1/V2, and `Dex` has no Sundae
+entry yet.
+
+## Confirmed identifiers
+
+- Pool spend script: `e0302560ced2fdcbfcb2602697df970cd0d6a38f94b32703f51c312b`
+- Pool mint policy: `e0302560ced2fdcbfcb2602697df970cd0d6a38f94b32703f51c312b`
+- Order spend script/payment credential: `fa6a58bbe2d0ff05534431c8e2f0ef2cbdc1602a8456e4b13c8f3077`
+- Pool manage script: `e0fccbbfb75923bff6dac5f23805dcf6cecfaae8aa3a6d3e474ee670`
+- Settings spend/mint: `6d9d7acac59a4469ec52bb207106167c5cbfa689008ffa6ee92acc50`
+- Pool stake script: `4399813dad91bb78a5eb17c26ff50852bc75d3fa7b6e9ae87232ccc1`
+
+Pool identity should be detected from a pool NFT under the pool mint policy with the
+CIP-67 label-222 prefix `000de140`. The pool id is the 28-byte suffix after that prefix,
+not the full CIP-67 asset name.
+
+## CIP-67 labels
+
+- Label 100 reference token: `000643b0`
+- Label 222 pool NFT: `000de140`
+- Label 333 LP token: `0014df10`
+
+Sundae derives the pool id as `blake2b_256(txHash || 0x23 || outputIndex)`, then drops the
+first 4 bytes to get a 28-byte identifier.
+
+## Pool datum and reserves
+
+`PoolDatum = Constr(0, [identifier, assets, circulating_lp, bid_fees_per_10_thousand,
+ask_fees_per_10_thousand, fee_manager, market_open, protocol_fees])`.
+
+Reserves come from the pool UTxO value, not datum reserve fields. The datum `assets` pair
+defines canonical asset order. `protocol_fees` is an accumulated ADA amount on the UTxO,
+not a percentage. When ADA is one reserve side, ADA reserve is `coin - protocol_fees`. For
+token/token pools, ADA on the UTxO is protocol/min-ADA, not a reserve.
+
+Fees are directional: `bid_fees_per_10_thousand` and `ask_fees_per_10_thousand`. The active
+`DexDef.feeOf()` model returns one `Fee`, so production support needs a directional fee
+model or a deliberately documented compatibility choice before registration.
+
+## Order datum
+
+`OrderDatum = Constr(0, [pool_ident, owner, max_protocol_fee, destination, details,
+extension])`.
+
+`details` variants from the contract types:
+
+- `Swap { offer, min_received }`
+- `Deposit { assets }`
+- `Withdrawal { amount }`
+- `Donation { assets }`
+- `Record { policy }`
+- `Strategy`
+
+Match order UTxOs by the payment credential `fa6a58...f3077`, not a full bech32 address,
+because stake parts can vary.
+
+## Existing local evidence
+
+[SundaeSwapV3Adapter.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/defi/SundaeSwapV3Adapter.java)
+proves the pool script/policy above is live, that ADA reserve must subtract datum field 7
+`protocol_fees`, and that system assets under the pool policy must be excluded from traded
+reserves. It is a legacy `defi.PoolAdapter`, not an active `DexDef`: it only handles
+ADA/token pools with exactly one non-system native asset, and it does not implement order
+recognition, directional fees, token/token pools, or trade reconstruction.
+
+[MainnetFixturesTest.java](../../../bean-index/src/test/java/com/zw3rk/bean/index/defi/MainnetFixturesTest.java)
+contains a live ADA/ChairmanMeow fixture:
+
+- Pool NFT name: `000de140865c2402b4b4fa28357c91ce0bd0ef409b49cb7a312be852675cf2d5`
+- Token policy: `eda69ce0f80d0f2ff78892b07fe648ec5bf5375afc1ed545278cb150`
+- Token name: `43686169726d616e4d656f77`
+- Coin: `738123299`
+- Protocol fees: `177896000`
+- Expected ADA reserve: `560227299`
+- Token reserve: `14597756`
+
+Note: the test comment currently calls `000de140` label-100, but `000de140` is label 222.
+The active decoder work should fix that comment when the fixture is promoted into the
+`dex` package.
+
+## Active decoder work remaining
+
+- Add `SUNDAESWAP_V3` to `Dex`.
+- Implement `SundaeSwapV3 implements DexDef`.
+- Register it in `DexRegistry.mainnet()`.
+- Implement `poolIdOf()` by detecting policy `e030...312b` plus label-222 prefix
+  `000de140`, returning the 56-hex inner id.
+- Override `decodePool()` to parse datum assets, preserve canonical order, subtract
+  `protocol_fees`, and reject malformed or no-inline pool datums.
+- Extend the fee model for directional bid/ask fees.
+- Implement `isOrderAddress()` by matching payment credential `fa6a58...f3077`.
+- Decode order datums for Swap, Deposit, Withdrawal, Donation, Record, and Strategy where
+  trade/order analytics need them.
+- Add active `dex` golden vectors and negative fixtures before production registration.
+
+## Golden data still missing
+
+- Real active `dex` ADA/token pool row with tx ref, block/slot, address, full value, inline
+  datum, expected reserves, bid/ask fees, protocol fees, and pool id.
+- Token/token pool fixture if V3 token/token pools are present on mainnet.
+- Real scoop transaction with old/new pool UTxOs to prove swap reconstruction and
+  bid-vs-ask fee selection.
+- Non-swap pool spends: fee withdrawal, fee update, deposit, withdrawal, donation, record.
+- Order UTxO datum samples for Swap, Deposit, Withdrawal, and Strategy, including
+  stake-address variants.
+- External oracle comparison row from a Sundae/Cardano primary source or an already
+  approved repository fixture.
+- Negative fixtures: wrong policy, missing pool NFT, malformed datum, no inline datum,
+  extra traded assets, and `protocol_fees > coin`.
+
+## Sources
+
+- [`sundae-contracts`](https://github.com/SundaeSwap-finance/sundae-contracts)
+- [`plutus.json`](https://github.com/SundaeSwap-finance/sundae-contracts/blob/main/plutus.json)
+- [`lib/types/pool.ak`](https://github.com/SundaeSwap-finance/sundae-contracts/blob/main/lib/types/pool.ak)
+- [`lib/types/order.ak`](https://github.com/SundaeSwap-finance/sundae-contracts/blob/main/lib/types/order.ak)
+- [`validators/pool.ak`](https://github.com/SundaeSwap-finance/sundae-contracts/blob/main/validators/pool.ak)
+- [SundaeSwap V3 whitepaper](https://cdn.sundaeswap.finance/SundaeV3.pdf)
+- [SundaeSwap V3 audit](https://cdn.sundaeswap.finance/audits/sundae-v3.pdf)

@@ -50,6 +50,7 @@ title: "plan/ index"
 - [Generational peer curation (#135)](peer-generational-curation.md)
 - [Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)](peer-stickiness-by-delivery.md)
 - [M5 phase-2 Plutus enforcement — staged plan](phase-2-enforcement.md)
+- [bean-sentry observatory UI polish](sentry-observatory-ui-polish.md)
 - [bean-sentry outbound on the peer-selection framework](sentry-outbound-on-peerselection.md)
 - [Staking ledger from genesis — to certify recurring RATIFY](staking-ledger-from-genesis.md)
 - [Sync from genesis — full historical validation (M8)](sync-from-genesis.md)
