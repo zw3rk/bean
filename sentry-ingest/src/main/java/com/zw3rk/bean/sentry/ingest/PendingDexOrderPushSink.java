@@ -16,15 +16,14 @@
  */
 package com.zw3rk.bean.sentry.ingest;
 
-import com.zw3rk.bean.index.dex.PendingOrderDetector;
-import com.zw3rk.bean.index.dex.PendingDexOrder;
-import com.zw3rk.bean.index.dex.PendingOrders;
 import com.zw3rk.bean.index.dex.DexRegistry;
+import com.zw3rk.bean.index.dex.PendingDexOrder;
+import com.zw3rk.bean.index.dex.PendingOrderDetector;
+import com.zw3rk.bean.index.dex.PendingOrders;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
-import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -81,7 +80,8 @@ public final class PendingDexOrderPushSink implements MetadataSink {
         .exceptionally(t -> null);
   }
 
-  private void handleFetched(String network, SentryPayload.TxBodySeen seenTx, HttpResponse<byte[]> resp) {
+  private void handleFetched(
+      String network, SentryPayload.TxBodySeen seenTx, HttpResponse<byte[]> resp) {
     try {
       if (resp.statusCode() != 200) {
         return;
@@ -106,13 +106,14 @@ public final class PendingDexOrderPushSink implements MetadataSink {
         post(network, PendingOrders.eventJson(network, order));
       }
     } catch (RuntimeException ignored) {
-      // Best-effort latency path: malformed txs and detector failures stay in the durable event log.
+      // Best-effort latency path: malformed txs and detector failures stay in the durable event
+      // log.
     }
   }
 
   private void reconcileConsumed(String network, Transaction tx) {
     for (Transaction.Input input : tx.inputs()) {
-      String key = network + ":" + input;
+      String key = network + ":" + PendingOrders.key(input);
       PendingDexOrder filled;
       synchronized (pending) {
         filled = pending.remove(key);

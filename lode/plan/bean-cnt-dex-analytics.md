@@ -76,7 +76,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   body contents.
 - [ ] Prove the pending-order stream/reconcile path with live inbound mempool traffic, including at
   least one decoded pending Minswap order and one consumed-output reconciliation.
-- [ ] Harden pending-order consumed-output reconciliation by replacing the current string-format
+- [x] Harden pending-order consumed-output reconciliation by replacing the current string-format
   dependency between `PendingOrders.key()` and `Transaction.Input.toString()` with a typed helper and
   regression test, so filled-order updates cannot break if ledger input rendering changes.
 - [x] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
@@ -209,6 +209,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest` passed after adding
   `:bean-index:sundaeV3PoolAudit`, structured decoder diagnostics, and regression coverage proving
   asymmetric-fee pools remain fail-closed while the audit counts them separately.
+- [x] 2026-06-27 pending-order reconciliation hardening:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.PendingOrdersTest :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest` passed after replacing the
+  consumed-input string-rendering dependency with `PendingOrders.key(Transaction.Input)`.
 
 ## Public Sentry API routes
 

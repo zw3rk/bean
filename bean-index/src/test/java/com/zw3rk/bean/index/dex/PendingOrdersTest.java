@@ -20,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -66,5 +69,14 @@ final class PendingOrdersTest {
     PendingOrders.Reconciliation r = PendingOrders.reconcile(List.of(o), Set.of());
     assertTrue(r.filled().isEmpty());
     assertEquals(List.of(o), r.open());
+  }
+
+  @Test
+  void ledgerInputKeysUseTypedFieldsNotInputRendering() {
+    byte[] txId = new byte[32];
+    Arrays.fill(txId, (byte) 0x5a);
+    Transaction.Input input = new Transaction.Input(txId, 7);
+
+    assertEquals(HexFormat.of().formatHex(txId) + "#7", PendingOrders.key(input));
   }
 }

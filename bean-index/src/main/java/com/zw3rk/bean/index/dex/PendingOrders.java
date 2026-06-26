@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 
@@ -57,7 +59,16 @@ public final class PendingOrders {
 
   /** A pending order's UTxO key ({@code txId#index}) — matched against the consumed-output set. */
   public static String key(PendingDexOrder order) {
-    return order.txId() + "#" + order.outputIndex();
+    return key(order.txId(), order.outputIndex());
+  }
+
+  /** A consumed ledger input key in the same stable form as {@link #key(PendingDexOrder)}. */
+  public static String key(Transaction.Input input) {
+    return key(HexFormat.of().formatHex(input.txId()), input.index());
+  }
+
+  private static String key(String txId, long outputIndex) {
+    return txId + "#" + outputIndex;
   }
 
   /** Split pending orders into those a batcher already consumed (filled) vs still open. */
