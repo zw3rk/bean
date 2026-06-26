@@ -44,7 +44,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Validate the resulting mainnet CIP-26 export before any ClickHouse write: final
   `cnt_asset.jsonl` exists, row count matches the previous mainnet key count, registry-enriched rows
   are non-zero, and no partial `.tmp`-only output is accepted.
-- [ ] Add a regression test/fix for `--cnt-only`: the exporter must not emit or rewrite
+- [x] Add a regression test/fix for `--cnt-only`: the exporter must not emit or rewrite
   `dex_pool_state.jsonl(.tmp)` or `dex_swap.jsonl(.tmp)` and must skip the DEX backfill path.
 - [ ] Reload/replace ClickHouse `sentry.cnt_asset` from the CIP-26-enriched export without duplicating old
   rows or regressing holder/supply counts.

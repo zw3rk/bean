@@ -40,7 +40,7 @@ schemas.
 - [ ] Before the CIP-26 ClickHouse swap, validate the export artifact itself: final
   `cnt_asset.jsonl` exists, row count matches the previous mainnet snapshot key count, registry
   metadata rows are non-zero, and the run did not leave only `.tmp` output.
-- [ ] Add a regression check for `--cnt-only` export mode so a CNT metadata refresh does not rewrite
+- [x] Add a regression check for `--cnt-only` export mode so a CNT metadata refresh does not rewrite
   `dex_pool_state`/`dex_swap` files or redo the expensive DEX portion.
 - [ ] After the CIP-26-enriched reload, verify the top-CNT panel does not present a raw fingerprint or
   hex asset id as the primary label when a registry name/ticker or printable asset-name fallback exists;
@@ -110,3 +110,7 @@ open until those operator steps are actually complete.
   policy fallback `f609983...69b82cf8d`.
 - [x] `nix develop -c make sentry-api-cf-test` after DEX coverage route, route-level label regression
   tests, and CIP-67/CIP-68 display decoding: `150` tests passed.
+- [x] CNT-only export regression: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.CntDexExportMainTest` proves `--cnt-only` writes/finalizes
+  `cnt_asset.jsonl`, leaves no DEX `.jsonl`/`.tmp` files in a fresh output directory, does not
+  rewrite pre-existing DEX export files, and fails closed without `--off-heap-index`.

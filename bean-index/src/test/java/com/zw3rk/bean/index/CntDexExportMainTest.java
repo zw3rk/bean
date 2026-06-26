@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.index;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.cnt.Cip26Registry;
@@ -56,6 +58,7 @@ final class CntDexExportMainTest {
     assertTrue(row.contains("\"decimals\":6"), row);
     assertTrue(row.contains("\"name\":\"Bean Token\""), row);
     assertFalse(err.contains("without --cip26-dir"), err);
+    assertCntOnlyOutput(outDir);
   }
 
   @Test
@@ -66,8 +69,7 @@ final class CntDexExportMainTest {
 
     Path outDir = dir.resolve("out");
     String err =
-        captureErr(
-            () -> CntDexExportMain.main(args(indexDir, outDir, dir.resolve("work"))));
+        captureErr(() -> CntDexExportMain.main(args(indexDir, outDir, dir.resolve("work"))));
 
     String row = Files.readString(outDir.resolve("cnt_asset.jsonl"), StandardCharsets.UTF_8);
     assertTrue(err.contains("WARNING"), err);
@@ -77,6 +79,48 @@ final class CntDexExportMainTest {
     assertTrue(row.contains("\"ticker\":\"\""), row);
     assertTrue(row.contains("\"decimals\":0"), row);
     assertTrue(row.contains("\"name\":\"\""), row);
+    assertCntOnlyOutput(outDir);
+  }
+
+  @Test
+  void cntOnlyDoesNotEmitOrRewriteDexOutputs(@TempDir Path dir) throws Exception {
+    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    Path indexDir = dir.resolve("index");
+    buildOneAssetIndex(indexDir, bean);
+
+    Path outDir = dir.resolve("out");
+    Files.createDirectories(outDir);
+    Path stalePoolState = outDir.resolve("dex_pool_state.jsonl");
+    Path staleSwap = outDir.resolve("dex_swap.jsonl");
+    Files.writeString(stalePoolState, "stale-pool-state\n", StandardCharsets.UTF_8);
+    Files.writeString(staleSwap, "stale-swap\n", StandardCharsets.UTF_8);
+
+    CntDexExportMain.main(args(indexDir, outDir, dir.resolve("work")));
+
+    assertTrue(Files.exists(outDir.resolve("cnt_asset.jsonl")), "CNT output is still written");
+    assertFalse(Files.exists(outDir.resolve("dex_pool_state.jsonl.tmp")), "pool tmp untouched");
+    assertFalse(Files.exists(outDir.resolve("dex_swap.jsonl.tmp")), "swap tmp untouched");
+    assertEquals(
+        "stale-pool-state\n",
+        Files.readString(stalePoolState, StandardCharsets.UTF_8),
+        "cnt-only must not rewrite an existing pool-state export");
+    assertEquals(
+        "stale-swap\n",
+        Files.readString(staleSwap, StandardCharsets.UTF_8),
+        "cnt-only must not rewrite an existing swap export");
+  }
+
+  @Test
+  void cntOnlyRequiresOffHeapIndex(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet", "--cnt-only", "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("--cnt-only requires --off-heap-index"), ex.getMessage());
   }
 
   private static String[] args(Path indexDir, Path outDir, Path workDir, String... extra) {
@@ -115,9 +159,20 @@ final class CntDexExportMainTest {
     }
   }
 
+  private static void assertCntOnlyOutput(Path outDir) throws IOException {
+    assertTrue(Files.exists(outDir.resolve("cnt_asset.jsonl")), "CNT output is written");
+    assertFalse(Files.exists(outDir.resolve("cnt_asset.jsonl.tmp")), "CNT tmp is finalized");
+    assertFalse(Files.exists(outDir.resolve("dex_pool_state.jsonl")), "no pool-state export");
+    assertFalse(Files.exists(outDir.resolve("dex_pool_state.jsonl.tmp")), "no pool-state tmp");
+    assertFalse(Files.exists(outDir.resolve("dex_swap.jsonl")), "no swap export");
+    assertFalse(Files.exists(outDir.resolve("dex_swap.jsonl.tmp")), "no swap tmp");
+  }
+
   private static String cip26Mapping(AssetId asset) {
     return "{"
-        + "\"subject\":\"" + Cip26Registry.subjectOf(asset) + "\","
+        + "\"subject\":\""
+        + Cip26Registry.subjectOf(asset)
+        + "\","
         + "\"name\":{\"value\":\"Bean Token\",\"sequenceNumber\":0,\"signatures\":[]},"
         + "\"ticker\":{\"value\":\"BEAN\",\"sequenceNumber\":0,\"signatures\":[]},"
         + "\"decimals\":{\"value\":6,\"sequenceNumber\":0,\"signatures\":[]}"
