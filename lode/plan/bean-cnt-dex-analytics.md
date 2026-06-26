@@ -78,9 +78,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Add a pure UI/panel formatter for exact order-detail rows:
   order ref, gross input/output, min output, payout, and fee side must be readable without confusing
   aggregate pool-delta rows for exact order fills.
-- [ ] Wire the order-detail formatter into a visible per-pair/trade panel when public Sundae trades are
-  enabled. The current public SPA renders DEX pools and CNT tokens, while `/v1/dex/trades` is an API
-  route without a visible table.
+- [x] Wire the order-detail formatter into a visible per-pair/trade panel without enabling non-Minswap
+  coverage: the public SPA now renders recent `/v1/dex/trades` rows for the selected network's top
+  pair, showing aggregate fallback rows today and exact order detail when `order_ref` is populated.
 - [x] Verify the Sundae order-detail slice with focused local regression tests:
   `SundaeSwapV3TradeDecoderTest`, `DexCntEnricherTest`, `DexTradeTrackerTest`,
   `CntDexExportMainTest`, `ProjectionBundleStoreTest`, Worker SQL/route tests, and public evidence
@@ -401,6 +401,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ## Active verification log
 
+- [x] 2026-06-27 visible DEX trades panel wiring:
+  the observatory now includes a `DEX trades` panel. For the selected network it fetches
+  `/v1/dex/pairs`, derives the canonical pair key using the same `ada`/native-asset sort as
+  `DexTradeTracker.pairKey`, fetches `/v1/dex/trades`, and renders recent fills with decoded
+  amount labels plus `formatDexOrderDetailHtml`. Current Minswap rows display the aggregate fallback;
+  future Sundae rows with `order_ref` display exact order refs, gross input/output, minimum output,
+  payout, and fee side. Public coverage copy remains Minswap V1/V2 until a decoder/backfill deploy
+  changes `/v1/dex/coverage`. Verification:
+  `nix develop -c sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types
+  test/panel-format.test.ts'`, `nix develop -c make sentry-api-cf-test`, and
+  `nix develop -c make sentry-api-cf-smoke`.
 - [x] 2026-06-27 DEX order-detail UI formatter:
   `panel-format.js` now exposes `formatDexOrderDetailHtml` for additive `/v1/dex/trades`
   order-detail rows. The helper renders shortened order refs, gross input/output, minimum output,

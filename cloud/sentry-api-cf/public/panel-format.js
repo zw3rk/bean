@@ -62,6 +62,17 @@ export function pairDisplayLabel(pair) {
   return parts.length === 2 ? `${assetIdLabel(parts[0])}/${assetIdLabel(parts[1])}` : assetIdLabel(pair);
 }
 
+export function dexPairKey(assetA, assetB) {
+  const a = pairSide(assetA);
+  const b = pairSide(assetB);
+  return a <= b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+function pairSide(asset) {
+  const raw = String(asset ?? "");
+  return raw === "lovelace" ? "ada" : raw;
+}
+
 export function cntTokenDisplayName(token) {
   const ticker = String(token?.ticker ?? "").trim();
   if (ticker) return ticker;
