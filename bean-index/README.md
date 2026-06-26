@@ -118,6 +118,10 @@ Export flags (`CntDexExportMain`): `--network=<net>`, `--immutabledb=<dir>`, `--
 `--off-heap-index=<dir>`, `--cnt-only`, `--cnt-work-dir=<dir>`, and
 `--cip26-dir=<mappings-dir>` for production CNT metadata enrichment.
 
+DEX export coverage currently means Minswap V1/V2. SundaeSwap, WingRiders, MuesliSwap, GeniusYield,
+Splash/Spectrum, and VyFinance rows will not appear until their protocol-specific `DexDef` decoders
+are researched, golden-tested, exported, and backfilled into ClickHouse.
+
 ## Validation & references
 
 - **UTxO correctness:** bean's derived UTxO was diffed per-entry against a stock-node oracle — 0 coin

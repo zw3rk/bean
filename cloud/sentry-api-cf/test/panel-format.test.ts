@@ -10,6 +10,7 @@ import {
   assetNameFromHex,
   cntTokenDisplayName,
   cntEmptyMessage,
+  dexCoverageMessage,
   dexEmptyMessage,
   formatAge,
   formatOutputValueHtml,
@@ -69,5 +70,8 @@ test("asset label helpers decode DEX/CNT asset names", () => {
 test("DEX/CNT empty states name the production data gate", () => {
   assert.match(dexEmptyMessage("mainnet"), /mainnet: no DEX rows yet/);
   assert.match(dexEmptyMessage("mainnet"), /ClickHouse export\/load/);
+  assert.match(dexEmptyMessage("mainnet"), /Minswap V1\/V2/);
+  assert.match(dexCoverageMessage(), /SundaeSwap/);
+  assert.match(dexCoverageMessage(), /ClickHouse backfill/);
   assert.match(cntEmptyMessage("preview"), /preview: no token rows yet/);
 });

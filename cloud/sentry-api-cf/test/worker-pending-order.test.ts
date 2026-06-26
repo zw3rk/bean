@@ -160,3 +160,42 @@ test("GET /v1/mempool exposes observed-unconfirmed rows for public verification"
     (globalThis as any).caches = origCaches;
   }
 });
+
+test("GET /v1/dex/coverage documents current decoded DEX support without ClickHouse", async () => {
+  const { env } = fakeEnv();
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  let fetched = false;
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async () => {
+    fetched = true;
+    throw new Error("coverage route must not query ClickHouse");
+  };
+  try {
+    const resp = await worker.fetch(
+      new Request("https://sentry.example/v1/dex/coverage?network=mainnet"),
+      env as any,
+      ctx as any,
+    );
+
+    assert.equal(resp.status, 200);
+    assert.equal(fetched, false);
+    assert.deepEqual(await resp.json(), {
+      network: "mainnet",
+      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
+      current_production_rows:
+        "Production DEX rows currently come from Minswap V1/V2 decoders. Other Cardano DEXs need protocol-specific DexDef implementation, tests, export, and ClickHouse backfill before their rows appear.",
+      next_decoders: ["SUNDAESWAP_V3", "WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+});

@@ -17,6 +17,7 @@
 //   GET /v1/tx/<txId>              → which captured block(s) a tx landed in
 //   GET /v1/tx-validation          → deep dry-run validator: per-network accept/reject + recent rejects
 //   GET /v1/chain                  → the windowed prev-hash DAG + fork verdicts + settle depth K
+//   GET /v1/dex/coverage           → implemented DEX decoders and backfill caveat
 //
 // A cron trigger (scheduled) posts each new deep-validator REJECT to Telegram when
 // TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are configured (ADR-0025 #89 reject alerting).
@@ -57,6 +58,12 @@ import { decodeBlockContents, decodeTxDetail } from "./block-contents.ts";
 
 /** Where raw block/tx bodies live (R2-backed, public + immutable): GET /v1/bodies/<net>/block/<hash>. */
 const COORDINATOR_URL = "https://coordinator.kalxas.com";
+const DEX_COVERAGE = Object.freeze({
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
+  current_production_rows:
+    "Production DEX rows currently come from Minswap V1/V2 decoders. Other Cardano DEXs need protocol-specific DexDef implementation, tests, export, and ClickHouse backfill before their rows appear.",
+  next_decoders: ["SUNDAESWAP_V3", "WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
+});
 
 export interface Env {
   CLICKHOUSE_URL: string;
@@ -335,6 +342,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
       if (p === "/v1/mempool") return json(await mempoolRows(env, net));
 
       // DEX / CNT analytics (ADR-0028). Params validated here before they reach SQL.
+      if (p === "/v1/dex/coverage") return json({ network: net ?? "all", ...DEX_COVERAGE });
       if (p === "/v1/dex/pools") return json(enrichDexRows(await query(env, dexPoolsSql(net))));
       if (p === "/v1/dex/pairs") return json(enrichDexRows(await query(env, dexPairsSql(net))));
       if (p === "/v1/dex/volume") return json(enrichDexRows(await query(env, dexVolumeSql(net))));

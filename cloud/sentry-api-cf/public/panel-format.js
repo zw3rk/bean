@@ -81,8 +81,12 @@ export function formatOutputValueHtml(output, adaOf, esc = escapeHtml) {
   return `<span class="value-lines">${lines.join("")}</span>`;
 }
 
+export function dexCoverageMessage() {
+  return "Decoded DEX coverage currently includes Minswap V1/V2. SundaeSwap, WingRiders, MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance require protocol-specific decoder work and a ClickHouse backfill before their rows appear here.";
+}
+
 export function dexEmptyMessage(network) {
-  return `${network || "selected network"}: no DEX rows yet - waiting for the CNT/DEX ClickHouse export/load`;
+  return `${network || "selected network"}: no DEX rows yet - waiting for the CNT/DEX ClickHouse export/load. ${dexCoverageMessage()}`;
 }
 
 export function cntEmptyMessage(network) {

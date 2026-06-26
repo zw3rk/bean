@@ -152,7 +152,7 @@
       <section class="panel wide"><h2>quarantined validator — UTXO-rule verdicts</h2><p class="panel-note">Block-level UTxO checks from the isolated validator. Accepted counts passed blocks; double-spent and unresolved mark quarantined findings for investigation.</p><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
       <section class="panel wide"><h2>observed unconfirmed mempool — seen flowing, not in captured recent blocks</h2><table id="mempool"><tbody><tr><td class="l">loading…</td></tr></tbody></table></section>
-      <section class="panel wide"><h2>DEX pools — reserves &amp; fee (latest)</h2><table id="dexpools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>DEX pools — reserves &amp; fee (latest)</h2><p class="panel-note" id="dexcoverage"></p><table id="dexpools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>top tokens (CNT) — by holders</h2><table id="cnttokens"><tbody><tr><td>loading…</td></tr></tbody></table></section>
       <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>
         <div id="map">
@@ -296,6 +296,7 @@
         assetIdLabel,
         cntEmptyMessage,
         cntTokenDisplayName,
+        dexCoverageMessage,
         dexEmptyMessage,
         formatOutputValueHtml,
       } from "./panel-format.js";
@@ -304,6 +305,8 @@
       const netselEl = document.getElementById("netsel");
       const statusEl = document.getElementById("chain-status");
       const chainEl = document.getElementById("chain");
+      const dexCoverageEl = document.getElementById("dexcoverage");
+      if (dexCoverageEl) dexCoverageEl.textContent = dexCoverageMessage();
       let net = "mainnet"; // default network on load; corrected to a live one if mainnet is ever absent
       let handle = null;
 
