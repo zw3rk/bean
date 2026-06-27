@@ -404,6 +404,43 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void sundaeFastBackfillUsesSpendPointBlockLookupBeforeTxIndex(@TempDir Path dir)
+      throws Exception {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    FastSundaeIndex index = fastSundaeIndex(c);
+    index.removeTx(c.tx().txId());
+    Path outDir = dir.resolve("point-lookup");
+
+    SundaeV3FastBackfill.Result result;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      result =
+          SundaeV3FastBackfill.export(
+              "mainnet",
+              index,
+              consumer -> {},
+              index::forEachOrderCandidate,
+              new SundaeV3FastBackfill.BlockLookup() {
+                @Override
+                public Optional<IngestBlock> block(long blockNo) {
+                  return blockNo == c.scoop().blockNo() ? Optional.of(c.block()) : Optional.empty();
+                }
+
+                @Override
+                public OptionalLong blockNo(IndexPoint point) {
+                  return OptionalLong.of(c.scoop().blockNo());
+                }
+              },
+              sink);
+    }
+
+    assertEquals(1, result.candidateTxs());
+    assertEquals(1, result.candidateBlocks());
+    assertEquals(1, result.swapRows());
+    String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(swap.contains("\"order_ref\":\"" + c.order().ref().txIdHex()), swap);
+  }
+
+  @Test
   void dexExportHelperFiltersRowsToRequestedDex(@TempDir Path dir) throws Exception {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
     List<IngestBlock> blocks =

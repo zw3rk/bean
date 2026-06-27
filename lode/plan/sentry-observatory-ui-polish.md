@@ -147,6 +147,11 @@ schemas.
   because it emitted 480,783 historical pool rows and selected candidate blocks from spent pool
   outputs. Rerun only with the narrowed current-pool plus spent-order-UTxO path and archive row
   counts before load.
+- [ ] The second sparse Box B attempt is tracked separately: source export
+  `/home/angerman/cardano-bean-4960b5f49`, run id `20260627T060429Z`, was stopped after about 68
+  minutes. It proved the current-pool phase stayed bounded at 640 rows, but order-candidate
+  collection was dominated by random tx-index lookups. Rerun only from a revision that maps the spend
+  point hash to a block number through `ImmutableDb.get(hash)` before falling back to tx lookup.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.

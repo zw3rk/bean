@@ -85,12 +85,22 @@ public final class CntDexExportMain {
           }
           try (ImmutableDb db = new ImmutableDb(immutableDb);
               OffHeapIndex index = OffHeapIndex.openExisting(offHeapIndex)) {
+            SundaeV3FastBackfill.BlockLookup blocks =
+                new SundaeV3FastBackfill.BlockLookup() {
+                  @Override
+                  public Optional<IngestBlock> block(long blockNo) {
+                    return db.atNumber(blockNo).flatMap(MultiEraBlockDecoder.allEras()::decode);
+                  }
+
+                  @Override
+                  public OptionalLong blockNo(IndexPoint point) {
+                    return db.get(point.hash())
+                        .map(b -> OptionalLong.of(b.blockNo()))
+                        .orElseGet(OptionalLong::empty);
+                  }
+                };
             SundaeV3FastBackfill.Result result =
-                SundaeV3FastBackfill.export(
-                    network,
-                    index,
-                    blockNo -> db.atNumber(blockNo).flatMap(MultiEraBlockDecoder.allEras()::decode),
-                    sink);
+                SundaeV3FastBackfill.export(network, index, blocks, sink);
             applied = result.decodedBlocks();
             System.out.println(
                 "[cnt-dex-export] fast_sundae_v3"

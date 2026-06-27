@@ -96,6 +96,13 @@ it emitted 480,783 historical pool rows and then decoded spends from too broad a
 candidate set. Use a source revision that exports current unspent pool rows and selects candidate
 blocks from spent decoded order UTxOs.
 
+Do not rerun the second sparse Box B export from
+`/home/angerman/cardano-bean-4960b5f49`, run id `20260627T060429Z`, without the spend-point block
+lookup fix. That run was stopped after about 68 minutes: the current-pool phase stayed bounded at 640
+rows, but order-candidate collection spent its time resolving `TxRecord`s through random off-heap tx
+lookups. Use a source revision that maps `Match.Spend.point().hash()` through `ImmutableDb.get(hash)`
+before falling back to the tx index.
+
 The helper runs `cntDexExport` with:
 
 ```text

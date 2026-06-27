@@ -180,6 +180,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   candidate blocks from spent pool outputs. The next run must prove current-pool-only rows, spent
   decoded order-UTxO candidates, non-zero filtered swaps, and populated `order_ref` before any
   ClickHouse promotion.
+- [ ] Keep the second sparse attempt tracked as a candidate-lookup blocker until rerun evidence
+  replaces it: `/home/angerman/cardano-bean-4960b5f49`, run id `20260627T060429Z`, was stopped after
+  about 68 minutes. It confirmed current-pool export stayed bounded at 640 rows, then spent most of
+  its time resolving order-spend `TxRecord`s through random off-heap tx lookups. The next source
+  export must use the spend point's block hash through `ImmutableDb.get(hash)` before falling back to
+  tx-index lookup.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -486,6 +492,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   promotion.
 - [ ] Run the new sparse Sundae fast mode on Box B, validate non-zero filtered pools/swaps with
   populated `order_ref`, then load ClickHouse through the guarded staging helper.
+- [ ] Add or keep progress evidence for each future Sundae fast backfill phase: current pool rows,
+  order candidates, decoded order rows, spent order rows, candidate txs, candidate blocks, decoded
+  blocks, and swap rows. Do not promote a silent long-running run without these counters.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
   counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:

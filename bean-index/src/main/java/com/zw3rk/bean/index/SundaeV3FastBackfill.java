@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -56,6 +57,10 @@ final class SundaeV3FastBackfill {
   @FunctionalInterface
   interface BlockLookup {
     Optional<IngestBlock> block(long blockNo);
+
+    default OptionalLong blockNo(IndexPoint point) {
+      return OptionalLong.empty();
+    }
   }
 
   @FunctionalInterface
@@ -157,9 +162,10 @@ final class SundaeV3FastBackfill {
                     counters.spentOrderRows++;
                     addCandidateTx(
                         index,
+                        blocks,
                         candidateTxsByBlock,
                         candidateTxIds,
-                        spend.spendingTxId(),
+                        spend,
                         "Sundae order spend from " + match.ref());
                   });
         });
@@ -228,18 +234,22 @@ final class SundaeV3FastBackfill {
 
   private static void addCandidateTx(
       QueryIndex index,
+      BlockLookup blocks,
       Map<Long, Set<String>> candidateTxsByBlock,
       Set<String> candidateTxIds,
-      byte[] txId,
+      Match.Spend spend,
       String context) {
+    byte[] txId = spend.spendingTxId();
     String txIdHex = HEX.formatHex(txId);
     if (!candidateTxIds.add(txIdHex)) {
       return;
     }
-    TxRecord spent = requireTx(index, txId, context + " " + txIdHex);
-    candidateTxsByBlock
-        .computeIfAbsent(spent.blockNo(), ignored -> new LinkedHashSet<>())
-        .add(txIdHex);
+    OptionalLong blockNo = blocks.blockNo(spend.point());
+    long n =
+        blockNo.isPresent()
+            ? blockNo.getAsLong()
+            : requireTx(index, txId, context + " " + txIdHex).blockNo();
+    candidateTxsByBlock.computeIfAbsent(n, ignored -> new LinkedHashSet<>()).add(txIdHex);
   }
 
   private static String tradeKey(DexTrade t) {
