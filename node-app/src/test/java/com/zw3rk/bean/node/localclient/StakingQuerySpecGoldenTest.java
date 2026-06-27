@@ -41,10 +41,11 @@ import org.junit.jupiter.api.Test;
  * anchor). Each golden here is hand-derived from the CBOR major-type rules + the
  * ouroboros-consensus / cardano-ledger reply serialisers (the HardFork QueryIfCurrent success
  * {@code encodeEitherMismatch Right} = a one-element list {@code [result]}, i.e. {@code 0x81
- * <result>}, NOT {@code [1, result]}; sets/maps as definite arrays ≤23 with no 258 tag at NtC
- * serialisation version ≥2; pool key hashes in unsigned lexicographic order), so the assertion is
- * independent of bean's own encoder being "self-consistent" — a regression in the encoder fails
- * this test against a literal byte string.
+ * <result>}, NOT {@code [1, result]}; cardano-ledger {@code encodeSet} = a {@code 258} set tag then
+ * a definite-length array — confirmed against the stock-node 11.0.1 goldens, #98 I6; maps as
+ * definite ≤23 / indefinite otherwise; pool key hashes in unsigned lexicographic order), so the
+ * assertion is independent of bean's own encoder being "self-consistent" — a regression in the
+ * encoder fails this test against a literal byte string.
  *
  * <p>This is driven through the <b>production path</b>: the bytes are built by {@link
  * LocalStateQueryDispatcher#answer} over a {@link SnapshotNodeQueryState} seeded with the exact
@@ -108,16 +109,15 @@ final class StakingQuerySpecGoldenTest {
   void getStakePoolsTwoPoolsMatchesSpecGolden() {
     // Two registered pools 0x07 and 0x09. The QueryIfCurrent success envelope is the HardFork
     // `encodeEitherMismatch Right` = a ONE-element list (no era mismatch): `encodeListLen 1 <>
-    // result`
-    // → 0x81 <result> (NOT [1, result]). The result is set<bytes28>, a definite array (2 entries ≤
-    // 23,
-    // no 258 tag at NtC serialisation version ≥ 2), pool ids in unsigned lexicographic order (0x07
-    // before 0x09). Hand-derived bytes:
-    //   81            # [result]            (QueryIfCurrent Right success = 1-element list)
-    //     82          #   set<bytes28> as a 2-element definite array
-    //       58 1c 07*28   #     pool id 0x07…
-    //       58 1c 09*28   #     pool id 0x09…
-    String hex = "81" + "82" + "581c" + "07".repeat(28) + "581c" + "09".repeat(28);
+    // result` → 0x81 <result> (NOT [1, result]). The result is set<bytes28>, an `encodeSet` =
+    // a 258 set tag (d90102) then a 2-element definite array, pool ids in unsigned lexicographic
+    // order (0x07 before 0x09). Hand-derived bytes:
+    //   81                # [result]            (QueryIfCurrent Right success = 1-element list)
+    //     d9 0102         #   258 set tag
+    //       82            #     set<bytes28> as a 2-element definite array
+    //         58 1c 07*28 #       pool id 0x07…
+    //         58 1c 09*28 #       pool id 0x09…
+    String hex = "81" + "d90102" + "82" + "581c" + "07".repeat(28) + "581c" + "09".repeat(28);
     byte[] expected = HEX.parseHex(hex);
 
     LedgerState ls = new LedgerState();
@@ -139,10 +139,11 @@ final class StakingQuerySpecGoldenTest {
   @Test
   void getStakePoolsEmptyMatchesSpecGolden() {
     // No registered pools (no ledger bound → dispatcher empties): success envelope [empty-set].
-    //   81 80   # [result] where result = [] (empty set)
-    byte[] expected = HEX.parseHex("8180");
+    // encodeSet emits the 258 tag + a definite empty array even when empty:
+    //   81 d9 0102 80   # [result] where result = 258([]) (empty set)
+    byte[] expected = HEX.parseHex("81d9010280");
     byte[] reply = dispatcher(null).answer(StakingLsqQueries.getStakePools(ERA));
-    assertArrayEquals(expected, reply, "GetStakePools empty reply = [[]]");
+    assertArrayEquals(expected, reply, "GetStakePools empty reply = [258([])]");
   }
 
   // ---- GetProposals (31) — hand-derived golden ------------------------------------------------

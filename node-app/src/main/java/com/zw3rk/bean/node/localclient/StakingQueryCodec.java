@@ -40,12 +40,23 @@ import java.util.Set;
  * GetStakeDistribution2} (37), {@code GetFilteredVoteDelegatees} (28) and {@code GetProposals}
  * (31).
  *
- * <p><b>Byte-exactness.</b> The cardano-ledger reply serialiser ({@code Encoder.encodeSet}/{@code
- * encodeMap}) at the modern serialisation version (≥ 2, what Conway NtC uses) emits a set/map as a
- * <em>definite-length</em> array/map when it holds ≤ 23 elements and an <em>indefinite-length</em>
- * one when it holds &gt; 23 — and emits no {@code 258} set tag (that tag is only used at the legacy
- * version &lt; 2). Keys are folded in Haskell {@code Ord} order, so this codec sorts before
- * encoding:
+ * <p><b>Byte-exactness.</b> Two distinct cardano-ledger container conventions appear in these
+ * replies, confirmed byte-for-byte against a stock cardano-node 11.0.1's LSQ goldens (#98 I6):
+ *
+ * <ul>
+ *   <li><b>Sets</b> ({@code encodeSet}, current cardano-ledger {@code
+ *       Cardano.Ledger.Binary.Encoding.Encoder}) emit the {@code 258} set tag ({@code setTag},
+ *       {@code 0xd9 0x0102}) followed by a <em>definite-length</em> array — <em>always</em>,
+ *       regardless of size. (The 703-pool {@code GetStakePools} reply is {@code 258(array(703))}, a
+ *       definite header, not the indefinite-&gt;23 form an older {@code encodeSet} used.) {@link
+ *       #writeSet258} emits this; the pool-id set and the pool-owners set both use it.
+ *   <li><b>Maps</b> ({@code encodeMap}) and <b>Seqs</b> ({@code encodeSeq}) use the variable-length
+ *       convention: a <em>definite</em> map/array when it holds ≤ 23 elements and an
+ *       <em>indefinite</em> one when it holds &gt; 23, with no tag. {@link #writeMapHeader} /{@link
+ *       #writeSeqHeader} emit this.
+ * </ul>
+ *
+ * <p>Keys are folded in Haskell {@code Ord} order, so this codec sorts before encoding:
  *
  * <ul>
  *   <li>{@code KeyHash StakePool} (a 28-byte hash) — lexicographic by the (unsigned) hash bytes.
@@ -63,6 +74,13 @@ final class StakingQueryCodec {
 
   /** Length threshold above which cardano-ledger switches to indefinite-length encoding (≥ 2). */
   private static final int LENGTH_THRESHOLD = 23;
+
+  /**
+   * The cbor-sets-spec set tag ({@code setTag}, cardano-ledger {@code
+   * Cardano.Ledger.Binary.Decoding.Decoder.setTag = 258}). Current {@code encodeSet} prefixes every
+   * set with this tag (then a definite-length array).
+   */
+  private static final int SET_TAG = 258;
 
   /** Unsigned lexicographic byte-array order — Haskell {@code Ord} over a hash. */
   private static final Comparator<byte[]> UNSIGNED_BYTES =
@@ -136,18 +154,53 @@ final class StakingQueryCodec {
 
   /**
    * Decode a {@code Maybe (Set (KeyHash StakePool))} GetCBOR query argument (the {@code
-   * GetPoolState}/{@code GetStakeSnapshots} filter): {@code null} → "all pools" (returns {@code
-   * null}); a set → the filter (returns the hex ids). A leading {@code 258} set tag is tolerated.
+   * GetPoolState}/{@code GetStakeSnapshots} filter). The stock node decodes this through the strict
+   * {@code fromCBOR} path, where {@code Maybe} is <b>list-encoded</b> ({@code decodeMaybe},
+   * cardano- binary): {@code Nothing} = {@code []} ({@code 0x80}, "all pools" → returns {@code
+   * null}), {@code Just s} = {@code [s]} ({@code 0x81 <s>} → the inner set). A leading {@code 258}
+   * set tag inside the {@code Just} is tolerated; a bare CBOR {@code null} or a bare set (the
+   * pre-fix forms) are also tolerated for robustness.
    */
   static Set<String> decodeMaybePoolIdSet(byte[] cbor) {
     if (cbor == null) {
       return null;
     }
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
-    if (r.peekMajorType() == 7) {
-      r.readNull(); // Nothing → all pools
+    int major = r.peekMajorType();
+    if (major == 7) {
+      r.readNull(); // legacy/tolerated: bare null → all pools
       return null;
     }
+    if (major == 4) {
+      long n = r.readArrayHeader();
+      if (n == 0) {
+        return null; // list-encoded Maybe Nothing = [] (all pools)
+      }
+      // A 1-element array is `Just innerSet` iff the element is itself a set — an array (major 4)
+      // or a
+      // 258-tagged array (major 6). If the element is a bytestring (major 2), the outer array is a
+      // BARE pool-set whose only element is that 28-byte id (a cli sending a plain set), so decode
+      // the
+      // whole input as a plain set. This disambiguates the list-encoded Just from a bare 1-elem
+      // set.
+      if (n == 1 && (r.peekMajorType() == 4 || r.peekMajorType() == 6)) {
+        Set<String> ids = new LinkedHashSet<>();
+        if (r.peekMajorType() == 6) {
+          r.readTag(); // 258 (set)
+        }
+        long m = r.readArrayHeader();
+        boolean indef = m < 0;
+        for (long i = 0; indef ? !r.tryReadBreak() : i < m; i++) {
+          ids.add(
+              java.util.HexFormat.of()
+                  .formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+        }
+        return ids;
+      }
+      // otherwise the outer array is itself the (bare) pool-set
+      return decodePoolIdSet(cbor);
+    }
+    // tolerated: a bare set (258-tagged or plain) with no Maybe wrapper
     return decodePoolIdSet(cbor);
   }
 
@@ -161,11 +214,7 @@ final class StakingQueryCodec {
     List<byte[]> sorted = new ArrayList<>(poolKeyHashes);
     sorted.sort(UNSIGNED_BYTES);
     CborWriter w = new CborWriter();
-    writeSetHeader(w, sorted.size());
-    for (byte[] h : sorted) {
-      w.writeBytes(h);
-    }
-    finishVarLen(w, sorted.size());
+    writeSet258(w, sorted, CborWriter::writeBytes);
     return w.toByteArray();
   }
 
@@ -210,13 +259,13 @@ final class StakingQueryCodec {
    *
    * <p><b>Byte-exact metadata + relays.</b> When the pool's {@link PoolParameters} carry the
    * verbatim {@code relays}/{@code metadata} sub-CBOR captured at registration (the common case — a
-   * followed pool-registration cert, or a bootstrap {@code StakePoolState}), {@link #writeStakePool}
-   * re-emits those bytes <em>verbatim</em>, so fields 8 ({@code relays}) and 9 ({@code metadata}) are
-   * byte-identical to the cardano-node reply. When the raw bytes are absent (a snapshot reward-state
-   * row, or a test fixture), it falls back to re-encoding {@link PoolParameters#relays} (lossy: a
-   * dual-stack relay was split / a nil-port relay dropped) and a {@code null} metadata — the prior
-   * best-effort behaviour. The other seven fields (id, vrf, pledge, cost, margin, rewardAccount,
-   * owners) are always exact.
+   * followed pool-registration cert, or a bootstrap {@code StakePoolState}), {@link
+   * #writeStakePool} re-emits those bytes <em>verbatim</em>, so fields 8 ({@code relays}) and 9
+   * ({@code metadata}) are byte-identical to the cardano-node reply. When the raw bytes are absent
+   * (a snapshot reward-state row, or a test fixture), it falls back to re-encoding {@link
+   * PoolParameters#relays} (lossy: a dual-stack relay was split / a nil-port relay dropped) and a
+   * {@code null} metadata — the prior best-effort behaviour. The other seven fields (id, vrf,
+   * pledge, cost, margin, rewardAccount, owners) are always exact.
    */
   record StakePoolParam(byte[] poolId, byte[] vrfKeyHash, PoolParameters params, int networkId) {}
 
@@ -232,12 +281,14 @@ final class StakingQueryCodec {
   }
 
   /**
-   * Wrap a {@code GetPoolState}/{@code GetStakeSnapshots} inner result as a CBOR <b>bytestring</b>
-   * (cardano-ledger {@code mkSerialised}: a {@code GetCBOR}-wrapped query returns the inner
-   * result's CBOR as a single byte string, <em>not</em> tagged 24).
+   * Wrap a {@code GetPoolState}/{@code GetStakeSnapshots} inner result as a CBOR-in-CBOR value
+   * (cardano-ledger {@code mkSerialised} = {@code Serialised} = {@code #6.24(bstr .cbor inner)}: a
+   * CBOR {@code tag 24} over the byte string holding the inner result's CBOR). The {@code
+   * GetStakeSnapshots}/{@code GetPoolState} goldens both lead with {@code d818} (tag 24) — a bare
+   * untagged byte string is wrong.
    */
   static byte[] wrapCbor(byte[] innerCbor) {
-    return new CborWriter().writeBytes(innerCbor).toByteArray();
+    return new CborWriter().writeTag(24).writeBytes(innerCbor).toByteArray();
   }
 
   /**
@@ -287,7 +338,8 @@ final class StakingQueryCodec {
     writeUnitInterval(w, pp.margin());
     w.writeBytes(rewardAccountBytes(pp.rewardAccount(), p.networkId()));
     writeOwnerSet(w, pp.owners());
-    // relays (field 8): emit the verbatim CBOR captured at registration when available (byte-exact),
+    // relays (field 8): emit the verbatim CBOR captured at registration when available
+    // (byte-exact),
     // else re-encode the normalised model (lossy fallback for snapshot reward-state rows / tests).
     if (pp.rawRelays().isPresent()) {
       w.writeEncoded(pp.rawRelays().get());
@@ -322,18 +374,19 @@ final class StakingQueryCodec {
     return out;
   }
 
-  /** A {@code set<bytes28>} of owner key-hash credentials, in unsigned lexicographic order. */
+  /**
+   * A {@code set<bytes28>} of owner key-hash credentials, in unsigned lexicographic order. Emitted
+   * as a {@code 258}-tagged definite-length array — the {@code encodeSet} convention (the {@code
+   * pool_owners} field at byte ~143 of the {@code GetStakePoolParams} golden is {@code
+   * 258(array(N))}).
+   */
   private static void writeOwnerSet(CborWriter w, List<Credential> owners) {
     List<byte[]> hashes = new ArrayList<>(owners.size());
     for (Credential c : owners) {
       hashes.add(c.hash());
     }
     hashes.sort(UNSIGNED_BYTES);
-    writeSetHeader(w, hashes.size());
-    for (byte[] h : hashes) {
-      w.writeBytes(h);
-    }
-    finishVarLen(w, hashes.size());
+    writeSet258(w, hashes, CborWriter::writeBytes);
   }
 
   /**
@@ -393,34 +446,65 @@ final class StakingQueryCodec {
 
   /**
    * One {@code IndividualPoolStake} for the {@code GetStakeDistribution2} result: the pool id, its
-   * relative active stake as an exact {@code numerator/denominator}, its absolute total pool stake,
-   * and its 32-byte VRF key hash.
+   * absolute active stake (the {@code individualTotalPoolStake} field <em>and</em> the ratio
+   * numerator), and its 32-byte VRF key hash. The relative stake the reply carries is {@code
+   * activeStake / circulation}, reduced to lowest terms by {@link #encodePoolDistr} (the
+   * denominator — the network circulation — is shared by every pool, so it is passed once to the
+   * encoder).
    */
-  record IndividualPoolStake(
-      byte[] poolId, long stakeNumerator, long stakeDenominator, long totalPoolStake, byte[] vrf) {}
+  record IndividualPoolStake(byte[] poolId, long activeStake, byte[] vrf) {}
 
   /**
    * {@code GetStakeDistribution2} result = {@code PoolDistr = [ map<poolId,IndividualPoolStake>,
-   * totalActiveStake ]}, where {@code IndividualPoolStake = [ ratio(#6.30([num,den])),
-   * totalPoolStake, vrf(b32) ]}. Pool-id keys in unsigned lexicographic ({@code Ord}) order.
+   * pdTotalActiveStake ]} (cardano-ledger {@code PoolDistr}, current 2-field form), where {@code
+   * IndividualPoolStake = [ individualPoolStake(#6.30([num,den])), individualTotalPoolStake(coin),
+   * individualPoolStakeVrf(b32) ]} (current 3-field form). Pool-id keys in unsigned lexicographic
+   * ({@code Ord}) order.
+   *
+   * <p>This is cardano-ledger {@code poolsByTotalStakeFraction}: each pool's relative stake is
+   * {@code activeStake / circulation} (a Haskell {@code Rational}, hence reduced to lowest terms by
+   * the GCD), its {@code individualTotalPoolStake} is the same absolute {@code activeStake}, and
+   * the trailing {@code pdTotalActiveStake} is the sum of the pools' active stake. A pool with
+   * {@code activeStake == 0} emits {@code 0 % 1} (the Haskell {@code Rational} normal form),
+   * matching the stock node.
+   *
+   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
    */
-  static byte[] encodePoolDistr(List<IndividualPoolStake> pools, long totalActiveStake) {
+  static byte[] encodePoolDistr(List<IndividualPoolStake> pools, long circulation) {
     List<IndividualPoolStake> sorted = new ArrayList<>(pools);
     sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
+    long pdTotalActiveStake = 0;
     CborWriter w = new CborWriter().writeArrayHeader(2);
     writeMapHeader(w, sorted.size());
     for (IndividualPoolStake p : sorted) {
-      w.writeBytes(p.poolId()).writeArrayHeader(3); // IndividualPoolStake [ratio, totalStake, vrf]
-      // The relative stake is a #6.30 unit-interval rational num/den.
-      w.writeTag(30)
-          .writeArrayHeader(2)
-          .writeUInt(p.stakeNumerator())
-          .writeUInt(p.stakeDenominator());
-      w.writeUInt(p.totalPoolStake()).writeBytes(p.vrf());
+      pdTotalActiveStake += p.activeStake();
+      // relative stake = activeStake / circulation, reduced to lowest terms (Haskell Rational).
+      long num = p.activeStake();
+      long den = circulation;
+      if (num == 0) {
+        den = 1; // 0 % anything normalises to 0 % 1
+      } else {
+        long g = gcd(num, den);
+        num /= g;
+        den /= g;
+      }
+      w.writeBytes(p.poolId()).writeArrayHeader(3); // [ratio, totalStake, vrf]
+      w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den); // #6.30([num, den])
+      w.writeUInt(p.activeStake()).writeBytes(p.vrf());
     }
     finishVarLen(w, sorted.size());
-    w.writeUInt(totalActiveStake);
+    w.writeUInt(pdTotalActiveStake);
     return w.toByteArray();
+  }
+
+  /** Euclid's GCD of two non-negative longs (for reducing a Haskell {@code Rational}). */
+  private static long gcd(long a, long b) {
+    while (b != 0) {
+      long t = b;
+      b = a % b;
+      a = t;
+    }
+    return a;
   }
 
   // ---- I5: GetFilteredVoteDelegatees (tag 28) + GetProposals (tag 31)
@@ -474,21 +558,22 @@ final class StakingQueryCodec {
   }
 
   /**
-   * {@code GetProposals} result = {@code Seq (GovActionState era)}, encoded from the <b>verbatim</b>
-   * ordered {@code GovActionState} CBOR captured from the snapshot's proposals omap (see {@link
+   * {@code GetProposals} result = {@code Seq (GovActionState era)}, encoded from the
+   * <b>verbatim</b> ordered {@code GovActionState} CBOR captured from the snapshot's proposals omap
+   * (see {@link
    * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadProposalGovActionStatesRaw}).
-   * cardano-ledger serialises a {@code Seq} with the variable-length list convention (definite ≤ 23,
-   * indefinite otherwise) — the same as a set/map header here — and each element is re-emitted
-   * unchanged, so the reply is byte-identical to {@code proposalsActions} on the snapshot proposals.
-   * The given list must already be in proposal (insertion) order.
+   * cardano-ledger serialises a {@code Seq} with the variable-length list convention (definite ≤
+   * 23, indefinite otherwise) — the same as a set/map header here — and each element is re-emitted
+   * unchanged, so the reply is byte-identical to {@code proposalsActions} on the snapshot
+   * proposals. The given list must already be in proposal (insertion) order.
    */
   static byte[] encodeProposals(List<byte[]> govActionStatesRaw) {
     CborWriter w = new CborWriter();
-    writeSetHeader(w, govActionStatesRaw.size()); // Seq uses the same ≤23-definite / >23-indefinite
+    writeSeqHeader(w, govActionStatesRaw.size()); // Seq: ≤23 definite / >23 indefinite, no 258 tag
     for (byte[] gas : govActionStatesRaw) {
       w.writeEncoded(gas); // the GovActionState bytes verbatim (byte-exact)
     }
-    finishVarLen(w, govActionStatesRaw.size());
+    finishSeq(w, govActionStatesRaw.size());
     return w.toByteArray();
   }
 
@@ -497,11 +582,11 @@ final class StakingQueryCodec {
    * block after the snapshot</b> (the residual the snapshot-verbatim path cannot cover): the {@code
    * gasId}, the three role-split vote maps ({@code gasCommitteeVotes} by hot-CC credential, {@code
    * gasDRepVotes} by DRep credential, {@code gasStakePoolVotes} by bare pool key-hash), the
-   * <b>verbatim</b> {@code gasProposalProcedure} CBOR captured from the tabling tx body (byte-exact,
-   * including the anchor bean's typed model drops), and the two epoch fields the live fold now records
-   * — {@code gasProposedIn} = the epoch at tabling and {@code gasExpiresAfter} = {@code gasProposedIn
-   * + govActionLifetime} (cardano-ledger {@code Gov.addAction}: {@code gasExpiresAfter = epoch +
-   * gaExpiry}).
+   * <b>verbatim</b> {@code gasProposalProcedure} CBOR captured from the tabling tx body
+   * (byte-exact, including the anchor bean's typed model drops), and the two epoch fields the live
+   * fold now records — {@code gasProposedIn} = the epoch at tabling and {@code gasExpiresAfter} =
+   * {@code gasProposedIn + govActionLifetime} (cardano-ledger {@code Gov.addAction}: {@code
+   * gasExpiresAfter = epoch + gaExpiry}).
    */
   record GovActionStateView(
       com.zw3rk.bean.ledger.conway.Governance.GovActionId gasId,
@@ -513,14 +598,15 @@ final class StakingQueryCodec {
       long expiresAfter) {}
 
   /**
-   * Encode one {@code GovActionState} from its reconstructed fields, byte-identical to cardano-ledger
-   * {@code EncCBOR (GovActionState)} (released 7-field form — {@code [gasId, gasCommitteeVotes,
-   * gasDRepVotes, gasStakePoolVotes, gasProposalProcedure, gasProposedIn, gasExpiresAfter]}). The
-   * vote maps use the {@code encodeMap} convention (definite ≤ 23 / indefinite otherwise) with keys
-   * in {@code Map (Ord)} order: committee/DRep credentials in credential {@code Ord} (script before
-   * key, then hash bytes) and pool votes by unsigned key-hash. The {@code gasProposalProcedure} is
-   * re-emitted verbatim, and the two epochs are plain uints. Used for proposals tabled AFTER the
-   * snapshot, which the snapshot-verbatim path ({@link #encodeProposals}) cannot serve.
+   * Encode one {@code GovActionState} from its reconstructed fields, byte-identical to
+   * cardano-ledger {@code EncCBOR (GovActionState)} (released 7-field form — {@code [gasId,
+   * gasCommitteeVotes, gasDRepVotes, gasStakePoolVotes, gasProposalProcedure, gasProposedIn,
+   * gasExpiresAfter]}). The vote maps use the {@code encodeMap} convention (definite ≤ 23 /
+   * indefinite otherwise) with keys in {@code Map (Ord)} order: committee/DRep credentials in
+   * credential {@code Ord} (script before key, then hash bytes) and pool votes by unsigned
+   * key-hash. The {@code gasProposalProcedure} is re-emitted verbatim, and the two epochs are plain
+   * uints. Used for proposals tabled AFTER the snapshot, which the snapshot-verbatim path ({@link
+   * #encodeProposals}) cannot serve.
    */
   static byte[] encodeGovActionState(GovActionStateView gas) {
     CborWriter w = new CborWriter().writeArrayHeader(7);
@@ -538,7 +624,10 @@ final class StakingQueryCodec {
     return w.toByteArray();
   }
 
-  /** A {@code Map (Credential _) Vote} in credential {@code Ord} order, {@code encodeMap} convention. */
+  /**
+   * A {@code Map (Credential _) Vote} in credential {@code Ord} order, {@code encodeMap}
+   * convention.
+   */
   private static void writeVoteCredentialMap(
       CborWriter w, Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> votes) {
     List<Map.Entry<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote>> entries =
@@ -612,12 +701,36 @@ final class StakingQueryCodec {
     void write(CborWriter w, V value);
   }
 
-  /** Set header: definite array if ≤ 23, else indefinite — matching {@code Encoder.encodeSet}. */
-  private static void writeSetHeader(CborWriter w, int size) {
+  /**
+   * Append a cardano-ledger {@code Set} ({@code encodeSet}): the {@code 258} set tag then a
+   * <em>definite</em>-length array of the (already-sorted) elements — always, regardless of size.
+   * The {@code 0xd9 0x0102} tag prefixes the array and the length is exact (never indefinite).
+   */
+  private static <T> void writeSet258(
+      CborWriter w, List<T> sortedElements, ValueWriter<T> writeOne) {
+    w.writeTag(SET_TAG).writeArrayHeader(sortedElements.size());
+    for (T e : sortedElements) {
+      writeOne.write(w, e);
+    }
+  }
+
+  /**
+   * Seq/list header: definite array if ≤ 23, else indefinite — matching {@code Encoder.encodeSeq}
+   * (the {@code GetProposals} {@code Seq (GovActionState)} convention). Pair with {@link
+   * #finishSeq}.
+   */
+  private static void writeSeqHeader(CborWriter w, int size) {
     if (size <= LENGTH_THRESHOLD) {
       w.writeArrayHeader(size);
     } else {
       w.beginIndefiniteArray(); // 0x9f …
+    }
+  }
+
+  /** Close an indefinite-length Seq with a break byte; a no-op for the definite form. */
+  private static void finishSeq(CborWriter w, int size) {
+    if (size > LENGTH_THRESHOLD) {
+      w.writeBreak();
     }
   }
 
@@ -630,7 +743,7 @@ final class StakingQueryCodec {
     }
   }
 
-  /** Close an indefinite-length array/map with a break byte; a no-op for the definite form. */
+  /** Close an indefinite-length map with a break byte; a no-op for the definite form. */
   private static void finishVarLen(CborWriter w, int size) {
     if (size > LENGTH_THRESHOLD) {
       w.writeBreak();

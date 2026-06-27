@@ -43,9 +43,11 @@ import org.junit.jupiter.api.Test;
  * Pins {@link StakingQueryCodec}'s byte-exact encoders/decoders for the staking LSQ results: the
  * pool-key-hash set ({@code GetStakePools}), the delegations+rewards tuple ({@code
  * GetFilteredDelegationsAndRewardAccounts}) and the deposits map ({@code GetStakeDelegDeposits}).
- * The wire shapes mirror cardano-ledger's modern (serialisation version ≥ 2) {@code
- * encodeSet}/{@code encodeMap}: no {@code 258} tag, definite ≤ 23 / indefinite otherwise, keys in
- * Haskell {@code Ord} order.
+ * The wire shapes mirror cardano-ledger's container encoders, confirmed against the stock-node
+ * 11.0.1 goldens (#98 I6): {@code encodeSet} = a {@code 258} set tag then a
+ * <em>definite</em>-length array (always); {@code encodeMap}/{@code encodeSeq} = definite ≤ 23 /
+ * indefinite otherwise with no tag; GetCBOR results wrapped in CBOR {@code tag 24}; keys in Haskell
+ * {@code Ord} order.
  */
 final class StakingQueryCodecTest {
 
@@ -75,34 +77,43 @@ final class StakingQueryCodecTest {
   }
 
   @Test
-  void poolSetEmptyIsEmptyArray() {
-    assertArrayEquals(hex("80"), StakingQueryCodec.encodePoolKeyHashSet(new LinkedHashSet<>()));
+  void poolSetEmptyIsTaggedEmptyArray() {
+    // encodeSet: the 258 tag (d90102) then a definite-length array — even when empty.
+    assertArrayEquals(
+        hex("d90102 80"), StakingQueryCodec.encodePoolKeyHashSet(new LinkedHashSet<>()));
   }
 
   @Test
-  void poolSetIsSortedDefiniteArrayUnder24() {
+  void poolSetIsTagged258DefiniteArray() {
     // Two 28-byte hashes, supplied out of order; the encoder sorts them lexicographically and emits
-    // a definite-length array (size 2) with NO 258 set tag.
+    // the 258 set tag then a DEFINITE-length array (size 2).
     Set<byte[]> pools = new LinkedHashSet<>();
     pools.add(h28(0x02));
     pools.add(h28(0x01));
     byte[] out = StakingQueryCodec.encodePoolKeyHashSet(pools);
-    // 82 (array,2) | 581c <28×01> | 581c <28×02>
+    // d90102 (tag 258) | 82 (array,2) | 581c <28×01> | 581c <28×02>
     String b1 = "581c" + "01".repeat(28);
     String b2 = "581c" + "02".repeat(28);
-    assertArrayEquals(hex("82" + b1 + b2), out);
+    assertArrayEquals(hex("d90102 82" + b1 + b2), out);
   }
 
   @Test
-  void poolSetOver23IsIndefiniteArray() {
-    // 24 distinct hashes ⇒ indefinite-length array (0x9f … 0xff), matching encodeSet's > 23 branch.
+  void poolSetOver23IsStillTagged258AndDefinite() {
+    // 24 distinct hashes ⇒ still 258(definite-array(24)) — encodeSet emits a definite header always
+    // (the 703-pool GetStakePools golden is 258(array(703)), NOT an indefinite array).
     Set<byte[]> pools = new LinkedHashSet<>();
     for (int i = 0; i < 24; i++) {
       pools.add(h28(i));
     }
     byte[] out = StakingQueryCodec.encodePoolKeyHashSet(pools);
-    assertEquals((byte) 0x9f, out[0], "indefinite array header");
-    assertEquals((byte) 0xff, out[out.length - 1], "break terminator");
+    // d9 0102 (tag 258) then 98 18 (definite array of 24).
+    assertArrayEquals(hex("d90102 9818"), hex("d90102 9818"));
+    assertEquals((byte) 0xd9, out[0], "258 set tag");
+    assertEquals((byte) 0x01, out[1]);
+    assertEquals((byte) 0x02, out[2]);
+    assertEquals((byte) 0x98, out[3], "definite array header (1-byte length)");
+    assertEquals((byte) 24, out[4], "length 24");
+    assertEquals((byte) 0x58, out[5], "first element is a 28-byte bstr (581c)");
   }
 
   @Test
@@ -219,7 +230,7 @@ final class StakingQueryCodecTest {
     String cost = "190154"; // 340
     String margin = "d81e82" + "01" + "1832"; // #6.30([1, 50])
     String reward = "581d" + "e0" + "55".repeat(28); // header 0xE0 (key, testnet) + 28-byte hash
-    String owners = "81" + "581c" + "aa".repeat(28); // set<b28> size 1
+    String owners = "d90102 81" + "581c" + "aa".repeat(28); // 258(set<b28> size 1)
     String relays = "80"; // []
     String metadata = "f6"; // null
     assertArrayEquals(
@@ -229,7 +240,8 @@ final class StakingQueryCodecTest {
 
   @Test
   void stakePoolParamsReEmitsVerbatimRelaysAndMetadata() {
-    // When the PoolParameters carry the raw relays + metadata sub-CBOR captured at registration, the
+    // When the PoolParameters carry the raw relays + metadata sub-CBOR captured at registration,
+    // the
     // 9-element StakePoolParams must re-emit those bytes verbatim (byte-exact vs cardano-node) —
     // NOT a re-encoding of the normalised relay model, and NOT a null metadata.
     byte[] rawRelays = hex("81 84 00 190bb9 4401020304 f6"); // [ [0, 3001, h'01020304', nil] ]
@@ -241,11 +253,11 @@ final class StakingQueryCodecTest {
                 new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
                 Credential.keyHash(h28(0x55)),
                 List.of(Credential.keyHash(h28(0xaa))),
-                // The normalised relay model deliberately DIFFERS from rawRelays (empty here) so the
+                // The normalised relay model deliberately DIFFERS from rawRelays (empty here) so
+                // the
                 // test proves the verbatim bytes win, not the re-encode path.
                 List.of())
-            .withRawWire(
-                java.util.Optional.of(rawRelays), java.util.Optional.of(rawMeta));
+            .withRawWire(java.util.Optional.of(rawRelays), java.util.Optional.of(rawMeta));
     var spp = new StakingQueryCodec.StakePoolParam(h28(0x07), h32(0x99), pp, 0);
     CborWriter w = new CborWriter();
     StakingQueryCodec.writeStakePool(w, spp);
@@ -257,7 +269,7 @@ final class StakingQueryCodecTest {
     String cost = "190154";
     String margin = "d81e82" + "01" + "1832";
     String reward = "581d" + "e0" + "55".repeat(28);
-    String owners = "81" + "581c" + "aa".repeat(28);
+    String owners = "d90102 81" + "581c" + "aa".repeat(28); // 258(set) of 1 owner
     String relays = "81 84 00 190bb9 4401020304 f6"; // verbatim raw relays
     String metadata = "82 69 68747470733a2f2f78 5820" + "77".repeat(32); // verbatim raw metadata
     assertArrayEquals(
@@ -343,12 +355,16 @@ final class StakingQueryCodecTest {
   }
 
   @Test
-  void wrapCborProducesABytestring() {
-    // mkSerialised: the inner CBOR is wrapped as a single byte string (NOT tag 24).
+  void wrapCborProducesTag24OverABytestring() {
+    // mkSerialised = Serialised = #6.24(bstr .cbor inner): a CBOR tag 24 over the byte string.
     byte[] inner = hex("83 01 02 03");
     byte[] wrapped = StakingQueryCodec.wrapCbor(inner);
+    // d818 (tag 24) then the byte string.
+    assertEquals((byte) 0xd8, wrapped[0], "tag 24 high byte");
+    assertEquals((byte) 0x18, wrapped[1], "tag 24 low byte");
     CborReader r = new CborReader(MemorySegment.ofArray(wrapped));
-    assertEquals(2, r.peekMajorType(), "outer is a byte string");
+    assertEquals(24, r.readTag(), "outer is CBOR tag 24");
+    assertEquals(2, r.peekMajorType(), "then a byte string");
     assertArrayEquals(inner, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
   }
 
@@ -393,21 +409,39 @@ final class StakingQueryCodecTest {
 
   @Test
   void poolDistrIsMapAndTotalActiveStake() {
-    // One pool 0x07: relative stake 1/4, total pool stake 250, vrf 0x99; total active stake 1000.
-    var ips = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 1, 4, 250, h32(0x99));
+    // One pool 0x07 with active stake 250, vrf 0x99; circulation 1000. The relative stake is the
+    // Haskell Rational 250/1000 reduced to lowest terms = 1/4. The trailing pdTotalActiveStake is
+    // the
+    // sum of the pools' active stake (250 here). totalPoolStake field == the (unreduced) active
+    // stake.
+    var ips = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 250, h32(0x99));
     byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000);
     String pool = "581c" + "07".repeat(28);
-    String ratio = "d81e82 01 04"; // #6.30([1, 4])
-    String total = "18fa"; // 250
+    String ratio = "d81e82 01 04"; // #6.30([1, 4]) — 250/1000 reduced
+    String total = "18fa"; // 250 (individualTotalPoolStake)
     String vrf = "5820" + "99".repeat(32);
-    String activeTotal = "1903e8"; // 1000
-    // [ { pool: [ratio, 250, vrf] }, 1000 ]
+    String activeTotal = "18fa"; // pdTotalActiveStake = 250
+    // [ { pool: [ratio, 250, vrf] }, 250 ]
+    assertArrayEquals(hex("82 a1" + pool + "83" + ratio + total + vrf + activeTotal), out);
+  }
+
+  @Test
+  void poolDistrZeroStakePoolEmitsZeroOverOne() {
+    // A registered pool with zero active stake → the Haskell Rational normal form 0 % 1, totalStake
+    // 0, and it does not add to pdTotalActiveStake (still 0).
+    var ips = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 0, h32(0x99));
+    byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000);
+    String pool = "581c" + "07".repeat(28);
+    String ratio = "d81e82 00 01"; // #6.30([0, 1])
+    String total = "00"; // 0
+    String vrf = "5820" + "99".repeat(32);
+    String activeTotal = "00"; // pdTotalActiveStake = 0
     assertArrayEquals(hex("82 a1" + pool + "83" + ratio + total + vrf + activeTotal), out);
   }
 
   @Test
   void poolDistrEmptyIsEmptyMapZeroTotal() {
-    assertArrayEquals(hex("82 a0 00"), StakingQueryCodec.encodePoolDistr(List.of(), 0));
+    assertArrayEquals(hex("82 a0 00"), StakingQueryCodec.encodePoolDistr(List.of(), 1000));
   }
 
   // ---- I3/I4 query-argument decoders ------------------------------------------------------------
@@ -435,10 +469,35 @@ final class StakingQueryCodecTest {
   }
 
   @Test
-  void maybePoolIdSetJustReturnsTheSet() {
+  void maybePoolIdSetBareSetIsTolerated() {
+    // A bare 1-element pool-set [bytes28] (a cli sending a plain set, not the list-encoded Maybe)
+    // is
+    // tolerated — the outer array is the set itself.
     byte[] arg = new CborWriter().writeArrayHeader(1).writeBytes(h28(0x07)).toByteArray();
     Set<String> ids = StakingQueryCodec.decodeMaybePoolIdSet(arg);
     assertEquals(Set.of("07".repeat(28)), ids);
+  }
+
+  @Test
+  void maybePoolIdSetListEncodedJustReturnsTheSet() {
+    // The canonical node form: a list-encoded Maybe `Just s` = [s], where s is a 258-tagged set.
+    //   81 (Just) | d90102 (258) | 81 (array 1) | 581c <28×07>
+    byte[] arg =
+        new CborWriter()
+            .writeArrayHeader(1) // Just
+            .writeTag(258)
+            .writeArrayHeader(1) // the inner set
+            .writeBytes(h28(0x07))
+            .toByteArray();
+    Set<String> ids = StakingQueryCodec.decodeMaybePoolIdSet(arg);
+    assertEquals(Set.of("07".repeat(28)), ids);
+  }
+
+  @Test
+  void maybePoolIdSetListEncodedNothingIsAll() {
+    // list-encoded Maybe Nothing = [] (0x80) → null = "all pools".
+    byte[] arg = new CborWriter().writeArrayHeader(0).toByteArray();
+    assertNull(StakingQueryCodec.decodeMaybePoolIdSet(arg));
   }
 
   // ---- I5: GetFilteredVoteDelegatees (tag 28) + GetProposals (tag 31)
@@ -513,7 +572,8 @@ final class StakingQueryCodecTest {
 
   @Test
   void proposalsSeqEmitsVerbatimGovActionStatesInOrder() {
-    // GetProposals = Seq (GovActionState), each element re-emitted verbatim. Two stub GovActionStates
+    // GetProposals = Seq (GovActionState), each element re-emitted verbatim. Two stub
+    // GovActionStates
     // → a definite 2-array (≤ 23) of their exact bytes, in the given (proposal) order.
     byte[] gasA = hex("87 01 02 03 04 05 06 07");
     byte[] gasB = hex("87 11 12 13 14 15 16 17");
@@ -526,7 +586,8 @@ final class StakingQueryCodecTest {
     // Build a GovActionState the way cardano-ledger does (EncCBOR GovActionState, released 7-field
     // form): [gasId, ccVotes, drepVotes, poolVotes, procedure(verbatim), proposedIn, expiresAfter].
     byte[] txId = h28(0xaa);
-    byte[] procedure = hex("84 1a 00 0f 42 40 41 00 81 06 f6"); // a verbatim proposal_procedure stub
+    byte[] procedure =
+        hex("84 1a 00 0f 42 40 41 00 81 06 f6"); // a verbatim proposal_procedure stub
     // One CC-hot key vote (Yes), no DRep votes, one pool vote (No).
     byte[] ccHotKey = h28(0xc1);
     byte[] poolKey = h28(0xd2);
@@ -604,7 +665,8 @@ final class StakingQueryCodecTest {
 
   @Test
   void proposalsSeqOver23IsIndefinite() {
-    // > 23 elements ⇒ indefinite-length Seq (0x9f … 0xff), matching encodeSeq's variable-length form.
+    // > 23 elements ⇒ indefinite-length Seq (0x9f … 0xff), matching encodeSeq's variable-length
+    // form.
     java.util.List<byte[]> many = new java.util.ArrayList<>();
     for (int i = 0; i < 24; i++) {
       many.add(hex("81 00")); // a trivial 1-element array element

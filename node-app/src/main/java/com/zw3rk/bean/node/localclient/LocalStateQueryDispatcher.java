@@ -186,11 +186,14 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * {@code GetStakePools} result = {@code set<bytes28>} (registered pool key hashes). A node that
-   * does not track the pool state (unsynced, or no ledger) answers an <b>empty set</b> — correct
-   * for a node with no registered pools yet.
+   * does not track the pool state (unsynced, or no ledger) answers an <b>empty set</b> — the {@code
+   * encodeSet} form {@code 258([])} ({@code d90102 80}), byte-identical to a synced node with no
+   * registered pools, not a bare empty array.
    */
   private static byte[] stakePoolsOrEmpty(byte[] pools) {
-    return pools != null ? pools : new CborWriter().writeArrayHeader(0).toByteArray();
+    return pools != null
+        ? pools
+        : StakingQueryCodec.encodePoolKeyHashSet(new java.util.LinkedHashSet<>());
   }
 
   /**
