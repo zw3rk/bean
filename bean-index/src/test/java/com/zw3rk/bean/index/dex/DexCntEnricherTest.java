@@ -330,4 +330,27 @@ final class DexCntEnricherTest {
     assertTrue(poolRow.contains("\"reserve_a\":" + c.after().expectedReserveA()), poolRow);
     assertTrue(poolRow.contains("\"reserve_b\":" + c.after().expectedReserveB()), poolRow);
   }
+
+  @Test
+  void wingRidersWithdrawLiquidityExportsPoolRowsButNoSwapRows() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtWithdrawLiquidity();
+    DexCntEnricher enricher = new DexCntEnricher(DexRegistry.mainnet());
+
+    DexCntEnricher.BlockDexRows seedRows = enricher.enrich(c.beforeBlock());
+    assertEquals(1, seedRows.pools().size());
+    assertTrue(seedRows.swaps().isEmpty());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.afterBlock());
+
+    assertEquals(1, rows.pools().size());
+    PoolState pool = rows.pools().getFirst();
+    assertEquals(c.after().expectedReserveA(), pool.reserveA());
+    assertEquals(c.after().expectedReserveB(), pool.reserveB());
+    assertTrue(rows.swaps().isEmpty(), "same-sign withdraw delta must not export a swap row");
+
+    String poolRow = DexCntEnricher.poolStateRow("mainnet", pool);
+    assertTrue(poolRow.contains("\"dex\":\"WINGRIDERS_V2\""), poolRow);
+    assertTrue(poolRow.contains("\"reserve_a\":" + c.after().expectedReserveA()), poolRow);
+    assertTrue(poolRow.contains("\"reserve_b\":" + c.after().expectedReserveB()), poolRow);
+  }
 }

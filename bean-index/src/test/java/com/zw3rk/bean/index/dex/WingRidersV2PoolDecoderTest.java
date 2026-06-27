@@ -49,6 +49,10 @@ final class WingRidersV2PoolDecoderTest {
       loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-61d6.properties");
   private static final ScoopFixture ADD_LIQUIDITY_SCOOP =
       loadScoop("/dex/wingriders-v2/scoops/add-liquidity-ada-wrt-61d6.properties");
+  private static final PoolFixture AFTER_WITHDRAW_LIQUIDITY =
+      loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-1e39.properties");
+  private static final ScoopFixture WITHDRAW_LIQUIDITY_SCOOP =
+      loadScoop("/dex/wingriders-v2/scoops/withdraw-liquidity-ada-wrt-1e39.properties");
   private static final PoolFixture BEFORE =
       loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
   private static final PoolFixture AFTER =
@@ -115,6 +119,26 @@ final class WingRidersV2PoolDecoderTest {
         ADD_LIQUIDITY_SCOOP.expectedDeltaReserveA(), after.reserveA().subtract(before.reserveA()));
     assertEquals(
         ADD_LIQUIDITY_SCOOP.expectedDeltaReserveB(), after.reserveB().subtract(before.reserveB()));
+  }
+
+  @Test
+  void liveWithdrawLiquidityPoolFixturesDecodeSameSignReserveDelta() {
+    PoolState before = decode(AFTER_ADD_LIQUIDITY);
+    PoolState after = decode(AFTER_WITHDRAW_LIQUIDITY);
+
+    assertEquals(before.poolId(), after.poolId());
+    assertTrue(
+        WITHDRAW_LIQUIDITY_SCOOP.expectedDeltaReserveA().signum() < 0,
+        "withdraw-liquidity decreases the ADA reserve");
+    assertTrue(
+        WITHDRAW_LIQUIDITY_SCOOP.expectedDeltaReserveB().signum() < 0,
+        "withdraw-liquidity decreases the WRT reserve");
+    assertEquals(
+        WITHDRAW_LIQUIDITY_SCOOP.expectedDeltaReserveA(),
+        after.reserveA().subtract(before.reserveA()));
+    assertEquals(
+        WITHDRAW_LIQUIDITY_SCOOP.expectedDeltaReserveB(),
+        after.reserveB().subtract(before.reserveB()));
   }
 
   @Test

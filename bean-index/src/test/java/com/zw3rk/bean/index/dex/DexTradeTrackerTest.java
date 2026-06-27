@@ -304,4 +304,20 @@ final class DexTradeTrackerTest {
         "fixture must be a same-sign add-liquidity reserve movement");
     assertTrue(tracker.pairs().isEmpty(), "add-liquidity must not create a swap trade");
   }
+
+  @Test
+  void wingRidersWithdrawLiquiditySameSignReserveDeltaDoesNotRecordTrade() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtWithdrawLiquidity();
+    DexTradeTracker tracker =
+        new DexTradeTracker(DexRegistry.mainnet(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    tracker.apply(c.beforeBlock());
+    tracker.apply(c.afterBlock());
+
+    assertTrue(
+        c.scoop().expectedDeltaReserveA().signum() < 0
+            && c.scoop().expectedDeltaReserveB().signum() < 0,
+        "fixture must be a same-sign withdraw-liquidity reserve movement");
+    assertTrue(tracker.pairs().isEmpty(), "withdraw-liquidity must not create a swap trade");
+  }
 }

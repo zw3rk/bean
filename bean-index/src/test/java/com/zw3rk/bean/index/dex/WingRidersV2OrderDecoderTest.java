@@ -47,6 +47,8 @@ final class WingRidersV2OrderDecoderTest {
       loadRequest("/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties");
   private static final RawRequestFixture ADD_LIQUIDITY =
       loadRawRequest("/dex/wingriders-v2/requests/add-liquidity-ada-wrt-c175.properties");
+  private static final RawRequestFixture WITHDRAW_LIQUIDITY =
+      loadRawRequest("/dex/wingriders-v2/requests/withdraw-liquidity-ada-wrt-260b.properties");
 
   @Test
   void decodesRealWrtToAdaSwapRequestIntent() {
@@ -188,6 +190,34 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   @Test
+  void realWithdrawLiquidityRequestDoesNotDecodeAsSwapIntent() {
+    assertTrue(
+        DEF.decodeOrderIntent(
+                WITHDRAW_LIQUIDITY.value(),
+                WITHDRAW_LIQUIDITY.coin(),
+                WITHDRAW_LIQUIDITY.inlineDatum())
+            .isEmpty(),
+        "withdraw-liquidity requests are not pending swaps");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x65,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    WITHDRAW_LIQUIDITY.coin(),
+                    WITHDRAW_LIQUIDITY.value(),
+                    new Transaction.Output.OutputDatum(null, WITHDRAW_LIQUIDITY.inlineDatum()))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-withdraw");
+
+    assertEquals(1, orders.size(), "known request address is still detected");
+    assertTrue(orders.getFirst().intent().isEmpty(), "non-swap request has no swap intent");
+    assertArrayEquals(WITHDRAW_LIQUIDITY.inlineDatum(), orders.getFirst().datum().orElseThrow());
+  }
+
+  @Test
   void unsupportedActionsMalformedDatumAndWrongCredentialFailClosed() {
     assertTrue(DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), new byte[] {0x01}).isEmpty());
     assertTrue(
@@ -236,8 +266,8 @@ final class WingRidersV2OrderDecoderTest {
     return new RawRequestFixture(
         longValue(p, "coin"),
         hex(p, "inline_datum"),
-        assetRef(p, "asset_b"),
-        optionalBigInt(p, "asset_b_quantity"));
+        assetRef(p, "asset_b").or(() -> assetRef(p, "lp_token")),
+        optionalBigInt(p, "asset_b_quantity").or(() -> optionalBigInt(p, "lp_token_quantity")));
   }
 
   private static byte[] requestDatum(

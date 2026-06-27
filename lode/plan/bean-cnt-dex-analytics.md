@@ -836,9 +836,9 @@ linked implementation, production load, public API evidence, and UI evidence are
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
 - [x] Capture initial WingRiders fixture seeds: live constant-product and stableswap pool/request datum
   bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
-- [ ] Capture remaining WingRiders golden vectors: withdraw-liquidity, treasury/reward extraction,
-  other non-swap pool spends, pending request/order variants, negative fixtures, and an external
-  adapter/app/API comparison row.
+- [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, other non-swap pool
+  spends, pending request/order variants, negative fixtures, and an external adapter/app/API
+  comparison row.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -846,6 +846,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   consumed request, same-sign treasury-adjusted reserve deltas, LP payout evidence, real non-swap
   request fail-closed behavior, and tracker/enricher regression coverage proving no swap row is
   emitted.
+- [x] Capture and test a WingRiders withdraw-liquidity non-swap fixture, including old/new pool refs,
+  consumed request, same-sign negative treasury-adjusted reserve deltas, returned ADA/WRT payout
+  evidence, real non-swap request fail-closed behavior, and tracker/enricher regression coverage
+  proving no swap row is emitted.
 - [x] Implement, test, and register the initial WingRiders V2 constant-product decoder locally:
   pool identification uses the constant-product validity token plus LP token, pool/order datum parsing
   follows the compact serializer V1 shape found in live fixtures, pool reserves subtract same-side
@@ -920,6 +924,27 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 WingRiders withdraw-liquidity non-swap fixture:
+  `bean-index/src/test/resources/dex/wingriders-v2/` now pins withdraw-liquidity tx
+  `1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d`, old pool
+  `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71#0`, new pool
+  `1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d#0`, and consumed
+  LP-token request `260b6a88ed647e8303739845381f659752e63967f02ac25e69dcea743084b890#0`.
+  The fixture records same-sign reserve deltas `-2255720513` lovelace / `-64028322501` WRT, request
+  LP quantity `11116688682`, minimum receive `2210606103` lovelace / `62747756051` WRT, and observed
+  payout `2257720513` lovelace / `64028322501` WRT. `WingRidersV2OrderDecoderTest` proves the real
+  withdraw-liquidity request is not a swap intent while still being detected as a known request
+  address; `WingRidersV2PoolDecoderTest`, `WingRidersV2FixtureSeedTest`, `DexTradeTrackerTest`, and
+  `DexCntEnricherTest` prove the pool rows decode and same-sign negative deltas do not create swap
+  rows. Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2FixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --rerun-tasks`; cross-checks:
+  `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*' --tests
+  com.zw3rk.bean.index.CntDexExportMainTest`, `nix develop -c make docs-check`, and
+  `git diff --check`.
 - [x] 2026-06-28 WingRiders add-liquidity non-swap fixture:
   `bean-index/src/test/resources/dex/wingriders-v2/` now pins add-liquidity tx
   `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71`, old pool

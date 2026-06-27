@@ -206,6 +206,26 @@ are pinned in `bean-index/src/test/resources/dex/wingriders-v2/scoops/ada-wrt-9a
 verified by `WingRidersV2FixtureSeedTest`, `WingRidersV2OrderDecoderTest`,
 `WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest`.
 
+A withdraw-liquidity non-swap update was captured from tx
+`1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d` in block `11404620`
+(`c2127ce43f9febad0b60a6999a099e2aa75035271a8ceeef08194518ff11dddc`), slot `146380438`, tx
+index `6`.
+
+| item | ref | lovelace | WRT quantity | datum hash |
+| --- | --- | ---: | ---: | --- |
+| Old pool input | `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71#0` | 67,118,645,892 | 1,905,153,019,565 | `ce4051de22d570319bdb8ae7acf261f70533de699bf20fb061e8823114d229d2` |
+| New pool output | `1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d#0` | 64,862,925,379 | 1,841,124,697,064 | `b67ce8571d76714127cd4b6bd5ac16d6260ed9435e0af77f2f34896fbac9de15` |
+| Consumed request | `260b6a88ed647e8303739845381f659752e63967f02ac25e69dcea743084b890#0` | 4,000,000 | 11,116,688,682 LP | `bfc779593ebc86242cc9dd9bd50d0b46cf17663e124d5582bc7ea25c6405c41c` |
+| Returned payout | `1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d#1` | 2,257,720,513 | 64,028,322,501 | `3f51d671e681f93926d414b064b1b9341e352a0e96bb85f740921798b732608b` |
+
+The withdraw-liquidity request datum uses non-swap action constructor `2` with minimum receive
+`2,210,606,103` lovelace and `62,747,756,051` WRT. Pool treasury values are unchanged across the
+update (`treasuryA=12,151,230`, `treasuryB=429,375,599`), so the gross and treasury-adjusted reserve
+deltas are the same: `-2,255,720,513` lovelace and `-64,028,322,501` WRT. These values are pinned in
+`bean-index/src/test/resources/dex/wingriders-v2/scoops/withdraw-liquidity-ada-wrt-1e39.properties`
+and verified by `WingRidersV2FixtureSeedTest`, `WingRidersV2OrderDecoderTest`,
+`WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest`.
+
 An add-liquidity non-swap update was captured from tx
 `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71` in block `11399305`
 (`b0af9113c9294dc0e2ba9ccdd03b810ac8fc6f6dd81159c16cf7c0e0a2f64eda`), slot `146272786`, tx
@@ -241,8 +261,7 @@ fixtures:
 
 Remaining work:
 
-- capture more old/new pool pairs for withdraw-liquidity, treasury/reward, and other non-swap
-  spends;
+- capture more old/new pool pairs for treasury/reward and other non-swap spends;
 - add wrong-policy, malformed/no-inline-datum, extra-value, unsupported-stableswap, and treasury
   subtraction negative fixtures;
 - obtain an external adapter/app/API comparison row for reserves, price, and trade reconstruction.

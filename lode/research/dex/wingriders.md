@@ -105,10 +105,13 @@ Captured fixture seeds:
 - One constant-product ADA/WRT add-liquidity pool update is pinned from tx
   `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71`; it proves same-sign reserve
   deltas and the real add-liquidity request action remain non-swap rows.
+- One constant-product ADA/WRT withdraw-liquidity pool update is pinned from tx
+  `1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d`; it proves same-sign negative
+  reserve deltas and the real LP-token request action remain non-swap rows.
 
 Still to capture before production backfill/public coverage:
 
-- More old/new pool pairs and request spends for withdraw-liquidity and treasury paths.
+- More old/new pool pairs and request spends for treasury paths.
 - Additional non-swap pool spends and pending request/order variants.
 - Negative fixtures for wrong policy, malformed/no inline datum, extra value assets, unsupported
   stableswap, and reserve/treasury accounting failures.

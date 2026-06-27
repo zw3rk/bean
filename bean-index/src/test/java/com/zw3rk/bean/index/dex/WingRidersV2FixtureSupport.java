@@ -64,6 +64,16 @@ final class WingRidersV2FixtureSupport {
     return new Case(before, after, scoop);
   }
 
+  static Case adaWrtWithdrawLiquidity() {
+    PoolFixture before =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-61d6.properties");
+    PoolFixture after =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-1e39.properties");
+    ScoopFixture scoop =
+        loadScoop("/dex/wingriders-v2/scoops/withdraw-liquidity-ada-wrt-1e39.properties");
+    return new Case(before, after, scoop);
+  }
+
   private static PoolFixture loadPool(String resource) {
     Properties p = loadProperties(resource);
     Optional<AssetId> assetB = assetRef(p, "asset_b");
