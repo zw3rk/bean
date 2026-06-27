@@ -27,6 +27,9 @@ production `dex_swap` data.
 - If running from Box B, the source export contains the `CLICKHOUSE_HTTP_URL` helper that splits
   multi-statement SQL into one HTTP request per statement. Box B reaches ClickHouse at
   `http://10.0.40.1:8123/`; do not rely on `clickhouse-client` or HTTP `multiquery=1`.
+- The source export writes `sundae-v3-fast-backfill.properties` beside the raw JSONL files. The helper
+  fails closed without that summary, so a promoted artifact always preserves the fast-path phase
+  counters.
 - The public Worker/static bundle can serve `/v1/dex/trades` order-detail fields.
 
 ## 1. Archive The Pool-Audit Gate
@@ -173,7 +176,22 @@ The helper runs `cntDexExport` with:
 
 It then validates the JSONL artifact with `jq`. Review
 `sundae-v3-backfill.properties`; it must record non-zero `filtered_swap_rows`, zero non-Sundae rows,
-the expected `network`, and non-empty `order_ref` values.
+the expected `network`, non-empty `order_ref` values, and copied fast-path counters:
+
+- `fast_pool_candidates`
+- `fast_pool_rows`
+- `fast_pool_spending_txs`
+- `fast_order_candidates`
+- `fast_swap_order_rows`
+- `fast_spent_order_rows`
+- `fast_candidate_txs`
+- `fast_candidate_blocks`
+- `fast_decoded_blocks`
+- `fast_swap_rows`
+
+The helper cross-checks `fast_pool_rows == filtered_pool_rows` and
+`fast_swap_rows == filtered_swap_rows`; do not promote a raw export that lacks the summary file or has
+counter mismatches.
 
 ## 3. Promote Through Staging Tables
 
@@ -199,6 +217,7 @@ Record these in the production lode note after promotion:
 
 - pool-audit artifact path and summary counts
 - raw export directory and filtered directory
+- `fast_*` phase counters from `sundae-v3-backfill.properties`
 - `filtered_pool_rows` and `filtered_swap_rows`
 - pre/post Minswap `dex_swap` counts
 - Sundae staged/promoted counts

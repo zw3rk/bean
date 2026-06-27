@@ -146,9 +146,9 @@ writes protocol-specific DEX rows without CNT output; `--dex=SUNDAESWAP_V3` addi
 policy index for current pool rows and the order-script payment credential for sparse candidate
 scoop blocks instead of replaying from genesis.
 
-DEX export coverage currently means Minswap V1/V2. SundaeSwap, WingRiders, MuesliSwap, GeniusYield,
-Splash/Spectrum, and VyFinance rows will not appear until their protocol-specific `DexDef` decoders
-are researched, golden-tested, exported, and backfilled into ClickHouse.
+DEX export coverage currently means Minswap V1/V2 plus SundaeSwap V3. WingRiders, MuesliSwap,
+GeniusYield, Splash/Spectrum, and VyFinance rows will not appear until their protocol-specific
+`DexDef` decoders are researched, golden-tested, exported, and backfilled into ClickHouse.
 
 ## Validation & references
 

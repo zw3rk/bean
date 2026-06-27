@@ -8,6 +8,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEX="SUNDAESWAP_V3"
+FAST_SUMMARY_FILE="sundae-v3-fast-backfill.properties"
 
 usage() {
   cat >&2 <<'EOF'
@@ -40,7 +41,8 @@ When this script runs cntDexExport, it uses --dex-only --dex=SUNDAESWAP_V3 and
 --experimental-sundae-v3-context-trades with --sundae-v3-fast-backfill. Existing raw exports are
 still filtered and validated, but they must include the experimental context rows. This script
 rejects filtered swap rows without order_ref, because public Sundae rows must be exact order-context
-rows, not aggregate reserve-delta fallback rows.
+rows, not aggregate reserve-delta fallback rows. The raw export must also include
+sundae-v3-fast-backfill.properties so promoted artifacts preserve phase counters.
 EOF
 }
 
@@ -207,6 +209,52 @@ count_non_dex_rows() {
   jq -r --arg dex "$dex" 'select(has("dex") and .dex != $dex) | 1' "$file" | wc -l | tr -d ' '
 }
 
+fast_summary_value() {
+  local key="$1"
+  local file="$2"
+  local line value
+  line="$(grep -E "^${key}=" "$file" | tail -n 1 || true)"
+  [ -n "$line" ] || fail "missing fast backfill summary key: $key"
+  value="${line#*=}"
+  case "$value" in
+    ''|*[!0-9]*) fail "fast backfill summary key $key must be a non-negative integer, got: $value" ;;
+  esac
+  printf '%s' "$value"
+}
+
+append_fast_summary() {
+  local filtered_pool_rows="$1"
+  local filtered_swap_rows="$2"
+  local file="$EXPORT_DIR/$FAST_SUMMARY_FILE"
+  local key value fast_pool_rows fast_swap_rows
+  local -a keys=(
+    pool_candidates
+    pool_rows
+    pool_spending_txs
+    order_candidates
+    swap_order_rows
+    spent_order_rows
+    candidate_txs
+    candidate_blocks
+    decoded_blocks
+    swap_rows
+  )
+
+  [ -f "$file" ] || fail "missing fast backfill summary: $file"
+
+  fast_pool_rows="$(fast_summary_value pool_rows "$file")"
+  fast_swap_rows="$(fast_summary_value swap_rows "$file")"
+  [ "$fast_pool_rows" = "$filtered_pool_rows" ] \
+    || fail "fast summary pool_rows=$fast_pool_rows does not match filtered_pool_rows=$filtered_pool_rows"
+  [ "$fast_swap_rows" = "$filtered_swap_rows" ] \
+    || fail "fast summary swap_rows=$fast_swap_rows does not match filtered_swap_rows=$filtered_swap_rows"
+
+  for key in "${keys[@]}"; do
+    value="$(fast_summary_value "$key" "$file")"
+    printf 'fast_%s=%s\n' "$key" "$value"
+  done >>"$FILTERED_DIR/sundae-v3-backfill.properties"
+}
+
 filter_dex_file() {
   local in="$1"
   local out="$2"
@@ -261,6 +309,7 @@ filtered_dir=$FILTERED_DIR
 filtered_pool_rows=$pool_rows
 filtered_swap_rows=$swap_rows
 EOF
+  append_fast_summary "$pool_rows" "$swap_rows"
 
   echo "OK filtered Sundae rows: pools=$pool_rows swaps=$swap_rows filtered_dir=$FILTERED_DIR"
 }

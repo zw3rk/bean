@@ -364,6 +364,28 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void sundaeFastBackfillSummaryPersistsPhaseCounters(@TempDir Path dir) throws Exception {
+    SundaeV3FastBackfill.Result result =
+        new SundaeV3FastBackfill.Result(2, 1, 3, 4, 5, 6, 7, 8, 9, 10);
+
+    CntDexExportMain.writeSundaeFastBackfillSummary(dir, result);
+
+    String summary =
+        Files.readString(
+            dir.resolve(CntDexExportMain.SUNDAE_FAST_BACKFILL_SUMMARY), StandardCharsets.UTF_8);
+    assertTrue(summary.contains("pool_candidates=2\n"), summary);
+    assertTrue(summary.contains("pool_rows=1\n"), summary);
+    assertTrue(summary.contains("pool_spending_txs=3\n"), summary);
+    assertTrue(summary.contains("order_candidates=4\n"), summary);
+    assertTrue(summary.contains("swap_order_rows=5\n"), summary);
+    assertTrue(summary.contains("spent_order_rows=6\n"), summary);
+    assertTrue(summary.contains("candidate_txs=7\n"), summary);
+    assertTrue(summary.contains("candidate_blocks=8\n"), summary);
+    assertTrue(summary.contains("decoded_blocks=9\n"), summary);
+    assertTrue(summary.contains("swap_rows=10\n"), summary);
+  }
+
+  @Test
   void sundaeFastBackfillFailsWhenCandidateBlockIsMissing(@TempDir Path dir) {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
     FastSundaeIndex index = fastSundaeIndex(c);

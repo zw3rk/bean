@@ -16,6 +16,18 @@ EOF
 {"network":"mainnet","dex":"MINSWAP_V1","pool_id":"min","pair":"SUNDAESWAP_V3_TEST|aa.4d494e","asset_in":"lovelace","amount_in":1,"asset_out":"aa.4d494e","amount_out":2,"ada_volume":1,"slot_no":10,"block_no":1,"tx_id":"01","order_ref":"","order_gross_input":0,"order_gross_output":0,"order_min_output":0,"order_payout":0,"order_fee_side":""}
 {"network":"mainnet","dex":"SUNDAESWAP_V3","pool_id":"sun","pair":"aa.4e49474854|bb.5553444d","asset_in":"aa.4e49474854","amount_in":100,"asset_out":"bb.5553444d","amount_out":90,"ada_volume":0,"slot_no":20,"block_no":2,"tx_id":"02","order_ref":"abcd#0","order_gross_input":100,"order_gross_output":90,"order_min_output":80,"order_payout":90,"order_fee_side":"symmetric"}
 EOF
+  cat >"$dir/sundae-v3-fast-backfill.properties" <<'EOF'
+pool_candidates=2
+pool_rows=1
+pool_spending_txs=1
+order_candidates=1
+swap_order_rows=1
+spent_order_rows=1
+candidate_txs=1
+candidate_blocks=1
+decoded_blocks=1
+swap_rows=1
+EOF
 }
 
 raw="$TMP/raw"
@@ -39,6 +51,22 @@ if grep -F '"dex":"MINSWAP_V1"' "$filtered/dex_pool_state.jsonl" "$filtered/dex_
 fi
 grep -F 'filtered_pool_rows=1' "$filtered/sundae-v3-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=1' "$filtered/sundae-v3-backfill.properties" >/dev/null
+grep -F 'fast_candidate_blocks=1' "$filtered/sundae-v3-backfill.properties" >/dev/null
+grep -F 'fast_decoded_blocks=1' "$filtered/sundae-v3-backfill.properties" >/dev/null
+
+missing_summary_raw="$TMP/missing-summary-raw"
+write_raw_export "$missing_summary_raw"
+rm "$missing_summary_raw/sundae-v3-fast-backfill.properties"
+if "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$missing_summary_raw" \
+  --filtered-dir="$TMP/missing-summary-filtered" \
+  --run-id=test_missing_summary \
+  --filter-only >"$TMP/missing-summary.out" 2>"$TMP/missing-summary.err"; then
+  echo "expected missing fast summary to fail" >&2
+  exit 1
+fi
+grep -F 'missing fast backfill summary' "$TMP/missing-summary.err" >/dev/null
 
 fake_bin="$TMP/fake-bean-index"
 cat >"$fake_bin" <<'EOF'
@@ -56,6 +84,18 @@ mkdir -p "$out_dir"
 cat >"$out_dir/dex_swap.jsonl" <<'JSON'
 {"network":"mainnet","dex":"SUNDAESWAP_V3","pool_id":"sun","pair":"aa.4e49474854|bb.5553444d","asset_in":"aa.4e49474854","amount_in":100,"asset_out":"bb.5553444d","amount_out":90,"ada_volume":0,"slot_no":20,"block_no":2,"tx_id":"02","order_ref":"abcd#0","order_gross_input":100,"order_gross_output":90,"order_min_output":80,"order_payout":90,"order_fee_side":"symmetric"}
 JSON
+cat >"$out_dir/sundae-v3-fast-backfill.properties" <<'EOF_SUMMARY'
+pool_candidates=0
+pool_rows=0
+pool_spending_txs=1
+order_candidates=1
+swap_order_rows=1
+spent_order_rows=1
+candidate_txs=1
+candidate_blocks=1
+decoded_blocks=1
+swap_rows=1
+EOF_SUMMARY
 EOF
 chmod +x "$fake_bin"
 mkdir -p "$TMP/immutable" "$TMP/offheap"
@@ -85,6 +125,8 @@ grep -F 'OK filtered Sundae rows: pools=0 swaps=1' "$TMP/fake-filter.out" >/dev/
 }
 grep -F 'raw_pool_other_dex_rows=0' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=0' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
+grep -F 'fast_pool_rows=0' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
+grep -F 'fast_swap_rows=1' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
 
 fake_curl_dir="$TMP/fake-curl"
 mkdir -p "$fake_curl_dir"

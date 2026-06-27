@@ -676,9 +676,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   promotion.
 - [x] Run the new sparse Sundae fast mode on Box B, validate non-zero filtered pools/swaps with
   populated `order_ref`, then load ClickHouse through the guarded staging helper.
-- [ ] Add or keep progress evidence for each future Sundae fast backfill phase: current pool rows,
+- [x] Add or keep progress evidence for each future Sundae fast backfill phase: current pool rows,
   order candidates, decoded order rows, spent order rows, candidate txs, candidate blocks, decoded
-  blocks, and swap rows. Do not promote a silent long-running run without these counters.
+  blocks, and swap rows. `CntDexExportMain` now writes `sundae-v3-fast-backfill.properties` beside raw
+  JSONL exports, the guarded loader copies those counters into filtered evidence as `fast_*`, and the
+  loader fails closed if the summary is missing or if `fast_pool_rows`/`fast_swap_rows` diverge from
+  filtered row counts.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
   counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:

@@ -33,6 +33,7 @@ import com.zw3rk.bean.storage.MergePolicy;
 import com.zw3rk.bean.storage.SortedRun;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -49,6 +50,7 @@ import java.util.Set;
 
 /** Settled-chain CNT/DEX exporter for the Kalxas ClickHouse cache. */
 public final class CntDexExportMain {
+  static final String SUNDAE_FAST_BACKFILL_SUMMARY = "sundae-v3-fast-backfill.properties";
 
   private CntDexExportMain() {}
 
@@ -99,6 +101,7 @@ public final class CntDexExportMain {
                 };
             SundaeV3FastBackfill.Result result =
                 SundaeV3FastBackfill.export(network, index, blocks, sink);
+            writeSundaeFastBackfillSummary(opts, result);
             applied = result.decodedBlocks();
             System.out.println(
                 "[cnt-dex-export] fast_sundae_v3"
@@ -172,6 +175,53 @@ public final class CntDexExportMain {
               + " cnt_asset_rows="
               + cntRows);
     }
+  }
+
+  static void writeSundaeFastBackfillSummary(
+      Map<String, String> opts, SundaeV3FastBackfill.Result result) throws IOException {
+    String outDir = opts.get("--out-dir");
+    if (outDir == null) {
+      return;
+    }
+    writeSundaeFastBackfillSummary(Path.of(outDir), result);
+  }
+
+  static void writeSundaeFastBackfillSummary(Path outDir, SundaeV3FastBackfill.Result result)
+      throws IOException {
+    Files.createDirectories(outDir);
+    Files.writeString(
+        outDir.resolve(SUNDAE_FAST_BACKFILL_SUMMARY),
+        "pool_candidates="
+            + result.poolCandidates()
+            + "\n"
+            + "pool_rows="
+            + result.poolRows()
+            + "\n"
+            + "pool_spending_txs="
+            + result.poolSpendingTxs()
+            + "\n"
+            + "order_candidates="
+            + result.orderCandidates()
+            + "\n"
+            + "swap_order_rows="
+            + result.swapOrderRows()
+            + "\n"
+            + "spent_order_rows="
+            + result.spentOrderRows()
+            + "\n"
+            + "candidate_txs="
+            + result.candidateTxs()
+            + "\n"
+            + "candidate_blocks="
+            + result.candidateBlocks()
+            + "\n"
+            + "decoded_blocks="
+            + result.decodedBlocks()
+            + "\n"
+            + "swap_rows="
+            + result.swapRows()
+            + "\n",
+        StandardCharsets.UTF_8);
   }
 
   static long exportDexRows(
