@@ -31,7 +31,6 @@ import com.zw3rk.bean.node.localclient.ConwayDefaults;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Optional;
 import java.util.TreeMap;
 
 /**
@@ -392,22 +391,5 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
             .toByteArray();
     byte[] base = Enact.applyParameterChange(ConwayDefaults.pparams(), ppUpdate);
     return SnapshotLoader.protocolParamsFromArray(base);
-  }
-
-  /**
-   * The cost models active at {@code epoch} (for tests/diagnostics): Conway via the gov tracker;
-   * pre-Conway the assembled state. {@code epoch} must be ≤ the highest epoch folded so far for the
-   * pre-Conway answer to be meaningful (the state advances monotonically with the fold).
-   */
-  public CostModels costModelsForEpoch(long epoch) {
-    if (epoch >= conwayEpoch) {
-      return conwayTracker.protocolParamsForEpoch(epoch).costModels();
-    }
-    return forSlot(epochs.firstSlotOf(epoch)).costModels();
-  }
-
-  /** The Alonzo-genesis V1 seed (for the regression). */
-  Optional<long[]> alonzoV1Seed() {
-    return alonzoV1 == null ? Optional.empty() : Optional.of(alonzoV1.clone());
   }
 }
