@@ -59,6 +59,11 @@ public final class SundaeSwapV3 implements DexDef {
     return Dex.SUNDAESWAP_V3;
   }
 
+  /** The SundaeSwap V3 pool NFT policy id. Returns a defensive copy. */
+  public static byte[] poolPolicy() {
+    return POOL_POLICY.clone();
+  }
+
   @Override
   public boolean requiresContextTradeDecoder() {
     return true;

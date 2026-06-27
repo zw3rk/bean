@@ -162,14 +162,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Re-export the current branch source to Box B after the ClickHouse HTTP statement-splitting fix,
   then use that export for the Sundae production schema/apply/load. The previous
   `/home/angerman/cardano-bean-f6928fcde0` export contains Sundae registration and HTTP mode, but not
-  the fix that splits multi-statement SQL into one HTTP request per statement.
-- [ ] Replace the current full-from-genesis Sundae export path before production backfill. The
-  2026-06-27 Box B `--filter-only` run from `/home/angerman/cardano-bean-050f5f311` reached only
+  the fix that splits multi-statement SQL into one HTTP request per statement or the sparse
+  `--sundae-v3-fast-backfill` exporter.
+- [x] Replace the current full-from-genesis Sundae export path before production backfill: local
+  `CntDexExportMain --sundae-v3-fast-backfill` now scans the off-heap Sundae pool-policy index,
+  exports decoded pool-state rows directly, fetches only blocks that spent decoded pool outputs, and
+  runs the existing exact transaction-context trade decoder for populated `order_ref` rows.
+- [ ] Run the sparse Sundae fast backfill on Box B and archive production evidence. The 2026-06-27
+  Box B `--filter-only` full-replay run from `/home/angerman/cardano-bean-050f5f311` reached only
   `250,000/13,587,204` blocks (`1.8%`) at about `33 blk/s`, with an ETA around `6,736m`; it was
   interrupted, the partial raw/filter dirs were removed, and ClickHouse still had zero Sundae rows.
-  Do not rerun that path blindly. Use a checkpointed/resumable export, a slot-bounded replay from the
-  first Sundae activity, an export from existing projection state plus targeted order-context replay,
-  or another reviewed faster backfill path before attempting promotion.
+  Do not rerun that old path blindly.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -469,10 +472,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] For Box B production loads, use `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` with the fixed
   helper rather than `clickhouse-client --multiquery`: ClickHouse 24.3 rejects `multiquery=1` over
   HTTP, so schema and staging SQL must be split into individual HTTP statements.
-- [ ] Add an operationally viable Sundae backfill mode before the next production attempt: either
-  resume/checkpoint `CntDexExportMain`, bound replay to slots/blocks after Sundae deployment while
-  still seeding required context, or export pool state from LSM and replay only transaction-context
-  trades. The current from-genesis path is measured at multi-day runtime on Box B.
+- [x] Add an operationally viable Sundae backfill mode before the next production attempt:
+  `--sundae-v3-fast-backfill` exports pool state from the off-heap index and replays only
+  transaction-context trades for sparse candidate blocks. The old from-genesis path was measured at
+  multi-day runtime on Box B and should not be used for Sundae production promotion.
+- [ ] Run the new sparse Sundae fast mode on Box B, validate non-zero filtered pools/swaps with
+  populated `order_ref`, then load ClickHouse through the guarded staging helper.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
   counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:

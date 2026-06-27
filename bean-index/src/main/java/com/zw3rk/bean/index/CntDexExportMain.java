@@ -59,7 +59,8 @@ public final class CntDexExportMain {
     boolean dexOnly = opts.containsKey("--dex-only");
     Optional<Dex> dexFilter = dexFilter(opts);
     boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
-    validateMode(cntOnly, dexOnly, dexFilter, sundaeContextTrades);
+    boolean sundaeFastBackfill = opts.containsKey("--sundae-v3-fast-backfill");
+    validateMode(cntOnly, dexOnly, dexFilter, sundaeContextTrades, sundaeFastBackfill);
 
     Path immutableDb = optionalPath(opts.get("--immutabledb"));
     if (!cntOnly && immutableDb == null) {
@@ -77,31 +78,64 @@ public final class CntDexExportMain {
       InMemoryIndex memoryIndex = null;
       long applied = 0;
       if (!cntOnly) {
-        try (ImmutableDb db = new ImmutableDb(immutableDb);
-            OffHeapIndex contextOffHeap =
-                sundaeContextTrades && offHeapIndex != null
-                    ? OffHeapIndex.openExisting(offHeapIndex)
-                    : null) {
-          InMemoryIndex replayMemoryIndex =
-              offHeapIndex == null && (!dexOnly || !contextTradeDecoders.isEmpty())
-                  ? new InMemoryIndex()
-                  : null;
-          memoryIndex = replayMemoryIndex;
-          QueryIndex contextIndex = contextOffHeap != null ? contextOffHeap : replayMemoryIndex;
-          DexCntEnricher dex =
-              new DexCntEnricher(
-                  DexRegistry.forNetwork(network), contextIndex, contextTradeDecoders);
-          applied =
-              ImmutableDbBackfill.run(
-                  db,
-                  block -> {
-                    if (replayMemoryIndex != null) {
-                      replayMemoryIndex.apply(block);
-                    }
-                    writeDexRows(network, dex, block, sink, dexFilter);
-                  },
-                  MultiEraBlockDecoder.allEras(),
-                  null);
+        if (sundaeFastBackfill) {
+          if (offHeapIndex == null) {
+            throw new IllegalArgumentException(
+                "--sundae-v3-fast-backfill requires --off-heap-index=<dir>");
+          }
+          try (ImmutableDb db = new ImmutableDb(immutableDb);
+              OffHeapIndex index = OffHeapIndex.openExisting(offHeapIndex)) {
+            SundaeV3FastBackfill.Result result =
+                SundaeV3FastBackfill.export(
+                    network,
+                    index,
+                    blockNo -> db.atNumber(blockNo).flatMap(MultiEraBlockDecoder.allEras()::decode),
+                    sink);
+            applied = result.decodedBlocks();
+            System.out.println(
+                "[cnt-dex-export] fast_sundae_v3"
+                    + " pool_candidates="
+                    + result.poolCandidates()
+                    + " pool_rows="
+                    + result.poolRows()
+                    + " spent_pool_rows="
+                    + result.spentPoolRows()
+                    + " candidate_txs="
+                    + result.candidateTxs()
+                    + " candidate_blocks="
+                    + result.candidateBlocks()
+                    + " decoded_blocks="
+                    + result.decodedBlocks()
+                    + " swap_rows="
+                    + result.swapRows());
+          }
+        } else {
+          try (ImmutableDb db = new ImmutableDb(immutableDb);
+              OffHeapIndex contextOffHeap =
+                  sundaeContextTrades && offHeapIndex != null
+                      ? OffHeapIndex.openExisting(offHeapIndex)
+                      : null) {
+            InMemoryIndex replayMemoryIndex =
+                offHeapIndex == null && (!dexOnly || !contextTradeDecoders.isEmpty())
+                    ? new InMemoryIndex()
+                    : null;
+            memoryIndex = replayMemoryIndex;
+            QueryIndex contextIndex = contextOffHeap != null ? contextOffHeap : replayMemoryIndex;
+            DexCntEnricher dex =
+                new DexCntEnricher(
+                    DexRegistry.forNetwork(network), contextIndex, contextTradeDecoders);
+            applied =
+                ImmutableDbBackfill.run(
+                    db,
+                    block -> {
+                      if (replayMemoryIndex != null) {
+                        replayMemoryIndex.apply(block);
+                      }
+                      writeDexRows(network, dex, block, sink, dexFilter);
+                    },
+                    MultiEraBlockDecoder.allEras(),
+                    null);
+          }
         }
       } else if (offHeapIndex == null) {
         throw new IllegalArgumentException("--cnt-only requires --off-heap-index=<dir>");
@@ -176,7 +210,11 @@ public final class CntDexExportMain {
   }
 
   private static void validateMode(
-      boolean cntOnly, boolean dexOnly, Optional<Dex> dexFilter, boolean sundaeContextTrades) {
+      boolean cntOnly,
+      boolean dexOnly,
+      Optional<Dex> dexFilter,
+      boolean sundaeContextTrades,
+      boolean sundaeFastBackfill) {
     if (cntOnly && dexOnly) {
       throw new IllegalArgumentException("--cnt-only and --dex-only are mutually exclusive");
     }
@@ -189,6 +227,11 @@ public final class CntDexExportMain {
     if (dexFilter.filter(Dex.SUNDAESWAP_V3::equals).isPresent() && !sundaeContextTrades) {
       throw new IllegalArgumentException(
           "--dex=SUNDAESWAP_V3 requires --experimental-sundae-v3-context-trades");
+    }
+    if (sundaeFastBackfill
+        && (!dexOnly || dexFilter.filter(Dex.SUNDAESWAP_V3::equals).isEmpty())) {
+      throw new IllegalArgumentException(
+          "--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3");
     }
   }
 

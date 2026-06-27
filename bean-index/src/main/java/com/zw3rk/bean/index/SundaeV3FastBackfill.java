@@ -1,0 +1,239 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index;
+
+import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
+import com.zw3rk.bean.index.dex.Dex;
+import com.zw3rk.bean.index.dex.DexCntEnricher;
+import com.zw3rk.bean.index.dex.DexTrade;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
+import com.zw3rk.bean.index.dex.PoolState;
+import com.zw3rk.bean.index.dex.SundaeSwapV3;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+
+/**
+ * Targeted SundaeSwap V3 settled export.
+ *
+ * <p>The regular DEX export replays every block from genesis. For Sundae mainnet backfill that path
+ * is operationally too slow. This exporter uses the off-heap policy index to stream only Sundae pool
+ * outputs, emits those pool rows directly, then decodes only the blocks that spent a decoded pool
+ * output and runs the existing transaction-context trade decoder against those candidate scoop
+ * transactions.
+ */
+final class SundaeV3FastBackfill {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private SundaeV3FastBackfill() {}
+
+  @FunctionalInterface
+  interface BlockLookup {
+    Optional<IngestBlock> block(long blockNo);
+  }
+
+  @FunctionalInterface
+  interface MatchSource {
+    void forEach(Consumer<Match> consumer);
+  }
+
+  record Result(
+      long poolCandidates,
+      long poolRows,
+      long spentPoolRows,
+      long candidateTxs,
+      long candidateBlocks,
+      long decodedBlocks,
+      long swapRows) {}
+
+  static Result export(
+      String network, QueryIndex index, BlockLookup blocks, JsonEachRowSinks.RowSink sink) {
+    Objects.requireNonNull(index, "index");
+    MatchSource source =
+        index instanceof OffHeapIndex off
+            ? consumer -> off.forEachMatchByPolicy(SundaeSwapV3.poolPolicy(), consumer)
+            : consumer -> index.matchesByPolicy(SundaeSwapV3.poolPolicy()).forEach(consumer);
+    return export(network, index, source, blocks, sink);
+  }
+
+  static Result export(
+      String network,
+      QueryIndex index,
+      MatchSource poolCandidates,
+      BlockLookup blocks,
+      JsonEachRowSinks.RowSink sink) {
+    Objects.requireNonNull(network, "network");
+    Objects.requireNonNull(index, "index");
+    Objects.requireNonNull(poolCandidates, "poolCandidates");
+    Objects.requireNonNull(blocks, "blocks");
+    Objects.requireNonNull(sink, "sink");
+
+    SundaeSwapV3 def = new SundaeSwapV3();
+    Counters counters = new Counters();
+    Map<Long, Set<String>> candidateTxsByBlock = new LinkedHashMap<>();
+    Set<String> candidateTxIds = new LinkedHashSet<>();
+
+    poolCandidates.forEach(
+        match -> {
+          counters.poolCandidates++;
+          if (def.poolIdOf(match.assets()).isEmpty()) {
+            return;
+          }
+          Optional<byte[]> datum = datum(match, index);
+          if (datum.isEmpty()) {
+            return;
+          }
+          TxRecord created =
+              requireTx(index, match.ref().txId(), "Sundae pool output " + match.ref());
+          Optional<PoolState> pool =
+              def.decodePool(
+                  match.assets(),
+                  match.coin(),
+                  datum.get(),
+                  match.address(),
+                  match.createdAt().slot(),
+                  created.blockNo(),
+                  match.ref().txIdHex());
+          if (pool.isEmpty()) {
+            return;
+          }
+          sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, pool.get()));
+          counters.poolRows++;
+
+          match
+              .spent()
+              .ifPresent(
+                  spend -> {
+                    counters.spentPoolRows++;
+                    byte[] txId = spend.spendingTxId();
+                    String txIdHex = HEX.formatHex(txId);
+                    if (candidateTxIds.add(txIdHex)) {
+                      TxRecord spent =
+                          requireTx(
+                              index, txId, "Sundae pool spend " + txIdHex + " from " + match.ref());
+                      candidateTxsByBlock
+                          .computeIfAbsent(spent.blockNo(), ignored -> new LinkedHashSet<>())
+                          .add(txIdHex);
+                    }
+                  });
+        });
+
+    List<DexTransactionContextTradeDecoder> decoders =
+        DexTransactionContextTradeDecoders.sundaeSwapV3();
+    Set<String> emittedSwaps = new HashSet<>();
+    for (Map.Entry<Long, Set<String>> candidate : candidateTxsByBlock.entrySet()) {
+      IngestBlock block =
+          blocks
+              .block(candidate.getKey())
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "missing block " + candidate.getKey() + " for Sundae candidate txs"));
+      counters.decodedBlocks++;
+      for (BlockTransaction btx : block.transactions()) {
+        if (!btx.valid()) {
+          continue;
+        }
+        String txId = HEX.formatHex(btx.tx().txId());
+        if (!candidate.getValue().contains(txId)) {
+          continue;
+        }
+        for (DexTransactionContextTradeDecoder decoder : decoders) {
+          for (DexTrade trade : decoder.decode(block.slot(), block.blockNo(), btx.tx(), index)) {
+            if (trade.dex() != Dex.SUNDAESWAP_V3 || !emittedSwaps.add(tradeKey(trade))) {
+              continue;
+            }
+            sink.accept("dex_swap", DexCntEnricher.swapRow(network, trade));
+            counters.swapRows++;
+          }
+        }
+      }
+    }
+
+    return new Result(
+        counters.poolCandidates,
+        counters.poolRows,
+        counters.spentPoolRows,
+        candidateTxIds.size(),
+        candidateTxsByBlock.size(),
+        counters.decodedBlocks,
+        counters.swapRows);
+  }
+
+  private static Optional<byte[]> datum(Match match, QueryIndex index) {
+    byte[] inline = match.datum().inline();
+    if (inline != null) {
+      return Optional.of(inline);
+    }
+    byte[] hash = match.datum().hash();
+    return hash == null ? Optional.empty() : index.datum(hash);
+  }
+
+  private static TxRecord requireTx(QueryIndex index, byte[] txId, String context) {
+    return index
+        .tx(txId)
+        .orElseThrow(
+            () ->
+                new IllegalStateException(
+                    "missing tx record for " + context + " (" + HEX.formatHex(txId) + ")"));
+  }
+
+  private static String tradeKey(DexTrade t) {
+    return t.dex()
+        + "|"
+        + t.poolId()
+        + "|"
+        + t.txId()
+        + "|"
+        + side(t.assetIn())
+        + "|"
+        + t.amountIn()
+        + "|"
+        + side(t.assetOut())
+        + "|"
+        + t.amountOut()
+        + "|"
+        + t.orderDetail().map(DexTrade.OrderDetail::orderRef).orElse("");
+  }
+
+  private static String side(Optional<AssetId> asset) {
+    return asset.map(SundaeV3FastBackfill::assetText).orElse("ada");
+  }
+
+  private static String assetText(AssetId asset) {
+    return HEX.formatHex(asset.policyId()) + "." + HEX.formatHex(asset.assetName());
+  }
+
+  private static final class Counters {
+    long poolCandidates;
+    long poolRows;
+    long spentPoolRows;
+    long decodedBlocks;
+    long swapRows;
+  }
+}

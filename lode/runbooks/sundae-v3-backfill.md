@@ -16,7 +16,8 @@ production `dex_swap` data.
 ## Preconditions
 
 - Box B has the updated `bean-index` source or bundle containing `SundaeSwapV3PoolAuditMain` with
-  `--out=<file>` and `CntDexExportMain` with `--dex-only --dex=<DEX>`.
+  `--out=<file>` and `CntDexExportMain` with
+  `--dex-only --dex=<DEX> --sundae-v3-fast-backfill`.
 - Box B has the settled stores:
   - `/srv/bean-index/fg/mainnet-lsm-idx`
   - `/srv/bean-index/fg/mainnet-fg.db`
@@ -80,16 +81,19 @@ scripts/sundae-v3-backfill-load.sh \
   --filter-only
 ```
 
-Do not rerun this full-from-genesis Box B export casually. On 2026-06-27, the current command from
+The helper now runs the sparse Sundae fast path: it scans the off-heap pool-policy index, exports
+decoded pool-state rows from indexed UTxOs, and decodes only candidate blocks that spent decoded
+Sundae pool outputs for exact order-context trades.
+
+Do not rerun the old full-from-genesis Box B export casually. On 2026-06-27, the previous command from
 `/home/angerman/cardano-bean-050f5f311` reached only `250,000/13,587,204` blocks (`1.8%`) at about
 `33 blk/s`, with an ETA around `6,736m`. That attempt was interrupted before any ClickHouse write and
-the partial raw/filter directories were removed. Use a checkpointed/resumable export, a slot-bounded
-replay with correct context seeding, or another reviewed faster path before production promotion.
+the partial raw/filter directories were removed.
 
 The helper runs `cntDexExport` with:
 
 ```text
---dex-only --dex=SUNDAESWAP_V3 --experimental-sundae-v3-context-trades
+--dex-only --dex=SUNDAESWAP_V3 --experimental-sundae-v3-context-trades --sundae-v3-fast-backfill
 ```
 
 It then validates the JSONL artifact with `jq`. Review

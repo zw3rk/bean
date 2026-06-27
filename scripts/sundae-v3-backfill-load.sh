@@ -37,10 +37,10 @@ Environment:
   CURL_BIN                     Optional curl path for CLICKHOUSE_HTTP_URL mode (default: curl).
 
 When this script runs cntDexExport, it uses --dex-only --dex=SUNDAESWAP_V3 and
---experimental-sundae-v3-context-trades. Existing raw exports are still filtered and validated, but
-they must include the experimental context rows. This script rejects filtered swap rows without
-order_ref, because public Sundae rows must be exact order-context rows, not aggregate reserve-delta
-fallback rows.
+--experimental-sundae-v3-context-trades with --sundae-v3-fast-backfill. Existing raw exports are
+still filtered and validated, but they must include the experimental context rows. This script
+rejects filtered swap rows without order_ref, because public Sundae rows must be exact order-context
+rows, not aggregate reserve-delta fallback rows.
 EOF
 }
 
@@ -159,6 +159,7 @@ run_export_if_needed() {
     "--off-heap-index=$OFF_HEAP_INDEX"
     "--out-dir=$EXPORT_DIR"
     "--experimental-sundae-v3-context-trades"
+    "--sundae-v3-fast-backfill"
   )
   if [ -n "$CIP26_DIR" ]; then
     export_args+=("--cip26-dir=$CIP26_DIR")

@@ -129,7 +129,7 @@ nix develop -c gradle :bean-index:cntDexExport \
 
 # Experimental Sundae-only DEX export for the staged backfill helper:
 nix develop -c gradle :bean-index:cntDexExport \
-  -PcntDexExportArgs="--network=mainnet --dex-only --dex=SUNDAESWAP_V3 --immutabledb=/path/to/db/immutable --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --experimental-sundae-v3-context-trades --out-dir=sentry-dex-sundae-v3"
+  -PcntDexExportArgs="--network=mainnet --dex-only --dex=SUNDAESWAP_V3 --immutabledb=/path/to/db/immutable --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --experimental-sundae-v3-context-trades --sundae-v3-fast-backfill --out-dir=sentry-dex-sundae-v3"
 ```
 
 Key flags (`BeanIndexMain`): `--snapshot=<dir>`, `--network=preview|preprod|mainnet`,
@@ -141,7 +141,9 @@ Export flags (`CntDexExportMain`): `--network=<net>`, `--immutabledb=<dir>`, `--
 `--off-heap-index=<dir>`, `--cnt-only`, `--cnt-work-dir=<dir>`, and
 `--cip26-dir=<mappings-dir>` for production CNT metadata enrichment. `--dex-only --dex=<DEX>`
 writes protocol-specific DEX rows without CNT output; `--dex=SUNDAESWAP_V3` additionally requires
-`--experimental-sundae-v3-context-trades`.
+`--experimental-sundae-v3-context-trades`. For Sundae production backfills, also use
+`--sundae-v3-fast-backfill` with `--off-heap-index=<dir>` so the exporter scans the off-heap pool
+policy index and decodes only candidate scoop blocks instead of replaying from genesis.
 
 DEX export coverage currently means Minswap V1/V2. SundaeSwap, WingRiders, MuesliSwap, GeniusYield,
 Splash/Spectrum, and VyFinance rows will not appear until their protocol-specific `DexDef` decoders

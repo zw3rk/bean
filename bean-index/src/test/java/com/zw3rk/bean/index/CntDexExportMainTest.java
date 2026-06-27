@@ -21,12 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
+import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.ByteArrayOutputStream;
@@ -36,10 +40,14 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -207,6 +215,46 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void sundaeFastBackfillRequiresSundaeDexOnly(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--sundae-v3-fast-backfill",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out"),
+                      "--experimental-sundae-v3-context-trades"
+                    }));
+    assertTrue(
+        ex.getMessage().contains("--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3"),
+        ex.getMessage());
+  }
+
+  @Test
+  void sundaeFastBackfillRequiresOffHeapIndex(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=SUNDAESWAP_V3",
+                      "--sundae-v3-fast-backfill",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out"),
+                      "--experimental-sundae-v3-context-trades"
+                    }));
+    assertTrue(
+        ex.getMessage().contains("--sundae-v3-fast-backfill requires --off-heap-index"),
+        ex.getMessage());
+  }
+
+  @Test
   void unknownDexFilterIsRejected(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(
@@ -257,6 +305,92 @@ final class CntDexExportMainTest {
     assertTrue(swap.contains("\"order_min_output\":" + c.order().minimumReceiveAmount()), swap);
     assertTrue(swap.contains("\"order_payout\":" + c.scoop().expectedDeltaB().negate()), swap);
     assertTrue(swap.contains("\"order_fee_side\":\"symmetric\""), swap);
+  }
+
+  @Test
+  void sundaeFastBackfillExportsSparsePoolAndContextRows(@TempDir Path dir) throws Exception {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    FastSundaeIndex index = fastSundaeIndex(c);
+    Path outDir = dir.resolve("fast-out");
+    List<Long> requestedBlocks = new ArrayList<>();
+
+    SundaeV3FastBackfill.Result result;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      result =
+          SundaeV3FastBackfill.export(
+              "mainnet",
+              index,
+              index::forEachPoolCandidate,
+              blockNo -> {
+                requestedBlocks.add(blockNo);
+                return blockNo == c.scoop().blockNo() ? Optional.of(c.block()) : Optional.empty();
+              },
+              sink);
+    }
+
+    assertEquals(3, result.poolCandidates());
+    assertEquals(2, result.poolRows(), "spent previous pool + current pool output are exported");
+    assertEquals(1, result.spentPoolRows());
+    assertEquals(1, result.candidateTxs());
+    assertEquals(1, result.candidateBlocks());
+    assertEquals(1, result.decodedBlocks());
+    assertEquals(1, result.swapRows());
+    assertEquals(List.of(c.scoop().blockNo()), requestedBlocks, "only candidate blocks are fetched");
+
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"SUNDAESWAP_V3\""), pool);
+    assertTrue(pool.contains("\"tx_id\":\"" + c.pool().ref().txIdHex() + "\""), pool);
+    assertTrue(pool.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), pool);
+    String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(swap.contains("\"dex\":\"SUNDAESWAP_V3\""), swap);
+    assertTrue(swap.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), swap);
+    assertTrue(
+        swap.contains(
+            "\"order_ref\":\"" + c.order().ref().txIdHex() + "#" + c.order().ref().index() + "\""),
+        swap);
+    assertTrue(swap.contains("\"order_gross_input\":" + c.order().offerAmount()), swap);
+    assertTrue(swap.contains("\"order_min_output\":" + c.order().minimumReceiveAmount()), swap);
+  }
+
+  @Test
+  void sundaeFastBackfillFailsWhenCandidateBlockIsMissing(@TempDir Path dir) {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    FastSundaeIndex index = fastSundaeIndex(c);
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> {
+              try (JsonEachRowSinks.DirectorySink sink =
+                  new JsonEachRowSinks.DirectorySink(dir.resolve("missing-block"))) {
+                SundaeV3FastBackfill.export(
+                    "mainnet", index, index::forEachPoolCandidate, ignored -> Optional.empty(), sink);
+              }
+            });
+    assertTrue(ex.getMessage().contains("missing block " + c.scoop().blockNo()), ex.getMessage());
+  }
+
+  @Test
+  void sundaeFastBackfillFailsWhenCandidateTxRecordIsMissing(@TempDir Path dir) {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    FastSundaeIndex index = fastSundaeIndex(c);
+    index.removeTx(c.tx().txId());
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> {
+              try (JsonEachRowSinks.DirectorySink sink =
+                  new JsonEachRowSinks.DirectorySink(dir.resolve("missing-tx"))) {
+                SundaeV3FastBackfill.export(
+                    "mainnet",
+                    index,
+                    index::forEachPoolCandidate,
+                    blockNo -> Optional.of(c.block()),
+                    sink);
+              }
+            });
+    assertTrue(ex.getMessage().contains("missing tx record for Sundae pool spend"), ex.getMessage());
   }
 
   @Test
@@ -349,6 +483,177 @@ final class CntDexExportMainTest {
         Fixtures.point(slot, hashFill),
         blockNo,
         List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  private static FastSundaeIndex fastSundaeIndex(SundaeSwapV3FixtureSupport.Case c) {
+    FastSundaeIndex index = new FastSundaeIndex();
+    Match spentPool =
+        c.pool()
+            .match()
+            .withSpend(new Match.Spend(c.block().point(), c.tx().txId(), 0, null));
+    index.addPoolCandidate(spentPool);
+    index.add(c.order().match());
+    index.addPoolCandidate(outputMatch(c.tx(), 0, c.tx().outputs().get(0), c.block()));
+    index.addPoolCandidate(nonPoolSamePolicyMatch());
+    index.addTx(
+        c.pool().ref().txId(), new TxRecord(c.pool().match().createdAt(), c.scoop().blockNo() - 57, 0));
+    index.addTx(c.tx().txId(), new TxRecord(c.block().point(), c.scoop().blockNo(), 0));
+    return index;
+  }
+
+  private static Match outputMatch(
+      Transaction tx, int outputIndex, Transaction.Output output, IngestBlock block) {
+    Transaction.Output.OutputDatum outputDatum = output.datum();
+    Match.DatumRef datum = Match.DatumRef.NONE;
+    if (outputDatum != null && outputDatum.inline() != null) {
+      datum = Match.DatumRef.ofInline(Blake2b.hash256(outputDatum.inline()), outputDatum.inline());
+    } else if (outputDatum != null && outputDatum.hash() != null) {
+      datum = Match.DatumRef.ofHash(outputDatum.hash());
+    }
+    return Match.created(
+        new OutputRef(tx.txId(), outputIndex),
+        0,
+        output.address(),
+        output.value().coin(),
+        output.value().multiAsset(),
+        datum,
+        output.referenceScriptHash(),
+        block.point());
+  }
+
+  private static Match nonPoolSamePolicyMatch() {
+    AssetId asset = new AssetId(SundaeSwapV3.poolPolicy(), "BAD".getBytes(StandardCharsets.UTF_8));
+    return Match.created(
+        new OutputRef(Fixtures.txId(0x5A), 0),
+        0,
+        Fixtures.baseAddress(0x0A, 0x0B),
+        2_000_000L,
+        Fixtures.oneAsset(asset, 1),
+        Match.DatumRef.NONE,
+        null,
+        Fixtures.point(101, 0x5B));
+  }
+
+  private static final class FastSundaeIndex implements QueryIndex {
+    private final Map<OutputRef, Match> matches = new LinkedHashMap<>();
+    private final Map<String, TxRecord> txs = new LinkedHashMap<>();
+    private final List<Match> poolCandidates = new ArrayList<>();
+
+    void add(Match match) {
+      matches.put(match.ref(), match);
+    }
+
+    void addPoolCandidate(Match match) {
+      add(match);
+      poolCandidates.add(match);
+    }
+
+    void addTx(byte[] txId, TxRecord record) {
+      txs.put(HEX.formatHex(txId), record);
+    }
+
+    void removeTx(byte[] txId) {
+      txs.remove(HEX.formatHex(txId));
+    }
+
+    void forEachPoolCandidate(Consumer<Match> consumer) {
+      poolCandidates.forEach(consumer);
+    }
+
+    @Override
+    public Optional<IndexPoint> tip() {
+      return Optional.empty();
+    }
+
+    @Override
+    public int matchCount() {
+      return matches.size();
+    }
+
+    @Override
+    public Optional<Match> getMatch(OutputRef ref) {
+      return Optional.ofNullable(matches.get(ref));
+    }
+
+    @Override
+    public List<Match> matchesByAddress(byte[] address) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByPaymentCredential(Credential cred) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByStakeCredential(Credential cred) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByAsset(AssetId asset) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByPolicy(byte[] policyId) {
+      return poolCandidates.stream()
+          .filter(
+              match ->
+                  match.assets().quantities().keySet().stream()
+                      .anyMatch(asset -> java.util.Arrays.equals(asset.policyId(), policyId)))
+          .toList();
+    }
+
+    @Override
+    public List<Match> createdBy(byte[] txId) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> spentBy(byte[] txId) {
+      return List.of();
+    }
+
+    @Override
+    public Optional<byte[]> datum(byte[] hash) {
+      return Optional.empty();
+    }
+
+    @Override
+    public Optional<ScriptEntry> script(byte[] hash) {
+      return Optional.empty();
+    }
+
+    @Override
+    public List<MetadataEntry> metadata(long slot) {
+      return List.of();
+    }
+
+    @Override
+    public Optional<TxRecord> tx(byte[] txId) {
+      return Optional.ofNullable(txs.get(HEX.formatHex(txId)));
+    }
+
+    @Override
+    public BigInteger assetSupply(AssetId asset) {
+      return BigInteger.ZERO;
+    }
+
+    @Override
+    public OptionalLong assetFirstMintSlot(AssetId asset) {
+      return OptionalLong.empty();
+    }
+
+    @Override
+    public List<AssetId> mintedAssets() {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> allMatches() {
+      return List.copyOf(matches.values());
+    }
   }
 
   private static void buildOneAssetIndex(Path indexDir, AssetId asset) throws IOException {

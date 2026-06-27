@@ -73,6 +73,7 @@ FAKE_ARGS_FILE="$TMP/fake.args" BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/sundae
 grep -Fx -- '--dex-only' "$TMP/fake.args" >/dev/null
 grep -Fx -- '--dex=SUNDAESWAP_V3' "$TMP/fake.args" >/dev/null
 grep -Fx -- '--experimental-sundae-v3-context-trades' "$TMP/fake.args" >/dev/null
+grep -Fx -- '--sundae-v3-fast-backfill' "$TMP/fake.args" >/dev/null
 grep -F 'OK filtered Sundae rows: pools=0 swaps=1' "$TMP/fake-filter.out" >/dev/null
 [ -f "$fake_filtered/dex_pool_state.jsonl" ] || {
   echo "expected empty filtered pool file" >&2

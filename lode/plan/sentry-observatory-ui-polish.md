@@ -134,11 +134,13 @@ schemas.
 - [ ] The Sundae production backfill also depends on the fixed Box B ClickHouse HTTP path: use a
   current source export whose helper splits schema/staging SQL into one HTTP request per statement,
   set `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, and do not use unsupported HTTP `multiquery=1`.
-- [ ] The current full-from-genesis Sundae export path is not operationally viable for production:
-  the 2026-06-27 Box B `--filter-only` attempt reached `250,000/13,587,204` blocks (`1.8%`) at about
-  `33 blk/s`, with a roughly `6,736m` ETA. Keep Sundae public visibility blocked until a
-  checkpointed/resumable, slot-bounded, projection-derived, or otherwise reviewed faster backfill
-  path produces a validated filtered artifact.
+- [x] The full-from-genesis Sundae export path has a local replacement:
+  `CntDexExportMain --sundae-v3-fast-backfill` scans the off-heap pool-policy index and decodes only
+  sparse candidate scoop blocks through the existing exact transaction-context decoder.
+- [ ] Sundae public visibility remains blocked until that sparse fast path is exported to Box B,
+  produces a validated filtered artifact, loads ClickHouse, and yields public `/v1/dex/*` evidence.
+  The old 2026-06-27 Box B `--filter-only` attempt reached `250,000/13,587,204` blocks (`1.8%`) at
+  about `33 blk/s`, with a roughly `6,736m` ETA, and must not be restarted blindly.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.
@@ -195,8 +197,10 @@ schemas.
 - [ ] Keep the ClickHouse HTTP loader prerequisite attached to that public-visibility todo: Box B
   must run the helper with `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` from a source revision that
   contains per-statement HTTP splitting; the old `multiquery=1` HTTP attempt is known-bad.
-- [ ] Keep the slow-export blocker attached to Sundae visibility: do not restart the measured
-  multi-day from-genesis export blindly; first implement or choose a faster validated backfill path.
+- [x] Keep the slow-export blocker attached to Sundae visibility as a local implementation item:
+  the faster validated backfill path is now `--sundae-v3-fast-backfill`.
+- [ ] Keep the production evidence blocker attached to Sundae visibility: do not mark Sundae public
+  until the fast path has run on Box B, loaded ClickHouse, and passed public route/UI checks.
 - [ ] Populated DEX order-detail evidence is still missing: after a Sundae/non-Minswap backfill, prove
   public `/v1/dex/trades` rows with non-empty `order_ref`, gross input/output, minimum output,
   payout, fee side, decoded pair labels, and visible dashboard rendering.
