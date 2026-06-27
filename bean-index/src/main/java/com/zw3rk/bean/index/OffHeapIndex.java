@@ -49,7 +49,6 @@ import java.util.Set;
 import java.util.function.BinaryOperator;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 /**
  * A <b>forward-only, off-heap</b> projection of the chain — the genesis-scale backing for the
@@ -331,28 +330,6 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   public void forEachMatchByPaymentCredential(Credential cred, Consumer<Match> consumer) {
     byPaymentCred.forEachValue(
         credKey(cred), rk -> matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
-  }
-
-  /**
-   * Stream spent payment-credential matches, checking the spend side before reading the full create
-   * record. This is for sparse historical jobs that need only a small subset of spent script UTxOs.
-   */
-  public void forEachSpentMatchByPaymentCredential(
-      Credential cred, Predicate<Match.Spend> spendFilter, Consumer<Match> consumer) {
-    byPaymentCred.forEachValue(
-        credKey(cred),
-        rk ->
-            spentAt
-                .get(rk)
-                .map(MatchCodec::decodeSpend)
-                .filter(spendFilter)
-                .ifPresent(
-                    spend ->
-                        matches
-                            .get(rk)
-                            .map(MatchCodec::decode)
-                            .map(match -> match.withSpend(spend))
-                            .ifPresent(consumer)));
   }
 
   public List<Match> matchesByStakeCredential(Credential cred) {

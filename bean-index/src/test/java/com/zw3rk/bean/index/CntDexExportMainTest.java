@@ -686,7 +686,14 @@ final class CntDexExportMainTest {
 
     @Override
     public List<Match> spentBy(byte[] txId) {
-      return List.of();
+      return matches.values().stream()
+          .filter(
+              match ->
+                  match
+                      .spent()
+                      .map(spend -> java.util.Arrays.equals(spend.spendingTxId(), txId))
+                      .orElse(false))
+          .toList();
     }
 
     @Override

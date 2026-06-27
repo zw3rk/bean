@@ -107,19 +107,6 @@ final class OffHeapIndexTest {
           "spent output still resolves by address (create record + spent-side merge)");
       assertFalse(
           off.matchesByAddress(addr).get(0).isUnspent(), "and resolves as spent via the secondary");
-      Credential payment = Addresses.paymentCredentialOf(addr);
-      List<Match> streamedSpentPaymentMatches = new ArrayList<>();
-      off.forEachSpentMatchByPaymentCredential(
-          payment,
-          spent -> java.util.Arrays.equals(spent.spendingTxId(), t2),
-          streamedSpentPaymentMatches::add);
-      assertEquals(
-          List.of(off.getMatch(ref).orElseThrow()),
-          streamedSpentPaymentMatches,
-          "spent payment stream resolves the filtered create record");
-      List<Match> filteredOut = new ArrayList<>();
-      off.forEachSpentMatchByPaymentCredential(payment, spent -> false, filteredOut::add);
-      assertTrue(filteredOut.isEmpty(), "spent payment stream honors the spend filter first");
       assertSameIndex(heap, off);
     }
   }
