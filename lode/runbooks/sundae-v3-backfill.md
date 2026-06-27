@@ -109,6 +109,13 @@ lookup. That run was stopped after about 33 minutes: it reached the same bounded
 rows, but `ImmutableDb.get(hash)` still read full block bytes for every spent order candidate. Use a
 source revision with `ImmutableDb.blockNo(hash)` for candidate grouping.
 
+The fourth sparse Box B export from `/home/angerman/cardano-bean-5f7d48bea`, run id
+`20260627T080248Z`, is the active `ImmutableDb.blockNo(hash)` validation run as of
+2026-06-27T11:50Z. At that point the pool phase remained bounded at 640 current rows and
+`dex_swap.jsonl.tmp` had reached 9,774 rows. Treat this as pending until the helper exits, the
+filtered artifact validates, ClickHouse staging/promotion completes, and public route evidence is
+archived.
+
 The helper runs `cntDexExport` with:
 
 ```text
