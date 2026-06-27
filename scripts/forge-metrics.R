@@ -38,6 +38,12 @@ csv  <- if (length(args) >= 1) args[[1]] else "forge-metrics.csv"
 out  <- if (length(args) >= 2) args[[2]] else "forge-metrics.pdf"
 dcsv <- if (length(args) >= 3) args[[3]] else sub("forge-metrics", "forge-diffusion", csv)
 ocsv <- if (length(args) >= 4) args[[4]] else sub("forge-metrics", "forge-outcomes", csv)
+# forge-restarts.csv (ts_iso,network,version) — one row per node startup, path derived from the
+# metrics CSV exactly like the diffusion/outcomes siblings. Each restart is annotated on Panel A as
+# a horizontal marker at the chronological row boundary between the forge before it and after it
+# (Panel A's x-axis is ms-after-slot, not wall-clock, so a wall-clock restart maps to the Y/row
+# axis). Absent/empty ⇒ rendered exactly as before (guarded throughout).
+rcsv <- if (length(args) >= 5) args[[5]] else sub("forge-metrics", "forge-restarts", csv)
 outcomes <- if (file.exists(ocsv)) read.csv(ocsv, stringsAsFactors = FALSE) else NULL
 
 if (!file.exists(csv)) stop(sprintf("no such file: %s (run a forge first)", csv))
@@ -96,6 +102,47 @@ ord <- ord_all %>% tail(TIMELINE_N) %>% mutate(row = row_number())
 forge_order <- as.character(ord$block_no)
 rowmap   <- setNames(ord$row, forge_order)
 totalmap <- setNames(ord$total_ms, forge_order)
+
+# ── node restarts → row-boundary markers (optional) ──────────────────────────
+# Panel A's x-axis is ms-after-slot (NOT wall-clock), so a restart — a wall-clock event — maps to
+# the chronological Y/ROW axis: it sits BETWEEN the last forge before it and the first forge after
+# it. We count WINDOWED forges (ord) whose wall-clock ts is at-or-before the restart; n_before of
+# them ⇒ the marker at y = n_before + 0.5 (the boundary just above row n_before). Mapping over the
+# windowed ord with the nrow(ord)+0.5 clamp means a restart outside the rendered recent-N window
+# simply clamps out (drawn only if its boundary lands inside the window). Robust to missing columns
+# / CRLF / extra whitespace; absent or empty file ⇒ no markers (the plot is identical to before).
+restarts <- NULL          # data.frame(y, version, short, ts) for the markers
+running_version <- NULL   # the latest deployed version, appended to the caption
+if (file.exists(rcsv) && "ts_iso" %in% names(ord)) {
+  rr <- tryCatch(read.csv(rcsv, stringsAsFactors = FALSE, strip.white = TRUE), error = function(e) NULL)
+  has_cols <- !is.null(rr) && all(c("ts_iso", "version") %in% names(rr)) && nrow(rr) > 0
+  if (has_cols) {
+    # trim stray whitespace / CRLF that survives strip.white (e.g. a \r on the last field).
+    trim <- function(x) gsub("[[:space:]]+$", "", gsub("^[[:space:]]+", "", as.character(x)))
+    rr$ts_iso  <- trim(rr$ts_iso)
+    rr$version <- trim(rr$version)
+    rt <- as.POSIXct(rr$ts_iso, format = "%Y-%m-%dT%H:%M:%OS", tz = "UTC")
+    ft <- as.POSIXct(trim(ord$ts_iso), format = "%Y-%m-%dT%H:%M:%OS", tz = "UTC")
+    ok <- !is.na(rt)
+    if (any(ok) && all(!is.na(ft))) {
+      # the running (latest) version = the most recent PARSEABLE restart row (whole file, not just
+      # the windowed ones — the caption reports the deployed version regardless of the window).
+      running_version <- rr$version[ok][which.max(rt[ok])]
+      ys <- sapply(rt[ok], function(t) sum(ft <= t) + 0.5) # boundary row just above the prior forge
+      df <- data.frame(
+        y = ys,
+        version = rr$version[ok],
+        ts = format(rt[ok], "%H:%M", tz = "UTC"),
+        stringsAsFactors = FALSE
+      )
+      # short hash for the label (git-describe shas can carry a -dirty/-<n>-g suffix; take the head).
+      df$short <- substr(sub("-.*$", "", df$version), 1, 9)
+      # keep only markers inside the rendered window (between the bottom and top forge rows).
+      df <- df[df$y > 0.5 & df$y < nrow(ord) + 0.5, , drop = FALSE]
+      if (nrow(df) > 0) restarts <- df
+    }
+  }
+}
 
 # On-chain fate map (block_no → refined outcome). Refines the raw outcome (landed/slot_battle/
 # height_battle) by loss_kind into the luck-vs-fixable split; guarded so an old forge-outcomes.csv
@@ -288,6 +335,23 @@ if (!is.null(orphan_lab) && nrow(orphan_lab) > 0) {
     inherit.aes = FALSE, hjust = 0, colour = "#D55E00", size = 2.7, fontface = "italic"
   )
 }
+# node-restart markers: a HORIZONTAL dashed line across Panel A at the row boundary, so a forge
+# right after a restart (e.g. born-orphan because peers had not re-parked yet) reads as a cutover
+# effect. Dark-violet + dashed — distinct from the grey grid and the dotted (grey) propagation
+# lines. The version+time label rides at the left, just inside the axis (same xlo as the chips). y
+# is a between-rows boundary, so it never collides with a forge row.
+if (!is.null(restarts)) {
+  pA <- pA +
+    geom_hline(
+      data = restarts, aes(yintercept = y),
+      inherit.aes = FALSE, colour = "#9400D3", linewidth = 0.5, linetype = "dashed"
+    ) +
+    geom_text(
+      data = restarts, aes(x = xlo, y = y, label = sprintf(" restart %s · %s", short, ts)),
+      inherit.aes = FALSE, hjust = 0, vjust = -0.4, colour = "#9400D3", size = 2.5,
+      fontface = "bold"
+    )
+}
 
 # ── panel B: recency-weighted mean time per stage, ranked ────────────────────
 means <- long %>%
@@ -342,6 +406,8 @@ pPie <- ggplot(pie_df, aes(x = 2, y = pct, fill = stage)) +
 
 cap <- sprintf("cardano-bean · forge-metrics.csv · n=%d · generated %s",
                nrow(f), format(Sys.time(), "%Y-%m-%d %H:%M"))
+# Append the running (latest) deployed version, when forge-restarts.csv supplied one.
+if (!is.null(running_version)) cap <- paste0(cap, " · v", running_version)
 
 # ── compose + save (PDF is vector/pretty; also a PNG for quick viewing) ───────
 png_out <- sub("\\.pdf$", ".png", out)
