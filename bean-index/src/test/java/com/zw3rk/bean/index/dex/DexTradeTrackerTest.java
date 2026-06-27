@@ -288,4 +288,20 @@ final class DexTradeTrackerTest {
     assertTrue(trade.orderDetail().isEmpty(), "reserve-delta WingRiders trades are aggregate rows");
     assertEquals(1, tracker.volume(key).orElseThrow().tradeCount());
   }
+
+  @Test
+  void wingRidersAddLiquiditySameSignReserveDeltaDoesNotRecordTrade() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtAddLiquidity();
+    DexTradeTracker tracker =
+        new DexTradeTracker(DexRegistry.mainnet(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    tracker.apply(c.beforeBlock());
+    tracker.apply(c.afterBlock());
+
+    assertTrue(
+        c.scoop().expectedDeltaReserveA().signum() > 0
+            && c.scoop().expectedDeltaReserveB().signum() > 0,
+        "fixture must be a same-sign add-liquidity reserve movement");
+    assertTrue(tracker.pairs().isEmpty(), "add-liquidity must not create a swap trade");
+  }
 }

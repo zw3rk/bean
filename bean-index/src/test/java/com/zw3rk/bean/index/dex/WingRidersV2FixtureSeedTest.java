@@ -41,9 +41,12 @@ final class WingRidersV2FixtureSeedTest {
     for (String resource :
         List.of(
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties",
+            "/dex/wingriders-v2/pools/constant-product-ada-wrt-61d6.properties",
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties",
+            "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-61d6.properties",
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-9ab50.properties",
             "/dex/wingriders-v2/pools/stableswap-djed-usdm-b648.properties",
+            "/dex/wingriders-v2/requests/add-liquidity-ada-wrt-c175.properties",
             "/dex/wingriders-v2/requests/constant-product-djed-d849.properties",
             "/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties",
             "/dex/wingriders-v2/requests/swap-wrt-ada-d9c4.properties",
@@ -125,6 +128,28 @@ final class WingRidersV2FixtureSeedTest {
         "observed WRT payout satisfies the request minimum");
   }
 
+  @Test
+  void liveAdaWrtAddLiquidityPoolUpdatePinsSameSignDeltaAndLpPayout() {
+    Fixture before = load("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-61d6.properties");
+    Fixture after = load("/dex/wingriders-v2/pools/constant-product-ada-wrt-61d6.properties");
+    Fixture request = load("/dex/wingriders-v2/requests/add-liquidity-ada-wrt-c175.properties");
+    AddLiquidityScoopFixture scoop =
+        loadAddLiquidityScoop("/dex/wingriders-v2/scoops/add-liquidity-ada-wrt-61d6.properties");
+
+    assertEquals(scoop.oldPoolRef(), before.ref());
+    assertEquals(scoop.newPoolRef(), after.ref());
+    assertEquals(scoop.consumedRequestRef(), request.ref());
+    assertEquals(scoop.expectedDeltaCoin(), after.coin() - before.coin());
+    assertEquals(
+        scoop.expectedDeltaAssetB(),
+        after.assetBQuantity().orElseThrow().subtract(before.assetBQuantity().orElseThrow()));
+    assertTrue(scoop.expectedDeltaReserveA().signum() > 0, "add-liquidity increases ADA reserve");
+    assertTrue(scoop.expectedDeltaReserveB().signum() > 0, "add-liquidity increases WRT reserve");
+    assertEquals(scoop.requestCoin(), request.coin());
+    assertEquals(scoop.requestAssetBQuantity(), request.assetBQuantity().orElseThrow());
+    assertTrue(scoop.observedPayoutLpQuantity().signum() > 0, "LP token payout is present");
+  }
+
   private static Fixture load(String resource) {
     Properties p = new Properties();
     try (InputStream in = WingRidersV2FixtureSeedTest.class.getResourceAsStream(resource)) {
@@ -175,6 +200,29 @@ final class WingRidersV2FixtureSeedTest {
         optionalBigInt(p, "observed_payout_asset_b"));
   }
 
+  private static AddLiquidityScoopFixture loadAddLiquidityScoop(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = WingRidersV2FixtureSeedTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return new AddLiquidityScoopFixture(
+        required(p, "old_pool_ref"),
+        required(p, "new_pool_ref"),
+        required(p, "consumed_request_ref"),
+        Long.parseLong(required(p, "expected_delta_coin")),
+        new BigInteger(required(p, "expected_delta_asset_b")),
+        new BigInteger(required(p, "expected_delta_reserve_a")),
+        new BigInteger(required(p, "expected_delta_reserve_b")),
+        Long.parseLong(required(p, "request_coin")),
+        new BigInteger(required(p, "request_asset_b_quantity")),
+        new BigInteger(required(p, "observed_payout_lp_quantity")));
+  }
+
   private static byte[] hex(Properties p, String key) {
     return HEX.parseHex(required(p, key));
   }
@@ -222,4 +270,16 @@ final class WingRidersV2FixtureSeedTest {
       BigInteger requestMinimumReceiveQuantity,
       Optional<Long> observedPayoutCoin,
       Optional<BigInteger> observedPayoutAssetB) {}
+
+  private record AddLiquidityScoopFixture(
+      String oldPoolRef,
+      String newPoolRef,
+      String consumedRequestRef,
+      long expectedDeltaCoin,
+      BigInteger expectedDeltaAssetB,
+      BigInteger expectedDeltaReserveA,
+      BigInteger expectedDeltaReserveB,
+      long requestCoin,
+      BigInteger requestAssetBQuantity,
+      BigInteger observedPayoutLpQuantity) {}
 }

@@ -206,6 +206,26 @@ are pinned in `bean-index/src/test/resources/dex/wingriders-v2/scoops/ada-wrt-9a
 verified by `WingRidersV2FixtureSeedTest`, `WingRidersV2OrderDecoderTest`,
 `WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest`.
 
+An add-liquidity non-swap update was captured from tx
+`61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71` in block `11399305`
+(`b0af9113c9294dc0e2ba9ccdd03b810ac8fc6f6dd81159c16cf7c0e0a2f64eda`), slot `146272786`, tx
+index `3`.
+
+| item | ref | lovelace | WRT quantity | datum hash |
+| --- | --- | ---: | ---: | --- |
+| Old pool input | `9cd7c67608ea33a0034123ffaf54fc8c253bb134cb2b3da017fb7d13d5fb3e05#0` | 66,679,704,915 | 1,892,693,739,146 | `854419572f1185344307c1595ab904b22dc27f7d0266b9ef13a7364de2d2a236` |
+| New pool output | `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71#0` | 67,118,645,892 | 1,905,153,019,565 | `ce4051de22d570319bdb8ae7acf261f70533de699bf20fb061e8823114d229d2` |
+| Consumed request | `c1757c89eecb1fa0380a662c555e96d90b80aaea20e095db4d081bb5ef3ec794#0` | 442,940,977 | 12,459,280,419 offered | `e7e1d3fb62af2a4930f72e07966bc03fd3d17b4342c84d478e5c0849c6afb413` |
+| LP payout | `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71#1` | 2,000,000 | 2,163,198,038 LP | none |
+
+The add-liquidity request datum uses non-swap action constructor `1` with requested LP quantity
+`2,157,783,266`. Pool treasury values are unchanged across the update (`treasuryA=12,151,230`,
+`treasuryB=429,375,599`), so the gross and treasury-adjusted reserve deltas are the same:
+`+438,940,977` lovelace and `+12,459,280,419` WRT. These values are pinned in
+`bean-index/src/test/resources/dex/wingriders-v2/scoops/add-liquidity-ada-wrt-61d6.properties` and
+verified by `WingRidersV2FixtureSeedTest`, `WingRidersV2OrderDecoderTest`,
+`WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest`.
+
 ## Decision
 
 WingRiders V2 deployed identifiers are now source-pinned and live-confirmed enough to seed decoder
@@ -221,8 +241,8 @@ fixtures:
 
 Remaining work:
 
-- capture more old/new pool pairs for add-liquidity, withdraw-liquidity, treasury/reward, and other
-  non-swap spends;
+- capture more old/new pool pairs for withdraw-liquidity, treasury/reward, and other non-swap
+  spends;
 - add wrong-policy, malformed/no-inline-datum, extra-value, unsupported-stableswap, and treasury
   subtraction negative fixtures;
 - obtain an external adapter/app/API comparison row for reserves, price, and trade reconstruction.

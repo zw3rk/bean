@@ -102,12 +102,14 @@ Captured fixture seeds:
   `bean-index/src/test/resources/dex/wingriders-v2/`: tx
   `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26` covers WRT-to-ADA, and tx
   `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181` covers ADA-to-WRT.
+- One constant-product ADA/WRT add-liquidity pool update is pinned from tx
+  `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71`; it proves same-sign reserve
+  deltas and the real add-liquidity request action remain non-swap rows.
 
 Still to capture before production backfill/public coverage:
 
-- More old/new pool pairs and request spends for add-liquidity, withdraw-liquidity, and treasury
-  paths.
-- Non-swap pool spends and pending request/order variants.
+- More old/new pool pairs and request spends for withdraw-liquidity and treasury paths.
+- Additional non-swap pool spends and pending request/order variants.
 - Negative fixtures for wrong policy, malformed/no inline datum, extra value assets, unsupported
   stableswap, and reserve/treasury accounting failures.
 - External adapter/app/API comparison row for reserves, price, and trade reconstruction.

@@ -45,6 +45,8 @@ final class WingRidersV2OrderDecoderTest {
       loadRequest("/dex/wingriders-v2/requests/swap-wrt-ada-d9c4.properties");
   private static final RequestFixture ADA_TO_WRT =
       loadRequest("/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties");
+  private static final RawRequestFixture ADD_LIQUIDITY =
+      loadRawRequest("/dex/wingriders-v2/requests/add-liquidity-ada-wrt-c175.properties");
 
   @Test
   void decodesRealWrtToAdaSwapRequestIntent() {
@@ -160,6 +162,32 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   @Test
+  void realAddLiquidityRequestDoesNotDecodeAsSwapIntent() {
+    assertTrue(
+        DEF.decodeOrderIntent(
+                ADD_LIQUIDITY.value(), ADD_LIQUIDITY.coin(), ADD_LIQUIDITY.inlineDatum())
+            .isEmpty(),
+        "add-liquidity requests are not pending swaps");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x64,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    ADD_LIQUIDITY.coin(),
+                    ADD_LIQUIDITY.value(),
+                    new Transaction.Output.OutputDatum(null, ADD_LIQUIDITY.inlineDatum()))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-add");
+
+    assertEquals(1, orders.size(), "known request address is still detected");
+    assertTrue(orders.getFirst().intent().isEmpty(), "non-swap request has no swap intent");
+    assertArrayEquals(ADD_LIQUIDITY.inlineDatum(), orders.getFirst().datum().orElseThrow());
+  }
+
+  @Test
   void unsupportedActionsMalformedDatumAndWrongCredentialFailClosed() {
     assertTrue(DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), new byte[] {0x01}).isEmpty());
     assertTrue(
@@ -201,6 +229,15 @@ final class WingRidersV2OrderDecoderTest {
         bigInt(p, "offer_quantity"),
         assetRef(p, "minimum_receive"),
         bigInt(p, "minimum_receive_quantity"));
+  }
+
+  private static RawRequestFixture loadRawRequest(String resource) {
+    Properties p = load(resource);
+    return new RawRequestFixture(
+        longValue(p, "coin"),
+        hex(p, "inline_datum"),
+        assetRef(p, "asset_b"),
+        optionalBigInt(p, "asset_b_quantity"));
   }
 
   private static byte[] requestDatum(
@@ -300,6 +337,11 @@ final class WingRidersV2OrderDecoderTest {
     return new BigInteger(required(p, key));
   }
 
+  private static Optional<BigInteger> optionalBigInt(Properties p, String key) {
+    String value = p.getProperty(key, "").trim();
+    return value.isEmpty() ? Optional.empty() : Optional.of(new BigInteger(value));
+  }
+
   private static String required(Properties p, String key) {
     String value = p.getProperty(key);
     if (value == null || value.isBlank()) {
@@ -319,6 +361,19 @@ final class WingRidersV2OrderDecoderTest {
       return offerAsset
           .map(asset -> new MultiAsset(Map.of(asset, offerQuantity)))
           .orElse(MultiAsset.EMPTY);
+    }
+  }
+
+  private record RawRequestFixture(
+      long coin,
+      byte[] inlineDatum,
+      Optional<AssetId> asset,
+      Optional<BigInteger> quantity) {
+    MultiAsset value() {
+      if (asset.isEmpty() || quantity.isEmpty()) {
+        return MultiAsset.EMPTY;
+      }
+      return new MultiAsset(Map.of(asset.get(), quantity.get()));
     }
   }
 }
