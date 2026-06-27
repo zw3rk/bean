@@ -310,6 +310,18 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
+- [ ] Keep the fourteenth sparse attempt tracked as a random prefix-match read blocker until rerun
+  evidence replaces it: `/home/angerman/cardano-bean-6013a8ff1`, run id `20260627T172056Z`, was stopped
+  after `7m18s` and its partial raw/filter directories were removed. The prefix source avoided the
+  broad policy scan and kept RSS near 8 GB, but the stack stayed in
+  `OffHeapIndex.forEachMatchByAssetPrefix` calling `LsmSortedStore.get` for each pool-state ref, so
+  no `pool_scan_done` or temp rows appeared. The next source export must include `785550ef2`, which
+  batches the prefix ref keys, sorts/deduplicates them, and reads both `matches` and `spentAt` in
+  sorted ref-key order before decoding matches.
+- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `785550ef2`,
+  then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
+  populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
+  evidence before declaring Sundae deployed.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
