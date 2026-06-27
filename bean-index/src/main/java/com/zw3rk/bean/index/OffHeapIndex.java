@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.storage.LsmSortedStore;
 import com.zw3rk.bean.storage.MergePolicy;
+import com.zw3rk.bean.storage.SortedRun;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -68,8 +69,6 @@ import java.util.function.Consumer;
  * Spent outputs stay queryable with their {@code spent_at} (Kupo semantics).
  */
 public final class OffHeapIndex implements QueryIndex, AutoCloseable {
-
-  static final int ASSET_PREFIX_MATCH_BATCH_SIZE = 4_096;
 
   // The match set + its secondary indexes + side tables, each a mutable mmap'd map.
   private final LsmSortedStore matches; // refKey -> MatchCodec(create-only match) — never rewritten
@@ -356,37 +355,34 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   /** Stream asset matches whose encoded asset key starts with {@code assetKeyPrefix}. */
   public void forEachMatchByAssetPrefix(byte[] assetKeyPrefix, Consumer<Match> consumer) {
-    Set<ByteArrayKey> seen = new HashSet<>();
-    List<byte[]> refs = new ArrayList<>(ASSET_PREFIX_MATCH_BATCH_SIZE);
+    Set<ByteArrayKey> wanted = new HashSet<>();
     byAsset.forEachEntryWithKeyPrefix(
-        assetKeyPrefix,
-        (assetKey, rk) -> {
-          if (!seen.add(new ByteArrayKey(rk))) {
-            return;
-          }
-          refs.add(rk);
-          if (refs.size() >= ASSET_PREFIX_MATCH_BATCH_SIZE) {
-            emitAssetPrefixBatch(refs, consumer);
-            refs.clear();
-          }
-        });
-    emitAssetPrefixBatch(refs, consumer);
-  }
-
-  private void emitAssetPrefixBatch(List<byte[]> refs, Consumer<Match> consumer) {
-    if (refs.isEmpty()) {
+        assetKeyPrefix, (assetKey, rk) -> wanted.add(new ByteArrayKey(rk)));
+    if (wanted.isEmpty()) {
       return;
     }
-    refs.sort(Arrays::compareUnsigned);
+
     Map<ByteArrayKey, byte[]> spends = new HashMap<>();
-    spentAt.forEachValueBySortedKeys(refs, (rk, b) -> spends.put(new ByteArrayKey(rk), b));
-    matches.forEachValueBySortedKeys(
-        refs,
-        (rk, b) -> {
-          Match match = MatchCodec.decode(b);
-          byte[] spend = spends.get(new ByteArrayKey(rk));
-          consumer.accept(spend == null ? match : match.withSpend(MatchCodec.decodeSpend(spend)));
-        });
+    Iterator<SortedRun.Entry> spent = spentEntries();
+    while (spent.hasNext()) {
+      SortedRun.Entry entry = spent.next();
+      ByteArrayKey ref = new ByteArrayKey(entry.key());
+      if (wanted.contains(ref)) {
+        spends.put(ref, entry.value());
+      }
+    }
+
+    Iterator<SortedRun.Entry> matchEntries = matchEntries();
+    while (matchEntries.hasNext()) {
+      SortedRun.Entry entry = matchEntries.next();
+      ByteArrayKey ref = new ByteArrayKey(entry.key());
+      if (!wanted.contains(ref)) {
+        continue;
+      }
+      Match match = MatchCodec.decode(entry.value());
+      byte[] spend = spends.get(ref);
+      consumer.accept(spend == null ? match : match.withSpend(MatchCodec.decodeSpend(spend)));
+    }
   }
 
   public List<Match> createdBy(byte[] txId) {
@@ -453,11 +449,11 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return out;
   }
 
-  Iterator<com.zw3rk.bean.storage.SortedRun.Entry> matchEntries() {
+  Iterator<SortedRun.Entry> matchEntries() {
     return matches.entries();
   }
 
-  Iterator<com.zw3rk.bean.storage.SortedRun.Entry> spentEntries() {
+  Iterator<SortedRun.Entry> spentEntries() {
     return spentAt.entries();
   }
 

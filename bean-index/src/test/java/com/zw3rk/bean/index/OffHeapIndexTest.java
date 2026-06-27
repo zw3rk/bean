@@ -185,14 +185,14 @@ final class OffHeapIndexTest {
   }
 
   @Test
-  void streamsAssetPrefixMatchesAcrossBatches(@TempDir Path dir) throws IOException {
+  void streamsManyAssetPrefixMatchesWithSequentialJoin(@TempDir Path dir) throws IOException {
     byte[] policy = new byte[28];
     java.util.Arrays.fill(policy, (byte) 0x55);
     byte[] txId = filled((byte) 0x66);
     byte[] addr = new byte[29];
     addr[0] = 0x61;
     addr[1] = 0x02;
-    int n = OffHeapIndex.ASSET_PREFIX_MATCH_BATCH_SIZE + 3;
+    int n = 1_025;
     List<Transaction.Output> outputs = new ArrayList<>(n + 1);
     for (int i = 0; i < n; i++) {
       outputs.add(assetOutput(addr, new AssetId(policy, bytes("pool-" + i))));
@@ -209,7 +209,7 @@ final class OffHeapIndexTest {
 
       Set<OutputRef> refs = new HashSet<>();
       matches.forEach(match -> refs.add(match.ref()));
-      assertEquals(n, refs.size(), "all prefixed outputs stream across batch boundaries");
+      assertEquals(n, refs.size(), "all prefixed outputs stream from the sequential join");
       assertFalse(refs.contains(new OutputRef(txId, n)), "adjacent non-prefix asset is excluded");
     }
   }
