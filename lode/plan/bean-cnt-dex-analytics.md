@@ -818,7 +818,13 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
   record the result under [`splash-spectrum.md`](../research/dex/splash-spectrum.md). Initial source
   revisions, key Spectrum/Splash/SDK blob hashes, pool/order model facts, and source caveats are
-  recorded; deployed family/version confirmation remains open.
+  recorded. The partial
+  [Splash/Spectrum live-family audit](../reports/2026-06-28-splash-spectrum-live-family-audit.md)
+  records current API pool families, live pool credentials, operation-script refs, and Koios evidence,
+  but the todo remains open until every live credential is mapped to an authoritative source/generated
+  artifact or marked unresolved, the stable operation ref inconsistency is resolved, representative
+  pool/order datum bytes and consumed transactions are captured, and API version-to-validator
+  boundaries are confirmed.
 - [x] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
@@ -1275,6 +1281,14 @@ evidence tasks remain below; this section is the quick audit surface.
   samples; and derived pool payment credentials. This closes the deployed-identifier research gap.
   Golden vectors, old/new pool pairs, request datum bytes, non-swap spends, external oracle rows, and
   implementation/backfill remain open.
+- [x] 2026-06-28 Splash/Spectrum partial live-family audit:
+  `lode/reports/2026-06-28-splash-spectrum-live-family-audit.md` records official source refs,
+  Splash API family counts, Koios evidence for all 1,217 verified pool output refs, live pool payment
+  credentials, operation-script reference-script checks, and the unresolved stable
+  `depositStable`/`redeemStable` reference transaction. This narrows the research blocker but does not
+  close the Splash/Spectrum research todo; source-artifact mapping, decoded datum fixtures,
+  representative order/consumed-tx examples, API stale-row handling, and version-to-validator
+  boundaries remain open.
 - [x] 2026-06-27 Splash/Spectrum version-family split:
   `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
   and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder

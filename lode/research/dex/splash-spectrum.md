@@ -23,6 +23,10 @@ current contracts as related but versioned targets.
   <https://github.com/splashprotocol/splash-core>
 - Splash/Spectrum SDK:
   <https://github.com/splashprotocol/protocol-sdk>
+- Splash analytics API:
+  <https://analytics.splash.trade/platform-api/v1/pools/overview?verified=true&duplicated=false>
+- Splash/Spectrum live settings:
+  <https://spectrum.fi/settings.json>
 - Spectrum sunset notice:
   <https://spectrum.fi/sunset-notice>
 
@@ -141,6 +145,49 @@ Spectrum sunset notice facts:
 - The notice says Spectrum is winding down while team focus shifts to Cardano trading tools and
   Splash-related work.
 
+## Live-family audit
+
+[`2026-06-28-splash-spectrum-live-family-audit.md`](../../reports/2026-06-28-splash-spectrum-live-family-audit.md)
+records a partial live-family audit. It does not close the research todo yet.
+
+Observed 2026-06-28 facts:
+
+- Pinned source refs still match the 2026-06-27 source snapshot:
+  `spectrum-finance/cardano-dex-contracts` `c25c8ab7daf52871d29efd00d3dac236cc9d6a36`,
+  `splashprotocol/splash-core` `f10d67840c62ef302cba1984c99ccc726a6456ae`, and
+  `splashprotocol/protocol-sdk` `ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56`.
+- The official Splash analytics API returned 1,217 verified non-duplicated pools:
+  `cfmm:v1=18`, `cfmm:v2=76`, `cfmm:v4=56`, `cfmm:v5=782`, `cfmm:v6=224`,
+  `stable:v1=1`, `weighted:v1=35`, and `weighted:v2=25`.
+- Koios resolved all 1,217 Splash API output refs. All had inline datum bytes and datum hashes.
+- One `cfmm:v5` API row resolved as already spent despite `duplicated=false`; exclude or explain this
+  stale-row anomaly before using the API as a fixture oracle.
+- `spectrum.fi/settings.json` exposed 20 operation scripts. Most configured reference-script refs
+  resolved on Koios and their reference-script hash matched the settings credential.
+- The configured stable operation reference transaction
+  `763ae98e8832e614173da19e360b8763a45a6b554edd5ac9690a95631fdd4250` did not resolve on Koios
+  mainnet; `tx_status` returned `num_confirmations:null`. This affects `depositStable` and
+  `redeemStable` and must be resolved before closing the research gate.
+
+Live pool credentials from the audit:
+
+| Family | Payment credential | Rows | Sample ref |
+|---|---|---:|---|
+| `cfmm:v1` | `e628bfd68c07a7a38fcd7d8df650812a9dfdbee54b1ed4c25c87ffbf` | 18 | `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0` |
+| `cfmm:v2` | `6b9c456aa650cb808a9ab54326e039d5235ed69f069c9664a8fe5b69` | 76 | `2ae608671beb7e1e3a81b85ac5cad19d283285029fe58900d7d65b0ca2e25999#2` |
+| `cfmm:v4` | `f002facfd69d51b63e7046c6d40349b0b17c8dd775ee415c66af3ccc` | 56 | `d67a76d8161911c674b7619298d9461ddde0071aa480e19d78f71e92f5ee0352#1` |
+| `cfmm:v5` | `9dee0659686c3ab807895c929e3284c11222affd710b09be690f924d` | 782 | `99ad119fe76fefe5f25b8cdc4e5377509e2dcb8c07b0405bf87cacfa40c0a8f8#0` |
+| `cfmm:v6` | `cb684a69e78907a9796b21fc150a758af5f2805e5ed5d5a8ce9f76f1` | 224 | `613567b1a50481e720cf62dbf37b10d19d243b7273267e34d785279d0a7b1ea5#0` |
+| `stable:v1` | `5d3df99fcfbbf282bd76a3d76a2e30bdd22e61c56f1462447938933b` | 1 | `ad4852648b04b46b9273590d54ea347b84bc5b34446e3ad12160f127822715a5#0` |
+| `weighted:v1` | `cced077b21e5898610d411e174b8a7eca61669f8347ab04624fcfe4f` | 9 | `5266815480202b8d561a437375a558348692168ee2729a64a4fb1e983e0af467#0` |
+| `weighted:v1` | `f60fd1e70f4b9dfc09cdde8d7f7f1277de2694c82a516d7d3cc9e03e` | 26 | `6b6e4197c3dfe2c1f4af318671c2d647d9241ba8e54a5bea3552d395e44f2584#1` |
+| `weighted:v2` | `c5283689ea30e0920c50adf77345b5809c05c962cc111e0f1d2dbedb` | 25 | `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1` |
+
+Material operation credentials from settings and Koios include `spotOrder`, `spotOrderV2`,
+`spotOrderV3`, `snekfunOrder`, `swapDefault`, `depositDefault`, `redeemDefault`,
+`redeemFeeSwitch`, `depositWeighted`, and `redeemWeightedV2`. The report records current UTxO counts
+and reference-script status.
+
 ## Scope decision
 
 Treat **Spectrum legacy CFMM** and **current Splash** as separate version families. The initial
@@ -155,9 +202,13 @@ public `/v1/dex/coverage` claim.
 
 ## Identifiers still to capture
 
-- Deployed Spectrum pool, proxy/order, and LP/pool NFT policies.
-- Deployed Splash pool families, order validators, beacon policy, and version boundaries.
-- Which contract families are live and material on mainnet today.
+- Source/generated-artifact mapping for each live pool credential listed in the live-family audit, or
+  an explicit "live but source artifact unresolved" label.
+- Explanation or exclusion policy for the one spent `cfmm:v5` row returned by the Splash API.
+- Resolution for the `depositStable`/`redeemStable` reference-script refs that do not resolve on
+  Koios mainnet.
+- Deployed Spectrum pool, proxy/order, and LP/pool NFT policies beyond the legacy pool credential.
+- Deployed Splash order validators, beacon policy, and version boundaries.
 - Which Splash generated artifact is authoritative for instant-order hashes.
 - Whether SDK/API CFMM versions map one-to-one to on-chain validators in `splash-core`.
 
