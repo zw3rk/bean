@@ -75,8 +75,10 @@ BEAN_ENFORCE_VALIDATION=1 nix develop -c make node NETWORK=preview
 BEAN_ENFORCE_VALIDATION=0 nix develop -c make node NETWORK=preview
 ```
 
-Phase-2 stays monitor-only on the block path regardless of the flag until HE-C6 (it still trusts the
-chain's `is_valid`); the mempool enforces phase-2 today.
+Phase-2 block-path enforce now **follows the flag too** (HE-C6 flipped 2026-06-27):
+`BEAN_ENFORCE_VALIDATION` enables header **+ phase-1 + phase-2**, with
+`-Dcardano.bean.phase2.enforce=false` to keep phase-2 monitor alone. The mempool enforces phase-2
+regardless.
 
 ---
 
@@ -119,13 +121,16 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
   the datum mechanism), `Phase2RejectCorpusTest` (the reject direction), and 10 per-class
   regressions. All green on master 2026-06-24. (`BEAN_PHASE2_CAPTURE` from a fresh snapshot
   remains the *live* fallback for any class an oracle can't reach.)
-- **is_valid aggregate (HE-C5) — the live residue.** Recompute `is_valid` over real contiguous
+- **is_valid aggregate (HE-C5) — DISCHARGED 2026-06-27.** Recompute `is_valid` over real contiguous
   traffic and match the chain's flag **both directions** (0 mismatches) — the gate that lets bean
-  stop trusting `is_valid`. Two synthesizable forms, both disqualified on current local data:
-  - **From-genesis** is a **false oracle** — bean hardcodes the variant-E/PV11 cost model
-    (`SnapshotLoader` skips deployed `cost_models`), so budget-sensitive scripts on the older PVs
-    a from-genesis replay traverses falsely diverge. Use it ONLY restricted to error-term
-    classes, or first add per-PV cost-model loading.
+  stop trusting `is_valid`. **Done via from-genesis, now a TRUE oracle:**
+  - **From-genesis** *was* a false oracle — bean hardcoded the variant-E/PV11 cost model. **FIXED:**
+    per-epoch deployed cost models (`EpochCostModelTable`) + enacted protocol version
+    (`EnactedProtocolVersion`) feed each replayed block its deployed cost model + PV, so older PVs no
+    longer falsely diverge. The **all-era from-genesis soak is byte-exact**: `safeDirection=0,
+    dangerous=0, threw=0` over **5.7M redeemers / 3,625,313 script txs** across Alonzo+Babbage+Conway
+    (preprod, full history). 11 real phase-2 bugs were found+fixed along the way, each with a
+    regression. Report: `lode/reports/2026-06-27-phase2-enforce-flip-hec6.md`.
   - **Windowed** (a fresh snapshot + a settled forward window; single current-PV cost model) is
     the clean form. Harness: `corpus-export --from-snapshot <bean-snapshot>` (aligned-bootstrap-aware)
     then `bench-replay --validate monitor` + grep `⚠ block phase-2 divergence`. The aligned
@@ -142,12 +147,16 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
     enforce + phase-2 monitor) + a 10087-block `corpus-preprod` bench-replay — **0 phase-2
     divergences, 0 phase-1 halts**. The gate is **SAFE and byte-exact on two networks** (Preview A6 +
     Preprod, ~14 k blocks). Report: `lode/reports/2026-06-24-hec5-windowed-phase2-differential.md`.
-- **Block-path enforce (HE-C6) — OPT-IN, gated on C5.** `-Dcardano.bean.phase2.enforce`
-  (default-off; `FullNodeMain` → `BlockValidator.setPhase2Enforce`) makes a recompute-vs-`is_valid`
-  disagreement reject the block. It stays **default-off** — unlike header/phase-1 (default-on,
-  fully synthesizable accept-side) — until the windowed is_valid aggregate is green, because a
-  wrong block-path phase-2 enforce **forks** the node. The **mempool enforces phase-2 throughout**
-  (admission — a mempool reject can't fork), so opt-in block enforce is the safe posture, not a gap.
+- **Block-path enforce (HE-C6) — FLIPPED 2026-06-27, default-on under the posture.** A
+  recompute-vs-`is_valid` disagreement now **rejects** the block, and phase-2 **follows the enforce
+  posture by default** alongside header + phase-1 (`EnforcementPosture.resolvePhase2Enforce` →
+  `FullNodeMain` → `BlockValidator.setPhase2Enforce`). Per-layer override:
+  `-Dcardano.bean.phase2.enforce=false` keeps phase-2 monitor while header/phase-1 enforce (its
+  kill-switch); `=true` forces it on in a monitor-mode soak. Justified by the discharged HE-C5
+  (from-genesis byte-exact, all-era) — the same synthesize-first accept-side standard as
+  header/phase-1. **Multi-peer keeps a reject recoverable** (de-peer, not halt); the **mempool
+  enforces phase-2 throughout** (admission can't fork). Residual belt-and-suspenders (not a gate):
+  a Preview from-genesis phase-2 confirmation + a live multi-epoch enforce follow.
 
 ---
 

@@ -474,26 +474,20 @@ shows ≈10010×.
   - **`Phase2RejectCorpusTest`** — the is_valid=false (reject) direction.
   - 10 per-class regressions: datum (`af0a6c22`), multi-mint (the `HEAD_LIST`-on-MINT class),
     serialiseData canonical CBOR, V1/V2 TxId, validRange slot→POSIX, ref-script resolution.
-- **Remaining = the contiguous-traffic AGGREGATE (HE-C5) — the live residue.** Two
-  synthesizable forms of the is_valid aggregate, both disqualified on current local data:
-  (1) **from-genesis** is a *false oracle* — bean hardcodes the variant-E/PV11 cost model
-  (`SnapshotLoader` skips deployed `cost_models`), so budget-sensitive scripts on the older
-  PVs a from-genesis replay traverses falsely diverge (and the deep-catch-up flood, forensics
-  step-6 trap, applies); (2) **windowed** (a fresh snapshot + a settled forward window, single
-  current-PV cost model) is the clean form — the reproducible harness exists
-  (`corpus-export --from-snapshot` → `bench-replay BENCH_VALIDATE=monitor`, driving the
-  production `BlockValidator.phase2Divergences` is_valid path), but **none of the local bean
-  ledger snapshots align with the local immutables** (their chain points aren't in the
-  from-genesis stores; bean's snapshots also sit at the follow tip ahead of any settled forward
-  window). So a windowed aggregate needs an aligned fresh-snapshot + settled-forward-window,
-  which only a live bean follow produces — the non-synthesizable residue (same shape as the
-  header live residue). Unblocks default-on: an aligned fresh Plutus-heavy snapshot, **or**
-  per-PV cost-model loading enabling a from-genesis error-term differential.
-- **Enforce posture (HE-C6): block-path phase-2 enforce stays OPT-IN** (`-Dcardano.bean
-  .phase2.enforce`, default-off; `FullNodeMain`), unlike header+phase-1 (flipped default-on,
-  whose accept-side is fully synthesizable from settled data). The **mempool already enforces
-  phase-2** (admission — the safe layer; a mempool reject can't fork the chain, a wrong
-  block-path enforce can). Gate to default-on = a clean windowed is_valid aggregate.
+- **HE-C5 (contiguous-traffic AGGREGATE) — DISCHARGED 2026-06-27; HE-C6 FLIPPED.** The unblock
+  foreseen here ("per-PV cost-model loading enabling a from-genesis differential") was taken:
+  per-epoch deployed cost models (`EpochCostModelTable`) + enacted PV (`EnactedProtocolVersion`)
+  turned the from-genesis replay from a *false* oracle into a **true** one. The all-era
+  from-genesis soak is **byte-exact** — `safeDirection=0, dangerous=0, threw=0` over **5.7M
+  redeemers / 3,625,313 script txs** across Alonzo+Babbage+Conway (preprod, full history) —
+  surfacing + fixing **11 real phase-2 bugs**, each regression-pinned. So **block-path phase-2
+  enforce is now default-on under the enforce posture** (alongside header + phase-1), overridable
+  per-layer via `-Dcardano.bean.phase2.enforce`; the mempool still enforces phase-2 independently.
+  The windowed form (Preview A6 + preprod, ~14 k blocks, 0 div) stands as additional confirmation.
+  Residual belt-and-suspenders (not a gate): a Preview from-genesis confirmation + a live
+  multi-epoch enforce follow. Report:
+  `lode/reports/2026-06-27-phase2-enforce-flip-hec6.md`; runbook
+  `lode/runbooks/enforcement-flips.md` §2.3.
 - **Refs:** `af0a6c22`; upstream `Cardano.Ledger.Babbage.UTxO.getBabbageSpendingDatum`
   + `Cardano.Ledger.Conway.UTxO` (`getSpendingDatum = getBabbageSpendingDatum`);
   `lode/runbooks/phase2-divergence-forensics.md`;
