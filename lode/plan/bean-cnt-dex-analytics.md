@@ -736,10 +736,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   external oracle row.
 - [ ] Implement, test, and register WingRiders decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
-- [ ] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
-  result under [`muesliswap.md`](../research/dex/muesliswap.md). Initial source trail and model gaps
-  are recorded, primary source revisions and blob hashes are pinned, and deployed mainnet identifiers
-  plus live fixtures still need confirmation.
+- [x] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
+  result under [`muesliswap.md`](../research/dex/muesliswap.md). Official V1/V1.1 order-book
+  addresses, AMM pool/batch-order addresses, pool NFT/LP/factory policies, source revisions, blob
+  hashes, and live mainnet UTxO samples are recorded in the
+  [MuesliSwap live identifier audit](../reports/2026-06-28-muesliswap-live-identifier-audit.md).
+  Golden vectors, external oracle rows, and implementation/backfill remain open below.
 - [x] Split MuesliSwap implementation scope into AMM pools and order-book trades: the order-book path
   has no pool reserve series and likely needs tx-level datum/redeemer/payout decoding plus a schema/API
   shape beyond `dex_pool_state` and reserve-delta `dex_swap`.
@@ -1202,6 +1204,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   payment credentials, the legacy order-book datum/redeemer semantics, AMM constant-product pool and
   batch-order datum shapes, and the implementation boundary: AMM pool rows first, legacy order-book
   trades as a separate schema/API family after fixtures and model work.
+- [x] 2026-06-28 MuesliSwap live identifier audit:
+  `lode/reports/2026-06-28-muesliswap-live-identifier-audit.md` records the official order-book and
+  AMM source revisions, deployed mainnet addresses and policies, and Koios `address_info` evidence
+  showing live UTxOs at the V1/V1.1 order validators, AMM pool address, and AMM batch-order address.
+  `lode/research/dex/muesliswap.md` links that report and narrows remaining work to datum bytes,
+  old/new pool pairs, order-book fill/cancel fixtures, malformed negatives, and external oracle rows.
 - [x] 2026-06-27 Splash/Spectrum version-family split:
   `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
   and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder

@@ -58,7 +58,7 @@ Pinned AMM source blobs:
 - `dex/src/MuesliSwapPools/Types/Coin.hs` blob
   `260c381b10bb47603bedc964d8bb10ade8c2ca91`.
 
-## Identifiers still to capture
+## Identifiers and live confirmations
 
 - Order validator V1 address: `addr1w84psng20ejqcj6a4gljemu9re65waefct7cnahlhmtcwnq63kxyq`
   with script payment credential
@@ -66,12 +66,32 @@ Pinned AMM source blobs:
 - Order validator V1.1 address: `addr1wy2mjh76em44qurn5x73nzqrxua7ataasftql0u2h6g88lc3gtgpz`
   with script payment credential
   `15b95fdaceeb507073a1bd198803373beeafbd82560fbf8abe9073ff`.
-- Any V2/audited order validator addresses not covered by the older repo.
-- AMM pool, factory, pool NFT, LP/liquidity policies, and batch-order script credentials.
-- Datum-hash versus inline-datum behavior for both order and pool outputs.
-- Proof that the pinned AMM scripts above are the deployed mainnet contracts. The source generator writes
-  pool, factory, NFT, liquidity, and batch-order scripts, but the repository pin alone does not publish
-  live payment credentials, policy IDs, or reference inputs.
+- Official AMM pool address:
+  `addr1z9cy2gmar6cpn8yymll93lnd7lw96f27kn2p3eq5d4tjr7rshnr04ple6jjfc0cvcmcpcxmsh576v7j2mjk8tw890vespzvgwd`.
+- Official AMM pool-without-stake-key address:
+  `addr1w9cy2gmar6cpn8yymll93lnd7lw96f27kn2p3eq5d4tjr7qkh3tzd`.
+- Official AMM batch-order address:
+  `addr1w9e7m6yn74r7m0f9mf548ldr8j4v6q05gprey2lhch8tj5gsvyte9`.
+- AMM pool NFT policy: `909133088303c49f3a30f1cc8ed553a73857a29779f6c6561cd8093f`.
+- AMM LP/liquidity policy: `af3d70acf4bd5b3abb319a7d75c89fb3e56eafcdd46b2e9b57a2557f`.
+- AMM factory policy: `de9b756719341e79785aa13c164e7fe68c189ed04d61c9876b2fe53f`.
+- Any V2/audited order validator addresses not covered by the older repo remain future discovery.
+- Datum-hash versus inline-datum behavior for both order and pool outputs still needs fixture capture.
+
+Live identifier audit (2026-06-28, Koios mainnet `address_info`; details in
+[MuesliSwap live identifier audit](../../reports/2026-06-28-muesliswap-live-identifier-audit.md)):
+
+| surface | source | live result |
+| --- | --- | --- |
+| Order V1 | `muesliswap-cardano-contracts` `order_validator_v1.addr` | script address, 31 live UTxOs; sample `76f3f1e5cd09910afe9135b08c2e94986c96e242ae505b836fbc9e410234dc03#0`, `5_000_000` lovelace, no datum hash |
+| Order V1.1 | `muesliswap-cardano-contracts` `order_validator_v1.1.addr` | script address, 3,481 live UTxOs; sample `aa396017694d321766bb9d0e9015d641b198bcb80a3c8e77ea15cf5845467a9f#0`, `1_900_000` lovelace plus `100` XRAY, datum hash `b82abf8810614349470af5f822217644f8e4ff7c6494b4bcbe3069331e301ed0` |
+| AMM pool | `muesliswap-cardano-pool-contracts` `dex/plutus/pool.addr` | script address, 33 live UTxOs; sample `6cba5eb7f7c9e31345b613d7175a8e621bb24465e027c1813d9a8dbe39cedaa2#2`, includes one NFT-policy asset, one factory-policy asset, and one liquidity asset |
+| AMM batch order | `muesliswap-cardano-pool-contracts` `dex/plutus/batch_order.addr` | script address, 61 live UTxOs; sample `a6cfaa54d3dbe9b219ddf874f30fd48278e6c4009bdc30306dcf908576c07921#0`, `4_000_000` lovelace plus one LP-policy asset, datum hash `9584aacceeb2af339830dc5ae7037a44e399b57183e606a509043d6166c394b1` |
+| AMM pool without stake key | `muesliswap-cardano-pool-contracts` `dex/plutus/pool_without_stake_key.addr` | no row returned by the same Koios `address_info` batch, so no current live UTxO was confirmed in this pass |
+
+This proves that the official order-book V1/V1.1 addresses and the official AMM pool/batch-order
+addresses are deployed on mainnet and currently hold UTxOs. It does not yet provide datum bytes,
+redeemers, old/new pool pairs, matched-order transactions, or an external oracle comparison row.
 
 ## Datum and model notes
 
