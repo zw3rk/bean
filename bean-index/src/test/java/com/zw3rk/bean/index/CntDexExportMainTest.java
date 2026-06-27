@@ -394,7 +394,7 @@ final class CntDexExportMainTest {
                 SundaeV3FastBackfill.export(
                     "mainnet",
                     index,
-                    consumer -> {},
+                    index::forEachSpentPoolCandidate,
                     index::forEachOrderCandidate,
                     blockNo -> Optional.of(c.block()),
                     sink);
