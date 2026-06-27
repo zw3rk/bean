@@ -206,6 +206,37 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Branch integration discipline: preserve linear history only; rebase or fast-forward to
   `master`, never create or accept a merge commit.
 
+### Latest missing-item todo refresh (2026-06-28 follow-up)
+
+This is the current short ledger for the latest user-facing gaps. Keep these unchecked until the
+linked implementation, production load, public API evidence, and UI evidence are all present.
+
+- [ ] WingRiders public coverage is still missing even though the local constant-product decoder
+  exists. Close only after remaining vectors cover the opposite swap direction, liquidity/non-swap
+  cases, and negative cases, then the production backfill/load updates ClickHouse and public
+  `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` prove WingRiders rows.
+- [ ] Additional non-Minswap/non-Sundae protocols remain missing: MuesliSwap, GeniusYield,
+  Splash/Spectrum, and VyFinance each need source-pinned identifiers, real golden vectors, decoder
+  implementation, export/backfill, ClickHouse load, Worker/static deploy, coverage-route evidence,
+  and dashboard evidence.
+- [ ] DEX pair label quality stays open for every new protocol load. Rows that look like
+  `7ccb5f1c63/be18c25cdb`, pool-NFT labels, CIP-67/CIP-68-prefixed raw labels, or nameless policy
+  fragments must be classified and fixed through registry metadata, printable asset-name decoding,
+  curated protocol aliases, or an explicit shortened raw fallback before that protocol is accepted.
+- [ ] CNT/CIP-26 registry health stays open as a recurring production gate. Every CNT refresh must
+  refresh or record the Box B registry mirror, pass `--cip26-dir`, validate non-zero `cip26_rows`,
+  promote through staging, and archive public `/v1/cnt/*` evidence before the UI is accepted.
+- [ ] Top-CNT display quality remains a recurring gate: the reported
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must keep rendering as `HOSKY` when registry
+  data is loaded, while preserving raw supply and decimal-adjusted display evidence.
+- [ ] Deterministic mainnet mempool proof remains missing until captured bodies, decoded pending DEX
+  orders, consumed-output reconciliation, stream frames, and browser rendering are archived.
+- [ ] Deployment status remains evidence-gated: after each DEX/CNT reload or Worker/static deploy,
+  record route counts, decoded-label samples, `/v1/dex/coverage`, Worker version, and UI evidence
+  before answering that the change is deployed.
+- [ ] Linear integration remains open: update from `master` only by rebase or fast-forward and do not
+  create or accept a merge commit.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public
@@ -808,6 +839,9 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Capture remaining WingRiders golden vectors: opposite swap direction, add-liquidity,
   withdraw-liquidity, treasury/reward extraction, other non-swap pool spends, pending request/order
   variants, negative fixtures, and an external adapter/app/API comparison row.
+- [ ] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
+  pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
+  trade/enricher regression coverage.
 - [x] Implement, test, and register the initial WingRiders V2 constant-product decoder locally:
   pool identification uses the constant-product validity token plus LP token, pool/order datum parsing
   follows the compact serializer V1 shape found in live fixtures, pool reserves subtract same-side

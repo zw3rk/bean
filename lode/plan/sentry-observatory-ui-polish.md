@@ -341,6 +341,11 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#explicit-user-report-todo-sync-2026-06-28):
   future DEX protocol decoders/backfills, recurring pair-label audits, recurring CIP-26 reload health,
   deterministic mempool body capture, post-deploy evidence, and linear-only integration.
+- [x] Latest follow-up missing-item sync is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
+  WingRiders public coverage, remaining DEX protocols, pair-label quality, recurring CIP-26 health,
+  top-CNT display quality, deterministic mempool proof, deployment evidence, and linear-only
+  integration remain explicit unchecked todos there.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
