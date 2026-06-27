@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.conway.CostModels;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
@@ -46,7 +47,18 @@ public final class PreConwayPParamUpdate {
   private static final HexFormat HEX = HexFormat.of();
   private static final int UPDATE_KEY = 6; // transaction_body key 6 = update
 
-  /** The {@code update} field: each genesis key's raw {@code protocol_param_update}, + the target epoch. */
+  /**
+   * The {@code protocol_param_update} map key for {@code cost_models} (the {@code costmdls} field).
+   * Confirmed against upstream {@code IntersectMBO/cardano-ledger} CDDL: the Alonzo + Babbage
+   * {@code protocol_param_update} carry {@code ? 18 : cost_models} ("cost models for script
+   * languages").
+   */
+  private static final int COST_MODELS_KEY = 18;
+
+  /**
+   * The {@code update} field: each genesis key's raw {@code protocol_param_update}, + the target
+   * epoch.
+   */
   public record Proposals(Map<String, byte[]> byGenesisKey, long targetEpoch) {
     public Proposals {
       byGenesisKey = Map.copyOf(byGenesisKey);
@@ -70,7 +82,8 @@ public final class PreConwayPParamUpdate {
       Map<String, byte[]> byKey = new LinkedHashMap<>();
       for (long j = 0; j < proposers; j++) {
         byte[] genesisKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-        byte[] ppupdate = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // raw, for quorum grouping
+        byte[] ppupdate =
+            r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // raw, for quorum grouping
         byKey.put(HEX.formatHex(genesisKey), ppupdate);
       }
       long targetEpoch = r.readUInt();
@@ -117,5 +130,33 @@ public final class PreConwayPParamUpdate {
       }
     }
     return delta;
+  }
+
+  /**
+   * The {@code cost_models} ({@code costmdls}) carried by a {@code protocol_param_update}, or empty
+   * if it proposes no cost-model change (no key {@value #COST_MODELS_KEY}). This is the pre-Conway
+   * (Shelley→Babbage) counterpart of the Conway governance {@code ParameterChange} cost-model fold:
+   * the from-genesis phase-2 soak derives the per-epoch cost models <em>from the chain's own
+   * on-chain PPUs</em> instead of a vendored koios table, so it is oracle-grade on any network.
+   *
+   * <p><b>Shape (upstream {@code IntersectMBO/cardano-ledger} CDDL).</b> The {@code cost_models}
+   * value is a map {@code { language_id => [int64...] }}: Alonzo {@code {* language => cost_model}}
+   * with {@code language = 0} (PlutusV1, {@code cost_model = [166*166 int64]}); Babbage {@code {? 0
+   * : [166 int64], ? 1 : [175 int64]}} (V1 + V2). This is byte-identically the form {@link
+   * CostModels#decode} reads (and {@link Phase2CostModelTracker#encodeCostModels} writes), so the
+   * extraction reuses it — handling both definite- and indefinite-length maps/vectors.
+   */
+  public static Optional<CostModels> costModelsDelta(byte[] ppupdate) {
+    CborReader r = new CborReader(MemorySegment.ofArray(ppupdate));
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      int index = (int) r.readUInt();
+      if (index == COST_MODELS_KEY) {
+        return Optional.of(CostModels.decode(r));
+      }
+      r.skipValue();
+    }
+    return Optional.empty();
   }
 }

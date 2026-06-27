@@ -11,6 +11,11 @@ dependencies {
     implementation(project(":consensus"))
     implementation(project(":crypto")) // KES/Ed25519/Blake2b
     implementation(project(":crypto-ffi-sodium")) // VRF via FFM
+    // The from-genesis phase-2 cost-model fold (ADR-0027 G2.5/G4, harness-only) flattens the named
+    // alonzo-genesis PlutusV1 cost model into the canonical wire order (CostModelParamOrder). A
+    // downward edge (node-app rank 6 → plutus-uplc rank 2); plutus-uplc is already on node-app's
+    // runtime classpath transitively via ledger-conway (which uses it for Phase2Validator).
+    implementation(project(":plutus-uplc"))
 
     // In-node Mithril snapshot download (ADR-0014): decompress + untar the .tar.zst archives.
     // zstd-jni is commons-compress's zstd backend. Non-crypto deps — the snapshot is re-verified
