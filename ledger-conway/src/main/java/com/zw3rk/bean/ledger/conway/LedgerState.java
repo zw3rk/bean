@@ -1376,20 +1376,24 @@ public final class LedgerState {
    * @return one entry per registered pool, in no particular order (the encoder sorts by id).
    */
   public List<TotalStakePool> totalStakeFractionDistribution() {
-    // Per-pool active stake (registered pools only); start every registered pool at 0 so a pool
-    // with
-    // no active delegators is still emitted (the ledger's intersection with poolParams keeps it).
-    Map<String, Long> perPool = new HashMap<>();
-    for (String poolHex : registeredPools.keySet()) {
-      perPool.put(poolHex, 0L);
-    }
-    // Aggregate each delegating credential's (incremental UTxO stake + reward balance) onto its
-    // pool.
-    // A cred counts iff it delegates to a registered pool — the `VMap.member k delegs_` active
-    // filter.
+    // Aggregate each ACTIVE delegating credential's (incremental UTxO stake + reward balance) onto
+    // its pool. cardano-ledger calculatePoolStake folds over the delegations and looks each
+    // delegator
+    // up in the snapshot Stake map: a pool appears in the result iff at least one of its delegators
+    // is an active staking credential (registered + delegated → present in the incremental
+    // stake/reward half). A registered pool with NO active delegator is absent from poolStakeMap,
+    // so
+    // the intersection with poolParams drops it — it is NOT emitted (not even with a 0 stake).
+    // bean's
+    // `delegations` map holds exactly the active (registered + delegated) credentials, so a pool is
+    // emitted iff it has ≥ 1 entry here. (Pre-seeding every registered pool at 0 over-emitted the
+    // zero-delegator pools — the #98 getStakeDistribution2 +45-pool divergence.)
+    Map<String, Long> perPool =
+        new HashMap<>(); // the encoder sorts by pool id, so order is moot here
+
     for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
       String poolHex = HEX.formatHex(e.getValue());
-      if (!perPool.containsKey(poolHex)) {
+      if (!registeredPools.containsKey(poolHex)) {
         continue; // delegated to an unregistered pool → not in the distribution
       }
       long credStake = stake.stakeOf(e.getKey()) + rewardBalances.getOrDefault(e.getKey(), 0L);

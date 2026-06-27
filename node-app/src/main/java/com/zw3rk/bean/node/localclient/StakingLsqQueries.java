@@ -140,12 +140,21 @@ public final class StakingLsqQueries {
    * tag"); the era-versioned ({@code fromEraCBOR}) queries
    * (GetFilteredDelegationsAndRewardAccounts/GetFilteredVoteDelegatees) permit but do not require
    * it, so a single tagged form is accepted by every staking query. bean's own decoders tolerate
-   * the optional tag, so the same builder feeds both the oracle and bean; the server re-sorts
-   * internally, so the argument order only needs to match across the two (it does).
+   * the optional tag.
+   *
+   * <p><b>Canonical order is mandatory.</b> The strict cbor-sets-spec decoder rejects an
+   * out-of-order set with "Canonicity violation while decoding Set", so the elements MUST be
+   * emitted in Haskell {@code Ord (Credential)} order: <em>all</em> script-hash credentials
+   * (constructor 0) before <em>all</em> key-hash credentials (constructor 1), then by the unsigned
+   * 28-byte hash. (Note: the credential's {@code [credType, …]} <em>wire</em> tag is
+   * 0=key/1=script, the inverse of the {@code Ord} constructor index — script sorts first despite
+   * encoding to {@code 1}.)
    */
   public static byte[] credentialSet(List<Credential> creds) {
-    CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(creds.size());
-    for (Credential c : creds) {
+    List<Credential> sorted = new java.util.ArrayList<>(creds);
+    sorted.sort(CREDENTIAL_ORD);
+    CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(sorted.size());
+    for (Credential c : sorted) {
       w.writeArrayHeader(2).writeUInt(c.script() ? 1 : 0).writeBytes(c.hash());
     }
     return w.toByteArray();
@@ -153,15 +162,40 @@ public final class StakingLsqQueries {
 
   /**
    * A {@code Set (KeyHash StakePool)} query argument: the {@code 258} set tag then a
-   * definite-length array of 28-byte pool ids (the tag is required by the strict {@code fromCBOR}
-   * pool-set decoders — see {@link #credentialSet}).
+   * definite-length array of 28-byte pool ids, in canonical unsigned-hash order (the strict {@code
+   * fromCBOR} pool-set decoders require both the tag and the sorted order — see {@link
+   * #credentialSet}).
    */
   public static byte[] poolIdSet(List<byte[]> poolIds) {
-    CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(poolIds.size());
-    for (byte[] id : poolIds) {
+    List<byte[]> sorted = new java.util.ArrayList<>(poolIds);
+    sorted.sort(UNSIGNED_BYTES);
+    CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(sorted.size());
+    for (byte[] id : sorted) {
       w.writeBytes(id);
     }
     return w.toByteArray();
+  }
+
+  /**
+   * Haskell {@code Ord (Credential)}: script (constructor 0) before key (constructor 1), then hash.
+   */
+  private static final java.util.Comparator<Credential> CREDENTIAL_ORD =
+      java.util.Comparator.comparing(Credential::script, java.util.Comparator.reverseOrder())
+          .thenComparing(Credential::hash, StakingLsqQueries::compareUnsigned);
+
+  /** Unsigned lexicographic byte-array order. */
+  private static final java.util.Comparator<byte[]> UNSIGNED_BYTES =
+      StakingLsqQueries::compareUnsigned;
+
+  private static int compareUnsigned(byte[] a, byte[] b) {
+    int n = Math.min(a.length, b.length);
+    for (int i = 0; i < n; i++) {
+      int d = (a[i] & 0xff) - (b[i] & 0xff);
+      if (d != 0) {
+        return d;
+      }
+    }
+    return a.length - b.length;
   }
 
   /**
