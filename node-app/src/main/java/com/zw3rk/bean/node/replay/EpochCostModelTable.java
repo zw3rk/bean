@@ -84,6 +84,14 @@ public final class EpochCostModelTable {
   /** The classpath resource of the vendored preprod per-epoch cost models. */
   public static final String PREPROD_RESOURCE = "/cost-model/preprod-epoch-cost-models.json";
 
+  /**
+   * The classpath resource of the vendored Preview per-epoch cost models. Preview launched directly
+   * in Alonzo (pv6) at epoch 0 — no Byron/Shelley/Allegra/Mary/pv5 prefix — so its
+   * era/PV/cost-model change points differ entirely from preprod's (7 segments: Alonzo e0, Babbage
+   * e9/e22/e107, Conway e646/e736/e1270). Captured from koios across the full e0-1341 history.
+   */
+  public static final String PREVIEW_RESOURCE = "/cost-model/preview-epoch-cost-models.json";
+
   /** One run-length segment: the {@link ProtocolParams} active across an inclusive epoch range. */
   private record Segment(long fromEpoch, long throughEpoch, ProtocolParams params) {}
 
@@ -99,9 +107,9 @@ public final class EpochCostModelTable {
 
   /**
    * Load the vendored exact per-epoch cost-model table for {@code network} from the classpath, or
-   * {@code null} if no table is vendored for that network. Today only {@code preprod} is vendored
-   * (the from-genesis soak network); other networks return {@code null} so the caller falls back to
-   * the {@link Phase2CostModelTracker} gov-derived path.
+   * {@code null} if no table is vendored for that network. {@code preprod} and {@code preview} are
+   * vendored (the from-genesis soak networks); other networks return {@code null} so the caller
+   * falls back to the {@link Phase2CostModelTracker} gov-derived path.
    */
   public static EpochCostModelTable forNetwork(String network) {
     String resource = resourceFor(network);
@@ -125,9 +133,9 @@ public final class EpochCostModelTable {
    * trustworthy — the gov-derived fallback folds Conway {@code ParameterChange} actions but CANNOT
    * reconstruct PRE-CONWAY (Alonzo/Babbage) cost-model history, which predates on-chain governance.
    * So on a non-vendored network a pre-Conway safe-direction phase-2 divergence is a
-   * cost-model-table artifact, not a bean bug. Today only {@code preprod} is vendored; {@code
-   * preview}/{@code mainnet} need a vendored table (koios per-epoch {@code cost_models}) before
-   * their pre-Conway phase-2 replay is oracle-grade.
+   * cost-model-table artifact, not a bean bug. {@code preprod} and {@code preview} are vendored;
+   * {@code mainnet} still needs a vendored table (koios per-epoch {@code cost_models}) before its
+   * pre-Conway phase-2 replay is oracle-grade.
    */
   public static boolean isVendored(String network) {
     return resourceFor(network) != null;
@@ -135,7 +143,14 @@ public final class EpochCostModelTable {
 
   /** The vendored classpath resource for a network, or {@code null} if none is vendored. */
   private static String resourceFor(String network) {
-    return "preprod".equals(network) ? PREPROD_RESOURCE : null;
+    if (network == null) {
+      return null;
+    }
+    return switch (network) {
+      case "preprod" -> PREPROD_RESOURCE;
+      case "preview" -> PREVIEW_RESOURCE;
+      default -> null;
+    };
   }
 
   /**
