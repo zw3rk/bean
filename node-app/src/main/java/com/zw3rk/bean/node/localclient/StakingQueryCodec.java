@@ -19,6 +19,9 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.Relay;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -104,6 +107,46 @@ final class StakingQueryCodec {
     return creds;
   }
 
+  /**
+   * Decode a {@code Set (KeyHash StakePool)} query argument: an optional {@code 258} set tag, then
+   * a (definite or indefinite) array of 28-byte pool-id byte strings. Returns the ids as hex
+   * strings (the {@link com.zw3rk.bean.ledger.conway.LedgerState} keys pools by hex).
+   */
+  static Set<String> decodePoolIdSet(byte[] cbor) {
+    Set<String> ids = new LinkedHashSet<>();
+    if (cbor == null) {
+      return ids;
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 258 (set)
+    }
+    long n = r.readArrayHeader();
+    boolean indef = n < 0;
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      ids.add(
+          java.util.HexFormat.of().formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+    }
+    return ids;
+  }
+
+  /**
+   * Decode a {@code Maybe (Set (KeyHash StakePool))} GetCBOR query argument (the {@code
+   * GetPoolState}/{@code GetStakeSnapshots} filter): {@code null} → "all pools" (returns {@code
+   * null}); a set → the filter (returns the hex ids). A leading {@code 258} set tag is tolerated.
+   */
+  static Set<String> decodeMaybePoolIdSet(byte[] cbor) {
+    if (cbor == null) {
+      return null;
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    if (r.peekMajorType() == 7) {
+      r.readNull(); // Nothing → all pools
+      return null;
+    }
+    return decodePoolIdSet(cbor);
+  }
+
   // ---- result encoders --------------------------------------------------------------------------
 
   /**
@@ -150,6 +193,169 @@ final class StakingQueryCodec {
   /** Append a credential {@code [0|1, b28]} (key/script). */
   static void writeCredential(CborWriter w, Credential c) {
     w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hash());
+  }
+
+  // ---- I3: StakePoolParams (tag 17) + PoolState (tag 19, GetCBOR)
+  // --------------------------------
+
+  /**
+   * A pool's full registration parameters in the shape the {@code StakePoolParams} wire encoder
+   * needs: the 28-byte pool id (cold-key hash), its 32-byte VRF key hash, the reward-relevant
+   * {@link PoolParameters} (pledge/cost/margin/rewardAccount/owners/relays), and the network id (0
+   * testnet / 1 mainnet) that fixes the reward-account address header.
+   *
+   * <p><b>Best-effort fidelity.</b> bean's pool model carries no pool <em>metadata</em> (the
+   * registration cert's {@code [url, hash]} is consumed but not retained), so {@link
+   * #writeStakePool} emits {@code metadata = null}; and {@code relays} are re-encoded from the
+   * normalised {@link Relay} forms (a dual-stack {@code single_host_addr} was split, a nil-port
+   * relay dropped at decode time), so the relay sub-array may not be byte-identical to the original
+   * wire. The first eight fields (id, vrf, pledge, cost, margin, rewardAccount, owners) are exact.
+   * Flagged for the live cross-check (n2c-staking-queries I6).
+   */
+  record StakePoolParam(byte[] poolId, byte[] vrfKeyHash, PoolParameters params, int networkId) {}
+
+  /**
+   * {@code GetStakePoolParams} result = {@code map<poolId, StakePoolParams>} — one entry per
+   * queried pool that is registered, keyed by the 28-byte pool id in unsigned lexicographic ({@code
+   * Ord}) order, the value the 9-element {@code StakePoolParams} array.
+   */
+  static byte[] encodePoolParamsMap(List<StakePoolParam> pools) {
+    CborWriter w = new CborWriter();
+    writePoolParamsMap(w, pools);
+    return w.toByteArray();
+  }
+
+  /**
+   * Wrap a {@code GetPoolState}/{@code GetStakeSnapshots} inner result as a CBOR <b>bytestring</b>
+   * (cardano-ledger {@code mkSerialised}: a {@code GetCBOR}-wrapped query returns the inner
+   * result's CBOR as a single byte string, <em>not</em> tagged 24).
+   */
+  static byte[] wrapCbor(byte[] innerCbor) {
+    return new CborWriter().writeBytes(innerCbor).toByteArray();
+  }
+
+  /**
+   * {@code QueryPoolStateResult} (the {@code GetPoolState} inner result, before the GetCBOR
+   * bytestring wrap) = a 4-element array {@code [ map<poolId,StakePoolParams>(registered),
+   * map<poolId,StakePoolParams>(future/pending — empty here, bean tracks no future params),
+   * map<poolId,epoch>(retiring), map<poolId,coin>(deposits) ]}. Pool-id keys are in {@code Ord}
+   * order throughout.
+   */
+  static byte[] encodePoolState(
+      List<StakePoolParam> registered, Map<byte[], Long> retiring, Map<byte[], Long> deposits) {
+    CborWriter w = new CborWriter().writeArrayHeader(4);
+    writePoolParamsMap(w, registered);
+    writePoolParamsMap(w, List.of()); // future params — none tracked
+    writePoolKeyedMap(w, retiring, CborWriter::writeUInt);
+    writePoolKeyedMap(w, deposits, CborWriter::writeUInt);
+    return w.toByteArray();
+  }
+
+  /** Append a {@code map<poolId, StakePoolParams>}, keys in unsigned lexicographic order. */
+  private static void writePoolParamsMap(CborWriter w, List<StakePoolParam> pools) {
+    List<StakePoolParam> sorted = new ArrayList<>(pools);
+    sorted.sort(Comparator.comparing(StakePoolParam::poolId, UNSIGNED_BYTES));
+    writeMapHeader(w, sorted.size());
+    for (StakePoolParam p : sorted) {
+      w.writeBytes(p.poolId());
+      writeStakePool(w, p);
+    }
+    finishVarLen(w, sorted.size());
+  }
+
+  /**
+   * Append a pool's 9-element {@code StakePoolParams} CBORGroup array:
+   *
+   * <pre>
+   *   [ poolId(b28), vrf(b32), pledge(uint), cost(uint), margin(#6.30([num,den])),
+   *     rewardAccount(b29), owners(set<b28>), relays([*relay]), metadata(null / [url,hash]) ]
+   * </pre>
+   */
+  static void writeStakePool(CborWriter w, StakePoolParam p) {
+    PoolParameters pp = p.params();
+    w.writeArrayHeader(9)
+        .writeBytes(p.poolId())
+        .writeBytes(p.vrfKeyHash())
+        .writeUInt(pp.pledge())
+        .writeUInt(pp.cost());
+    writeUnitInterval(w, pp.margin());
+    w.writeBytes(rewardAccountBytes(pp.rewardAccount(), p.networkId()));
+    writeOwnerSet(w, pp.owners());
+    writeRelays(w, pp.relays());
+    w.writeNull(); // metadata — not modelled (see StakePoolParam)
+  }
+
+  /** A unit-interval rational {@code #6.30([numerator, denominator])} (margin). */
+  static void writeUnitInterval(CborWriter w, Ratio r) {
+    w.writeTag(30).writeArrayHeader(2).writeInteger(r.numerator()).writeInteger(r.denominator());
+  }
+
+  /**
+   * The 29-byte reward (stake) account address: a header byte {@code 0b111?_nnnn} — bits 7..5 fixed
+   * {@code 111}, bit 4 the credential kind (0 key / 1 script), bits 3..0 the network id — followed
+   * by the 28-byte staking credential hash.
+   */
+  static byte[] rewardAccountBytes(Credential rewardAccount, int networkId) {
+    int header = 0xE0 | (rewardAccount.isScript() ? 0x10 : 0x00) | (networkId & 0x0f);
+    byte[] hash = rewardAccount.hash();
+    byte[] out = new byte[1 + hash.length];
+    out[0] = (byte) header;
+    System.arraycopy(hash, 0, out, 1, hash.length);
+    return out;
+  }
+
+  /** A {@code set<bytes28>} of owner key-hash credentials, in unsigned lexicographic order. */
+  private static void writeOwnerSet(CborWriter w, List<Credential> owners) {
+    List<byte[]> hashes = new ArrayList<>(owners.size());
+    for (Credential c : owners) {
+      hashes.add(c.hash());
+    }
+    hashes.sort(UNSIGNED_BYTES);
+    writeSetHeader(w, hashes.size());
+    for (byte[] h : hashes) {
+      w.writeBytes(h);
+    }
+    finishVarLen(w, hashes.size());
+  }
+
+  /**
+   * The {@code relays : [* relay]} array (always a definite-length list — cardano-ledger encodes it
+   * with {@code encodeStrictSeq}). Each {@link Relay} maps to its CDDL sum arm: {@code Address →
+   * single_host_addr [0, port, ipvN, nil...]}, {@code Host → single_host_name [1, port, dns]},
+   * {@code Srv → multi_host_name [2, dns]}.
+   */
+  static void writeRelays(CborWriter w, List<Relay> relays) {
+    w.writeArrayHeader(relays.size());
+    for (Relay relay : relays) {
+      switch (relay) {
+        case Relay.Address a -> {
+          // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]; a 4-byte ip is v4, 16-byte v6.
+          w.writeArrayHeader(4).writeUInt(0).writeUInt(a.port());
+          if (a.ip().length == 4) {
+            w.writeBytes(a.ip()).writeNull();
+          } else {
+            w.writeNull().writeBytes(a.ip());
+          }
+        }
+        case Relay.Host h -> // single_host_name = [1, port, dns]
+            w.writeArrayHeader(3).writeUInt(1).writeUInt(h.port()).writeText(h.dnsName());
+        case Relay.Srv s -> // multi_host_name = [2, dns]
+            w.writeArrayHeader(2).writeUInt(2).writeText(s.dnsName());
+      }
+    }
+  }
+
+  /** Append a {@code map<poolId, V>} with pool-id keys in unsigned lexicographic order. */
+  private static <V> void writePoolKeyedMap(
+      CborWriter w, Map<byte[], V> map, ValueWriter<V> writeValue) {
+    List<Map.Entry<byte[], V>> entries = new ArrayList<>(map.entrySet());
+    entries.sort(Map.Entry.comparingByKey(UNSIGNED_BYTES));
+    writeMapHeader(w, entries.size());
+    for (Map.Entry<byte[], V> e : entries) {
+      w.writeBytes(e.getKey());
+      writeValue.write(w, e.getValue());
+    }
+    finishVarLen(w, entries.size());
   }
 
   // ---- internals --------------------------------------------------------------------------------

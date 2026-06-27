@@ -98,11 +98,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /**
    * {@code QueryIfCurrent}: {@code [2, eraIndex, innerEraQuery]} — an era-specific (Conway) query.
    * The inner Shelley query is {@code [2, 6, addrs]} GetUTxOByAddress / {@code [2, 15, txins]}
-   * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1, 16]}
-   * GetStakePools / {@code [2, 22, creds]} GetStakeDelegDeposits / {@code [1, 3]} GetCurrentPParams.
-   * Results carry the current-era success envelope {@code [1, result]} (encodeEitherMismatch Right
-   * with the HardFork enabled). Conway era (index 6) only — non-Conway is rejected (a clear failure,
-   * not a wrong answer).
+   * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1,
+   * 16]} GetStakePools / {@code [2, 22, creds]} GetStakeDelegDeposits / {@code [2, 17, poolIds]}
+   * GetStakePoolParams / {@code [2, 9, inner]} GetCBOR (wrapping {@code GetPoolState} 19) / {@code
+   * [1, 3]} GetCurrentPParams. Results carry the current-era success envelope {@code [1, result]}
+   * (encodeEitherMismatch Right with the HardFork enabled). Conway era (index 6) only — non-Conway
+   * is rejected (a clear failure, not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
@@ -132,6 +133,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // size the stake-deposit refund. Result is map<credential, coin> (the deposit per
           // registered queried credential); empty means none registered.
           case 22 -> stakeDelegDepositsOrEmpty(state.stakeDelegDepositsCbor(arg));
+          // GetStakePoolParams — `query pool-params`. Result is map<poolId, StakePoolParams>.
+          case 17 -> poolParamsOrEmpty(state.poolParamsCbor(arg));
+          // GetCBOR — `query pool-state` (19) is wrapped in GetCBOR; the inner query is the arg, and
+          // the result is a CBOR bytestring (mkSerialised).
+          case 9 -> getCbor(arg);
           default ->
               throw new UnsupportedOperationException(
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
@@ -175,6 +181,55 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static byte[] stakeDelegDepositsOrEmpty(byte[] deposits) {
     return deposits != null ? deposits : new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  /**
+   * {@code GetStakePoolParams} result = {@code map<poolId, StakePoolParams>} (params per queried,
+   * registered pool). A node that does not track the pool state answers an <b>empty map</b>.
+   */
+  private static byte[] poolParamsOrEmpty(byte[] params) {
+    return params != null ? params : new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  /**
+   * {@code GetCBOR query} ({@code Ouroboros.Consensus.Shelley.Ledger.Query} tag 9): the inner query
+   * is the argument, and the reply is its result re-serialised as a single CBOR byte string ({@code
+   * mkSerialised}). bean serves the GetCBOR-wrapped {@code GetPoolState} (19) here — its {@link
+   * NodeQueryState} method already returns the bytestring-wrapped result; an unsynced node returns
+   * the empty inner result, wrapped.
+   *
+   * @param innerQueryCbor the wrapped inner query {@code [tag, Maybe(set<poolId>)]}
+   */
+  private byte[] getCbor(byte[] innerQueryCbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(innerQueryCbor));
+    long len = r.readArrayHeader(); // [tag] or [tag, arg]
+    long tag = r.readUInt();
+    byte[] arg = len >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+    return switch ((int) tag) {
+      case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
+      default ->
+          throw new UnsupportedOperationException("unsupported GetCBOR-wrapped query tag " + tag);
+    };
+  }
+
+  /**
+   * {@code GetPoolState} reply = a CBOR bytestring holding {@code QueryPoolStateResult =
+   * [registered, future, retiring, deposits]}. The empty form (unsynced) is the four-empty-map
+   * struct wrapped as a bytestring.
+   */
+  private static byte[] poolStateOrEmpty(byte[] poolState) {
+    if (poolState != null) {
+      return poolState;
+    }
+    byte[] empty =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .toByteArray();
+    return new CborWriter().writeBytes(empty).toByteArray();
   }
 
   /** The synced node's real protocol parameters, else the built-in deployed-Conway default. */

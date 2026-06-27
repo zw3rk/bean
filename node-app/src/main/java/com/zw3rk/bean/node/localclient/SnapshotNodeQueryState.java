@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.Tip;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -54,6 +55,11 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   private volatile byte[] rawPParams;
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO table was supplied
+
+  // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
+  // GetStakePoolParams/GetPoolState replies. Defaults to testnet (Preview/Preprod); FullNodeMain
+  // sets it from the followed network. Effectively final after construction-time setup.
+  private int networkId;
 
   // A read handle onto the live staking ledger, supplying the source for the staking LSQ queries
   // (GetStakePools / Delegations+Rewards / StakeDelegDeposits). Late-bound and volatile because the
@@ -135,6 +141,15 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     this.ledgerStateSource = source;
   }
 
+  /**
+   * Set the network id (0 testnet / 1 mainnet) used to build the reward-account address header in
+   * the pool-params replies. Called once from {@code FullNodeMain} alongside {@link
+   * #bindLedgerState}; the default (0) suits Preview/Preprod.
+   */
+  public void setNetworkId(int networkId) {
+    this.networkId = networkId;
+  }
+
   /** The current live ledger state, or {@code null} when no source is bound (unsynced). */
   private LedgerState ledger() {
     Supplier<LedgerState> src = ledgerStateSource;
@@ -199,9 +214,79 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return StakingQueryCodec.encodeDeposits(deposits);
   }
 
+  // ---- I3: GetStakePoolParams (17) + GetPoolState (19, GetCBOR) --------------------------------
+
+  @Override
+  public byte[] poolParamsCbor(byte[] poolIdSetCbor) {
+    LedgerState ls = ledger();
+    if (ls == null) {
+      return null; // unsynced → {}
+    }
+    Set<String> queried = StakingQueryCodec.decodePoolIdSet(poolIdSetCbor);
+    return StakingQueryCodec.encodePoolParamsMap(collectPoolParams(ls, queried));
+  }
+
+  @Override
+  public byte[] poolStateCbor(byte[] maybePoolIdSetCbor) {
+    LedgerState ls = ledger();
+    if (ls == null) {
+      return null; // unsynced → wrapped empty struct
+    }
+    // Maybe(set<poolId>): null filter ⇒ all registered pools, else the queried subset.
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    Set<String> ids = filter == null ? ls.registeredPoolIds() : filter;
+    List<StakingQueryCodec.StakePoolParam> registered = collectPoolParams(ls, ids);
+
+    // retiring: poolId → the epoch the pending retirement takes effect (filtered to the queried
+    // set).
+    Map<byte[], Long> retiring = new LinkedHashMap<>();
+    long poolDeposit = poolDeposit();
+    Map<byte[], Long> deposits = new LinkedHashMap<>();
+    Map<String, Long> pending = ls.pendingRetirements();
+    for (StakingQueryCodec.StakePoolParam p : registered) {
+      String hex = HEX.formatHex(p.poolId());
+      Long epoch = pending.get(hex);
+      if (epoch != null) {
+        retiring.put(p.poolId(), epoch);
+      }
+      // deposits: the pool deposit per registered pool. bean does not retain the historical
+      // per-pool deposit, so it answers the current poolDeposit pparam (exact while unchanged since
+      // registration — the common case), mirroring the keyDeposit treatment for stake deposits.
+      deposits.put(p.poolId(), poolDeposit);
+    }
+    byte[] inner = StakingQueryCodec.encodePoolState(registered, retiring, deposits);
+    return StakingQueryCodec.wrapCbor(inner);
+  }
+
+  /**
+   * Build the {@link StakingQueryCodec.StakePoolParam} list for the given pool ids that are
+   * registered (have both reward-relevant params and a VRF key). A queried id that is not
+   * registered is skipped — cardano-ledger domain-restricts the reply to the known pools.
+   */
+  private List<StakingQueryCodec.StakePoolParam> collectPoolParams(
+      LedgerState ls, Set<String> ids) {
+    List<StakingQueryCodec.StakePoolParam> out = new java.util.ArrayList<>();
+    for (String hex : ids) {
+      var paramsOpt = ls.poolParametersOf(hex);
+      var vrfOpt = ls.poolVrfKeyHash(hex);
+      if (paramsOpt.isPresent() && vrfOpt.isPresent()) {
+        out.add(
+            new StakingQueryCodec.StakePoolParam(
+                HEX.parseHex(hex), vrfOpt.get(), paramsOpt.get(), networkId));
+      }
+    }
+    return out;
+  }
+
   /** The keyDeposit pparam from the currently-served protocol parameters. */
   private long keyDeposit() {
     ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(rawPParams);
     return pp.keyDeposit();
+  }
+
+  /** The poolDeposit pparam from the currently-served protocol parameters. */
+  private long poolDeposit() {
+    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(rawPParams);
+    return pp.poolDeposit();
   }
 }

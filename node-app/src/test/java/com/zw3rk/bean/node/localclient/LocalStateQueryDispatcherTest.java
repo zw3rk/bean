@@ -278,4 +278,51 @@ final class LocalStateQueryDispatcherTest {
     String dep = "1a001e8480"; // 2_000_000
     assertArrayEquals(hex("81 a1" + credAa + dep), d.answer(hex("82 00 82 00 82 06 82 16 80")));
   }
+
+  // ----- I3: GetStakePoolParams (tag 17) + GetPoolState (tag 19, GetCBOR) -----
+
+  @Test
+  void stakePoolParamsEmptyForUnsyncedNode() {
+    // era 6 → GetStakePoolParams [17, poolIds(empty)]. Unsynced → empty map, wrapped → 81 a0.
+    assertArrayEquals(hex("81 a0"), preview.answer(hex("82 00 82 00 82 06 82 11 80")));
+  }
+
+  @Test
+  void stakePoolParamsReturnsTheStateMap() {
+    // The dispatcher wraps the state's pool-params map verbatim in the current-era envelope.
+    byte[] mapCbor = hex("a1 581c" + "07".repeat(28) + "00"); // {pool 0x07: 0} — opaque to the test
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] poolParamsCbor(byte[] arg) {
+            return mapCbor;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    assertArrayEquals(
+        hex("81 a1 581c" + "07".repeat(28) + "00"), d.answer(hex("82 00 82 00 82 06 82 11 80")));
+  }
+
+  @Test
+  void poolStateEmptyForUnsyncedNodeIsWrappedFourEmptyMaps() {
+    // GetCBOR [9, [19, null]] → tag 19 GetPoolState; unsynced → bytestring .cbor [{},{},{},{}].
+    // Outer envelope [1, <bytestring>]; the bytestring (0x45 = bstr len 5) holds 84 a0 a0 a0 a0.
+    byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 82 13 f6"));
+    assertArrayEquals(hex("81 45 84 a0 a0 a0 a0"), out);
+  }
+
+  @Test
+  void poolStateReturnsTheStateBytesWrapped() {
+    // The state already returns the GetCBOR-wrapped bytestring; the dispatcher just envelopes it.
+    byte[] wrapped = hex("43 83 00 00"); // bstr(3) holding [0,0] — opaque
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] poolStateCbor(byte[] arg) {
+            return wrapped;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    assertArrayEquals(hex("81 43 83 00 00"), d.answer(hex("82 00 82 00 82 06 82 09 82 13 f6")));
+  }
 }

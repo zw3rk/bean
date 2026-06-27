@@ -223,7 +223,113 @@ final class SnapshotNodeQueryStateStakingTest {
         "empty cred set → empty map (single 0xa0 byte)");
   }
 
+  // ---- I3: GetStakePoolParams + GetPoolState ------------------------------------------------
+
+  /** A 32-byte hash whose bytes are all {@code b}. */
+  private static byte[] h32(int b) {
+    byte[] out = new byte[32];
+    java.util.Arrays.fill(out, (byte) b);
+    return out;
+  }
+
+  /**
+   * A ledger with pool h28(0x07) registered with full params (vrf, pledge, cost, margin, relays).
+   */
+  private static LedgerState ledgerWithFullPool() {
+    LedgerState ls = new LedgerState();
+    com.zw3rk.bean.ledger.conway.PoolParameters params =
+        new com.zw3rk.bean.ledger.conway.PoolParameters(
+            1_000_000L, // pledge
+            340L, // cost
+            new com.zw3rk.bean.ledger.conway.Ratio(
+                java.math.BigInteger.ONE, java.math.BigInteger.valueOf(50)), // margin 1/50
+            Credential.keyHash(h28(0x55)), // rewardAccount
+            List.of(Credential.keyHash(h28(0xaa))), // owners
+            List.of(
+                new com.zw3rk.bean.ledger.conway.Relay.Host("relay.bean", 3001))); // relays
+    ls.applyStakeCerts(
+        new StakeDelegationCerts.TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new StakeDelegationCerts.PoolRegistration(h28(0x07), h32(0x99), params)),
+            List.of()));
+    return ls;
+  }
+
+  @Test
+  void poolParamsNullWhenNoLedgerBound() {
+    assertNull(queryState(null).poolParamsCbor(poolIdSet(h28(0x07))));
+  }
+
+  @Test
+  void poolParamsEmptyForUnknownPool() {
+    assertArrayEquals(
+        new CborWriter().writeMapHeader(0).toByteArray(),
+        queryState(ledgerWithFullPool()).poolParamsCbor(poolIdSet(h28(0x09))));
+  }
+
+  @Test
+  void poolParamsReturnsNineFieldArray() {
+    byte[] cbor = queryState(ledgerWithFullPool()).poolParamsCbor(poolIdSet(h28(0x07)));
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(1, r.readMapHeader());
+    assertArrayEquals(h28(0x07), readBytes(r), "map key = pool id");
+    assertEquals(9, r.readArrayHeader(), "value is a 9-element StakePoolParams array");
+    assertArrayEquals(h28(0x07), readBytes(r), "field 0 poolId");
+    assertArrayEquals(h32(0x99), readBytes(r), "field 1 vrf");
+    assertEquals(1_000_000L, r.readUInt(), "field 2 pledge");
+    assertEquals(340L, r.readUInt(), "field 3 cost");
+    r.readTag(); // field 4 margin #6.30
+    r.readArrayHeader();
+    assertEquals(1L, r.readUInt());
+    assertEquals(50L, r.readUInt());
+    // field 5 rewardAccount = 29-byte address, header 0xE0 (key, testnet net 0) + 28-byte hash.
+    byte[] reward = readBytes(r);
+    assertEquals(29, reward.length, "rewardAccount is 29 bytes");
+    assertEquals((byte) 0xe0, reward[0], "key-hash + testnet header");
+  }
+
+  @Test
+  void poolStateNullWhenNoLedgerBound() {
+    assertNull(queryState(null).poolStateCbor(null)); // null inner Maybe ⇒ "all pools"
+  }
+
+  @Test
+  void poolStateWrapsFourElementResultForAllPools() {
+    // null filter (Maybe Nothing) ⇒ all registered pools. The result is a CBOR bytestring.
+    byte[] cbor = queryState(ledgerWithFullPool()).poolStateCbor(null);
+    CborReader outer = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(2, outer.peekMajorType(), "GetCBOR result is a byte string");
+    byte[] inner = readBytes(outer);
+    CborReader r = new CborReader(MemorySegment.ofArray(inner));
+    assertEquals(4, r.readArrayHeader(), "[registered, future, retiring, deposits]");
+    assertEquals(1, r.readMapHeader()); // registered
+    assertArrayEquals(h28(0x07), readBytes(r));
+    r.skipValue(); // the 9-field params
+    assertEquals(0, r.readMapHeader(), "future empty");
+    assertEquals(0, r.readMapHeader(), "no pending retirement");
+    assertEquals(1, r.readMapHeader()); // deposits
+    assertArrayEquals(h28(0x07), readBytes(r));
+    r.readUInt(); // poolDeposit (0 in this pparams)
+  }
+
   // ---- helpers ------------------------------------------------------------------------------
+
+  /**
+   * Encode a {@code Set<poolId>} query argument (a plain definite array of 28-byte byte strings).
+   */
+  private static byte[] poolIdSet(byte[]... ids) {
+    CborWriter w = new CborWriter().writeArrayHeader(ids.length);
+    for (byte[] id : ids) {
+      w.writeBytes(id);
+    }
+    return w.toByteArray();
+  }
+
+  private static byte[] readBytes(CborReader r) {
+    return r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+  }
 
   /** Encode a {@code Set<Credential>} query argument (a plain definite array of [credType,b28]). */
   private static byte[] credSet(Credential... creds) {

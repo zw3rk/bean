@@ -610,6 +610,24 @@ public final class LedgerState {
   }
 
   /**
+   * The VRF key hash of pool {@code poolIdHex}, if registered. The 32-byte hash feeds the {@code
+   * StakePoolParams} (field 2) the N2C {@code GetStakePoolParams}/{@code GetPoolState} queries
+   * serve. Returns a defensive copy.
+   */
+  public java.util.Optional<byte[]> poolVrfKeyHash(String poolIdHex) {
+    byte[] vrf = registeredPools.get(poolIdHex);
+    return vrf == null ? java.util.Optional.empty() : java.util.Optional.of(vrf.clone());
+  }
+
+  /**
+   * A snapshot of the pending pool retirements (pool id hex → the epoch the retirement takes
+   * effect). Feeds the {@code GetPoolState} reply's retiring map. A defensive copy.
+   */
+  public java.util.Map<String, Long> pendingRetirements() {
+    return new java.util.HashMap<>(pendingRetirements);
+  }
+
+  /**
    * The reward-account credential of pool {@code poolIdHex}, if registered. Used to derive a pool's
    * <em>default</em> governance vote from what that account is delegated to (upstream {@code
    * defaultStakePoolVote}): a pool that does not vote on an action falls back to its reward

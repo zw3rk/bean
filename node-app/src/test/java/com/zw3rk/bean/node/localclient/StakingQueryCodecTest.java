@@ -18,12 +18,21 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.Relay;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -173,5 +182,181 @@ final class StakingQueryCodecTest {
   @Test
   void depositsEmptyIsEmptyMap() {
     assertArrayEquals(hex("a0"), StakingQueryCodec.encodeDeposits(new LinkedHashMap<>()));
+  }
+
+  // ---- I3: StakePoolParams (tag 17) + PoolState (tag 19)
+  // -----------------------------------------
+
+  /** A 32-byte hash whose every byte is {@code b} (a VRF key hash). */
+  private static byte[] h32(int b) {
+    byte[] out = new byte[32];
+    java.util.Arrays.fill(out, (byte) b);
+    return out;
+  }
+
+  @Test
+  void stakePoolParamsIsNineElementArray() {
+    // poolId 0x07, vrf 0x99, pledge 1_000_000, cost 340, margin 1/50, rewardAccount keyHash(0x55)
+    // testnet, owners [keyHash(0xaa)], relays [], metadata null.
+    PoolParameters pp =
+        new PoolParameters(
+            1_000_000L,
+            340L,
+            new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
+            Credential.keyHash(h28(0x55)),
+            List.of(Credential.keyHash(h28(0xaa))),
+            List.of());
+    var spp = new StakingQueryCodec.StakePoolParam(h28(0x07), h32(0x99), pp, 0);
+    CborWriter w = new CborWriter();
+    StakingQueryCodec.writeStakePool(w, spp);
+    byte[] out = w.toByteArray();
+
+    String poolId = "581c" + "07".repeat(28);
+    String vrf = "5820" + "99".repeat(32);
+    String pledge = "1a000f4240"; // 1_000_000
+    String cost = "190154"; // 340
+    String margin = "d81e82" + "01" + "1832"; // #6.30([1, 50])
+    String reward = "581d" + "e0" + "55".repeat(28); // header 0xE0 (key, testnet) + 28-byte hash
+    String owners = "81" + "581c" + "aa".repeat(28); // set<b28> size 1
+    String relays = "80"; // []
+    String metadata = "f6"; // null
+    assertArrayEquals(
+        hex("89" + poolId + vrf + pledge + cost + margin + reward + owners + relays + metadata),
+        out);
+  }
+
+  @Test
+  void rewardAccountHeaderEncodesKindAndNetwork() {
+    // key-hash, mainnet → 0xE0 | 1 = 0xE1; script-hash, testnet → 0xE0 | 0x10 = 0xF0.
+    assertArrayEquals(
+        hex("e1" + "55".repeat(28)),
+        StakingQueryCodec.rewardAccountBytes(Credential.keyHash(h28(0x55)), 1));
+    assertArrayEquals(
+        hex("f0" + "66".repeat(28)),
+        StakingQueryCodec.rewardAccountBytes(Credential.scriptHash(h28(0x66)), 0));
+  }
+
+  @Test
+  void relaysEncodeEachSumArm() {
+    // single_host_addr (ipv4) [0, port, ipv4, nil]; single_host_name [1, port, dns];
+    // multi_host_name
+    // [2, dns].
+    byte[] ipv4 = {1, 2, 3, 4};
+    CborWriter w = new CborWriter();
+    StakingQueryCodec.writeRelays(
+        w,
+        List.of(
+            new Relay.Address(ipv4, 3001),
+            new Relay.Host("relay.example", 3002),
+            new Relay.Srv("_svc.example")));
+    byte[] out = w.toByteArray();
+    String addr = "84 00 190bb9 4401020304 f6"; // [0, 3001, h'01020304', nil]
+    String host = "83 01 190bba 6d72656c61792e6578616d706c65"; // [1, 3002, "relay.example"]
+    String srv = "82 02 6c5f7376632e6578616d706c65"; // [2, "_svc.example"]
+    assertArrayEquals(hex("83" + addr + host + srv), out);
+  }
+
+  @Test
+  void relaysIpv6GoesInTheV6Slot() {
+    // single_host_addr (ipv6) [0, port, nil, ipv6].
+    byte[] ipv6 = new byte[16];
+    java.util.Arrays.fill(ipv6, (byte) 0xab);
+    CborWriter w = new CborWriter();
+    StakingQueryCodec.writeRelays(w, List.of(new Relay.Address(ipv6, 4000)));
+    // [ [0, 4000, nil, h'ab*16'] ]
+    assertArrayEquals(hex("81 84 00 190fa0 f6 50" + "ab".repeat(16)), w.toByteArray());
+  }
+
+  @Test
+  void poolParamsMapEmptyIsEmptyMap() {
+    assertArrayEquals(hex("a0"), StakingQueryCodec.encodePoolParamsMap(List.of()));
+  }
+
+  @Test
+  void poolStateIsFourElementArrayWrappable() {
+    // One registered pool 0x07; retiring at epoch 200; deposit 500_000_000. future map empty.
+    PoolParameters pp =
+        new PoolParameters(0L, 0L, Ratio.ZERO, Credential.keyHash(h28(0x55)), List.of(), List.of());
+    var spp = new StakingQueryCodec.StakePoolParam(h28(0x07), h32(0x99), pp, 0);
+    Map<byte[], Long> retiring = new LinkedHashMap<>();
+    retiring.put(h28(0x07), 200L);
+    Map<byte[], Long> deposits = new LinkedHashMap<>();
+    deposits.put(h28(0x07), 500_000_000L);
+    byte[] inner = StakingQueryCodec.encodePoolState(List.of(spp), retiring, deposits);
+    CborReader r = new CborReader(MemorySegment.ofArray(inner));
+    assertEquals(4, r.readArrayHeader(), "QueryPoolStateResult is a 4-element array");
+    assertEquals(1, r.readMapHeader()); // registered
+    r.readByteString(); // poolId key
+    assertEquals(9, r.readArrayHeader(), "value is a 9-element StakePoolParams");
+    // skip the 9 fields
+    for (int i = 0; i < 9; i++) {
+      r.skipValue();
+    }
+    assertEquals(0, r.readMapHeader(), "future params empty");
+    assertEquals(1, r.readMapHeader()); // retiring
+    r.readByteString();
+    assertEquals(200L, r.readUInt(), "retiring epoch");
+    assertEquals(1, r.readMapHeader()); // deposits
+    r.readByteString();
+    assertEquals(500_000_000L, r.readUInt(), "pool deposit");
+  }
+
+  @Test
+  void wrapCborProducesABytestring() {
+    // mkSerialised: the inner CBOR is wrapped as a single byte string (NOT tag 24).
+    byte[] inner = hex("83 01 02 03");
+    byte[] wrapped = StakingQueryCodec.wrapCbor(inner);
+    CborReader r = new CborReader(MemorySegment.ofArray(wrapped));
+    assertEquals(2, r.peekMajorType(), "outer is a byte string");
+    assertArrayEquals(inner, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  @Test
+  void poolParamsMapSortsByPoolIdAndOmitsMetadata() {
+    // Two pools supplied out of order: 0x02 before 0x01. The encoder sorts the map keys
+    // lexicographically (Haskell Ord).
+    PoolParameters pp =
+        new PoolParameters(0L, 0L, Ratio.ZERO, Credential.keyHash(h28(0x55)), List.of(), List.of());
+    var p2 = new StakingQueryCodec.StakePoolParam(h28(0x02), h32(0x99), pp, 0);
+    var p1 = new StakingQueryCodec.StakePoolParam(h28(0x01), h32(0x99), pp, 0);
+    byte[] out = StakingQueryCodec.encodePoolParamsMap(List.of(p2, p1));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(2, r.readMapHeader());
+    assertArrayEquals(
+        h28(0x01), r.readByteString().toArray(ValueLayout.JAVA_BYTE), "0x01 sorts 1st");
+    r.skipValue();
+    assertArrayEquals(
+        h28(0x02), r.readByteString().toArray(ValueLayout.JAVA_BYTE), "0x02 sorts 2nd");
+  }
+
+  // ---- I3 query-argument decoders ---------------------------------------------------------------
+
+  @Test
+  void poolIdSetDecodes() {
+    byte[] arg =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(h28(0x01))
+            .writeBytes(h28(0x02))
+            .toByteArray();
+    Set<String> ids = StakingQueryCodec.decodePoolIdSet(arg);
+    assertEquals(2, ids.size());
+    assertTrue(ids.contains("01".repeat(28)));
+    assertTrue(ids.contains("02".repeat(28)));
+  }
+
+  @Test
+  void maybePoolIdSetNullMeansAll() {
+    // null inner (Nothing) → null return = "all pools".
+    byte[] arg = new CborWriter().writeNull().toByteArray();
+    assertNull(StakingQueryCodec.decodeMaybePoolIdSet(arg));
+    assertNull(StakingQueryCodec.decodeMaybePoolIdSet(null));
+  }
+
+  @Test
+  void maybePoolIdSetJustReturnsTheSet() {
+    byte[] arg = new CborWriter().writeArrayHeader(1).writeBytes(h28(0x07)).toByteArray();
+    Set<String> ids = StakingQueryCodec.decodeMaybePoolIdSet(arg);
+    assertEquals(Set.of("07".repeat(28)), ids);
   }
 }

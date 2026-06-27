@@ -613,6 +613,9 @@ public final class FullNodeMain {
       if (snapshotQueryState != null && ledgerStateTracker != null) {
         final LedgerStateTracker lstForQueries = ledgerStateTracker;
         snapshotQueryState.bindLedgerState(lstForQueries::ledgerState);
+        // The network id fixes the reward-account header in the GetStakePoolParams/GetPoolState
+        // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
+        snapshotQueryState.setNetworkId(networkId);
       }
 
       // #159 σ-exactness diagnostic (-Dcardano.bean.stake.check=true): every 60s, diff the live

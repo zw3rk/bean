@@ -92,4 +92,25 @@ public interface NodeQueryState {
   default byte[] stakeDelegDepositsCbor(byte[] stakeCredSetCbor) {
     return null;
   }
+
+  /**
+   * The {@code GetStakePoolParams} result ({@code map<poolId, StakePoolParams>} CBOR) — the full
+   * registration parameters of each queried, registered pool, or {@code null} for an empty map
+   * (none known / unsynced). {@code poolIdSetCbor} is the query argument (a set of pool ids)
+   * verbatim. Source on a ledger-backed node: {@code LedgerState.poolParametersOf} + {@code
+   * poolVrfKeyHash}.
+   */
+  default byte[] poolParamsCbor(byte[] poolIdSetCbor) {
+    return null;
+  }
+
+  /**
+   * The {@code GetPoolState} result — the GetCBOR-wrapped {@code QueryPoolStateResult} (a CBOR byte
+   * string holding {@code [registered, future, retiring, deposits]}), or {@code null} for the empty
+   * form. {@code maybePoolIdSetCbor} is the inner {@code Maybe(set<poolId>)} filter ({@code null}
+   * inside ⇒ all pools) verbatim.
+   */
+  default byte[] poolStateCbor(byte[] maybePoolIdSetCbor) {
+    return null;
+  }
 }
