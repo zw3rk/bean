@@ -636,12 +636,14 @@ evidence tasks remain below; this section is the quick audit surface.
   protocol-fee subtraction, order credential(s), and confidence/source links in
   `lode/research/dex/sundaeswap.md`.
 - [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
-  are pinned below, but real non-swap pool/order spends, stake-address variants, and an external oracle
-  row for differential checking remain missing.
+  are pinned below, and real `Deposit`/`Withdrawal` non-swap order datum fixtures are now pinned, but
+  real non-swap pool spends, `Donation`/`Record`/`Strategy` order datums, broader stake-address
+  variants, and an external oracle row for differential checking remain missing.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
-  tests: remaining gaps are non-swap pool spends, non-swap order datums, stake-address variants,
-  selected asymmetric fee-side evidence, and oracle comparison metadata.
+  tests: real `Deposit`/`Withdrawal` order datums are present; remaining gaps are non-swap pool
+  spends, `Donation`/`Record`/`Strategy` order datums, broader stake-address variants, selected
+  asymmetric fee-side evidence, and oracle comparison metadata.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -686,8 +688,9 @@ evidence tasks remain below; this section is the quick audit surface.
   Sundae pending/filled stream events. Real non-swap fixtures and production backfill remain separate
   open todos below.
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain non-swap order datum fixtures for
-  `Deposit`, `Withdrawal`, `Donation`, `Record`, `Strategy`, and stake-address variants. Real `Swap`
-  order fixtures are already pinned below.
+  `Deposit`, `Withdrawal`, `Donation`, `Record`, `Strategy`, and stake-address variants. Real `Swap`,
+  `Deposit`, and `Withdrawal` order fixtures are already pinned below; `Donation`, `Record`,
+  `Strategy`, and broader stake-address variant evidence remain open.
 - [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
   datums so readiness tests distinguish recognized non-swap variants from malformed data:
   `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail
@@ -1289,6 +1292,14 @@ evidence tasks remain below; this section is the quick audit surface.
   close the Splash/Spectrum research todo; source-artifact mapping, decoded datum fixtures,
   representative order/consumed-tx examples, API stale-row handling, and version-to-validator
   boundaries remain open.
+- [x] 2026-06-28 SundaeSwap V3 real non-swap order fixtures:
+  `bean-index/src/test/resources/dex/sundae-v3/orders/deposit-finalpooltest-7410.properties` and
+  `withdrawal-ed24-898e.properties` pin live Koios `Deposit` and `Withdrawal` order UTxOs with full
+  order addresses, stake addresses, datum hashes, inline datum bytes, lovelace/assets, block numbers,
+  and expected order-kind constructors. `SundaeSwapV3OrderDecoderTest` now classifies both real
+  non-swap datums while proving `decodeSwapOrder()` stays fail-closed. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest`.
 - [x] 2026-06-27 Splash/Spectrum version-family split:
   `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
   and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder

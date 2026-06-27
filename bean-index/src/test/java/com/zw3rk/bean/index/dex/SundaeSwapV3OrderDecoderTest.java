@@ -46,6 +46,10 @@ final class SundaeSwapV3OrderDecoderTest {
       loadSwapOrderFixture("/dex/sundae-v3/orders/swap-night-usdm-11cc.properties");
   private static final SwapOrderFixture REAL_NIGHT_USDA_ORDER =
       loadSwapOrderFixture("/dex/sundae-v3/orders/swap-night-usda-d442.properties");
+  private static final NonSwapOrderFixture REAL_DEPOSIT_ORDER =
+      loadNonSwapOrderFixture("/dex/sundae-v3/orders/deposit-finalpooltest-7410.properties");
+  private static final NonSwapOrderFixture REAL_WITHDRAWAL_ORDER =
+      loadNonSwapOrderFixture("/dex/sundae-v3/orders/withdrawal-ed24-898e.properties");
 
   @Test
   void decodesSwapOrderIntentWithSpecificPoolId() {
@@ -83,6 +87,12 @@ final class SundaeSwapV3OrderDecoderTest {
   void decodesRealConsumedScoopOrderDatumFixtures() {
     assertRealSwapOrder(REAL_NIGHT_USDM_ORDER);
     assertRealSwapOrder(REAL_NIGHT_USDA_ORDER);
+  }
+
+  @Test
+  void classifiesRealNonSwapOrderDatumFixturesAndKeepsThemOutOfSwapIntent() {
+    assertRealNonSwapOrder(REAL_DEPOSIT_ORDER);
+    assertRealNonSwapOrder(REAL_WITHDRAWAL_ORDER);
   }
 
   @Test
@@ -267,7 +277,42 @@ final class SundaeSwapV3OrderDecoderTest {
     assertEquals(fixture.minimumReceiveAmount(), order.minReceived().amount());
   }
 
+  private static void assertRealNonSwapOrder(NonSwapOrderFixture fixture) {
+    assertTrue(fixture.ref().contains("#"), "fixture pins the exact output ref");
+    assertTrue(fixture.address().startsWith("addr1"), "fixture pins the full order address");
+    assertTrue(fixture.stakeAddress().startsWith("stake1"), "fixture covers a staked order address");
+    assertTrue(fixture.coin() > 0, "fixture pins the order lovelace amount");
+    assertTrue(fixture.detailConstructor() > 1, "fixture is a non-swap order detail");
+    assertEquals(Optional.of(fixture.expectedKind()), DEF.classifyOrder(fixture.inlineDatum()));
+    assertTrue(DEF.decodeSwapOrder(fixture.inlineDatum()).isEmpty());
+  }
+
   private static SwapOrderFixture loadSwapOrderFixture(String resource) {
+    Properties p = load(resource);
+    return new SwapOrderFixture(
+        required(p, "pool_id"),
+        hex(p, "inline_datum"),
+        assetRef(p, "offer"),
+        bigInt(p, "offer_amount"),
+        assetRef(p, "minimum_receive"),
+        bigInt(p, "minimum_receive_amount"));
+  }
+
+  private static NonSwapOrderFixture loadNonSwapOrderFixture(String resource) {
+    Properties p = load(resource);
+    String txId = required(p, "tx_id");
+    long outputIndex = Long.parseLong(required(p, "output_index"));
+    return new NonSwapOrderFixture(
+        txId + "#" + outputIndex,
+        required(p, "address"),
+        required(p, "stake_address"),
+        Long.parseLong(required(p, "coin")),
+        Integer.parseInt(required(p, "detail_constructor")),
+        SundaeSwapV3.OrderKind.valueOf(required(p, "expected_kind")),
+        hex(p, "inline_datum"));
+  }
+
+  private static Properties load(String resource) {
     Properties p = new Properties();
     try (InputStream in = SundaeSwapV3OrderDecoderTest.class.getResourceAsStream(resource)) {
       if (in == null) {
@@ -277,13 +322,7 @@ final class SundaeSwapV3OrderDecoderTest {
     } catch (IOException e) {
       throw new IllegalStateException("failed to read " + resource, e);
     }
-    return new SwapOrderFixture(
-        required(p, "pool_id"),
-        hex(p, "inline_datum"),
-        assetRef(p, "offer"),
-        bigInt(p, "offer_amount"),
-        assetRef(p, "minimum_receive"),
-        bigInt(p, "minimum_receive_amount"));
+    return p;
   }
 
   private static Optional<AssetId> assetRef(Properties p, String prefix) {
@@ -325,4 +364,13 @@ final class SundaeSwapV3OrderDecoderTest {
       BigInteger offerAmount,
       Optional<AssetId> minimumReceiveAsset,
       BigInteger minimumReceiveAmount) {}
+
+  private record NonSwapOrderFixture(
+      String ref,
+      String address,
+      String stakeAddress,
+      long coin,
+      int detailConstructor,
+      SundaeSwapV3.OrderKind expectedKind,
+      byte[] inlineDatum) {}
 }
