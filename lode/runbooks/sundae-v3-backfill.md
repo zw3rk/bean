@@ -131,6 +131,12 @@ through the generic payment-credential streamer. Use a source revision at or aft
 where the off-heap order stream checks the spend-side store and pool-spend tx filter before reading
 the full create record.
 
+Do not rerun the seventh sparse Box B export from `/home/angerman/cardano-bean-0dbf111ff`, run id
+`20260627T130100Z`, without the spending-tx order lookup. That run was stopped after `42m20s`: it
+completed the first pool-policy pass at 640 rows and used the spent-order stream, but still walked
+the whole historical order credential. Use a source revision at or after `43cf0cef7`, where order
+candidates are found through `spentBy(spendingTx)` for txs that spent a Sundae pool.
+
 The helper runs `cntDexExport` with:
 
 ```text
