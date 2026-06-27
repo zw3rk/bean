@@ -421,7 +421,10 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`.
 - [x] Public DEX coverage copy correction: `dexCoverageMessage()` now says decoded coverage includes
   Minswap V1/V2 and SundaeSwap V3, while keeping WingRiders/MuesliSwap/GeniusYield/Splash/VyFinance as
-  future decoder/backfill work. `panel-format.test.ts` covers the current coverage wording.
+  future decoder/backfill work. `panel-format.test.ts` covers the current coverage wording. Deployed
+  Worker `bean-sentry-api` version `5edcfe5b-2a3f-43a0-bd74-c6f9202cfecc`; public
+  `https://sentry.kalxas.com/panel-format.js` serves the updated text, and
+  `/v1/dex/coverage?network=mainnet` still reports `SUNDAESWAP_V3`.
 - [x] Public DEX pairs evidence guard corrected after deploy: `/v1/dex/pairs` is a top-200 aggregate
   view and no longer has to contain the PAW/CHICOIN single-pool sample. The script still requires
   PAW/CHICOIN on `/v1/dex/pools` and scans the returned aggregate pairs for raw pair-label leaks.
