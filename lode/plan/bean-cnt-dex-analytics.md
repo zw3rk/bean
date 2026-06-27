@@ -864,9 +864,13 @@ evidence tasks remain below; this section is the quick audit surface.
 - [x] 2026-06-28 WingRiders pool/request datum-byte seed:
   `lode/reports/2026-06-28-wingriders-live-identifier-audit.md` now records Koios `datum_info`
   bytes for the live-confirmed constant-product ADA/WRT pool, stableswap pool, constant-product
-  request, and stableswap request samples. `lode/research/dex/wingriders.md` links those bytes and
-  narrows the remaining WingRiders golden-vector blocker to old/new pool pairs, request spends,
-  non-swap spends, negative fixtures, and external comparison rows. Verification:
+  request, and stableswap request samples, and `bean-index/src/test/resources/dex/wingriders-v2/`
+  now pins them as durable resources. `WingRidersV2FixtureSeedTest` verifies the recorded datum hashes
+  and top-level Plutus constructor shapes, while `lode/research/dex/wingriders.md` narrows the
+  remaining WingRiders golden-vector blocker to old/new pool pairs, request spends, non-swap spends,
+  negative fixtures, and external comparison rows. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2FixtureSeedTest` and
   `nix develop -c make docs-check`.
 - [x] 2026-06-28 SundaeSwap V3 Strategy/Donation order fixtures:
   `bean-index/src/test/resources/dex/sundae-v3/orders/strategy-78ed-140f.properties` and

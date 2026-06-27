@@ -96,7 +96,8 @@ Captured fixture seeds:
 
 - Full datum bytes for the live constant-product pool, stableswap pool, constant-product request, and
   stableswap request samples are recorded in the
-  [WingRiders live identifier audit](../../reports/2026-06-28-wingriders-live-identifier-audit.md#datum-bytes).
+  [WingRiders live identifier audit](../../reports/2026-06-28-wingriders-live-identifier-audit.md#datum-bytes)
+  and pinned as durable resources under `bean-index/src/test/resources/dex/wingriders-v2/`.
 
 Still to capture before code:
 
