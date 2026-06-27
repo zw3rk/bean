@@ -799,10 +799,13 @@ evidence tasks remain below; this section is the quick audit surface.
   orders, and an external oracle row.
 - [ ] Implement, test, and register MuesliSwap decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
-- [ ] Research GeniusYield identifiers, order-book/liquidity shapes, fees, and script credentials;
+- [x] Research GeniusYield identifiers, order-book/liquidity shapes, fees, and script credentials;
   record the result under [`geniusyield.md`](../research/dex/geniusyield.md). Source revisions,
-  V1/V1.1 reference inputs, V2 script hashes, datum/redeemer fields, and model gaps are recorded;
-  live UTxO/config/ref-NFT verification remains open.
+  V1/V1.1 reference inputs, V2 script hashes, datum/redeemer fields, and model gaps are recorded.
+  V1/V1.1 refs/config/ref NFTs are live-confirmed in the
+  [GeniusYield live reference audit](../reports/2026-06-28-geniusyield-live-reference-audit.md);
+  V2 deployment refs/config, golden vectors, schema/API modeling, and implementation/backfill remain
+  open below.
 - [ ] For GeniusYield, model partial-order/order-book execution separately from AMM pool analytics:
   capture consumed order datums, redeemers, payouts, maker/taker fees, config/reference inputs, and
   decide the schema/API shape before adding registry coverage.
@@ -1257,6 +1260,12 @@ evidence tasks remain below; this section is the quick audit surface.
   showing live UTxOs at the V1/V1.1 order validators, AMM pool address, and AMM batch-order address.
   `lode/research/dex/muesliswap.md` links that report and narrows remaining work to datum bytes,
   old/new pool pairs, order-book fill/cancel fixtures, malformed negatives, and external oracle rows.
+- [x] 2026-06-28 GeniusYield live reference audit:
+  `lode/reports/2026-06-28-geniusyield-live-reference-audit.md` records the official source revision,
+  pinned blobs, V1/V1.1 mainnet config addresses, ref NFT policy/names, mint refs, validator refs,
+  V2 script hashes, and Koios evidence showing live source-listed V1/V1.1 config/ref UTxOs. This
+  closes the V1/V1.1 live-reference research gap; V2 deployment refs/config/ref NFT, order golden
+  vectors, order-book schema/API modeling, and implementation/backfill remain open.
 - [x] 2026-06-27 Splash/Spectrum version-family split:
   `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
   and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder

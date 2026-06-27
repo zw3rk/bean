@@ -32,7 +32,7 @@ Pinned source revision (verified 2026-06-27): `geniusyield/dex-contracts-api` `m
 - `dex-v2-contracts/lib/geniusyield/dex_v2/types/order.ak` blob
   `800445380528529c7ae6c75b1687d11995b57451`
 
-Observed source identifiers to verify against live UTxOs:
+Identifiers and live confirmations:
 
 - Mainnet config addresses:
   `addr1w9zr09hgj7z6vz3d7wnxw0u4x30arsp5k8avlcm84utptls8uqd0z`
@@ -51,6 +51,13 @@ Observed source identifiers to verify against live UTxOs:
   `b3d5336486b95c0111e21acb79b03363f33313c03b0cf82b9d0a71f4`, stake cancel
   `bdbd054ac6fdc478fdaa42952214752183dd99defed59be2c29cc4cf`, stake fill
   `4cdd598594717af96c8629a43f87538b664a9997bd078e45b64a3bf8`.
+
+Live mainnet audit (2026-06-28):
+[GeniusYield live reference audit](../../reports/2026-06-28-geniusyield-live-reference-audit.md).
+The audit confirms the source-listed V1/V1.1 config addresses, ref NFTs, mint refs, and validator
+refs are live on mainnet. Koios reports the source-listed refs as live UTxOs but does not report
+reference script bytes for them, so decoder fixtures still need a second source for script bytes if
+required.
 
 ## Datum and model notes
 
@@ -100,9 +107,10 @@ This does not fit the current pool-state-first analytics model:
 
 ## Still unverified
 
-- Live mainnet/preprod UTxO reads for the listed refs, script bytes, config datums, and ref NFTs.
-- V2 mainnet deployment refs/config address/ref NFT; `plutus.json` provides script hashes and schema
-  but not a complete deployment record.
+- Live V2 mainnet deployment refs/config address/ref NFT; `plutus.json` provides script hashes and
+  schema but not a complete deployment record.
+- Live mainnet/preprod order UTxO reads with full datum bytes, redeemers, script bytes where needed,
+  and old/new state pairs.
 - Live V1/V1.1/V2 order datum and redeemer golden vectors.
 - External oracle payload and signature examples for `DeltaOracle` fills.
 - `ConfigurationDatum` serialized field order against a live V2 config datum.
