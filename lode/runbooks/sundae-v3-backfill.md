@@ -124,6 +124,13 @@ while scanning every Sundae order match before checking whether the scoop tx als
 pool. Use a source revision at or after `39d67a50a`, where order datum reads are narrowed to order
 spends whose tx id is present in the Sundae pool-spend set.
 
+Do not rerun the sixth sparse Box B export from `/home/angerman/cardano-bean-5eaafafde`, run id
+`20260627T121300Z`, without the spent-order streaming fix. That run was stopped after `42m41s`: it
+completed the first pool-policy pass at 640 rows, but the order pass still walked full order matches
+through the generic payment-credential streamer. Use a source revision at or after `5b182af30`,
+where the off-heap order stream checks the spend-side store and pool-spend tx filter before reading
+the full create record.
+
 The helper runs `cntDexExport` with:
 
 ```text
