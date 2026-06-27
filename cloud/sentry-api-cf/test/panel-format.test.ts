@@ -178,8 +178,8 @@ test("CNT token panel helpers prefer registry labels and show decimal-adjusted s
 test("DEX/CNT empty states name the production data gate", () => {
   assert.match(dexEmptyMessage("mainnet"), /mainnet: no DEX rows yet/);
   assert.match(dexEmptyMessage("mainnet"), /ClickHouse export\/load/);
-  assert.match(dexEmptyMessage("mainnet"), /Minswap V1\/V2/);
-  assert.match(dexCoverageMessage(), /SundaeSwap/);
+  assert.match(dexEmptyMessage("mainnet"), /Minswap V1\/V2 and SundaeSwap V3/);
+  assert.match(dexCoverageMessage(), /WingRiders/);
   assert.match(dexCoverageMessage(), /ClickHouse backfill/);
   assert.match(cntEmptyMessage("preview"), /preview: no token rows yet/);
 });

@@ -216,7 +216,7 @@ export function formatOutputValueHtml(output, adaOf, esc = escapeHtml) {
 }
 
 export function dexCoverageMessage() {
-  return "Decoded DEX coverage currently includes Minswap V1/V2. SundaeSwap, WingRiders, MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance require protocol-specific decoder work and a ClickHouse backfill before their rows appear here.";
+  return "Decoded DEX coverage currently includes Minswap V1/V2 and SundaeSwap V3. WingRiders, MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance require protocol-specific decoder work and a ClickHouse backfill before their rows appear here.";
 }
 
 export function dexEmptyMessage(network) {
