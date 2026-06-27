@@ -68,6 +68,11 @@ final class SundaeV3FastBackfill {
     void forEach(Consumer<Match> consumer);
   }
 
+  @FunctionalInterface
+  interface OrderMatchSource {
+    void forEach(Set<String> poolSpendingTxIds, Consumer<Match> consumer);
+  }
+
   record Result(
       long poolCandidates,
       long poolRows,
@@ -87,10 +92,25 @@ final class SundaeV3FastBackfill {
             ? consumer -> off.forEachMatchByPolicy(SundaeSwapV3.poolPolicy(), consumer)
             : consumer -> index.matchesByPolicy(SundaeSwapV3.poolPolicy()).forEach(consumer);
     Credential orderCredential = Credential.scriptHash(SundaeSwapV3.orderCredentialHash());
-    MatchSource orders =
+    OrderMatchSource orders =
         index instanceof OffHeapIndex off
-            ? consumer -> off.forEachMatchByPaymentCredential(orderCredential, consumer)
-            : consumer -> index.matchesByPaymentCredential(orderCredential).forEach(consumer);
+            ? (poolSpendingTxIds, consumer) ->
+                off.forEachSpentMatchByPaymentCredential(
+                    orderCredential,
+                    spend -> poolSpendingTxIds.contains(HEX.formatHex(spend.spendingTxId())),
+                    consumer)
+            : (poolSpendingTxIds, consumer) ->
+                index.matchesByPaymentCredential(orderCredential).stream()
+                    .filter(
+                        match ->
+                            match
+                                .spent()
+                                .map(
+                                    spend ->
+                                        poolSpendingTxIds.contains(
+                                            HEX.formatHex(spend.spendingTxId())))
+                                .orElse(false))
+                    .forEach(consumer);
     return export(network, index, source, orders, blocks, sink);
   }
 
@@ -99,6 +119,33 @@ final class SundaeV3FastBackfill {
       QueryIndex index,
       MatchSource poolCandidates,
       MatchSource orderCandidates,
+      BlockLookup blocks,
+      JsonEachRowSinks.RowSink sink) {
+    return export(
+        network,
+        index,
+        poolCandidates,
+        (poolSpendingTxIds, consumer) ->
+            orderCandidates.forEach(
+                match -> {
+                  if (match
+                      .spent()
+                      .map(
+                          spend ->
+                              poolSpendingTxIds.contains(HEX.formatHex(spend.spendingTxId())))
+                      .orElse(false)) {
+                    consumer.accept(match);
+                  }
+                }),
+        blocks,
+        sink);
+  }
+
+  private static Result export(
+      String network,
+      QueryIndex index,
+      MatchSource poolCandidates,
+      OrderMatchSource orderCandidates,
       BlockLookup blocks,
       JsonEachRowSinks.RowSink sink) {
     Objects.requireNonNull(network, "network");
@@ -153,6 +200,7 @@ final class SundaeV3FastBackfill {
         });
 
     orderCandidates.forEach(
+        poolSpendingTxIds,
         match -> {
           counters.orderCandidates++;
           if (!def.isOrderAddress(match.address())) {
