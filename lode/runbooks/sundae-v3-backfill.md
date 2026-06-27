@@ -143,6 +143,13 @@ after `43m36s`: it completed the pool pass at 640 rows and used the spending-tx 
 was still built from broad pool-policy matches before validating the spent pool datum. Use a source
 revision at or after `c88d4297e`, where only decoded Sundae pool-spend txs feed order lookup.
 
+Do not rerun the ninth sparse Box B export from `/home/angerman/cardano-bean-2d9c5c265`, run id
+`20260627T144000Z`, without streamed off-heap spent-by lookups and pool-spend progress counters. That
+run was stopped after `44m04s`: it reached 640 current pool rows, then remained in
+`OffHeapIndex.spentBy` / `resolve` for decoded pool-spend txs without writing swap rows. Use a source
+revision at or after `fd842755e`, where `SundaeV3FastBackfill` streams `OffHeapIndex.forEachSpentBy`
+and logs `pool_scan_done`, `pool_spend_scan_progress`, and `pool_spend_scan_done`.
+
 The helper runs `cntDexExport` with:
 
 ```text
