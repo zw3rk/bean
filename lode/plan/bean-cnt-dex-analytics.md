@@ -174,13 +174,15 @@ evidence tasks remain below; this section is the quick audit surface.
 - [x] Latest "track all missing items" request is mirrored here and in
   [sentry-observatory-ui-polish.md](sentry-observatory-ui-polish.md): unchecked entries below are the
   active user-facing gaps and must not be closed by explanation alone.
-- [ ] Future DEX breadth: add each next protocol decoder/backfill explicitly. WingRiders,
-  MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance remain missing until their research,
-  golden vectors, implementation, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and
-  public evidence are complete.
-- [ ] WingRiders public coverage remains missing: identifiers and initial fixture seeds are captured,
-  including one ADA/WRT old/new swap pair, but decoder implementation, remaining vectors, backfill,
-  ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are not complete.
+- [ ] Future DEX breadth: add each next protocol decoder/backfill explicitly. WingRiders now has a
+  local constant-product decoder, but still needs production backfill/load/public evidence; MuesliSwap,
+  GeniusYield, Splash/Spectrum, and VyFinance remain missing until their research, golden vectors,
+  implementation, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are
+  complete.
+- [ ] WingRiders public coverage remains missing: identifiers, fixture seeds, one ADA/WRT old/new
+  swap pair, and the local constant-product decoder are captured, but remaining vectors, production
+  backfill, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are not
+  complete.
 - [ ] MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance public rows remain missing until each
   protocol has source-pinned identifiers, golden vectors, decoder/schema decisions, implementation,
   production backfill/load, `/v1/dex/coverage`, and public route/UI evidence.
@@ -806,8 +808,15 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Capture remaining WingRiders golden vectors: opposite swap direction, add-liquidity,
   withdraw-liquidity, treasury/reward extraction, other non-swap pool spends, pending request/order
   variants, negative fixtures, and an external adapter/app/API comparison row.
-- [ ] Implement, test, and register WingRiders decoder(s), then backfill ClickHouse and verify public
-  rows plus `/v1/dex/coverage`.
+- [x] Implement, test, and register the initial WingRiders V2 constant-product decoder locally:
+  pool identification uses the constant-product validity token plus LP token, pool/order datum parsing
+  follows the compact serializer V1 shape found in live fixtures, pool reserves subtract same-side
+  treasury balances, stableswap remains fail-closed, and pending WRT-to-ADA order intent is decoded
+  from the compact request datum.
+- [ ] Run the WingRiders production backfill/load/deploy gate: export decoded pool/trade rows,
+  promote through ClickHouse staging, update Worker/static coverage copy, and verify public
+  `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` evidence before
+  declaring WingRiders public coverage complete.
 - [x] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
   result under [`muesliswap.md`](../research/dex/muesliswap.md). Official V1/V1.1 order-book
   addresses, AMM pool/batch-order addresses, pool NFT/LP/factory policies, source revisions, blob
@@ -873,6 +882,23 @@ evidence tasks remain below; this section is the quick audit surface.
 
 ## Active verification log
 
+- [x] 2026-06-28 WingRiders V2 constant-product decoder:
+  `WingRidersV2` is now registered in the mainnet `DexRegistry` for constant-product pools only.
+  The decoder requires the `026a18...3a570.4c` validity token plus one LP token, parses compact
+  serializer V1 pool/request datums, subtracts pool-side `treasuryA`/`treasuryB` from reserves,
+  publishes fee `35/10000`, rejects stableswap/wrong-policy/wrong-address/malformed/extra-asset and
+  treasury-exhausted cases, decodes the live WRT-to-ADA request intent, and keeps reserve-delta
+  WingRiders trades as aggregate rows without order-detail fields. `DexGoldenVectorsTest`,
+  `DexRegistryTest`, `WingRidersV2PoolDecoderTest`, `WingRidersV2OrderDecoderTest`,
+  `DexTradeTrackerTest`, and `DexCntEnricherTest` cover positive, negative, and regression behavior.
+  Production backfill/load/public coverage remains open. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexRegistryTest --tests
+  com.zw3rk.bean.index.dex.DexGoldenVectorsTest --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --rerun-tasks`.
 - [x] 2026-06-28 WingRiders swap/update fixture seed:
   `bean-index/src/test/resources/dex/wingriders-v2/` now pins a live ADA/WRT WRT-to-ADA pool update
   from tx `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26`, including old pool

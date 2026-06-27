@@ -1,0 +1,191 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.io.IOException;
+import java.io.InputStream;
+import java.math.BigInteger;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Properties;
+
+final class WingRidersV2FixtureSupport {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private WingRidersV2FixtureSupport() {}
+
+  static Case adaWrt() {
+    PoolFixture before =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
+    PoolFixture after =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties");
+    ScoopFixture scoop = loadScoop("/dex/wingriders-v2/scoops/ada-wrt-8c09.properties");
+    return new Case(before, after, scoop);
+  }
+
+  private static PoolFixture loadPool(String resource) {
+    Properties p = loadProperties(resource);
+    Optional<AssetId> assetB = assetRef(p, "asset_b");
+    return new PoolFixture(
+        required(p, "tx_id"),
+        longValue(p, "coin"),
+        hex(p, "inline_datum"),
+        longValue(p, "block_no"),
+        asset(p, "validity_token"),
+        asset(p, "lp_token"),
+        assetB.orElseThrow(),
+        bigInt(p, "asset_b_quantity"),
+        bigInt(p, "expected_reserve_a"),
+        bigInt(p, "expected_reserve_b"));
+  }
+
+  private static ScoopFixture loadScoop(String resource) {
+    Properties p = loadProperties(resource);
+    return new ScoopFixture(
+        required(p, "tx_id"),
+        longValue(p, "slot"),
+        longValue(p, "block_no"),
+        bigInt(p, "expected_delta_reserve_a"),
+        bigInt(p, "expected_delta_reserve_b"));
+  }
+
+  private static IngestBlock block(PoolFixture pool, long slot, int hashFill, long blockNo, int txidFill) {
+    Transaction.Output out =
+        new Transaction.Output(
+            poolAddress(),
+            new Transaction.Value(pool.coin(), pool.value()),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, pool.inlineDatum()));
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txidFill, List.of(), List.of(out)))));
+  }
+
+  private static byte[] poolAddress() {
+    byte[] paymentCredential = HEX.parseHex(WingRidersV2.POOL_CRED_HEX);
+    byte[] address = new byte[57];
+    address[0] = 0x31;
+    System.arraycopy(paymentCredential, 0, address, 1, paymentCredential.length);
+    for (int i = 29; i < address.length; i++) {
+      address[i] = 0x07;
+    }
+    return address;
+  }
+
+  private static Optional<AssetId> assetRef(Properties p, String prefix) {
+    String policy = p.getProperty(prefix + "_policy", "").trim();
+    String name = p.getProperty(prefix + "_name", "").trim();
+    if (policy.isEmpty() && name.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(asset(policy, name));
+  }
+
+  private static AssetId asset(Properties p, String prefix) {
+    return asset(required(p, prefix + "_policy"), required(p, prefix + "_name"));
+  }
+
+  private static AssetId asset(String policyHex, String nameHex) {
+    return new AssetId(HEX.parseHex(policyHex), HEX.parseHex(nameHex));
+  }
+
+  private static Properties loadProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = WingRidersV2FixtureSupport.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
+  }
+
+  private static byte[] hex(Properties p, String key) {
+    return HEX.parseHex(required(p, key));
+  }
+
+  private static long longValue(Properties p, String key) {
+    return Long.parseLong(required(p, key));
+  }
+
+  private static BigInteger bigInt(Properties p, String key) {
+    return new BigInteger(required(p, key));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
+  record Case(PoolFixture before, PoolFixture after, ScoopFixture scoop) {
+    IngestBlock beforeBlock() {
+      return block(before, scoop.slot() - 1, 0x71, scoop.blockNo() - 1, 0x71);
+    }
+
+    IngestBlock afterBlock() {
+      return block(after, scoop.slot(), 0x72, scoop.blockNo(), 0x72);
+    }
+  }
+
+  record PoolFixture(
+      String txId,
+      long coin,
+      byte[] inlineDatum,
+      long blockNo,
+      AssetId validityToken,
+      AssetId lpToken,
+      AssetId assetB,
+      BigInteger assetBQuantity,
+      BigInteger expectedReserveA,
+      BigInteger expectedReserveB) {
+    String poolId() {
+      return HEX.formatHex(lpToken.assetName());
+    }
+
+    MultiAsset value() {
+      Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
+      quantities.put(validityToken, BigInteger.ONE);
+      quantities.put(lpToken, BigInteger.ONE);
+      quantities.put(assetB, assetBQuantity);
+      return new MultiAsset(quantities);
+    }
+  }
+
+  record ScoopFixture(
+      String txId,
+      long slot,
+      long blockNo,
+      BigInteger expectedDeltaReserveA,
+      BigInteger expectedDeltaReserveB) {}
+}

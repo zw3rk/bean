@@ -102,7 +102,7 @@ Captured fixture seeds:
   `bean-index/src/test/resources/dex/wingriders-v2/` from tx
   `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26`.
 
-Still to capture before code:
+Still to capture before production backfill/public coverage:
 
 - More old/new pool pairs and request spends for the opposite swap direction, add-liquidity,
   withdraw-liquidity, and treasury paths.
@@ -124,22 +124,24 @@ Current bean DEX analytics assume:
 - spot price as a simple reserve ratio
 - swaps reconstructed by reserve delta
 
-WingRiders may require an explicit scope decision before code:
+Implemented local decoder scope:
 
-- Initial production scope is constant-product pools only. The first decoder must reject
-  `StableswapPoolDatum` fail-closed until `PoolState`, export rows, public API shape, and pricing
-  tests can represent stable-swap math.
-- Publish only the user-facing swap fee as `swapFeeInBasis / feeBasis` in the current symmetric
-  `PoolState` fee fields. Do not collapse `protocolFeeInBasis`, `projectFeeInBasis`, or
-  `reserveFeeInBasis` into that value; keep them as decoder diagnostics/golden-vector evidence until
-  the schema can expose them explicitly.
+- Initial production scope is constant-product pools only. The local decoder rejects stableswap
+  fail-closed until `PoolState`, export rows, public API shape, and pricing tests can represent
+  stable-swap math.
+- The live constant-product fixtures use the compact serializer V1 pool/request datum shape, not the
+  flat 21-field/13-field V2 CDDL shape. The local decoder treats this as a hard boundary and parses
+  only the compact shape for the current WingRiders V2 public surface.
+- The local decoder publishes the source-listed constant-product swap fee `35/10000` in the current
+  symmetric `PoolState` fee fields. The compact live datum does not expose separate protocol/project
+  fee buckets.
 - Treat `agentFeeAda` as an order/batcher fee parameter, not a reserve quantity. Do not subtract it
   from pool reserves unless a live pool fixture proves it is held as a pool-side balance.
-- For tradable reserves, the first decoder should read the UTxO value and subtract same-side
-  `treasury`, `projectTreasury`, and `reserveTreasury` amounts from the corresponding asset before
-  publishing reserves. Live old/new pool fixtures must prove this accounting before registration.
+- For tradable reserves, the local decoder reads gross reserves from the UTxO value and subtracts
+  same-side `treasuryA`/`treasuryB` from the compact pool datum before publishing reserves.
 - If the UTxO has positive non-system assets outside datum asset A/B, if treasury subtraction would
-  make either reserve non-positive, or if fee fields are negative/overflowing, reject fail-closed.
+  make either reserve non-positive, or if the datum shape is malformed, the decoder rejects
+  fail-closed.
 
 ## Golden vectors needed
 
@@ -162,9 +164,12 @@ WingRiders may require an explicit scope decision before code:
 
 ## Code seams
 
-- Add `WINGRIDERS_V2` to `Dex`.
-- Add `WingRidersV2 implements DexDef`.
-- Register only after fixtures and model decisions are complete.
-- Extend `DexGoldenVectorsTest`, `DexRegistryTest`, and `PendingOrderDetectorTest`.
-- If fee/stableswap support exceeds the current model, update `PoolState`, `DexApi`,
+- `WINGRIDERS_V2` is present in `Dex`.
+- `WingRidersV2 implements DexDef` for constant-product pools and compact request swap intents.
+- The mainnet registry includes WingRiders V2 locally; production public coverage still requires a
+  backfill/load/deploy evidence run.
+- `DexGoldenVectorsTest`, `DexRegistryTest`, `WingRidersV2PoolDecoderTest`,
+  `WingRidersV2OrderDecoderTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest` cover the local
+  decoder path.
+- If stableswap support exceeds the current model, update `PoolState`, `DexApi`,
   `DexCntEnricher`, ClickHouse schema, and public Worker responses before backfill.

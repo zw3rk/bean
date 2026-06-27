@@ -174,10 +174,15 @@ slot `190840643`, tx index `0`.
 | New pool output | `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26#0` | 42,877,490,258 | 1,974,499,040,299 | `cea20b26d407f1d67921b59bc7ec3c95034419881be9aae1338580dd364dcf87` |
 | Consumed request | `d9c4bf390966cb6e58834669150e75213250548166623e0a0895092d8e3ea1ab#1` | 4,000,000 | 10,077,742,525 offered | `261b5ee37a56f9d1371191653dcc5f9aa3ae4b127542959c2aaa1ae1e5fc1aec` |
 
-The pool delta is `-219,183,316` lovelace and `+10,077,742,525` WRT. The request minimum receive is
-`208,224,150` lovelace, and the observed payout output is `222,333,316` lovelace. These values are
-pinned in `bean-index/src/test/resources/dex/wingriders-v2/scoops/ada-wrt-8c09.properties` and
-verified by `WingRidersV2FixtureSeedTest`.
+The gross pool delta is `-219,183,316` lovelace and `+10,077,742,525` WRT. The compact pool datum
+also carries same-side treasury balances: old `treasuryA=1,718,855`, old
+`treasuryB=90,504,415`, new `treasuryA=1,718,855`, and new `treasuryB=95,543,286`. The
+treasury-adjusted reserve delta is therefore `-219,183,316` lovelace and `+10,072,703,654` WRT. The
+request minimum receive is `208,224,150` lovelace, and the observed payout output is `222,333,316`
+lovelace. These values are pinned in
+`bean-index/src/test/resources/dex/wingriders-v2/scoops/ada-wrt-8c09.properties` and verified by
+`WingRidersV2FixtureSeedTest`, `WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and
+`DexCntEnricherTest`.
 
 ## Decision
 
@@ -189,6 +194,8 @@ fixtures:
 - request script hashes from the adapter constants match live request script addresses and UTxOs;
 - the initial decoder scope remains constant-product pools only, with stableswap rejected
   fail-closed until the pool/trade model represents stableswap math.
+- the local bean-index decoder is now implemented for the compact constant-product pool/request datum
+  shape, but production WingRiders public coverage still requires backfill/load/deploy evidence.
 
 Remaining work:
 

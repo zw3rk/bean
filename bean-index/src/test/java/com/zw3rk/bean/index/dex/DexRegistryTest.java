@@ -124,8 +124,13 @@ final class DexRegistryTest {
     assertTrue(
         DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
     assertTrue(
+        DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.WINGRIDERS_V2));
+    assertTrue(
         DexRegistry.forNetwork("mainnet").defs().stream()
             .anyMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
+    assertTrue(
+        DexRegistry.forNetwork("mainnet").defs().stream()
+            .anyMatch(d -> d.dex() == Dex.WINGRIDERS_V2));
   }
 
   @Test
@@ -136,6 +141,27 @@ final class DexRegistryTest {
     System.arraycopy(cred, 0, addr, 1, 28);
 
     assertEquals(Dex.SUNDAESWAP_V3, registry.orderDexOf(addr).orElseThrow().dex());
+  }
+
+  @Test
+  void mainnetDetectsWingRidersConstantProductPoolAndOrderAfterRegistration() {
+    byte[] lpName = HexFormat.of().parseHex("dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f");
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                asset(WingRidersV2.LIQUIDITY_POLICY, WingRidersV2.VALIDITY_TOKEN_NAME),
+                    BigInteger.ONE,
+                asset(WingRidersV2.LIQUIDITY_POLICY, lpName), BigInteger.ONE,
+                asset(TOKEN_POLICY, "WRT"), BigInteger.valueOf(1000)));
+    DexDef poolDef = registry.poolDexOf(value).orElseThrow();
+    assertEquals(Dex.WINGRIDERS_V2, poolDef.dex());
+    assertEquals(HexFormat.of().formatHex(lpName), poolDef.poolIdOf(value).orElseThrow());
+
+    byte[] cred = HexFormat.of().parseHex(WingRidersV2.REQUEST_CRED_HEX);
+    byte[] addr = new byte[29];
+    addr[0] = 0x71;
+    System.arraycopy(cred, 0, addr, 1, 28);
+    assertEquals(Dex.WINGRIDERS_V2, registry.orderDexOf(addr).orElseThrow().dex());
   }
 
   @Test

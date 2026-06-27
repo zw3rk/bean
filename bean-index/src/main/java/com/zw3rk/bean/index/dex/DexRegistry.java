@@ -36,7 +36,8 @@ public final class DexRegistry {
 
   /** The mainnet registry of DEX protocols with production-safe pool/order identification. */
   public static DexRegistry mainnet() {
-    return new DexRegistry(List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3()));
+    return new DexRegistry(
+        List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3(), new WingRidersV2()));
   }
 
   /** An empty registry for networks whose DEX identifiers have not been confirmed. */

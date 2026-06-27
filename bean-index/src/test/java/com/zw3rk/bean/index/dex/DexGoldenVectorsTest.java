@@ -23,12 +23,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
 /**
@@ -151,6 +156,38 @@ final class DexGoldenVectorsTest {
                     () -> assertSundaePoolVector(registry, c)));
   }
 
+  @Test
+  void wingRidersV2LiveAdaWrtPoolVector() {
+    Properties p = loadProperties("/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties");
+    Optional<AssetId> assetB = assetRef(p, "asset_b");
+    Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
+    quantities.put(asset(p, "validity_token"), BigInteger.ONE);
+    quantities.put(asset(p, "lp_token"), BigInteger.ONE);
+    quantities.put(assetB.orElseThrow(), bigInt(p, "asset_b_quantity"));
+    MultiAsset value = new MultiAsset(quantities);
+
+    DexDef def = DexRegistry.mainnet().poolDexOf(value).orElseThrow();
+    PoolState pool =
+        def.decodePool(
+                value,
+                longValue(p, "coin"),
+                hex(p, "inline_datum"),
+                scriptAddress(HexFormat.of().parseHex(WingRidersV2.POOL_CRED_HEX)),
+                0,
+                longValue(p, "block_no"),
+                required(p, "tx_id"))
+            .orElseThrow();
+
+    assertEquals(Dex.WINGRIDERS_V2, def.dex());
+    assertEquals(required(p, "lp_token_name"), pool.poolId());
+    assertEquals(Optional.empty(), pool.assetA());
+    assertEquals(bigInt(p, "expected_reserve_a"), pool.reserveA());
+    assertEquals(assetB, pool.assetB());
+    assertEquals(bigInt(p, "expected_reserve_b"), pool.reserveB());
+    assertEquals(35, pool.feeNumerator());
+    assertEquals(10_000, pool.feeDenominator());
+  }
+
   private static void assertSundaePoolVector(DexRegistry registry, SundaeSwapV3FixtureSupport.Case c) {
     Match m = c.pool().match();
     DexDef def = registry.poolDexOf(m.assets()).orElseThrow();
@@ -174,5 +211,65 @@ final class DexGoldenVectorsTest {
     assertEquals(c.pool().bidFee(), c.pool().askFee(), "fixture stays inside symmetric-fee gate");
     assertEquals(c.pool().bidFee(), p.feeNumerator(), "fee numerator");
     assertEquals(10_000, p.feeDenominator(), "fee denominator");
+  }
+
+  private static Properties loadProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = DexGoldenVectorsTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
+  }
+
+  private static Optional<AssetId> assetRef(Properties p, String prefix) {
+    String policy = p.getProperty(prefix + "_policy", "").trim();
+    String name = p.getProperty(prefix + "_name", "").trim();
+    if (policy.isEmpty() && name.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(asset(policy, name));
+  }
+
+  private static AssetId asset(Properties p, String prefix) {
+    return asset(required(p, prefix + "_policy"), required(p, prefix + "_name"));
+  }
+
+  private static AssetId asset(String policyHex, String nameHex) {
+    return asset(HexFormat.of().parseHex(policyHex), HexFormat.of().parseHex(nameHex));
+  }
+
+  private static byte[] hex(Properties p, String key) {
+    return HexFormat.of().parseHex(required(p, key));
+  }
+
+  private static long longValue(Properties p, String key) {
+    return Long.parseLong(required(p, key));
+  }
+
+  private static BigInteger bigInt(Properties p, String key) {
+    return new BigInteger(required(p, key));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
+  private static byte[] scriptAddress(byte[] paymentCredential) {
+    byte[] address = new byte[57];
+    address[0] = 0x31;
+    System.arraycopy(paymentCredential, 0, address, 1, paymentCredential.length);
+    for (int i = 29; i < address.length; i++) {
+      address[i] = 0x07;
+    }
+    return address;
   }
 }

@@ -22,7 +22,8 @@ package com.zw3rk.bean.index.dex;
 public enum Dex {
   MINSWAP_V1("Minswap V1"),
   MINSWAP_V2("Minswap V2"),
-  SUNDAESWAP_V3("SundaeSwap V3");
+  SUNDAESWAP_V3("SundaeSwap V3"),
+  WINGRIDERS_V2("WingRiders V2");
 
   private final String displayName;
 

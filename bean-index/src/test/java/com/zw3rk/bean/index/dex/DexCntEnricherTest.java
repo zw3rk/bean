@@ -243,4 +243,35 @@ final class DexCntEnricherTest {
         rows.swaps().isEmpty(),
         "registered context-only DEXs must fail closed instead of exporting reserve-delta swaps");
   }
+
+  @Test
+  void wingRidersPoolAndSwapRowsUseTreasuryAdjustedReserveDeltas() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrt();
+    DexCntEnricher enricher = new DexCntEnricher(DexRegistry.mainnet());
+
+    DexCntEnricher.BlockDexRows seedRows = enricher.enrich(c.beforeBlock());
+    assertEquals(1, seedRows.pools().size());
+    assertTrue(seedRows.swaps().isEmpty());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.afterBlock());
+    assertEquals(1, rows.pools().size());
+    assertEquals(1, rows.swaps().size());
+    PoolState pool = rows.pools().getFirst();
+    DexTrade trade = rows.swaps().getFirst();
+
+    assertEquals(Dex.WINGRIDERS_V2, pool.dex());
+    assertEquals(c.after().expectedReserveA(), pool.reserveA());
+    assertEquals(c.after().expectedReserveB(), pool.reserveB());
+    assertEquals(Dex.WINGRIDERS_V2, trade.dex());
+    assertEquals(c.scoop().expectedDeltaReserveB(), trade.amountIn());
+    assertEquals(c.scoop().expectedDeltaReserveA().negate(), trade.amountOut());
+
+    String poolRow = DexCntEnricher.poolStateRow("mainnet", pool);
+    String swapRow = DexCntEnricher.swapRow("mainnet", trade);
+    assertTrue(poolRow.contains("\"dex\":\"WINGRIDERS_V2\""), poolRow);
+    assertTrue(poolRow.contains("\"fee_numerator\":35"), poolRow);
+    assertTrue(swapRow.contains("\"dex\":\"WINGRIDERS_V2\""), swapRow);
+    assertTrue(swapRow.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveB()), swapRow);
+    assertTrue(swapRow.contains("\"order_ref\":\"\""), swapRow);
+  }
 }
