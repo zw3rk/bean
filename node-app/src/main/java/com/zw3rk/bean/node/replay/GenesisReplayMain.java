@@ -120,23 +120,29 @@ public final class GenesisReplayMain {
       System.exit(2);
       return;
     }
-    // No EXACT vendored per-epoch table for this network ⇒ the gov-derived tracker is the
-    // cost-model fallback. It folds Conway ParameterChange actions but CANNOT reconstruct
-    // PRE-CONWAY
-    // (Alonzo/Babbage) cost-model history (those updates predate on-chain governance). So a
-    // from-genesis replay here is a TRUE oracle only from Conway on; pre-Conway safe-direction
-    // phase-2 divergences are cost-model-table artifacts, NOT bean bugs (RCA 2026-06-27: a Preview
-    // Babbage V2 SPEND over-counted CPU by ~11k against the fallback model). Warn loudly so this is
-    // not mistaken for a bug. preprod is vendored; preview/mainnet need a koios per-epoch table.
+    // No EXACT vendored per-epoch table for this network ⇒ the CHAIN-DERIVED fold
+    // (ChainDerivedCostModels) is the cost-model source when the genesis files are supplied. It
+    // derives the cost models from the chain itself (alonzo-genesis V1, conway-genesis V3, the
+    // snapshot's stable V1/V2, on-chain Conway governance + any pre-Conway cost_models update PPU)
+    // —
+    // byte-exact for those parts. It can only APPROXIMATE the hard-fork-introduced coefficient
+    // growths that live in the node binary (the Babbage-pv7 V1/V2 at e13, the pv8 "Valentine" V1/V2
+    // at e51, the Conway V3 growths at e180/e289) — NOT on the chain — with the stable/initial
+    // value; that residue is SAFE-DIRECTION only (bean too strict), never dangerous, so the HARD
+    // safety gate holds on any network. Warn so a residual safe-direction divergence over those
+    // narrow windows is not mistaken for a bug; the vendored koios table (preprod) closes it to the
+    // byte-exact TARGET.
     if (phase2 && network != null && !EpochCostModelTable.isVendored(network)) {
       System.err.println(
-          "⚠ phase-2 on network '"
+          "ℹ phase-2 on network '"
               + network
-              + "' has no vendored exact per-epoch cost-model table — using the gov-derived"
-              + " fallback. PRE-CONWAY (Alonzo/Babbage) phase-2 divergences are NOT a valid oracle"
-              + " (cost-model history cannot be reconstructed before on-chain governance); only"
-              + " Conway-onward is trustworthy. Vendor a per-epoch table for full-history"
-              + " results.");
+              + "' has no vendored exact per-epoch cost-model table — using the CHAIN-DERIVED fold"
+              + " (genesis config + on-chain governance/PPUs). Byte-exact for the on-chain parts"
+              + " (Alonzo V1, Conway-initial V3, stable V1/V2 from a snapshot, on-chain gov); the"
+              + " hard-fork-config coefficient growths (Babbage-pv7/Valentine V1/V2, Conway V3"
+              + " e180/e289) are approximated with the stable value — SAFE-DIRECTION only, never"
+              + " dangerous. Vendor a koios per-epoch table for the byte-exact TARGET over those"
+              + " windows.");
     }
 
     // Install the libsodium Ed25519 verifier: ~3.4x faster per verify than BouncyCastle (the

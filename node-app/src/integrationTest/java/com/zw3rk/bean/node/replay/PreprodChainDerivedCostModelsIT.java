@@ -104,13 +104,19 @@ final class PreprodChainDerivedCostModelsIT {
         ChainDerivedCostModels.fromGenesis(
             shelley, byron, alonzo, conway, "preprod", /* conwayProtocolMajor */ 9, null);
 
-    // Fold the real immutable through chunk ~300 (covers Alonzo e7 → Conway e289+, all change
-    // points;
-    // ~300 chunks ≈ epoch 295, past the last vendored change point e289). Drive applyBlock exactly
-    // as
-    // Phase2GenesisSoak.observeChunk does: decode the header for the slot, feed the raw block.
-    int maxChunks = Integer.getInteger("cardano.bean.preprod.costmodel.chunks", 300);
+    // Fold the real immutable, CAPTURING the per-epoch cost models IN-LINE as the fold crosses each
+    // target epoch — exactly as Phase2GenesisSoak.forSlot reads them per block during the fold (the
+    // fold is monotonic-forward, so a query must happen while the epoch is current, not after). We
+    // capture: Alonzo V1 (the alonzo-genesis seed), Conway-initial V3 (the conway-genesis seed),
+    // and
+    // the late V3 at e290 (to prove the HF-config residue). Drive applyBlock exactly as
+    // observeChunk:
+    // decode the header for the slot, feed the raw block.
+    int maxChunks = Integer.getInteger("cardano.bean.preprod.costmodel.chunks", 3000);
     long highestEpochFolded = -1;
+    long[] capturedAlonzoV1 = null; // first epoch in [7,12]
+    long[] capturedConwayInitialV3 = null; // first epoch in [163,179]
+    long[] capturedLateV3 = null; // epoch 290
     for (int c = 0; c < maxChunks; c++) {
       Path chunk = immutable.resolve(String.format("%05d.chunk", c));
       if (!Files.isRegularFile(chunk)) {
@@ -129,7 +135,24 @@ final class PreprodChainDerivedCostModelsIT {
                 ? BlockHeader.decodeConway(header).slot()
                 : TPraosHeader.decode(header).slot();
         fold.applyBlock(new LedgerPoint(slot, Blake2b.hash256(header)), raw);
-        highestEpochFolded = Math.max(highestEpochFolded, PREPROD.epochOf(slot));
+        long epoch = PREPROD.epochOf(slot);
+        highestEpochFolded = Math.max(highestEpochFolded, epoch);
+        // Capture in-line, while the epoch is current (the fold is monotonic-forward).
+        if (capturedAlonzoV1 == null && epoch >= 7 && epoch <= 12) {
+          capturedAlonzoV1 =
+              fold.forSlot(slot).costModels().forLanguage(CostModels.PLUTUS_V1).orElse(null);
+        }
+        if (capturedConwayInitialV3 == null && epoch >= 163 && epoch <= 179) {
+          capturedConwayInitialV3 =
+              fold.forSlot(slot).costModels().forLanguage(CostModels.PLUTUS_V3).orElse(null);
+        }
+        if (capturedLateV3 == null && epoch == 290) {
+          capturedLateV3 =
+              fold.forSlot(slot).costModels().forLanguage(CostModels.PLUTUS_V3).orElse(null);
+        }
+      }
+      if (capturedLateV3 != null) {
+        break; // captured everything (e290 is the last target)
       }
     }
     // Alonzo (e7) MUST be reached — it is the earliest phase-2 era + the V1 seed's first epoch.
@@ -140,19 +163,23 @@ final class PreprodChainDerivedCostModelsIT {
             + " (raise -Dcardano.bean.preprod.costmodel.chunks)");
 
     // ── the cross-check: fold == koios for the GENESIS-DERIVABLE cost models ──
-    // What the chain itself provides (no vendored table, no snapshot here):
+    // What the chain itself provides (no vendored table — the fold derives these from the chain's
+    // genesis configuration + on-chain governance, byte-exactly, the principle of this work):
     //   • Alonzo PlutusV1 = the alonzo-genesis seed — byte-exact for the Alonzo segment (e7-12).
     //   • Conway-INITIAL PlutusV3 = the conway-genesis plutusV3CostModel — byte-exact at the Conway
     //     HF (e163-179, the pv9 segment, before the e180 HF-config V3 growth).
-    // These are the parts genuinely on the chain (its genesis configuration); the fold derives them
-    // byte-exactly from genesis with no koios table — the principle of this work. (The Conway V3 +
-    // the residue checks engage only when the fold reaches those epochs — raise the chunk cap to
-    // exercise them; the full-history coverage is the Phase2GenesisSoak itself.)
-    assertLanguageMatches(fold, oracle, 10, CostModels.PLUTUS_V1, "Alonzo e10 V1 (alonzo-genesis)");
+    // (The Conway V3 + the residue checks engage only when the fold reaches those epochs.)
+    assertNotNull(capturedAlonzoV1, "Alonzo V1 captured during the fold");
+    assertArrayEquals(
+        oracle.forEpoch(10).costModels().forLanguage(CostModels.PLUTUS_V1).orElseThrow(),
+        capturedAlonzoV1,
+        "Alonzo V1 (alonzo-genesis): fold == koios ground truth (byte-exact)");
 
-    if (highestEpochFolded >= 170) {
-      assertLanguageMatches(
-          fold, oracle, 170, CostModels.PLUTUS_V3, "Conway-initial e170 V3 (conway-genesis)");
+    if (capturedConwayInitialV3 != null) {
+      assertArrayEquals(
+          oracle.forEpoch(170).costModels().forLanguage(CostModels.PLUTUS_V3).orElseThrow(),
+          capturedConwayInitialV3,
+          "Conway-initial V3 (conway-genesis): fold == koios ground truth (byte-exact)");
     }
 
     // ── the honest residue: the HF-config coefficient growths the chain does NOT carry ──
@@ -164,35 +191,19 @@ final class PreprodChainDerivedCostModelsIT {
     // and that closing it to the byte-exact TARGET genuinely needs either a snapshot (stable V1/V2)
     // or the vendored koios table (the HF-config growths). This residue can only over-strict
     // (safe-direction), never dangerous.
-    if (highestEpochFolded >= 290) {
-      long[] foldV3Late =
-          fold.costModelsForEpoch(290).forLanguage(CostModels.PLUTUS_V3).orElseThrow();
+    if (capturedLateV3 != null) {
       long[] koiosV3Late =
           oracle.forEpoch(290).costModels().forLanguage(CostModels.PLUTUS_V3).orElseThrow();
       assertTrue(
-          foldV3Late.length != koiosV3Late.length
-              || !java.util.Arrays.equals(foldV3Late, koiosV3Late),
+          capturedLateV3.length != koiosV3Late.length
+              || !java.util.Arrays.equals(capturedLateV3, koiosV3Late),
           "the e289 vanRossem V3 growth is HF-config, NOT on the chain — the documented residue the"
               + " fold cannot derive from genesis alone (needs the snapshot/koios table)");
     }
     System.out.printf(
         "[chain-derived-costmodels] folded to e%d; Alonzo V1 byte-exact vs koios%s%n",
         highestEpochFolded,
-        highestEpochFolded >= 170 ? "; Conway-initial V3 byte-exact vs koios" : "");
-  }
-
-  /** Assert the fold's derived cost vector for {@code language} at {@code epoch} equals koios. */
-  private static void assertLanguageMatches(
-      ChainDerivedCostModels fold,
-      EpochCostModelTable oracle,
-      long epoch,
-      int language,
-      String label) {
-    long[] derived = fold.costModelsForEpoch(epoch).forLanguage(language).orElse(null);
-    long[] koios = oracle.forEpoch(epoch).costModels().forLanguage(language).orElse(null);
-    assertNotNull(koios, label + ": koios has this language at this epoch");
-    assertNotNull(derived, label + ": the fold derived this language at this epoch");
-    assertArrayEquals(koios, derived, label + ": fold == koios ground truth (byte-exact)");
+        capturedConwayInitialV3 != null ? "; Conway-initial V3 byte-exact vs koios" : "");
   }
 
   private static String readProp(String key) throws IOException {

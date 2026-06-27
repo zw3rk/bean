@@ -88,6 +88,7 @@ import java.util.TreeMap;
 public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochCostModelFold {
 
   private static final int ALONZO_ARM = Era.ALONZO.blockArm();
+  private static final int BABBAGE_ARM = Era.BABBAGE.blockArm();
   private static final int CONWAY_ARM = Era.CONWAY.blockArm();
 
   private final EpochSchedule epochs;
@@ -123,6 +124,13 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
 
   /** The first epoch an Alonzo block was observed — the Alonzo HF (the V1 seed activates here). */
   private long alonzoEpoch = Long.MAX_VALUE;
+
+  /**
+   * The first epoch a Babbage block was observed — the Babbage HF, where V2 appears and the
+   * deployed (stable) V1/V2 take over from the Alonzo-genesis V1. (Alonzo V1 ≠ Babbage V1, so the
+   * stable vectors must NOT overwrite the Alonzo segment — only from Babbage on.)
+   */
+  private long babbageEpoch = Long.MAX_VALUE;
 
   /** The first epoch a Conway block was observed — at/after it the gov tracker is the authority. */
   private long conwayEpoch = Long.MAX_VALUE;
@@ -224,6 +232,9 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
     if (arm == ALONZO_ARM && epoch < alonzoEpoch) {
       alonzoEpoch = epoch;
     }
+    if (arm == BABBAGE_ARM && epoch < babbageEpoch) {
+      babbageEpoch = epoch;
+    }
     if (arm >= CONWAY_ARM && epoch < conwayEpoch) {
       conwayEpoch = epoch;
     }
@@ -285,16 +296,29 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
     invalidateCache();
   }
 
-  /** Apply the Alonzo-V1 seed + the snapshot-stable V1/V2 as their effective epoch is reached. */
+  /**
+   * Apply the cost-model seeds as their effective epoch is reached:
+   *
+   * <ul>
+   *   <li><b>Alonzo segment</b> (e ≥ alonzoEpoch, before Babbage): the alonzo-genesis V1 — the
+   *       chain config value for the V1-only era. Byte-exact (Alonzo V1 ≠ Babbage V1).
+   *   <li><b>Babbage onward</b> (e ≥ babbageEpoch): the deployed (stable) V1/V2 from the snapshot
+   *       override the Alonzo V1 (V2 appears here; V1 changes to the Babbage value). Byte-exact
+   *       from the pv8 "Valentine" stable point; a safe over-strict approximation across the narrow
+   *       Babbage-pv7 window (e13-50) whose HF-config V1/V2 are not on the chain (the documented
+   *       residue).
+   * </ul>
+   */
   private void seedForEpoch(long epoch) {
     if (epoch >= conwayEpoch) {
       return; // Conway+: the gov tracker is the authority
     }
     if (alonzoV1 != null && epoch >= alonzoEpoch) {
       activePreConway.putIfAbsent(CostModels.PLUTUS_V1, alonzoV1);
-      // The deployed stable V1/V2 (from the snapshot) are the settled pre-Conway values — apply
-      // them
-      // across the phase-2 window (exact from pv8 on; a safe over-strict approximation before).
+    }
+    // The deployed stable V1/V2 take over at the Babbage HF (NOT the Alonzo HF — Alonzo V1 differs
+    // from the Babbage stable V1, so they must not overwrite the Alonzo segment).
+    if (epoch >= babbageEpoch) {
       activePreConway.putAll(stableV1V2);
     }
   }

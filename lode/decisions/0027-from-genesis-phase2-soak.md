@@ -71,6 +71,42 @@ Alonzo), which surfaces and forces the byte-exact V1/V2 cost model.
 > `Regression_koios_exact_per_epoch_cost_model` (the pre-Conway segments + enacted-PV
 > boundaries are byte-exact koios ground truth).
 
+> **G6 — chain-derived per-epoch cost models (2026-06-27).** The vendored koios
+> table (`EpochCostModelTable`) is a per-network artifact: a Preview/mainnet soak
+> needed its own vendored table before its pre-Conway phase-2 was oracle-grade. The
+> principled replacement: **fold the cost models out of the chain the soak already
+> replays from genesis** — they are *on the chain* (its genesis config + on-chain
+> governance/PPUs). `ChainDerivedCostModels` (a `Phase2GenesisSoak.PerEpochCostModelFold`)
+> composes the chain's mechanisms, discovering the era boundaries from the observed
+> block arms: **PlutusV1** from `alonzo-genesis.json` (the Alonzo-HF seed — flattened
+> into the canonical wire order, byte-exact vs koios e7); the deployed **stable V1/V2**
+> from an optional Conway snapshot (chain state, not a vendored table); **PlutusV3** +
+> every Conway `cost_models` change from the on-chain governance fold (`Phase2CostModelTracker`);
+> and any pre-Conway on-chain `update` (`protocol_param_update` key 6) carrying a
+> `cost_models` (key 18, confirmed against the upstream Alonzo/Babbage CDDL), applied at
+> the UPEC quorum boundary. `GenesisReplayMain`'s per-epoch branch now uses it, so
+> `--network preview`/`mainnet` are phase-2 soakable **without** vendoring a table; the
+> vendored table stays as the optional byte-exact cross-check.
+>
+> **Empirical finding (the honest scope).** Scanning the preprod from-genesis immutable,
+> the pre-Conway `update` field carries **no `cost_models` entry** anywhere — only the
+> hard-fork trigger (key 14) and the `d` parameter (key 12). preprod's pre-Conway
+> cost-model changes (Babbage-pv7 V1/V2 at e13, the pv8 "Valentine" V1/V2 at e51) are
+> **hard-fork-config constants in the node binary**, *not* on-chain txs; likewise the
+> Conway V3 growths (e180 251→297, e289 vanRossem) are HF-config, *not* on-chain gov
+> `ParameterChange` (the gov fold cannot reconstruct them either — see
+> `EpochCostModelTable`'s class doc). So the chain-derived fold is **byte-exact** for the
+> genuinely-on-chain parts (Alonzo V1, Conway-initial V3, stable V1/V2 via a snapshot,
+> any real on-chain cost-model update) and **approximates** the HF-config coefficient
+> growths with the stable/initial value. That residue can only **over-strict
+> (safe-direction), never dangerous** — so the soak's HARD safety gate is unaffected on
+> any network; reaching the byte-exact TARGET over the HF-config windows still needs the
+> snapshot (stable V1/V2) or the vendored koios table (the growths). Cross-check:
+> `PreprodChainDerivedCostModelsIT` (fold == koios on the real preprod immutable for the
+> derivable parts; the residue proven real). The `update`-PPU `cost_models` fold is the
+> correct mechanism regardless — it engages on any network whose pre-Conway updates do
+> carry key 18.
+
 **Acceptance predicate (the gate):**
 - **HARD:** 0 *dangerous* divergences (`VALID but is_valid=false`) across the full
   history — bean never accepts a tx the chain rejected (the enforce-safety property).
