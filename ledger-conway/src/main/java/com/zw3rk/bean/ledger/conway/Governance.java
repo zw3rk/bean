@@ -318,6 +318,65 @@ public final class Governance {
   }
 
   /**
+   * The typed governance of a transaction body together with the <b>verbatim</b> CBOR of each
+   * {@code proposal_procedure} it tables (parallel to {@link TxGovernance#proposals()}, in wire
+   * order). The raw bytes are the byte-exact {@code gasProposalProcedure} field a {@code
+   * GovActionState} re-emits (cardano-ledger's {@code gasProposalProcedure} is exactly the tx
+   * body's {@code proposal_procedure}) — including the anchor the typed {@link ProposalProcedure}
+   * drops — so the N2C {@code GetProposals} reply can serialise a post-snapshot proposal
+   * byte-exactly.
+   */
+  public record TxGovernanceWithRaw(TxGovernance gov, List<byte[]> rawProcedures) {}
+
+  /**
+   * As {@link #fromTxBody}, additionally capturing the verbatim CBOR of each {@code
+   * proposal_procedure} (tx body key 20) in wire order — for the byte-exact {@code GetProposals}
+   * reply on a proposal tabled by a followed block. The raw list is empty when the tx tables no
+   * proposals.
+   */
+  public static TxGovernanceWithRaw fromTxBodyWithRaw(byte[] rawTxBody) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    var acc =
+        new Object() {
+          List<ProposalProcedure> proposals = List.of();
+          List<byte[]> rawProcedures = List.of();
+          Map<Voter, Map<GovActionId, Vote>> votes = Map.of();
+          Map<Voter, Map<GovActionId, Cert.Anchor>> voteAnchors = Map.of();
+        };
+    forEachMapEntry(
+        r,
+        () -> {
+          long key = r.readUInt();
+          switch ((int) key) {
+            case 19 -> {
+              VotingProcedures vp = decodeVotingProceduresWithAnchors(r);
+              acc.votes = vp.votes();
+              acc.voteAnchors = vp.anchors();
+            }
+            case 20 -> {
+              // Capture each proposal_procedure verbatim AND its typed form, in one pass.
+              List<ProposalProcedure> typed = new ArrayList<>();
+              List<byte[]> raw = new ArrayList<>();
+              forEachItem(
+                  r,
+                  () -> {
+                    MemorySegment item = r.readRawItem();
+                    raw.add(item.toArray(ValueLayout.JAVA_BYTE));
+                    typed.add(
+                        decodeProposalProcedure(
+                            new CborReader(item))); // re-read the captured bytes
+                  });
+              acc.proposals = typed;
+              acc.rawProcedures = raw;
+            }
+            default -> r.skipValue();
+          }
+        });
+    return new TxGovernanceWithRaw(
+        new TxGovernance(acc.proposals, acc.votes, acc.voteAnchors), acc.rawProcedures);
+  }
+
+  /**
    * Decode a single {@code proposal_procedure = [deposit, reward_account, gov_action, anchor]} (the
    * anchor is discarded). Reused both for a tx body's procedures and for the {@code
    * gasProposalProcedure} field of a snapshot {@code GovActionState}.

@@ -188,4 +188,46 @@ final class GovernanceTest {
     assertThrows(
         IllegalStateException.class, () -> Governance.decodeVotingProcedures(reader(votes)));
   }
+
+  @Test
+  void fromTxBodyWithRawCapturesVerbatimProcedures() {
+    // The verbatim proposal_procedure CBOR (incl. the anchor the typed model drops) is captured in
+    // wire order, parallel to the typed proposals — the byte-exact gasProposalProcedure for a
+    // post-snapshot GovActionState (residual 2).
+    CborWriter procA =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000L)
+            .writeBytes(filled(29, 0xE0))
+            .writeArrayHeader(1)
+            .writeUInt(6); // InfoAction
+    procA.writeArrayHeader(2).writeBytes(filled(8, 0x01)).writeBytes(filled(32, 0x02)); // anchor
+    byte[] procABytes = procA.toByteArray();
+
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(0) // inputs
+            .writeUInt(20) // proposal_procedures
+            .writeArrayHeader(1)
+            .writeEncoded(procABytes)
+            .toByteArray();
+
+    Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(body);
+    assertEquals(1, gw.gov().proposals().size());
+    assertInstanceOf(Governance.GovAction.InfoAction.class, gw.gov().proposals().get(0).action());
+    assertEquals(1, gw.rawProcedures().size());
+    assertArrayEquals(
+        procABytes, gw.rawProcedures().get(0), "proposal_procedure captured byte-for-byte");
+  }
+
+  @Test
+  void fromTxBodyWithRawEmptyWhenNoProposals() {
+    byte[] body =
+        new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
+    Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(body);
+    assertTrue(gw.rawProcedures().isEmpty());
+    assertTrue(gw.gov().proposals().isEmpty());
+  }
 }

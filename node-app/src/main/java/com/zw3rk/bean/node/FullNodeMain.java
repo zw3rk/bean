@@ -535,10 +535,25 @@ public final class FullNodeMain {
       // not needed here — the DRep stake distribution comes from the pulser snapshot, not from
       // re-deriving delegations). The follow path folds later votes on top. Defensive (never throws
       // out, so it cannot stall the follow loop); no precise rollback undo yet — see its Javadoc.
+      // Capture the byte-exact GovActionState meta (gasProposedIn = the block's epoch; gasExpiresAfter
+      // = gasProposedIn + govActionLifetime) for proposals tabled by FOLLOWED blocks, so GetProposals
+      // (31) can serve a post-snapshot proposal byte-exactly (residual 2). The govActionLifetime comes
+      // from the snapshot pparams (it is itself governance-updatable, but a change is rare and only
+      // shifts a newly-tabled proposal's expiry; the served value tracks the snapshot pparams).
+      final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
+      final long govActionLifetime =
+          snapshotStateBytes != null
+              ? SnapshotLoader.loadGovActionLifetime(
+                  SnapshotLoader.rawProtocolParams(snapshotStateBytes))
+              : -1;
       GovernanceTracker governanceTracker =
           snapshotUtxo != null
               ? (govSeed != null
-                  ? new GovernanceTracker(govSeed.seed().govState(), VoteDelegationState.EMPTY)
+                  ? new GovernanceTracker(
+                      govSeed.seed().govState(),
+                      VoteDelegationState.EMPTY,
+                      govEpochs::epochOf,
+                      govActionLifetime)
                   : new GovernanceTracker())
               : null;
 
@@ -631,11 +646,11 @@ public final class FullNodeMain {
         snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
         // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
         // column). Serve the snapshot's verbatim GovActionState CBOR (byte-exact, incl. the
-        // gasProposedIn/gasExpiresAfter fields bean does not otherwise track), filtered to the
-        // proposals still live-tabled by the followed chain. A proposal tabled AFTER the snapshot is
-        // not byte-reconstructible from bean's live GovState, so it is omitted (documented; flagged
-        // for the live cross-check). Best-effort: a decode hiccup leaves tag 31 answering the empty
-        // Seq, never stalls the node.
+        // gasProposedIn/gasExpiresAfter fields), filtered to the proposals still live-tabled by the
+        // followed chain, THEN append proposals tabled by followed blocks AFTER the snapshot —
+        // re-serialised byte-exactly from the meta the live fold now records (gasProposedIn /
+        // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode hiccup
+        // leaves tag 31 answering the snapshot subset, never stalls the node.
         if (snapshotStateBytes != null) {
           try {
             java.util.Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]>
@@ -644,7 +659,8 @@ public final class FullNodeMain {
                         SnapshotLoader.rawConwayGovState(snapshotStateBytes));
             snapshotQueryState.bindProposals(
                 snapshotProposals,
-                () -> gtForQueries.govState().tabledProposals().keySet());
+                () -> gtForQueries.govState().tabledProposals().keySet(),
+                gtForQueries::govState); // also serve post-snapshot proposals byte-exact (residual 2)
           } catch (RuntimeException e) {
             System.err.println("snapshot proposals unavailable (GetProposals serves empty): " + e);
           }

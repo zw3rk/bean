@@ -92,6 +92,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // filtering (serve every snapshot proposal).
   private volatile Supplier<Set<GovActionId>> liveTabledIdsSource;
 
+  // A supplier of the live GovState — the source of proposals tabled by a FOLLOWED block after the
+  // snapshot, which carry byte-exact GovActionState meta (gasProposedIn/gasExpiresAfter + the
+  // verbatim procedure). GetProposals appends these after the snapshot proposals, byte-exact —
+  // closing residual 2. Null (or no meta-carrying proposals) ⇒ only the snapshot proposals are
+  // served (the prior subset behaviour).
+  private volatile Supplier<com.zw3rk.bean.ledger.conway.GovState> liveGovStateSource;
+
   /** Without a UTxO — pparams + tip only (e.g. when only the {@code state} file is given). */
   public SnapshotNodeQueryState(byte[] snapshotState, ChainReader reader) {
     this(snapshotState, null, reader);
@@ -183,8 +190,25 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    */
   public void bindProposals(
       Map<GovActionId, byte[]> snapshotProposalsRaw, Supplier<Set<GovActionId>> liveTabledIds) {
+    bindProposals(snapshotProposalsRaw, liveTabledIds, null);
+  }
+
+  /**
+   * As {@link #bindProposals(Map, Supplier)}, also binding the live {@link
+   * com.zw3rk.bean.ledger.conway.GovState} so {@code GetProposals} (31) additionally serves
+   * proposals tabled by a <b>followed block after the snapshot</b> — re-serialised byte-exactly from
+   * the meta the live fold now records ({@code gasProposedIn}/{@code gasExpiresAfter} + the verbatim
+   * procedure), appended after the snapshot proposals in {@code proposalsActions} order. This closes
+   * residual 2: with the live GovState bound, the reply is the <em>complete</em>, byte-exact set, not
+   * a snapshot-only subset. A {@code null} source keeps the prior snapshot-only behaviour.
+   */
+  public void bindProposals(
+      Map<GovActionId, byte[]> snapshotProposalsRaw,
+      Supplier<Set<GovActionId>> liveTabledIds,
+      Supplier<com.zw3rk.bean.ledger.conway.GovState> liveGovState) {
     this.snapshotProposalsRaw = snapshotProposalsRaw;
     this.liveTabledIdsSource = liveTabledIds;
+    this.liveGovStateSource = liveGovState;
   }
 
   /**
@@ -417,25 +441,75 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   @Override
   public byte[] proposalsCbor(byte[] govActionIdSetCbor) {
     Map<GovActionId, byte[]> snap = snapshotProposalsRaw;
-    if (snap == null || snap.isEmpty()) {
-      return null; // no snapshot proposals → empty Seq (dispatcher emits [])
+    com.zw3rk.bean.ledger.conway.GovState liveGov =
+        liveGovStateSource == null ? null : liveGovStateSource.get();
+    boolean noSnapshot = snap == null || snap.isEmpty();
+    boolean noLive = liveGov == null || liveGov.postSnapshotProposalIds().isEmpty();
+    if (noSnapshot && noLive) {
+      return null; // nothing tabled → empty Seq (dispatcher emits [])
     }
-    // Serve the snapshot's verbatim GovActionStates, dropping any the live fold has since
-    // enacted/expired (so a stale proposal is not reported). Proposals tabled by a followed block
-    // AFTER the snapshot are NOT included — bean's live GovState fold does not retain
-    // gasProposedIn/gasExpiresAfter, so it cannot reconstruct a byte-exact GovActionState for them
-    // (see NodeQueryState#proposalsCbor; flagged for the live cross-check). The query argument (a
-    // gov-action-id filter; cardano-cli sends the empty set = "all") is ignored — cardano-ledger's
-    // GetProposals returns proposalsActions (all tabled), and the cli filters client-side.
+    // cardano-ledger's GetProposals returns proposalsActions = OMap.toStrictSeq (all tabled, in
+    // insertion order); the cli filters client-side, so the query argument is ignored. The reply is
+    // the snapshot proposals first (verbatim, byte-exact), then the proposals tabled by FOLLOWED
+    // blocks after the snapshot (re-serialised byte-exactly from the meta the live fold now records:
+    // gasProposedIn/gasExpiresAfter + the verbatim procedure) — residual 2 closed.
     Supplier<Set<GovActionId>> liveSrc = liveTabledIdsSource;
     Set<GovActionId> live = liveSrc == null ? null : liveSrc.get();
-    List<byte[]> ordered = new java.util.ArrayList<>(snap.size());
-    for (Map.Entry<GovActionId, byte[]> e : snap.entrySet()) {
-      if (live == null || live.contains(e.getKey())) {
-        ordered.add(e.getValue());
+    List<byte[]> ordered = new java.util.ArrayList<>();
+    if (!noSnapshot) {
+      // Snapshot proposals, dropping any the live fold has since enacted/expired (stale).
+      for (Map.Entry<GovActionId, byte[]> e : snap.entrySet()) {
+        if (live == null || live.contains(e.getKey())) {
+          ordered.add(e.getValue());
+        }
+      }
+    }
+    if (!noLive) {
+      // Post-snapshot proposals: build a byte-exact GovActionState from the captured meta + the live
+      // votes (split by voter role into the three GovActionState vote maps). Skip any that is also a
+      // snapshot proposal (a re-table cannot reuse a gasId, but guard defensively).
+      for (GovActionId id : liveGov.postSnapshotProposalIds()) {
+        if (snap != null && snap.containsKey(id)) {
+          continue;
+        }
+        liveGov.proposalMeta(id).ifPresent(meta -> ordered.add(buildGovActionState(id, meta, liveGov)));
       }
     }
     return StakingQueryCodec.encodeProposals(ordered);
+  }
+
+  /**
+   * Re-serialise a post-snapshot proposal's byte-exact {@code GovActionState}: its captured verbatim
+   * procedure + epoch fields ({@link com.zw3rk.bean.ledger.conway.GovState.ProposalMeta}) and
+   * its live votes, split from bean's {@code Voter} (role + hash) model back into the three
+   * GovActionState vote maps — committee-hot/DRep credentials and bare pool key-hashes (the inverse
+   * of {@code SnapshotGovStateLoader.decode{Credential,Pool}Votes}).
+   */
+  private static byte[] buildGovActionState(
+      GovActionId id,
+      com.zw3rk.bean.ledger.conway.GovState.ProposalMeta meta,
+      com.zw3rk.bean.ledger.conway.GovState liveGov) {
+    Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> ccVotes =
+        new LinkedHashMap<>();
+    Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> drepVotes =
+        new LinkedHashMap<>();
+    Map<byte[], com.zw3rk.bean.ledger.conway.Governance.Vote> poolVotes = new LinkedHashMap<>();
+    liveGov
+        .votesFor(id)
+        .forEach(
+            (voter, vote) -> {
+              switch (voter.role()) {
+                case CC_HOT_KEY -> ccVotes.put(Credential.keyHash(voter.hash()), vote);
+                case CC_HOT_SCRIPT -> ccVotes.put(Credential.scriptHash(voter.hash()), vote);
+                case DREP_KEY -> drepVotes.put(Credential.keyHash(voter.hash()), vote);
+                case DREP_SCRIPT -> drepVotes.put(Credential.scriptHash(voter.hash()), vote);
+                case POOL_KEY -> poolVotes.put(voter.hash(), vote);
+              }
+            });
+    return StakingQueryCodec.encodeGovActionState(
+        new StakingQueryCodec.GovActionStateView(
+            id, ccVotes, drepVotes, poolVotes, meta.rawProcedure(), meta.proposedIn(),
+            meta.expiresAfter()));
   }
 
   private static long sum(java.util.Collection<Long> values) {

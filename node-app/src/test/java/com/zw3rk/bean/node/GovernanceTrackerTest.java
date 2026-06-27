@@ -214,4 +214,52 @@ final class GovernanceTrackerTest {
     t.rollbackTo(point(150)); // "rollback" to a later point is not a rewind
     assertEquals(1, t.govState().tabledCount());
   }
+
+  // ---- residual 2: byte-exact GovActionState meta for a post-snapshot proposal ----
+
+  @Test
+  void recordsGovActionStateMetaForFollowedProposal() {
+    // A meta-capturing tracker (slot→epoch + govActionLifetime) records each followed-block
+    // proposal's gasProposedIn (the epoch) + the verbatim gasProposalProcedure + gasExpiresAfter =
+    // proposedIn + lifetime — the byte-exact GovActionState fields for GetProposals (residual 2).
+    long lifetime = 30;
+    long epoch = 305;
+    GovernanceTracker t =
+        new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, slot -> epoch, lifetime);
+    byte[] body = proposalBody();
+    t.applyTxBody(body, epoch);
+
+    // The proposal is tabled under (txId, 0); its meta must carry the verbatim procedure + epochs.
+    var ids = t.govState().postSnapshotProposalIds();
+    assertEquals(1, ids.size(), "one post-snapshot proposal recorded with meta");
+    var meta = t.govState().proposalMeta(ids.get(0)).orElseThrow();
+    assertEquals(epoch, meta.proposedIn(), "gasProposedIn = the epoch the proposal was tabled in");
+    assertEquals(epoch + lifetime, meta.expiresAfter(), "gasExpiresAfter = proposedIn + lifetime");
+    // The captured procedure is the verbatim proposal_procedure from the body (the single key-20
+    // item): [deposit, reward_account(29), [6], anchor]. Re-derive it independently and compare.
+    byte[] expectedProcedure =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000L)
+            .writeBytes(filled(29, 0xE0))
+            .writeArrayHeader(1)
+            .writeUInt(6)
+            .writeArrayHeader(2)
+            .writeBytes(filled(8, 1))
+            .writeBytes(filled(32, 2))
+            .toByteArray();
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        expectedProcedure, meta.rawProcedure(), "gasProposalProcedure captured verbatim");
+  }
+
+  @Test
+  void metaCaptureDisabledWithoutSlotToEpoch() {
+    // The default tracker (no slot→epoch) records NO meta — post-snapshot proposals stay out of the
+    // byte-exact GetProposals path (the legacy behaviour), tabled but without GovActionState meta.
+    GovernanceTracker t = new GovernanceTracker();
+    t.applyTxBody(proposalBody());
+    assertEquals(1, t.govState().tabledCount());
+    assertTrue(
+        t.govState().postSnapshotProposalIds().isEmpty(), "no meta recorded without slot→epoch");
+  }
 }

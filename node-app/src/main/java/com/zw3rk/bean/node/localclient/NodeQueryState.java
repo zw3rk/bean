@@ -161,18 +161,14 @@ public interface NodeQueryState {
    * <p>The default (a stub / unsynced node) answers the empty sequence. A chain-following node
    * ({@code SnapshotNodeQueryState}) overrides this to serve the <b>verbatim {@code GovActionState}
    * CBOR captured from the bootstrap snapshot's proposals omap</b> (byte-exact — including the {@code
-   * gasProposedIn}/{@code gasExpiresAfter} fields bean's live fold does not retain), filtered to the
-   * proposals still live-tabled by the followed chain (so an enacted/expired one is dropped).
-   *
-   * <p><b>Residual gap (flagged for the live cross-check).</b> A proposal tabled by a <em>followed
-   * block after the snapshot point</em> is <b>not</b> included: bean's live {@code GovState} fold
-   * keeps the procedure + votes but <em>not</em> {@code gasProposedIn}/{@code gasExpiresAfter}, so it
-   * cannot reconstruct a byte-exact {@code GovActionState} for such a proposal — and bean does not
-   * fabricate the missing epoch fields. On a chain with no new post-snapshot proposals (the common
-   * case for {@code query stake-address-info}) the reply is complete and byte-exact; with new
-   * post-snapshot proposals it is a (byte-exact) subset. Closing this needs the live fold to retain
-   * the two epoch fields (a small {@code GovState} extension) or to re-serialise from {@code
-   * Proposals} — future work.
+   * gasProposedIn}/{@code gasExpiresAfter} fields), filtered to the proposals still live-tabled by the
+   * followed chain (so an enacted/expired one is dropped), <b>then</b> the proposals tabled by
+   * followed blocks after the snapshot — re-serialised byte-exactly from the meta the live fold now
+   * records ({@code gasProposedIn} = the tabling epoch; {@code gasExpiresAfter} = {@code gasProposedIn
+   * + govActionLifetime}; the verbatim {@code gasProposalProcedure}; the live votes split into the
+   * three GovActionState vote maps). The reply is therefore the <b>complete</b>, byte-exact set
+   * (cardano-ledger {@code proposalsActions = OMap.toStrictSeq}, in insertion order — snapshot
+   * proposals first, then post-snapshot ones), not a snapshot-only subset.
    */
   default byte[] proposalsCbor(byte[] govActionIdSetCbor) {
     return null;

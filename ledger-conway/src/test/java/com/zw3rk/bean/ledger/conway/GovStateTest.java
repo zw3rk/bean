@@ -210,4 +210,63 @@ final class GovStateTest {
         Vote.YES,
         g.votes().get(new Voter(Role.DREP_KEY, filled(28, 0xAB))).get(new GovActionId(txId, 0)));
   }
+
+  // ---- residual 2: per-proposal GovActionState meta (proposedIn/expiresAfter/verbatim procedure) --
+
+  @Test
+  void recordsProposalMetaForByteExactGovActionState() {
+    byte[] txId = filled(32, 0x09);
+    GovActionId id = new GovActionId(txId, 0);
+    byte[] rawProcedure =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000L)
+            .writeBytes(filled(29, 0xE0))
+            .writeArrayHeader(1)
+            .writeUInt(6)
+            .writeNull()
+            .toByteArray();
+    long proposedIn = 305;
+    long lifetime = 30;
+    GovState gs =
+        GovState.EMPTY.applyAll(
+            List.of(
+                new GovState.TxGov(
+                    txId,
+                    new TxGovernance(List.of(info(1_000_000L)), Map.of()),
+                    List.of(rawProcedure),
+                    proposedIn,
+                    lifetime)));
+    GovState.ProposalMeta meta = gs.proposalMeta(id).orElseThrow();
+    assertEquals(proposedIn, meta.proposedIn(), "gasProposedIn = the tabling epoch");
+    assertEquals(proposedIn + lifetime, meta.expiresAfter(), "gasExpiresAfter = proposedIn+lifetime");
+    org.junit.jupiter.api.Assertions.assertArrayEquals(rawProcedure, meta.rawProcedure());
+    assertEquals(List.of(id), gs.postSnapshotProposalIds());
+  }
+
+  @Test
+  void legacyApplyTxRecordsNoMeta() {
+    // The meta-less applyTx (and seeded()) must record no ProposalMeta — snapshot/legacy proposals
+    // are served verbatim, not re-serialised from this state.
+    byte[] txId = filled(32, 0x0A);
+    GovState gs = GovState.EMPTY.applyTx(txId, new TxGovernance(List.of(info(1L)), Map.of()));
+    assertTrue(gs.proposalMeta(new GovActionId(txId, 0)).isEmpty());
+    assertTrue(gs.postSnapshotProposalIds().isEmpty());
+  }
+
+  @Test
+  void removeProposalsDropsMeta() {
+    byte[] txId = filled(32, 0x0B);
+    GovActionId id = new GovActionId(txId, 0);
+    byte[] rawProcedure = new CborWriter().writeArrayHeader(0).toByteArray();
+    GovState gs =
+        GovState.EMPTY.applyAll(
+            List.of(
+                new GovState.TxGov(
+                    txId, new TxGovernance(List.of(info(1L)), Map.of()), List.of(rawProcedure), 1, 1)));
+    assertTrue(gs.proposalMeta(id).isPresent());
+    GovState removed = gs.removeProposals(List.of(id));
+    assertTrue(removed.proposalMeta(id).isEmpty(), "meta dropped with the enacted/expired proposal");
+    assertTrue(removed.postSnapshotProposalIds().isEmpty());
+  }
 }

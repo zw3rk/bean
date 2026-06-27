@@ -502,6 +502,117 @@ final class SnapshotNodeQueryStateStakingTest {
     assertArrayEquals(expected, cbor, "byte-exact verbatim GovActionState, stale one filtered out");
   }
 
+  @Test
+  void proposalsAppendsPostSnapshotProposalByteExact() {
+    // Residual 2: a proposal tabled by a FOLLOWED block after the snapshot is served byte-exactly,
+    // appended after the snapshot proposals, re-serialised from the live GovState meta.
+    byte[] snapGasBytes = new byte[] {(byte) 0x87, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
+    GovActionId snapId = new GovActionId(h28(0xaa), 0);
+    java.util.LinkedHashMap<GovActionId, byte[]> snap = new java.util.LinkedHashMap<>();
+    snap.put(snapId, snapGasBytes);
+
+    // The followed-block proposal: id, verbatim procedure, epochs, plus one DRep-key Yes vote.
+    byte[] txId = h28(0xbb);
+    GovActionId liveId = new GovActionId(txId, 0);
+    byte[] procedure =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(1_000_000L)
+            .writeBytes(new byte[29])
+            .writeArrayHeader(1)
+            .writeUInt(6) // InfoAction
+            .writeNull() // anchor
+            .toByteArray();
+    byte[] drepKey = h28(0xcc);
+    var gov =
+        new com.zw3rk.bean.ledger.conway.Governance.TxGovernance(
+            List.of(
+                new com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure(
+                    1_000_000L,
+                    new byte[29],
+                    new com.zw3rk.bean.ledger.conway.Governance.GovAction.InfoAction())),
+            Map.of(
+                new com.zw3rk.bean.ledger.conway.Governance.Voter(
+                    com.zw3rk.bean.ledger.conway.Governance.Role.DREP_KEY, drepKey),
+                Map.of(liveId, com.zw3rk.bean.ledger.conway.Governance.Vote.YES)));
+    com.zw3rk.bean.ledger.conway.GovState live =
+        com.zw3rk.bean.ledger.conway.GovState.EMPTY.applyAll(
+            List.of(
+                new com.zw3rk.bean.ledger.conway.GovState.TxGov(
+                    txId, gov, List.of(procedure), 305, 30)));
+
+    SnapshotNodeQueryState s =
+        new SnapshotNodeQueryState(pparamsWithKeyDeposit(), null, stubReader(), true);
+    s.bindProposals(snap, () -> java.util.Set.of(snapId), () -> live);
+
+    byte[] cbor = s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
+
+    // Expected: Seq of 2 — the snapshot GAS verbatim, then the live GAS re-serialised byte-exact.
+    byte[] expectedLiveGas =
+        StakingQueryCodec.encodeGovActionState(
+            new StakingQueryCodec.GovActionStateView(
+                liveId,
+                new java.util.LinkedHashMap<>(), // no committee votes
+                new java.util.LinkedHashMap<>(
+                    Map.of(Credential.keyHash(drepKey), com.zw3rk.bean.ledger.conway.Governance.Vote.YES)),
+                new java.util.LinkedHashMap<>(), // no pool votes
+                procedure,
+                305,
+                335));
+    byte[] expected =
+        StakingQueryCodec.encodeProposals(List.of(snapGasBytes, expectedLiveGas));
+    assertArrayEquals(expected, cbor, "snapshot proposal then byte-exact post-snapshot proposal");
+  }
+
+  @Test
+  void proposalsServesOnlyPostSnapshotWhenNoSnapshotProposals() {
+    // A fresh/empty-snapshot node that follows a block tabling a proposal still serves it byte-exact.
+    byte[] txId = h28(0xdd);
+    GovActionId liveId = new GovActionId(txId, 0);
+    byte[] procedure =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(2_000_000L)
+            .writeBytes(new byte[29])
+            .writeArrayHeader(1)
+            .writeUInt(6)
+            .writeNull()
+            .toByteArray();
+    var gov =
+        new com.zw3rk.bean.ledger.conway.Governance.TxGovernance(
+            List.of(
+                new com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure(
+                    2_000_000L,
+                    new byte[29],
+                    new com.zw3rk.bean.ledger.conway.Governance.GovAction.InfoAction())),
+            Map.of());
+    com.zw3rk.bean.ledger.conway.GovState live =
+        com.zw3rk.bean.ledger.conway.GovState.EMPTY.applyAll(
+            List.of(
+                new com.zw3rk.bean.ledger.conway.GovState.TxGov(
+                    txId, gov, List.of(procedure), 300, 30)));
+
+    SnapshotNodeQueryState s =
+        new SnapshotNodeQueryState(pparamsWithKeyDeposit(), null, stubReader(), true);
+    s.bindProposals(new java.util.LinkedHashMap<>(), () -> java.util.Set.of(), () -> live);
+
+    byte[] cbor = s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
+    byte[] expectedGas =
+        StakingQueryCodec.encodeGovActionState(
+            new StakingQueryCodec.GovActionStateView(
+                liveId,
+                new java.util.LinkedHashMap<>(),
+                new java.util.LinkedHashMap<>(),
+                new java.util.LinkedHashMap<>(),
+                procedure,
+                300,
+                330));
+    assertArrayEquals(
+        StakingQueryCodec.encodeProposals(List.of(expectedGas)),
+        cbor,
+        "only the post-snapshot proposal, byte-exact");
+  }
+
   // ---- helpers ------------------------------------------------------------------------------
 
   /**

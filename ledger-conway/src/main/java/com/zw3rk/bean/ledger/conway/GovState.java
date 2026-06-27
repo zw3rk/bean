@@ -42,14 +42,41 @@ public final class GovState {
 
   private final Map<GovActionId, ProposalProcedure> tabled;
   private final Map<GovActionId, Map<Voter, Vote>> votes;
+  private final Map<GovActionId, ProposalMeta> proposalMeta;
+
+  /**
+   * The per-proposal fields a byte-exact {@code GovActionState} needs beyond the typed proposal +
+   * votes: the epoch the proposal was tabled in ({@code gasProposedIn}), its expiry epoch ({@code
+   * gasExpiresAfter} = {@code gasProposedIn + govActionLifetime}, cardano-ledger {@code
+   * Gov.addAction}), and the <b>verbatim</b> {@code proposal_procedure} CBOR captured from the
+   * tabling tx body (byte-exact, including the anchor the typed {@link ProposalProcedure} drops).
+   * Recorded only for proposals tabled by a <em>followed</em> block (a snapshot-tabled proposal is
+   * served verbatim from the snapshot, so it needs no meta here) — this is what lets the N2C {@code
+   * GetProposals} reply re-serialise a byte-exact GovActionState for a post-snapshot proposal,
+   * closing residual 2.
+   */
+  public record ProposalMeta(long proposedIn, long expiresAfter, byte[] rawProcedure) {
+    public ProposalMeta {
+      rawProcedure = rawProcedure.clone();
+    }
+
+    /** WARNING: returns the internal array (not a copy); callers must not mutate it. */
+    @Override
+    public byte[] rawProcedure() {
+      return rawProcedure;
+    }
+  }
 
   /** The empty governance state (no tabled proposals, no votes). */
-  public static final GovState EMPTY = new GovState(Map.of(), Map.of());
+  public static final GovState EMPTY = new GovState(Map.of(), Map.of(), Map.of());
 
   private GovState(
-      Map<GovActionId, ProposalProcedure> tabled, Map<GovActionId, Map<Voter, Vote>> votes) {
+      Map<GovActionId, ProposalProcedure> tabled,
+      Map<GovActionId, Map<Voter, Vote>> votes,
+      Map<GovActionId, ProposalMeta> proposalMeta) {
     this.tabled = tabled;
     this.votes = votes;
+    this.proposalMeta = proposalMeta;
   }
 
   /**
@@ -61,20 +88,43 @@ public final class GovState {
       Map<GovActionId, ProposalProcedure> tabled, Map<GovActionId, Map<Voter, Vote>> votes) {
     Map<GovActionId, Map<Voter, Vote>> copied = new LinkedHashMap<>();
     votes.forEach((id, perVoter) -> copied.put(id, new LinkedHashMap<>(perVoter)));
-    return new GovState(new LinkedHashMap<>(tabled), copied);
+    // Snapshot-seeded proposals carry no per-proposal meta — they are served verbatim from the
+    // snapshot's GovActionState bytes, not re-serialised from this state.
+    return new GovState(new LinkedHashMap<>(tabled), copied, Map.of());
   }
 
   /**
    * Fold one transaction's governance in: table each proposal under {@code (txId, index)}, and
    * record each vote (a voter's later vote on the same action overwrites the earlier one). Returns
-   * a new {@code GovState}; an empty {@link TxGovernance} returns {@code this} unchanged.
+   * a new {@code GovState}; an empty {@link TxGovernance} returns {@code this} unchanged. This
+   * overload records no per-proposal meta (the proposals it tables are not byte-reconstructible as a
+   * GovActionState); {@link #applyAll} with a meta-carrying {@link TxGov} does.
    */
   public GovState applyTx(byte[] txId, TxGovernance gov) {
     return applyAll(java.util.List.of(new TxGov(txId, gov)));
   }
 
-  /** One proposing transaction's id paired with its governance, for batch folding. */
-  public record TxGov(byte[] txId, TxGovernance gov) {}
+  /**
+   * One proposing transaction's id paired with its governance, for batch folding. When {@code
+   * proposedIn} is non-negative the proposals it tables are recorded with the meta a byte-exact
+   * GovActionState needs — {@code proposedIn} (the epoch) + the verbatim {@code rawProcedures} (one
+   * per proposal, in tabling order, parallel to {@code gov.proposals()}); {@code expiresAfter} =
+   * {@code proposedIn + govActionLifetime} (the {@code govActionLifetime} pparam) — so the live
+   * GetProposals reply can serialise a post-snapshot proposal byte-exactly. A {@code proposedIn} of
+   * {@code -1} (or absent raw procedures) records no meta (the legacy fold path).
+   */
+  public record TxGov(
+      byte[] txId,
+      TxGovernance gov,
+      java.util.List<byte[]> rawProcedures,
+      long proposedIn,
+      long govActionLifetime) {
+
+    /** Legacy: no per-proposal meta (no epoch / raw procedures). */
+    public TxGov(byte[] txId, TxGovernance gov) {
+      this(txId, gov, java.util.List.of(), -1, -1);
+    }
+  }
 
   /**
    * Fold a whole block's governance in a <b>single</b> copy of the outer maps, cloning each touched
@@ -101,6 +151,7 @@ public final class GovState {
     // touched inner map exactly once for the whole batch.
     Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
     Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>(votes);
+    Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
     java.util.Set<GovActionId> clonedThisBatch = new java.util.HashSet<>();
     for (TxGov t : txs) {
       TxGovernance gov = t.gov();
@@ -108,7 +159,20 @@ public final class GovState {
         continue;
       }
       for (int i = 0; i < gov.proposals().size(); i++) {
-        newTabled.put(new GovActionId(t.txId(), i), gov.proposals().get(i));
+        GovActionId id = new GovActionId(t.txId(), i);
+        newTabled.put(id, gov.proposals().get(i));
+        // Record the per-proposal meta a byte-exact GovActionState needs, when the fold supplied it
+        // (proposedIn ≥ 0 and a parallel verbatim procedure for this proposal index). gasExpiresAfter
+        // = proposedIn + govActionLifetime (cardano-ledger Gov.addAction). Insertion-ordered so the
+        // served Seq appends post-snapshot proposals in tabling order (proposalsActions order).
+        if (t.proposedIn() >= 0 && i < t.rawProcedures().size()) {
+          newMeta.put(
+              id,
+              new ProposalMeta(
+                  t.proposedIn(),
+                  t.proposedIn() + t.govActionLifetime(),
+                  t.rawProcedures().get(i)));
+        }
       }
       gov.votes()
           .forEach(
@@ -126,7 +190,7 @@ public final class GovState {
                         perVoter.put(voter, vote);
                       }));
     }
-    return new GovState(newTabled, newVotes);
+    return new GovState(newTabled, newVotes, newMeta);
   }
 
   /**
@@ -141,11 +205,13 @@ public final class GovState {
     }
     Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
     Map<GovActionId, Map<Voter, Vote>> newVotes = new LinkedHashMap<>(votes);
+    Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
     for (GovActionId id : ids) {
       newTabled.remove(id);
       newVotes.remove(id);
+      newMeta.remove(id);
     }
-    return new GovState(newTabled, newVotes);
+    return new GovState(newTabled, newVotes, newMeta);
   }
 
   /** All currently-tabled proposals, by gov-action id. */
@@ -161,6 +227,32 @@ public final class GovState {
   /** The votes cast on an action so far (voter → their latest vote). */
   public Map<Voter, Vote> votesFor(GovActionId id) {
     return Collections.unmodifiableMap(votes.getOrDefault(id, Map.of()));
+  }
+
+  /**
+   * The byte-exact {@code GovActionState} meta ({@code proposedIn}/{@code expiresAfter}/verbatim
+   * procedure) of a proposal tabled by a <em>followed</em> block, if recorded. Empty for a
+   * snapshot-seeded proposal (served verbatim from the snapshot) or one folded via the legacy
+   * meta-less path. Drives the N2C {@code GetProposals} reply for post-snapshot proposals.
+   */
+  public Optional<ProposalMeta> proposalMeta(GovActionId id) {
+    return Optional.ofNullable(proposalMeta.get(id));
+  }
+
+  /**
+   * The gov-action ids of proposals tabled by a followed block that carry byte-exact {@link
+   * ProposalMeta}, in tabling (insertion) order — so the served {@code GetProposals} Seq appends them
+   * after the snapshot proposals in {@code proposalsActions} order. Only ids still tabled are
+   * included (an enacted/expired one was dropped by {@link #removeProposals}).
+   */
+  public java.util.List<GovActionId> postSnapshotProposalIds() {
+    java.util.List<GovActionId> ids = new java.util.ArrayList<>(proposalMeta.size());
+    for (GovActionId id : proposalMeta.keySet()) {
+      if (tabled.containsKey(id)) {
+        ids.add(id);
+      }
+    }
+    return ids;
   }
 
   /** Number of tabled proposals. */

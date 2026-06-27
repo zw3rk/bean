@@ -25,6 +25,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
@@ -518,6 +519,87 @@ final class StakingQueryCodecTest {
     byte[] gasB = hex("87 11 12 13 14 15 16 17");
     byte[] out = StakingQueryCodec.encodeProposals(List.of(gasA, gasB));
     assertArrayEquals(hex("82 87 01 02 03 04 05 06 07 87 11 12 13 14 15 16 17"), out);
+  }
+
+  @Test
+  void govActionStateEncodesSevenFieldsByteExact() {
+    // Build a GovActionState the way cardano-ledger does (EncCBOR GovActionState, released 7-field
+    // form): [gasId, ccVotes, drepVotes, poolVotes, procedure(verbatim), proposedIn, expiresAfter].
+    byte[] txId = h28(0xaa);
+    byte[] procedure = hex("84 1a 00 0f 42 40 41 00 81 06 f6"); // a verbatim proposal_procedure stub
+    // One CC-hot key vote (Yes), no DRep votes, one pool vote (No).
+    byte[] ccHotKey = h28(0xc1);
+    byte[] poolKey = h28(0xd2);
+    var ccVotes = new java.util.LinkedHashMap<Credential, Governance.Vote>();
+    ccVotes.put(Credential.keyHash(ccHotKey), Governance.Vote.YES);
+    var drepVotes = new java.util.LinkedHashMap<Credential, Governance.Vote>();
+    var poolVotes = new java.util.LinkedHashMap<byte[], Governance.Vote>();
+    poolVotes.put(poolKey, Governance.Vote.NO);
+
+    byte[] out =
+        StakingQueryCodec.encodeGovActionState(
+            new StakingQueryCodec.GovActionStateView(
+                new Governance.GovActionId(txId, 0),
+                ccVotes,
+                drepVotes,
+                poolVotes,
+                procedure,
+                300,
+                330));
+
+    // Hand-derived expected bytes (cardano-ledger EncCBOR GovActionState, 7-field released form):
+    //   87 array(7)
+    //     gasId [txId, 0] ; ccVotes {cred[0,kh]:1} ; drepVotes {} ; poolVotes {kh:0} ;
+    //     procedure (verbatim) ; proposedIn 300 (0x19012c) ; expiresAfter 330 (0x19014a)
+    com.zw3rk.bean.cbor.CborWriter exp =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(7)
+            .writeArrayHeader(2)
+            .writeBytes(txId)
+            .writeUInt(0) // gasId
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(ccHotKey)
+            .writeUInt(1) // ccVotes
+            .writeMapHeader(0) // drepVotes
+            .writeMapHeader(1)
+            .writeBytes(poolKey)
+            .writeUInt(0); // poolVotes
+    exp.writeEncoded(procedure).writeUInt(300).writeUInt(330);
+    assertArrayEquals(exp.toByteArray(), out, "byte-exact 7-field GovActionState");
+  }
+
+  @Test
+  void govActionStateSortsVoteMapKeysInOrd() {
+    // Vote-map keys must be in cardano-ledger Map (Ord) order: pool key-hashes by unsigned bytes.
+    byte[] txId = h28(0xee);
+    byte[] procedure = hex("80"); // procedure shape irrelevant to key ordering
+    byte[] poolHi = h28(0xff);
+    byte[] poolLo = h28(0x01);
+    var poolVotes = new java.util.LinkedHashMap<byte[], Governance.Vote>();
+    poolVotes.put(poolHi, Governance.Vote.YES); // inserted out of order
+    poolVotes.put(poolLo, Governance.Vote.NO);
+    byte[] out =
+        StakingQueryCodec.encodeGovActionState(
+            new StakingQueryCodec.GovActionStateView(
+                new Governance.GovActionId(txId, 0),
+                new java.util.LinkedHashMap<>(),
+                new java.util.LinkedHashMap<>(),
+                poolVotes,
+                procedure,
+                1,
+                2));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(7, r.readArrayHeader());
+    r.readArrayHeader();
+    r.readByteString();
+    r.readUInt(); // gasId
+    assertEquals(0, r.readMapHeader()); // ccVotes {}
+    assertEquals(0, r.readMapHeader()); // drepVotes {}
+    assertEquals(2, r.readMapHeader()); // poolVotes
+    byte[] firstKey = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    assertArrayEquals(poolLo, firstKey, "lowest key-hash first (unsigned Ord)");
   }
 
   @Test

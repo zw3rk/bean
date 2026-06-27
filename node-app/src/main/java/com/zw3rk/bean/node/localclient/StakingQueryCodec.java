@@ -492,6 +492,88 @@ final class StakingQueryCodec {
     return w.toByteArray();
   }
 
+  /**
+   * The reconstructed fields of one {@code GovActionState} for a proposal tabled by a <b>followed
+   * block after the snapshot</b> (the residual the snapshot-verbatim path cannot cover): the {@code
+   * gasId}, the three role-split vote maps ({@code gasCommitteeVotes} by hot-CC credential, {@code
+   * gasDRepVotes} by DRep credential, {@code gasStakePoolVotes} by bare pool key-hash), the
+   * <b>verbatim</b> {@code gasProposalProcedure} CBOR captured from the tabling tx body (byte-exact,
+   * including the anchor bean's typed model drops), and the two epoch fields the live fold now records
+   * — {@code gasProposedIn} = the epoch at tabling and {@code gasExpiresAfter} = {@code gasProposedIn
+   * + govActionLifetime} (cardano-ledger {@code Gov.addAction}: {@code gasExpiresAfter = epoch +
+   * gaExpiry}).
+   */
+  record GovActionStateView(
+      com.zw3rk.bean.ledger.conway.Governance.GovActionId gasId,
+      Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> committeeVotes,
+      Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> dRepVotes,
+      Map<byte[], com.zw3rk.bean.ledger.conway.Governance.Vote> stakePoolVotes,
+      byte[] rawProcedure,
+      long proposedIn,
+      long expiresAfter) {}
+
+  /**
+   * Encode one {@code GovActionState} from its reconstructed fields, byte-identical to cardano-ledger
+   * {@code EncCBOR (GovActionState)} (released 7-field form — {@code [gasId, gasCommitteeVotes,
+   * gasDRepVotes, gasStakePoolVotes, gasProposalProcedure, gasProposedIn, gasExpiresAfter]}). The
+   * vote maps use the {@code encodeMap} convention (definite ≤ 23 / indefinite otherwise) with keys
+   * in {@code Map (Ord)} order: committee/DRep credentials in credential {@code Ord} (script before
+   * key, then hash bytes) and pool votes by unsigned key-hash. The {@code gasProposalProcedure} is
+   * re-emitted verbatim, and the two epochs are plain uints. Used for proposals tabled AFTER the
+   * snapshot, which the snapshot-verbatim path ({@link #encodeProposals}) cannot serve.
+   */
+  static byte[] encodeGovActionState(GovActionStateView gas) {
+    CborWriter w = new CborWriter().writeArrayHeader(7);
+    // gasId = [transaction_id, gov_action_index]
+    w.writeArrayHeader(2).writeBytes(gas.gasId().txId()).writeUInt(gas.gasId().index());
+    // gasCommitteeVotes / gasDRepVotes — Map (Credential _) Vote, credential-Ord keyed.
+    writeVoteCredentialMap(w, gas.committeeVotes());
+    writeVoteCredentialMap(w, gas.dRepVotes());
+    // gasStakePoolVotes — Map (KeyHash StakePool) Vote, unsigned-key-hash keyed.
+    writeVotePoolMap(w, gas.stakePoolVotes());
+    // gasProposalProcedure — verbatim.
+    w.writeEncoded(gas.rawProcedure());
+    // gasProposedIn, gasExpiresAfter.
+    w.writeUInt(gas.proposedIn()).writeUInt(gas.expiresAfter());
+    return w.toByteArray();
+  }
+
+  /** A {@code Map (Credential _) Vote} in credential {@code Ord} order, {@code encodeMap} convention. */
+  private static void writeVoteCredentialMap(
+      CborWriter w, Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> votes) {
+    List<Map.Entry<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote>> entries =
+        new ArrayList<>(votes.entrySet());
+    entries.sort(Map.Entry.comparingByKey(CREDENTIAL_ORD));
+    writeMapHeader(w, entries.size());
+    for (var e : entries) {
+      writeCredential(w, e.getKey());
+      w.writeUInt(voteCode(e.getValue()));
+    }
+    finishVarLen(w, entries.size());
+  }
+
+  /** A {@code Map (KeyHash StakePool) Vote} by unsigned key-hash, {@code encodeMap} convention. */
+  private static void writeVotePoolMap(
+      CborWriter w, Map<byte[], com.zw3rk.bean.ledger.conway.Governance.Vote> votes) {
+    List<Map.Entry<byte[], com.zw3rk.bean.ledger.conway.Governance.Vote>> entries =
+        new ArrayList<>(votes.entrySet());
+    entries.sort(Map.Entry.comparingByKey(UNSIGNED_BYTES));
+    writeMapHeader(w, entries.size());
+    for (var e : entries) {
+      w.writeBytes(e.getKey()).writeUInt(voteCode(e.getValue()));
+    }
+    finishVarLen(w, entries.size());
+  }
+
+  /** {@code Vote} enum → its {@code encodeEnum} code: No 0, Yes 1, Abstain 2. */
+  private static long voteCode(com.zw3rk.bean.ledger.conway.Governance.Vote v) {
+    return switch (v) {
+      case NO -> 0;
+      case YES -> 1;
+      case ABSTAIN -> 2;
+    };
+  }
+
   /** Append a {@code map<poolId, V>} with pool-id keys in unsigned lexicographic order. */
   private static <V> void writePoolKeyedMap(
       CborWriter w, Map<byte[], V> map, ValueWriter<V> writeValue) {

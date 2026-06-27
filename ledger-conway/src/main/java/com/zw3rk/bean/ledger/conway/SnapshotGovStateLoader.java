@@ -171,13 +171,12 @@ public final class SnapshotGovStateLoader {
    * gasProposedIn, gasExpiresAfter]} array), so even the two fields bean does not otherwise track
    * ({@code gasProposedIn}/{@code gasExpiresAfter}) round-trip exactly.
    *
-   * <p><b>Scope.</b> This is byte-exact for the proposals present <em>at the snapshot point</em>
-   * (the realistic case for {@code query stake-address-info}'s gov-deposit column on a snapshot-seeded
-   * node). A proposal tabled by a <em>followed</em> block after the snapshot is NOT included here —
-   * bean's live {@code GovState} fold does not retain {@code gasProposedIn}/{@code gasExpiresAfter},
-   * so it cannot reconstruct a byte-exact GovActionState for it (documented in {@link
-   * com.zw3rk.bean.node.localclient.NodeQueryState#proposalsCbor}; flagged for the live
-   * cross-check).
+   * <p><b>Scope.</b> This captures the proposals present <em>at the snapshot point</em> verbatim. A
+   * proposal tabled by a <em>followed</em> block after the snapshot is not captured here — it is
+   * re-serialised byte-exactly from the meta the live {@code GovState} fold now records ({@code
+   * gasProposedIn}/{@code gasExpiresAfter} + the verbatim procedure; see {@link GovState.ProposalMeta}
+   * and {@link com.zw3rk.bean.node.localclient.NodeQueryState#proposalsCbor}), appended after
+   * these in {@code proposalsActions} order — so the full reply is byte-exact.
    */
   public static Map<GovActionId, byte[]> loadProposalGovActionStatesRaw(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));

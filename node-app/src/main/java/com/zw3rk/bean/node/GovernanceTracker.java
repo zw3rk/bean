@@ -69,6 +69,20 @@ public final class GovernanceTracker implements BlockSink {
   private final int maxHistory;
   private final java.util.Deque<Checkpoint> history = new java.util.ArrayDeque<>();
 
+  /**
+   * Maps a block's slot to its epoch ({@code gasProposedIn}) so a followed-block proposal is recorded
+   * with the byte-exact {@code GovActionState} meta. {@code null} disables meta capture (the legacy
+   * fold; post-snapshot proposals then stay out of the {@code GetProposals} reply, as before).
+   */
+  private final java.util.function.LongUnaryOperator slotToEpoch;
+
+  /**
+   * The {@code govActionLifetime} pparam — {@code gasExpiresAfter = gasProposedIn + govActionLifetime}
+   * (cardano-ledger {@code Gov.addAction}). {@code -1} disables meta capture (with {@link
+   * #slotToEpoch}).
+   */
+  private final long govActionLifetime;
+
   private GovState govState;
   private VoteDelegationState delegationState;
   private LedgerPoint currentPoint;
@@ -86,6 +100,21 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * Seed from a snapshot, also capturing the byte-exact {@code GovActionState} meta ({@code
+   * gasProposedIn}/{@code gasExpiresAfter} + verbatim procedure) for proposals tabled by followed
+   * blocks — so the N2C {@code GetProposals} reply can serve a post-snapshot proposal byte-exactly
+   * (residual 2). {@code slotToEpoch} converts a block's slot to its epoch; {@code govActionLifetime}
+   * is the pparam used for the expiry. Production wiring path (FullNodeMain).
+   */
+  public GovernanceTracker(
+      GovState govState,
+      VoteDelegationState delegationState,
+      java.util.function.LongUnaryOperator slotToEpoch,
+      long govActionLifetime) {
+    this(govState, delegationState, DEFAULT_HISTORY_DEPTH, slotToEpoch, govActionLifetime);
+  }
+
+  /**
    * A tracker for a <b>monotonic</b> replay that never rolls back (the from-genesis certification
    * driver): minimal checkpoint history, so it does not retain ~k copies of the {@link GovState} +
    * staker→DRep {@link VoteDelegationState} — at mainnet/Preprod scale (10⁵ delegations) the default
@@ -98,11 +127,23 @@ public final class GovernanceTracker implements BlockSink {
 
   /** As above, with an explicit rollback-history depth (for tests; production uses {@code k}). */
   GovernanceTracker(GovState govState, VoteDelegationState delegationState, int maxHistory) {
+    this(govState, delegationState, maxHistory, null, -1);
+  }
+
+  /** Full constructor: explicit history depth + the byte-exact GovActionState meta capture. */
+  GovernanceTracker(
+      GovState govState,
+      VoteDelegationState delegationState,
+      int maxHistory,
+      java.util.function.LongUnaryOperator slotToEpoch,
+      long govActionLifetime) {
     this.seedGovState = govState;
     this.seedDelegationState = delegationState;
     this.govState = govState;
     this.delegationState = delegationState;
     this.maxHistory = maxHistory;
+    this.slotToEpoch = slotToEpoch;
+    this.govActionLifetime = govActionLifetime;
   }
 
   @Override
@@ -124,15 +165,30 @@ public final class GovernanceTracker implements BlockSink {
     // transactions-per-block factor.
     java.util.List<GovState.TxGov> govs = new java.util.ArrayList<>();
     java.util.List<DelegationCerts.TxDelegations> dels = new java.util.ArrayList<>();
+    // The epoch this block is in (gasProposedIn) — for the byte-exact GovActionState meta of a
+    // proposal this block tables. -1 (no slotToEpoch / lifetime) ⇒ no meta capture (legacy fold).
+    long epoch = (slotToEpoch != null && govActionLifetime >= 0) ? slotToEpoch.applyAsLong(point.slot()) : -1;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.valid()) {
         continue;
       }
       byte[] bodyBytes = bt.bodyBytes();
       try {
-        Governance.TxGovernance gov = Governance.fromTxBody(bodyBytes);
+        // Capture the verbatim proposal_procedure CBOR too, so a post-snapshot proposal serialises
+        // byte-exactly over GetProposals (31). When meta capture is on, table it with proposedIn =
+        // this epoch and the raw procedures; otherwise fold meta-less (the legacy TxGov).
+        Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
+        Governance.TxGovernance gov = gw.gov();
         if (!gov.isEmpty()) {
-          govs.add(new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
+          govs.add(
+              epoch >= 0
+                  ? new GovState.TxGov(
+                      ConwayTx.txId(bodyBytes),
+                      gov,
+                      gw.rawProcedures(),
+                      epoch,
+                      govActionLifetime)
+                  : new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
         }
       } catch (RuntimeException e) {
         System.err.println("governance: skipping tx whose proposals/votes failed to decode: " + e);
@@ -175,10 +231,35 @@ public final class GovernanceTracker implements BlockSink {
    * integer that stalled the catch-up).
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
+    applyTxBody(bodyBytes, -1);
+  }
+
+  /**
+   * Fold one valid tx body, recording the byte-exact {@code GovActionState} meta ({@code
+   * gasProposedIn = epoch}, verbatim procedure, {@code gasExpiresAfter = epoch + govActionLifetime})
+   * for the proposals it tables when {@code epoch >= 0}. {@code epoch < 0} folds meta-less (the legacy
+   * path). Package-visible for unit testing the meta capture without a full block.
+   */
+  synchronized void applyTxBody(byte[] bodyBytes, long epoch) {
     try {
-      Governance.TxGovernance gov = Governance.fromTxBody(bodyBytes);
-      if (!gov.isEmpty()) {
-        govState = govState.applyTx(ConwayTx.txId(bodyBytes), gov);
+      if (epoch >= 0 && govActionLifetime >= 0) {
+        Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
+        if (!gw.gov().isEmpty()) {
+          govState =
+              govState.applyAll(
+                  java.util.List.of(
+                      new GovState.TxGov(
+                          ConwayTx.txId(bodyBytes),
+                          gw.gov(),
+                          gw.rawProcedures(),
+                          epoch,
+                          govActionLifetime)));
+        }
+      } else {
+        Governance.TxGovernance gov = Governance.fromTxBody(bodyBytes);
+        if (!gov.isEmpty()) {
+          govState = govState.applyTx(ConwayTx.txId(bodyBytes), gov);
+        }
       }
     } catch (RuntimeException e) {
       System.err.println("governance: skipping tx whose proposals/votes failed to decode: " + e);
