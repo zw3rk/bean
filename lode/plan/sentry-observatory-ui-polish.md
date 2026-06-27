@@ -125,9 +125,12 @@ schemas.
 - [x] Sundae V3 directional-fee schema/UI blocker from the Box B audit is resolved locally: the 11
   asymmetric-fee candidates can now be represented with explicit bid/ask fee fields instead of being
   rejected by the pool decoder.
+- [x] Box B pool audit was rerun with current directional-fee code and archived at
+  [sundae-v3-pool-audit-20260626T235956Z.json](../reports/sundae-v3-pool-audit-20260626T235956Z.json);
+  non-zero `asymmetric_fees` no longer fails the audit gate.
 - [ ] Sundae V3 public backfill remains blocked on production rollout evidence: apply the additive
-  pool-state schema, rerun/archive the pool audit with current code, run the filtered backfill/load,
-  prove populated order-detail rows publicly, and only then let `/v1/dex/coverage` name Sundae.
+  pool-state schema, run the filtered backfill/load, prove populated order-detail rows publicly, and
+  only then let `/v1/dex/coverage` name Sundae.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.
@@ -173,8 +176,8 @@ schemas.
 - [x] SundaeSwap V3 directional-fee support is implemented locally through storage/export/API/UI:
   bid/ask fee fields are preserved for asymmetric pools and rendered in the DEX pools panel.
 - [ ] SundaeSwap V3 public visibility is still missing until production applies the additive
-  ClickHouse schema, reruns the pool audit with current code, performs the filtered Sundae
-  backfill/load, updates `/v1/dex/coverage`, and archives public route/UI evidence.
+  ClickHouse schema, performs the filtered Sundae backfill/load, updates `/v1/dex/coverage`, and
+  archives public route/UI evidence.
 - [ ] Populated DEX order-detail evidence is still missing: after a Sundae/non-Minswap backfill, prove
   public `/v1/dex/trades` rows with non-empty `order_ref`, gross input/output, minimum output,
   payout, fee side, decoded pair labels, and visible dashboard rendering.

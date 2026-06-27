@@ -433,9 +433,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Resolve the Sundae V3 directional-fee gate before public registration/backfill: either complete
   the directional-fee schema/export/API/UI extension or record an explicit, reviewed exclusion policy
   for the 11 asymmetric-fee candidates from the archived mainnet audit.
+- [x] Rerun the Box B pool audit with current directional-fee code and archive the new artifact:
+  [sundae-v3-pool-audit-20260626T235956Z.json](../reports/sundae-v3-pool-audit-20260626T235956Z.json).
+  The audit succeeds with non-zero `asymmetric_fees` and no `asymmetric_fees` failure status.
 - [ ] Apply the additive `dex_pool_state` bid/ask fee schema in production before the Sundae backfill,
-  then rerun the Box B pool audit with current code and archive the new artifact showing asymmetric
-  fee candidates decode instead of failing the registration gate.
+  then run the filtered Sundae export/load and public evidence steps.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
   counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:
@@ -525,6 +527,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c bash -c 'shellcheck scripts/dex-pool-differential.sh
   scripts/sundae-v3-backfill-load.sh scripts/test/dex-pool-differential-test.sh
   scripts/test/sundae-v3-backfill-load-test.sh config/sentry-clickhouse/load.sh'`.
+- [x] 2026-06-27 Box B directional-fee pool-audit rerun:
+  Clean source export `/home/angerman/cardano-bean-6bf0058e7` on Box B ran
+  `:bean-index:sundaeV3PoolAudit` against `/srv/bean-index/fg/mainnet-lsm-idx` with
+  `--fail-on-asymmetric-fees` and exited successfully in 24m06s. Artifact:
+  [sundae-v3-pool-audit-20260626T235956Z.json](../reports/sundae-v3-pool-audit-20260626T235956Z.json).
+  Summary: `policy_matches=556613`, `unspent_policy_matches=6968`, `pool_candidates=2070`,
+  `decoded=665`, `asymmetric_fees=11`, `missing_reserve=34`, and
+  `protocol_fees_exceed_coin=1371`. The status map has no `asymmetric_fees` failure key, proving
+  directional fees no longer trip the registration gate; remaining rejected candidates are reserve
+  and protocol-fee issues.
 - [x] 2026-06-27 Sundae hidden symmetric order/trade decoder audit:
   The Sundae V3 order/trade decoder implementation todo is complete for the hidden symmetric-fee
   context path. `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA scoop
