@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.localclient;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.Point;
@@ -254,6 +255,34 @@ final class LocalStateQueryDispatcherTest {
     String b2 = "581c" + "02".repeat(28);
     // [1, 258([b1, b2])] = 81 d90102 82 …
     assertArrayEquals(hex("81 d90102 82" + b1 + b2), d.answer(hex("82 00 82 00 82 06 81 10")));
+  }
+
+  // ----- #99: QueryIfCurrent accepts both Conway (6) and Dijkstra (7) era envelopes -----
+
+  @Test
+  void stakePoolsServedUnderDijkstraEraEnvelope() {
+    // A from-genesis / snapshot follower's dispatcher defaults its currentEra to Conway, yet a
+    // Dijkstra-aware cardano-cli wraps the SAME Conway-shaped staking query in the era-7 envelope.
+    // The dispatcher must serve it (Dijkstra reuses the Conway query surface; the only wire
+    // difference is the era index), NOT refuse it as a non-current-era query.
+    // BlockQuery[0] → QueryIfCurrent[0] → encodeNS era 7 → GetStakePools [1,16] (no arg).
+    assertArrayEquals(hex("81 80"), preview.answer(hex("82 00 82 00 82 07 81 10")));
+  }
+
+  @Test
+  void stakePoolsStillServedUnderConwayEraEnvelope() {
+    // Regression guard: accepting era 7 must not drop the era-6 path. era 6 → GetStakePools.
+    assertArrayEquals(hex("81 80"), preview.answer(hex("82 00 82 00 82 06 81 10")));
+  }
+
+  @Test
+  void outOfRangeEraIsRefused() {
+    // An era index outside {Conway 6, Dijkstra 7} (here Babbage 5) is rejected — a clear failure
+    // (the server turns this thrown exception into MsgFailure), never a wrong answer for a
+    // not-yet-served era. era 5 → GetStakePools [1,16].
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> preview.answer(hex("82 00 82 00 82 05 81 10")));
   }
 
   // ----- I2: Delegations+Rewards (tag 10, real) + StakeDelegDeposits (tag 22) -----
