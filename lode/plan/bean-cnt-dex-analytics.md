@@ -171,10 +171,19 @@ evidence tasks remain below; this section is the quick audit surface.
 - [x] "Why do not we have a CIP-26 registry metadata load?" current answer: the current mainnet CNT
   table is CIP-26-enriched, with Box B mirror, `--cip26-dir` export, staged ClickHouse swap, and
   public evidence recorded.
+- [x] Latest "track all missing items" request is mirrored here and in
+  [sentry-observatory-ui-polish.md](sentry-observatory-ui-polish.md): unchecked entries below are the
+  active user-facing gaps and must not be closed by explanation alone.
 - [ ] Future DEX breadth: add each next protocol decoder/backfill explicitly. WingRiders,
   MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance remain missing until their research,
   golden vectors, implementation, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and
   public evidence are complete.
+- [ ] WingRiders public coverage remains missing: identifiers and initial fixture seeds are captured,
+  including one ADA/WRT old/new swap pair, but decoder implementation, remaining vectors, backfill,
+  ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are not complete.
+- [ ] MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance public rows remain missing until each
+  protocol has source-pinned identifiers, golden vectors, decoder/schema decisions, implementation,
+  production backfill/load, `/v1/dex/coverage`, and public route/UI evidence.
 - [ ] Future DEX label quality: after every protocol backfill, rerun label audits and fix raw
   fragments through registry metadata, CIP-67/CIP-68 decoding, printable labels, curated aliases, or
   shortened raw fallbacks before closing that protocol's public coverage.
@@ -792,8 +801,11 @@ evidence tasks remain below; this section is the quick audit surface.
 - [x] For WingRiders, decide initial protocol scope before implementation: constant-product pools only
   versus stableswap too, and how to represent swap/protocol/project/reserve fees, `agentFeeAda`, and
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
-- [ ] Capture WingRiders golden vectors for pool states, swaps, non-swap spends, pending orders, and an
-  external oracle row.
+- [x] Capture initial WingRiders fixture seeds: live constant-product and stableswap pool/request datum
+  bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
+- [ ] Capture remaining WingRiders golden vectors: opposite swap direction, add-liquidity,
+  withdraw-liquidity, treasury/reward extraction, other non-swap pool spends, pending request/order
+  variants, negative fixtures, and an external adapter/app/API comparison row.
 - [ ] Implement, test, and register WingRiders decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 - [x] Research MuesliSwap identifiers, order-book/AMM shapes, fees, and script credentials; record the
@@ -861,6 +873,19 @@ evidence tasks remain below; this section is the quick audit surface.
 
 ## Active verification log
 
+- [x] 2026-06-28 WingRiders swap/update fixture seed:
+  `bean-index/src/test/resources/dex/wingriders-v2/` now pins a live ADA/WRT WRT-to-ADA pool update
+  from tx `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26`, including old pool
+  `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181#0`, new pool
+  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26#0`, consumed request
+  `d9c4bf390966cb6e58834669150e75213250548166623e0a0895092d8e3ea1ab#1`, reserve deltas,
+  request minimum receive, and observed payout evidence. `WingRidersV2FixtureSeedTest` verifies the
+  old/new refs, deltas, request quantity, minimum receive, payout bound, datum hashes, and Plutus
+  constructor shapes. Remaining WingRiders work is narrowed to the opposite swap direction,
+  add/withdraw/treasury/non-swap vectors, negative fixtures, external comparison rows, decoder
+  implementation, backfill/load, coverage, and public evidence. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2FixtureSeedTest`.
 - [x] 2026-06-28 WingRiders pool/request datum-byte seed:
   `lode/reports/2026-06-28-wingriders-live-identifier-audit.md` now records Koios `datum_info`
   bytes for the live-confirmed constant-product ADA/WRT pool, stableswap pool, constant-product

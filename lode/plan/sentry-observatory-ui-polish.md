@@ -106,12 +106,22 @@ schemas.
 - [x] CIP-26 production metadata load: Box B mirror, exporter `--cip26-dir`, staged ClickHouse reload,
   public evidence script, and recurring reload runbook are tracked in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
+- [x] Latest "track all missing items" request is mirrored in the analytics todo ledger:
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#explicit-user-report-todo-sync-2026-06-28)
+  now keeps unchecked items for future DEX protocol breadth, WingRiders public coverage, remaining
+  non-Minswap protocols, recurring label-quality audits, recurring CIP-26 reload health,
+  deterministic mempool body capture, live pending/filled order proof, deploy evidence, and
+  linear-history integration.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.
+- [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes, and one
+  ADA/WRT old/new swap pair are captured, but the decoder, remaining vectors, production backfill/load,
+  `/v1/dex/coverage`, and public evidence remain open in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 - [x] The "only Minswap rows are visible" report is closed for SundaeSwap V3: public non-Minswap rows
   are deployed, `/v1/dex/coverage` names the protocol set, and the observatory copy no longer implies
   broader coverage than the loaded decoder set.

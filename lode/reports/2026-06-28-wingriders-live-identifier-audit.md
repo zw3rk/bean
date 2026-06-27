@@ -161,6 +161,24 @@ datum hash `58cd5c640f4fce7eeadca022430562c18869c24698add0a4bcee10a229aeef26`:
 d8799fd8799fd8799fd8799f581c5bbb044fa6619fa96f178fe3d07eb2cdcf8d1a0c323e0a4a02925c35ffd8799fd8799fd8799f581cc9be2e4c1aafe5cd54ebc4abbcee08a9d453d27dfa2741b92844ec44ffffffff581c5bbb044fa6619fa96f178fe3d07eb2cdcf8d1a0c323e0a4a02925c351b000001895a35b388d8799fd8799f581c8db269c3ec630e06ae29f74bc39edd1f87c819f1056206e879a1cd614c446a65644d6963726f555344ffd8799f581cf66d78b4a3cb3d37afa0ec36461e51ecbde00f26c8f0a68f94b698804469555344ffffffd8799fd87a8001ffff
 ```
 
+## Swap/update pair seed
+
+One live constant-product ADA/WRT pool update was captured as a decoder seed. The transaction is
+`8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26` in block
+`13596505` (`2fb53ba9687ce2e5a6edc5193c12675cb8cc2e8bb0a7c14f5d56d2a1bf615462`),
+slot `190840643`, tx index `0`.
+
+| item | ref | lovelace | WRT quantity | datum hash |
+| --- | --- | ---: | ---: | --- |
+| Old pool input | `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181#0` | 43,096,673,574 | 1,964,421,297,774 | `d61ceac0a96bc902ae564edf0453ba78eaab06515ed75883004c173a963424fb` |
+| New pool output | `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26#0` | 42,877,490,258 | 1,974,499,040,299 | `cea20b26d407f1d67921b59bc7ec3c95034419881be9aae1338580dd364dcf87` |
+| Consumed request | `d9c4bf390966cb6e58834669150e75213250548166623e0a0895092d8e3ea1ab#1` | 4,000,000 | 10,077,742,525 offered | `261b5ee37a56f9d1371191653dcc5f9aa3ae4b127542959c2aaa1ae1e5fc1aec` |
+
+The pool delta is `-219,183,316` lovelace and `+10,077,742,525` WRT. The request minimum receive is
+`208,224,150` lovelace, and the observed payout output is `222,333,316` lovelace. These values are
+pinned in `bean-index/src/test/resources/dex/wingriders-v2/scoops/ada-wrt-8c09.properties` and
+verified by `WingRidersV2FixtureSeedTest`.
+
 ## Decision
 
 WingRiders V2 deployed identifiers are now source-pinned and live-confirmed enough to seed decoder
@@ -174,7 +192,7 @@ fixtures:
 
 Remaining work:
 
-- capture old/new pool pairs from swap transactions;
+- capture more old/new pool pairs, including the opposite swap direction;
 - capture add-liquidity, withdraw-liquidity, treasury/reward, and other non-swap spends;
 - add wrong-policy, malformed/no-inline-datum, extra-value, unsupported-stableswap, and treasury
   subtraction negative fixtures;

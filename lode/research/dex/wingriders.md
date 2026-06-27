@@ -98,11 +98,17 @@ Captured fixture seeds:
   stableswap request samples are recorded in the
   [WingRiders live identifier audit](../../reports/2026-06-28-wingriders-live-identifier-audit.md#datum-bytes)
   and pinned as durable resources under `bean-index/src/test/resources/dex/wingriders-v2/`.
+- One constant-product ADA/WRT old/new pool pair and consumed WRT-to-ADA request are pinned under
+  `bean-index/src/test/resources/dex/wingriders-v2/` from tx
+  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26`.
 
 Still to capture before code:
 
-- Old/new pool pairs and request spends for swap, add-liquidity, withdraw-liquidity, and treasury
-  paths.
+- More old/new pool pairs and request spends for the opposite swap direction, add-liquidity,
+  withdraw-liquidity, and treasury paths.
+- Non-swap pool spends and pending request/order variants.
+- Negative fixtures for wrong policy, malformed/no inline datum, extra value assets, unsupported
+  stableswap, and reserve/treasury accounting failures.
 - External adapter/app/API comparison row for reserves, price, and trade reconstruction.
 
 ## Datum and model notes
@@ -142,9 +148,14 @@ WingRiders may require an explicit scope decision before code:
 - One real stableswap pool UTxO with datum bytes. Captured as
   `b64806d29fe43676bd1f4ca7faea986bdd21a93b00450e2aa3340ef804f3a872#0`, but stableswap remains
   out of initial decoder scope.
-- One old/new pool pair from a swap tx.
+- One old/new pool pair from a swap tx. Captured as ADA/WRT WRT-to-ADA tx
+  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26`, with old pool
+  `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181#0`, new pool
+  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26#0`, and request
+  `d9c4bf390966cb6e58834669150e75213250548166623e0a0895092d8e3ea1ab#1`.
 - Add-liquidity, withdraw-liquidity, treasury/reward extraction, and other non-swap pool spends.
-- Request UTxOs for swap A-to-B, swap B-to-A, add liquidity, withdraw liquidity, and treasury paths.
+- Request UTxOs for the opposite swap direction, add liquidity, withdraw liquidity, and treasury
+  paths.
 - Negative fixtures for wrong policy, malformed/no inline datum, extra value assets, and unsupported
   stableswap if deferred.
 - External oracle row for reserves/price/trade comparison.
