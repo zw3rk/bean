@@ -112,7 +112,12 @@ final class PreprodChainDerivedCostModelsIT {
     // the late V3 at e290 (to prove the HF-config residue). Drive applyBlock exactly as
     // observeChunk:
     // decode the header for the slot, feed the raw block.
-    int maxChunks = Integer.getInteger("cardano.bean.preprod.costmodel.chunks", 3000);
+    // Default high enough to reach Conway (e163+) and the e290 vanRossem boundary — on preprod that
+    // is ~5700 chunks (~20 chunks/epoch). The in-line capture breaks early once e290 is captured,
+    // so
+    // a faster run can cap lower (it still proves the Alonzo V1 cross-check, which e7-12 reaches in
+    // ~250 chunks). Override with -Dcardano.bean.preprod.costmodel.chunks=N.
+    int maxChunks = Integer.getInteger("cardano.bean.preprod.costmodel.chunks", 6000);
     long highestEpochFolded = -1;
     long[] capturedAlonzoV1 = null; // first epoch in [7,12]
     long[] capturedConwayInitialV3 = null; // first epoch in [163,179]
