@@ -339,6 +339,7 @@ final class CntDexExportMainTest {
     assertEquals(1, result.candidateBlocks());
     assertEquals(1, result.decodedBlocks());
     assertEquals(1, result.swapRows());
+    assertEquals(0, index.getMatchCalls(), "fast path should not random-read candidate inputs");
     assertEquals(List.of(c.scoop().blockNo()), requestedBlocks, "only candidate blocks are fetched");
 
     String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
@@ -417,7 +418,7 @@ final class CntDexExportMainTest {
           SundaeV3FastBackfill.export(
               "mainnet",
               index,
-              consumer -> {},
+              index::forEachSpentPoolCandidate,
               index::forEachOrderCandidate,
               new SundaeV3FastBackfill.BlockLookup() {
                 @Override
@@ -590,6 +591,7 @@ final class CntDexExportMainTest {
     private final Map<String, TxRecord> txs = new LinkedHashMap<>();
     private final List<Match> poolCandidates = new ArrayList<>();
     private final List<Match> orderCandidates = new ArrayList<>();
+    private int getMatchCalls;
 
     void add(Match match) {
       matches.put(match.ref(), match);
@@ -617,8 +619,16 @@ final class CntDexExportMainTest {
       poolCandidates.forEach(consumer);
     }
 
+    void forEachSpentPoolCandidate(Consumer<Match> consumer) {
+      poolCandidates.stream().filter(match -> !match.isUnspent()).forEach(consumer);
+    }
+
     void forEachOrderCandidate(Consumer<Match> consumer) {
       orderCandidates.forEach(consumer);
+    }
+
+    int getMatchCalls() {
+      return getMatchCalls;
     }
 
     @Override
@@ -633,6 +643,7 @@ final class CntDexExportMainTest {
 
     @Override
     public Optional<Match> getMatch(OutputRef ref) {
+      getMatchCalls++;
       return Optional.ofNullable(matches.get(ref));
     }
 
