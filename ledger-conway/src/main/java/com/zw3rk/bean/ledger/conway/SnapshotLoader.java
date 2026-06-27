@@ -643,6 +643,55 @@ public final class SnapshotLoader {
   }
 
   /**
+   * Load each stake credential's <b>actual registration deposit</b> from the bootstrap snapshot's
+   * {@code DState} accounts — the byte-exact source for the N2C {@code GetStakeDelegDeposits} (22)
+   * reply for a credential registered <em>before</em> the snapshot point (whose reg cert bean never
+   * folded). Conway's unified {@code DState} ({@code dsUnified}, cardano-ledger {@code UMap}) carries
+   * each credential's reward + <b>compact deposit</b> as an {@code RDPair} ({@code rdReward},
+   * {@code rdDeposit}); the snapshot flattens the per-credential entry to {@code [rewards, deposit,
+   * pool, drep]} (the same map {@link #loadAccounts} reads — verified against the real Preview
+   * snapshot, snapshot-format.md). This reads the {@code deposit} at array index 1, keyed by
+   * credential. Same sequential walk as {@link #loadAccounts}.
+   */
+  public static Map<Credential, Long> loadAccountDeposits(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.readUInt(); // nesEL (epoch)
+    r.skipValue(); // nesBprev (previous blocks made)
+    r.skipValue(); // nesBcur (current blocks made)
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState (treasury, reserves)
+    r.readArrayHeader(); // LedgerState
+    r.readArrayHeader(); // CertState
+    r.skipValue(); // VState (dreps / committee / dormant)
+    r.skipValue(); // PState (pools)
+    r.readArrayHeader(); // DState
+    return readAccountDeposits(r); // DState[0]: dsAccounts
+  }
+
+  /**
+   * Decode the {@code {credential => [rewards, deposit, pool?, drep?]}} accounts map, keeping each
+   * credential's {@code deposit} (array index 1). Mirrors {@link #readAccounts} but retains the
+   * deposit field instead of the rewards/pool.
+   */
+  private static Map<Credential, Long> readAccountDeposits(CborReader r) {
+    Map<Credential, Long> deposits = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      Credential cred = readCredential(r);
+      r.readArrayHeader(); // [rewards, deposit, pool, drep]
+      r.readUInt(); // 0 rewards (unused here)
+      long deposit = r.readUInt(); // 1 deposit
+      r.skipValue(); // 2 pool delegation
+      r.skipValue(); // 3 drep delegation
+      deposits.put(cred, deposit);
+    }
+    return deposits;
+  }
+
+  /**
    * Load a stored stake snapshot ({@code ssStakeGo} by default — the distribution the current
    * epoch's rewards/leadership use). Walk: NewEpochState[3] -> EpochState[2](Snapshots) ->
    * [2](ssStakeGo). The Conway {@code SnapShot} has two fields: a combined {@code {credential =>

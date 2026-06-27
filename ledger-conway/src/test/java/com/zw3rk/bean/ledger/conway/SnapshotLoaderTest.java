@@ -141,6 +141,67 @@ final class SnapshotLoaderTest {
   }
 
   @Test
+  void loadAccountDepositsReadsTheDepositField() {
+    // The DState accounts map {cred => [rewards, deposit, pool, drep]} — loadAccountDeposits keeps
+    // the deposit (array index 1), NOT the rewards, for the byte-exact GetStakeDelegDeposits reply.
+    byte[] credHashA = new byte[28];
+    Arrays.fill(credHashA, (byte) 0xA1);
+    byte[] credHashB = new byte[28];
+    Arrays.fill(credHashB, (byte) 0xB2);
+    byte[] state =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(1) // inner = [ledgerState]
+            .writeArrayHeader(1) // telescope = [conwayCurrentEra]
+            .writeArrayHeader(2) // current era = [bound, versioned]
+            .writeArrayHeader(3)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0) // bound
+            .writeArrayHeader(2)
+            .writeUInt(2) // versioned = [2, shelleyLedgerState]
+            .writeArrayHeader(2)
+            .writeUInt(0) // shelleyLedgerState = [tip(skipped), NewEpochState]
+            .writeArrayHeader(4)
+            .writeUInt(7) // NewEpochState[0] = nesEL (read+discarded)
+            .writeUInt(0) // [1] nesBprev (skipped)
+            .writeUInt(0) // [2] nesBcur (skipped) ; [3] = EpochState
+            .writeArrayHeader(2)
+            .writeUInt(0) // EpochState = [accountState(skipped), LedgerState]
+            .writeArrayHeader(1) // LedgerState = [CertState]
+            .writeArrayHeader(3) // CertState = [VState, PState, DState]
+            .writeUInt(0) // VState (skipped)
+            .writeUInt(0) // PState (skipped)
+            .writeArrayHeader(1) // DState = [dsAccounts]
+            .writeMapHeader(2) // dsAccounts = {cred => [rewards, deposit, pool, drep]}
+            // entry A: key credential [0, hashA], value [rewards=11, deposit=1_700_000, pool, drep]
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(credHashA)
+            .writeArrayHeader(4)
+            .writeUInt(11) // rewards (must NOT be served)
+            .writeUInt(1_700_000) // deposit
+            .writeNull() // pool
+            .writeNull() // drep
+            // entry B: key credential [1, hashB] (script), value [rewards=22, deposit=2_000_000, …]
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeBytes(credHashB)
+            .writeArrayHeader(4)
+            .writeUInt(22)
+            .writeUInt(2_000_000)
+            .writeNull()
+            .writeNull()
+            .toByteArray();
+
+    java.util.Map<Credential, Long> deposits = SnapshotLoader.loadAccountDeposits(state);
+    assertEquals(2, deposits.size());
+    assertEquals(1_700_000L, deposits.get(Credential.keyHash(credHashA)), "deposit of cred A");
+    assertEquals(2_000_000L, deposits.get(Credential.scriptHash(credHashB)), "deposit of cred B");
+  }
+
+  @Test
   void loadChainPointReadsConwayAnnTip() {
     byte[] hash = {1, 2, 3, 4};
     LedgerPoint point = SnapshotLoader.loadChainPoint(headerStateWithEra(6, 12345L, hash));

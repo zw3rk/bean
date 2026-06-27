@@ -1474,6 +1474,18 @@ public final class FullNodeMain {
               });
       ls.seedRewards(rewardBalances);
       ls.seedDelegations(delegations);
+      // N2C byte-exactness: seed each pre-snapshot credential's ACTUAL registration deposit from the
+      // snapshot's DState, so GetStakeDelegDeposits (22) serves the deposit recorded at registration
+      // (cardano-ledger lookupDepositDState) rather than the current keyDeposit pparam — exact even
+      // after a governance keyDeposit change. A followed re-registration's explicit deposit takes
+      // precedence; a de-registration drops the seed. Best-effort: a decode hiccup leaves the
+      // keyDeposit fallback (exact while keyDeposit is unchanged), never disables the tracker.
+      try {
+        ls.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println(
+            "stake-deposit seed unavailable (GetStakeDelegDeposits falls back to keyDeposit): " + e);
+      }
       // #158: seed the tabled governance actions' deposits (+ their expiry) and govActionLifetime
       // so
       // the epoch boundary RETURNS an expired action's deposit to its return account's reward

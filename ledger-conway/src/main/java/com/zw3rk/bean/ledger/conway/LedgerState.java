@@ -95,6 +95,20 @@ public final class LedgerState {
    */
   private final Map<Credential, Long> stakeDeposits = new HashMap<>();
 
+  /**
+   * Each pre-snapshot stake credential → the <b>actual deposit it paid</b> at registration, decoded
+   * from the bootstrap snapshot's {@code DState} accounts ({@link
+   * SnapshotLoader#loadAccountDeposits}). Distinct from {@link #stakeDeposits} (the folded
+   * post-snapshot certs) so a credential registered <em>before</em> the snapshot point — whose reg
+   * cert bean never folded — still serves its byte-exact deposit over N2C {@code
+   * GetStakeDelegDeposits} rather than the current {@code keyDeposit} pparam (which is stale after a
+   * governance change). Looked up only when {@link #stakeDeposits} has no folded value (a followed
+   * re-registration's explicit deposit takes precedence). A de-registration drops the entry (the
+   * deposit was refunded); the per-block undo restores it on a reorg. Seeded once via {@link
+   * #seedStakeDeposits}; not otherwise grown.
+   */
+  private final Map<Credential, Long> bootstrapStakeDeposits = new HashMap<>();
+
   /** registered pools: pool id (hex) → VRF key hash. */
   private final Map<String, byte[]> registeredPools = new HashMap<>();
 
@@ -289,11 +303,20 @@ public final class LedgerState {
     stakeDeposits.put(c, deposit);
   }
 
-  /** Drop {@code c}'s recorded deposit (on de-registration; recording the prior value for undo). */
+  /**
+   * Drop {@code c}'s recorded deposit (on de-registration; recording the prior value for undo). Both
+   * the folded {@link #stakeDeposits} and the seeded {@link #bootstrapStakeDeposits} entries are
+   * cleared — the deposit was refunded, so it is no longer owed regardless of which map held it — and
+   * each removal records its inverse so a reorg restores it.
+   */
   private void removeStakeDeposit(Credential c) {
     Long prior = stakeDeposits.remove(c);
     if (prior != null) {
       recordUndo(() -> stakeDeposits.put(c, prior));
+    }
+    Long priorBootstrap = bootstrapStakeDeposits.remove(c);
+    if (priorBootstrap != null) {
+      recordUndo(() -> bootstrapStakeDeposits.put(c, priorBootstrap));
     }
   }
 
@@ -645,7 +668,11 @@ public final class LedgerState {
    * credential cardano-ledger's {@code lookupDepositDState} returns.
    */
   public Optional<Long> stakeDepositOf(Credential staker) {
-    return Optional.ofNullable(stakeDeposits.get(staker));
+    Long folded = stakeDeposits.get(staker);
+    if (folded != null) {
+      return Optional.of(folded); // a followed re-registration's explicit deposit wins
+    }
+    return Optional.ofNullable(bootstrapStakeDeposits.get(staker)); // else the snapshot's recorded one
   }
 
   /** The number of currently-registered pools. */
@@ -896,6 +923,21 @@ public final class LedgerState {
   public void seedDelegations(Map<Credential, byte[]> delegationsByCredential) {
     delegations.putAll(delegationsByCredential);
     registeredStake.addAll(delegationsByCredential.keySet());
+  }
+
+  /**
+   * Seed the per-credential <b>actual registration deposits</b> of every credential registered
+   * <em>before</em> the snapshot point, decoded from the bootstrap snapshot's {@code DState} accounts
+   * ({@link SnapshotLoader#loadAccountDeposits}). This is the byte-exact source for the N2C {@code
+   * GetStakeDelegDeposits} (22) reply for a pre-snapshot credential — cardano-ledger's {@code
+   * lookupDepositDState} returns the deposit recorded at registration, which differs from the current
+   * {@code keyDeposit} pparam after a governance change. Without this seed such a credential would
+   * answer the stale {@code keyDeposit}. A followed re-registration's explicit deposit (folded into
+   * {@link #stakeDeposits}) takes precedence; a de-registration drops the seeded entry. Stored in a
+   * separate map so a later de-registration's per-block undo restores it precisely on a reorg.
+   */
+  public void seedStakeDeposits(Map<Credential, Long> depositsByCredential) {
+    bootstrapStakeDeposits.putAll(depositsByCredential);
   }
 
   /** Accrue a block's transaction fees into the fees pot (consumed by the next reward update). */

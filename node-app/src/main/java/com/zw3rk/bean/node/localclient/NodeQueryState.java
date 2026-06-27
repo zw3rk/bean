@@ -86,8 +86,11 @@ public interface NodeQueryState {
    * The {@code GetStakeDelegDeposits} result ({@code map<credential, coin>} CBOR) — the stake
    * deposit per queried registered credential, or {@code null} to answer an <em>empty</em> map
    * (none registered). {@code stakeCredSetCbor} is the query argument (a set of credentials)
-   * verbatim. Source on a ledger-backed node: the keyDeposit pparam per {@code
-   * LedgerState.isRegistered} credential.
+   * verbatim. Source on a ledger-backed node: the <b>actual deposit recorded at registration</b>
+   * (cardano-ledger {@code lookupDepositDState}) — for a post-snapshot registration the explicit
+   * deposit its Conway reg cert carried, and for a pre-snapshot one the deposit decoded from the
+   * snapshot's {@code DState} ({@code LedgerState.seedStakeDeposits}); only a deprecated tag-0
+   * registration (no deposit field) falls back to the current {@code keyDeposit} pparam.
    */
   default byte[] stakeDelegDepositsCbor(byte[] stakeCredSetCbor) {
     return null;

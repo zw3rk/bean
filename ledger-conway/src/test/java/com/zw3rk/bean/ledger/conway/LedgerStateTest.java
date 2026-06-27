@@ -156,6 +156,76 @@ final class LedgerStateTest {
   }
 
   @Test
+  void seededBootstrapDepositServedForPreSnapshotCredential() {
+    // A credential registered BEFORE the snapshot point: bean never folded its reg cert, so the only
+    // record of its actual deposit is the snapshot's DState. Seed it as a bootstrap deposit and serve
+    // it byte-exact — NOT the current keyDeposit pparam (which is stale after a governance change).
+    Credential staker = key(0x44);
+    long bootstrapDeposit = 1_700_000L; // a historical deposit, != the current keyDeposit
+    LedgerState s = new LedgerState();
+    s.seedStakeDeposits(Map.of(staker, bootstrapDeposit));
+    s.seedDelegations(Map.of(staker, filled(28, 0x99))); // also marks it a registered staker
+    assertTrue(s.isRegistered(staker));
+    assertEquals(
+        Optional.of(bootstrapDeposit),
+        s.stakeDepositOf(staker),
+        "the snapshot's recorded deposit, not the keyDeposit fallback");
+  }
+
+  @Test
+  void foldedDepositTakesPrecedenceOverBootstrapDeposit() {
+    // A pre-snapshot credential is seeded, then re-registers via a followed cert with a different
+    // explicit deposit. The folded (newer) deposit must win.
+    Credential staker = key(0x55);
+    LedgerState s = new LedgerState();
+    s.seedStakeDeposits(Map.of(staker, 1_000_000L));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(staker),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(staker, 2_000_000L)));
+    assertEquals(
+        Optional.of(2_000_000L), s.stakeDepositOf(staker), "the folded deposit overrides bootstrap");
+  }
+
+  @Test
+  void deregistrationDropsBootstrapDeposit() {
+    // A pre-snapshot credential de-registers post-snapshot: its bootstrap deposit was refunded, so
+    // it is no longer owed — stakeDepositOf must report none (the cred is also no longer registered).
+    Credential staker = key(0x66);
+    LedgerState s = new LedgerState();
+    s.seedStakeDeposits(Map.of(staker, 1_500_000L));
+    s.applyStakeCerts(
+        new TxStakeCerts(List.of(), List.of(), List.of(staker), List.of(), List.of()));
+    assertEquals(
+        Optional.empty(), s.stakeDepositOf(staker), "deposit dropped on de-registration of a seed");
+    assertFalse(s.isRegistered(staker));
+  }
+
+  @Test
+  void rollbackRestoresBootstrapDepositAfterDeregistration() {
+    // A reorg that drops a de-registration block must restore the seeded bootstrap deposit exactly.
+    Credential staker = key(0x77);
+    long seeded = 1_234_567L;
+    LedgerState s = new LedgerState();
+    s.seedStakeDeposits(Map.of(staker, seeded));
+    s.enableJournal(10);
+
+    s.beginBlock(pt(200));
+    s.applyStakeCerts(
+        new TxStakeCerts(List.of(), List.of(), List.of(staker), List.of(), List.of()));
+    s.commitBlock();
+    assertEquals(Optional.empty(), s.stakeDepositOf(staker), "de-reg drops the seeded deposit");
+
+    s.rollbackTo(pt(0)); // undo the de-registration block
+    assertEquals(
+        Optional.of(seeded), s.stakeDepositOf(staker), "rollback restores the bootstrap deposit");
+  }
+
+  @Test
   void rollbackRestoresAndClearsStakeDeposit() {
     // A reorg must restore the deposit map exactly: a deposit recorded in a rolled-back block is
     // cleared; a deposit removed (de-reg) in a rolled-back block is restored.

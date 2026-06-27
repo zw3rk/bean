@@ -236,6 +236,25 @@ final class SnapshotNodeQueryStateStakingTest {
   }
 
   @Test
+  void depositsServesSeededBootstrapDepositForPreSnapshotCred() {
+    // A credential registered BEFORE the snapshot (its reg cert never folded), seeded with its
+    // actual deposit from the snapshot DState. The deposit differs from the current keyDeposit (a
+    // governance keyDeposit change since registration). The query must serve the SEEDED deposit, not
+    // keyDeposit — closing residual 1.
+    long bootstrapDeposit = 1_700_000L; // != KEY_DEPOSIT (2_000_000)
+    LedgerState ls = new LedgerState();
+    Credential cred = Credential.keyHash(h28(0xaa));
+    ls.seedStakeDeposits(Map.of(cred, bootstrapDeposit));
+    ls.seedDelegations(Map.of(cred, h28(0x07))); // registers the credential (pre-snapshot)
+    byte[] cbor = queryState(ls).stakeDelegDepositsCbor(credSet(cred));
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(1, r.readMapHeader());
+    readCredential(r);
+    assertEquals(
+        bootstrapDeposit, r.readUInt(), "the seeded snapshot deposit, not the keyDeposit pparam");
+  }
+
+  @Test
   void depositsOmitsUnregisteredCred() {
     byte[] cbor =
         queryState(populatedLedger())
