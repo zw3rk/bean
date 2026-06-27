@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.perf.jfr.BlockEvents;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -180,6 +181,11 @@ public final class NodeFollower {
       BlockSink ledger,
       BlockValidator blockValidator,
       HeaderMonitor headerMonitor) {
+    // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
+    // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
+    // operator's reverse SSH forward to reach a tunnelled relay (#49).
+    String peerId = host + ":" + port;
+    RttTracker rttTracker = new RttTracker();
     while (running.getAsBoolean()) {
       // Per-connection progress, logged on disconnect: how long this connection lived and how many
       // blocks it followed. Post-fix, each reconnect should make FORWARD progress (a positive count
@@ -201,9 +207,12 @@ public final class NodeFollower {
         keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness handshake
         // Keep this connection alive across a long catch-up: probe periodically on its own virtual
         // thread (the relay resets us when its KeepAlive timer expires even though we are actively
-        // fetching — KeepAlive is a separate mini-protocol). Ends when the connection drops (the
-        // channel close makes probe() throw), same lifecycle as the tx-diffuse thread below.
-        Thread.ofVirtual().name("keepalive").start(() -> periodicKeepAlive(keepAlive, running));
+        // fetching — KeepAlive is a separate mini-protocol). Each probe also measures + records the
+        // RTT (#49). Ends when the connection drops (the channel close makes probe() throw), same
+        // lifecycle as the tx-diffuse thread below.
+        Thread.ofVirtual()
+            .name("keepalive")
+            .start(() -> periodicKeepAlive(keepAlive, running, rttTracker, peerId));
         // Stage 0/1 — full duplex (lode/plan/n2n-multipeer-diffusion.md): run the diffusion bundle
         // on this OUTBOUND connection, so the upstream relay can sync OUR chain — forged blocks
         // diffuse, pulled over the same TCP connection we dialed (no inbound listener,
@@ -851,13 +860,18 @@ public final class NodeFollower {
    * or when {@code probe} throws because the channel closed on a disconnect — the follow loop then
    * reconnects. The cookie rotates so each probe expects its own echo.
    */
-  private static void periodicKeepAlive(KeepAliveClient keepAlive, BooleanSupplier running) {
+  private static void periodicKeepAlive(
+      KeepAliveClient keepAlive, BooleanSupplier running, RttTracker rttTracker, String peerId) {
     int cookie = KEEP_ALIVE_COOKIE;
     try {
       while (running.getAsBoolean()) {
         Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
         cookie = (cookie + 1) & 0xFFFF;
-        keepAlive.probe(cookie);
+        // Probe + measure the RTT into the shared tracker, then log it. This upstream is OUTBOUND
+        // (we dialed it), though the dial may traverse the operator's reverse SSH forward (#49).
+        KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, peerId, cookie);
+        System.out.println(
+            KeepAliveRtt.logLine(KeepAliveRtt.Direction.OUTBOUND, peerId, rttTracker));
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt(); // connection teardown / shutdown

@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.storage.ChainDb;
@@ -119,6 +120,10 @@ public final class MultiPeerFollower {
       com.zw3rk.bean.network.protocols.ChainReader reader,
       com.zw3rk.bean.ledger.conway.Mempool mempool,
       DiffusionObserver diffusion) {
+    // One shared per-peer KeepAlive RTT tracker across every connection this factory makes, keyed by
+    // peer address. These connections are OUTBOUND (we dial), though a dial may traverse the
+    // operator's reverse SSH forward to reach a tunnelled relay (#49).
+    RttTracker rttTracker = new RttTracker();
     return address -> {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
@@ -166,7 +171,7 @@ public final class MultiPeerFollower {
       // separate mini-protocol with its own timer. Probe initially + periodically on a virtual
       // thread (mirrors NodeFollower); it ends when probe() throws on the connection's drop.
       KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-      keepAlive.probe(KEEP_ALIVE_COOKIE);
+      KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, KEEP_ALIVE_COOKIE);
       Thread.ofVirtual()
           .name("keepalive-" + address)
           .start(
@@ -176,7 +181,11 @@ public final class MultiPeerFollower {
                   while (true) {
                     Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
                     cookie = (cookie + 1) & 0xFFFF;
-                    keepAlive.probe(cookie);
+                    // Probe + measure the RTT into the shared tracker; log it per peer (#49).
+                    KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie);
+                    System.out.println(
+                        KeepAliveRtt.logLine(
+                            KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
                   }
                 } catch (InterruptedException e) {
                   Thread.currentThread().interrupt();
