@@ -53,6 +53,8 @@ final class WingRidersV2PoolDecoderTest {
       loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-1e39.properties");
   private static final ScoopFixture WITHDRAW_LIQUIDITY_SCOOP =
       loadScoop("/dex/wingriders-v2/scoops/withdraw-liquidity-ada-wrt-1e39.properties");
+  private static final RawPoolFixture STABLESWAP =
+      loadRawPool("/dex/wingriders-v2/pools/stableswap-djed-usdm-b648.properties");
   private static final PoolFixture BEFORE =
       loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
   private static final PoolFixture AFTER =
@@ -209,6 +211,22 @@ final class WingRidersV2PoolDecoderTest {
             .isEmpty());
   }
 
+  @Test
+  void realStableswapPoolFixtureIsNotConstantProductCoverage() {
+    assertTrue(DexRegistry.mainnet().poolDexOf(STABLESWAP.value()).isEmpty());
+    assertTrue(DEF.poolIdOf(STABLESWAP.value()).isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                STABLESWAP.value(),
+                STABLESWAP.coin(),
+                STABLESWAP.inlineDatum(),
+                scriptAddress(STABLESWAP.paymentCredential()),
+                STABLESWAP.slot(),
+                STABLESWAP.blockNo(),
+                STABLESWAP.txId())
+            .isEmpty());
+  }
+
   private static PoolState decode(PoolFixture fixture) {
     PoolState p =
         DEF.decodePool(
@@ -248,6 +266,19 @@ final class WingRidersV2PoolDecoderTest {
     Properties p = load(resource);
     return new ScoopFixture(
         bigInt(p, "expected_delta_reserve_a"), bigInt(p, "expected_delta_reserve_b"));
+  }
+
+  private static RawPoolFixture loadRawPool(String resource) {
+    Properties p = load(resource);
+    return new RawPoolFixture(
+        required(p, "tx_id"),
+        longValue(p, "coin"),
+        hex(p, "payment_credential"),
+        hex(p, "inline_datum"),
+        longValue(p, "block_no"),
+        asset(p, "validity_token"),
+        asset(p, "asset_a"),
+        asset(p, "asset_b"));
   }
 
   private static Map<AssetId, BigInteger> withExtra(MultiAsset value, AssetId extra) {
@@ -352,4 +383,29 @@ final class WingRidersV2PoolDecoderTest {
   }
 
   private record ScoopFixture(BigInteger expectedDeltaReserveA, BigInteger expectedDeltaReserveB) {}
+
+  private record RawPoolFixture(
+      String txId,
+      long coin,
+      byte[] paymentCredential,
+      byte[] inlineDatum,
+      long blockNo,
+      AssetId validityToken,
+      AssetId assetA,
+      AssetId assetB) {
+    long slot() {
+      return 0;
+    }
+
+    MultiAsset value() {
+      return new MultiAsset(
+          Map.of(
+              validityToken,
+              BigInteger.ONE,
+              assetA,
+              BigInteger.ONE,
+              assetB,
+              BigInteger.ONE));
+    }
+  }
 }

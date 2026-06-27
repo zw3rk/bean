@@ -839,8 +839,8 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [x] Capture initial WingRiders fixture seeds: live constant-product and stableswap pool/request datum
   bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
 - [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, other non-swap pool
-  spends, pending request/order variants, negative fixtures, and an external adapter/app/API
-  comparison row.
+  spends, additional pending request/order variants, negative fixtures beyond unsupported stableswap,
+  and an external adapter/app/API comparison row.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -852,11 +852,14 @@ linked implementation, production load, public API evidence, and UI evidence are
   consumed request, same-sign negative treasury-adjusted reserve deltas, returned ADA/WRT payout
   evidence, real non-swap request fail-closed behavior, and tracker/enricher regression coverage
   proving no swap row is emitted.
+- [x] Capture and test WingRiders request/stableswap variants: a real ADA-to-DJED constant-product
+  request decodes through pending-order detection, while real stableswap pool/request fixtures remain
+  fail-closed outside the initial constant-product coverage.
 - [x] Implement, test, and register the initial WingRiders V2 constant-product decoder locally:
   pool identification uses the constant-product validity token plus LP token, pool/order datum parsing
   follows the compact serializer V1 shape found in live fixtures, pool reserves subtract same-side
-  treasury balances, stableswap remains fail-closed, and pending WRT-to-ADA order intent is decoded
-  from the compact request datum.
+  treasury balances, stableswap remains fail-closed, and pending WRT-to-ADA, ADA-to-WRT, and
+  ADA-to-DJED order intents decode from the compact request datum.
 - [ ] Run the WingRiders production backfill/load/deploy gate: export decoded pool/trade rows,
   promote through ClickHouse staging, update Worker/static coverage copy, and verify public
   `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` evidence before
@@ -926,6 +929,17 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
+  `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
+  fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request
+  decodes directly and through `PendingOrderDetector`, and also proves the real stableswap request
+  fixture neither decodes as a constant-product intent nor passes the registered request credential
+  gate. `WingRidersV2PoolDecoderTest` proves the real stableswap pool fixture is not identified or
+  decoded by the initial constant-product WingRiders registration. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2FixtureSeedTest --rerun-tasks`.
 - [x] 2026-06-28 WingRiders withdraw-liquidity non-swap fixture:
   `bean-index/src/test/resources/dex/wingriders-v2/` now pins withdraw-liquidity tx
   `1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d`, old pool

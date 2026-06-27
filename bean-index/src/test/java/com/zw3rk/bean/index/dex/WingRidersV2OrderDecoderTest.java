@@ -45,10 +45,14 @@ final class WingRidersV2OrderDecoderTest {
       loadRequest("/dex/wingriders-v2/requests/swap-wrt-ada-d9c4.properties");
   private static final RequestFixture ADA_TO_WRT =
       loadRequest("/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties");
+  private static final RequestFixture ADA_TO_DJED =
+      loadRequest("/dex/wingriders-v2/requests/constant-product-djed-d849.properties");
   private static final RawRequestFixture ADD_LIQUIDITY =
       loadRawRequest("/dex/wingriders-v2/requests/add-liquidity-ada-wrt-c175.properties");
   private static final RawRequestFixture WITHDRAW_LIQUIDITY =
       loadRawRequest("/dex/wingriders-v2/requests/withdraw-liquidity-ada-wrt-260b.properties");
+  private static final RawRequestFixture STABLESWAP =
+      loadRawRequest("/dex/wingriders-v2/requests/stableswap-djed-iusd-676f.properties");
 
   @Test
   void decodesRealWrtToAdaSwapRequestIntent() {
@@ -124,6 +128,46 @@ final class WingRidersV2OrderDecoderTest {
     assertEquals(ADA_TO_WRT.offerQuantity(), intent.offer().amount());
     assertEquals(
         ADA_TO_WRT.minimumReceiveAsset().orElseThrow(),
+        intent.minimumReceive().asset().orElseThrow());
+  }
+
+  @Test
+  void decodesRealAdaToDjedConstantProductRequestIntent() {
+    DexOrderIntent intent =
+        DEF.decodeOrderIntent(ADA_TO_DJED.value(), ADA_TO_DJED.coin(), ADA_TO_DJED.inlineDatum())
+            .orElseThrow();
+
+    assertEquals("swap_exact_in", intent.kind());
+    assertTrue(intent.offer().isAda());
+    assertEquals(ADA_TO_DJED.offerQuantity(), intent.offer().amount());
+    assertEquals(
+        ADA_TO_DJED.minimumReceiveAsset().orElseThrow(),
+        intent.minimumReceive().asset().orElseThrow());
+    assertEquals(ADA_TO_DJED.minimumReceiveQuantity(), intent.minimumReceive().amount());
+  }
+
+  @Test
+  void pendingOrderDetectorDecodesRealAdaToDjedVariant() {
+    Transaction tx =
+        Fixtures.tx(
+            0x66,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    ADA_TO_DJED.coin(),
+                    ADA_TO_DJED.value(),
+                    new Transaction.Output.OutputDatum(null, ADA_TO_DJED.inlineDatum()))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-djed");
+
+    assertEquals(1, orders.size());
+    DexOrderIntent intent = orders.getFirst().intent().orElseThrow();
+    assertArrayEquals(ADA_TO_DJED.inlineDatum(), orders.getFirst().datum().orElseThrow());
+    assertTrue(intent.offer().isAda());
+    assertEquals(ADA_TO_DJED.offerQuantity(), intent.offer().amount());
+    assertEquals(
+        ADA_TO_DJED.minimumReceiveAsset().orElseThrow(),
         intent.minimumReceive().asset().orElseThrow());
   }
 
@@ -218,6 +262,29 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   @Test
+  void realStableswapRequestIsNotConstantProductPendingOrder() {
+    assertTrue(
+        DEF.decodeOrderIntent(STABLESWAP.value(), STABLESWAP.coin(), STABLESWAP.inlineDatum())
+            .isEmpty(),
+        "stableswap request fixture must not decode as a constant-product swap intent");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x67,
+            List.of(),
+            List.of(
+                datumOut(
+                    scriptAddress(STABLESWAP.paymentCredential()),
+                    STABLESWAP.coin(),
+                    STABLESWAP.value(),
+                    new Transaction.Output.OutputDatum(null, STABLESWAP.inlineDatum()))));
+
+    assertTrue(
+        new PendingOrderDetector().detect(tx, "tx-wingriders-stableswap").isEmpty(),
+        "stableswap request credential is intentionally not registered for constant-product pending orders");
+  }
+
+  @Test
   void unsupportedActionsMalformedDatumAndWrongCredentialFailClosed() {
     assertTrue(DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), new byte[] {0x01}).isEmpty());
     assertTrue(
@@ -264,6 +331,7 @@ final class WingRidersV2OrderDecoderTest {
   private static RawRequestFixture loadRawRequest(String resource) {
     Properties p = load(resource);
     return new RawRequestFixture(
+        hex(p, "payment_credential"),
         longValue(p, "coin"),
         hex(p, "inline_datum"),
         assetRef(p, "asset_b").or(() -> assetRef(p, "lp_token")),
@@ -395,6 +463,7 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   private record RawRequestFixture(
+      byte[] paymentCredential,
       long coin,
       byte[] inlineDatum,
       Optional<AssetId> asset,
