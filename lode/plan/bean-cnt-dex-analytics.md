@@ -143,6 +143,53 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Keep branch integration tracked as linear-only: rebase or fast-forward into `master`; never
   create a merge commit for this work.
 
+### Explicit user-report todo sync (2026-06-28)
+
+This section mirrors the latest user-reported gaps into one checklist. The longer implementation and
+evidence tasks remain below; this section is the quick audit surface.
+
+- [x] `ON THE SPINE` selected-block panel width: implemented, tested, deployed, and mirrored in
+  [sentry-observatory-ui-polish.md](sentry-observatory-ui-polish.md).
+- [x] Multi-asset transaction output formatting: ADA renders on its own line, native assets render as
+  one `+ quantity label` row each, and long hex-like labels use stable middle elision.
+- [x] Known-mempool panel body/timestamp clarity: public rows expose `last_seen`, relative age, and
+  body availability; deterministic mainnet body capture remains open in the controlled-feed todos.
+- [x] Quarantined validator panel clarity/alignment: description and label/value alignment are
+  complete in the UI polish todo path.
+- [x] Deep-validator wording: expected UTxO-lag/window rejects are separated from genuine captured-tx
+  reject signals in panel copy.
+- [x] "When will DEX pools / top CNT show up?" current mainnet answer: the base DEX/CNT
+  export/load/deploy is complete and public route evidence is archived.
+- [x] Public route answer: DEX routes are under `https://sentry-api.kalxas.com/v1/dex/*`.
+- [x] "Only Minswap rows are visible" current answer: SundaeSwap V3 is now visible and named in
+  `/v1/dex/coverage`; future protocols remain open below.
+- [x] Reported `7ccb5f1c63/be18c25cdb`-style raw pair labels: public evidence and regression audits
+  cover the class for the current protocol set.
+- [x] Reported top-CNT raw label/supply case
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`: current public rows render `HOSKY` with raw and
+  display-supply evidence, guarded by `scripts/cnt-label-audit.sh`.
+- [x] "Why do not we have a CIP-26 registry metadata load?" current answer: the current mainnet CNT
+  table is CIP-26-enriched, with Box B mirror, `--cip26-dir` export, staged ClickHouse swap, and
+  public evidence recorded.
+- [ ] Future DEX breadth: add each next protocol decoder/backfill explicitly. WingRiders,
+  MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance remain missing until their research,
+  golden vectors, implementation, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and
+  public evidence are complete.
+- [ ] Future DEX label quality: after every protocol backfill, rerun label audits and fix raw
+  fragments through registry metadata, CIP-67/CIP-68 decoding, printable labels, curated aliases, or
+  shortened raw fallbacks before closing that protocol's public coverage.
+- [ ] Recurring CIP-26 health: every CNT refresh must refresh/use the Box B mirror, pass
+  `--cip26-dir`, fail closed on zero registry rows, stage-swap ClickHouse, and archive public
+  `/v1/cnt/*` evidence before the UI is accepted.
+- [ ] Deterministic mainnet mempool bodies and live pending/filled order proof: still requires the
+  controlled-node feed, captured bodies, decoded intents, consumed-output reconciliation, stream
+  frames, and browser evidence.
+- [ ] Deployment/status reporting: after every DEX/CNT reload or Worker/static deploy, archive the
+  route counts, decoded labels, coverage set, Worker version, and UI evidence before answering that a
+  change is deployed.
+- [ ] Branch integration discipline: preserve linear history only; rebase or fast-forward to
+  `master`, never create or accept a merge commit.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public

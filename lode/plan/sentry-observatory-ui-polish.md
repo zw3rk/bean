@@ -319,6 +319,19 @@ schemas.
   browser rendering are archived.
 - [ ] Preserve linear history when landing this branch: rebase or fast-forward only, no merge commit.
 
+## Latest User-Report Todo Sync
+
+- [x] The UI-only reports from the latest checklist are closed here: wider `ON THE SPINE`, multi-line
+  output values with shortened asset labels, known-mempool body/timestamp rendering, quarantined
+  validator description/alignment, and deep-validator copy.
+- [x] The current public deploy questions are tracked in the analytics plan: public `/v1/dex/*` URL,
+  SundaeSwap V3 visibility, route evidence, top-CNT `HOSKY` label evidence, and the current CIP-26
+  registry load.
+- [ ] Keep data/ops misses in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#explicit-user-report-todo-sync-2026-06-28):
+  future DEX protocol decoders/backfills, recurring pair-label audits, recurring CIP-26 reload health,
+  deterministic mempool body capture, post-deploy evidence, and linear-only integration.
+
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
 `scripts/cip26-cnt-reload.sh`, source-recording requirement, CNT label-audit artifact requirement,
