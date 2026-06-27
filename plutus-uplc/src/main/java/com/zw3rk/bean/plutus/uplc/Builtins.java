@@ -110,22 +110,22 @@ public final class Builtins {
       case NULL_LIST -> nullList(args);
 
       // ---- Data (36-51) ----
-      case CHOOSE_DATA -> chooseData(args);
-      case CONSTR_DATA -> constrData(args);
-      case MAP_DATA -> mapData(args);
-      case LIST_DATA -> listData(args);
-      case I_DATA -> iData(args);
-      case B_DATA -> bData(args);
-      case UN_CONSTR_DATA -> unConstrData(args);
-      case UN_MAP_DATA -> unMapData(args);
-      case UN_LIST_DATA -> unListData(args);
-      case UN_I_DATA -> unIData(args);
-      case UN_B_DATA -> unBData(args);
-      case EQUALS_DATA -> equalsData(args);
-      case SERIALISE_DATA -> serialiseData(args);
-      case MK_PAIR_DATA -> mkPairData(args);
-      case MK_NIL_DATA -> mkNilData(args);
-      case MK_NIL_PAIR_DATA -> mkNilPairData(args);
+      case CHOOSE_DATA -> BuiltinData.chooseData(args);
+      case CONSTR_DATA -> BuiltinData.constrData(args);
+      case MAP_DATA -> BuiltinData.mapData(args);
+      case LIST_DATA -> BuiltinData.listData(args);
+      case I_DATA -> BuiltinData.iData(args);
+      case B_DATA -> BuiltinData.bData(args);
+      case UN_CONSTR_DATA -> BuiltinData.unConstrData(args);
+      case UN_MAP_DATA -> BuiltinData.unMapData(args);
+      case UN_LIST_DATA -> BuiltinData.unListData(args);
+      case UN_I_DATA -> BuiltinData.unIData(args);
+      case UN_B_DATA -> BuiltinData.unBData(args);
+      case EQUALS_DATA -> BuiltinData.equalsData(args);
+      case SERIALISE_DATA -> BuiltinData.serialiseData(args);
+      case MK_PAIR_DATA -> BuiltinData.mkPairData(args);
+      case MK_NIL_DATA -> BuiltinData.mkNilData(args);
+      case MK_NIL_PAIR_DATA -> BuiltinData.mkNilPairData(args);
 
       // ---- Cryptography / hashing (16-19, 71-72) ----
       case SHA2_256 -> BuiltinCrypto.sha2_256(args);
@@ -564,253 +564,6 @@ public final class Builtins {
   }
 
   // ===========================================================================
-  // Data: Basic CBOR encoding / decoding helpers
-  // ===========================================================================
-
-  // Data constants:
-  // I  → integer (CBOR major type 0/1, or tagged 2/3 for bignum)
-  // B  → bytestring (CBOR major type 2)
-  // Constr → tagged array: tag 121+n (compact 0-6), tag 1280+(n-7) (7-127), or tag 102 (general)
-  // Map → map (CBOR major type 5)
-  // List → indefinite array (0x9f ... 0xff)
-
-  private static UplcAst.Const iData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("iData"), args, 1);
-    var n = getInteger(args, 0, "iData");
-    byte[] cbor = encodeCborInteger(n);
-    return new UplcAst.Const.DataValue(cbor);
-  }
-
-  private static UplcAst.Const bData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bData"), args, 1);
-    byte[] bs = getByteString(args, 0, "bData");
-    byte[] cbor = encodeCborByteString(bs);
-    return new UplcAst.Const.DataValue(cbor);
-  }
-
-  private static UplcAst.Const unIData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("unIData"), args, 1);
-    byte[] cbor = getData(args, 0, "unIData");
-    BigInteger n = decodeCborInteger(cbor);
-    return new UplcAst.Const.IntegerValue(n);
-  }
-
-  private static UplcAst.Const unBData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("unBData"), args, 1);
-    byte[] cbor = getData(args, 0, "unBData");
-    byte[] bs = decodeCborByteString(cbor);
-    return new UplcAst.Const.ByteStringValue(bs);
-  }
-
-  private static UplcAst.Const constrData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("constrData"), args, 2);
-    var tag = getInteger(args, 0, "constrData");
-    var list = getProtoList(args, 1, "constrData");
-
-    // Validate that list elements are Data values
-    for (int i = 0; i < list.elements().size(); i++) {
-      if (!(list.elements().get(i) instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException("constrData: argument " + i + " is not a Data value");
-      }
-    }
-
-    byte[] cbor = encodeCborConstr(tag, list);
-    return new UplcAst.Const.DataValue(cbor);
-  }
-
-  private static UplcAst.Const mapData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("mapData"), args, 1);
-    var list = getProtoList(args, 0, "mapData");
-
-    // The list must contain ProtoPairs of DataValues
-    List<UplcAst.Const.ProtoPair> pairs = new ArrayList<>();
-    for (int i = 0; i < list.elements().size(); i++) {
-      var elem = list.elements().get(i);
-      if (!(elem instanceof UplcAst.Const.ProtoPair pair)) {
-        throw new IllegalArgumentException("mapData: element " + i + " is not a pair");
-      }
-      if (!(pair.fst() instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException("mapData: element " + i + " key is not a Data value");
-      }
-      if (!(pair.snd() instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException("mapData: element " + i + " value is not a Data value");
-      }
-      pairs.add(pair);
-    }
-
-    byte[] cbor = encodeCborMap(pairs);
-    return new UplcAst.Const.DataValue(cbor);
-  }
-
-  private static UplcAst.Const listData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("listData"), args, 1);
-    var list = getProtoList(args, 0, "listData");
-
-    // Validate that list elements are Data values
-    for (int i = 0; i < list.elements().size(); i++) {
-      if (!(list.elements().get(i) instanceof UplcAst.Const.DataValue)) {
-        throw new IllegalArgumentException("listData: element " + i + " is not a Data value");
-      }
-    }
-
-    byte[] cbor = encodeCborList(list);
-    return new UplcAst.Const.DataValue(cbor);
-  }
-
-  private static UplcAst.Const unConstrData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("unConstrData"), args, 1);
-    byte[] cbor = getData(args, 0, "unConstrData");
-    var pair = decodeCborConstr(cbor);
-    return pair;
-  }
-
-  private static UplcAst.Const unMapData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("unMapData"), args, 1);
-    byte[] cbor = getData(args, 0, "unMapData");
-    return decodeCborMap(cbor);
-  }
-
-  private static UplcAst.Const unListData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("unListData"), args, 1);
-    byte[] cbor = getData(args, 0, "unListData");
-    return decodeCborList(cbor);
-  }
-
-  private static UplcAst.Const equalsData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("equalsData"), args, 2);
-    byte[] a = getData(args, 0, "equalsData");
-    byte[] b = getData(args, 1, "equalsData");
-    // Plutus `equalsData` is STRUCTURAL (derived Eq Data), not byte equality:
-    // two Data values can be semantically equal yet differ in CBOR (definite vs
-    // indefinite lengths, bignum vs not, chunked vs not). A bean-constructed Data
-    // compared against an on-chain one byte-wise would wrongly differ — so compare
-    // the decoded trees.
-    return new UplcAst.Const.BoolValue(dataStructEquals(a, b));
-  }
-
-  /** Structural equality of two CBOR-encoded Plutus {@code Data} values. */
-  private static boolean dataStructEquals(byte[] a, byte[] b) {
-    return dataStructEquals(a, b, 0);
-  }
-
-  private static boolean dataStructEquals(byte[] a, byte[] b, int depth) {
-    if (depth > MAX_DATA_DEPTH) {
-      throw new CekMachine.CekException("equalsData: Data nesting exceeds " + MAX_DATA_DEPTH);
-    }
-    int ca = classifyData(a);
-    int cb = classifyData(b);
-    if (ca != cb) {
-      return false;
-    }
-    return switch (ca) {
-      case 4 -> decodeCborInteger(a).equals(decodeCborInteger(b)); // I
-      case 5 -> Arrays.equals(decodeCborByteString(a), decodeCborByteString(b)); // B
-      case 3 -> dataListEquals(decodeCborList(a), decodeCborList(b), depth); // List
-      case 1 -> { // Constr: tag + fields
-        var pa = decodeCborConstr(a);
-        var pb = decodeCborConstr(b);
-        yield ((UplcAst.Const.IntegerValue) pa.fst())
-                .value()
-                .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())
-            && dataListEquals(
-                (UplcAst.Const.ProtoList) pa.snd(), (UplcAst.Const.ProtoList) pb.snd(), depth);
-      }
-      case 2 -> { // Map: positional list of (Data, Data) pairs
-        var ma = decodeCborMap(a).elements();
-        var mb = decodeCborMap(b).elements();
-        if (ma.size() != mb.size()) {
-          yield false;
-        }
-        for (int i = 0; i < ma.size(); i++) {
-          var pa = (UplcAst.Const.ProtoPair) ma.get(i);
-          var pb = (UplcAst.Const.ProtoPair) mb.get(i);
-          if (!dataStructEquals(dataBytes(pa.fst()), dataBytes(pb.fst()), depth + 1)
-              || !dataStructEquals(dataBytes(pa.snd()), dataBytes(pb.snd()), depth + 1)) {
-            yield false;
-          }
-        }
-        yield true;
-      }
-      default -> Arrays.equals(a, b); // unreachable; defensive
-    };
-  }
-
-  private static boolean dataListEquals(
-      UplcAst.Const.ProtoList la, UplcAst.Const.ProtoList lb, int depth) {
-    if (la.elements().size() != lb.elements().size()) {
-      return false;
-    }
-    for (int i = 0; i < la.elements().size(); i++) {
-      if (!dataStructEquals(
-          dataBytes(la.elements().get(i)), dataBytes(lb.elements().get(i)), depth + 1)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private static byte[] dataBytes(UplcAst.Const c) {
-    return ((UplcAst.Const.DataValue) c).cbor();
-  }
-
-  private static UplcAst.Const serialiseData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("serialiseData"), args, 1);
-    byte[] cbor = getData(args, 0, "serialiseData");
-    // serialiseData yields the CANONICAL Plutus Data encoding (PlutusCore.Data.encodeData), NOT
-    // bean's stored CBOR — which may be non-canonical: constrData builds Constr field arrays with a
-    // DEFINITE length (e.g. 0x82), but Plutus encodes a non-empty Constr/List array as INDEFINITE
-    // (0x9f … 0xff), and an empty one as 0x80. Returning the stored bytes made
-    // blake2b(serialiseData d) diverge from the node, so a hash-checking validator hit `error`
-    // where the chain succeeded (e.g. mint tx 26fe5318… — a self-inflicted phase-2 divergence).
-    // Re-encode canonically here. See phase2-cost-application-drift + Cardano PlutusCore.Data.
-    // The canonical re-encoder lives in BuiltinCbor (the Data CBOR codec extracted from this file).
-    return new UplcAst.Const.ByteStringValue(BuiltinCbor.canonicalizeData(cbor));
-  }
-
-  /**
-   * Generous {@code Data} nesting backstop, mirroring {@link BuiltinCbor#MAX_DATA_DEPTH}. The
-   * phase-2 eval runs on a large stack (DeepStack), so realistic-deep Data (a ~8 000-deep redeemer)
-   * is handled like cardano-node; this cap only fails closed on a truly-pathological depth, keeping
-   * the worker stack from overflowing (U-2). Used by {@link #dataStructEquals} (equalsData).
-   */
-  private static final int MAX_DATA_DEPTH = BuiltinCbor.MAX_DATA_DEPTH;
-
-  private static UplcAst.Const chooseData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("chooseData"), args, 6);
-    byte[] cbor = getData(args, 0, "chooseData");
-
-    // Determine which branch to take based on CBOR major type
-    // args[0] = data, args[1] = constr_case, args[2] = map_case,
-    // args[3] = list_case, args[4] = int_case, args[5] = byte_case
-    int branchIdx = classifyData(cbor); // 1=constr, 2=map, 3=list, 4=integer, 5=bytestring
-    return args.get(branchIdx);
-  }
-
-  private static UplcAst.Const mkPairData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("mkPairData"), args, 2);
-    var fst = getDataValue(args, 0, "mkPairData");
-    var snd = getDataValue(args, 1, "mkPairData");
-    return new UplcAst.Const.ProtoPair(fst, snd);
-  }
-
-  // mkNilData : () -> list data   and   mkNilPairData : () -> list (pair data data)
-  // both yield an EMPTY LIST (not a Data value). The list is tagged with its
-  // element type so that a later `mkCons` unlifts its head as that type — consing
-  // a Data onto it succeeds, consing a mismatched value fails (conformance
-  // mkCons-fail; real validators build the ScriptContext list this way).
-  private static UplcAst.Const mkNilData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("mkNilData"), args, 1);
-    getUnit(args, 0, "mkNilData");
-    return new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of());
-  }
-
-  private static UplcAst.Const mkNilPairData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("mkNilPairData"), args, 1);
-    getUnit(args, 0, "mkNilPairData");
-    return new UplcAst.Const.ProtoList(UplcAst.Type.PAIR, List.of());
-  }
-
-  // ===========================================================================
   // String encoding builtins
   // ===========================================================================
 
@@ -1087,7 +840,7 @@ public final class Builtins {
     return sv.value();
   }
 
-  private static void getUnit(List<UplcAst.Const> args, int idx, String name) {
+  static void getUnit(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.UnitValue)) {
       throw new IllegalArgumentException(
@@ -1130,16 +883,6 @@ public final class Builtins {
           name + ": argument " + idx + " must be DataValue, got " + arg.getClass().getSimpleName());
     }
     return dv.cbor();
-  }
-
-  private static UplcAst.Const.DataValue getDataValue(
-      List<UplcAst.Const> args, int idx, String name) {
-    var arg = args.get(idx);
-    if (!(arg instanceof UplcAst.Const.DataValue dv)) {
-      throw new IllegalArgumentException(
-          name + ": argument " + idx + " must be DataValue, got " + arg.getClass().getSimpleName());
-    }
-    return dv;
   }
 
   // ===========================================================================
