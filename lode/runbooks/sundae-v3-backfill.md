@@ -117,6 +117,13 @@ context decoder for candidate transaction inputs. Use a source revision at or af
 where the fast exporter carries consumed order datums and previous pool states from the sparse scans
 and avoids those random reads.
 
+Do not rerun the fifth sparse Box B export from `/home/angerman/cardano-bean-cf801170f`, run id
+`20260627T120000Z`, without the pool-spend order prefilter. That run was stopped after `9m23s` before
+raw files were written: it avoided candidate-input lookups, but the stack showed datum hash reads
+while scanning every Sundae order match before checking whether the scoop tx also spent a Sundae
+pool. Use a source revision at or after `39d67a50a`, where order datum reads are narrowed to order
+spends whose tx id is present in the Sundae pool-spend set.
+
 The helper runs `cntDexExport` with:
 
 ```text

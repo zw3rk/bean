@@ -203,6 +203,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
+- [ ] Keep the fifth sparse attempt tracked as an order-datum scan blocker until rerun evidence
+  replaces it: `/home/angerman/cardano-bean-cf801170f`, run id `20260627T120000Z`, was stopped after
+  `9m23s` before writing raw files. It included the candidate-input lookup fix, but still scanned
+  every Sundae order match and fetched datum hashes before knowing whether the scoop tx also spent a
+  Sundae pool. The next source export must include `39d67a50a`, which prefilters order datum reads by
+  pool-spend tx id and keeps the candidate-input random-read fix.
+- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `39d67a50a`,
+  then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
+  populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
+  evidence before declaring Sundae deployed.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.

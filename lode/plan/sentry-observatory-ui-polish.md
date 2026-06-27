@@ -164,6 +164,14 @@ schemas.
   where the fast exporter reuses scanned order datums and previous pool states.
 - [ ] Do not mark Sundae public from the optimized rerun until the filtered artifact validates,
   ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence passes.
+- [ ] The fifth sparse Box B attempt is also superseded and must remain tracked: source export
+  `/home/angerman/cardano-bean-cf801170f`, run id `20260627T120000Z`, was stopped after `9m23s`
+  before writing raw files. It avoided candidate-input lookups, but still fetched order datums before
+  prefiltering by pool-spend tx. Rerun only from `39d67a50a` or later, where order datum reads are
+  narrowed to order spends whose tx also spent a Sundae pool.
+- [ ] Do not mark Sundae public from the pool-spend-prefiltered rerun until the filtered artifact
+  validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
+  passes.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.
