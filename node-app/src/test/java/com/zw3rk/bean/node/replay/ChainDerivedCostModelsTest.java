@@ -64,7 +64,46 @@ final class ChainDerivedCostModelsTest {
         p.costModels().forLanguage(CostModels.PLUTUS_V3).isEmpty(), "no V3 in a pre-Conway model");
   }
 
+  @Test
+  void vanRossemV1V2OverlayFlowsTheAuthoritativeVectorsByteExact() {
+    // The PV11 overlay path (forSlot, enacted PV ≥ vanRossem): the authoritative variant-D V1/V2
+    // (332) flatten + a gov-tracked V3 reach ProtocolParams byte-exact through the SAME overlay
+    // (paramsForCostModels) ChainDerivedCostModels.withVanRossemV1V2 uses. So at the vanRossem
+    // boundary the chain-derived fold serves the byte-exact PV11 V1/V2 on any network — no koios
+    // table. (The full enacted-PV gating over a real Conway tracker is exercised by the soak IT;
+    // here we pin that the authoritative vectors compose into the production params unchanged.)
+    long[] v3 = v3Marker(); // a stand-in gov-tracked V3 (its exact value is the tracker's concern)
+    ProtocolParams p =
+        ChainDerivedCostModels.paramsForCostModels(
+            new java.util.LinkedHashMap<>(
+                Map.of(
+                    CostModels.PLUTUS_V1, AuthoritativeCostModels.VAN_ROSSEM_V1.clone(),
+                    CostModels.PLUTUS_V2, AuthoritativeCostModels.VAN_ROSSEM_V2.clone(),
+                    CostModels.PLUTUS_V3, v3)));
+    assertArrayEquals(
+        AuthoritativeCostModels.VAN_ROSSEM_V1,
+        p.costModels().forLanguage(CostModels.PLUTUS_V1).orElseThrow(),
+        "PV11 V1 (variant-D flatten, 332) reaches ProtocolParams byte-exact");
+    assertArrayEquals(
+        AuthoritativeCostModels.VAN_ROSSEM_V2,
+        p.costModels().forLanguage(CostModels.PLUTUS_V2).orElseThrow(),
+        "PV11 V2 (variant-D flatten, 332) reaches ProtocolParams byte-exact");
+    assertArrayEquals(
+        v3,
+        p.costModels().forLanguage(CostModels.PLUTUS_V3).orElseThrow(),
+        "the gov-tracked V3 is preserved alongside the overlaid vanRossem V1/V2");
+  }
+
   // ── helpers ──────────────────────────────────────────────────────────────
+
+  /**
+   * A 350-length V3 sentinel (the gov tracker's concern; here just preserved across the overlay).
+   */
+  private static long[] v3Marker() {
+    long[] a = new long[350];
+    java.util.Arrays.fill(a, 7);
+    return a;
+  }
 
   private static long[] v1(long v) {
     long[] a = new long[166];

@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.localclient.ConwayDefaults;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -76,14 +77,26 @@ import java.util.TreeMap;
  *       ChainDerivedCostModelsTest} and the soak report.
  * </ol>
  *
- * <p><b>What it cannot derive from the chain alone.</b> The intra-Babbage cost-model values — the
- * Babbage-pv7 V1/V2 introduced at the Babbage HF and the pv8 "Valentine" V1/V2 — are hard-fork
- * config constants that live in the node binary, not in any genesis file or on-chain tx. So for the
- * narrow pre-stable Babbage window (between the Babbage HF and the snapshot's settled value) V1/V2
- * are approximated by the deployed (stable) values; this can only cause <em>safe-direction</em>
- * divergences (bean too strict), never <em>dangerous</em> ones, so the soak's HARD safety gate (0
- * dangerous) is unaffected. The byte-exact TARGET over that window still needs those HF constants
- * (the vendored {@link EpochCostModelTable} remains available as the optional exact source).
+ * <p><b>The vanRossem V1/V2 — now authoritative.</b> V1/V2 are not governance, so their vanRossem
+ * (PV ≥ 11) growth (166->332 / 175->332) is a hard-fork-config constant the gov fold cannot enact.
+ * It is, however, the <em>current upstream default</em> — the plutus variant-D flatten — so {@link
+ * #forSlot} overlays {@link AuthoritativeCostModels#VAN_ROSSEM_V1}/{@link
+ * AuthoritativeCostModels#VAN_ROSSEM_V2} once the enacted PV reaches vanRossem ({@link
+ * Phase2CostModelTracker#enactedProtocolMajor}), making V1/V2 byte-exact at PV11 on ANY network
+ * without a vendored table (verified by {@code AuthoritativeCostModelsTest}). V3 is byte-exact from
+ * genesis already (the gov fold applies every Conway V3 cost_models change, incl. the vanRossem
+ * V3).
+ *
+ * <p><b>What it still cannot derive from the chain alone.</b> The genuinely historical,
+ * version-pinned <em>pre-vanRossem</em> V1/V2 cost models — Babbage-pv7 V1/V2 (Vasil), the pv8
+ * "Valentine" V1/V2, and the Conway-pv9 (Chang) V1/V2 — are deployed-by-past-release constants that
+ * live in no genesis file, no on-chain tx, and no current upstream source. So for the pre-vanRossem
+ * Conway/Babbage window V1/V2 are approximated by the deployed (stable) snapshot values; this can
+ * only cause <em>safe-direction</em> divergences (bean too strict), never <em>dangerous</em> ones,
+ * so the soak's HARD safety gate (0 dangerous) is unaffected. The byte-exact TARGET over that
+ * window still needs those historical values — the slimmed {@link EpochCostModelTable} keeps
+ * exactly them (koios ground truth) as the documented irreducible residue (see {@code
+ * cost-model/README-koios.md}).
  *
  * <p><b>Not thread-safe.</b> A replay is a sequential fold; feed blocks from the one replay thread.
  */
@@ -356,7 +369,21 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
   public ProtocolParams forSlot(long slot) {
     long epoch = epochs.epochOf(slot);
     if (epoch >= conwayEpoch) {
-      return conwayTracker.forSlot(slot); // Conway+: the gov-tracked authority
+      // Conway+: the gov-tracked authority. V3 is byte-exact (the gov fold applies every Conway V3
+      // cost_models ParameterChange, incl. the vanRossem V3). V1/V2, however, are NOT governance —
+      // their vanRossem (PV ≥ 11) growth (166→332 / 175→332) is a hard-fork-config constant, so the
+      // gov tracker still serves the snapshot-stable pre-vanRossem V1/V2 past the vanRossem
+      // boundary
+      // (the documented safe-direction approximation). Now that the vanRossem V1/V2 are available
+      // AUTHORITATIVELY (AuthoritativeCostModels — the plutus variant-D flatten), overlay them once
+      // the enacted PV reaches vanRossem, making V1/V2 byte-exact there on ANY network (no vendored
+      // table). The remaining approximation is then only the pre-vanRossem historical V1/V2, which
+      // no upstream source carries.
+      ProtocolParams base = conwayTracker.forSlot(slot);
+      if (conwayTracker.enactedProtocolMajor() >= CostModelFromFlat.VAN_ROSSEM_PV) {
+        return withVanRossemV1V2(base);
+      }
+      return base;
     }
     if (cachedParams != null && cachedEpoch == epoch) {
       return cachedParams;
@@ -364,6 +391,23 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
     cachedParams = preConwayParams();
     cachedEpoch = epoch;
     return cachedParams;
+  }
+
+  /**
+   * Overlay the authoritative vanRossem (PV11) V1/V2 cost models onto {@code base} (keeping its
+   * gov-tracked V3), re-parsing back to {@link ProtocolParams}. Byte-exact at the vanRossem
+   * boundary on any network — the plutus variant-D flatten is the upstream default, identical to
+   * the deployed PV11 V1/V2 (verified by {@code AuthoritativeCostModelsTest}).
+   */
+  private ProtocolParams withVanRossemV1V2(ProtocolParams base) {
+    Map<Integer, long[]> models = new LinkedHashMap<>();
+    models.put(CostModels.PLUTUS_V1, AuthoritativeCostModels.VAN_ROSSEM_V1.clone());
+    models.put(CostModels.PLUTUS_V2, AuthoritativeCostModels.VAN_ROSSEM_V2.clone());
+    // Keep the gov-tracked V3 (already byte-exact, incl. the vanRossem V3 enacted by governance).
+    base.costModels()
+        .forLanguage(CostModels.PLUTUS_V3)
+        .ifPresent(v -> models.put(CostModels.PLUTUS_V3, v));
+    return paramsForCostModels(models);
   }
 
   /**

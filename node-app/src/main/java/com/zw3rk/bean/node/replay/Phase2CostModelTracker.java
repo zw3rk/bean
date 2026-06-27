@@ -177,6 +177,18 @@ public final class Phase2CostModelTracker implements Phase2GenesisSoak.PerEpochC
     return currentEpochParams;
   }
 
+  /**
+   * The <b>enacted</b> protocol major version at the current (folded) epoch — read from the
+   * gov-evolved served pparams ({@link GenesisStakingReplay#currentPParams()}). Used by {@link
+   * ChainDerivedCostModels} to apply the authoritative vanRossem (PV ≥ 11) V1/V2 cost models at the
+   * vanRossem boundary on a network with no vendored table. It is the enacted (not header) PV — the
+   * served pparams carry only enacted governance — exactly the version the cost-model variant must
+   * key off (the FIX-2 rationale).
+   */
+  public long enactedProtocolMajor() {
+    return PParamsCompare.decode(replay.currentPParams()).protocolMajor();
+  }
+
   /** The epoch the given absolute slot falls in (for the soak's per-block selection). */
   public long epochOf(long slot) {
     return epochs.epochOf(slot);
