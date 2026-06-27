@@ -112,10 +112,10 @@ here so we don't repeat it:
   changes that bloat the table. **Guard:** `OffHeapHashMapTest.slotTableStaysCompact` fails if the
   slot grows past 16 B, forcing a conscious justification of the table-memory (and rehash) cost.
 
-## LSM build (ADR-0025) — the structural fix
+## LSM build (ADR-0030) — the structural fix
 
 When the full mainnet index outgrew the SSD (~400–500 GB > the 438 GB disk) and the HDD was too slow
-for the hash index's random access, the [analytics LSM](../../decisions/0025-analytics-index-lsm.md)
+for the hash index's random access, the [analytics LSM](../../decisions/0030-analytics-index-lsm.md)
 became the *enabler*, not just a speedup: sequential writes → a CPU-bound build that runs on the
 5.3 TB HDD. Measured: the LSM fold raced the early eras at **~31,000 blk/s on the HDD** — vs the hash
 fold's 230–1,000 blk/s page-fault crawl on the SSD.

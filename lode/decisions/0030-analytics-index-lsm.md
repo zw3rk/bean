@@ -1,9 +1,9 @@
 ---
 type: ADR
-title: "ADR-0025 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)"
+title: "ADR-0030 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)"
 ---
 
-# ADR-0025 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
+# ADR-0030 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
 
 - **Status:** Accepted — **implemented** (#149 `SortedRun` · #150 `SortedMemtable` · #151
   merge/compaction + operators · #152 `LsmSortedStore` engine · #153 `OffHeapIndex` swap, gated by

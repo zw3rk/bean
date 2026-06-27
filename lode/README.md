@@ -77,7 +77,6 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0022-layered-utxo-storage-engine.md](decisions/0022-layered-utxo-storage-engine.md) — ADR-0022 — Layered UTxO/ledger storage engine (a minimal LSM over MemorySegment)
 - [decisions/0023-l2-versioned-ledger-handles.md](decisions/0023-l2-versioned-ledger-handles.md) — ADR-0023 — L2: versioned ledger handles (CoW over shared runs)
 - [decisions/0024-growable-off-heap-maps.md](decisions/0024-growable-off-heap-maps.md) — ADR-0024 — Growable off-heap maps (self-sizing tables + record arenas)
-- [decisions/0025-analytics-index-lsm.md](decisions/0025-analytics-index-lsm.md) — ADR-0025 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
 - [decisions/0025-sentry-dry-run-validator.md](decisions/0025-sentry-dry-run-validator.md) — ADR-0025: bean-sentry deep dry-run validator
 - [decisions/0026-observatory-streaming-transport.md](decisions/0026-observatory-streaming-transport.md) — ADR-0026: Observatory streaming transport — SSE over a Durable Object hub
 - [decisions/0027-from-genesis-phase2-soak.md](decisions/0027-from-genesis-phase2-soak.md) — ADR-0027: From-genesis phase-2 validation soak
