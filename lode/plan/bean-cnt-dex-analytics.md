@@ -899,6 +899,13 @@ evidence tasks remain below; this section is the quick audit surface.
   com.zw3rk.bean.index.dex.DexGoldenVectorsTest --tests
   com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
   com.zw3rk.bean.index.dex.DexCntEnricherTest --rerun-tasks`.
+- [x] 2026-06-28 WingRiders exporter gate regression:
+  `CntDexExportMainTest` now proves `--dex-only --dex=WINGRIDERS_V2` follows the normal
+  reserve-delta DEX export path and does not inherit the Sundae-only
+  `--experimental-sundae-v3-context-trades` requirement. This keeps the future WingRiders backfill
+  command-line path open while the production export/load/public evidence todo remains unchecked.
+  Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.CntDexExportMainTest`.
 - [x] 2026-06-28 WingRiders swap/update fixture seed:
   `bean-index/src/test/resources/dex/wingriders-v2/` now pins a live ADA/WRT WRT-to-ADA pool update
   from tx `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26`, including old pool

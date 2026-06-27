@@ -216,6 +216,24 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void wingRidersDexOnlyDoesNotRequireSundaeContextTradeFlag(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=WINGRIDERS_V2",
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("missing --immutabledb"), ex.getMessage());
+    assertFalse(
+        ex.getMessage().contains("--experimental-sundae-v3-context-trades"), ex.getMessage());
+  }
+
+  @Test
   void sundaeFastBackfillRequiresSundaeDexOnly(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(
