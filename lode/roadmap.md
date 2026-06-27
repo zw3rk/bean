@@ -411,24 +411,35 @@ verification (ADR-0013). §0–§8 above predate the M5/consensus progress and a
 treat this section as the current gap list. Each item is owned by a separate work
 stream — listed here so they are tracked, not to claim them.*
 
-### 9.1 Header-validation **enforcement** flip (CONS-1 / G1 → G3)
+> **STATUS 2026-06-27 — the enforce frontier is TESTNET-COMPLETE.** All three follow-path
+> layers are now default-on with synthesize-first accept-side gates discharged + kill-switches:
+> **header + phase-1** flipped 2026-06-23 (§9.1), **phase-2** flipped 2026-06-27 (§9.2, the HE-C6
+> flip — see `lode/reports/2026-06-27-phase2-enforce-flip-hec6.md`). The remaining enforce residue
+> is **mainnet** (HE-E5 monitor soak → HE-E6 per-layer flip), gated on off-heap UTxO landing — a
+> separate M6 work stream — and the belt-and-suspenders live multi-epoch follows (owner-gated).
 
-Praos header validation is **wired in monitor mode** — `FullNodeMain` validates each
-followed header (KES/VRF, leader VRF, nonce evolution) and **logs** divergences but
-**never rejects** (`BEAN_ENFORCE_VALIDATION=1` flips to reject). It cannot be flipped
-on yet: the **G1 nonce soak** shows header validation is clean *within* the snapshot
-epoch but **100 %-divergent past the first epoch boundary** — boundary-precise and
-all-producers, i.e. bean's *self-evolved* epoch nonce η diverges from the chain. Every
-component is independently verified (nonce decode, `applyBlock`/`tickEpoch` vs the
-reference, the candidate-freeze window, `lab = prev-hash`), but the end-to-end
-**cross-boundary η self-evolution** has not yet been confirmed to match the oracle
-across a live Preview boundary — that is the G1 gate, and it gates the G3 enforce flip.
+### 9.1 Header-validation **enforcement** flip (CONS-1 / G1 → G3) — FLIPPED 2026-06-23
 
-- **Blocked on:** a multi-epoch live soak that folds real blocks across a Preview epoch
-  boundary and matches the next epoch's oracle η (infra/owner-gated; next boundary
-  ~slot 114,912,000).
-- **Refs:** `lode/research/crypto/praos-nonce.md` (§Still deferred);
-  `lode/audit-2026-06-13-security.md` (CONS-1).
+Header **+ phase-1** enforce is now **DEFAULT-ON** (`NodeConfig`: `BEAN_ENFORCE_VALIDATION`
+defaults true; `--monitor` / `=0` is the kill-switch). `FullNodeMain`'s `HeaderMonitor` rejects a
+divergent followed header (single-peer halts; multi-peer `PeerHeaderValidator` de-peers to a valid
+chain), and the phase-1 `BlockValidator` rejects a divergent block.
+
+The G1 gate — header validation was 100 %-divergent past the first epoch boundary — was
+**root-caused + fixed** (`d2ddc509`): the follow loop re-delivers blocks (catch-up→live overlap),
+and re-folding **double-counted** VRF into the evolving/candidate nonce; a `lastFoldedSlot`
+idempotency guard fixes it (regression `Regression_nonce_duplicate_block_double_fold`). The
+accept-side is discharged offline (synthesize-first, runbook §0.1): `SyntheticEnforceSoakIT`
+(production `HeaderMonitor` in enforce mode over settled boundaries + injected duplicate
+re-delivery — 40 622 Preview headers / 12 boundaries / 1 082 dupes / 0 false-rejects) +
+`GenesisVrfReplay` (all ~296 preprod + preview boundaries, 0 VRF failures) + the live oracle-match
+runs (Preprod e293→tip incl. the PV10→PV11 hard fork; Preview boundaries; 0 header divergences).
+
+- **Residual (belt-and-suspenders, not a gate):** a live multi-epoch enforce follow on both
+  networks — the real-time-network residue per runbook §0.1; owner/infra-gated. Mainnet stays
+  gated on off-heap UTxO (HE-E5/E6).
+- **Refs:** `lode/runbooks/enforcement-flips.md` §2.1; `lode/research/crypto/praos-nonce.md`;
+  `lode/reports/2026-06-16-oracle-match-validation.md`.
 
 ### 9.2 M5 phase-2 live divergence — now an eval (ScriptContext) gap, not flat decode
 
