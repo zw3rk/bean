@@ -274,4 +274,37 @@ final class DexCntEnricherTest {
     assertTrue(swapRow.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveB()), swapRow);
     assertTrue(swapRow.contains("\"order_ref\":\"\""), swapRow);
   }
+
+  @Test
+  void wingRidersAdaToWrtPoolAndSwapRowsUseTreasuryAdjustedReserveDeltas() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtAdaToWrt();
+    DexCntEnricher enricher = new DexCntEnricher(DexRegistry.mainnet());
+
+    DexCntEnricher.BlockDexRows seedRows = enricher.enrich(c.beforeBlock());
+    assertEquals(1, seedRows.pools().size());
+    assertTrue(seedRows.swaps().isEmpty());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.afterBlock());
+    assertEquals(1, rows.pools().size());
+    assertEquals(1, rows.swaps().size());
+    PoolState pool = rows.pools().getFirst();
+    DexTrade trade = rows.swaps().getFirst();
+
+    assertEquals(Dex.WINGRIDERS_V2, pool.dex());
+    assertEquals(c.after().expectedReserveA(), pool.reserveA());
+    assertEquals(c.after().expectedReserveB(), pool.reserveB());
+    assertEquals(Dex.WINGRIDERS_V2, trade.dex());
+    assertEquals(c.scoop().expectedDeltaReserveA(), trade.amountIn());
+    assertEquals(c.scoop().expectedDeltaReserveB().negate(), trade.amountOut());
+
+    String swapRow = DexCntEnricher.swapRow("mainnet", trade);
+    assertTrue(swapRow.contains("\"dex\":\"WINGRIDERS_V2\""), swapRow);
+    assertTrue(swapRow.contains("\"asset_in\":\"lovelace\""), swapRow);
+    assertTrue(swapRow.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveA()), swapRow);
+    assertTrue(
+        swapRow.contains("\"amount_out\":" + c.scoop().expectedDeltaReserveB().negate()),
+        swapRow);
+    assertTrue(swapRow.contains("\"ada_volume\":" + c.scoop().expectedDeltaReserveA()), swapRow);
+    assertTrue(swapRow.contains("\"order_ref\":\"\""), swapRow);
+  }
 }

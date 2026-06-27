@@ -42,8 +42,10 @@ final class WingRidersV2FixtureSeedTest {
         List.of(
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties",
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties",
+            "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-9ab50.properties",
             "/dex/wingriders-v2/pools/stableswap-djed-usdm-b648.properties",
             "/dex/wingriders-v2/requests/constant-product-djed-d849.properties",
+            "/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties",
             "/dex/wingriders-v2/requests/swap-wrt-ada-d9c4.properties",
             "/dex/wingriders-v2/requests/stableswap-djed-iusd-676f.properties")) {
       Fixture fixture = load(resource);
@@ -82,9 +84,45 @@ final class WingRidersV2FixtureSeedTest {
     assertEquals(
         scoop.requestMinimumReceiveQuantity(), request.minimumReceiveQuantity().orElseThrow());
     assertTrue(
-        BigInteger.valueOf(scoop.observedPayoutCoin()).compareTo(scoop.requestMinimumReceiveQuantity())
+        BigInteger.valueOf(scoop.observedPayoutCoin().orElseThrow())
+                .compareTo(scoop.requestMinimumReceiveQuantity())
             >= 0,
         "observed ADA payout satisfies the request minimum");
+  }
+
+  @Test
+  void liveAdaWrtAdaToTokenPoolUpdatePinsOldNewPoolDeltaAndConsumedRequest() {
+    Fixture before =
+        load("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-9ab50.properties");
+    Fixture after =
+        load("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
+    Fixture request = load("/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties");
+    ScoopFixture scoop = loadScoop("/dex/wingriders-v2/scoops/ada-wrt-9ab50.properties");
+
+    assertEquals(scoop.oldPoolRef(), before.ref());
+    assertEquals(scoop.newPoolRef(), after.ref());
+    assertEquals(scoop.consumedRequestRef(), request.ref());
+    assertEquals(scoop.expectedDeltaCoin(), after.coin() - before.coin());
+    assertEquals(
+        scoop.expectedDeltaAssetB(),
+        after.assetBQuantity().orElseThrow().subtract(before.assetBQuantity().orElseThrow()));
+    assertTrue(scoop.expectedDeltaCoin() > 0, "ADA-to-WRT increases gross pool coin");
+    assertTrue(scoop.expectedDeltaAssetB().signum() < 0, "ADA-to-WRT decreases gross WRT");
+    assertTrue(scoop.expectedDeltaReserveA().signum() > 0, "ADA reserve increases");
+    assertTrue(scoop.expectedDeltaReserveB().signum() < 0, "WRT reserve decreases");
+    assertEquals(scoop.requestOfferQuantity(), request.offerQuantity().orElseThrow());
+    assertEquals(
+        scoop.requestOfferQuantity(),
+        BigInteger.valueOf(
+            request.coin() - WingRidersV2.REQUEST_OIL_ADA - WingRidersV2.REQUEST_BATCHER_FEE_ADA));
+    assertEquals(
+        scoop.requestMinimumReceiveQuantity(), request.minimumReceiveQuantity().orElseThrow());
+    assertEquals(
+        scoop.expectedDeltaAssetB().negate(), scoop.observedPayoutAssetB().orElseThrow());
+    assertTrue(
+        scoop.observedPayoutAssetB().orElseThrow().compareTo(scoop.requestMinimumReceiveQuantity())
+            >= 0,
+        "observed WRT payout satisfies the request minimum");
   }
 
   private static Fixture load(String resource) {
@@ -129,9 +167,12 @@ final class WingRidersV2FixtureSeedTest {
         required(p, "consumed_request_ref"),
         Long.parseLong(required(p, "expected_delta_coin")),
         new BigInteger(required(p, "expected_delta_asset_b")),
+        new BigInteger(required(p, "expected_delta_reserve_a")),
+        new BigInteger(required(p, "expected_delta_reserve_b")),
         new BigInteger(required(p, "request_offer_quantity")),
         new BigInteger(required(p, "request_minimum_receive_quantity")),
-        Long.parseLong(required(p, "observed_payout_coin")));
+        optionalLong(p, "observed_payout_coin"),
+        optionalBigInt(p, "observed_payout_asset_b"));
   }
 
   private static byte[] hex(Properties p, String key) {
@@ -149,6 +190,11 @@ final class WingRidersV2FixtureSeedTest {
   private static Optional<BigInteger> optionalBigInt(Properties p, String key) {
     String value = p.getProperty(key, "").trim();
     return value.isEmpty() ? Optional.empty() : Optional.of(new BigInteger(value));
+  }
+
+  private static Optional<Long> optionalLong(Properties p, String key) {
+    String value = p.getProperty(key, "").trim();
+    return value.isEmpty() ? Optional.empty() : Optional.of(Long.parseLong(value));
   }
 
   private record Fixture(
@@ -170,7 +216,10 @@ final class WingRidersV2FixtureSeedTest {
       String consumedRequestRef,
       long expectedDeltaCoin,
       BigInteger expectedDeltaAssetB,
+      BigInteger expectedDeltaReserveA,
+      BigInteger expectedDeltaReserveB,
       BigInteger requestOfferQuantity,
       BigInteger requestMinimumReceiveQuantity,
-      long observedPayoutCoin) {}
+      Optional<Long> observedPayoutCoin,
+      Optional<BigInteger> observedPayoutAssetB) {}
 }

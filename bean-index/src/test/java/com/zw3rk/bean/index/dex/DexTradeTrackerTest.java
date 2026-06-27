@@ -265,4 +265,27 @@ final class DexTradeTrackerTest {
     assertTrue(trade.orderDetail().isEmpty(), "reserve-delta WingRiders trades are aggregate rows");
     assertEquals(1, tracker.volume(key).orElseThrow().tradeCount());
   }
+
+  @Test
+  void wingRidersAdaToWrtReserveDeltaTradeUsesTreasuryAdjustedReserves() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtAdaToWrt();
+    DexTradeTracker tracker =
+        new DexTradeTracker(DexRegistry.mainnet(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    tracker.apply(c.beforeBlock());
+    assertTrue(tracker.pairs().isEmpty(), "first WingRiders pool sighting is not a trade");
+    tracker.apply(c.afterBlock());
+
+    String key = tracker.pairs().iterator().next();
+    DexTrade trade = tracker.recentTrades(key).getFirst();
+    assertEquals(Dex.WINGRIDERS_V2, trade.dex());
+    assertEquals(c.after().poolId(), trade.poolId());
+    assertTrue(trade.assetIn().isEmpty(), "ADA-to-WRT trade inputs ADA");
+    assertEquals(c.scoop().expectedDeltaReserveA(), trade.amountIn());
+    assertEquals(Optional.of(c.after().assetB()), trade.assetOut());
+    assertEquals(c.scoop().expectedDeltaReserveB().negate(), trade.amountOut());
+    assertEquals(c.scoop().expectedDeltaReserveA(), trade.adaVolume().orElseThrow());
+    assertTrue(trade.orderDetail().isEmpty(), "reserve-delta WingRiders trades are aggregate rows");
+    assertEquals(1, tracker.volume(key).orElseThrow().tradeCount());
+  }
 }

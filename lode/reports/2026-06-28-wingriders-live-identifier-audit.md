@@ -184,6 +184,28 @@ lovelace. These values are pinned in
 `WingRidersV2FixtureSeedTest`, `WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and
 `DexCntEnricherTest`.
 
+The opposite ADA-to-WRT direction was later captured from tx
+`9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181` in block `13596418`
+(`bfa2bdc1d25fd1a57e67eae8201bee251f9333660025eddcbf1a03e5c772ce9f`), slot `190838711`, tx
+index `4`.
+
+| item | ref | lovelace | WRT quantity | datum hash |
+| --- | --- | ---: | ---: | --- |
+| Old pool input | `5c91c486fd4741d4206b9d7c267ac2865d3defb1354d1889649036a4c2c8bb5b#0` | 42,537,248,350 | 1,990,167,306,006 | `146a487fdea84acd1fca103e4cd6fec61e76c2dfe0bd9bea7ad8c920fed5d036` |
+| New pool output | `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181#0` | 43,096,673,574 | 1,964,421,297,774 | `d61ceac0a96bc902ae564edf0453ba78eaab06515ed75883004c173a963424fb` |
+| Consumed request | `5b3f2eddab7f8fb01ec7973ed5a9b2da3b74d7ee4f22b287db3c26470d81048c#0` | 563,425,224 | ADA offered | `4e91b36dc85016e6c153adc9f8abf5a17cb8768dd126cd80f5a0d146ac568f55` |
+| Payout output | `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181#1` | 2,000,000 | 25,746,008,232 | none |
+
+The request datum is an ADA/WRT `A_TO_B` swap with minimum receive `24,458,707,820` WRT. Its request
+coin is `563,425,224` lovelace, so subtracting WingRiders oil plus batcher fee (`4,000,000`
+lovelace) gives a gross ADA offer of `559,425,224` lovelace. The gross pool delta is `+559,425,224`
+lovelace and `-25,746,008,232` WRT. The compact pool datums carry old `treasuryA=1,439,143`, old
+`treasuryB=90,504,415`, new `treasuryA=1,718,855`, and new `treasuryB=90,504,415`, so the
+treasury-adjusted reserve delta is `+559,145,512` lovelace and `-25,746,008,232` WRT. These values
+are pinned in `bean-index/src/test/resources/dex/wingriders-v2/scoops/ada-wrt-9ab50.properties` and
+verified by `WingRidersV2FixtureSeedTest`, `WingRidersV2OrderDecoderTest`,
+`WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest`.
+
 ## Decision
 
 WingRiders V2 deployed identifiers are now source-pinned and live-confirmed enough to seed decoder
@@ -199,8 +221,8 @@ fixtures:
 
 Remaining work:
 
-- capture more old/new pool pairs, including the opposite swap direction;
-- capture add-liquidity, withdraw-liquidity, treasury/reward, and other non-swap spends;
+- capture more old/new pool pairs for add-liquidity, withdraw-liquidity, treasury/reward, and other
+  non-swap spends;
 - add wrong-policy, malformed/no-inline-datum, extra-value, unsupported-stableswap, and treasury
   subtraction negative fixtures;
 - obtain an external adapter/app/API comparison row for reserves, price, and trade reconstruction.

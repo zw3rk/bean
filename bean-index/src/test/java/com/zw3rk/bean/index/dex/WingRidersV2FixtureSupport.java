@@ -46,6 +46,15 @@ final class WingRidersV2FixtureSupport {
     return new Case(before, after, scoop);
   }
 
+  static Case adaWrtAdaToWrt() {
+    PoolFixture before =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-9ab50.properties");
+    PoolFixture after =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
+    ScoopFixture scoop = loadScoop("/dex/wingriders-v2/scoops/ada-wrt-9ab50.properties");
+    return new Case(before, after, scoop);
+  }
+
   private static PoolFixture loadPool(String resource) {
     Properties p = loadProperties(resource);
     Optional<AssetId> assetB = assetRef(p, "asset_b");

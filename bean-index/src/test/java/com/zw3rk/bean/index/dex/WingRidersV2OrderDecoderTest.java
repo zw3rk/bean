@@ -43,6 +43,8 @@ final class WingRidersV2OrderDecoderTest {
   private static final WingRidersV2 DEF = new WingRidersV2();
   private static final RequestFixture WRT_TO_ADA =
       loadRequest("/dex/wingriders-v2/requests/swap-wrt-ada-d9c4.properties");
+  private static final RequestFixture ADA_TO_WRT =
+      loadRequest("/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties");
 
   @Test
   void decodesRealWrtToAdaSwapRequestIntent() {
@@ -52,10 +54,26 @@ final class WingRidersV2OrderDecoderTest {
 
     assertEquals("swap_exact_in", intent.kind());
     assertTrue(intent.poolId().isEmpty(), "WingRiders request datum does not carry a pool id");
-    assertEquals(WRT_TO_ADA.offerAsset(), intent.offer().asset().orElseThrow());
+    assertEquals(WRT_TO_ADA.offerAsset().orElseThrow(), intent.offer().asset().orElseThrow());
     assertEquals(WRT_TO_ADA.offerQuantity(), intent.offer().amount());
     assertTrue(intent.minimumReceive().isAda());
     assertEquals(WRT_TO_ADA.minimumReceiveQuantity(), intent.minimumReceive().amount());
+  }
+
+  @Test
+  void decodesRealAdaToWrtSwapRequestIntent() {
+    DexOrderIntent intent =
+        DEF.decodeOrderIntent(ADA_TO_WRT.value(), ADA_TO_WRT.coin(), ADA_TO_WRT.inlineDatum())
+            .orElseThrow();
+
+    assertEquals("swap_exact_in", intent.kind());
+    assertTrue(intent.poolId().isEmpty(), "WingRiders request datum does not carry a pool id");
+    assertTrue(intent.offer().isAda());
+    assertEquals(ADA_TO_WRT.offerQuantity(), intent.offer().amount());
+    assertEquals(
+        ADA_TO_WRT.minimumReceiveAsset().orElseThrow(),
+        intent.minimumReceive().asset().orElseThrow());
+    assertEquals(ADA_TO_WRT.minimumReceiveQuantity(), intent.minimumReceive().amount());
   }
 
   @Test
@@ -81,10 +99,35 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   @Test
+  void pendingOrderDetectorDecodesRealAdaToWrtIntent() {
+    Transaction tx =
+        Fixtures.tx(
+            0x63,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    ADA_TO_WRT.coin(),
+                    ADA_TO_WRT.value(),
+                    new Transaction.Output.OutputDatum(null, ADA_TO_WRT.inlineDatum()))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-ada");
+
+    assertEquals(1, orders.size());
+    DexOrderIntent intent = orders.get(0).intent().orElseThrow();
+    assertArrayEquals(ADA_TO_WRT.inlineDatum(), orders.get(0).datum().orElseThrow());
+    assertTrue(intent.offer().isAda());
+    assertEquals(ADA_TO_WRT.offerQuantity(), intent.offer().amount());
+    assertEquals(
+        ADA_TO_WRT.minimumReceiveAsset().orElseThrow(),
+        intent.minimumReceive().asset().orElseThrow());
+  }
+
+  @Test
   void syntheticAdaToWrtRequestSubtractsOilAndBatcherFeeFromCoinOffer() {
     BigInteger adaOffer = BigInteger.valueOf(12_345_678L);
     byte[] datum =
-        requestDatum(Optional.empty(), Optional.of(WRT_TO_ADA.offerAsset()), 0, BigInteger.ONE);
+        requestDatum(Optional.empty(), WRT_TO_ADA.offerAsset(), 0, BigInteger.ONE);
     DexOrderIntent intent =
         DEF.decodeOrderIntent(
                 MultiAsset.EMPTY,
@@ -97,7 +140,23 @@ final class WingRidersV2OrderDecoderTest {
 
     assertTrue(intent.offer().isAda());
     assertEquals(adaOffer, intent.offer().amount());
-    assertEquals(WRT_TO_ADA.offerAsset(), intent.minimumReceive().asset().orElseThrow());
+    assertEquals(WRT_TO_ADA.offerAsset().orElseThrow(), intent.minimumReceive().asset().orElseThrow());
+  }
+
+  @Test
+  void adaOfferWithNativeAssetsOrInsufficientCoinFailsClosed() {
+    assertTrue(
+        DEF.decodeOrderIntent(
+                WRT_TO_ADA.value(), ADA_TO_WRT.coin(), ADA_TO_WRT.inlineDatum())
+            .isEmpty(),
+        "ADA-offer requests must not carry positive native assets");
+    assertTrue(
+        DEF.decodeOrderIntent(
+                MultiAsset.EMPTY,
+                WingRidersV2.REQUEST_OIL_ADA + WingRidersV2.REQUEST_BATCHER_FEE_ADA,
+                ADA_TO_WRT.inlineDatum())
+            .isEmpty(),
+        "ADA-offer requests need positive coin after WingRiders oil and batcher fee");
   }
 
   @Test
@@ -107,14 +166,14 @@ final class WingRidersV2OrderDecoderTest {
         DEF.decodeOrderIntent(
                 WRT_TO_ADA.value(),
                 WRT_TO_ADA.coin(),
-                requestDatum(Optional.empty(), Optional.of(WRT_TO_ADA.offerAsset()), 1, BigInteger.ONE))
+                requestDatum(Optional.empty(), WRT_TO_ADA.offerAsset(), 1, BigInteger.ONE))
             .isEmpty(),
         "add-liquidity is not a swap intent");
     assertTrue(
         DEF.decodeOrderIntent(
                 WRT_TO_ADA.value(),
                 WRT_TO_ADA.coin(),
-                requestDatum(Optional.empty(), Optional.of(WRT_TO_ADA.offerAsset()), 2, BigInteger.ONE))
+                requestDatum(Optional.empty(), WRT_TO_ADA.offerAsset(), 2, BigInteger.ONE))
             .isEmpty(),
         "withdraw-liquidity is not a swap intent");
 
@@ -138,7 +197,7 @@ final class WingRidersV2OrderDecoderTest {
     return new RequestFixture(
         longValue(p, "coin"),
         hex(p, "inline_datum"),
-        assetRef(p, "offer").orElseThrow(),
+        assetRef(p, "offer"),
         bigInt(p, "offer_quantity"),
         assetRef(p, "minimum_receive"),
         bigInt(p, "minimum_receive_quantity"));
@@ -252,12 +311,14 @@ final class WingRidersV2OrderDecoderTest {
   private record RequestFixture(
       long coin,
       byte[] inlineDatum,
-      AssetId offerAsset,
+      Optional<AssetId> offerAsset,
       BigInteger offerQuantity,
       Optional<AssetId> minimumReceiveAsset,
       BigInteger minimumReceiveQuantity) {
     MultiAsset value() {
-      return new MultiAsset(Map.of(offerAsset, offerQuantity));
+      return offerAsset
+          .map(asset -> new MultiAsset(Map.of(asset, offerQuantity)))
+          .orElse(MultiAsset.EMPTY);
     }
   }
 }

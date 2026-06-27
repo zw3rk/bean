@@ -836,10 +836,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
 - [x] Capture initial WingRiders fixture seeds: live constant-product and stableswap pool/request datum
   bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
-- [ ] Capture remaining WingRiders golden vectors: opposite swap direction, add-liquidity,
-  withdraw-liquidity, treasury/reward extraction, other non-swap pool spends, pending request/order
-  variants, negative fixtures, and an external adapter/app/API comparison row.
-- [ ] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
+- [ ] Capture remaining WingRiders golden vectors: add-liquidity, withdraw-liquidity,
+  treasury/reward extraction, other non-swap pool spends, pending request/order variants, negative
+  fixtures, and an external adapter/app/API comparison row.
+- [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
 - [x] Implement, test, and register the initial WingRiders V2 constant-product decoder locally:
@@ -916,6 +916,27 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 WingRiders ADA-to-WRT opposite-direction fixture:
+  `bean-index/src/test/resources/dex/wingriders-v2/` now pins tx
+  `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181`, old pool
+  `5c91c486fd4741d4206b9d7c267ac2865d3defb1354d1889649036a4c2c8bb5b#0`, reused new pool
+  `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181#0`, and consumed ADA-only
+  request `5b3f2eddab7f8fb01ec7973ed5a9b2da3b74d7ee4f22b287db3c26470d81048c#0`. The fixture records
+  gross delta `+559425224` lovelace / `-25746008232` WRT and treasury-adjusted reserve delta
+  `+559145512` lovelace / `-25746008232` WRT. `WingRidersV2OrderDecoderTest` decodes the real
+  ADA-offer intent and fail-closed polluted/insufficient ADA requests; `WingRidersV2PoolDecoderTest`,
+  `WingRidersV2FixtureSeedTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest` pin the
+  opposite-direction reserve-delta and export-row behavior. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2FixtureSeedTest --rerun-tasks` and
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --rerun-tasks`. Broader cross-check:
+  `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*' --tests
+  com.zw3rk.bean.index.CntDexExportMainTest`, `nix develop -c make docs-check`, and
+  `git diff --check`.
 - [x] 2026-06-28 WingRiders V2 constant-product decoder:
   `WingRidersV2` is now registered in the mainnet `DexRegistry` for constant-product pools only.
   The decoder requires the `026a18...3a570.4c` validity token plus one LP token, parses compact

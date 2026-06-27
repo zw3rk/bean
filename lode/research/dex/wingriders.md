@@ -98,14 +98,15 @@ Captured fixture seeds:
   stableswap request samples are recorded in the
   [WingRiders live identifier audit](../../reports/2026-06-28-wingriders-live-identifier-audit.md#datum-bytes)
   and pinned as durable resources under `bean-index/src/test/resources/dex/wingriders-v2/`.
-- One constant-product ADA/WRT old/new pool pair and consumed WRT-to-ADA request are pinned under
-  `bean-index/src/test/resources/dex/wingriders-v2/` from tx
-  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26`.
+- Two constant-product ADA/WRT old/new pool pairs are pinned under
+  `bean-index/src/test/resources/dex/wingriders-v2/`: tx
+  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26` covers WRT-to-ADA, and tx
+  `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181` covers ADA-to-WRT.
 
 Still to capture before production backfill/public coverage:
 
-- More old/new pool pairs and request spends for the opposite swap direction, add-liquidity,
-  withdraw-liquidity, and treasury paths.
+- More old/new pool pairs and request spends for add-liquidity, withdraw-liquidity, and treasury
+  paths.
 - Non-swap pool spends and pending request/order variants.
 - Negative fixtures for wrong policy, malformed/no inline datum, extra value assets, unsupported
   stableswap, and reserve/treasury accounting failures.

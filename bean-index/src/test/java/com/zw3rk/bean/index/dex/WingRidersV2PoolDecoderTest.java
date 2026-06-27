@@ -37,6 +37,12 @@ final class WingRidersV2PoolDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final WingRidersV2 DEF = new WingRidersV2();
+  private static final PoolFixture BEFORE_ADA_TO_WRT =
+      loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-9ab50.properties");
+  private static final PoolFixture AFTER_ADA_TO_WRT =
+      loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
+  private static final ScoopFixture ADA_TO_WRT_SCOOP =
+      loadScoop("/dex/wingriders-v2/scoops/ada-wrt-9ab50.properties");
   private static final PoolFixture BEFORE =
       loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
   private static final PoolFixture AFTER =
@@ -67,6 +73,24 @@ final class WingRidersV2PoolDecoderTest {
     assertEquals(before.poolId(), after.poolId());
     assertEquals(SCOOP.expectedDeltaReserveA(), after.reserveA().subtract(before.reserveA()));
     assertEquals(SCOOP.expectedDeltaReserveB(), after.reserveB().subtract(before.reserveB()));
+  }
+
+  @Test
+  void liveAdaToWrtBeforeAfterPoolFixturesDecodeReserveDelta() {
+    PoolState before = decode(BEFORE_ADA_TO_WRT);
+    PoolState after = decode(AFTER_ADA_TO_WRT);
+
+    assertEquals(before.poolId(), after.poolId());
+    assertTrue(
+        ADA_TO_WRT_SCOOP.expectedDeltaReserveA().signum() > 0,
+        "ADA-to-WRT increases the ADA reserve");
+    assertTrue(
+        ADA_TO_WRT_SCOOP.expectedDeltaReserveB().signum() < 0,
+        "ADA-to-WRT decreases the WRT reserve");
+    assertEquals(
+        ADA_TO_WRT_SCOOP.expectedDeltaReserveA(), after.reserveA().subtract(before.reserveA()));
+    assertEquals(
+        ADA_TO_WRT_SCOOP.expectedDeltaReserveB(), after.reserveB().subtract(before.reserveB()));
   }
 
   @Test
