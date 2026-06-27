@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -56,6 +57,10 @@ import java.util.function.Supplier;
 public final class ConsumerRegistry {
 
   private final ConcurrentHashMap<String, Consumer> consumers = new ConcurrentHashMap<>();
+  // Monotonic count of blocks served to ALL consumers ever (never decremented when one
+  // disconnects), so a "served this window" delta between two snapshots is always non-negative even
+  // across churn. The periodic summary uses it.
+  private final AtomicLong totalBlocksServed = new AtomicLong();
   private final Supplier<Instant> clock;
 
   /** Production: wall-clock timestamps. */
@@ -105,8 +110,20 @@ public final class ConsumerRegistry {
         id,
         (k, c) -> {
           c.recordServed(slot, count);
+          // Bump the monotonic total inside the remap (runs only when present), so it stays in step
+          // with the per-consumer count and a concurrent unregister can never double-count.
+          totalBlocksServed.addAndGet(count);
           return c;
         });
+  }
+
+  /**
+   * Total blocks served to all consumers since this registry was created — monotonic across
+   * connect/disconnect churn, so the periodic summary derives a non-negative "served this window"
+   * by differencing successive reads.
+   */
+  public long totalBlocksServed() {
+    return totalBlocksServed.get();
   }
 
   /** How many consumers are parked at our tip right now (the forge-time readiness figure). */

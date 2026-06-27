@@ -449,6 +449,15 @@ public final class FullNodeMain {
     // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
     // LoggingChainReader → it writes forge-diffusion.csv. A single shared instance.
     DiffusionTracker diffusion = new DiffusionTracker();
+    // Consumer observability (#48): one shared registry tracks every peer consuming our chain — on
+    // the inbound relay AND on the outbound duplex connections — keyed by the connection/session id
+    // (never the source IP: the reverse-SSH tunnel makes every inbound peer 127.0.0.1). It answers
+    // how many consumers there are to pull a forged block and how many were parked-at-tip the
+    // instant we forged (the forge-readiness figure DiffusionTracker writes to forge-diffusion.csv).
+    ConsumerRegistry consumers = new ConsumerRegistry();
+    // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
+    // RequestNext interval=… — observability only, throttled, no behaviour change.
+    ConsumerSummaryLogger.start(consumers, running::get);
     try (NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
@@ -461,7 +470,9 @@ public final class FullNodeMain {
                     target.magic(),
                     reader,
                     mempool != null ? new MempoolTxConsumer(mempool) : null,
-                    (base, peer) -> new LoggingChainReader(base, peer, diffusion))
+                    (base, peer) -> new LoggingChainReader(base, peer, diffusion, consumers),
+                    consumers::register,
+                    consumers::unregister)
                 : null) {
       localClient.start();
       if (relay != null) {
@@ -1260,7 +1271,8 @@ public final class FullNodeMain {
             running::get,
             dynamicPeers, // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
             followerRef, // #76: holder the sticky wrapper reads servedAtMillis through
-            diffusion);
+            diffusion,
+            consumers); // #48: track each peer consuming our chain (keyed by connection id)
       } else {
         NodeFollower.follow(
             target.host(),
@@ -1303,7 +1315,8 @@ public final class FullNodeMain {
       java.util.function.BooleanSupplier running,
       java.util.function.Supplier<List<String>> dynamicPeers,
       java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef,
-      DiffusionObserver diffusion) {
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -1350,7 +1363,7 @@ public final class FullNodeMain {
             // diffuse)
             // and pushes/pulls the shared mempool over the same mux (N2nDuplex via the factory).
             MultiPeerFollower.tcpFactory(
-                target.magic(), new ChainDbChainReader(chainDb), mempool, diffusion),
+                target.magic(), new ChainDbChainReader(chainDb), mempool, diffusion, consumers),
             snapshotPoint,
             5_000);
     // #76: publish the follower so the sticky wrapper (built before the follower existed) can read

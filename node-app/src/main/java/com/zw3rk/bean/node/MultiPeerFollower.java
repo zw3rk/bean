@@ -120,9 +120,26 @@ public final class MultiPeerFollower {
       com.zw3rk.bean.network.protocols.ChainReader reader,
       com.zw3rk.bean.ledger.conway.Mempool mempool,
       DiffusionObserver diffusion) {
+    return tcpFactory(networkMagic, reader, mempool, diffusion, null);
+  }
+
+  /**
+   * As above, plus the {@link ConsumerRegistry} (nullable): every outbound connection that serves
+   * our chain (the duplex responder half) is also tracked as a chain <em>consumer</em> keyed by the
+   * connection id — registered once the handshake succeeds and unregistered when the session closes
+   * (consumer observability, #48). The reader is wrapped so its RequestNext cadence / park-at-tip /
+   * blocks served flow into the registry. Null registry ⇒ no consumer tracking (the prior
+   * behaviour).
+   */
+  public static PeerSessionFactory tcpFactory(
+      long networkMagic,
+      com.zw3rk.bean.network.protocols.ChainReader reader,
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers) {
     // One shared per-peer KeepAlive RTT tracker across every connection this factory makes, keyed by
-    // peer address. These connections are OUTBOUND (we dial), though a dial may traverse the
-    // operator's reverse SSH forward to reach a tunnelled relay (#49).
+    // peer address. These connections are OUTBOUND (we dial directly); they do NOT traverse the
+    // operator's inbound reverse SSH forward (#49).
     RttTracker rttTracker = new RttTracker();
     return address -> {
       int colon = address.lastIndexOf(':');
@@ -156,13 +173,19 @@ public final class MultiPeerFollower {
       }
       // Diffusion: serve our chain + push/pull the mempool over this same connection (Stage 1).
       // Wrap the reader per-connection so this peer pulling our blocks is logged (diffusion
-      // signal).
+      // signal). #48: also track it as a chain consumer keyed by the connection id (the peer label),
+      // registered now the handshake is up and unregistered in close() below.
+      String peerId = "outbound:" + address;
       if (reader != null) {
-        com.zw3rk.bean.node.relay.N2nDuplex.start(
-            mux,
-            new com.zw3rk.bean.node.relay.LoggingChainReader(
-                reader, "outbound:" + address, diffusion),
-            mempool);
+        if (consumers != null) {
+          consumers.register(peerId);
+        }
+        com.zw3rk.bean.node.relay.LoggingChainReader served =
+            consumers != null
+                ? new com.zw3rk.bean.node.relay.LoggingChainReader(
+                    reader, peerId, diffusion, consumers)
+                : new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
+        com.zw3rk.bean.node.relay.N2nDuplex.start(mux, served, mempool);
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
@@ -211,6 +234,11 @@ public final class MultiPeerFollower {
 
         @Override
         public void close() {
+          // #48: drop this consumer before closing the mux (paired with the register above). Only
+          // when a registry is wired and this connection served our chain.
+          if (consumers != null && reader != null) {
+            consumers.unregister(peerId);
+          }
           mux.close();
         }
       };
