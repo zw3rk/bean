@@ -100,7 +100,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * The inner Shelley query is {@code [2, 6, addrs]} GetUTxOByAddress / {@code [2, 15, txins]}
    * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1,
    * 16]} GetStakePools / {@code [2, 22, creds]} GetStakeDelegDeposits / {@code [2, 17, poolIds]}
-   * GetStakePoolParams / {@code [1, 37]} GetStakeDistribution2 / {@code [2, 9, inner]} GetCBOR
+   * GetStakePoolParams / {@code [1, 37]} GetStakeDistribution2 / {@code [2, 28, creds]}
+   * GetFilteredVoteDelegatees / {@code [2, 31, gids]} GetProposals / {@code [2, 9, inner]} GetCBOR
    * (wrapping {@code GetPoolState} 19 / {@code GetStakeSnapshots} 20) / {@code [1, 3]}
    * GetCurrentPParams. Results carry the current-era success envelope {@code [1, result]}
    * (encodeEitherMismatch Right with the HardFork enabled). Conway era (index 6) only — non-Conway
@@ -136,9 +137,23 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           case 22 -> stakeDelegDepositsOrEmpty(state.stakeDelegDepositsCbor(arg));
           // GetStakePoolParams — `query pool-params`. Result is map<poolId, StakePoolParams>.
           case 17 -> poolParamsOrEmpty(state.poolParamsCbor(arg));
-          // GetStakeDistribution2 — `query stake-distribution` (modern; tag 5 deprecated). Result is
+          // GetStakeDistribution2 — `query stake-distribution` (modern; tag 5 deprecated). Result
+          // is
           // PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake].
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor());
+          // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
+          // The
+          // result is map<credential, DRep> (the vote delegatee per stake cred); empty means none
+          // of
+          // the queried creds delegate their vote (the common case). bean's query source does not
+          // track per-cred vote delegation, so it answers empty (see NodeQueryState).
+          case 28 -> voteDelegateesOrEmpty(state.voteDelegateesCbor(arg));
+          // GetProposals — the 4th query `query stake-address-info` fires (Conway), to size the
+          // gov-
+          // action-deposit column. The result is seq<GovActionState>; bean does not expose the full
+          // GovActionState, so it answers the empty sequence — a shape-correct reply the cli
+          // accepts.
+          case 31 -> proposalsOrEmpty(state.proposalsCbor(arg));
           // GetCBOR — `query pool-state` (19) / `query stake-snapshot` (20) are wrapped in GetCBOR;
           // the inner query is the arg, and the result is a CBOR bytestring (mkSerialised).
           case 9 -> getCbor(arg);
@@ -203,6 +218,26 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return distr != null
         ? distr
         : new CborWriter().writeArrayHeader(2).writeMapHeader(0).writeUInt(0).toByteArray();
+  }
+
+  /**
+   * {@code GetFilteredVoteDelegatees} result = {@code map<credential, DRep>}. A node not tracking
+   * per-credential vote delegation (bean's query source) answers the <b>empty map</b> {@code {}} —
+   * "none of the queried credentials delegate their vote", correct for the common case and
+   * sufficient for {@code query stake-address-info} to complete.
+   */
+  private static byte[] voteDelegateesOrEmpty(byte[] delegatees) {
+    return delegatees != null ? delegatees : new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  /**
+   * {@code GetProposals} result = {@code seq<GovActionState>}. bean does not expose the full
+   * GovActionState, so it answers the <b>empty sequence</b> {@code []} — a spec-valid,
+   * shape-correct reply (an empty Seq is a definite-length zero array) that {@code query
+   * stake-address-info} accepts for an address with no proposals.
+   */
+  private static byte[] proposalsOrEmpty(byte[] proposals) {
+    return proposals != null ? proposals : new CborWriter().writeArrayHeader(0).toByteArray();
   }
 
   /**

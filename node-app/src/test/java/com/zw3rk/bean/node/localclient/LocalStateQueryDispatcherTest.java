@@ -355,4 +355,57 @@ final class LocalStateQueryDispatcherTest {
     LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
     assertArrayEquals(hex("81 82 a0 1903e8"), d.answer(hex("82 00 82 00 82 06 81 18 25")));
   }
+
+  // ----- I5: GetFilteredVoteDelegatees (tag 28) + GetProposals (tag 31) -----
+
+  @Test
+  void voteDelegateesEmptyForUnsyncedNode() {
+    // era 6 → GetFilteredVoteDelegatees [2, 28, creds(empty)]; tag 28 = 0x18 0x1c. Unsynced (and
+    // bean's query source, which does not track per-cred vote delegation) → empty map, wrapped → 81
+    // a0. This is the 3rd of the 4 queries `query stake-address-info` fires.
+    assertArrayEquals(hex("81 a0"), preview.answer(hex("82 00 82 00 82 06 82 18 1c 80")));
+  }
+
+  @Test
+  void voteDelegateesReturnsTheStateMap() {
+    // A query-state that reports a vote-delegatees map; the dispatcher wraps it in the era
+    // envelope.
+    byte[] mapCbor = hex("a1 82 00 581c" + "aa".repeat(28) + "81 02"); // {keyCred(aa): abstain}
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] voteDelegateesCbor(byte[] arg) {
+            return mapCbor;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    assertArrayEquals(
+        hex("81 a1 82 00 581c" + "aa".repeat(28) + "81 02"),
+        d.answer(hex("82 00 82 00 82 06 82 18 1c 80")));
+  }
+
+  @Test
+  void proposalsEmptyForUnsyncedNode() {
+    // era 6 → GetProposals [2, 31, gids(empty)]; tag 31 = 0x18 0x1f. bean does not expose the full
+    // GovActionState, so the result is the empty Seq [] (a definite-length zero array), wrapped →
+    // 81
+    // 80. This is the 4th query `query stake-address-info` fires; the empty reply lets it complete.
+    assertArrayEquals(hex("81 80"), preview.answer(hex("82 00 82 00 82 06 82 18 1f 80")));
+  }
+
+  @Test
+  void proposalsReturnsTheStateSeq() {
+    // A query-state that reports a non-empty proposals Seq (opaque); the dispatcher just envelopes
+    // it.
+    byte[] seqCbor = hex("81 00"); // [0] — opaque one-element seq
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] proposalsCbor(byte[] arg) {
+            return seqCbor;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    assertArrayEquals(hex("81 81 00"), d.answer(hex("82 00 82 00 82 06 82 18 1f 80")));
+  }
 }

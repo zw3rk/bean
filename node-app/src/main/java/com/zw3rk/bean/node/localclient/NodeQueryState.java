@@ -133,4 +133,42 @@ public interface NodeQueryState {
   default byte[] stakeDistributionCbor() {
     return null;
   }
+
+  /**
+   * The {@code GetFilteredVoteDelegatees} result ({@code map<credential, DRep>} CBOR) — the DRep
+   * each queried stake credential delegates its voting power to, or {@code null} to answer an
+   * <em>empty</em> map. {@code stakeCredSetCbor} is the query argument (a set of credentials)
+   * verbatim.
+   *
+   * <p><b>bean's live ledger query source ({@code LedgerState}) does not track per-credential vote
+   * delegation</b> — the Conway vote-delegation certs (tags 9–12) are folded for the DRep stake
+   * <em>distribution</em> ({@code GovernanceTracker}'s {@code VoteDelegationState}) but that map is
+   * not on the query path, and {@code LedgerState} carries no staker→DRep map. So this answers the
+   * empty map, which is correct for the common case (most stake credentials have no DRep
+   * delegation) and lets {@code cardano-cli query stake-address-info} complete; it is
+   * <em>incomplete</em> for a credential that has in fact delegated its vote (flagged for the I6
+   * live cross-check). A node that wires the staker→DRep map into the query source can override.
+   */
+  default byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
+    return null;
+  }
+
+  /**
+   * The {@code GetProposals} result ({@code seq<GovActionState>} CBOR) — the live governance
+   * proposals (for the gov-action-deposit column), or {@code null} to answer an <em>empty</em>
+   * sequence. {@code govActionIdSetCbor} is the query argument (a set of gov-action ids; {@code
+   * cardano-cli} sends the empty set = "all") verbatim.
+   *
+   * <p><b>bean does not expose the full {@code GovActionState} structure on the query path.</b> Its
+   * {@code LedgerState} tracks proposal <em>deposits</em> (id → deposit + return account + expiry,
+   * for the boundary deposit refund) but not the heavy Conway {@code GovActionState} (procedure +
+   * votes + ratification metadata) the wire reply needs. Re-deriving it would be new ledger
+   * state-tracking, out of scope here, so this answers the empty sequence — a spec-valid,
+   * shape-correct reply that lets {@code cardano-cli query stake-address-info} complete (the cli
+   * tolerates an empty proposal set for an address with no proposals); a non-empty answer is left
+   * for I6. A node that exposes the gov state can override.
+   */
+  default byte[] proposalsCbor(byte[] govActionIdSetCbor) {
+    return null;
+  }
 }

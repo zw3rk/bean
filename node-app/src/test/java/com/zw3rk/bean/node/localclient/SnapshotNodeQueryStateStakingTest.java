@@ -382,6 +382,32 @@ final class SnapshotNodeQueryStateStakingTest {
     assertEquals(100L, r.readUInt(), "totalActiveStake");
   }
 
+  // ---- I5: GetFilteredVoteDelegatees + GetProposals -----------------------------------------
+
+  @Test
+  void voteDelegateesNullEvenWithLedgerBound() {
+    // bean's SnapshotNodeQueryState query source (LedgerState) does NOT track per-credential vote
+    // delegation, so it does not override voteDelegateesCbor — the default null stands even for a
+    // populated ledger. The dispatcher turns that into the empty map (correct for the common case;
+    // incomplete for a cred that has delegated its vote — flagged for the I6 live cross-check).
+    assertNull(
+        queryState(populatedLedger()).voteDelegateesCbor(credSet(Credential.keyHash(h28(0xaa)))),
+        "no per-cred vote-deleg tracking on the query path → null → dispatcher empties");
+    assertNull(queryState(null).voteDelegateesCbor(credSet()));
+  }
+
+  @Test
+  void proposalsNullEvenWithLedgerBound() {
+    // bean does not expose the full GovActionState on the query path, so it does not override
+    // proposalsCbor — the default null stands. The dispatcher turns that into the empty Seq [], a
+    // shape-correct reply that lets `query stake-address-info` complete (non-empty left for I6).
+    assertNull(
+        queryState(populatedLedger())
+            .proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray()),
+        "no GovActionState on the query path → null → dispatcher empties");
+    assertNull(queryState(null).proposalsCbor(null));
+  }
+
   // ---- helpers ------------------------------------------------------------------------------
 
   /**

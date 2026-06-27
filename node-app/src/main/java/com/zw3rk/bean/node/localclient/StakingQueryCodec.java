@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
@@ -32,9 +33,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The CBOR codecs for the N2C LocalStateQuery staking queries (n2c-staking-queries I1/I2) — the
+ * The CBOR codecs for the N2C LocalStateQuery staking queries (n2c-staking-queries I1–I5) — the
  * query-argument decoders and the byte-exact result encoders for {@code GetStakePools} (16), {@code
- * GetFilteredDelegationsAndRewardAccounts} (10) and {@code GetStakeDelegDeposits} (22).
+ * GetFilteredDelegationsAndRewardAccounts} (10), {@code GetStakeDelegDeposits} (22), {@code
+ * GetStakePoolParams} (17), {@code GetPoolState} (19), {@code GetStakeSnapshots} (20), {@code
+ * GetStakeDistribution2} (37), {@code GetFilteredVoteDelegatees} (28) and {@code GetProposals}
+ * (31).
  *
  * <p><b>Byte-exactness.</b> The cardano-ledger reply serialiser ({@code Encoder.encodeSet}/{@code
  * encodeMap}) at the modern serialisation version (≥ 2, what Conway NtC uses) emits a set/map as a
@@ -403,6 +407,56 @@ final class StakingQueryCodec {
     finishVarLen(w, sorted.size());
     w.writeUInt(totalActiveStake);
     return w.toByteArray();
+  }
+
+  // ---- I5: GetFilteredVoteDelegatees (tag 28) + GetProposals (tag 31)
+  // --------------------------
+
+  /**
+   * {@code GetFilteredVoteDelegatees} result = {@code VoteDelegatees = Map (Credential Staking)
+   * DRep} — the {@link DRep} each queried stake credential delegates its voting power to, keyed in
+   * credential {@code Ord} order. cardano-ledger domain-restricts to the credentials that
+   * <em>have</em> a vote delegation (an empty query argument means "the full map"). A node not
+   * tracking per-cred vote delegation answers the empty map (see {@link
+   * com.zw3rk.bean.node.localclient.NodeQueryState#voteDelegateesCbor}).
+   */
+  static byte[] encodeVoteDelegatees(Map<Credential, DRep> delegatees) {
+    CborWriter w = new CborWriter();
+    writeCredentialMap(w, delegatees, StakingQueryCodec::writeDRep);
+    return w.toByteArray();
+  }
+
+  /**
+   * Append a {@code DRep} per cardano-ledger's {@code EncCBOR (DRep c)} ({@code Core/TxCert.hs}, a
+   * {@code Sum}/{@code !>} sum encoding): {@code DRepKeyHash kh} → {@code [0, keyhash_b28]}, {@code
+   * DRepScriptHash sh} → {@code [1, scripthash_b28]}, {@code DRepAlwaysAbstain} → {@code [2]},
+   * {@code DRepAlwaysNoConfidence} → {@code [3]}. The {@code Sum _ tag} encoder writes {@code
+   * encodeListLen (fields + 1)}, so the credentialed forms are 2-element arrays and the
+   * pseudo-DReps single-element arrays.
+   */
+  static void writeDRep(CborWriter w, DRep drep) {
+    switch (drep) {
+      case DRep.Credentialed c ->
+          w.writeArrayHeader(2)
+              .writeUInt(c.credential().isScript() ? 1 : 0)
+              .writeBytes(c.credential().hash());
+      case DRep.Abstain a -> w.writeArrayHeader(1).writeUInt(2);
+      case DRep.NoConfidence n -> w.writeArrayHeader(1).writeUInt(3);
+    }
+  }
+
+  /**
+   * {@code GetProposals} result = {@code Seq (GovActionState era)} — the live governance proposals.
+   * cardano-ledger serialises a {@code Seq} with {@code encodeSeq} (the variable-length list
+   * convention: definite ≤ 23, indefinite otherwise). bean tracks proposal deposits (id → deposit +
+   * return account + expiry) but not the full {@code GovActionState} structure, so it answers an
+   * <b>empty sequence</b> {@code []} — a spec-valid reply that lets {@code cardano-cli query
+   * stake-address-info} complete (see {@link
+   * com.zw3rk.bean.node.localclient.NodeQueryState#proposalsCbor}). The empty Seq is a
+   * definite-length zero array.
+   */
+  static byte[] encodeProposalsEmpty() {
+    return new CborWriter().writeArrayHeader(0).toByteArray();
   }
 
   /** Append a {@code map<poolId, V>} with pool-id keys in unsigned lexicographic order. */

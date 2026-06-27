@@ -45,7 +45,8 @@ final class LocalStateQueryCodecTest {
   @Test
   void messageBytes() {
     assertArrayEquals(hex("81 08"), LocalStateQuery.acquireVolatileTip()); // [8]
-    assertArrayEquals(hex("82 00 80"), LocalStateQuery.acquire(hex("80"))); // [0, []] (origin point)
+    assertArrayEquals(
+        hex("82 00 80"), LocalStateQuery.acquire(hex("80"))); // [0, []] (origin point)
     assertArrayEquals(hex("81 01"), LocalStateQuery.acquired()); // [1]
     assertArrayEquals(hex("82 02 01"), LocalStateQuery.failure(1)); // [2, 1] (pointNotOnChain)
     assertArrayEquals(hex("82 03 f6"), LocalStateQuery.query(hex("f6"))); // [3, null]
@@ -79,6 +80,35 @@ final class LocalStateQueryCodecTest {
     assertInstanceOf(LocalStateQueryMessage.Release.class, decode("81 05"));
     assertInstanceOf(LocalStateQueryMessage.Done.class, decode("81 07"));
     assertEquals(0, ((LocalStateQueryMessage.Failure) decode("82 02 00")).code()); // pointTooOld
+  }
+
+  @Test
+  void stakingQueryEnvelopeRoundTrips() {
+    // The staking queries (n2c-staking-queries) ride the opaque query/result payloads. Pin that the
+    // I5 Conway envelopes survive the codec untouched: a GetFilteredVoteDelegatees (tag 28) request
+    // and a GetProposals (tag 31) empty-Seq result round-trip through Query/Result framing.
+    // Request: [0, BlockQuery [0, IfCurrent [2, 6(Conway), [2, 28, creds(empty)]]]].
+    byte[] voteDelegateesReq = hex("82 00 82 00 82 06 82 18 1c 80");
+    byte[] queryMsg = LocalStateQuery.query(voteDelegateesReq);
+    // Query framing = [3, queryCbor]; the inner bytes are preserved verbatim.
+    assertEquals((byte) 0x82, queryMsg[0]);
+    assertEquals((byte) 0x03, queryMsg[1]);
+    assertArrayEquals(
+        voteDelegateesReq,
+        ((LocalStateQueryMessage.Query) decode(toHex(queryMsg))).queryCbor(),
+        "tag-28 query envelope preserved");
+
+    // Result: the GetProposals empty-Seq reply wrapped in the era envelope [1, []] = 81 80.
+    byte[] proposalsResult = hex("81 80");
+    byte[] resultMsg = LocalStateQuery.result(proposalsResult);
+    assertArrayEquals(
+        proposalsResult,
+        ((LocalStateQueryMessage.Result) decode(toHex(resultMsg))).resultCbor(),
+        "tag-31 empty-Seq result envelope preserved");
+  }
+
+  private static String toHex(byte[] b) {
+    return java.util.HexFormat.of().formatHex(b);
   }
 
   private static LocalStateQueryMessage decode(String h) {

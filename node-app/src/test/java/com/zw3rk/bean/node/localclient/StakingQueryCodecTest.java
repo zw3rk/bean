@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
@@ -398,5 +399,75 @@ final class StakingQueryCodecTest {
     byte[] arg = new CborWriter().writeArrayHeader(1).writeBytes(h28(0x07)).toByteArray();
     Set<String> ids = StakingQueryCodec.decodeMaybePoolIdSet(arg);
     assertEquals(Set.of("07".repeat(28)), ids);
+  }
+
+  // ---- I5: GetFilteredVoteDelegatees (tag 28) + GetProposals (tag 31)
+  // ----------------------------
+
+  /** Encode a single DRep via the codec's writeDRep, returning its bytes. */
+  private static byte[] drep(DRep d) {
+    CborWriter w = new CborWriter();
+    StakingQueryCodec.writeDRep(w, d);
+    return w.toByteArray();
+  }
+
+  @Test
+  void drepKeyHashEncodesAsTwoElementArray() {
+    // DRepKeyHash → [0, keyhash_b28] = 82 00 581c<28×ab> (cardano-ledger Sum DRepKeyHash 0).
+    byte[] out = drep(new DRep.Credentialed(Credential.keyHash(h28(0xab))));
+    assertArrayEquals(hex("82 00 581c" + "ab".repeat(28)), out);
+  }
+
+  @Test
+  void drepScriptHashEncodesAsTwoElementArray() {
+    // DRepScriptHash → [1, scripthash_b28] = 82 01 581c<28×cd> (Sum DRepScriptHash 1).
+    byte[] out = drep(new DRep.Credentialed(Credential.scriptHash(h28(0xcd))));
+    assertArrayEquals(hex("82 01 581c" + "cd".repeat(28)), out);
+  }
+
+  @Test
+  void drepAbstainEncodesAsSingleElementArray() {
+    // DRepAlwaysAbstain → [2] = 81 02 (Sum DRepAlwaysAbstain 2, no fields).
+    assertArrayEquals(hex("81 02"), drep(new DRep.Abstain()));
+  }
+
+  @Test
+  void drepNoConfidenceEncodesAsSingleElementArray() {
+    // DRepAlwaysNoConfidence → [3] = 81 03 (Sum DRepAlwaysNoConfidence 3, no fields).
+    assertArrayEquals(hex("81 03"), drep(new DRep.NoConfidence()));
+  }
+
+  @Test
+  void voteDelegateesEmptyIsEmptyMap() {
+    assertArrayEquals(hex("a0"), StakingQueryCodec.encodeVoteDelegatees(new LinkedHashMap<>()));
+  }
+
+  @Test
+  void voteDelegateesMapIsKeyedInCredentialOrderWithDRepValues() {
+    // Two stake creds (a key-hash and a script-hash), in Ord order script-cred-first; values a
+    // key-DRep and an abstain pseudo-DRep. Verifies the credential key shape + DRep value encoding.
+    Map<Credential, DRep> delegatees = new LinkedHashMap<>();
+    Credential keyCred = Credential.keyHash(h28(0xaa)); // key-hash → constructor 0
+    Credential scriptCred =
+        Credential.scriptHash(h28(0xbb)); // script-hash → constructor 1, sorts first
+    delegatees.put(keyCred, new DRep.Credentialed(Credential.keyHash(h28(0x11))));
+    delegatees.put(scriptCred, new DRep.Abstain());
+    byte[] out = StakingQueryCodec.encodeVoteDelegatees(delegatees);
+    // Credential Ord: ScriptHashObj (script) precedes KeyHashObj (key); the script cred is first.
+    String scriptKey = "82 01 581c" + "bb".repeat(28); // credential [1, b28]
+    String abstainVal = "81 02"; // DRep abstain [2]
+    String keyKey = "82 00 581c" + "aa".repeat(28); // credential [0, b28]
+    String keyDrepVal = "82 00 581c" + "11".repeat(28); // DRep [0, keyhash]
+    assertArrayEquals(
+        hex("a2" + scriptKey + abstainVal + keyKey + keyDrepVal),
+        out,
+        "map<cred,DRep> in Ord order");
+  }
+
+  @Test
+  void proposalsEmptyIsEmptyDefiniteArray() {
+    // An empty Seq encodes as a definite-length zero array (encodeSeq's variable-length ≤ 23
+    // branch).
+    assertArrayEquals(hex("80"), StakingQueryCodec.encodeProposalsEmpty());
   }
 }
