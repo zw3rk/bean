@@ -54,6 +54,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ### Current user-facing missing-item ledger (2026-06-27)
 
+- [ ] Latest DEX/CNT/CIP-26 user reports are tracked as active todos, not closed by explanation:
+  public mainnet DEX breadth is still Minswap V1/V2-only until non-Minswap rows are loaded and
+  `/v1/dex/coverage` names them; raw pair fragments such as `7ccb5f1c63/be18c25cdb` remain a
+  decode-quality gate after every DEX load; the reported top-CNT `HOSKY` row must keep proving
+  CIP-26 enrichment instead of falling back to `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`; and
+  the public DEX route base remains `https://sentry-api.kalxas.com/v1/dex/*`.
+- [ ] Do not mark the current Sundae/non-Minswap work deployed until the Box B filtered backfill
+  finishes, ClickHouse staging/promotion succeeds, `/v1/dex/coverage` and `/v1/dex/trades` show
+  public non-Minswap rows, and `scripts/cip26-public-evidence.sh --require-dex-order-detail` passes
+  against `https://sentry-api.kalxas.com`.
 - [x] Latest UI polish reports are mirrored in
   [sentry-observatory-ui-polish.md](sentry-observatory-ui-polish.md): wider `ON THE SPINE`, multi-line
   output values, known-mempool relative age/body availability, quarantined-validator copy/alignment,
