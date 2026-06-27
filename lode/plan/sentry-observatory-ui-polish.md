@@ -330,7 +330,8 @@ schemas.
 - [ ] Keep data/ops misses in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#explicit-user-report-todo-sync-2026-06-28):
   future DEX protocol decoders/backfills, recurring pair-label audits, recurring CIP-26 reload health,
-  deterministic mempool body capture, post-deploy evidence, and linear-only integration.
+  deterministic mempool body capture, post-deploy evidence, Sundae asymmetric trade fee-side fixture
+  coverage, and linear-only integration.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,

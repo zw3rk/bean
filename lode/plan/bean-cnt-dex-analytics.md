@@ -178,6 +178,11 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Future DEX label quality: after every protocol backfill, rerun label audits and fix raw
   fragments through registry metadata, CIP-67/CIP-68 decoding, printable labels, curated aliases, or
   shortened raw fallbacks before closing that protocol's public coverage.
+- [ ] Sundae V3 asymmetric trade fixture: pin the live ADA/RobertKennedy scoop candidate
+  `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, add old-pool/current-pool
+  and consumed-order fixtures, assert the decoded asset direction, order detail amounts, and
+  non-symmetric bid/ask fee-side label, then close the broader selected directional fee-side coverage
+  todo below.
 - [ ] Recurring CIP-26 health: every CNT refresh must refresh/use the Box B mirror, pass
   `--cip26-dir`, fail closed on zero registry rows, stage-swap ClickHouse, and archive public
   `/v1/cnt/*` evidence before the UI is accepted.
@@ -724,8 +729,11 @@ evidence tasks remain below; this section is the quick audit surface.
   current-pool datum negatives, real scoop redeemer payload negatives, and gross-offer versus payout
   assertions. The real fixtures now also pin consumed order refs and prove they stay within the
   symmetric bid/ask fee gate; selected directional fee-side coverage remains open because the current
-  real scoop fixtures have equal bid/ask fees and no asymmetric real order fixture pins side
-  selection yet.
+  real scoop fixtures have equal bid/ask fees. A live ADA/RobertKennedy asymmetric candidate is
+  identified at tx
+  `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, but remains open until its
+  old pool, current pool, consumed order, raw transaction, decoded direction, and fee-side assertion
+  are pinned in durable fixtures.
 - [x] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
