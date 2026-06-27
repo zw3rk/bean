@@ -132,10 +132,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must render `HOSKY` while CIP-26 metadata is
   loaded, preserve raw and decimals-adjusted supply, and fail public evidence if it regresses to a
   fingerprint/raw-id primary label.
-- [ ] Keep the CIP-26 registry-load question in the operational checklist: if the UI appears to lack
-  registry metadata, verify the Box B mirror source commit, exporter `--cip26-dir`, ClickHouse
-  `cip26_rows`, Worker response, and public evidence script before accepting an unknown-token
-  fallback.
+- [x] Add the CIP-26 registry-load question to the operational evidence checklist:
+  `scripts/dex-cnt-operational-evidence.sh` now records ClickHouse `cnt_cip26_rows` and fails closed
+  when the active `sentry.cnt_asset` table has zero registry-enriched rows, while the existing public
+  evidence script verifies the Worker response before an unknown-token fallback is accepted.
 - [ ] Keep deterministic mainnet mempool body capture and live pending/filled DEX order proof open
   until controlled-node captured bodies, decoded intents, consumed-output reconciliation, stream
   frames, and browser evidence are archived.
@@ -995,6 +995,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh`, and
   `nix develop -c bash -c 'shellcheck scripts/dex-pair-label-audit.sh
   scripts/test/dex-pair-label-audit-test.sh scripts/dex-cnt-operational-evidence.sh
+  scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 ClickHouse CIP-26 evidence metric:
+  `scripts/dex-cnt-operational-evidence.sh` now records `cnt_cip26_rows` from
+  `sentry.cnt_asset FINAL` using `(ticker != '' OR name != '' OR decimals != 0)` and fails closed if
+  that count is zero. This gives DEX/CNT reload evidence the ClickHouse-side registry metadata proof
+  needed when the public UI appears to lack CIP-26 labels. Regression coverage adds a positive
+  `cnt_cip26_rows` assertion and a zero-CIP-26 failure mode to
+  `scripts/test/dex-cnt-operational-evidence-test.sh`. Verification:
+  `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh` and
+  `nix develop -c bash -c 'shellcheck scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
 - [x] 2026-06-27 public DEX pairs evidence guard correction:
   the public `/v1/dex/pairs` route is a top-200 aggregate view ordered by pool count and reserves, so

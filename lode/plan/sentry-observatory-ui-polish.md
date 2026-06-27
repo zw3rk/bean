@@ -303,9 +303,10 @@ schemas.
   path: every CNT reload must refresh/use the Box B registry mirror, pass `--cip26-dir`, validate
   non-zero registry rows, promote through staging, and prove the top CNT still renders `HOSKY` instead
   of the reported raw fingerprint.
-- [ ] If the UI appears to have no CIP-26 registry metadata, verify the mirror source commit,
-  exporter arguments, ClickHouse `cip26_rows`, Worker response, and public evidence script before
-  treating the row as an unknown-token fallback.
+- [x] Add ClickHouse-side CIP-26 evidence to the operational reload bundle: if the UI appears to have
+  no registry metadata, `scripts/dex-cnt-operational-evidence.sh` now records and requires non-zero
+  `cnt_cip26_rows`, while the existing public evidence script verifies the Worker response before a
+  row is treated as an unknown-token fallback.
 - [ ] Keep the "why don't we have a CIP-26 registry metadata load?" report attached to the recurring
   CNT reload todo: every production CNT refresh must prove the Box B mirror, exporter `--cip26-dir`,
   non-zero registry rows, staged ClickHouse swap, and public evidence before the UI is accepted.

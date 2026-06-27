@@ -241,13 +241,13 @@ scripts/dex-cnt-operational-evidence.sh \
   --require-dex-order-detail
 ```
 
-The helper writes `evidence.properties`, ClickHouse row/protocol counts, public route samples, the
-`scripts/cip26-public-evidence.sh` transcript, and the generic `scripts/dex-pair-label-audit.sh`
-JSON/text output for pools, pairs, volume, and sampled trades. For a future protocol-specific
-backfill, run `scripts/dex-pair-label-audit.sh --require-dex=<DEX>` against the deployed API and
-archive that output beside the evidence bundle. If public `/v1/dex/*` is empty, inspect the
-ClickHouse counts and Worker version recorded there before treating the decoder/backfill as the
-cause.
+The helper writes `evidence.properties`, ClickHouse row/protocol counts including `cnt_cip26_rows`,
+public route samples, the `scripts/cip26-public-evidence.sh` transcript, and the generic
+`scripts/dex-pair-label-audit.sh` JSON/text output for pools, pairs, volume, and sampled trades. For
+a future protocol-specific backfill, run `scripts/dex-pair-label-audit.sh --require-dex=<DEX>`
+against the deployed API and archive that output beside the evidence bundle. If public `/v1/dex/*`
+is empty, inspect the ClickHouse counts and Worker version recorded there before treating the
+decoder/backfill as the cause.
 
 The public coverage route must not claim Sundae support until rows are loaded, labels are audited,
 and the route/UI regression fixtures name the included protocol set.

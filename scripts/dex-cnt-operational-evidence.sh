@@ -168,6 +168,10 @@ UNION ALL
 SELECT 'cnt_asset', count()
 FROM sentry.cnt_asset FINAL
 WHERE network = '${NETWORK}'
+UNION ALL
+SELECT 'cnt_cip26', count()
+FROM sentry.cnt_asset FINAL
+WHERE network = '${NETWORK}' AND (ticker != '' OR name != '' OR decimals != 0)
 FORMAT TSV"
 
 protocol_query="
@@ -194,10 +198,12 @@ ch_query "$protocol_query" >"$OUT_DIR/clickhouse-dex-protocol-counts.tsv"
 DEX_POOL_STATE_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" dex_pool_state)"
 DEX_SWAP_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" dex_swap)"
 CNT_ASSET_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_asset)"
+CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 
 [ "$DEX_POOL_STATE_ROWS" != "0" ] || fail "ClickHouse sentry.dex_pool_state has zero rows for $NETWORK"
 [ "$DEX_SWAP_ROWS" != "0" ] || fail "ClickHouse sentry.dex_swap has zero rows for $NETWORK"
 [ "$CNT_ASSET_ROWS" != "0" ] || fail "ClickHouse sentry.cnt_asset has zero rows for $NETWORK"
+[ "$CNT_CIP26_ROWS" != "0" ] || fail "ClickHouse sentry.cnt_asset has zero CIP-26/registry metadata rows for $NETWORK"
 [ -s "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" ] || fail "ClickHouse DEX protocol set is empty for $NETWORK"
 
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pools?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pools.json"
@@ -283,6 +289,7 @@ worker_version=$WORKER_VERSION
 dex_pool_state_rows=$DEX_POOL_STATE_ROWS
 dex_swap_rows=$DEX_SWAP_ROWS
 cnt_asset_rows=$CNT_ASSET_ROWS
+cnt_cip26_rows=$CNT_CIP26_ROWS
 clickhouse_protocol_set=$CH_PROTOCOL_SET
 implemented_dexes=$IMPLEMENTED_DEXES
 public_dex_pools_sample_rows=$PUBLIC_DEX_POOLS_SAMPLE_ROWS
@@ -297,7 +304,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - run id: \`$RUN_ID\`
 - captured at: \`$CAPTURED_AT\`
 - worker version: \`$WORKER_VERSION\`
-- ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`
+- ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
 - public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
@@ -315,4 +322,4 @@ Artifacts:
 - \`dex-pair-label-audit.txt\`
 EOF
 
-echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION"
+echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION"

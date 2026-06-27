@@ -28,6 +28,16 @@ case "${FAKE_CH_MODE:-good}" in
       printf 'dex_pool_state\t0\n'
       printf 'dex_swap\t0\n'
       printf 'cnt_asset\t153340\n'
+      printf 'cnt_cip26\t7450\n'
+      exit 0
+    fi
+    ;;
+  no_cip26)
+    if [[ "$query" == *"FORMAT TSV"* && "$query" == *"dex_pool_state"* && "$query" == *"cnt_asset"* ]]; then
+      printf 'dex_pool_state\t10\n'
+      printf 'dex_swap\t20\n'
+      printf 'cnt_asset\t153340\n'
+      printf 'cnt_cip26\t0\n'
       exit 0
     fi
     ;;
@@ -41,6 +51,7 @@ elif [[ "$query" == *"FORMAT TSV"* && "$query" == *"dex_pool_state"* && "$query"
   printf 'dex_pool_state\t10\n'
   printf 'dex_swap\t20\n'
   printf 'cnt_asset\t30\n'
+  printf 'cnt_cip26\t12\n'
 else
   echo "unexpected query: $query" >&2
   exit 2
@@ -167,6 +178,7 @@ grep -F 'worker_version=test-worker-version' "$TMP/evidence/evidence.properties"
 grep -F 'dex_pool_state_rows=10' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'dex_swap_rows=20' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_asset_rows=30' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'cnt_cip26_rows=12' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
@@ -194,6 +206,16 @@ if FAKE_CH_MODE=zero CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-ope
   --run-id=zero_counts \
   --worker-version=test-worker-version >/dev/null 2>&1; then
   echo "expected operational evidence to fail with empty ClickHouse DEX counts" >&2
+  exit 1
+fi
+
+if FAKE_CH_MODE=no_cip26 CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/no-cip26" \
+  --run-id=no_cip26 \
+  --worker-version=test-worker-version >/dev/null 2>&1; then
+  echo "expected operational evidence to fail with empty ClickHouse CIP-26 metadata counts" >&2
   exit 1
 fi
 
