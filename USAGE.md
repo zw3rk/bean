@@ -126,6 +126,40 @@ segment boundary (whole-segment GC). A legacy single-file `db/<net>/immutable` m
 the chunked layout on first start. The pruner never prunes at/above the latest ledger
 checkpoint, so a restart's resume point is always retained.
 
+## N2C staking-query byte-exact cross-check (#98 / I6)
+
+Prove bean's nine N2C LocalStateQuery staking encoders are byte-identical to a stock cardano-node.
+Full procedure + memory-safety caveats: `lode/runbooks/staking-crosscheck.md`.
+
+```sh
+# Offline self-tests — no stock node, no snapshot (CI-safe):
+nix develop -c gradle --no-daemon :node-app:test \
+  --tests 'com.zw3rk.bean.node.localclient.StakingQuerySpecGoldenTest'         # spec-derived goldens (5)
+nix develop -c gradle --no-daemon :node-app:integrationTest \
+  --tests 'com.zw3rk.bean.node.localclient.StakingQueryLoopbackIT'             # capture-tool round-trip (bean vs bean)
+
+# Capture goldens from a node socket (a stock cardano-node oracle, OR a running bean):
+#   --socket <path>  --out <dir>  [--magic 2] [--era 6] [--creds K:hex,S:hex,…] [--pools hex,…] [--max-pools 8]
+# Pool ids default to the first --max-pools from GetStakePools; creds default to the empty set.
+nix develop -c gradle --no-daemon :node-app:captureStakingQueries \
+  -PcaptureArgs="--socket /tmp/oracle.socket --out /tmp/staking-goldens --magic 2 --creds K:<hex28>"
+# Output: getStakePools.cbor/.hex, getFilteredDelegationsAndRewardAccounts.*, getStakeDelegDeposits.*,
+#         getFilteredVoteDelegatees.*, getStakePoolParams.*, getPoolState.*, getStakeSnapshots.*,
+#         getStakeDistribution2.*, getProposals.* + manifest.txt (the exact era/cred/pool args used).
+
+# Offline byte-exact golden comparison — bean's PRODUCTION encoder over the SAME snapshot state vs
+# the captured stock-node goldens (skips unless both -D props are set):
+nix develop -c gradle --no-daemon :node-app:integrationTest \
+  --tests 'com.zw3rk.bean.node.localclient.StakingQueryGoldenCrossCheckIT' \
+  -Dstaking.crosscheck.state=$PWD/db/preview/db/ledger/<slot>/state \
+  -Dstaking.crosscheck.goldens=/tmp/staking-goldens \
+  -Dstaking.crosscheck.networkId=0       # 0 testnet (default), 1 mainnet
+```
+
+The one-time stock-node capture (`make oracle` then `captureStakingQueries`) is the only step that
+needs a real cardano-node + its several GB of RAM — run only when the host has headroom, never kill
+the live node. Everything else (spec goldens, loopback, the offline comparison) runs with no node.
+
 ## bean-sentry — lightweight network-capture agent
 
 ```bash

@@ -20,6 +20,9 @@ FORGE_FDEN    ?= 10                  # activeSlotsCoeff denominator (f = 1/FORGE
 TX_FILE       ?=                     # optional: tx CBOR hex (one/line) to forge into the first block
 N2C_SOCKET    ?= db/node.socket      # Unix socket for `n2c-serve` (cardano-cli --socket-path)
 N2C_MAGIC     ?= 2                    # network magic for `n2c-serve` (Preview)
+STK_SOCKET    ?= /tmp/oracle.socket  # `staking-crosscheck-capture` node socket (oracle or bean)
+STK_OUT       ?= /tmp/staking-goldens # `staking-crosscheck-capture` goldens output dir
+STK_CREDS     ?=                     # `staking-crosscheck-capture` creds (K:hex,S:hex,…); empty ⇒ empty set
 SNAPSHOT      ?=                     # snapshot dir for `make node` (auto-discovered if unset)
 START         ?=                     # `make snapshot START=<immutable#>` ⇒ minimal (bean-only) fetch; empty ⇒ full (oracle)
 EPOCHS        ?= 1                   # `make soak` gate: epoch boundaries with zero divergence
@@ -364,6 +367,9 @@ soak: ## 🩺 Babysit bean vs the cardano-node oracle; gate on $(EPOCHS) epoch(s
 
 verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-bean (pulls cardano-cli)
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh
+
+staking-crosscheck-capture: ## 🪙 #98/I6: capture the 9 N2C staking-query reply goldens from a node socket (STK_SOCKET=, STK_OUT=, STK_CREDS=)
+	$(GRADLE) :node-app:captureStakingQueries -PcaptureArgs="--socket $(strip $(STK_SOCKET)) --out $(strip $(STK_OUT)) --magic $(strip $(N2C_MAGIC))$(if $(strip $(STK_CREDS)), --creds $(strip $(STK_CREDS)),)"
 
 wallet: ## 👛 Launch bean-wallet GUI. First run `make n2c-serve` or `make node` in another terminal.
 	export WALLET_SOCKET="$(strip $(WALLET_SOCKET))"; $(GRADLE) :bean-wallet:walletGui
