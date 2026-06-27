@@ -110,7 +110,7 @@ const requireDexOrderDetail = requireDexOrderDetailRaw === "1";
 const hoskyFingerprint = "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9";
 const pawAsset = "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157";
 const chicoinAsset = "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e";
-const requiredDexes = ["MINSWAP_V1", "MINSWAP_V2"];
+const requiredDexes = ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"];
 const forbiddenPairLabelPrefixes = ["000de140", "0014df10"];
 const reportedRawPairLabelParts = ["7ccb5f1c63", "be18c25cdb"];
 

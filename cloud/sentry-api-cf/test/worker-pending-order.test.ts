@@ -194,10 +194,10 @@ test("GET /v1/dex/coverage documents current decoded DEX support without ClickHo
     assert.equal(fetched, false);
     assert.deepEqual(await resp.json(), {
       network: "mainnet",
-      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
+      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
       current_production_rows:
-        "Production DEX rows currently come from Minswap V1/V2 decoders. Other Cardano DEXs need protocol-specific DexDef implementation, tests, export, and ClickHouse backfill before their rows appear.",
-      next_decoders: ["SUNDAESWAP_V3", "WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
+        "Production DEX rows currently come from Minswap V1/V2 and SundaeSwap V3 decoders. Other Cardano DEXs need protocol-specific DexDef implementation, tests, export, and ClickHouse backfill before their rows appear.",
+      next_decoders: ["WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
     });
   } finally {
     globalThis.fetch = origFetch;

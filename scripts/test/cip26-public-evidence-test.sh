@@ -40,9 +40,9 @@ const pawChicoin = {
 };
 const dexCoverage = {
   network: "mainnet",
-  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
-  current_production_rows: "Production DEX rows currently come from Minswap V1/V2 decoders.",
-  next_decoders: ["SUNDAESWAP_V3"],
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+  current_production_rows: "Production DEX rows currently come from Minswap V1/V2 and SundaeSwap V3 decoders.",
+  next_decoders: ["WINGRIDERS"],
 };
 const leakedCip67Pair = {
   network: "mainnet",
@@ -121,7 +121,10 @@ function responseRows(pathname) {
   }
   if (pathname === "/v1/dex/coverage") {
     if (mode === "missing-minswap-v2") {
-      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1"] };
+      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "SUNDAESWAP_V3"] };
+    }
+    if (mode === "missing-sundae-v3") {
+      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"] };
     }
     return dexCoverage;
   }
@@ -171,7 +174,7 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
   --require-mainnet-samples >"$TMP/good.out"
 
 grep -F 'public CNT evidence: network=mainnet rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
-grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2' "$TMP/good.out" >/dev/null
+grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pairs evidence: checked 1 aggregate row(s) for raw-label leaks' "$TMP/good.out" >/dev/null
@@ -253,6 +256,15 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   --api-base="$API_BASE" \
   --require-mainnet-samples >/dev/null 2>&1; then
   echo "expected public evidence to fail without MINSWAP_V2 coverage" >&2
+  exit 1
+fi
+
+printf 'missing-sundae-v3\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >/dev/null 2>&1; then
+  echo "expected public evidence to fail without SUNDAESWAP_V3 coverage" >&2
   exit 1
 fi
 

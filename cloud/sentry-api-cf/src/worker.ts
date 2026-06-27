@@ -59,10 +59,10 @@ import { decodeBlockContents, decodeTxDetail } from "./block-contents.ts";
 /** Where raw block/tx bodies live (R2-backed, public + immutable): GET /v1/bodies/<net>/block/<hash>. */
 const COORDINATOR_URL = "https://coordinator.kalxas.com";
 const DEX_COVERAGE = Object.freeze({
-  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
   current_production_rows:
-    "Production DEX rows currently come from Minswap V1/V2 decoders. Other Cardano DEXs need protocol-specific DexDef implementation, tests, export, and ClickHouse backfill before their rows appear.",
-  next_decoders: ["SUNDAESWAP_V3", "WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
+    "Production DEX rows currently come from Minswap V1/V2 and SundaeSwap V3 decoders. Other Cardano DEXs need protocol-specific DexDef implementation, tests, export, and ClickHouse backfill before their rows appear.",
+  next_decoders: ["WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
 });
 
 const CNT_TOKEN_QUERY_TIMEOUT_MS = 28000;
