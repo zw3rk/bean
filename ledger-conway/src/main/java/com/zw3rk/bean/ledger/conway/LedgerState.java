@@ -84,14 +84,14 @@ public final class LedgerState {
 
   /**
    * Each registered stake credential → the <b>actual deposit it paid</b> at registration (the
-   * explicit {@code coin} carried by its Conway {@code reg_cert}/{@code reg_deleg_cert}). This is the
-   * byte-exact source for the N2C {@code GetStakeDelegDeposits} (22) reply: cardano-ledger's {@code
-   * lookupDepositDState} returns the deposit recorded at registration, which can differ from the
-   * current {@code keyDeposit} pparam after a governance change. A credential absent here (a
+   * explicit {@code coin} carried by its Conway {@code reg_cert}/{@code reg_deleg_cert}). This is
+   * the byte-exact source for the N2C {@code GetStakeDelegDeposits} (22) reply: cardano-ledger's
+   * {@code lookupDepositDState} returns the deposit recorded at registration, which can differ from
+   * the current {@code keyDeposit} pparam after a governance change. A credential absent here (a
    * deprecated tag-0 registration, or one seeded from the bootstrap snapshot whose cert bean never
-   * folded) falls back, at query time, to the current {@code keyDeposit} (exact while unchanged since
-   * registration — the common case). De-registration removes the entry; the per-block undo restores
-   * it on a reorg.
+   * folded) falls back, at query time, to the current {@code keyDeposit} (exact while unchanged
+   * since registration — the common case). De-registration removes the entry; the per-block undo
+   * restores it on a reorg.
    */
   private final Map<Credential, Long> stakeDeposits = new HashMap<>();
 
@@ -101,11 +101,11 @@ public final class LedgerState {
    * SnapshotLoader#loadAccountDeposits}). Distinct from {@link #stakeDeposits} (the folded
    * post-snapshot certs) so a credential registered <em>before</em> the snapshot point — whose reg
    * cert bean never folded — still serves its byte-exact deposit over N2C {@code
-   * GetStakeDelegDeposits} rather than the current {@code keyDeposit} pparam (which is stale after a
-   * governance change). Looked up only when {@link #stakeDeposits} has no folded value (a followed
-   * re-registration's explicit deposit takes precedence). A de-registration drops the entry (the
-   * deposit was refunded); the per-block undo restores it on a reorg. Seeded once via {@link
-   * #seedStakeDeposits}; not otherwise grown.
+   * GetStakeDelegDeposits} rather than the current {@code keyDeposit} pparam (which is stale after
+   * a governance change). Looked up only when {@link #stakeDeposits} has no folded value (a
+   * followed re-registration's explicit deposit takes precedence). A de-registration drops the
+   * entry (the deposit was refunded); the per-block undo restores it on a reorg. Seeded once via
+   * {@link #seedStakeDeposits}; not otherwise grown.
    */
   private final Map<Credential, Long> bootstrapStakeDeposits = new HashMap<>();
 
@@ -114,6 +114,19 @@ public final class LedgerState {
 
   /** registered pools' reward-relevant parameters: pool id (hex) → {@link PoolParameters}. */
   private final Map<String, PoolParameters> poolParams = new HashMap<>();
+
+  /**
+   * Registered pools' <b>current</b> registration parameters (pool id hex → {@link
+   * PoolParameters}), the byte-exact source for the N2C {@code GetStakePoolParams} (17) / {@code
+   * GetPoolState} (19) replies — cardano-ledger serves these from the current {@code
+   * psStakePoolParams}, NOT a snapshot. Distinct from {@link #poolParams}, which holds the (up to
+   * ~2-epoch stale) <em>frozen</em> go-snapshot reward-state parameters the reward calculation must
+   * use. Seeded from {@code PState.psStakePools} ({@link SnapshotLoader#loadCurrentPoolParameters})
+   * and kept current by each followed (re-)registration ({@link #putPoolParams} updates both).
+   * Without this, a pool that changed its owners/pledge/metadata after the last boundary serves
+   * stale params (#98 owners divergence).
+   */
+  private final Map<String, PoolParameters> currentPoolParams = new HashMap<>();
 
   /**
    * Pools scheduled to retire: pool id (hex) → the epoch the retirement takes effect. A
@@ -304,10 +317,10 @@ public final class LedgerState {
   }
 
   /**
-   * Drop {@code c}'s recorded deposit (on de-registration; recording the prior value for undo). Both
-   * the folded {@link #stakeDeposits} and the seeded {@link #bootstrapStakeDeposits} entries are
-   * cleared — the deposit was refunded, so it is no longer owed regardless of which map held it — and
-   * each removal records its inverse so a reorg restores it.
+   * Drop {@code c}'s recorded deposit (on de-registration; recording the prior value for undo).
+   * Both the folded {@link #stakeDeposits} and the seeded {@link #bootstrapStakeDeposits} entries
+   * are cleared — the deposit was refunded, so it is no longer owed regardless of which map held it
+   * — and each removal records its inverse so a reorg restores it.
    */
   private void removeStakeDeposit(Credential c) {
     Long prior = stakeDeposits.remove(c);
@@ -335,6 +348,7 @@ public final class LedgerState {
 
   private void putPoolParams(String hex, PoolParameters params) {
     PoolParameters prior = poolParams.get(hex);
+    PoolParameters priorCurrent = currentPoolParams.get(hex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -342,8 +356,18 @@ public final class LedgerState {
           } else {
             poolParams.put(hex, prior);
           }
+          if (priorCurrent == null) {
+            currentPoolParams.remove(hex);
+          } else {
+            currentPoolParams.put(hex, priorCurrent);
+          }
         });
     poolParams.put(hex, params);
+    // A followed (re-)registration cert is the authoritative CURRENT declaration of the pool's
+    // params (owners/pledge/cost/margin/rewardAccount/relays/metadata) — the byte-exact source the
+    // N2C GetStakePoolParams query must serve, so keep currentPoolParams in lock-step with the
+    // cert.
+    currentPoolParams.put(hex, params);
     // #38: a pool-registration certificate is the *authoritative* declaration of the pool's relays,
     // so a followed (re-)registration must overwrite whatever the bootstrap snapshot seeded — even
     // to
@@ -399,6 +423,7 @@ public final class LedgerState {
     for (String hex : due) {
       byte[] priorVrf = registeredPools.remove(hex);
       PoolParameters priorParams = poolParams.remove(hex);
+      PoolParameters priorCurrent = currentPoolParams.remove(hex);
       Long priorEpoch = pendingRetirements.remove(hex);
       recordUndo(
           () -> {
@@ -407,6 +432,9 @@ public final class LedgerState {
             }
             if (priorParams != null) {
               poolParams.put(hex, priorParams);
+            }
+            if (priorCurrent != null) {
+              currentPoolParams.put(hex, priorCurrent);
             }
             if (priorEpoch != null) {
               pendingRetirements.put(hex, priorEpoch);
@@ -661,18 +689,19 @@ public final class LedgerState {
 
   /**
    * The <b>actual deposit</b> {@code staker} paid at registration (the explicit {@code coin} of its
-   * Conway {@code reg_cert}/{@code reg_deleg_cert}), if bean folded that cert. Empty for a credential
-   * registered via the deprecated tag-0 cert (no deposit field), or one seeded from the bootstrap
-   * snapshot (whose registration predates the followed blocks) — the N2C {@code GetStakeDelegDeposits}
-   * reply then falls back to the current {@code keyDeposit} pparam. Feeds the byte-exact deposit per
-   * credential cardano-ledger's {@code lookupDepositDState} returns.
+   * Conway {@code reg_cert}/{@code reg_deleg_cert}), if bean folded that cert. Empty for a
+   * credential registered via the deprecated tag-0 cert (no deposit field), or one seeded from the
+   * bootstrap snapshot (whose registration predates the followed blocks) — the N2C {@code
+   * GetStakeDelegDeposits} reply then falls back to the current {@code keyDeposit} pparam. Feeds
+   * the byte-exact deposit per credential cardano-ledger's {@code lookupDepositDState} returns.
    */
   public Optional<Long> stakeDepositOf(Credential staker) {
     Long folded = stakeDeposits.get(staker);
     if (folded != null) {
       return Optional.of(folded); // a followed re-registration's explicit deposit wins
     }
-    return Optional.ofNullable(bootstrapStakeDeposits.get(staker)); // else the snapshot's recorded one
+    return Optional.ofNullable(
+        bootstrapStakeDeposits.get(staker)); // else the snapshot's recorded one
   }
 
   /** The number of currently-registered pools. */
@@ -775,13 +804,26 @@ public final class LedgerState {
   }
 
   /**
+   * Seed the <b>current</b> registered pool parameters from {@code PState.psStakePools} ({@link
+   * SnapshotLoader#loadCurrentPoolParameters}) — the byte-exact, up-to-date source for the N2C
+   * {@code GetStakePoolParams}/{@code GetPoolState} replies (a stock node serves the current {@code
+   * psStakePoolParams}, not the ~2-epoch-stale go-snapshot row {@link #seedPoolParams} loads for
+   * the reward calc). These carry the verbatim relays/metadata, so no separate {@link
+   * #seedPoolRawWire} is needed for them. Followed (re-)registrations keep this current via {@link
+   * #putPoolParams}.
+   */
+  public void seedCurrentPoolParams(Map<String, PoolParameters> params) {
+    currentPoolParams.putAll(params);
+  }
+
+  /**
    * Attach the verbatim {@code relays}/{@code metadata} wire CBOR ({@link
-   * SnapshotLoader#loadStakePoolRawWire}: each value is the pair {@code (rawRelays, rawMetadata)}) to
-   * the already-seeded {@link #poolParams}, so the N2C {@code GetStakePoolParams}/{@code
-   * GetPoolState} replies re-emit those two fields <b>byte-identically</b> for snapshot-seeded pools
-   * (the reward-state rows {@link #seedPoolParams} loads carry no relays/metadata). Must run after
-   * {@link #seedPoolParams}; a pool absent from {@code poolParams} (e.g. a registered pool with no
-   * reward-state row) is skipped. Best-effort enrichment — never consensus-relevant.
+   * SnapshotLoader#loadStakePoolRawWire}: each value is the pair {@code (rawRelays, rawMetadata)})
+   * to the already-seeded {@link #poolParams}, so the N2C {@code GetStakePoolParams}/{@code
+   * GetPoolState} replies re-emit those two fields <b>byte-identically</b> for snapshot-seeded
+   * pools (the reward-state rows {@link #seedPoolParams} loads carry no relays/metadata). Must run
+   * after {@link #seedPoolParams}; a pool absent from {@code poolParams} (e.g. a registered pool
+   * with no reward-state row) is skipped. Best-effort enrichment — never consensus-relevant.
    */
   public void seedPoolRawWire(Map<String, byte[][]> rawWireByPool) {
     rawWireByPool.forEach(
@@ -797,9 +839,23 @@ public final class LedgerState {
         });
   }
 
-  /** The reward-relevant parameters of pool {@code poolIdHex}, if registered. */
+  /**
+   * The reward-relevant (frozen go-snapshot) parameters of pool {@code poolIdHex}, if registered.
+   */
   public Optional<PoolParameters> poolParametersOf(String poolIdHex) {
     return Optional.ofNullable(poolParams.get(poolIdHex));
+  }
+
+  /**
+   * The <b>current</b> registration parameters of pool {@code poolIdHex} (the {@code
+   * GetStakePoolParams}/{@code GetPoolState} source), if registered — from {@code psStakePools},
+   * byte-exact and current. Falls back to the frozen {@link #poolParams} only if the current map
+   * has no entry (e.g. an older snapshot without a {@code psStakePools} seed), so the query still
+   * answers.
+   */
+  public Optional<PoolParameters> currentPoolParametersOf(String poolIdHex) {
+    PoolParameters cur = currentPoolParams.get(poolIdHex);
+    return cur != null ? Optional.of(cur) : Optional.ofNullable(poolParams.get(poolIdHex));
   }
 
   /**
@@ -846,6 +902,20 @@ public final class LedgerState {
    */
   public void seedRewards(Map<Credential, Long> balances) {
     rewardBalances.putAll(balances);
+  }
+
+  /**
+   * Seed the live <b>incremental stake</b> directly from the snapshot's {@code utxosStakeDistr}
+   * ({@link SnapshotLoader#loadIncrementalStakeCredMap}). Needed for the live total-stake-fraction
+   * distribution ({@code GetStakeDistribution2} = cardano-ledger {@code poolsByTotalStakeFraction})
+   * on a {@link LedgerState} seeded from a snapshot {@code state} alone — i.e. without replaying
+   * the UTxO {@code tables} through {@link #applyTransaction} (which is how the live follower keeps
+   * the incremental stake current). The live follower seeds the per-output index from the UTxO
+   * instead, so this is for the snapshot-only / pre-UTxO-scan path; it installs the per-credential
+   * aggregate only (see {@link IncrementalStake#seedByCredential}).
+   */
+  public void seedIncrementalStakeByCredential(Map<Credential, Long> credStake) {
+    stake.seedByCredential(credStake);
   }
 
   /**
@@ -927,14 +997,15 @@ public final class LedgerState {
 
   /**
    * Seed the per-credential <b>actual registration deposits</b> of every credential registered
-   * <em>before</em> the snapshot point, decoded from the bootstrap snapshot's {@code DState} accounts
-   * ({@link SnapshotLoader#loadAccountDeposits}). This is the byte-exact source for the N2C {@code
-   * GetStakeDelegDeposits} (22) reply for a pre-snapshot credential — cardano-ledger's {@code
-   * lookupDepositDState} returns the deposit recorded at registration, which differs from the current
-   * {@code keyDeposit} pparam after a governance change. Without this seed such a credential would
-   * answer the stale {@code keyDeposit}. A followed re-registration's explicit deposit (folded into
-   * {@link #stakeDeposits}) takes precedence; a de-registration drops the seeded entry. Stored in a
-   * separate map so a later de-registration's per-block undo restores it precisely on a reorg.
+   * <em>before</em> the snapshot point, decoded from the bootstrap snapshot's {@code DState}
+   * accounts ({@link SnapshotLoader#loadAccountDeposits}). This is the byte-exact source for the
+   * N2C {@code GetStakeDelegDeposits} (22) reply for a pre-snapshot credential — cardano-ledger's
+   * {@code lookupDepositDState} returns the deposit recorded at registration, which differs from
+   * the current {@code keyDeposit} pparam after a governance change. Without this seed such a
+   * credential would answer the stale {@code keyDeposit}. A followed re-registration's explicit
+   * deposit (folded into {@link #stakeDeposits}) takes precedence; a de-registration drops the
+   * seeded entry. Stored in a separate map so a later de-registration's per-block undo restores it
+   * precisely on a reorg.
    */
   public void seedStakeDeposits(Map<Credential, Long> depositsByCredential) {
     bootstrapStakeDeposits.putAll(depositsByCredential);
@@ -1264,6 +1335,84 @@ public final class LedgerState {
       return Optional.of(StakeSnapshots.distributionOf(snapshots.mark(), registeredPools));
     }
     return Optional.empty();
+  }
+
+  /**
+   * One registered pool's absolute <b>active stake</b> in the live total-stake-fraction
+   * distribution ({@code GetStakeDistribution2}): its 28-byte id, the live sum of its delegators'
+   * UTxO + reward stake, and its 32-byte VRF key hash. The relative stake the query reports is
+   * {@code activeStake / circulation} (computed by the caller from {@link #circulation}).
+   */
+  public record TotalStakePool(byte[] poolId, long activeStake, byte[] vrfKeyHash) {
+    public TotalStakePool {
+      poolId = poolId.clone();
+      vrfKeyHash = vrfKeyHash.clone();
+    }
+  }
+
+  /**
+   * The <b>live total-stake-fraction</b> pool distribution that {@code GetStakeDistribution2}
+   * serves — cardano-ledger {@code poolsByTotalStakeFraction} (Shelley {@code API/Wallet.hs}),
+   * which (unlike the {@code set}/{@code mark} snapshot {@link #poolDistributionForEpoch} that VRF
+   * leader election uses) is computed from the <em>current</em> ledger state, not a frozen
+   * snapshot:
+   *
+   * <pre>
+   *   currentSnapshot = incrementalStakeDistr (utxosStakeDistr) dstate pstate   -- live active stake
+   *   poolStake(p)    = Σ over creds delegated to p of (incrementalStake[cred] + reward[cred])
+   *   activeStake     = Σ poolStake                                            (sumAllStake)
+   *   circulation     = maxLovelaceSupply − reserves                            (the denominator)
+   *   relative(p)     = poolStake(p) / activeStake · activeStake / circulation = poolStake(p) / circulation
+   * </pre>
+   *
+   * Only <b>registered</b> pools appear ({@code calculatePoolDistr'} intersects with {@code
+   * poolParams}); a registered pool with zero active stake is included with a {@code 0} stake (the
+   * ledger emits the {@code 0 % 1} ratio for it). The per-pool {@code activeStake} is exactly the
+   * {@code individualTotalPoolStake} field and feeds the {@code poolStake / circulation} ratio. The
+   * live incremental stake is maintained by {@link #applyTransaction}; for a snapshot-seeded {@link
+   * LedgerState} it is seeded from {@code utxosStakeDistr} ({@link
+   * SnapshotLoader#loadIncrementalStakeCredMap} via {@link #seedIncrementalStakeByCredential}).
+   *
+   * @return one entry per registered pool, in no particular order (the encoder sorts by id).
+   */
+  public List<TotalStakePool> totalStakeFractionDistribution() {
+    // Per-pool active stake (registered pools only); start every registered pool at 0 so a pool
+    // with
+    // no active delegators is still emitted (the ledger's intersection with poolParams keeps it).
+    Map<String, Long> perPool = new HashMap<>();
+    for (String poolHex : registeredPools.keySet()) {
+      perPool.put(poolHex, 0L);
+    }
+    // Aggregate each delegating credential's (incremental UTxO stake + reward balance) onto its
+    // pool.
+    // A cred counts iff it delegates to a registered pool — the `VMap.member k delegs_` active
+    // filter.
+    for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
+      String poolHex = HEX.formatHex(e.getValue());
+      if (!perPool.containsKey(poolHex)) {
+        continue; // delegated to an unregistered pool → not in the distribution
+      }
+      long credStake = stake.stakeOf(e.getKey()) + rewardBalances.getOrDefault(e.getKey(), 0L);
+      perPool.merge(poolHex, credStake, Long::sum);
+    }
+    List<TotalStakePool> out = new ArrayList<>(perPool.size());
+    for (Map.Entry<String, Long> e : perPool.entrySet()) {
+      byte[] vrf = registeredPools.get(e.getKey());
+      out.add(new TotalStakePool(HEX.parseHex(e.getKey()), e.getValue(), vrf));
+    }
+    return out;
+  }
+
+  /**
+   * The current <b>circulation</b> ({@code maxLovelaceSupply − reserves}, cardano-ledger {@code
+   * circulation}) — the denominator of every {@code GetStakeDistribution2} ratio. Empty until the
+   * pots are seeded.
+   *
+   * @param maxLovelaceSupply the network's {@code maxLovelaceSupply} protocol constant (Preview /
+   *     Preprod / Mainnet = 45 000 000 000 000 000).
+   */
+  public Optional<Long> circulation(long maxLovelaceSupply) {
+    return pots == null ? Optional.empty() : Optional.of(maxLovelaceSupply - pots.reserves());
   }
 
   // ---- bounded per-block undo log (plan item 4) -----------------------------------------------

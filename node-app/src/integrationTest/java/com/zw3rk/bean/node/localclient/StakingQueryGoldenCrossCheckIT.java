@@ -128,7 +128,18 @@ final class StakingQueryGoldenCrossCheckIT {
         new SnapshotNodeQueryState(
             SnapshotLoader.rawProtocolParams(stateBytes), null, stubReader(), true);
     state.setNetworkId(networkId);
+    state.setMaxLovelaceSupply(45_000_000_000_000_000L);
     state.bindLedgerState(() -> ls);
+    // Vote delegations (staker → DRep) from the snapshot DState — the byte-exact source for
+    // GetFilteredVoteDelegatees (28); an empty query filter returns this full map.
+    try {
+      var voteDelegations =
+          com.zw3rk.bean.ledger.conway.VoteDelegationState.ofDelegations(
+              SnapshotLoader.loadVoteDelegations(stateBytes));
+      state.bindVoteDelegation(() -> voteDelegations);
+    } catch (RuntimeException e) {
+      System.err.println("vote-delegations unbound for the cross-check: " + e);
+    }
     // Governance proposals: bind the snapshot's verbatim GovActionState CBOR (the byte-exact source
     // for GetProposals), with no live-tabled filter (every snapshot proposal is served — matching a
     // stock node queried at the snapshot point).
@@ -204,6 +215,11 @@ final class StakingQueryGoldenCrossCheckIT {
     ls.seedPoolVrf(SnapshotLoader.loadPoolDistr(stateBytes));
     ls.seedPoolVrfKeys(SnapshotLoader.loadStakePoolVrfKeys(stateBytes));
     ls.seedPoolParams(SnapshotLoader.loadPoolParameters(stateBytes, 2));
+    // The byte-exact, CURRENT pool params for GetStakePoolParams/GetPoolState (psStakePools —
+    // owners
+    // and all fields current, with verbatim relays/metadata), distinct from the frozen reward-calc
+    // params above.
+    ls.seedCurrentPoolParams(SnapshotLoader.loadCurrentPoolParameters(stateBytes));
     try {
       ls.seedPoolRelays(SnapshotLoader.loadStakePoolParams(stateBytes));
     } catch (RuntimeException ignored) {
@@ -231,6 +247,9 @@ final class StakingQueryGoldenCrossCheckIT {
             });
     ls.seedRewards(rewardBalances);
     ls.seedDelegations(delegations);
+    // Live incremental stake (utxosStakeDistr) — the basis for GetStakeDistribution2's
+    // poolsByTotalStakeFraction (computed from the current ledger state, not a frozen snapshot).
+    ls.seedIncrementalStakeByCredential(SnapshotLoader.loadIncrementalStakeCredMap(stateBytes));
     try {
       ls.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(stateBytes));
     } catch (RuntimeException e) {

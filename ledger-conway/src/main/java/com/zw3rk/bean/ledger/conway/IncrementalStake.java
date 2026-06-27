@@ -97,6 +97,24 @@ public final class IncrementalStake {
     return byCredential.getOrDefault(stakeCredential, 0L);
   }
 
+  /**
+   * Seed the per-credential aggregate <b>directly</b> from a snapshot's {@code utxosStakeDistr}
+   * (cardano-ledger {@code IncrementalStake.credMap}) — the byte-exact source for {@code
+   * GetStakeDistribution2} on a snapshot-seeded {@link LedgerState} that does not replay the UTxO
+   * through {@link #produce}. This installs the aggregate only; the per-output {@code index} is
+   * left empty, so a later {@link #consume} is a no-op (the snapshot-seeded query path does not
+   * spend). Zero balances are dropped (the ledger never stores a {@code Coin 0} in the incremental
+   * stake). Replaces any prior aggregate.
+   */
+  public void seedByCredential(Map<Credential, Long> credStake) {
+    byCredential.clear();
+    for (Map.Entry<Credential, Long> e : credStake.entrySet()) {
+      if (e.getValue() != 0L) {
+        byCredential.put(e.getKey(), e.getValue());
+      }
+    }
+  }
+
   /** A read-only view of the per-credential UTxO stake. */
   public Map<Credential, Long> byCredential() {
     return Collections.unmodifiableMap(byCredential);

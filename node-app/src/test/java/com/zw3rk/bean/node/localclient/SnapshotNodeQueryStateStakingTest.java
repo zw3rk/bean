@@ -140,6 +140,7 @@ final class SnapshotNodeQueryStateStakingTest {
   void stakePoolsReturnsRegisteredPool() {
     byte[] cbor = queryState(populatedLedger()).stakePoolsCbor();
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(258, r.readTag(), "encodeSet 258 tag"); // d90102
     long n = r.readArrayHeader();
     assertEquals(1, n);
     assertArrayEquals(
@@ -239,7 +240,8 @@ final class SnapshotNodeQueryStateStakingTest {
   void depositsServesSeededBootstrapDepositForPreSnapshotCred() {
     // A credential registered BEFORE the snapshot (its reg cert never folded), seeded with its
     // actual deposit from the snapshot DState. The deposit differs from the current keyDeposit (a
-    // governance keyDeposit change since registration). The query must serve the SEEDED deposit, not
+    // governance keyDeposit change since registration). The query must serve the SEEDED deposit,
+    // not
     // keyDeposit — closing residual 1.
     long bootstrapDeposit = 1_700_000L; // != KEY_DEPOSIT (2_000_000)
     LedgerState ls = new LedgerState();
@@ -343,10 +345,11 @@ final class SnapshotNodeQueryStateStakingTest {
 
   @Test
   void poolStateWrapsFourElementResultForAllPools() {
-    // null filter (Maybe Nothing) ⇒ all registered pools. The result is a CBOR bytestring.
+    // null filter (Maybe Nothing) ⇒ all registered pools. The GetCBOR result is #6.24(bstr).
     byte[] cbor = queryState(ledgerWithFullPool()).poolStateCbor(null);
     CborReader outer = new CborReader(MemorySegment.ofArray(cbor));
-    assertEquals(2, outer.peekMajorType(), "GetCBOR result is a byte string");
+    assertEquals(24, outer.readTag(), "GetCBOR result is CBOR tag 24");
+    assertEquals(2, outer.peekMajorType(), "then a byte string");
     byte[] inner = readBytes(outer);
     CborReader r = new CborReader(MemorySegment.ofArray(inner));
     assertEquals(4, r.readArrayHeader(), "[registered, future, retiring, deposits]");
@@ -362,7 +365,12 @@ final class SnapshotNodeQueryStateStakingTest {
 
   // ---- I4: GetStakeSnapshots + GetStakeDistribution2 ----------------------------------------
 
-  /** Seed pool 0x07 into mark/set/go with one delegator each, plus a pool distribution. */
+  /**
+   * Seed pool 0x07 into mark/set/go with one delegator each (for GetStakeSnapshots), plus the live
+   * total-stake-fraction inputs GetStakeDistribution2 needs: the delegation of credential 0xaa to
+   * pool 0x07, that credential's incremental UTxO stake (90) + reward balance (10) = 100 active
+   * stake, and the pots (so circulation = maxLovelaceSupply − reserves is defined).
+   */
   private static LedgerState ledgerWithSnapshots() {
     LedgerState ls = ledgerWithFullPool();
     var stake = Map.of(Credential.keyHash(h28(0xaa)), 100L);
@@ -370,6 +378,14 @@ final class SnapshotNodeQueryStateStakingTest {
     com.zw3rk.bean.ledger.conway.StakeSnapshot snap =
         new com.zw3rk.bean.ledger.conway.StakeSnapshot(stake, deleg);
     ls.seedSnapshots(snap, snap, snap, 42L);
+    // Live total-stake-fraction inputs: delegation + incremental stake + reward + pots.
+    ls.seedDelegations(Map.of(Credential.keyHash(h28(0xaa)), h28(0x07)));
+    ls.seedIncrementalStakeByCredential(Map.of(Credential.keyHash(h28(0xaa)), 90L));
+    ls.seedRewards(Map.of(Credential.keyHash(h28(0xaa)), 10L));
+    // reserves so circulation = 45e15 − reserves = 1000 (a small denominator for an exact
+    // assertion).
+    long reserves = 45_000_000_000_000_000L - 1000L;
+    ls.seedPots(new com.zw3rk.bean.ledger.conway.Pots(0L, reserves, 0L));
     return ls;
   }
 
@@ -387,7 +403,8 @@ final class SnapshotNodeQueryStateStakingTest {
   void stakeSnapshotsWrapsPerPoolTripleAndTotals() {
     byte[] cbor = queryState(ledgerWithSnapshots()).stakeSnapshotsCbor(null);
     CborReader outer = new CborReader(MemorySegment.ofArray(cbor));
-    byte[] inner = readBytes(outer); // GetCBOR bytestring
+    assertEquals(24, outer.readTag(), "GetCBOR result is #6.24(bstr)");
+    byte[] inner = readBytes(outer); // GetCBOR tag-24-wrapped bytestring
     CborReader r = new CborReader(MemorySegment.ofArray(inner));
     assertEquals(4, r.readArrayHeader()); // [perPool, markTotal, setTotal, goTotal]
     assertEquals(1, r.readMapHeader());
@@ -413,19 +430,23 @@ final class SnapshotNodeQueryStateStakingTest {
 
   @Test
   void stakeDistributionForCurrentEpoch() {
+    // poolsByTotalStakeFraction: pool 0x07's active stake = inc(90) + reward(10) = 100; circulation
+    // =
+    // 45e15 − reserves = 1000; relative stake = 100/1000 reduced to 1/10; totalStake field = 100;
+    // pdTotalActiveStake = 100.
     byte[] cbor = queryState(ledgerWithSnapshots()).stakeDistributionCbor();
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
-    assertEquals(2, r.readArrayHeader()); // [map<poolId, IndividualPoolStake>, totalActiveStake]
+    assertEquals(2, r.readArrayHeader()); // [map<poolId, IndividualPoolStake>, pdTotalActiveStake]
     assertEquals(1, r.readMapHeader());
     assertArrayEquals(h28(0x07), readBytes(r));
     assertEquals(3, r.readArrayHeader()); // IndividualPoolStake [ratio, totalStake, vrf]
     r.readTag(); // #6.30 ratio
     r.readArrayHeader();
-    assertEquals(100L, r.readUInt(), "ratio numerator = pool stake");
-    assertEquals(100L, r.readUInt(), "ratio denominator = total active stake");
-    assertEquals(100L, r.readUInt(), "total pool stake");
+    assertEquals(1L, r.readUInt(), "ratio numerator = activeStake/circulation reduced");
+    assertEquals(10L, r.readUInt(), "ratio denominator = circulation reduced");
+    assertEquals(100L, r.readUInt(), "individualTotalPoolStake = absolute active stake");
     assertArrayEquals(h32(0x99), readBytes(r), "vrf key hash");
-    assertEquals(100L, r.readUInt(), "totalActiveStake");
+    assertEquals(100L, r.readUInt(), "pdTotalActiveStake");
   }
 
   // ---- I5: GetFilteredVoteDelegatees + GetProposals -----------------------------------------
@@ -481,7 +502,8 @@ final class SnapshotNodeQueryStateStakingTest {
   void proposalsServesSnapshotGovActionStatesVerbatimFilteredToLiveTabled() {
     // The snapshot carries two GovActionStates (byte-exact verbatim); the live fold has since
     // enacted/removed the second. GetProposals must serve only the first, byte-identically.
-    byte[] gasA = new byte[] {(byte) 0x87, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}; // 7-array stub
+    byte[] gasA =
+        new byte[] {(byte) 0x87, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}; // 7-array stub
     byte[] gasB = new byte[] {(byte) 0x87, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17};
     GovActionId idA = new GovActionId(h28(0xaa), 0); // distinct ids (txId 28-byte, index)
     GovActionId idB = new GovActionId(h28(0xbb), 1);
@@ -554,19 +576,21 @@ final class SnapshotNodeQueryStateStakingTest {
                 liveId,
                 new java.util.LinkedHashMap<>(), // no committee votes
                 new java.util.LinkedHashMap<>(
-                    Map.of(Credential.keyHash(drepKey), com.zw3rk.bean.ledger.conway.Governance.Vote.YES)),
+                    Map.of(
+                        Credential.keyHash(drepKey),
+                        com.zw3rk.bean.ledger.conway.Governance.Vote.YES)),
                 new java.util.LinkedHashMap<>(), // no pool votes
                 procedure,
                 305,
                 335));
-    byte[] expected =
-        StakingQueryCodec.encodeProposals(List.of(snapGasBytes, expectedLiveGas));
+    byte[] expected = StakingQueryCodec.encodeProposals(List.of(snapGasBytes, expectedLiveGas));
     assertArrayEquals(expected, cbor, "snapshot proposal then byte-exact post-snapshot proposal");
   }
 
   @Test
   void proposalsServesOnlyPostSnapshotWhenNoSnapshotProposals() {
-    // A fresh/empty-snapshot node that follows a block tabling a proposal still serves it byte-exact.
+    // A fresh/empty-snapshot node that follows a block tabling a proposal still serves it
+    // byte-exact.
     byte[] txId = h28(0xdd);
     GovActionId liveId = new GovActionId(txId, 0);
     byte[] procedure =

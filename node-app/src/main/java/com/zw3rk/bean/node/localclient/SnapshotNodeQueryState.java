@@ -20,7 +20,6 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeSnapshots;
@@ -66,6 +65,12 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // sets it from the followed network. Effectively final after construction-time setup.
   private int networkId;
 
+  // The network's maxLovelaceSupply protocol constant, the basis of the circulation
+  // (maxLovelaceSupply − reserves) that denominates every GetStakeDistribution2 ratio. 45e15 for
+  // Preview/Preprod/Mainnet (settable via setMaxLovelaceSupply from the Shelley genesis for
+  // completeness). Effectively final after construction-time setup.
+  private long maxLovelaceSupply = 45_000_000_000_000_000L;
+
   // A read handle onto the live staking ledger, supplying the source for the staking LSQ queries
   // (GetStakePools / Delegations+Rewards / StakeDelegDeposits). Late-bound and volatile because the
   // LedgerStateTracker is built after this query-state is constructed in FullNodeMain; null until
@@ -75,8 +80,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // reference while the follow thread folds blocks.
   private volatile Supplier<LedgerState> ledgerStateSource;
 
-  // A read handle onto the live vote-delegation state (the GovernanceTracker's VoteDelegationState),
-  // supplying the staker → DRep map for GetFilteredVoteDelegatees (28). Late-bound + volatile for the
+  // A read handle onto the live vote-delegation state (the GovernanceTracker's
+  // VoteDelegationState),
+  // supplying the staker → DRep map for GetFilteredVoteDelegatees (28). Late-bound + volatile for
+  // the
   // same reason as ledgerStateSource (built after this query-state in FullNodeMain); null until
   // bound, or on a node that does not track governance (then tag 28 answers the empty map). The
   // supplier returns the tracker's synchronized current state.
@@ -183,10 +190,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   /**
    * Bind the byte-exact source for {@code GetProposals} (31): the snapshot's verbatim {@code
    * GovActionState} CBOR (keyed by gasId, in proposalsActions order — {@link
-   * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadProposalGovActionStatesRaw}) and a
-   * supplier of the gov-action ids still live-tabled (so a snapshot proposal the followed chain has
-   * since enacted/expired is dropped). Called once from {@code FullNodeMain}; either argument {@code
-   * null} leaves the query answering the empty Seq.
+   * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadProposalGovActionStatesRaw}) and
+   * a supplier of the gov-action ids still live-tabled (so a snapshot proposal the followed chain
+   * has since enacted/expired is dropped). Called once from {@code FullNodeMain}; either argument
+   * {@code null} leaves the query answering the empty Seq.
    */
   public void bindProposals(
       Map<GovActionId, byte[]> snapshotProposalsRaw, Supplier<Set<GovActionId>> liveTabledIds) {
@@ -196,11 +203,12 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   /**
    * As {@link #bindProposals(Map, Supplier)}, also binding the live {@link
    * com.zw3rk.bean.ledger.conway.GovState} so {@code GetProposals} (31) additionally serves
-   * proposals tabled by a <b>followed block after the snapshot</b> — re-serialised byte-exactly from
-   * the meta the live fold now records ({@code gasProposedIn}/{@code gasExpiresAfter} + the verbatim
-   * procedure), appended after the snapshot proposals in {@code proposalsActions} order. This closes
-   * residual 2: with the live GovState bound, the reply is the <em>complete</em>, byte-exact set, not
-   * a snapshot-only subset. A {@code null} source keeps the prior snapshot-only behaviour.
+   * proposals tabled by a <b>followed block after the snapshot</b> — re-serialised byte-exactly
+   * from the meta the live fold now records ({@code gasProposedIn}/{@code gasExpiresAfter} + the
+   * verbatim procedure), appended after the snapshot proposals in {@code proposalsActions} order.
+   * This closes residual 2: with the live GovState bound, the reply is the <em>complete</em>,
+   * byte-exact set, not a snapshot-only subset. A {@code null} source keeps the prior snapshot-only
+   * behaviour.
    */
   public void bindProposals(
       Map<GovActionId, byte[]> snapshotProposalsRaw,
@@ -218,6 +226,15 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    */
   public void setNetworkId(int networkId) {
     this.networkId = networkId;
+  }
+
+  /**
+   * Override the {@code maxLovelaceSupply} protocol constant (default 45e15, the Cardano value)
+   * that the {@code GetStakeDistribution2} circulation denominator is derived from. Called from
+   * {@code FullNodeMain} with the followed network's Shelley-genesis value for completeness.
+   */
+  public void setMaxLovelaceSupply(long maxLovelaceSupply) {
+    this.maxLovelaceSupply = maxLovelaceSupply;
   }
 
   /** The current live ledger state, or {@code null} when no source is bound (unsynced). */
@@ -271,10 +288,12 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
     // The deposit a registered cred would have refunded on de-registration — what cardano-ledger's
     // lookupDepositDState returns. For a cred bean registered via a Conway reg cert, that is the
-    // ACTUAL deposit it paid (retained at registration, byte-exact even after a governance change to
+    // ACTUAL deposit it paid (retained at registration, byte-exact even after a governance change
+    // to
     // keyDeposit). For a cred registered BEFORE the snapshot point (whose cert bean never folded),
     // it is the deposit recorded in the snapshot's DState, seeded into the LedgerState bootstrap
-    // deposits map — also byte-exact (residual 1 closed). Only a deprecated tag-0 stake_registration
+    // deposits map — also byte-exact (residual 1 closed). Only a deprecated tag-0
+    // stake_registration
     // (no deposit field) — absent from BOTH maps — falls back to the current keyDeposit pparam
     // (exact while unchanged since registration). An unregistered cred is omitted, matching
     // lookupDepositDState returning Nothing.
@@ -341,7 +360,9 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       LedgerState ls, Set<String> ids) {
     List<StakingQueryCodec.StakePoolParam> out = new java.util.ArrayList<>();
     for (String hex : ids) {
-      var paramsOpt = ls.poolParametersOf(hex);
+      // GetStakePoolParams/GetPoolState serve the CURRENT registration (psStakePoolParams), not the
+      // frozen go-snapshot reward-state params — current owners/pledge/cost/margin/relays/metadata.
+      var paramsOpt = ls.currentPoolParametersOf(hex);
       var vrfOpt = ls.poolVrfKeyHash(hex);
       if (paramsOpt.isPresent() && vrfOpt.isPresent()) {
         out.add(
@@ -399,22 +420,27 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     if (ls == null) {
       return null; // unsynced → [{}, 0]
     }
-    var distrOpt = ls.poolDistributionForEpoch(ls.currentEpoch());
-    if (distrOpt.isEmpty()) {
-      return null; // no distribution for the current epoch → empty
+    // GetStakeDistribution2 is cardano-ledger's poolsByTotalStakeFraction (Shelley API/Wallet.hs):
+    // computed from the LIVE ledger state (the incremental stake + reward balances aggregated per
+    // registered pool), NOT a frozen set/mark snapshot — distinct from poolDistributionForEpoch,
+    // which VRF leader election uses. Each pool's relative stake is activeStake / circulation,
+    // where
+    // circulation = maxLovelaceSupply − reserves.
+    var circulationOpt = ls.circulation(maxLovelaceSupply);
+    if (circulationOpt.isEmpty()) {
+      return null; // reserves (pots) not seeded → cannot denominate → empty
     }
-    PoolDistribution distr = distrOpt.get();
-    List<StakingQueryCodec.IndividualPoolStake> pools = new java.util.ArrayList<>();
-    for (PoolDistribution.PoolStake p : distr.pools()) {
+    long circulation = circulationOpt.get();
+    List<LedgerState.TotalStakePool> distr = ls.totalStakeFractionDistribution();
+    if (distr.isEmpty()) {
+      return null; // no registered pools yet → empty distribution
+    }
+    List<StakingQueryCodec.IndividualPoolStake> pools = new java.util.ArrayList<>(distr.size());
+    for (LedgerState.TotalStakePool p : distr) {
       pools.add(
-          new StakingQueryCodec.IndividualPoolStake(
-              p.poolId(),
-              p.stakeNumerator(),
-              p.stakeDenominator(),
-              p.totalStake(),
-              p.vrfKeyHash()));
+          new StakingQueryCodec.IndividualPoolStake(p.poolId(), p.activeStake(), p.vrfKeyHash()));
     }
-    return StakingQueryCodec.encodePoolDistr(pools, distr.totalActiveStake());
+    return StakingQueryCodec.encodePoolDistr(pools, circulation);
   }
 
   // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------
@@ -427,11 +453,22 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     }
     VoteDelegationState vds = src.get();
     Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
-    // cardano-ledger's GetFilteredVoteDelegatees domain-restricts the reply to the queried creds that
-    // HAVE a vote delegation; a cred with none is simply absent (matching Map.restrictKeys ∩ dom).
+    // GetFilteredVoteDelegatees (28), ouroboros-consensus getFilteredVoteDelegatees (Shelley
+    // Ledger/Query.hs): an EMPTY query set returns the FULL vote-delegatee map (every credential
+    // that
+    // has a DRep delegation) — `| Set.null creds = Map.mapMaybe dRepDelegation accountsMap`; a
+    // non-empty set restricts to it (`Map.restrictKeys accountsMap creds`). This differs from tag
+    // 10
+    // (GetFilteredDelegationsAndRewardAccounts), whose empty set yields the empty map. The reply
+    // only
+    // contains credentials with a delegation, in credential Ord order (the encoder sorts).
     Map<Credential, DRep> delegatees = new LinkedHashMap<>();
-    for (Credential c : queried) {
-      vds.delegationOf(c).ifPresent(drep -> delegatees.put(c, drep));
+    if (queried.isEmpty()) {
+      delegatees.putAll(vds.delegations()); // empty filter → the full map
+    } else {
+      for (Credential c : queried) {
+        vds.delegationOf(c).ifPresent(drep -> delegatees.put(c, drep));
+      }
     }
     return StakingQueryCodec.encodeVoteDelegatees(delegatees);
   }
@@ -451,7 +488,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // cardano-ledger's GetProposals returns proposalsActions = OMap.toStrictSeq (all tabled, in
     // insertion order); the cli filters client-side, so the query argument is ignored. The reply is
     // the snapshot proposals first (verbatim, byte-exact), then the proposals tabled by FOLLOWED
-    // blocks after the snapshot (re-serialised byte-exactly from the meta the live fold now records:
+    // blocks after the snapshot (re-serialised byte-exactly from the meta the live fold now
+    // records:
     // gasProposedIn/gasExpiresAfter + the verbatim procedure) — residual 2 closed.
     Supplier<Set<GovActionId>> liveSrc = liveTabledIdsSource;
     Set<GovActionId> live = liveSrc == null ? null : liveSrc.get();
@@ -465,25 +503,30 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       }
     }
     if (!noLive) {
-      // Post-snapshot proposals: build a byte-exact GovActionState from the captured meta + the live
-      // votes (split by voter role into the three GovActionState vote maps). Skip any that is also a
+      // Post-snapshot proposals: build a byte-exact GovActionState from the captured meta + the
+      // live
+      // votes (split by voter role into the three GovActionState vote maps). Skip any that is also
+      // a
       // snapshot proposal (a re-table cannot reuse a gasId, but guard defensively).
       for (GovActionId id : liveGov.postSnapshotProposalIds()) {
         if (snap != null && snap.containsKey(id)) {
           continue;
         }
-        liveGov.proposalMeta(id).ifPresent(meta -> ordered.add(buildGovActionState(id, meta, liveGov)));
+        liveGov
+            .proposalMeta(id)
+            .ifPresent(meta -> ordered.add(buildGovActionState(id, meta, liveGov)));
       }
     }
     return StakingQueryCodec.encodeProposals(ordered);
   }
 
   /**
-   * Re-serialise a post-snapshot proposal's byte-exact {@code GovActionState}: its captured verbatim
-   * procedure + epoch fields ({@link com.zw3rk.bean.ledger.conway.GovState.ProposalMeta}) and
-   * its live votes, split from bean's {@code Voter} (role + hash) model back into the three
-   * GovActionState vote maps — committee-hot/DRep credentials and bare pool key-hashes (the inverse
-   * of {@code SnapshotGovStateLoader.decode{Credential,Pool}Votes}).
+   * Re-serialise a post-snapshot proposal's byte-exact {@code GovActionState}: its captured
+   * verbatim procedure + epoch fields ({@link
+   * com.zw3rk.bean.ledger.conway.GovState.ProposalMeta}) and its live votes, split from
+   * bean's {@code Voter} (role + hash) model back into the three GovActionState vote maps —
+   * committee-hot/DRep credentials and bare pool key-hashes (the inverse of {@code
+   * SnapshotGovStateLoader.decode{Credential,Pool}Votes}).
    */
   private static byte[] buildGovActionState(
       GovActionId id,
@@ -493,7 +536,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
         new LinkedHashMap<>();
     Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> drepVotes =
         new LinkedHashMap<>();
-    Map<byte[], com.zw3rk.bean.ledger.conway.Governance.Vote> poolVotes = new LinkedHashMap<>();
+    Map<byte[], com.zw3rk.bean.ledger.conway.Governance.Vote> poolVotes =
+        new LinkedHashMap<>();
     liveGov
         .votesFor(id)
         .forEach(
@@ -508,7 +552,12 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
             });
     return StakingQueryCodec.encodeGovActionState(
         new StakingQueryCodec.GovActionStateView(
-            id, ccVotes, drepVotes, poolVotes, meta.rawProcedure(), meta.proposedIn(),
+            id,
+            ccVotes,
+            drepVotes,
+            poolVotes,
+            meta.rawProcedure(),
+            meta.proposedIn(),
             meta.expiresAfter()));
   }
 

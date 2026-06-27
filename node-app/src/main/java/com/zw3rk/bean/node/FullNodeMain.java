@@ -449,7 +449,8 @@ public final class FullNodeMain {
     // the inbound relay AND on the outbound duplex connections — keyed by the connection/session id
     // (never the source IP: the reverse-SSH tunnel makes every inbound peer 127.0.0.1). It answers
     // how many consumers there are to pull a forged block and how many were parked-at-tip the
-    // instant we forged (the forge-readiness figure DiffusionTracker writes to forge-diffusion.csv).
+    // instant we forged (the forge-readiness figure DiffusionTracker writes to
+    // forge-diffusion.csv).
     ConsumerRegistry consumers = new ConsumerRegistry();
     // Diffusion timing (perf D10): the producer registers each forged block; the serve paths
     // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
@@ -564,12 +565,28 @@ public final class FullNodeMain {
               ? () ->
                   SnapshotLoader.loadGovActionLifetime(snapshotQueryState.protocolParametersCbor())
               : () -> -1L;
+      // Seed the vote-delegation state from the snapshot DState (staker → DRep) so
+      // GetFilteredVoteDelegatees (28) reflects delegations made BEFORE the snapshot point, not
+      // just
+      // the ones the live fold accumulates — matching what a stock node serves from accountsMap.
+      VoteDelegationState seedVoteDelegation = VoteDelegationState.EMPTY;
+      if (snapshotStateBytes != null) {
+        try {
+          seedVoteDelegation =
+              VoteDelegationState.ofDelegations(
+                  SnapshotLoader.loadVoteDelegations(snapshotStateBytes));
+        } catch (RuntimeException e) {
+          System.err.println(
+              "snapshot vote-delegations unavailable (GetFilteredVoteDelegatees seeds empty): "
+                  + e);
+        }
+      }
       GovernanceTracker governanceTracker =
           snapshotUtxo != null
               ? (govSeed != null
                   ? new GovernanceTracker(
                       govSeed.seed().govState(),
-                      VoteDelegationState.EMPTY,
+                      seedVoteDelegation,
                       govEpochs::epochOf,
                       liveGovActionLifetime)
                   : new GovernanceTracker())
@@ -654,9 +671,13 @@ public final class FullNodeMain {
         // The network id fixes the reward-account header in the GetStakePoolParams/GetPoolState
         // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
         snapshotQueryState.setNetworkId(networkId);
+        // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
+        // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
+        snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
       }
       // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
-      // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info` fires.
+      // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`
+      // fires.
       // The tracker already folds every Conway vote-delegation cert (staker → DRep); this exposes
       // that map on the query path. Until now tag 28 always answered empty.
       if (snapshotQueryState != null && governanceTracker != null) {
@@ -667,7 +688,8 @@ public final class FullNodeMain {
         // gasProposedIn/gasExpiresAfter fields), filtered to the proposals still live-tabled by the
         // followed chain, THEN append proposals tabled by followed blocks AFTER the snapshot —
         // re-serialised byte-exactly from the meta the live fold now records (gasProposedIn /
-        // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode hiccup
+        // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode
+        // hiccup
         // leaves tag 31 answering the snapshot subset, never stalls the node.
         if (snapshotStateBytes != null) {
           try {
@@ -678,7 +700,8 @@ public final class FullNodeMain {
             snapshotQueryState.bindProposals(
                 snapshotProposals,
                 () -> gtForQueries.govState().tabledProposals().keySet(),
-                gtForQueries::govState); // also serve post-snapshot proposals byte-exact (residual 2)
+                gtForQueries
+                    ::govState); // also serve post-snapshot proposals byte-exact (residual 2)
           } catch (RuntimeException e) {
             System.err.println("snapshot proposals unavailable (GetProposals serves empty): " + e);
           }
@@ -1467,6 +1490,15 @@ public final class FullNodeMain {
       // The reward calculation uses the go snapshot (index 2) — stake + pool params,
       // snapshot-format.md.
       ls.seedPoolParams(SnapshotLoader.loadPoolParameters(snapshotStateBytes, 2));
+      // N2C GetStakePoolParams/GetPoolState serve the CURRENT registration (psStakePoolParams), not
+      // the ~2-epoch-stale go snapshot — seed it from psStakePools (byte-exact, with verbatim
+      // relays/metadata). Followed (re-)registrations keep it current.
+      try {
+        ls.seedCurrentPoolParams(SnapshotLoader.loadCurrentPoolParameters(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println(
+            "current pool params unavailable (GetStakePoolParams may be stale): " + e);
+      }
       // P2P: seed the currently-registered pools' relays (psStakePools) for ledger-peer discovery.
       // Isolated — a relay-decode hiccup degrades peer discovery only, never the consensus tracker
       // (relays are best-effort: a bad address just yields a dropped peer).
@@ -1482,7 +1514,8 @@ public final class FullNodeMain {
       try {
         ls.seedPoolRawWire(SnapshotLoader.loadStakePoolRawWire(snapshotStateBytes));
       } catch (RuntimeException e) {
-        System.err.println("pool relays/metadata raw-wire unavailable (N2C re-emit re-encoded): " + e);
+        System.err.println(
+            "pool relays/metadata raw-wire unavailable (N2C re-emit re-encoded): " + e);
       }
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
@@ -1510,8 +1543,10 @@ public final class FullNodeMain {
               });
       ls.seedRewards(rewardBalances);
       ls.seedDelegations(delegations);
-      // N2C byte-exactness: seed each pre-snapshot credential's ACTUAL registration deposit from the
-      // snapshot's DState, so GetStakeDelegDeposits (22) serves the deposit recorded at registration
+      // N2C byte-exactness: seed each pre-snapshot credential's ACTUAL registration deposit from
+      // the
+      // snapshot's DState, so GetStakeDelegDeposits (22) serves the deposit recorded at
+      // registration
       // (cardano-ledger lookupDepositDState) rather than the current keyDeposit pparam — exact even
       // after a governance keyDeposit change. A followed re-registration's explicit deposit takes
       // precedence; a de-registration drops the seed. Best-effort: a decode hiccup leaves the
@@ -1520,7 +1555,8 @@ public final class FullNodeMain {
         ls.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(snapshotStateBytes));
       } catch (RuntimeException e) {
         System.err.println(
-            "stake-deposit seed unavailable (GetStakeDelegDeposits falls back to keyDeposit): " + e);
+            "stake-deposit seed unavailable (GetStakeDelegDeposits falls back to keyDeposit): "
+                + e);
       }
       // #158: seed the tabled governance actions' deposits (+ their expiry) and govActionLifetime
       // so

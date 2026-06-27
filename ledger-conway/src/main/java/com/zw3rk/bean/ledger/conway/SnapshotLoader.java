@@ -619,6 +619,85 @@ public final class SnapshotLoader {
     return rewards;
   }
 
+  /**
+   * Load each staking credential's <b>vote (DRep) delegation</b> from the snapshot's {@code DState}
+   * accounts — the byte-exact source for the N2C {@code GetFilteredVoteDelegatees} (28) reply,
+   * which a stock node serves from {@code accountsMap}'s {@code dRepDelegation}
+   * (ouroboros-consensus {@code getFilteredVoteDelegatees}). The account is {@code [rewards,
+   * deposit, pool?, drep?]}; the {@code drep} field (index 3) holds the DRep inline ({@code [0,kh]}
+   * key / {@code [1,sh]} script / {@code [2]} always-abstain / {@code [3]} always-no-confidence),
+   * or {@code null}/{@code []} for no delegation. Only credentials that <em>have</em> a delegation
+   * are returned (the map a node serves for the empty filter). Same sequential walk as {@link
+   * #loadAccounts}.
+   */
+  public static Map<Credential, DelegationCerts.DRep> loadVoteDelegations(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.readUInt(); // nesEL (epoch)
+    r.skipValue(); // nesBprev
+    r.skipValue(); // nesBcur
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState
+    r.readArrayHeader(); // LedgerState
+    r.readArrayHeader(); // CertState
+    r.skipValue(); // VState
+    r.skipValue(); // PState
+    r.readArrayHeader(); // DState
+    Map<Credential, DelegationCerts.DRep> out = new HashMap<>();
+    long n = r.readMapHeader(); // DState[0]: dsAccounts
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      Credential cred = readCredential(r);
+      long an = r.readArrayHeader(); // [rewards, deposit, pool, drep]
+      r.skipValue(); // 0 rewards
+      r.skipValue(); // 1 deposit
+      r.skipValue(); // 2 pool delegation
+      DelegationCerts.DRep drep = readAccountDRep(r); // 3 drep delegation (inline DRep / null / [])
+      for (long k = 4; k < an; k++) {
+        r.skipValue();
+      }
+      if (drep != null) {
+        out.put(cred, drep);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Decode the account's inline {@code drep} field: {@code null} / {@code []} → no delegation
+   * ({@code null}); {@code [0, kh]} key-DRep, {@code [1, sh]} script-DRep, {@code [2]}
+   * always-abstain, {@code [3]} always-no-confidence. Mirrors {@code DelegationCerts.decodeDRep}.
+   */
+  private static DelegationCerts.DRep readAccountDRep(CborReader r) {
+    if (r.peekMajorType() == 7) { // CBOR null/undefined → no delegation
+      r.readNull();
+      return null;
+    }
+    long n = r.readArrayHeader();
+    if (n == 0) {
+      return null; // [] → no delegation (StrictMaybe SNothing wire form)
+    }
+    int tag = (int) r.readUInt();
+    DelegationCerts.DRep drep =
+        switch (tag) {
+          case 0 ->
+              new DelegationCerts.DRep.Credentialed(
+                  Credential.keyHash(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+          case 1 ->
+              new DelegationCerts.DRep.Credentialed(
+                  Credential.scriptHash(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+          case 2 -> new DelegationCerts.DRep.Abstain();
+          case 3 -> new DelegationCerts.DRep.NoConfidence();
+          default -> throw new IllegalStateException("unknown account drep tag " + tag);
+        };
+    long readSoFar = (tag == 0 || tag == 1) ? 2 : 1;
+    for (long i = readSoFar; i < n; i++) {
+      r.skipValue();
+    }
+    return drep;
+  }
+
   /** Decode the {@code {credential => [rewards, deposit, pool?, drep?]}} accounts map. */
   private static Map<Credential, StakeAccount> readAccounts(CborReader r) {
     Map<Credential, StakeAccount> accounts = new HashMap<>();
@@ -646,12 +725,12 @@ public final class SnapshotLoader {
    * Load each stake credential's <b>actual registration deposit</b> from the bootstrap snapshot's
    * {@code DState} accounts — the byte-exact source for the N2C {@code GetStakeDelegDeposits} (22)
    * reply for a credential registered <em>before</em> the snapshot point (whose reg cert bean never
-   * folded). Conway's unified {@code DState} ({@code dsUnified}, cardano-ledger {@code UMap}) carries
-   * each credential's reward + <b>compact deposit</b> as an {@code RDPair} ({@code rdReward},
-   * {@code rdDeposit}); the snapshot flattens the per-credential entry to {@code [rewards, deposit,
-   * pool, drep]} (the same map {@link #loadAccounts} reads — verified against the real Preview
-   * snapshot, snapshot-format.md). This reads the {@code deposit} at array index 1, keyed by
-   * credential. Same sequential walk as {@link #loadAccounts}.
+   * folded). Conway's unified {@code DState} ({@code dsUnified}, cardano-ledger {@code UMap})
+   * carries each credential's reward + <b>compact deposit</b> as an {@code RDPair} ({@code
+   * rdReward}, {@code rdDeposit}); the snapshot flattens the per-credential entry to {@code
+   * [rewards, deposit, pool, drep]} (the same map {@link #loadAccounts} reads — verified against
+   * the real Preview snapshot, snapshot-format.md). This reads the {@code deposit} at array index
+   * 1, keyed by credential. Same sequential walk as {@link #loadAccounts}.
    */
   public static Map<Credential, Long> loadAccountDeposits(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -689,6 +768,38 @@ public final class SnapshotLoader {
       deposits.put(cred, deposit);
     }
     return deposits;
+  }
+
+  /**
+   * Load the live <b>incremental stake</b> ({@code utxosStakeDistr}, UTxOState index 4) — the
+   * per-credential UTxO stake the ledger maintains as it folds blocks ({@code IStake credMap
+   * ptrMap}). This is the basis for {@code GetStakeDistribution2}'s {@code
+   * poolsByTotalStakeFraction} (cardano-ledger {@code Shelley/API/Wallet.hs}), which aggregates the
+   * active (delegated) creds' incremental stake + reward balances per pool over the
+   * <em>current</em> ledger state, not a frozen snapshot.
+   *
+   * <p>In the utxohd-mem {@code state} layout the {@code IncrementalStake} is serialised <b>not</b>
+   * as a 2-field {@code [credMap, ptrMap]} record but as the {@code credMap} map directly (Conway
+   * forgoes pointer-address resolution, so the ptr map is irrelevant to the distribution). This
+   * reads that {@code {credential => coin}} map. Walk: NewEpochState[3] ->
+   * EpochState[1](LedgerState) -> [1](UTxOState) -> [4](utxosStakeDistr).
+   */
+  public static Map<Credential, Long> loadIncrementalStakeCredMap(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState (skip epoch + block counts)
+    enterAndSkipTo(r, 1); // EpochState     -> LedgerState (skip account state)
+    enterAndSkipTo(r, 1); // LedgerState    -> UTxOState (skip the certificate state)
+    enterAndSkipTo(r, 4); // UTxOState      -> utxosStakeDistr (skip utxo/deposited/fees/govState)
+    Map<Credential, Long> credStake = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      Credential cred = readCredential(r);
+      long coin = r.readUInt();
+      credStake.put(cred, coin);
+    }
+    return credStake;
   }
 
   /**
@@ -920,17 +1031,18 @@ public final class SnapshotLoader {
   }
 
   /**
-   * The verbatim {@code relays} + {@code metadata} wire CBOR for each currently-registered pool — so
-   * the N2C {@code GetStakePoolParams}/{@code GetPoolState} replies re-emit those two fields
+   * The verbatim {@code relays} + {@code metadata} wire CBOR for each currently-registered pool —
+   * so the N2C {@code GetStakePoolParams}/{@code GetPoolState} replies re-emit those two fields
    * <b>byte-identically</b> to a stock cardano-node for the pools the snapshot seeded (not just for
    * pools that re-register after the snapshot point, which the cert path covers). Same verified
-   * {@code PState → psStakePools → {poolId => StakePoolState}} walk as {@link #loadStakePoolParams},
-   * reading {@code spsRelays} (index 6, captured raw) and {@code spsMetadata} (index 7, a {@code
-   * StrictMaybe PoolMetadata} normalised to the {@code encodeNullStrictMaybe} wire form: {@code null}
-   * for SNothing, the inline {@code [url, hash]} for SJust). Keyed by pool-id hex; each value is the
-   * pair {@code (rawRelays, rawMetadata)} carried on a {@link PoolParameters} via {@link
-   * PoolParameters#withRawWire}. Best-effort like the relay seed — a decode hiccup degrades only the
-   * (otherwise still-correct-but-re-encoded) reply, never consensus.
+   * {@code PState → psStakePools → {poolId => StakePoolState}} walk as {@link
+   * #loadStakePoolParams}, reading {@code spsRelays} (index 6, captured raw) and {@code
+   * spsMetadata} (index 7, a {@code StrictMaybe PoolMetadata} normalised to the {@code
+   * encodeNullStrictMaybe} wire form: {@code null} for SNothing, the inline {@code [url, hash]} for
+   * SJust). Keyed by pool-id hex; each value is the pair {@code (rawRelays, rawMetadata)} carried
+   * on a {@link PoolParameters} via {@link PoolParameters#withRawWire}. Best-effort like the relay
+   * seed — a decode hiccup degrades only the (otherwise still-correct-but-re-encoded) reply, never
+   * consensus.
    */
   public static Map<String, byte[][]> loadStakePoolRawWire(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -954,11 +1066,11 @@ public final class SnapshotLoader {
   }
 
   /**
-   * The {@code (rawRelays, rawMetadata)} pair of one {@code StakePoolState}: {@code spsRelays} (index
-   * 6) captured verbatim, and {@code spsMetadata} (index 7) normalised to the {@code
-   * encodeNullStrictMaybe} wire form (CBOR {@code null} for SNothing, inline {@code [url, hash]} for
-   * SJust — stripping the snapshot's optional one-element SJust wrapper). Package-visible for the
-   * unit test.
+   * The {@code (rawRelays, rawMetadata)} pair of one {@code StakePoolState}: {@code spsRelays}
+   * (index 6) captured verbatim, and {@code spsMetadata} (index 7) normalised to the {@code
+   * encodeNullStrictMaybe} wire form (CBOR {@code null} for SNothing, inline {@code [url, hash]}
+   * for SJust — stripping the snapshot's optional one-element SJust wrapper). Package-visible for
+   * the unit test.
    */
   static byte[][] stakePoolStateRawWire(CborReader r) {
     long len = r.readArrayHeader();
@@ -974,11 +1086,12 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Decode the snapshot's {@code spsMetadata} ({@code StrictMaybe PoolMetadata}) and re-encode it to
-   * the {@code encodeNullStrictMaybe} wire form the {@code StakePoolParams} field uses: CBOR {@code
-   * null} ({@code f6}) for SNothing, or the inline {@code [url, hash]} 2-array for SJust. Tolerant of
-   * the same snapshot encodings as {@link #readStrictMaybePoolMetadata} (null / {@code []} / inline /
-   * one-element wrapper) so the byte form is canonical regardless of how the snapshot wrapped it.
+   * Decode the snapshot's {@code spsMetadata} ({@code StrictMaybe PoolMetadata}) and re-encode it
+   * to the {@code encodeNullStrictMaybe} wire form the {@code StakePoolParams} field uses: CBOR
+   * {@code null} ({@code f6}) for SNothing, or the inline {@code [url, hash]} 2-array for SJust.
+   * Tolerant of the same snapshot encodings as {@link #readStrictMaybePoolMetadata} (null / {@code
+   * []} / inline / one-element wrapper) so the byte form is canonical regardless of how the
+   * snapshot wrapped it.
    */
   private static byte[] readStrictMaybePoolMetadataWire(CborReader r) {
     Cert.PoolRegister.MetadataRef m = readStrictMaybePoolMetadata(r);
@@ -990,6 +1103,67 @@ public final class SnapshotLoader {
         .writeText(m.url())
         .writeBytes(m.hash())
         .toByteArray();
+  }
+
+  /**
+   * The <b>current</b> registered pool parameters for every pool — {@code PState → psStakePools →
+   * {poolId => StakePoolState}}, the byte-exact source for the N2C {@code GetStakePoolParams} (17)
+   * / {@code GetPoolState} (19) replies (cardano-ledger {@code getPoolParameters}/{@code
+   * queryPoolState} read {@code psStakePoolParams}, NOT a snapshot). This is what a stock node
+   * serves, so it is current — a pool that changed its owners / pledge / metadata after the last
+   * epoch boundary is reflected here, whereas the frozen go-snapshot reward-state row ({@link
+   * #readPoolParams}) is up to ~2 epochs stale (the #98 owners divergence: pool {@code 00e562b4…}
+   * gained an owner the go-snapshot had not yet frozen).
+   *
+   * <p>Each {@code StakePoolState} is {@code [spsVrf(0), spsPledge(1), spsCost(2), spsMargin(3),
+   * spsRewardAccount(4) = Credential [credKind, hash], spsOwners(5) = 258(set<keyhash>),
+   * spsRelays(6), spsMetadata(7), …]} (the trailing fields — a deposit + a future-params set — are
+   * skipped). The verbatim {@code spsRelays}/{@code spsMetadata} sub-CBOR is attached via {@link
+   * PoolParameters#withRawWire} so the relays + metadata reply fields are byte-identical too. Keyed
+   * by pool-id hex.
+   */
+  public static Map<String, PoolParameters> loadCurrentPoolParameters(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState (index 0)
+    r.readArrayHeader(); // PState = [psVRFKeyHashes, psStakePools, …]
+    r.skipValue(); // psVRFKeyHashes (index 0)
+    HexFormat hex = HexFormat.of();
+    Map<String, PoolParameters> out = new HashMap<>();
+    long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      out.put(hex.formatHex(poolId), readStakePoolStateParams(r));
+    }
+    return out;
+  }
+
+  /**
+   * Decode one current {@code StakePoolState} into a byte-exact {@link PoolParameters}: pledge,
+   * cost, margin, reward-account credential, owners, and the verbatim relays + metadata sub-CBOR
+   * (so the N2C reply re-emits fields 8/9 unchanged). The leading {@code spsVrf} (index 0) and any
+   * trailing fields past {@code spsMetadata} (a deposit + future-params set) are skipped.
+   */
+  private static PoolParameters readStakePoolStateParams(CborReader r) {
+    long len = r.readArrayHeader();
+    r.skipValue(); // 0 spsVrf
+    long pledge = r.readUInt(); // 1
+    long cost = r.readUInt(); // 2
+    Ratio margin = readRational(r); // 3 margin (UnitInterval, tag 30)
+    Credential rewardAccount = readCredential(r); // 4 spsRewardAccount = [credKind, hash]
+    List<Credential> owners = readOwners(r); // 5 spsOwners = 258(set<keyhash>)
+    byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // 6 spsRelays (verbatim)
+    byte[] rawMetadata = readStrictMaybePoolMetadataWire(r); // 7 spsMetadata → wire form
+    for (long i = 8; i < len; i++) {
+      r.skipValue(); // trailing deposit / future-params set
+    }
+    return new PoolParameters(pledge, cost, margin, rewardAccount, owners, List.of())
+        .withRawWire(java.util.Optional.of(rawRelays), java.util.Optional.of(rawMetadata));
   }
 
   /**

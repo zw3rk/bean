@@ -57,6 +57,17 @@ public final class VoteDelegationState {
   }
 
   /**
+   * A state seeded from a bootstrap snapshot's vote-delegations ({@code staker → DRep}, {@link
+   * SnapshotLoader#loadVoteDelegations}) — the byte-exact source for {@code
+   * GetFilteredVoteDelegatees} before the live fold accumulates more. The DRep registration set is
+   * left empty (a snapshot-seeded state tracks only the delegations the query needs; followed certs
+   * grow the registered set).
+   */
+  public static VoteDelegationState ofDelegations(Map<Credential, DRep> delegations) {
+    return new VoteDelegationState(Map.copyOf(delegations), Set.of());
+  }
+
+  /**
    * Fold one transaction's delegations in: register/unregister DRep credentials and record each
    * vote-delegation (a staker's later delegation overwrites the earlier one). Returns a new state;
    * an empty {@link TxDelegations} returns {@code this} unchanged.
