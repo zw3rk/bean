@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
 /**
@@ -107,6 +108,14 @@ public final class RelayServer implements AutoCloseable {
   // connection — node-app uses this for diffusion logging/timing; the sentry passes identity. This
   // is the one seam that kept RelayServer in node-app; injecting it lets RelayServer be shared.
   private final BiFunction<ChainReader, String, ChainReader> perPeerReader;
+  // Connection lifecycle callbacks (default no-op): notified with the peer label when a connection
+  // finishes the handshake and starts serving (onPeerConnected) and when it tears down
+  // (onPeerDisconnected). node-app uses these to register/unregister a chain consumer keyed by the
+  // connection id (consumer observability, #48). Plain JDK Consumers so RelayServer stays free of a
+  // node-app dependency — the same node-app-free seam as perPeerReader. onPeerDisconnected fires
+  // exactly once per successful connect, paired in the finally with the per-IP/slot release.
+  private final Consumer<String> onPeerConnected;
+  private final Consumer<String> onPeerDisconnected;
   private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
@@ -165,11 +174,31 @@ public final class RelayServer implements AutoCloseable {
       TxConsumer txConsumer,
       BiFunction<ChainReader, String, ChainReader> perPeerReader)
       throws IOException {
+    this(port, networkMagic, reader, txConsumer, perPeerReader, peer -> {}, peer -> {});
+  }
+
+  /**
+   * As above, plus the connection-lifecycle callbacks {@code onPeerConnected} / {@code
+   * onPeerDisconnected}, each passed the peer label. node-app uses them to register/unregister a
+   * chain consumer keyed by the connection id (consumer observability, #48); the default no-op
+   * leaves every other caller unchanged.
+   */
+  public RelayServer(
+      int port,
+      long networkMagic,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      BiFunction<ChainReader, String, ChainReader> perPeerReader,
+      Consumer<String> onPeerConnected,
+      Consumer<String> onPeerDisconnected)
+      throws IOException {
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
     this.reader = reader;
     this.txConsumer = txConsumer;
     this.perPeerReader = perPeerReader;
+    this.onPeerConnected = onPeerConnected;
+    this.onPeerDisconnected = onPeerDisconnected;
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -244,6 +273,9 @@ public final class RelayServer implements AutoCloseable {
   private void serve(Socket socket) {
     InetAddress peerIp = socket.getInetAddress(); // captured before close (for the per-IP release)
     String peer = "inbound:" + socket.getRemoteSocketAddress();
+    // #48: track this connection as a chain consumer only once it has actually handshaked and is
+    // serving (set below). Paired with onPeerDisconnected in the finally so it fires exactly once.
+    boolean connected = false;
     Mux mux = null;
     try {
       socket.setTcpNoDelay(true);
@@ -279,6 +311,15 @@ public final class RelayServer implements AutoCloseable {
         // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
         // connection — node-app logs/times diffusion here; the sentry passes identity.
         ChainReader peerReader = perPeerReader.apply(reader, peer);
+        // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
+        // label (the connection/session id) — never the IP, which is 127.0.0.1 for every tunnelled
+        // peer. Best-effort: a callback fault must never break serving.
+        connected = true;
+        try {
+          onPeerConnected.accept(peer);
+        } catch (RuntimeException ignored) {
+          // observability callback misbehaved — ignore, never break diffusion
+        }
         // MUX-W2: each responder runs on a virtual thread that closes the mux on ANY exit, so a
         // single responder ending (clean disconnect, a peer protocol violation that ends its loop,
         // or the egress write watchdog closing the bearer) tears the whole connection down and
@@ -358,6 +399,15 @@ public final class RelayServer implements AutoCloseable {
         mux.close();
       }
       closeQuietly(socket);
+      // #48: drop the consumer (only if it was registered, i.e. handshake succeeded), paired with
+      // the connect above so it fires exactly once. Best-effort, before the slot release.
+      if (connected) {
+        try {
+          onPeerDisconnected.accept(peer);
+        } catch (RuntimeException ignored) {
+          // observability callback misbehaved — ignore, never break teardown
+        }
+      }
       releaseIp(peerIp); // free the per-IP slot
       connectionSlots.release(); // free the connection slot (MUX-7)
     }
