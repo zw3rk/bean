@@ -18,7 +18,6 @@ package com.zw3rk.bean.plutus.uplc;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
-import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -772,130 +771,17 @@ public final class Builtins {
     // blake2b(serialiseData d) diverge from the node, so a hash-checking validator hit `error`
     // where the chain succeeded (e.g. mint tx 26fe5318… — a self-inflicted phase-2 divergence).
     // Re-encode canonically here. See phase2-cost-application-drift + Cardano PlutusCore.Data.
-    return new UplcAst.Const.ByteStringValue(canonicalizeData(cbor));
+    // The canonical re-encoder lives in BuiltinCbor (the Data CBOR codec extracted from this file).
+    return new UplcAst.Const.ByteStringValue(BuiltinCbor.canonicalizeData(cbor));
   }
 
   /**
-   * Re-encode a Plutus {@code Data} CBOR value into its canonical form, matching {@code
-   * PlutusCore.Data.encodeData}: {@code Constr 0..6} → CBOR tag {@code 121+i}; {@code 7..127} → tag
-   * {@code 1280+(i-7)}; otherwise → tag {@code 102}, {@code [i, fields]}. A Constr field list and a
-   * {@code List} are encoded INDEFINITE ({@code 0x9f … 0xff}) when non-empty, DEFINITE {@code 0x80}
-   * when empty. A {@code Map} is a definite-length map. An integer is minimal, or a tag-2/3 bignum
-   * when it exceeds 64 bits. A byte string ≤64 bytes is single, else 64-byte indefinite chunks.
-   * Idempotent on already-canonical input.
+   * Generous {@code Data} nesting backstop, mirroring {@link BuiltinCbor#MAX_DATA_DEPTH}. The
+   * phase-2 eval runs on a large stack (DeepStack), so realistic-deep Data (a ~8 000-deep redeemer)
+   * is handled like cardano-node; this cap only fails closed on a truly-pathological depth, keeping
+   * the worker stack from overflowing (U-2). Used by {@link #dataStructEquals} (equalsData).
    */
-  static byte[] canonicalizeData(byte[] cbor) {
-    return canonicalizeData(cbor, 0);
-  }
-
-  /**
-   * Generous {@code Data} nesting backstop. The phase-2 eval runs on a large stack (DeepStack), so
-   * realistic-deep Data (a ~8 000-deep redeemer) is handled like cardano-node; this cap only fails
-   * closed on a truly-pathological depth, keeping the worker stack from overflowing (U-2).
-   */
-  private static final int MAX_DATA_DEPTH = 100_000;
-
-  private static byte[] canonicalizeData(byte[] cbor, int depth) {
-    if (depth > MAX_DATA_DEPTH) {
-      throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
-    }
-    return switch (classifyData(cbor)) {
-      case 1 -> { // Constr
-        UplcAst.Const.ProtoPair p = decodeCborConstr(cbor);
-        BigInteger tag = ((UplcAst.Const.IntegerValue) p.fst()).value();
-        List<byte[]> fields = new ArrayList<>();
-        for (UplcAst.Const e : ((UplcAst.Const.ProtoList) p.snd()).elements()) {
-          fields.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor(), depth + 1));
-        }
-        yield canonicalConstr(tag, fields);
-      }
-      case 2 -> { // Map (definite-length)
-        List<UplcAst.Const> entries = decodeCborMap(cbor).elements();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] header = new byte[headerSize(entries.size())];
-        encodeCborHeader(header, 0, 5, entries.size());
-        out.writeBytes(header);
-        for (UplcAst.Const e : entries) {
-          UplcAst.Const.ProtoPair kv = (UplcAst.Const.ProtoPair) e;
-          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.fst()).cbor(), depth + 1));
-          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.snd()).cbor(), depth + 1));
-        }
-        yield out.toByteArray();
-      }
-      case 3 -> { // List
-        List<byte[]> elems = new ArrayList<>();
-        for (UplcAst.Const e : decodeCborList(cbor).elements()) {
-          elems.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor(), depth + 1));
-        }
-        yield canonicalArray(elems);
-      }
-      case 4 -> encodeCborInteger(decodeCborInteger(cbor)); // minimal / tag-2|3 bignum
-      case 5 -> canonicalBytes(decodeCborByteString(cbor));
-      default -> cbor;
-    };
-  }
-
-  private static final BigInteger SEVEN = BigInteger.valueOf(7);
-  private static final BigInteger ONE_TWENTY_EIGHT = BigInteger.valueOf(128);
-
-  /** Canonical {@code Constr} head + its (already-canonical) field encodings. */
-  private static byte[] canonicalConstr(BigInteger tag, List<byte[]> fields) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
-      out.write(0xD8);
-      out.write(121 + tag.intValueExact());
-    } else if (tag.compareTo(SEVEN) >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
-      int ct = 1280 + (tag.intValueExact() - 7);
-      out.write(0xD9);
-      out.write((ct >> 8) & 0xff);
-      out.write(ct & 0xff);
-    } else {
-      out.write(0xD8);
-      out.write(102);
-      out.write(0x82); // [tag, fields]
-      out.writeBytes(encodeCborInteger(tag));
-    }
-    out.writeBytes(canonicalArray(fields));
-    return out.toByteArray();
-  }
-
-  /**
-   * A Plutus {@code Data} array: indefinite ({@code 0x9f … 0xff}) if non-empty, else {@code 0x80}.
-   */
-  private static byte[] canonicalArray(List<byte[]> items) {
-    if (items.isEmpty()) {
-      return new byte[] {(byte) 0x80};
-    }
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    out.write(0x9f);
-    for (byte[] it : items) {
-      out.writeBytes(it);
-    }
-    out.write(0xff);
-    return out.toByteArray();
-  }
-
-  /** A byte string: single CBOR bytes ≤64, else 64-byte indefinite chunks ({@code 0x5f … 0xff}). */
-  private static byte[] canonicalBytes(byte[] b) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    if (b.length <= 64) {
-      byte[] header = new byte[headerSize(b.length)];
-      encodeCborHeader(header, 0, 2, b.length);
-      out.writeBytes(header);
-      out.writeBytes(b);
-      return out.toByteArray();
-    }
-    out.write(0x5f); // indefinite-length byte string
-    for (int off = 0; off < b.length; off += 64) {
-      int len = Math.min(64, b.length - off);
-      byte[] header = new byte[headerSize(len)];
-      encodeCborHeader(header, 0, 2, len);
-      out.writeBytes(header);
-      out.write(b, off, len);
-    }
-    out.write(0xff);
-    return out.toByteArray();
-  }
+  private static final int MAX_DATA_DEPTH = BuiltinCbor.MAX_DATA_DEPTH;
 
   private static UplcAst.Const chooseData(List<UplcAst.Const> args) {
     checkArgCount(builtinName("chooseData"), args, 6);
@@ -1187,887 +1073,98 @@ public final class Builtins {
   }
 
   // ===========================================================================
-  // CBOR encoding helpers (minimal, sufficient for Plutus Core Data)
+  // CBOR codec forwarders → BuiltinCbor
+  //
+  // The minimal Plutus-Data CBOR codec (encode/decode/classify/skip/canonicalize)
+  // was extracted verbatim into BuiltinCbor to keep this file under the size limit.
+  // These thin forwarders preserve the exact public + package-private API the
+  // codec had on Builtins, so every external caller (UplcParser, ExMemory,
+  // CekMachine, ScriptDataBuilder, ConformanceTest, AdversarialInputTest) and the
+  // internal Data builtins above resolve to the identical, byte-for-byte behaviour.
   // ===========================================================================
 
   /**
-   * Encodes a BigInteger as a CBOR integer. Uses the smallest representation: 0-23 as single byte,
-   * otherwise bignum tag 2/3 for large values.
+   * @see BuiltinCbor#encodeCborInteger(BigInteger)
    */
   public static byte[] encodeCborInteger(BigInteger n) {
-    // Plutus Core iData encodes integers as raw CBOR integers
-    // For values 0-23: single byte
-    // For values -1 to -24: single byte
-    // For larger values: use tag 2 (positive bignum) or tag 3 (negative bignum - 1)
-    if (n.signum() >= 0) {
-      if (n.compareTo(BigInteger.valueOf(24)) < 0) {
-        // 0..23
-        return new byte[] {(byte) n.intValue()};
-      }
-    } else {
-      if (n.compareTo(BigInteger.valueOf(-24)) >= 0) {
-        // -1..-24 → CBOR negative integer encoding: 0x20 to 0x37
-        // -1 → 0x20, -2 → 0x21, ..., -24 → 0x37
-        return new byte[] {(byte) (0x20 + (-n.intValue() - 1))};
-      }
-    }
-
-    // For bignums: use tag 2/3 with bytestring
-    // But for values up to 23 bits, use 1/2/4/8-byte CBOR integers
-    if (n.signum() >= 0) {
-      // Positive: try to fit in CBOR uint
-      return encodeCborUint(n);
-    } else {
-      // Negative: try to fit in CBOR nint (-1-n)
-      return encodeCborNint(n);
-    }
-  }
-
-  private static byte[] encodeCborUint(BigInteger n) {
-    if (n.compareTo(BigInteger.valueOf(24)) < 0) {
-      return new byte[] {(byte) n.intValue()};
-    }
-    if (n.compareTo(BigInteger.valueOf(256)) < 0) {
-      return new byte[] {0x18, (byte) n.intValue()};
-    }
-    if (n.compareTo(BigInteger.valueOf(65536)) < 0) {
-      int v = n.intValue();
-      return new byte[] {0x19, (byte) (v >> 8), (byte) v};
-    }
-    if (n.compareTo(BigInteger.valueOf(1L << 32)) < 0) {
-      long v = n.longValue();
-      return new byte[] {0x1a, (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v};
-    }
-    if (n.compareTo(BigInteger.ONE.shiftLeft(64)) < 0) {
-      long v = n.longValue();
-      return new byte[] {
-        0x1b,
-        (byte) (v >> 56),
-        (byte) (v >> 48),
-        (byte) (v >> 40),
-        (byte) (v >> 32),
-        (byte) (v >> 24),
-        (byte) (v >> 16),
-        (byte) (v >> 8),
-        (byte) v
-      };
-    }
-    // Bignum: tag 2
-    return encodeCborBignum(n, 2);
-  }
-
-  private static byte[] encodeCborNint(BigInteger n) {
-    // CBOR negative integer: encode -(n+1) as uint
-    BigInteger v = n.negate().subtract(BigInteger.ONE);
-    if (v.compareTo(BigInteger.valueOf(24)) < 0) {
-      return new byte[] {(byte) (0x20 + v.intValue())};
-    }
-    if (v.compareTo(BigInteger.valueOf(256)) < 0) {
-      return new byte[] {0x38, (byte) v.intValue()};
-    }
-    if (v.compareTo(BigInteger.valueOf(65536)) < 0) {
-      int iv = v.intValue();
-      return new byte[] {0x39, (byte) (iv >> 8), (byte) iv};
-    }
-    if (v.compareTo(BigInteger.valueOf(1L << 32)) < 0) {
-      long lv = v.longValue();
-      return new byte[] {0x3a, (byte) (lv >> 24), (byte) (lv >> 16), (byte) (lv >> 8), (byte) lv};
-    }
-    if (v.compareTo(BigInteger.ONE.shiftLeft(64)) < 0) {
-      long lv = v.longValue();
-      return new byte[] {
-        0x3b,
-        (byte) (lv >> 56),
-        (byte) (lv >> 48),
-        (byte) (lv >> 40),
-        (byte) (lv >> 32),
-        (byte) (lv >> 24),
-        (byte) (lv >> 16),
-        (byte) (lv >> 8),
-        (byte) lv
-      };
-    }
-    // Bignum: tag 3
-    return encodeCborBignum(n, 3);
-  }
-
-  private static byte[] encodeCborBignum(BigInteger n, int tag) {
-    byte[] bytes;
-    if (n.signum() < 0) {
-      // For tag 3: encode -(n+1) as unsigned bignum
-      bytes = n.negate().subtract(BigInteger.ONE).toByteArray();
-    } else {
-      bytes = n.toByteArray();
-    }
-    // Remove leading zero if present (BigInteger.toByteArray adds sign byte)
-    int offset = 0;
-    if (bytes.length > 1 && bytes[0] == 0) {
-      offset = 1;
-    }
-    int dataLen = bytes.length - offset;
-
-    byte[] cbor = new byte[1 + headerSize(dataLen) + dataLen];
-    int pos = 0;
-    cbor[pos++] = (byte) ((byte) 0xC0 | tag); // 0xC2 or 0xC3
-    // encodeCborByteStringHeader returns the NEW absolute position, not a size.
-    pos = encodeCborByteStringHeader(cbor, pos, dataLen);
-    System.arraycopy(bytes, offset, cbor, pos, dataLen);
-    return cbor;
-  }
-
-  public static byte[] encodeCborByteString(byte[] bs) {
-    byte[] cbor = new byte[headerSize(bs.length) + bs.length];
-    int pos = encodeCborByteStringHeader(cbor, 0, bs.length);
-    System.arraycopy(bs, 0, cbor, pos, bs.length);
-    return cbor;
-  }
-
-  private static int encodeCborByteStringHeader(byte[] buf, int pos, int len) {
-    return encodeCborHeader(buf, pos, 2, len);
-  }
-
-  private static int encodeCborHeader(byte[] buf, int pos, int majorType, long value) {
-    if (value < 24) {
-      buf[pos] = (byte) ((majorType << 5) | (int) value);
-      return pos + 1;
-    } else if (value < 256) {
-      buf[pos] = (byte) ((majorType << 5) | 24);
-      buf[pos + 1] = (byte) value;
-      return pos + 2;
-    } else if (value < 65536) {
-      buf[pos] = (byte) ((majorType << 5) | 25);
-      buf[pos + 1] = (byte) (value >> 8);
-      buf[pos + 2] = (byte) value;
-      return pos + 3;
-    } else if (value <= 0xFFFFFFFFL) {
-      buf[pos] = (byte) ((majorType << 5) | 26);
-      buf[pos + 1] = (byte) (value >> 24);
-      buf[pos + 2] = (byte) (value >> 16);
-      buf[pos + 3] = (byte) (value >> 8);
-      buf[pos + 4] = (byte) value;
-      return pos + 5;
-    } else {
-      buf[pos] = (byte) ((majorType << 5) | 27);
-      buf[pos + 1] = (byte) (value >> 56);
-      buf[pos + 2] = (byte) (value >> 48);
-      buf[pos + 3] = (byte) (value >> 40);
-      buf[pos + 4] = (byte) (value >> 32);
-      buf[pos + 5] = (byte) (value >> 24);
-      buf[pos + 6] = (byte) (value >> 16);
-      buf[pos + 7] = (byte) (value >> 8);
-      buf[pos + 8] = (byte) value;
-      return pos + 9;
-    }
-  }
-
-  private static int headerSize(long len) {
-    if (len < 24) return 1;
-    if (len < 256) return 2;
-    if (len < 65536) return 3;
-    if (len <= 0xFFFFFFFFL) return 5;
-    return 9;
-  }
-
-  public static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {
-    // The Constr index is an arbitrary-precision Integer; dispatch on the BigInteger directly so a
-    // large index (e.g. 2^64-1) reaches the general (tag-102) branch instead of overflowing a
-    // signed Java long (2^64-1 -> -1, which wrongly tripped the "negative tag" guard and broke the
-    // round trip of node-produced data). See Regression_unconstrdata_word64_tag.
-    if (tag.signum() < 0) {
-      throw new IllegalArgumentException("constrData: negative tag not allowed");
-    }
-
-    // Calculate total size
-    int argsCborLen = 0;
-    for (var arg : args.elements()) {
-      argsCborLen += ((UplcAst.Const.DataValue) arg).cbor().length;
-    }
-
-    if (tag.compareTo(SEVEN) < 0) {
-      // Compact: tag 121+t, then array of args. t < 7, so the int cast is safe.
-      int t = tag.intValueExact();
-      int arrayHeaderSize = headerSize(args.elements().size());
-      byte[] cbor = new byte[2 + arrayHeaderSize + argsCborLen];
-      int pos = 0;
-      cbor[pos++] = (byte) 0xD8; // CBOR tag (1-byte argument)
-      cbor[pos++] = (byte) (121 + t); // tag 121+n
-      pos = encodeCborHeader(cbor, pos, 4, args.elements().size()); // array
-      copyDataCbor(cbor, pos, args);
-      return cbor;
-    } else if (tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
-      // Alternative: tag 1280+(t-7) as 2-byte tag (0xD9). 7 <= t < 128, so the int cast is safe.
-      int t = tag.intValueExact();
-      int cborTag = 1280 + (t - 7);
-      int arrayHeaderSize = headerSize(args.elements().size());
-      byte[] cbor = new byte[3 + arrayHeaderSize + argsCborLen];
-      int pos = 0;
-      cbor[pos++] = (byte) 0xD9; // CBOR tag (2-byte argument)
-      cbor[pos++] = (byte) (cborTag >> 8);
-      cbor[pos++] = (byte) cborTag;
-      pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
-      copyDataCbor(cbor, pos, args);
-      return cbor;
-    } else {
-      // General: tag 102, then array of [tag, args]
-      byte[] tagCbor = encodeCborInteger(tag);
-      int arrayOf2HeaderSize = 1; // 0x82
-      int argsArrayHeaderSize = headerSize(args.elements().size());
-      byte[] cbor =
-          new byte[2 + arrayOf2HeaderSize + tagCbor.length + argsArrayHeaderSize + argsCborLen];
-      int pos = 0;
-      cbor[pos++] = (byte) 0xD8; // CBOR tag
-      cbor[pos++] = (byte) 102; // tag 102
-      cbor[pos++] = (byte) 0x82; // array of 2
-      System.arraycopy(tagCbor, 0, cbor, pos, tagCbor.length);
-      pos += tagCbor.length;
-      pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
-      copyDataCbor(cbor, pos, args);
-      return cbor;
-    }
-  }
-
-  private static void copyDataCbor(byte[] buf, int pos, UplcAst.Const.ProtoList args) {
-    for (var arg : args.elements()) {
-      var dv = (UplcAst.Const.DataValue) arg;
-      System.arraycopy(dv.cbor(), 0, buf, pos, dv.cbor().length);
-      pos += dv.cbor().length;
-    }
-  }
-
-  public static byte[] encodeCborMap(List<UplcAst.Const.ProtoPair> pairs) {
-    // Map is CBOR major type 5
-    int totalLen = 0;
-    for (var pair : pairs) {
-      totalLen += ((UplcAst.Const.DataValue) pair.fst()).cbor().length;
-      totalLen += ((UplcAst.Const.DataValue) pair.snd()).cbor().length;
-    }
-    int headerSz = headerSize(pairs.size());
-    byte[] cbor = new byte[headerSz + totalLen];
-    int pos = encodeCborHeader(cbor, 0, 5, pairs.size());
-    for (var pair : pairs) {
-      byte[] keyCbor = ((UplcAst.Const.DataValue) pair.fst()).cbor();
-      byte[] valCbor = ((UplcAst.Const.DataValue) pair.snd()).cbor();
-      System.arraycopy(keyCbor, 0, cbor, pos, keyCbor.length);
-      pos += keyCbor.length;
-      System.arraycopy(valCbor, 0, cbor, pos, valCbor.length);
-      pos += valCbor.length;
-    }
-    return cbor;
-  }
-
-  public static byte[] encodeCborList(UplcAst.Const.ProtoList list) {
-    // List data uses indefinite-length array: 0x9f ... 0xff
-    int totalLen = 0;
-    for (var elem : list.elements()) {
-      totalLen += ((UplcAst.Const.DataValue) elem).cbor().length;
-    }
-    byte[] cbor = new byte[1 + totalLen + 1]; // 0x9f + items + 0xff
-    int pos = 0;
-    cbor[pos++] = (byte) 0x9f; // indefinite array
-    for (var elem : list.elements()) {
-      byte[] elemCbor = ((UplcAst.Const.DataValue) elem).cbor();
-      System.arraycopy(elemCbor, 0, cbor, pos, elemCbor.length);
-      pos += elemCbor.length;
-    }
-    cbor[pos] = (byte) 0xff; // break
-    return cbor;
-  }
-
-  // ===========================================================================
-  // CBOR decoding helpers
-  // ===========================================================================
-
-  static BigInteger decodeCborInteger(byte[] cbor) {
-    if (cbor.length == 0) {
-      throw new IllegalArgumentException("empty CBOR data for integer");
-    }
-    int pos = 0;
-    return decodeCborInteger(cbor, new int[] {pos});
-  }
-
-  private static BigInteger decodeCborInteger(byte[] cbor, int[] posRef) {
-    int pos = posRef[0];
-    int initial = cbor[pos] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-    posRef[0] = pos + 1;
-
-    if (majorType == 0) {
-      // Positive integer
-      return decodeCborUintValue(cbor, posRef, additional);
-    } else if (majorType == 1) {
-      // Negative integer: -1 - n
-      // decodeCborUintValue already advances posRef past the uint value
-      BigInteger n = decodeCborUintValue(cbor, posRef, additional);
-      return n.negate().subtract(BigInteger.ONE);
-    } else if (majorType == 6 && (additional == 2 || additional == 3)) {
-      // Tagged bignum: tag 2 = positive, tag 3 = negative. The 1-byte tag
-      // (0xC2/0xC3) is followed by the magnitude byte string — skip the tag.
-      posRef[0] = pos + 1;
-      byte[] bytes = decodeCborByteString(cbor, posRef);
-      BigInteger n = new BigInteger(1, bytes); // unsigned
-      if (additional == 3) {
-        // Negative bignum: tag 3 means -(n+1)
-        n = n.negate().subtract(BigInteger.ONE);
-      }
-      return n;
-    } else {
-      throw new IllegalArgumentException("expected CBOR integer, got major type " + majorType);
-    }
+    return BuiltinCbor.encodeCborInteger(n);
   }
 
   /**
-   * Read a <em>definite</em> CBOR length/value at {@code posRef[0]} (positioned just past the
-   * initial byte) given that byte's {@code additional} bits, advancing posRef past the length
-   * bytes. Returns the raw value as a {@code long} — the 8-byte ({@code additional == 27}) form may
-   * be a negative long for an unsigned value ≥ 2^63, which callers needing the magnitude correct.
-   * Throws on a truncated encoding or any non-definite {@code additional} (only 0-27 are definite;
-   * 31/indefinite must be handled by the caller <em>before</em> calling).
-   *
-   * <p>The single definite-length unroll the Data codec shares, so the 24/25/26/27 cursor advance
-   * and the bounds guard live in exactly one place (the prior per-method copies had subtly
-   * divergent guards — an off-by-one hazard in a consensus-critical decoder). The deliberately
-   * narrower unrolls — {@code decodeCborConstr}'s tag and {@code decodeCborArrayElements}' count
-   * cap at 26 bytes, and {@code readCborLength} is lenient on truncation — keep their own form:
-   * routing them here would widen what they accept.
+   * @see BuiltinCbor#encodeCborByteString(byte[])
    */
-  private static long decodeCborLength(byte[] data, int[] posRef, int additional) {
-    int pos = posRef[0];
-    if (additional < 24) {
-      return additional;
-    } else if (additional == 24 && pos < data.length) {
-      posRef[0] = pos + 1;
-      return data[pos] & 0xFF;
-    } else if (additional == 25 && pos + 1 < data.length) {
-      posRef[0] = pos + 2;
-      return ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
-    } else if (additional == 26 && pos + 3 < data.length) {
-      posRef[0] = pos + 4;
-      return ((long) (data[pos] & 0xFF) << 24)
-          | ((long) (data[pos + 1] & 0xFF) << 16)
-          | ((long) (data[pos + 2] & 0xFF) << 8)
-          | (data[pos + 3] & 0xFF);
-    } else if (additional == 27 && pos + 7 < data.length) {
-      posRef[0] = pos + 8;
-      return ((long) (data[pos] & 0xFF) << 56)
-          | ((long) (data[pos + 1] & 0xFF) << 48)
-          | ((long) (data[pos + 2] & 0xFF) << 40)
-          | ((long) (data[pos + 3] & 0xFF) << 32)
-          | ((long) (data[pos + 4] & 0xFF) << 24)
-          | ((long) (data[pos + 5] & 0xFF) << 16)
-          | ((long) (data[pos + 6] & 0xFF) << 8)
-          | (data[pos + 7] & 0xFF);
-    }
-    throw new IllegalArgumentException("invalid CBOR length encoding");
+  public static byte[] encodeCborByteString(byte[] bs) {
+    return BuiltinCbor.encodeCborByteString(bs);
   }
-
-  private static BigInteger decodeCborUintValue(byte[] cbor, int[] posRef, int additional) {
-    long v = decodeCborLength(cbor, posRef, additional);
-    // additional==27 may carry an unsigned 64-bit value that overflowed signed long: correct it.
-    if (additional == 27 && v < 0) {
-      return BigInteger.valueOf(v).add(BigInteger.ONE.shiftLeft(64));
-    }
-    return BigInteger.valueOf(v);
-  }
-
-  static byte[] decodeCborByteString(byte[] cbor) {
-    if (cbor.length == 0) {
-      throw new IllegalArgumentException("empty CBOR data for bytestring");
-    }
-    int[] posRef = new int[] {0};
-    return decodeCborByteString(cbor, posRef);
-  }
-
-  private static byte[] decodeCborByteString(byte[] cbor, int[] posRef) {
-    int pos = posRef[0];
-    int initial = cbor[pos] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-    pos++;
-
-    if (majorType != 2) {
-      throw new IllegalArgumentException(
-          "expected CBOR bytestring (major type 2), got " + majorType);
-    }
-
-    if (additional == 31) {
-      // Indefinite-length byte string: a run of definite-length chunks terminated
-      // by a break (0xFF). Plutus serialises Data bytestrings > 64 bytes this way.
-      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
-        int[] chunkRef = {pos};
-        out.writeBytes(decodeCborByteString(cbor, chunkRef)); // each chunk is definite
-        pos = chunkRef[0];
-      }
-      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
-        pos++; // consume the break
-      }
-      posRef[0] = pos;
-      return out.toByteArray();
-    }
-
-    int[] lenRef = {pos};
-    long len = decodeCborLength(cbor, lenRef, additional);
-    pos = lenRef[0];
-
-    if (pos + len > cbor.length) {
-      throw new IllegalArgumentException("CBOR bytestring truncated");
-    }
-
-    byte[] result = new byte[(int) len];
-    if (len > 0) {
-      System.arraycopy(cbor, pos, result, 0, (int) len);
-    }
-    posRef[0] = pos + (int) len;
-    return result;
-  }
-
-  static UplcAst.Const.ProtoPair decodeCborConstr(byte[] cbor) {
-    if (cbor.length == 0) {
-      throw new IllegalArgumentException("unConstrData: empty data");
-    }
-
-    int pos = 0;
-    int initial = cbor[pos++] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-
-    if (majorType != 6) {
-      throw new IllegalArgumentException(
-          "unConstrData: expected tagged CBOR, got major type " + majorType);
-    }
-
-    // Read tag value
-    long tag;
-    if (additional < 24) {
-      tag = additional;
-    } else if (additional == 24 && pos < cbor.length) {
-      tag = cbor[pos++] & 0xFF;
-    } else if (additional == 25 && pos + 1 < cbor.length) {
-      tag = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
-      pos += 2;
-    } else if (additional == 26 && pos + 3 < cbor.length) {
-      tag =
-          ((long) (cbor[pos] & 0xFF) << 24)
-              | ((long) (cbor[pos + 1] & 0xFF) << 16)
-              | ((long) (cbor[pos + 2] & 0xFF) << 8)
-              | (cbor[pos + 3] & 0xFF);
-      pos += 4;
-    } else {
-      throw new IllegalArgumentException("unConstrData: invalid tag encoding");
-    }
-
-    // The Plutus Data Constr index is an arbitrary-precision Integer (the node keeps it unbounded),
-    // so it must stay a BigInteger end-to-end. The general (tag-102) form can carry an index up to
-    // (and past) maxBound Word64 = 2^64-1; routing it through a signed Java long truncated 2^64-1
-    // to -1, so a validator that re-serialised such a Constr (then hashed/equalsData'd it) diverged
-    // from the node and hit `error`. See Regression_unconstrdata_word64_tag.
-    BigInteger constructorTag;
-    int argsStart;
-
-    if (tag >= 121 && tag <= 127) {
-      // Compact constructor 0-6
-      constructorTag = BigInteger.valueOf(tag - 121);
-      argsStart = pos;
-    } else if (tag >= 1280 && tag <= 1400) {
-      // Alternative constructor 7-127
-      constructorTag = BigInteger.valueOf(tag - 1280 + 7);
-      argsStart = pos;
-    } else if (tag == 102) {
-      // General constructor: array of [tag, args]
-      if (pos >= cbor.length) {
-        throw new IllegalArgumentException(
-            "unConstrData: unexpected end of data for general constructor");
-      }
-      int arrHeader = cbor[pos++] & 0xFF;
-      if ((arrHeader >> 5) != 4 || (arrHeader & 0x1F) != 2) {
-        throw new IllegalArgumentException(
-            "unConstrData: general constructor must have array of 2");
-      }
-
-      // Decode constructor tag — keep the full BigInteger (no long truncation).
-      int[] posRef = new int[] {pos};
-      constructorTag = decodeCborInteger(cbor, posRef);
-      argsStart = posRef[0];
-    } else {
-      throw new IllegalArgumentException("unConstrData: not a constructor (tag " + tag + ")");
-    }
-
-    // Decode the list of arguments
-    List<UplcAst.Const> args = decodeCborArrayElements(cbor, argsStart);
-
-    return new UplcAst.Const.ProtoPair(
-        new UplcAst.Const.IntegerValue(constructorTag), new UplcAst.Const.ProtoList(args));
-  }
-
-  static UplcAst.Const.ProtoList decodeCborMap(byte[] cbor) {
-    if (cbor.length == 0) {
-      throw new IllegalArgumentException("unMapData: empty data");
-    }
-    int pos = 0;
-    int initial = cbor[pos++] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-
-    if (majorType != 5) {
-      throw new IllegalArgumentException(
-          "unMapData: expected map (major type 5), got " + majorType);
-    }
-
-    long numPairs;
-    if (additional == 31) {
-      numPairs = Long.MAX_VALUE; // indefinite map — sentinel, terminated by a break below
-    } else {
-      int[] lenRef = {pos};
-      numPairs = decodeCborLength(cbor, lenRef, additional);
-      pos = lenRef[0];
-    }
-
-    List<UplcAst.Const> pairList = new ArrayList<>();
-    for (long i = 0; i < numPairs && pos < cbor.length; i++) {
-      // Check for break in indefinite-length map
-      if (additional == 31 && (cbor[pos] & 0xFF) == 0xFF) {
-        pos++;
-        break;
-      }
-
-      // Read key
-      int keyStart = pos;
-      int[] posRef = new int[] {pos};
-      skipCborValue(cbor, posRef);
-      pos = posRef[0];
-      int keyEnd = pos;
-      byte[] keyCbor = java.util.Arrays.copyOfRange(cbor, keyStart, keyEnd);
-
-      // Read value
-      int valStart = pos;
-      posRef[0] = pos;
-      skipCborValue(cbor, posRef);
-      pos = posRef[0];
-      int valEnd = pos;
-      byte[] valCbor = java.util.Arrays.copyOfRange(cbor, valStart, valEnd);
-
-      pairList.add(
-          new UplcAst.Const.ProtoPair(
-              new UplcAst.Const.DataValue(keyCbor), new UplcAst.Const.DataValue(valCbor)));
-    }
-
-    return new UplcAst.Const.ProtoList(pairList);
-  }
-
-  static UplcAst.Const.ProtoList decodeCborList(byte[] cbor) {
-    if (cbor.length == 0) {
-      throw new IllegalArgumentException("unListData: empty data");
-    }
-    int pos = 0;
-    int initial = cbor[pos++] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-
-    if (majorType != 4) {
-      throw new IllegalArgumentException(
-          "unListData: expected array (major type 4), got " + majorType);
-    }
-
-    List<UplcAst.Const> elements;
-    if (additional == 31) {
-      // Indefinite array
-      elements = new ArrayList<>();
-      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
-        int itemStart = pos;
-        int[] posRef = new int[] {pos};
-        skipCborValue(cbor, posRef);
-        pos = posRef[0];
-        byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
-        elements.add(new UplcAst.Const.DataValue(itemCbor));
-      }
-      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
-        pos++; // skip break
-      }
-    } else {
-      // decodeCborArrayElements re-reads the array header itself, so pass its
-      // position (0), not the position past it.
-      elements = decodeCborArrayElements(cbor, 0);
-    }
-
-    return new UplcAst.Const.ProtoList(elements);
-  }
-
-  private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int pos) {
-    if (pos >= cbor.length) {
-      return List.of();
-    }
-    int initial = cbor[pos++] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-
-    if (majorType != 4) {
-      throw new IllegalArgumentException("expected CBOR array, got major type " + majorType);
-    }
-
-    long numElements;
-    if (additional < 24) {
-      numElements = additional;
-    } else if (additional == 31) {
-      // Indefinite array
-      List<UplcAst.Const> elems = new ArrayList<>();
-      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
-        int itemStart = pos;
-        int[] posRef = new int[] {pos};
-        skipCborValue(cbor, posRef);
-        pos = posRef[0];
-        byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
-        elems.add(new UplcAst.Const.DataValue(itemCbor));
-      }
-      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
-        // skip break
-      }
-      return elems;
-    } else if (additional == 24 && pos < cbor.length) {
-      numElements = cbor[pos++] & 0xFF;
-    } else if (additional == 25 && pos + 1 < cbor.length) {
-      numElements = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
-      pos += 2;
-    } else if (additional == 26 && pos + 3 < cbor.length) {
-      numElements =
-          ((long) (cbor[pos] & 0xFF) << 24)
-              | ((long) (cbor[pos + 1] & 0xFF) << 16)
-              | ((long) (cbor[pos + 2] & 0xFF) << 8)
-              | (cbor[pos + 3] & 0xFF);
-      pos += 4;
-    } else {
-      throw new IllegalArgumentException("unConstrData: invalid array length encoding");
-    }
-
-    List<UplcAst.Const> elems = new ArrayList<>();
-    int[] posRef = new int[] {pos};
-    for (long i = 0; i < numElements && posRef[0] < cbor.length; i++) {
-      int itemStart = posRef[0];
-      skipCborValue(cbor, posRef);
-      byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, posRef[0]);
-      elems.add(new UplcAst.Const.DataValue(itemCbor));
-    }
-    return elems;
-  }
-
-  // ===========================================================================
-  // Data classification (for chooseData)
-  // ===========================================================================
 
   /**
-   * Classifies a CBOR-encoded Data value.
-   *
-   * @return index into the branch array: 1 = constr, 2 = map, 3 = list, 4 = integer, 5 = bytestring
+   * @see BuiltinCbor#encodeCborConstr(BigInteger, UplcAst.Const.ProtoList)
+   */
+  public static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {
+    return BuiltinCbor.encodeCborConstr(tag, args);
+  }
+
+  /**
+   * @see BuiltinCbor#encodeCborMap(List)
+   */
+  public static byte[] encodeCborMap(List<UplcAst.Const.ProtoPair> pairs) {
+    return BuiltinCbor.encodeCborMap(pairs);
+  }
+
+  /**
+   * @see BuiltinCbor#encodeCborList(UplcAst.Const.ProtoList)
+   */
+  public static byte[] encodeCborList(UplcAst.Const.ProtoList list) {
+    return BuiltinCbor.encodeCborList(list);
+  }
+
+  /**
+   * @see BuiltinCbor#decodeCborInteger(byte[])
+   */
+  static BigInteger decodeCborInteger(byte[] cbor) {
+    return BuiltinCbor.decodeCborInteger(cbor);
+  }
+
+  /**
+   * @see BuiltinCbor#decodeCborByteString(byte[])
+   */
+  static byte[] decodeCborByteString(byte[] cbor) {
+    return BuiltinCbor.decodeCborByteString(cbor);
+  }
+
+  /**
+   * @see BuiltinCbor#decodeCborConstr(byte[])
+   */
+  static UplcAst.Const.ProtoPair decodeCborConstr(byte[] cbor) {
+    return BuiltinCbor.decodeCborConstr(cbor);
+  }
+
+  /**
+   * @see BuiltinCbor#decodeCborMap(byte[])
+   */
+  static UplcAst.Const.ProtoList decodeCborMap(byte[] cbor) {
+    return BuiltinCbor.decodeCborMap(cbor);
+  }
+
+  /**
+   * @see BuiltinCbor#decodeCborList(byte[])
+   */
+  static UplcAst.Const.ProtoList decodeCborList(byte[] cbor) {
+    return BuiltinCbor.decodeCborList(cbor);
+  }
+
+  /**
+   * @see BuiltinCbor#classifyData(byte[])
    */
   static int classifyData(byte[] cbor) {
-    if (cbor.length == 0) {
-      return 4; // default to integer
-    }
-    int initial = cbor[0] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-
-    return switch (majorType) {
-      case 0, 1 -> 4; // integer
-      case 2 -> 5; // bytestring
-      case 4 -> 3; // list (array)
-      case 5 -> 2; // map
-      case 6 -> {
-        // Read the CBOR tag value (inline for ai<24, 1-byte for 24, 2-byte for 25).
-        // Plutus Data uses: tag 2/3 = bignum integer; tags 121-127 / 1280-1400 /
-        // 102 = Constr. (There are NO "iData/bData/list/mapData wrapper" tags.)
-        long tag;
-        if (additional < 24) {
-          tag = additional;
-        } else if (additional == 24 && cbor.length > 1) {
-          tag = cbor[1] & 0xFF;
-        } else if (additional == 25 && cbor.length > 2) {
-          tag = ((long) (cbor[1] & 0xFF) << 8) | (cbor[2] & 0xFF);
-        } else {
-          yield 4; // unrecognised tag encoding
-        }
-        if (tag == 2 || tag == 3) {
-          yield 4; // bignum → integer
-        }
-        if ((tag >= 121 && tag <= 127) || (tag >= 1280 && tag <= 1400) || tag == 102) {
-          yield 1; // Constr
-        }
-        yield 4; // unknown tag — default
-      }
-      default -> 4;
-    };
+    return BuiltinCbor.classifyData(cbor);
   }
 
-  // ===========================================================================
-  // skipCborValue: advances position past one CBOR value
-  // ===========================================================================
-
+  /**
+   * @see BuiltinCbor#skipCborValue(byte[], int[])
+   */
   static void skipCborValue(byte[] data, int[] posRef) {
-    skipCborValue(data, posRef, 0);
-  }
-
-  private static void skipCborValue(byte[] data, int[] posRef, int depth) {
-    // F6: explicit nesting cap, for parity with equalsData/serialiseData (both MAX_DATA_DEPTH).
-    // Not wire-reachable today (this runs only inside budget-gated CEK eval on the DeepStack
-    // thread,
-    // over a Data buffer bounded by maxTxSize), but a counter is cheaper than relying on the stack.
-    if (depth > MAX_DATA_DEPTH) {
-      throw new CekMachine.CekException("skipCborValue: CBOR nesting exceeds " + MAX_DATA_DEPTH);
-    }
-    int pos = posRef[0];
-    if (pos >= data.length) return;
-
-    int initial = data[pos++] & 0xFF;
-    int majorType = initial >> 5;
-    int additional = initial & 0x1F;
-
-    long len = readCborLength(data, pos, additional);
-    // The readCborLength implicitly advances pos internally;
-    // we need to know where the value body starts.
-    // Let's compute: the header is 1 byte + extra bytes for length encoding.
-
-    switch (majorType) {
-      case 0, 1 -> {
-        // unsigned/negative int: pos was already advanced by readCborLength
-        posRef[0] = pos + sizeOfAdditional(additional);
-      }
-      case 2, 3 -> {
-        // byte / text string
-        if (additional == 31) {
-          // indefinite-length: skip definite chunks until the break
-          pos = posHeaderEnd(pos, additional);
-          while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
-            posRef[0] = pos;
-            skipCborValue(data, posRef, depth + 1);
-            pos = posRef[0];
-          }
-          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
-            pos++; // skip break
-          }
-          posRef[0] = pos;
-        } else {
-          posRef[0] = posHeaderEnd(pos, additional) + (int) len;
-        }
-      }
-      case 4 -> {
-        // array: skip each element
-        pos = posHeaderEnd(pos, additional);
-        if (additional == 31) {
-          // indefinite: skip until break
-          while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
-            posRef[0] = pos;
-            skipCborValue(data, posRef, depth + 1);
-            pos = posRef[0];
-          }
-          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
-            pos++; // skip break
-          }
-          posRef[0] = pos;
-        } else {
-          posRef[0] = pos;
-          for (long i = 0; i < len && posRef[0] < data.length; i++) {
-            skipCborValue(data, posRef, depth + 1);
-          }
-        }
-      }
-      case 5 -> {
-        // map: skip each key-value pair
-        pos = posHeaderEnd(pos, additional);
-        if (additional == 31) {
-          while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
-            posRef[0] = pos;
-            skipCborValue(data, posRef, depth + 1); // key
-            skipCborValue(data, posRef, depth + 1); // value
-            pos = posRef[0];
-          }
-          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
-            pos++;
-          }
-          posRef[0] = pos;
-        } else {
-          posRef[0] = pos;
-          for (long i = 0; i < len * 2 && posRef[0] < data.length; i++) {
-            skipCborValue(data, posRef, depth + 1);
-          }
-        }
-      }
-      case 6 -> {
-        // tag: skip the tagged value
-        posRef[0] = posHeaderEnd(pos, additional);
-        skipCborValue(data, posRef, depth + 1);
-      }
-      case 7 -> {
-        // simple/float/break
-        if (additional < 20 || additional == 20) {
-          // simple value or false
-          posRef[0] = posHeaderEnd(pos, additional);
-        } else if (additional == 21) {
-          // true
-          posRef[0] = posHeaderEnd(pos, additional);
-        } else if (additional == 22) {
-          // null
-          posRef[0] = posHeaderEnd(pos, additional);
-        } else if (additional == 23) {
-          // undefined
-          posRef[0] = posHeaderEnd(pos, additional);
-        } else if (additional == 25) {
-          // half-precision float (2 bytes)
-          posRef[0] = posHeaderEnd(pos, additional) + 2;
-        } else if (additional == 26) {
-          // single-precision float (4 bytes)
-          posRef[0] = posHeaderEnd(pos, additional) + 4;
-        } else if (additional == 27) {
-          // double-precision float (8 bytes)
-          posRef[0] = posHeaderEnd(pos, additional) + 8;
-        } else if (additional == 31) {
-          // break
-          posRef[0] = posHeaderEnd(pos, additional);
-        } else {
-          // other (unassigned)
-          posRef[0] = posHeaderEnd(pos, additional);
-        }
-      }
-    }
-  }
-
-  private static long readCborLength(byte[] data, int pos, int additional) {
-    if (additional < 24) return additional;
-    if (additional == 24 && pos < data.length) return data[pos] & 0xFF;
-    if (additional == 25 && pos + 1 < data.length)
-      return ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
-    if (additional == 26 && pos + 3 < data.length)
-      return ((long) (data[pos] & 0xFF) << 24)
-          | ((long) (data[pos + 1] & 0xFF) << 16)
-          | ((long) (data[pos + 2] & 0xFF) << 8)
-          | (data[pos + 3] & 0xFF);
-    if (additional == 27 && pos + 7 < data.length)
-      return ((long) (data[pos] & 0xFF) << 56)
-          | ((long) (data[pos + 1] & 0xFF) << 48)
-          | ((long) (data[pos + 2] & 0xFF) << 40)
-          | ((long) (data[pos + 3] & 0xFF) << 32)
-          | ((long) (data[pos + 4] & 0xFF) << 24)
-          | ((long) (data[pos + 5] & 0xFF) << 16)
-          | ((long) (data[pos + 6] & 0xFF) << 8)
-          | (data[pos + 7] & 0xFF);
-    return additional; // 31 (indefinite) or other
-  }
-
-  private static int posHeaderEnd(int pos, int additional) {
-    if (additional < 24) return pos;
-    if (additional == 24) return pos + 1;
-    if (additional == 25) return pos + 2;
-    if (additional == 26) return pos + 4;
-    if (additional == 27) return pos + 8;
-    return pos;
-  }
-
-  private static int sizeOfAdditional(int additional) {
-    if (additional < 24) return 0;
-    if (additional == 24) return 1;
-    if (additional == 25) return 2;
-    if (additional == 26) return 4;
-    if (additional == 27) return 8;
-    return 0;
+    BuiltinCbor.skipCborValue(data, posRef);
   }
 
   // ===========================================================================
