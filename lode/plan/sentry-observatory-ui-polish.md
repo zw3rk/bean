@@ -135,12 +135,18 @@ schemas.
   current source export whose helper splits schema/staging SQL into one HTTP request per statement,
   set `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, and do not use unsupported HTTP `multiquery=1`.
 - [x] The full-from-genesis Sundae export path has a local replacement:
-  `CntDexExportMain --sundae-v3-fast-backfill` scans the off-heap pool-policy index and decodes only
-  sparse candidate scoop blocks through the existing exact transaction-context decoder.
+  `CntDexExportMain --sundae-v3-fast-backfill` scans the off-heap pool-policy index for current pool
+  rows, selects sparse candidate scoop blocks from spent order UTxOs, and uses the existing exact
+  transaction-context decoder.
 - [ ] Sundae public visibility remains blocked until that sparse fast path is exported to Box B,
   produces a validated filtered artifact, loads ClickHouse, and yields public `/v1/dex/*` evidence.
   The old 2026-06-27 Box B `--filter-only` attempt reached `250,000/13,587,204` blocks (`1.8%`) at
   about `33 blk/s`, with a roughly `6,736m` ETA, and must not be restarted blindly.
+- [ ] The first sparse Box B attempt also remains an explicit blocked-run todo: source export
+  `/home/angerman/cardano-bean-17b2dd472`, run id `20260627T032534Z`, was stopped after about 2.5 h
+  because it emitted 480,783 historical pool rows and selected candidate blocks from spent pool
+  outputs. Rerun only with the narrowed current-pool plus spent-order-UTxO path and archive row
+  counts before load.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.

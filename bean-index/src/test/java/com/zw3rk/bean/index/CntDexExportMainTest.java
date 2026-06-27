@@ -29,6 +29,7 @@ import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -321,6 +322,7 @@ final class CntDexExportMainTest {
               "mainnet",
               index,
               index::forEachPoolCandidate,
+              index::forEachOrderCandidate,
               blockNo -> {
                 requestedBlocks.add(blockNo);
                 return blockNo == c.scoop().blockNo() ? Optional.of(c.block()) : Optional.empty();
@@ -329,8 +331,10 @@ final class CntDexExportMainTest {
     }
 
     assertEquals(3, result.poolCandidates());
-    assertEquals(2, result.poolRows(), "spent previous pool + current pool output are exported");
-    assertEquals(1, result.spentPoolRows());
+    assertEquals(1, result.poolRows(), "only the current unspent pool output is exported");
+    assertEquals(1, result.orderCandidates());
+    assertEquals(1, result.swapOrderRows());
+    assertEquals(1, result.spentOrderRows());
     assertEquals(1, result.candidateTxs());
     assertEquals(1, result.candidateBlocks());
     assertEquals(1, result.decodedBlocks());
@@ -339,7 +343,6 @@ final class CntDexExportMainTest {
 
     String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
     assertTrue(pool.contains("\"dex\":\"SUNDAESWAP_V3\""), pool);
-    assertTrue(pool.contains("\"tx_id\":\"" + c.pool().ref().txIdHex() + "\""), pool);
     assertTrue(pool.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), pool);
     String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
     assertTrue(swap.contains("\"dex\":\"SUNDAESWAP_V3\""), swap);
@@ -364,7 +367,12 @@ final class CntDexExportMainTest {
               try (JsonEachRowSinks.DirectorySink sink =
                   new JsonEachRowSinks.DirectorySink(dir.resolve("missing-block"))) {
                 SundaeV3FastBackfill.export(
-                    "mainnet", index, index::forEachPoolCandidate, ignored -> Optional.empty(), sink);
+                    "mainnet",
+                    index,
+                    index::forEachPoolCandidate,
+                    index::forEachOrderCandidate,
+                    ignored -> Optional.empty(),
+                    sink);
               }
             });
     assertTrue(ex.getMessage().contains("missing block " + c.scoop().blockNo()), ex.getMessage());
@@ -385,12 +393,14 @@ final class CntDexExportMainTest {
                 SundaeV3FastBackfill.export(
                     "mainnet",
                     index,
-                    index::forEachPoolCandidate,
+                    consumer -> {},
+                    index::forEachOrderCandidate,
                     blockNo -> Optional.of(c.block()),
                     sink);
               }
             });
-    assertTrue(ex.getMessage().contains("missing tx record for Sundae pool spend"), ex.getMessage());
+    assertTrue(
+        ex.getMessage().contains("missing tx record for Sundae order spend"), ex.getMessage());
   }
 
   @Test
@@ -492,7 +502,11 @@ final class CntDexExportMainTest {
             .match()
             .withSpend(new Match.Spend(c.block().point(), c.tx().txId(), 0, null));
     index.addPoolCandidate(spentPool);
-    index.add(c.order().match());
+    Match spentOrder =
+        c.order()
+            .match()
+            .withSpend(new Match.Spend(c.block().point(), c.tx().txId(), 0, null));
+    index.addOrderCandidate(spentOrder);
     index.addPoolCandidate(outputMatch(c.tx(), 0, c.tx().outputs().get(0), c.block()));
     index.addPoolCandidate(nonPoolSamePolicyMatch());
     index.addTx(
@@ -538,6 +552,7 @@ final class CntDexExportMainTest {
     private final Map<OutputRef, Match> matches = new LinkedHashMap<>();
     private final Map<String, TxRecord> txs = new LinkedHashMap<>();
     private final List<Match> poolCandidates = new ArrayList<>();
+    private final List<Match> orderCandidates = new ArrayList<>();
 
     void add(Match match) {
       matches.put(match.ref(), match);
@@ -546,6 +561,11 @@ final class CntDexExportMainTest {
     void addPoolCandidate(Match match) {
       add(match);
       poolCandidates.add(match);
+    }
+
+    void addOrderCandidate(Match match) {
+      add(match);
+      orderCandidates.add(match);
     }
 
     void addTx(byte[] txId, TxRecord record) {
@@ -558,6 +578,10 @@ final class CntDexExportMainTest {
 
     void forEachPoolCandidate(Consumer<Match> consumer) {
       poolCandidates.forEach(consumer);
+    }
+
+    void forEachOrderCandidate(Consumer<Match> consumer) {
+      orderCandidates.forEach(consumer);
     }
 
     @Override
@@ -582,7 +606,9 @@ final class CntDexExportMainTest {
 
     @Override
     public List<Match> matchesByPaymentCredential(Credential cred) {
-      return List.of();
+      return orderCandidates.stream()
+          .filter(match -> cred.equals(Addresses.paymentCredentialOf(match.address())))
+          .toList();
     }
 
     @Override

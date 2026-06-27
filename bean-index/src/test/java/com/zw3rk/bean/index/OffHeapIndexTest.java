@@ -21,8 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
@@ -254,6 +256,19 @@ final class OffHeapIndexTest {
           "byAddress");
       assertEquals(
           asSet(heap.createdBy(m.ref().txId())), asSet(off.createdBy(m.ref().txId())), "createdBy");
+      Credential payment = Addresses.paymentCredentialOf(m.address());
+      if (payment != null) {
+        List<Match> streamedPaymentMatches = new ArrayList<>();
+        off.forEachMatchByPaymentCredential(payment, streamedPaymentMatches::add);
+        assertEquals(
+            asSet(heap.matchesByPaymentCredential(payment)),
+            asSet(off.matchesByPaymentCredential(payment)),
+            "byPaymentCred");
+        assertEquals(
+            asSet(heap.matchesByPaymentCredential(payment)),
+            asSet(streamedPaymentMatches),
+            "streamed byPaymentCred");
+      }
       for (var asset : m.assets().quantities().keySet()) {
         List<Match> streamedPolicyMatches = new ArrayList<>();
         off.forEachMatchByPolicy(asset.policyId(), streamedPolicyMatches::add);

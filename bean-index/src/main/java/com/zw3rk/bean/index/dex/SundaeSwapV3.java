@@ -64,6 +64,11 @@ public final class SundaeSwapV3 implements DexDef {
     return POOL_POLICY.clone();
   }
 
+  /** The SundaeSwap V3 order script payment credential hash. Returns a defensive copy. */
+  public static byte[] orderCredentialHash() {
+    return HexFormat.of().parseHex(ORDER_CRED_HEX);
+  }
+
   @Override
   public boolean requiresContextTradeDecoder() {
     return true;

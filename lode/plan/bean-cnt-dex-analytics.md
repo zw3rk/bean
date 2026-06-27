@@ -166,13 +166,20 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `--sundae-v3-fast-backfill` exporter.
 - [x] Replace the current full-from-genesis Sundae export path before production backfill: local
   `CntDexExportMain --sundae-v3-fast-backfill` now scans the off-heap Sundae pool-policy index,
-  exports decoded pool-state rows directly, fetches only blocks that spent decoded pool outputs, and
-  runs the existing exact transaction-context trade decoder for populated `order_ref` rows.
+  exports decoded pool-state rows from current unspent pool UTxOs, fetches only blocks that spent
+  decoded swap-order outputs, and runs the existing exact transaction-context trade decoder for
+  populated `order_ref` rows.
 - [ ] Run the sparse Sundae fast backfill on Box B and archive production evidence. The 2026-06-27
   Box B `--filter-only` full-replay run from `/home/angerman/cardano-bean-050f5f311` reached only
   `250,000/13,587,204` blocks (`1.8%`) at about `33 blk/s`, with an ETA around `6,736m`; it was
   interrupted, the partial raw/filter dirs were removed, and ClickHouse still had zero Sundae rows.
   Do not rerun that old path blindly.
+- [ ] Rerun the narrowed sparse Sundae backfill on Box B from a current source export. The first
+  sparse attempt from `/home/angerman/cardano-bean-17b2dd472` with run id `20260627T032534Z` was
+  stopped after about 2.5 h because it still exported 480,783 historical pool rows and selected
+  candidate blocks from spent pool outputs. The next run must prove current-pool-only rows, spent
+  decoded order-UTxO candidates, non-zero filtered swaps, and populated `order_ref` before any
+  ClickHouse promotion.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -473,9 +480,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   helper rather than `clickhouse-client --multiquery`: ClickHouse 24.3 rejects `multiquery=1` over
   HTTP, so schema and staging SQL must be split into individual HTTP statements.
 - [x] Add an operationally viable Sundae backfill mode before the next production attempt:
-  `--sundae-v3-fast-backfill` exports pool state from the off-heap index and replays only
-  transaction-context trades for sparse candidate blocks. The old from-genesis path was measured at
-  multi-day runtime on Box B and should not be used for Sundae production promotion.
+  `--sundae-v3-fast-backfill` exports current pool state from the off-heap index and replays only
+  transaction-context trades for sparse blocks selected from spent order UTxOs. The old from-genesis
+  path was measured at multi-day runtime on Box B and should not be used for Sundae production
+  promotion.
 - [ ] Run the new sparse Sundae fast mode on Box B, validate non-zero filtered pools/swaps with
   populated `order_ref`, then load ClickHouse through the guarded staging helper.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,

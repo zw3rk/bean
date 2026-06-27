@@ -82,13 +82,19 @@ scripts/sundae-v3-backfill-load.sh \
 ```
 
 The helper now runs the sparse Sundae fast path: it scans the off-heap pool-policy index, exports
-decoded pool-state rows from indexed UTxOs, and decodes only candidate blocks that spent decoded
-Sundae pool outputs for exact order-context trades.
+decoded pool-state rows from current unspent pool UTxOs, and decodes only candidate blocks that spent
+decoded Sundae swap-order outputs for exact order-context trades.
 
 Do not rerun the old full-from-genesis Box B export casually. On 2026-06-27, the previous command from
 `/home/angerman/cardano-bean-050f5f311` reached only `250,000/13,587,204` blocks (`1.8%`) at about
 `33 blk/s`, with an ETA around `6,736m`. That attempt was interrupted before any ClickHouse write and
 the partial raw/filter directories were removed.
+
+Do not rerun the first sparse Box B export from
+`/home/angerman/cardano-bean-17b2dd472` either. That 2026-06-27 run was stopped after about 2.5 h:
+it emitted 480,783 historical pool rows and then decoded spends from too broad a pool-spend
+candidate set. Use a source revision that exports current unspent pool rows and selects candidate
+blocks from spent decoded order UTxOs.
 
 The helper runs `cntDexExport` with:
 

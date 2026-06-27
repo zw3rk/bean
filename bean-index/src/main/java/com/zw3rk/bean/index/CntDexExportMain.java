@@ -98,8 +98,12 @@ public final class CntDexExportMain {
                     + result.poolCandidates()
                     + " pool_rows="
                     + result.poolRows()
-                    + " spent_pool_rows="
-                    + result.spentPoolRows()
+                    + " order_candidates="
+                    + result.orderCandidates()
+                    + " swap_order_rows="
+                    + result.swapOrderRows()
+                    + " spent_order_rows="
+                    + result.spentOrderRows()
                     + " candidate_txs="
                     + result.candidateTxs()
                     + " candidate_blocks="

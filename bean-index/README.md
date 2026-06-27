@@ -143,7 +143,8 @@ Export flags (`CntDexExportMain`): `--network=<net>`, `--immutabledb=<dir>`, `--
 writes protocol-specific DEX rows without CNT output; `--dex=SUNDAESWAP_V3` additionally requires
 `--experimental-sundae-v3-context-trades`. For Sundae production backfills, also use
 `--sundae-v3-fast-backfill` with `--off-heap-index=<dir>` so the exporter scans the off-heap pool
-policy index and decodes only candidate scoop blocks instead of replaying from genesis.
+policy index for current pool rows and the order-script payment credential for sparse candidate
+scoop blocks instead of replaying from genesis.
 
 DEX export coverage currently means Minswap V1/V2. SundaeSwap, WingRiders, MuesliSwap, GeniusYield,
 Splash/Spectrum, and VyFinance rows will not appear until their protocol-specific `DexDef` decoders

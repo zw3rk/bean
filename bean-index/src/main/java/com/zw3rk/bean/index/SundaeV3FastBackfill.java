@@ -26,6 +26,7 @@ import com.zw3rk.bean.index.dex.PoolState;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.Credential;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -42,9 +43,9 @@ import java.util.function.Consumer;
  *
  * <p>The regular DEX export replays every block from genesis. For Sundae mainnet backfill that path
  * is operationally too slow. This exporter uses the off-heap policy index to stream only Sundae pool
- * outputs, emits those pool rows directly, then decodes only the blocks that spent a decoded pool
- * output and runs the existing transaction-context trade decoder against those candidate scoop
- * transactions.
+ * outputs, emits current pool rows directly, then decodes only the blocks that spent decoded
+ * Sundae swap-order outputs and runs the existing transaction-context trade decoder against those
+ * candidate scoop transactions.
  */
 final class SundaeV3FastBackfill {
 
@@ -65,7 +66,9 @@ final class SundaeV3FastBackfill {
   record Result(
       long poolCandidates,
       long poolRows,
-      long spentPoolRows,
+      long orderCandidates,
+      long swapOrderRows,
+      long spentOrderRows,
       long candidateTxs,
       long candidateBlocks,
       long decodedBlocks,
@@ -78,18 +81,25 @@ final class SundaeV3FastBackfill {
         index instanceof OffHeapIndex off
             ? consumer -> off.forEachMatchByPolicy(SundaeSwapV3.poolPolicy(), consumer)
             : consumer -> index.matchesByPolicy(SundaeSwapV3.poolPolicy()).forEach(consumer);
-    return export(network, index, source, blocks, sink);
+    Credential orderCredential = Credential.scriptHash(SundaeSwapV3.orderCredentialHash());
+    MatchSource orders =
+        index instanceof OffHeapIndex off
+            ? consumer -> off.forEachMatchByPaymentCredential(orderCredential, consumer)
+            : consumer -> index.matchesByPaymentCredential(orderCredential).forEach(consumer);
+    return export(network, index, source, orders, blocks, sink);
   }
 
   static Result export(
       String network,
       QueryIndex index,
       MatchSource poolCandidates,
+      MatchSource orderCandidates,
       BlockLookup blocks,
       JsonEachRowSinks.RowSink sink) {
     Objects.requireNonNull(network, "network");
     Objects.requireNonNull(index, "index");
     Objects.requireNonNull(poolCandidates, "poolCandidates");
+    Objects.requireNonNull(orderCandidates, "orderCandidates");
     Objects.requireNonNull(blocks, "blocks");
     Objects.requireNonNull(sink, "sink");
 
@@ -102,6 +112,9 @@ final class SundaeV3FastBackfill {
         match -> {
           counters.poolCandidates++;
           if (def.poolIdOf(match.assets()).isEmpty()) {
+            return;
+          }
+          if (!match.isUnspent()) {
             return;
           }
           Optional<byte[]> datum = datum(match, index);
@@ -124,22 +137,30 @@ final class SundaeV3FastBackfill {
           }
           sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, pool.get()));
           counters.poolRows++;
+        });
 
+    orderCandidates.forEach(
+        match -> {
+          counters.orderCandidates++;
+          if (!def.isOrderAddress(match.address())) {
+            return;
+          }
+          Optional<byte[]> datum = datum(match, index);
+          if (datum.isEmpty() || def.decodeSwapOrder(datum.get()).isEmpty()) {
+            return;
+          }
+          counters.swapOrderRows++;
           match
               .spent()
               .ifPresent(
                   spend -> {
-                    counters.spentPoolRows++;
-                    byte[] txId = spend.spendingTxId();
-                    String txIdHex = HEX.formatHex(txId);
-                    if (candidateTxIds.add(txIdHex)) {
-                      TxRecord spent =
-                          requireTx(
-                              index, txId, "Sundae pool spend " + txIdHex + " from " + match.ref());
-                      candidateTxsByBlock
-                          .computeIfAbsent(spent.blockNo(), ignored -> new LinkedHashSet<>())
-                          .add(txIdHex);
-                    }
+                    counters.spentOrderRows++;
+                    addCandidateTx(
+                        index,
+                        candidateTxsByBlock,
+                        candidateTxIds,
+                        spend.spendingTxId(),
+                        "Sundae order spend from " + match.ref());
                   });
         });
 
@@ -178,7 +199,9 @@ final class SundaeV3FastBackfill {
     return new Result(
         counters.poolCandidates,
         counters.poolRows,
-        counters.spentPoolRows,
+        counters.orderCandidates,
+        counters.swapOrderRows,
+        counters.spentOrderRows,
         candidateTxIds.size(),
         candidateTxsByBlock.size(),
         counters.decodedBlocks,
@@ -201,6 +224,22 @@ final class SundaeV3FastBackfill {
             () ->
                 new IllegalStateException(
                     "missing tx record for " + context + " (" + HEX.formatHex(txId) + ")"));
+  }
+
+  private static void addCandidateTx(
+      QueryIndex index,
+      Map<Long, Set<String>> candidateTxsByBlock,
+      Set<String> candidateTxIds,
+      byte[] txId,
+      String context) {
+    String txIdHex = HEX.formatHex(txId);
+    if (!candidateTxIds.add(txIdHex)) {
+      return;
+    }
+    TxRecord spent = requireTx(index, txId, context + " " + txIdHex);
+    candidateTxsByBlock
+        .computeIfAbsent(spent.blockNo(), ignored -> new LinkedHashSet<>())
+        .add(txIdHex);
   }
 
   private static String tradeKey(DexTrade t) {
@@ -232,7 +271,9 @@ final class SundaeV3FastBackfill {
   private static final class Counters {
     long poolCandidates;
     long poolRows;
-    long spentPoolRows;
+    long orderCandidates;
+    long swapOrderRows;
+    long spentOrderRows;
     long decodedBlocks;
     long swapRows;
   }

@@ -326,6 +326,12 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return resolve(byPaymentCred.getAll(credKey(cred)));
   }
 
+  /** Stream payment-credential matches without materializing every referenced match on heap. */
+  public void forEachMatchByPaymentCredential(Credential cred, Consumer<Match> consumer) {
+    byPaymentCred.forEachValue(
+        credKey(cred), rk -> matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
+  }
+
   public List<Match> matchesByStakeCredential(Credential cred) {
     return resolve(byStakeCred.getAll(credKey(cred)));
   }
