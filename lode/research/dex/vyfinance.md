@@ -14,10 +14,35 @@ primary deployed contract identifiers.
 - VyFinance docs: <https://docs.vyfi.io/>
 - VyFinance DEX docs: <https://docs.vyfi.io/vy-finance-products/dex>
 - Official GitHub org searched by the explorer: <https://github.com/vyfi>
+- Official app: <https://app.vyfi.io/>
+- Official static version: <https://app-vyfi-static.s3.amazonaws.com/version.json>
+- Official API base observed from the app: <https://api-v3.vyfi.io>
+- Official-source pass:
+  [VyFinance official-source pass](../../reports/2026-06-28-vyfinance-official-source-pass.md)
 
 The docs confirm DEX/AMM/LP behavior, but the completed read-only research pass did not find a
 public primary contract repository or deployed hash list under the official GitHub org. Do not
 register VyFinance from secondary/app-observed identifiers alone.
+
+2026-06-28 official-source pass:
+
+- The official audit report references audited source commit
+  `fa5e24e095c6559a179b27c1e55a2118560ad189`, but no deployed hash appendix was found.
+- The visible official GitHub org did not expose a VyFinance on-chain source repo suitable for
+  registration. `VYFI/cardano-contracts-registry` was checked as a fork and only exposed a Minswap
+  registry file.
+- App static version `1.0.159` was observed.
+- Official `/lp` returned 307 pools with 307 unique pool addresses and 307 unique order addresses,
+  implying a parameterized per-pool script surface.
+- ADA/VYFI sample from the official API:
+  - pool address
+    `addr1z9es6px68rlmwatqwg6qxwqf3szyz0n4lm0m2e5j38nu0062a6yhtrq8a4cxg2trrtzddev7v974nafzmx4xaegv2ngqky7khv`
+  - pool credential `730d04da38ffb7756072340338098c04413e75fedfb5669289e7c7bf`
+  - order address `addr1wy6z9sfat2t7drl8yhfaws9hl9ktx90rk3xs8g479zrrh6cqv5m2x`
+  - order credential `3422c13d5a97e68fe725d3d740b7f96cb315e3b44d03a2be28863beb`
+  - both script hashes were reported as live `plutusV1` by the official Blockfrost proxy.
+- Use official API rows only for provisional golden-vector discovery until a static/signed deployed
+  hash list or source/build artifact exists.
 
 ## Identifiers still required
 

@@ -823,11 +823,12 @@ evidence tasks remain below; this section is the quick audit surface.
   revisions, key Spectrum/Splash/SDK blob hashes, pool/order model facts, and source caveats are
   recorded. The partial
   [Splash/Spectrum live-family audit](../reports/2026-06-28-splash-spectrum-live-family-audit.md)
-  records current API pool families, live pool credentials, operation-script refs, and Koios evidence,
-  but the todo remains open until every live credential is mapped to an authoritative source/generated
-  artifact or marked unresolved, the stable operation ref inconsistency is resolved, representative
-  pool/order datum bytes and consumed transactions are captured, and API version-to-validator
-  boundaries are confirmed.
+  records current API pool families, live pool credentials, operation-script refs, Koios evidence,
+  source-artifact mappings for the resolved credentials, and the `settings.json` stable-ref
+  mainnet/preprod config bug. The todo remains open until unresolved live credentials have source
+  artifacts or an explicit unresolved policy, corrected mainnet stable refs or an exclusion are
+  recorded, representative pool/order datum bytes and consumed transactions are captured, and API
+  version-to-validator boundaries are confirmed.
 - [x] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
@@ -836,8 +837,12 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Implement, test, and register Splash/Spectrum decoder(s), then backfill ClickHouse and verify
   public rows plus `/v1/dex/coverage`.
 - [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
-  result under [`vyfinance.md`](../research/dex/vyfinance.md). Current blocker: no primary deployed
-  contract source/hash list has been found yet.
+  result under [`vyfinance.md`](../research/dex/vyfinance.md). The
+  [VyFinance official-source pass](../reports/2026-06-28-vyfinance-official-source-pass.md) found the
+  audit commit and official app/API live pool identifiers, but no public contract source,
+  reproducible build artifact, deployed hash appendix, signed hash list, or static script manifest
+  tying deployed scripts to the audited commit. Use the mutable official API only for provisional
+  golden-vector discovery unless project policy explicitly accepts it as authoritative.
 - [ ] Obtain primary VyFinance deployed contract sources, validator hashes, audit appendix, or official
   hash list before implementation; do not register VyFinance from secondary/app-observed identifiers
   alone.
@@ -1300,6 +1305,17 @@ evidence tasks remain below; this section is the quick audit surface.
   non-swap datums while proving `decodeSwapOrder()` stays fail-closed. Verification:
   `nix develop -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest`.
+- [x] 2026-06-28 Splash/Spectrum source-artifact mapping pass:
+  the live-family report now marks `cfmm:v1`, `cfmm:v5`, `cfmm:v6`, and `weighted:v2` as resolved to
+  primary Spectrum/Splash/SDK artifacts, keeps `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both
+  `weighted:v1` credentials open as live but source-artifact unresolved, and records the
+  `depositStable`/`redeemStable` `settings.json` mainnet/preprod reference-script bug.
+- [x] 2026-06-28 VyFinance official-source pass:
+  `lode/reports/2026-06-28-vyfinance-official-source-pass.md` records official docs/audit/app/API
+  evidence, app version `1.0.159`, the mutable `/lp` surface with 307 unique pool/order script pairs,
+  and an ADA/VYFI seed vector. It keeps VyFinance registration blocked because no public source/build
+  artifact, deployed hash appendix, signed hash list, or static script manifest ties deployed scripts
+  to the audited commit.
 - [x] 2026-06-27 Splash/Spectrum version-family split:
   `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
   and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder

@@ -76,6 +76,27 @@ anomaly needs either an API exclusion or a documented filter before using that A
 | `weighted:v1` | `f60fd1e70f4b9dfc09cdde8d7f7f1277de2694c82a516d7d3cc9e03e` | 26 | 0 | 26 | `6b6e4197c3dfe2c1f4af318671c2d647d9241ba8e54a5bea3552d395e44f2584#1` |
 | `weighted:v2` | `c5283689ea30e0920c50adf77345b5809c05c962cc111e0f1d2dbedb` | 25 | 0 | 25 | `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1` |
 
+## Source-artifact mapping
+
+Follow-up primary-source checks resolved four live credentials and left five as explicit unresolved
+deployment-artifact gaps:
+
+| Family | Payment credential | Mapping status |
+|---|---|---|
+| `cfmm:v1` | `e628bfd68c07a7a38fcd7d8df650812a9dfdbee54b1ed4c25c87ffbf` | Resolved by Spectrum `PConstants.hs` `poolValidatorHashValue` at `spectrum-finance/cardano-dex-contracts` `c25c8ab7daf52871d29efd00d3dac236cc9d6a36`. |
+| `cfmm:v2` | `6b9c456aa650cb808a9ab54326e039d5235ed69f069c9664a8fe5b69` | Live but source/generated artifact unresolved in pinned repos. |
+| `cfmm:v4` | `f002facfd69d51b63e7046c6d40349b0b17c8dd775ee415c66af3ccc` | Live but source/generated artifact unresolved. The only pinned-repo hit found was a test `fakePoolHashValue`, not an authority. |
+| `cfmm:v5` | `9dee0659686c3ab807895c929e3284c11222affd710b09be690f924d` | Resolved by SDK `createCfmmPool.ts` `scriptHash` at `splashprotocol/protocol-sdk` `ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56`; it uses stake script `b2f6abf60ccde92eae1a2f4fdf65f2eaf6208d872c6f0e597cc10b07`. |
+| `cfmm:v6` | `cb684a69e78907a9796b21fc150a758af5f2805e5ed5d5a8ce9f76f1` | Resolved by Splash `WhalePoolsDex/PConstants.hs` `poolValidatorHashValue` at `splashprotocol/splash-core` `f10d67840c62ef302cba1984c99ccc726a6456ae`. |
+| `stable:v1` | `5d3df99fcfbbf282bd76a3d76a2e30bdd22e61c56f1462447938933b` | Live but source/generated artifact unresolved; pinned `validators_v2/plutus.json` stable pool hash differs. |
+| `weighted:v1` | `cced077b21e5898610d411e174b8a7eca61669f8347ab04624fcfe4f` | Live but source/generated artifact unresolved in pinned repos. |
+| `weighted:v1` | `f60fd1e70f4b9dfc09cdde8d7f7f1277de2694c82a516d7d3cc9e03e` | Live but source/generated artifact unresolved; exact pinned-repo hits were parser/spec fixtures, not deployment artifacts. |
+| `weighted:v2` | `c5283689ea30e0920c50adf77345b5809c05c962cc111e0f1d2dbedb` | Resolved by SDK `createWeightedPool.ts` `scriptHash` at `splashprotocol/protocol-sdk` `ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56`; it uses stake script `b2f6abf60ccde92eae1a2f4fdf65f2eaf6208d872c6f0e597cc10b07`. |
+
+The observed Splash API CFMM version-to-credential mapping is one-to-one for `v1`, `v2`, `v4`,
+`v5`, and `v6`, but the pinned SDK maps those versions to accounting/fee models rather than
+publishing all validator hashes. Treat unresolved credentials as blockers for public coverage.
+
 ## Operation-script evidence
 
 `https://spectrum.fi/settings.json` listed 20 operation scripts. Koios `credential_utxos` and
@@ -104,14 +125,24 @@ Koios `utxo_info`; `tx_status` returned `num_confirmations:null`. This affects:
 - `redeemStable` ref
   `763ae98e8832e614173da19e360b8763a45a6b554edd5ac9690a95631fdd4250#1`.
 
+Follow-up verification showed `settings.json` publishes those same refs under both `mainnet` and
+`preprod`. Koios mainnet does not know the transaction, while Koios preprod resolves both refs and
+shows matching reference-script hashes:
+
+- `depositStable`: `3771abe5d236a51ace13c738885e29845fd5ef9ee90ed0efb420d275`;
+- `redeemStable`: `4e7acc95834f1b86c54e9b9e38f3c1f72f848a52eb994da50d5f825f`.
+
+Treat this as an official settings mainnet/preprod config bug until Splash publishes corrected
+mainnet stable refs or another primary source.
+
 ## Close criteria
 
 The open Splash/Spectrum research todo can close only after the follow-up audit records:
 
-- a source/generated-artifact mapping for each live pool credential above, or an explicit
-  "live but source artifact unresolved" label;
+- source/generated-artifact mappings for `cfmm:v2`, `cfmm:v4`, `stable:v1`, both `weighted:v1`
+  credentials, or an explicit policy decision accepting them as live but source-artifact unresolved;
 - the explanation or exclusion policy for the one spent `cfmm:v5` API row;
-- the stable operation reference-script inconsistency resolution;
+- corrected mainnet stable operation refs or an explicit stable-operation exclusion;
 - decoded datum bytes for at least one representative pool in every live family;
 - live order datum bytes and consumed transaction examples for the material order scripts;
 - whether Splash API CFMM versions map one-to-one to validator credentials;

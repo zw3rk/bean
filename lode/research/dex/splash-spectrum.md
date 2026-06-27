@@ -167,7 +167,9 @@ Observed 2026-06-28 facts:
 - The configured stable operation reference transaction
   `763ae98e8832e614173da19e360b8763a45a6b554edd5ac9690a95631fdd4250` did not resolve on Koios
   mainnet; `tx_status` returned `num_confirmations:null`. This affects `depositStable` and
-  `redeemStable` and must be resolved before closing the research gate.
+  `redeemStable` and must be resolved before closing the research gate. Follow-up verification showed
+  the same refs are published for `preprod` and do resolve there with matching reference-script hashes,
+  so treat this as a settings mainnet/preprod config bug until corrected mainnet refs are published.
 
 Live pool credentials from the audit:
 
@@ -182,6 +184,17 @@ Live pool credentials from the audit:
 | `weighted:v1` | `cced077b21e5898610d411e174b8a7eca61669f8347ab04624fcfe4f` | 9 | `5266815480202b8d561a437375a558348692168ee2729a64a4fb1e983e0af467#0` |
 | `weighted:v1` | `f60fd1e70f4b9dfc09cdde8d7f7f1277de2694c82a516d7d3cc9e03e` | 26 | `6b6e4197c3dfe2c1f4af318671c2d647d9241ba8e54a5bea3552d395e44f2584#1` |
 | `weighted:v2` | `c5283689ea30e0920c50adf77345b5809c05c962cc111e0f1d2dbedb` | 25 | `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1` |
+
+Source-artifact mapping status:
+
+- Resolved: `cfmm:v1` `e628...ffbf` from Spectrum `PConstants.hs`, `cfmm:v5` `9dee...924d`
+  from SDK `createCfmmPool.ts`, `cfmm:v6` `cb684...76f1` from Splash `PConstants.hs`, and
+  `weighted:v2` `c528...bedb` from SDK `createWeightedPool.ts`.
+- Still live but source/generated-artifact unresolved: `cfmm:v2` `6b9c...5b69`,
+  `cfmm:v4` `f002...3ccc`, `stable:v1` `5d3d...933b`, and both `weighted:v1`
+  credentials `cced...fe4f` and `f60f...e03e`.
+- The Splash API version-to-credential mapping is one-to-one for observed CFMM versions, but the
+  pinned SDK maps versions to fee/accounting model and does not publish every validator hash.
 
 Material operation credentials from settings and Koios include `spotOrder`, `spotOrderV2`,
 `spotOrderV3`, `snekfunOrder`, `swapDefault`, `depositDefault`, `redeemDefault`,
@@ -203,10 +216,11 @@ public `/v1/dex/coverage` claim.
 ## Identifiers still to capture
 
 - Source/generated-artifact mapping for each live pool credential listed in the live-family audit, or
-  an explicit "live but source artifact unresolved" label.
+  an explicit "live but source artifact unresolved" policy decision for the remaining unresolved
+  credentials.
 - Explanation or exclusion policy for the one spent `cfmm:v5` row returned by the Splash API.
-- Resolution for the `depositStable`/`redeemStable` reference-script refs that do not resolve on
-  Koios mainnet.
+- Corrected mainnet `depositStable`/`redeemStable` reference-script refs or an explicit exclusion
+  from mainnet coverage.
 - Deployed Spectrum pool, proxy/order, and LP/pool NFT policies beyond the legacy pool credential.
 - Deployed Splash order validators, beacon policy, and version boundaries.
 - Which Splash generated artifact is authoritative for instant-order hashes.
