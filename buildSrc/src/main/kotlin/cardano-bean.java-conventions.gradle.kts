@@ -20,7 +20,11 @@ repositories {
 // / opt-in (devnet./pluc./onchain./preview.) property works without extending a per-key allow-list.
 // Consumed by the Test + JavaExec configureEach blocks below.
 val FORWARDED_PROPERTY_PREFIXES =
-    listOf("cardano.bean.", "bean.", "devnet.", "pluc.", "onchain.", "preview.", "sentry.")
+    listOf(
+        "cardano.bean.", "bean.", "devnet.", "pluc.", "onchain.", "preview.", "sentry.",
+        // staking.crosscheck.{state,goldens,networkId} — the N2C staking-query byte-exact gate
+        // (StakingQueryGoldenCrossCheckIT, #98 I6). Without forwarding, the IT silently skips.
+        "staking.")
 
 java {
     toolchain {

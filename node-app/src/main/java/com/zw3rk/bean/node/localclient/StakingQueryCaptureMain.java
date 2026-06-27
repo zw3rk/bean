@@ -149,17 +149,18 @@ public final class StakingQueryCaptureMain {
   }
 
   /**
-   * Derive the pool-id set from a captured {@code GetStakePools} reply ({@code [1, set<bytes28>]}):
-   * read the {@code [1, …]} envelope and the set, returning the first {@code max} ids. Tolerates
-   * the definite / indefinite array forms and an optional {@code 258} set tag.
+   * Derive the pool-id set from a captured {@code GetStakePools} reply ({@code [set<bytes28>]}):
+   * read the {@code [result]} QueryIfCurrent success envelope (a one-element list, {@code 0x81
+   * <result>} = {@code encodeEitherMismatch Right} with the HardFork enabled — NOT {@code [1,
+   * result]}) and the set, returning the first {@code max} ids. Tolerates the definite / indefinite
+   * array forms and an optional {@code 258} set tag.
    */
   static List<byte[]> derivePoolIds(byte[] stakePoolsReply, int max) {
     CborReader r = new CborReader(MemorySegment.ofArray(stakePoolsReply));
-    r.readArrayHeader(); // [1, result]
-    long envTag = r.readUInt();
-    if (envTag != 1) {
+    long env = r.readArrayHeader(); // [result] — a one-element success envelope
+    if (env != 1) {
       throw new IllegalStateException(
-          "GetStakePools reply not a QueryIfCurrent success: tag " + envTag);
+          "GetStakePools reply not a QueryIfCurrent success: envelope arity " + env);
     }
     if (r.peekMajorType() == 6) {
       r.readTag(); // optional 258 set tag

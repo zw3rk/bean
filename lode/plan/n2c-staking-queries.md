@@ -63,8 +63,45 @@ the current era).
 > (accept the followed-chain era) — small change, needed for Leios/Dijkstra.
 
 `GetCBOR` wrapping: `pool-state` (19) and `stake-snapshot` (20) are wrapped in
-`GetCBOR` (outer tag 9) → the reply is a CBOR **bytestring** containing the inner
-result's CBOR (`mkSerialised`). Do not return the bare struct.
+`GetCBOR` (outer tag 9) → the reply is `mkSerialised` = `Serialised` =
+**`#6.24(bstr .cbor inner)`** — a CBOR **tag 24** over the byte string holding the
+inner result's CBOR (both goldens lead with `d818`). Do not return the bare struct,
+and do not return a bare (untagged) byte string.
+
+## Empirical wire form (verified byte-for-byte vs cardano-node 11.0.1, #98 I6)
+
+A real golden capture + offline cross-check (`StakingQueryGoldenCrossCheckIT`, the
+`/Volumes/Cardano/staking-goldens` corpus) corrected several earlier assumptions:
+
+- **Sets are `258(definite-array(N))` — always.** Current cardano-ledger `encodeSet`
+  (`Cardano.Ledger.Binary.Encoding.Encoder`) prefixes every set with the `258` tag
+  (`setTag`, `0xd9 0x0102`) then a **definite-length** array, regardless of size — the
+  703-pool `GetStakePools` reply is `258(array(703))`, a definite header. (The earlier
+  "Ledger serialisation v2: no 258 set tag, indefinite > 23" note matched an *older*
+  `encodeSet`; the deployed node tags every set and never uses an indefinite array for
+  one.) Applies to the `GetStakePools` pool set and the `StakePoolParams` `owners` set.
+  **Maps** and **Seqs** keep the variable-length convention (definite ≤ 23 / indefinite
+  otherwise, no tag).
+- **GetCBOR results are tag-24-wrapped** (`#6.24(bstr)`), per `mkSerialised` above.
+- **GetStakePoolParams / GetPoolState read the CURRENT `psStakePoolParams`** (cardano-ledger
+  `getPoolParameters`/`queryPoolState`), **not** a snapshot — so bean serves them from
+  `PState.psStakePools` (current owners/pledge/cost/margin/rewardAccount + verbatim
+  relays/metadata), NOT the ~2-epoch-stale go-snapshot reward-state rows (which dropped a
+  recently-added owner on pool `00e562b4…`).
+- **GetStakeDistribution2 = `poolsByTotalStakeFraction`** (ouroboros-consensus
+  `Query.hs` → cardano-ledger Shelley `API/Wallet.hs`), computed from the **live**
+  ledger (`currentSnapshot = incrementalStakeDistr utxosStakeDistr dstate pstate`), **not**
+  a frozen snapshot. Each pool's relative stake is `poolActiveStake / circulation` where
+  `circulation = maxLovelaceSupply − reserves`, reduced to lowest terms (a Haskell
+  `Rational`). `IndividualPoolStake` is the **3-field** form
+  `[ #6.30([num,den]), individualTotalPoolStake(coin), vrf(b32) ]` and `PoolDistr` carries a
+  trailing `pdTotalActiveStake` = Σ pool active stake. (The earlier `poolDistributionForEpoch`
+  set-snapshot source gave the wrong denominator and a wrong per-pool numerator for pools
+  whose live stake drifted from the frozen snapshot.)
+- **GetFilteredVoteDelegatees (28): an EMPTY query set returns the FULL map** (ouroboros-
+  consensus `getFilteredVoteDelegatees`: `| Set.null creds = Map.mapMaybe dRepDelegation
+  accountsMap`), unlike tag 10 (empty set → empty map, `Map.restrictKeys`). bean seeds the
+  staker→DRep map from the snapshot `DState` accounts and folds followed certs.
 
 ## The queries — byte-exact reply CDDL (from ouroboros-consensus `Query.hs` @5c4e35539)
 
@@ -87,7 +124,7 @@ Priority order = what the named cli commands actually need.
 
 4. **GetStakeSnapshots (tag 20, GetCBOR)** — `query stake-snapshot`. Req `[2,9,[2,20,Maybe(set<poolId>)]]`; reply `bytes .cbor StakeSnapshots` where `StakeSnapshots = [ map<poolId,[markCoin,setCoin,goCoin]>, markTotal(uint), setTotal(uint), goTotal(uint) ]`. Source: `StakeSnapshots` mark/set/go.
 
-5. **GetStakeDistribution2 (tag 37)** — `query stake-distribution`. **Use 37, NOT the deprecated tag 5** (modern cli, NtC ≥ v13). Req `[1,37]`; reply `PoolDistr = [ map<poolId,IndividualPoolStake>, totalActiveStake(uint) ]`, `IndividualPoolStake = [ ratio(#6.30([num,den])), totalPoolStake(uint), vrf(b32) ]`. Source: `poolDistributionForEpoch`. (GetPoolDistr2 tag 36 = filtered variant, lower priority.)
+5. **GetStakeDistribution2 (tag 37)** — `query stake-distribution`. **Use 37, NOT the deprecated tag 5** (modern cli, NtC ≥ v13). Req `[1,37]`; reply `PoolDistr = [ map<poolId,IndividualPoolStake>, pdTotalActiveStake(uint) ]`, `IndividualPoolStake = [ ratio(#6.30([num,den])), individualTotalPoolStake(uint), vrf(b32) ]` (3-field). Source: **`poolsByTotalStakeFraction`** — the LIVE total-stake-fraction distribution (`LedgerState.totalStakeFractionDistribution()` over the incremental stake + rewards + delegations), ratio = `activeStake / circulation` (`circulation = maxLovelaceSupply − reserves`) reduced by GCD; **not** `poolDistributionForEpoch` (the set/mark snapshot, which VRF leader election uses). (GetPoolDistr2 tag 36 = filtered variant, lower priority.)
 
 6. **GetRewardInfoPools (18) / GetRewardProvenance (14)** — only for `leadership-schedule`/debug. Lowest priority.
 
@@ -96,7 +133,7 @@ Priority order = what the named cli commands actually need.
 - `node-app/.../localclient/LocalStateQueryDispatcher.java::queryIfCurrent` — add `case 16/10/22/17/19/20/37/(28/31)` to the inner-tag switch; add per-query encoder helpers (mirror `utxoOrEmpty`/`delegationsAndRewardsOrEmpty`).
 - `NodeQueryState` (interface) — add `stakePoolsCbor()`, `delegationsRewardsDepositsCbor(set)`, `poolParamsCbor(set)`, `poolStateCbor(maybeSet)`, `stakeSnapshotsCbor(maybeSet)`, `stakeDistributionCbor()` (default → null = "empty/unsynced").
 - `SnapshotNodeQueryState` — implement them by reading a `LedgerState` handle (NEW: pass `LedgerStateTracker.ledgerState()` in, alongside the existing `SnapshotUtxoView`). Each method encodes the existing `LedgerState` data per the CDDL above.
-- New `StakingQueryCodec` (node-app or a small codec class) — the CBOR encoders for StakePoolParams (9-array + relays + metadata + rewardAccount), Credential, PoolDistr, StakeSnapshots, the GetCBOR bytes-wrap, and set/map headers (tag-258 sets where the deployed node uses them — verify on the wire).
+- New `StakingQueryCodec` (node-app or a small codec class) — the CBOR encoders for StakePoolParams (9-array + relays + metadata + rewardAccount), Credential, PoolDistr, StakeSnapshots, the GetCBOR tag-24 wrap, and set/map headers (**all sets are `258(definite-array)` — verified on the wire**, #98 I6).
 
 ## Increment plan (TDD, each a commit; on master)
 

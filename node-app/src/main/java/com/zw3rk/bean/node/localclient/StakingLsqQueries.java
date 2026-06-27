@@ -127,15 +127,24 @@ public final class StakingLsqQueries {
 
   // ---- argument encoders ------------------------------------------------------------------------
 
+  /** The cbor-sets-spec set tag (258), required by the strict {@code fromCBOR} set decoders. */
+  private static final int SET_TAG = 258;
+
   /**
-   * A {@code Set (Credential Staking)} query argument: a definite-length array of {@code [credType,
-   * b28]} credentials ({@code credType} 0 = key hash, 1 = script hash), in the order given. This is
-   * the plain (non-tagged) set form a {@code cardano-cli} sends and the dispatcher decodes; the
-   * server re-sorts internally, so the argument order only needs to match between the oracle and
-   * bean (it does — the same builder feeds both).
+   * A {@code Set (Credential Staking)} query argument: the {@code 258} set tag then a
+   * definite-length array of {@code [credType, b28]} credentials ({@code credType} 0 = key hash, 1
+   * = script hash), in the order given. The {@code 258} tag is mandatory: the stock node decodes
+   * the set-argument queries that go through the plain {@code fromCBOR} path
+   * (GetStakePoolParams/GetPoolState/ GetStakeSnapshots/GetStakeDelegDeposits) with the strict
+   * cbor-sets-spec decoder, which <em>requires</em> the tag (a plain array fails with "expected
+   * tag"); the era-versioned ({@code fromEraCBOR}) queries
+   * (GetFilteredDelegationsAndRewardAccounts/GetFilteredVoteDelegatees) permit but do not require
+   * it, so a single tagged form is accepted by every staking query. bean's own decoders tolerate
+   * the optional tag, so the same builder feeds both the oracle and bean; the server re-sorts
+   * internally, so the argument order only needs to match across the two (it does).
    */
   public static byte[] credentialSet(List<Credential> creds) {
-    CborWriter w = new CborWriter().writeArrayHeader(creds.size());
+    CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(creds.size());
     for (Credential c : creds) {
       w.writeArrayHeader(2).writeUInt(c.script() ? 1 : 0).writeBytes(c.hash());
     }
@@ -143,10 +152,12 @@ public final class StakingLsqQueries {
   }
 
   /**
-   * A {@code Set (KeyHash StakePool)} query argument: a definite-length array of 28-byte pool ids.
+   * A {@code Set (KeyHash StakePool)} query argument: the {@code 258} set tag then a
+   * definite-length array of 28-byte pool ids (the tag is required by the strict {@code fromCBOR}
+   * pool-set decoders — see {@link #credentialSet}).
    */
   public static byte[] poolIdSet(List<byte[]> poolIds) {
-    CborWriter w = new CborWriter().writeArrayHeader(poolIds.size());
+    CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(poolIds.size());
     for (byte[] id : poolIds) {
       w.writeBytes(id);
     }
@@ -154,10 +165,12 @@ public final class StakingLsqQueries {
   }
 
   /**
-   * A {@code Maybe (Set (KeyHash StakePool))} = {@code Nothing} (all pools): a CBOR {@code null}.
+   * A {@code Maybe (Set (KeyHash StakePool))} = {@code Nothing} (all pools). The {@code fromCBOR}
+   * {@code Maybe} decoder is list-based ({@code decodeMaybe}), so {@code Nothing} is the empty list
+   * {@code []} ({@code 0x80}), <em>not</em> a CBOR {@code null}.
    */
   public static byte[] maybeAllPools() {
-    return new CborWriter().writeNull().toByteArray();
+    return new CborWriter().writeArrayHeader(0).toByteArray();
   }
 
   /** A {@code Set GovActionId} query argument; {@code cardano-cli} sends the empty set ("all"). */
@@ -223,13 +236,24 @@ public final class StakingLsqQueries {
    * A {@code GetCBOR}-wrapped query: {@code [0, [0, [era, [9, [tag, maybeFilter]]]]]}. The
    * inner-most {@code [tag, maybeFilter]} is the wrapped query; the dispatcher's {@code getCbor}
    * reads it and returns the inner result as a CBOR bytestring (mkSerialised).
+   *
+   * <p>{@code GetPoolState}/{@code GetStakeSnapshots} take a {@code Maybe (Set poolId)} filter
+   * decoded through the strict {@code fromCBOR} path, where {@code Maybe} is <b>list-encoded</b>
+   * ({@code encodeMaybe}/{@code decodeMaybe}, cardano-binary): {@code Nothing} = {@code []} ({@code
+   * 0x80}), {@code Just s} = {@code [s]} ({@code 0x81 <s>}) — <em>not</em> a CBOR {@code null}. So
+   * {@code maybeFilterCbor == null} (all pools) becomes the empty list and a present set is wrapped
+   * in a one-element list.
    */
   private static byte[] cborWrapped(int eraIndex, int wrappedTag, byte[] maybeFilterCbor) {
+    byte[] maybeFilter =
+        maybeFilterCbor == null
+            ? maybeAllPools() // Nothing → []
+            : new CborWriter().writeArrayHeader(1).writeEncoded(maybeFilterCbor).toByteArray();
     byte[] innerQuery =
         new CborWriter()
             .writeArrayHeader(2)
             .writeUInt(wrappedTag)
-            .writeEncoded(maybeFilterCbor == null ? maybeAllPools() : maybeFilterCbor)
+            .writeEncoded(maybeFilter)
             .toByteArray();
     return new CborWriter()
         .writeArrayHeader(2)
