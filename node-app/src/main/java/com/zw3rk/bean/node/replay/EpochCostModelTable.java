@@ -177,7 +177,7 @@ public final class EpochCostModelTable {
         throw new IllegalArgumentException(
             "cost-model table: entry effectiveFromEpoch=" + fromEpoch + " has no 'costModels' map");
       }
-      out.add(new Segment(fromEpoch, throughEpoch, paramsFor(cm)));
+      out.add(new Segment(fromEpoch, throughEpoch, paramsFor(network, cm)));
     }
     if (out.isEmpty()) {
       throw new IllegalArgumentException("cost-model table: 'epochCostModels' is empty");
@@ -197,13 +197,19 @@ public final class EpochCostModelTable {
    * onto the deployed-Conway base ({@link ConwayDefaults}) via a {@code cost_models} {@link Enact}
    * {@code ParameterChange} — the same overlay {@link Phase2CostModelTracker#baseWithV3CostModel}
    * uses, so the re-parsed {@link CostModels} carry exactly the captured on-chain flats.
+   *
+   * <p>Each language entry is EITHER an inline integer array (the koios-residue historical vectors)
+   * OR a <b>string reference</b> to an authoritative upstream source ({@link
+   * AuthoritativeCostModels} — cardano-playground genesis / plutus variant flatten), resolved per
+   * {@code network}. Task #128 dropped the koios values the authoritative sources cover; the
+   * residue stays inline.
    */
-  private static ProtocolParams paramsFor(Map<?, ?> costModelsJson) {
+  private static ProtocolParams paramsFor(String network, Map<?, ?> costModelsJson) {
     // Build the cost_models map in ascending language order (V1, V2, V3) — canonical map order.
     Map<Integer, long[]> models = new LinkedHashMap<>();
-    putIfPresent(models, costModelsJson, "PlutusV1", CostModels.PLUTUS_V1);
-    putIfPresent(models, costModelsJson, "PlutusV2", CostModels.PLUTUS_V2);
-    putIfPresent(models, costModelsJson, "PlutusV3", CostModels.PLUTUS_V3);
+    putIfPresent(network, models, costModelsJson, "PlutusV1", CostModels.PLUTUS_V1);
+    putIfPresent(network, models, costModelsJson, "PlutusV2", CostModels.PLUTUS_V2);
+    putIfPresent(network, models, costModelsJson, "PlutusV3", CostModels.PLUTUS_V3);
     if (models.isEmpty()) {
       throw new IllegalArgumentException("cost-model table: a segment has no Plutus cost vectors");
     }
@@ -221,15 +227,29 @@ public final class EpochCostModelTable {
     return SnapshotLoader.protocolParamsFromArray(base);
   }
 
-  /** Read the named language's integer vector from the costModels JSON into {@code models}. */
+  /**
+   * Read the named language's cost vector from the costModels JSON into {@code models}. Accepts two
+   * forms: an inline integer array (a koios-residue historical vector) or a string reference to an
+   * authoritative source ({@link AuthoritativeCostModels#forRef}, resolved per {@code network}).
+   */
   private static void putIfPresent(
-      Map<Integer, long[]> models, Map<?, ?> costModelsJson, String name, int langId) {
+      String network,
+      Map<Integer, long[]> models,
+      Map<?, ?> costModelsJson,
+      String name,
+      int langId) {
     Object v = costModelsJson.get(name);
     if (v == null) {
       return; // a language absent at this epoch (e.g. V3 before Conway) — skip it
     }
+    if (v instanceof String ref) {
+      // An authoritative reference — resolve it from AuthoritativeCostModels for this network.
+      models.put(langId, AuthoritativeCostModels.forRef(ref, network));
+      return;
+    }
     if (!(v instanceof List<?> list)) {
-      throw new IllegalArgumentException("cost-model table: '" + name + "' is not an array");
+      throw new IllegalArgumentException(
+          "cost-model table: '" + name + "' is neither an array nor an authoritative ref string");
     }
     long[] flat = new long[list.size()];
     for (int i = 0; i < flat.length; i++) {
