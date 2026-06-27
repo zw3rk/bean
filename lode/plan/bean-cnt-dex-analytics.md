@@ -113,6 +113,31 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Preserve linear history for this branch: rebase or fast-forward into `master`; do not create a
   merge commit.
 
+### Missing-item tracking refresh (2026-06-28)
+
+- [x] Public route discovery is tracked in the todo path: DEX routes are under
+  `https://sentry-api.kalxas.com/v1/dex/*`, with `/pools`, `/pairs`, `/trades`, `/volume`, and
+  `/coverage` called out below.
+- [ ] Keep the current DEX breadth gap explicit: production rows cover Minswap V1/V2 + SundaeSwap V3
+  today, and every additional protocol still needs research, golden vectors, decoder registration,
+  export/backfill, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence.
+- [ ] Keep DEX pair-label quality as a recurring release gate: rows like the reported
+  `7ccb5f1c63/be18c25cdb` must resolve to registry/CIP-67/CIP-68/printable/curated labels when
+  available, or to an explicit shortened raw fallback when no better label exists.
+- [ ] Keep top-CNT label quality attached to the production CNT reload gate: the reported
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must render `HOSKY` while CIP-26 metadata is
+  loaded, preserve raw and decimals-adjusted supply, and fail public evidence if it regresses to a
+  fingerprint/raw-id primary label.
+- [ ] Keep the CIP-26 registry-load question in the operational checklist: if the UI appears to lack
+  registry metadata, verify the Box B mirror source commit, exporter `--cip26-dir`, ClickHouse
+  `cip26_rows`, Worker response, and public evidence script before accepting an unknown-token
+  fallback.
+- [ ] Keep deterministic mainnet mempool body capture and live pending/filled DEX order proof open
+  until controlled-node captured bodies, decoded intents, consumed-output reconciliation, stream
+  frames, and browser evidence are archived.
+- [ ] Keep branch integration tracked as linear-only: rebase or fast-forward into `master`; never
+  create a merge commit for this work.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public
@@ -416,10 +441,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `7ccb5f1c63/be18c25cdb` label class as a public evidence guard.
 - [x] Add Worker route-level regression coverage for `/v1/dex/pairs` decoded labels so a stale
   deploy, stale ClickHouse load, or missing label fallback is caught before public release.
-- [ ] After every DEX export/load/backfill, capture an operational evidence row with `dex_pool_state`
-  count, `dex_swap` count, public `/v1/dex/pools` sample, public `/v1/dex/coverage`, Worker version,
-  and the exact protocol set. If `/v1/dex/*` is unexpectedly empty, verify ClickHouse load state and
-  Worker environment before treating it as a decoder gap.
+- [x] Add the fail-closed operator command for the post-DEX export/load/backfill operational evidence
+  row: `scripts/dex-cnt-operational-evidence.sh` captures `dex_pool_state`, `dex_swap`, and
+  `cnt_asset` counts, ClickHouse protocol counts, public `/v1/dex/pools`, `/v1/dex/coverage`,
+  `/v1/cnt/tokens`, Worker version, and the public route evidence transcript. Future operator runs
+  still use this after every DEX/CNT reload before treating empty public `/v1/dex/*` rows as decoder
+  gaps.
 - [ ] Track top-CNT label quality as an operational gate, not a one-time bug: the exact reported
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case must stay covered by public-route/UI
   regression tests, with label priority `CIP-26 ticker/name -> printable asset name -> shortened raw
@@ -937,6 +964,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c make sentry-api-cf-smoke`, and
   `nix develop -c bash scripts/cip26-public-evidence.sh --network=mainnet
   --api-base=https://sentry-api.kalxas.com --require-dex-order-detail`.
+- [x] 2026-06-28 DEX/CNT operational evidence capture helper:
+  `scripts/dex-cnt-operational-evidence.sh` is now the recurring post-load evidence command. It
+  supports native `clickhouse-client` or `CLICKHOUSE_HTTP_URL`, requires an explicit Worker version,
+  writes ClickHouse row counts and DEX protocol counts, stores public `/v1/dex/pools`,
+  `/v1/dex/pairs`, `/v1/dex/coverage`, and `/v1/cnt/tokens` samples, runs
+  `scripts/cip26-public-evidence.sh`, and writes `evidence.properties` plus `evidence.md` under the
+  evidence directory. Regression coverage proves the positive path, required Worker version, empty
+  ClickHouse DEX counts, and empty public DEX-pool sample. Verification:
+  `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh` and
+  `nix develop -c bash -c 'shellcheck scripts/dex-cnt-operational-evidence.sh
+  scripts/test/dex-cnt-operational-evidence-test.sh'`.
 - [x] 2026-06-27 public DEX pairs evidence guard correction:
   the public `/v1/dex/pairs` route is a top-200 aggregate view ordered by pool count and reserves, so
   the historical single-pool PAW/CHICOIN sample is not guaranteed to be present there. The evidence
@@ -1305,9 +1343,12 @@ Box B currently has HTTP access to ClickHouse (`http://10.0.40.1:8123/`) but not
 `clickhouse-client`/TCP access. Do not append `multiquery=1` to that HTTP endpoint; ClickHouse 24.3
 rejects it. Use a source export that contains the helper's per-statement HTTP splitter.
 
-After promotion, capture the operational evidence row required above: pre/post Minswap swap counts,
-Sundae staged/promoted counts, duplicate-swap verification, public `/v1/dex/trades` populated
-`order_ref` sample, `/v1/dex/coverage`, Worker version, and DEX pair-label evidence.
+After promotion, capture the operational evidence row required above with
+`scripts/dex-cnt-operational-evidence.sh`: ClickHouse `dex_pool_state`, `dex_swap`, and `cnt_asset`
+counts, DEX protocol counts, public `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/coverage`,
+`/v1/cnt/tokens`, the public evidence transcript, and the deployed Worker version. Keep the
+pre/post Minswap counts, Sundae staged/promoted counts, and duplicate-swap verification in the
+production note alongside that bundle.
 
 Archive the Box B pool-audit gate before promotion. Use `--out` so any failed audit gate still leaves
 a durable JSON artifact for `lode/reports/`:

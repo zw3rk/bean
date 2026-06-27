@@ -266,6 +266,10 @@ schemas.
 - [x] The exact current UI reports are tracked here: wider `ON THE SPINE`, multi-line output values
   with shortened long asset labels, known-mempool body/timestamp clarity, quarantined-validator
   copy/alignment, and deep-validator reject wording are complete and covered above.
+- [x] The latest public DEX/CNT/CIP-26 reports are mirrored in the analytics todo ledger:
+  public `/v1/dex/*` URL discovery, current DEX protocol breadth, raw pair-label regressions,
+  top-CNT `HOSKY`/CIP-26 label quality, and the registry-load health question are all explicitly
+  tracked in [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 - [x] Public DEX rows are no longer Minswap V1/V2-only: SundaeSwap V3 rows are loaded,
   `/v1/dex/coverage` names the protocol set, and public route evidence is archived.
 - [x] Treat "mainnet has no new DEX rows yet" as an export/load/deploy evidence gap for each new

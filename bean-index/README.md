@@ -106,6 +106,11 @@ mainnet, that the known HOSKY and PAW/CHICOIN samples are not rendered as raw id
 for artifact validation without the ClickHouse swap. The script is the canonical weekly/urgent-fix
 operation for CIP-26 CNT metadata refreshes.
 
+After DEX/CNT export, load, or backfill work, archive the combined operational evidence bundle with
+`scripts/dex-cnt-operational-evidence.sh --worker-version=<cloudflare-worker-version>`. It records
+ClickHouse row/protocol counts, public `/v1/dex/*` and `/v1/cnt/tokens` samples, and the public
+route-evidence transcript.
+
 ```sh
 # Snapshot bootstrap, then live-follow a relay (recommended):
 nix develop -c gradle :bean-index:indexServe \

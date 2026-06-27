@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP="$(mktemp -d)"
+SERVER_PID=
+trap 'kill "$SERVER_PID" >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
+
+fake_ch="$TMP/clickhouse-client"
+cat >"$fake_ch" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+query=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --query)
+      shift
+      query="${1:-}"
+      ;;
+  esac
+  shift || true
+done
+
+case "${FAKE_CH_MODE:-good}" in
+  zero)
+    if [[ "$query" == *"FORMAT TSV"* && "$query" == *"dex_pool_state"* && "$query" == *"cnt_asset"* ]]; then
+      printf 'dex_pool_state\t0\n'
+      printf 'dex_swap\t0\n'
+      printf 'cnt_asset\t153340\n'
+      exit 0
+    fi
+    ;;
+esac
+
+if [[ "$query" == *"GROUP BY dex"* && "$query" == *"ORDER BY dex"* ]]; then
+  printf 'MINSWAP_V1\t12\n'
+  printf 'MINSWAP_V2\t8\n'
+  printf 'SUNDAESWAP_V3\t5\n'
+elif [[ "$query" == *"FORMAT TSV"* && "$query" == *"dex_pool_state"* && "$query" == *"cnt_asset"* ]]; then
+  printf 'dex_pool_state\t10\n'
+  printf 'dex_swap\t20\n'
+  printf 'cnt_asset\t30\n'
+else
+  echo "unexpected query: $query" >&2
+  exit 2
+fi
+EOF
+chmod +x "$fake_ch"
+
+mode_file="$TMP/mode"
+printf 'good\n' >"$mode_file"
+server_js="$TMP/server.mjs"
+cat >"$server_js" <<'EOF'
+import fs from "node:fs";
+import http from "node:http";
+
+const modeFile = process.env.FAKE_API_MODE_FILE;
+const hosky = {
+  network: "mainnet",
+  policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+  asset_name: "484f534b59",
+  fingerprint: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+  supply: "1000000000000001",
+  holder_count: "153340",
+  first_mint_slot: "44584222",
+  ticker: "HOSKY",
+  decimals: 0,
+  name: "HOSKY Token",
+  asset_name_label: "HOSKY",
+  label: "HOSKY",
+};
+const pawChicoin = {
+  network: "mainnet",
+  dex: "MINSWAP_V1",
+  pool_id: "0aa457ab6be1e3087b802f0e2455f051c1feea8a75244dc7ba1d51e376ab7684",
+  asset_a: "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157",
+  asset_b: "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e",
+  asset_a_label: "PAW",
+  asset_b_label: "CHICOIN",
+  pair_label: "PAW/CHICOIN",
+};
+const aggregatePair = {
+  network: "mainnet",
+  asset_a: "lovelace",
+  asset_b: "29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6.4d494e",
+  asset_a_label: "ADA",
+  asset_b_label: "MIN",
+  pair_label: "ADA/MIN",
+  pair: "ada|29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6.4d494e",
+};
+const exactSundaeTrade = {
+  network: "mainnet",
+  dex: "SUNDAESWAP_V3",
+  pool_id: "sun",
+  pair: "aa.4e49474854|bb.5553444d",
+  pair_label: "NIGHT/USDM",
+  asset_in: "aa.4e49474854",
+  asset_in_label: "NIGHT",
+  amount_in: "9660600159",
+  asset_out: "bb.5553444d",
+  asset_out_label: "USDM",
+  amount_out: "299818735",
+  tx_id: "ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f",
+  order_ref: "11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0",
+  order_gross_input: "9660600159",
+  order_gross_output: "299818735",
+  order_min_output: "299000000",
+  order_payout: "299818735",
+  order_fee_side: "symmetric",
+};
+const coverage = {
+  network: "mainnet",
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+};
+
+function response(pathname) {
+  const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
+  if (pathname === "/v1/cnt/tokens") return [hosky];
+  if (pathname === "/v1/dex/pools") return mode === "empty-pools" ? [] : [pawChicoin];
+  if (pathname === "/v1/dex/pairs") return [aggregatePair];
+  if (pathname === "/v1/dex/coverage") return coverage;
+  if (pathname === "/v1/dex/trades") return [exactSundaeTrade];
+  return { error: "not found" };
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const body = response(url.pathname);
+  const notFound = !Array.isArray(body) && body && typeof body === "object" && "error" in body;
+  res.writeHead(notFound ? 404 : 200, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+});
+
+server.listen(0, "127.0.0.1", () => {
+  console.log(server.address().port);
+});
+EOF
+
+FAKE_API_MODE_FILE="$mode_file" node "$server_js" >"$TMP/port" &
+SERVER_PID=$!
+for _ in $(seq 1 100); do
+  [ -s "$TMP/port" ] && break
+  sleep 0.05
+done
+[ -s "$TMP/port" ] || { echo "fake API did not start" >&2; exit 1; }
+API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
+
+CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/evidence" \
+  --run-id=test_run \
+  --worker-version=test-worker-version \
+  --require-dex-order-detail >"$TMP/good.out"
+
+grep -F '✓ DEX/CNT operational evidence:' "$TMP/good.out" >/dev/null
+grep -F 'worker_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'dex_pool_state_rows=10' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'dex_swap_rows=20' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'cnt_asset_rows=30' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
+[ -s "$TMP/evidence/public-dex-pools.json" ]
+[ -s "$TMP/evidence/public-dex-coverage.json" ]
+[ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
+
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-worker" \
+  --run-id=missing_worker >/dev/null 2>&1; then
+  echo "expected operational evidence to fail without Worker version" >&2
+  exit 1
+fi
+
+if FAKE_CH_MODE=zero CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/zero" \
+  --run-id=zero_counts \
+  --worker-version=test-worker-version >/dev/null 2>&1; then
+  echo "expected operational evidence to fail with empty ClickHouse DEX counts" >&2
+  exit 1
+fi
+
+printf 'empty-pools\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/empty-public" \
+  --run-id=empty_public \
+  --worker-version=test-worker-version >/dev/null 2>&1; then
+  echo "expected operational evidence to fail with empty public DEX pools sample" >&2
+  exit 1
+fi
+
+echo "dex-cnt-operational-evidence-test: ok"

@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# Capture the recurring DEX/CNT operational evidence row after export/load/backfill work.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/dex-cnt-operational-evidence.sh [options] [-- clickhouse-client args...]
+
+Options:
+  --network=<net>              Network to verify (default: $NETWORK or mainnet)
+  --api-base=<url>             Public API base (default: $PUBLIC_API_BASE or https://sentry-api.kalxas.com)
+  --out-dir=<dir>              Evidence directory (default: lode/reports/dex-cnt-operational-<network>-<run-id>)
+  --run-id=<id>                Evidence run id (default: UTC timestamp)
+  --worker-version=<version>   Deployed Cloudflare Worker version (default: $WORKER_VERSION)
+  --timeout=<seconds>          curl timeout per public route (default: 30)
+  --require-dex-order-detail   Require populated public /v1/dex/trades order-detail evidence
+  --dry-run                    Print the planned operation and exit
+  -h, --help                   Show this help
+
+Environment:
+  CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
+  CLICKHOUSE_HTTP_URL          Optional ClickHouse HTTP endpoint. When set, curl is used instead of
+                               clickhouse-client and clickhouse-client args after -- are rejected.
+  CLICKHOUSE_HTTP_TIMEOUT      HTTP query timeout seconds (default: 120).
+  CURL_BIN                     Optional curl path (default: curl).
+  PUBLIC_API_BASE              Default public API base.
+  WORKER_VERSION               Default Worker version recorded in evidence.properties.
+
+The command fails closed when ClickHouse DEX/CNT counts are empty, public DEX samples are empty, DEX
+coverage has no implemented protocol set, or the existing public evidence guard fails. Keep the
+resulting directory with the production reload/backfill notes.
+EOF
+}
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+NETWORK="${NETWORK:-mainnet}"
+API_BASE="${PUBLIC_API_BASE:-https://sentry-api.kalxas.com}"
+RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
+OUT_DIR="${OUT_DIR:-}"
+WORKER_VERSION="${WORKER_VERSION:-}"
+TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
+REQUIRE_DEX_ORDER_DETAIL=0
+DRY_RUN=0
+CH_ARGS=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --network=*) NETWORK="${1#--network=}" ;;
+    --api-base=*) API_BASE="${1#--api-base=}" ;;
+    --out-dir=*) OUT_DIR="${1#--out-dir=}" ;;
+    --run-id=*) RUN_ID="${1#--run-id=}" ;;
+    --worker-version=*) WORKER_VERSION="${1#--worker-version=}" ;;
+    --timeout=*) TIMEOUT="${1#--timeout=}" ;;
+    --require-dex-order-detail) REQUIRE_DEX_ORDER_DETAIL=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      CH_ARGS=("$@")
+      break
+      ;;
+    *)
+      usage
+      fail "unknown argument: $1"
+      ;;
+  esac
+  shift
+done
+
+case "$NETWORK" in
+  ""|*[!a-z0-9_-]*) fail "NETWORK must contain only lowercase letters, digits, underscores, or hyphens" ;;
+esac
+case "$RUN_ID" in
+  ""|*[!A-Za-z0-9_-]*) fail "run id must contain only letters, digits, underscores, or hyphens" ;;
+esac
+case "$TIMEOUT" in
+  ""|*[!0-9]*) fail "timeout must be a positive integer" ;;
+  0) fail "timeout must be positive" ;;
+esac
+case "$WORKER_VERSION" in
+  ""|*$'\n'*|*$'\r'*) fail "set --worker-version or WORKER_VERSION to the deployed Worker version" ;;
+esac
+
+API_BASE="${API_BASE%/}"
+if [ -z "$OUT_DIR" ]; then
+  OUT_DIR="$ROOT/lode/reports/dex-cnt-operational-${NETWORK}-${RUN_ID}"
+fi
+
+CLICKHOUSE_CLIENT_BIN="${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}"
+CURL_BIN="${CURL_BIN:-curl}"
+CLICKHOUSE_HTTP_TIMEOUT="${CLICKHOUSE_HTTP_TIMEOUT:-120}"
+
+case "$CLICKHOUSE_HTTP_TIMEOUT" in
+  ""|*[!0-9]*) fail "CLICKHOUSE_HTTP_TIMEOUT must be a positive integer" ;;
+  0) fail "CLICKHOUSE_HTTP_TIMEOUT must be positive" ;;
+esac
+
+if [ -n "${CLICKHOUSE_HTTP_URL:-}" ] && [ "${#CH_ARGS[@]}" -gt 0 ]; then
+  fail "clickhouse-client args after -- are not supported with CLICKHOUSE_HTTP_URL"
+fi
+
+print_plan() {
+  cat <<EOF
+network=$NETWORK
+run_id=$RUN_ID
+api_base=$API_BASE
+out_dir=$OUT_DIR
+worker_version=$WORKER_VERSION
+timeout=$TIMEOUT
+require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
+clickhouse_client_bin=$CLICKHOUSE_CLIENT_BIN
+clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
+clickhouse_args=${CH_ARGS[*]:-}
+EOF
+}
+
+if [ "$DRY_RUN" = "1" ]; then
+  print_plan
+  exit 0
+fi
+
+command -v node >/dev/null || fail "node is required for JSON evidence validation"
+command -v "$CURL_BIN" >/dev/null || fail "curl binary not found: $CURL_BIN"
+if [ -z "${CLICKHOUSE_HTTP_URL:-}" ]; then
+  command -v "$CLICKHOUSE_CLIENT_BIN" >/dev/null || fail "clickhouse-client binary not found: $CLICKHOUSE_CLIENT_BIN"
+fi
+
+mkdir -p "$OUT_DIR"
+
+ch_query() {
+  local query="$1"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    "$CURL_BIN" -fsS --max-time "$CLICKHOUSE_HTTP_TIMEOUT" --data-binary "$query" "$CLICKHOUSE_HTTP_URL"
+  else
+    "$CLICKHOUSE_CLIENT_BIN" "${CH_ARGS[@]}" --query "$query"
+  fi
+}
+
+metric_value() {
+  local file="$1"
+  local metric="$2"
+  local value
+  value="$(awk -F '\t' -v metric="$metric" '$1 == metric { print $2 }' "$file" | tail -n 1)"
+  case "$value" in
+    ""|*[!0-9]*) fail "ClickHouse metric $metric must be a non-negative integer, got: ${value:-<missing>}" ;;
+  esac
+  printf '%s' "$value"
+}
+
+counts_query="
+SELECT 'dex_pool_state' AS metric, count() AS rows
+FROM sentry.dex_pool_state FINAL
+WHERE network = '${NETWORK}'
+UNION ALL
+SELECT 'dex_swap', count()
+FROM sentry.dex_swap
+WHERE network = '${NETWORK}'
+UNION ALL
+SELECT 'cnt_asset', count()
+FROM sentry.cnt_asset FINAL
+WHERE network = '${NETWORK}'
+FORMAT TSV"
+
+protocol_query="
+SELECT dex, sum(rows) AS rows
+FROM
+(
+  SELECT dex, count() AS rows
+  FROM sentry.dex_pool_state FINAL
+  WHERE network = '${NETWORK}'
+  GROUP BY dex
+  UNION ALL
+  SELECT dex, count() AS rows
+  FROM sentry.dex_swap
+  WHERE network = '${NETWORK}'
+  GROUP BY dex
+)
+GROUP BY dex
+ORDER BY dex
+FORMAT TSV"
+
+ch_query "$counts_query" >"$OUT_DIR/clickhouse-row-counts.tsv"
+ch_query "$protocol_query" >"$OUT_DIR/clickhouse-dex-protocol-counts.tsv"
+
+DEX_POOL_STATE_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" dex_pool_state)"
+DEX_SWAP_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" dex_swap)"
+CNT_ASSET_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_asset)"
+
+[ "$DEX_POOL_STATE_ROWS" != "0" ] || fail "ClickHouse sentry.dex_pool_state has zero rows for $NETWORK"
+[ "$DEX_SWAP_ROWS" != "0" ] || fail "ClickHouse sentry.dex_swap has zero rows for $NETWORK"
+[ "$CNT_ASSET_ROWS" != "0" ] || fail "ClickHouse sentry.cnt_asset has zero rows for $NETWORK"
+[ -s "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" ] || fail "ClickHouse DEX protocol set is empty for $NETWORK"
+
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pools?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pools.json"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pairs?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pairs.json"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/coverage?network=${NETWORK}" -o "$OUT_DIR/public-dex-coverage.json"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
+
+node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
+const fs = require("node:fs");
+const [poolsPath, coveragePath, cntPath] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function readJson(path, label) {
+  try {
+    return JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch (error) {
+    fail(`${label} evidence is not valid JSON: ${error.message}`);
+  }
+}
+
+const pools = readJson(poolsPath, "DEX pools");
+if (!Array.isArray(pools)) {
+  fail(`DEX pools evidence returned ${Array.isArray(pools) ? "array" : typeof pools}, expected array`);
+}
+if (pools.length === 0) {
+  fail("public /v1/dex/pools sample is empty");
+}
+
+const cnt = readJson(cntPath, "CNT tokens");
+if (!Array.isArray(cnt)) {
+  fail(`CNT tokens evidence returned ${Array.isArray(cnt) ? "array" : typeof cnt}, expected array`);
+}
+if (cnt.length === 0) {
+  fail("public /v1/cnt/tokens sample is empty");
+}
+
+const coverage = readJson(coveragePath, "DEX coverage");
+if (typeof coverage !== "object" || coverage === null || Array.isArray(coverage)) {
+  fail("DEX coverage evidence is not an object");
+}
+if (!Array.isArray(coverage.implemented_dexes) || coverage.implemented_dexes.length === 0) {
+  fail("public /v1/dex/coverage has no implemented_dexes");
+}
+
+const implementedDexes = coverage.implemented_dexes.map((dex) => String(dex)).join(",");
+console.log(`public_dex_pools_sample_rows=${pools.length}`);
+console.log(`public_cnt_tokens_sample_rows=${cnt.length}`);
+console.log(`implemented_dexes=${implementedDexes}`);
+NODE
+
+PUBLIC_DEX_POOLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_pools_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_CNT_TOKENS_SAMPLE_ROWS="$(awk -F= '$1 == "public_cnt_tokens_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+IMPLEMENTED_DEXES="$(awk -F= '$1 == "implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
+CH_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" | paste -sd, -)"
+CAPTURED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+PUBLIC_EVIDENCE_ARGS=(
+  "--network=$NETWORK"
+  "--api-base=$API_BASE"
+  "--timeout=$TIMEOUT"
+)
+if [ "$REQUIRE_DEX_ORDER_DETAIL" = "1" ]; then
+  PUBLIC_EVIDENCE_ARGS+=("--require-dex-order-detail")
+fi
+"$ROOT/scripts/cip26-public-evidence.sh" "${PUBLIC_EVIDENCE_ARGS[@]}" >"$OUT_DIR/public-route-evidence.txt"
+
+cat >"$OUT_DIR/evidence.properties" <<EOF
+network=$NETWORK
+run_id=$RUN_ID
+captured_at=$CAPTURED_AT
+api_base=$API_BASE
+worker_version=$WORKER_VERSION
+dex_pool_state_rows=$DEX_POOL_STATE_ROWS
+dex_swap_rows=$DEX_SWAP_ROWS
+cnt_asset_rows=$CNT_ASSET_ROWS
+clickhouse_protocol_set=$CH_PROTOCOL_SET
+implemented_dexes=$IMPLEMENTED_DEXES
+public_dex_pools_sample_rows=$PUBLIC_DEX_POOLS_SAMPLE_ROWS
+public_cnt_tokens_sample_rows=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS
+require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
+EOF
+
+cat >"$OUT_DIR/evidence.md" <<EOF
+# DEX/CNT operational evidence
+
+- network: \`$NETWORK\`
+- run id: \`$RUN_ID\`
+- captured at: \`$CAPTURED_AT\`
+- worker version: \`$WORKER_VERSION\`
+- ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`
+- ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
+- public coverage protocol set: \`$IMPLEMENTED_DEXES\`
+- public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
+
+Artifacts:
+
+- \`clickhouse-row-counts.tsv\`
+- \`clickhouse-dex-protocol-counts.tsv\`
+- \`public-dex-pools.json\`
+- \`public-dex-pairs.json\`
+- \`public-dex-coverage.json\`
+- \`public-cnt-tokens.json\`
+- \`public-route-evidence.txt\`
+EOF
+
+echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION"

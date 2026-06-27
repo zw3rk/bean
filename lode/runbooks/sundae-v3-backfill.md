@@ -227,14 +227,24 @@ Record these in the production lode note after promotion:
 - public `/v1/dex/coverage`
 - public DEX pair-label evidence
 
-Public route checks:
+Capture the public/ClickHouse evidence bundle with the deployed Worker version:
 
 ```sh
-curl -sf "https://sentry-api.kalxas.com/v1/dex/trades?network=mainnet&dex=SUNDAESWAP_V3"
-curl -sf "https://sentry-api.kalxas.com/v1/dex/coverage?network=mainnet"
-curl -sf "https://sentry-api.kalxas.com/v1/dex/pools?network=mainnet"
-curl -sf "https://sentry-api.kalxas.com/v1/dex/pairs?network=mainnet"
+RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
+CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/ \
+scripts/dex-cnt-operational-evidence.sh \
+  --network=mainnet \
+  --api-base=https://sentry-api.kalxas.com \
+  --out-dir="lode/reports/dex-cnt-operational-mainnet-${RUN_ID}" \
+  --run-id="$RUN_ID" \
+  --worker-version=<cloudflare-worker-version> \
+  --require-dex-order-detail
 ```
+
+The helper writes `evidence.properties`, ClickHouse row/protocol counts, public route samples, and
+the `scripts/cip26-public-evidence.sh` transcript. If public `/v1/dex/*` is empty, inspect the
+ClickHouse counts and Worker version recorded there before treating the decoder/backfill as the
+cause.
 
 The public coverage route must not claim Sundae support until rows are loaded, labels are audited,
 and the route/UI regression fixtures name the included protocol set.
