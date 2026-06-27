@@ -106,6 +106,12 @@ final class ChainSyncServerTest {
     }
     assertEquals(
         expectedSlots, chain.servedForward, "onServedForward fires per RollForward (the announce)");
+
+    // RequestNext hook (#48 consumer observability): fired once per RequestNext — the rollback one
+    // plus the n roll-forwards — so the registry sees the consumer's poll cadence, including the
+    // initial post-intersect rollback request (which serves no header, so onServedForward misses
+    // it).
+    assertEquals(n + 1, chain.requestNexts.get(), "onRequestNext fires once per RequestNext");
   }
 
   @Test
@@ -139,10 +145,17 @@ final class ChainSyncServerTest {
     private final List<byte[]> headers = new ArrayList<>();
     private final List<byte[]> blocks = new ArrayList<>();
     final List<Long> servedForward = new ArrayList<>(); // announce hook (#59): slots rolled forward
+    final java.util.concurrent.atomic.AtomicInteger requestNexts =
+        new java.util.concurrent.atomic.AtomicInteger(); // consumer-observability (#48): poll cadence
 
     @Override
     public void onServedForward(Point point) {
       servedForward.add(point.slotNo());
+    }
+
+    @Override
+    public void onRequestNext() {
+      requestNexts.incrementAndGet();
     }
 
     InMemoryChain(int n) {

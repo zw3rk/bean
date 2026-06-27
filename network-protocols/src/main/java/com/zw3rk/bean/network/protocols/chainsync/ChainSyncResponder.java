@@ -104,6 +104,9 @@ public final class ChainSyncResponder {
   }
 
   private void handleNext() {
+    // Consumer observability (#48): record the peer's poll cadence on every RequestNext, before we
+    // answer — covers the rollback request below (which serves no header) too. A no-op by default.
+    reader.onRequestNext();
     if (rollbackPending) {
       rollbackPending = false;
       channel.send(ChainSync.rollBackward(cursor, reader.tip()));
@@ -137,12 +140,20 @@ public final class ChainSyncResponder {
    * to the roll-forward.
    */
   private ChainReader.ServedHeader awaitNextHeader() {
-    while (channel.isOpen()) {
-      Optional<ChainReader.ServedHeader> header = reader.awaitNextHeader(cursor, LIVENESS_RECHECK);
-      if (header.isPresent()) {
-        return header.get();
+    // Consumer observability (#48): the peer is now caught up to our tip and parked here waiting for
+    // our chain to grow — mark it "ready at our tip" for the wait's duration. onTipAvailable always
+    // fires (header found OR peer disconnected) so the parked flag is cleared. No-op by default.
+    reader.onAwaitTip();
+    try {
+      while (channel.isOpen()) {
+        Optional<ChainReader.ServedHeader> header = reader.awaitNextHeader(cursor, LIVENESS_RECHECK);
+        if (header.isPresent()) {
+          return header.get();
+        }
       }
+      return null;
+    } finally {
+      reader.onTipAvailable();
     }
-    return null;
   }
 }

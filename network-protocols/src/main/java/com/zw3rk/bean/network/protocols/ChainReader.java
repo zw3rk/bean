@@ -60,6 +60,29 @@ public interface ChainReader {
   default void onServedForward(Point point) {}
 
   /**
+   * Notification that the peer sent a ChainSync {@code RequestNext} — its <em>poll cadence</em>.
+   * Called by the ChainSync server once per RequestNext, <em>before</em> it is answered, so it
+   * covers every request including the post-intersect rollback (which serves no header, so {@link
+   * #onServedForward} would miss it). The default is a no-op; a consumer-observing decorator
+   * overrides it to record how often a consumer pulls (consumer observability, #48). Distinct from
+   * {@link #onServedForward}: this fires per <em>request</em>, that per header actually <em>served
+   * forward</em>.
+   */
+  default void onRequestNext() {}
+
+  /**
+   * Notification that the peer has caught up to our tip and the ChainSync server is now <em>parked
+   * waiting</em> for our chain to grow (it has sent {@code AwaitReply} and is blocked). Paired with
+   * {@link #onTipAvailable}, which fires when the wait ends (the chain grew and we are about to roll
+   * forward, or the peer disconnected). The default is a no-op; a consumer-observing decorator marks
+   * the consumer "ready at our tip" between the two — the forge-time readiness signal (#48).
+   */
+  default void onAwaitTip() {}
+
+  /** The {@link #onAwaitTip} wait ended (chain grew, or the peer disconnected). Default no-op. */
+  default void onTipAvailable() {}
+
+  /**
    * Fallback poll cadence for the default {@link #awaitNextHeader} (event-driven readers override).
    */
   long AWAIT_POLL_FALLBACK_MILLIS = 25;
