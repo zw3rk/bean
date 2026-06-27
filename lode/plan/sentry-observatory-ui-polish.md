@@ -152,6 +152,10 @@ schemas.
   minutes. It proved the current-pool phase stayed bounded at 640 rows, but order-candidate
   collection was dominated by random tx-index lookups. Rerun only from a revision that maps the spend
   point hash to a block number through `ImmutableDb.get(hash)` before falling back to tx lookup.
+- [ ] The third sparse Box B attempt is also tracked: source export
+  `/home/angerman/cardano-bean-933c9f127`, run id `20260627T071841Z`, was stopped after about 33
+  minutes. It used the spend point hash but `ImmutableDb.get(hash)` still materialized block bytes.
+  Rerun only from a revision that uses an in-memory `ImmutableDb.blockNo(hash)` accessor.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.

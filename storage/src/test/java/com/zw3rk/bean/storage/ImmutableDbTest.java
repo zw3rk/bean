@@ -73,6 +73,8 @@ final class ImmutableDbTest {
       assertEquals(1, got.get().blockNo());
       assertEquals(200, got.get().slotNo());
       assertArrayEquals(body(1), got.get().body());
+      assertEquals(OptionalLong.of(1), db.blockNo(hash(1)));
+      assertTrue(db.blockNo(hash(99)).isEmpty());
       assertEquals(2, db.size());
     }
   }

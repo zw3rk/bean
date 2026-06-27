@@ -94,9 +94,7 @@ public final class CntDexExportMain {
 
                   @Override
                   public OptionalLong blockNo(IndexPoint point) {
-                    return db.get(point.hash())
-                        .map(b -> OptionalLong.of(b.blockNo()))
-                        .orElseGet(OptionalLong::empty);
+                    return db.blockNo(point.hash());
                   }
                 };
             SundaeV3FastBackfill.Result result =

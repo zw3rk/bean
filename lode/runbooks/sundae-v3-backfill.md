@@ -103,6 +103,12 @@ rows, but order-candidate collection spent its time resolving `TxRecord`s throug
 lookups. Use a source revision that maps `Match.Spend.point().hash()` through `ImmutableDb.get(hash)`
 before falling back to the tx index.
 
+Do not rerun the third sparse Box B export from
+`/home/angerman/cardano-bean-933c9f127`, run id `20260627T071841Z`, without the in-memory block-number
+lookup. That run was stopped after about 33 minutes: it reached the same bounded 640 current pool
+rows, but `ImmutableDb.get(hash)` still read full block bytes for every spent order candidate. Use a
+source revision with `ImmutableDb.blockNo(hash)` for candidate grouping.
+
 The helper runs `cntDexExport` with:
 
 ```text

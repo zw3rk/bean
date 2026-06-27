@@ -186,6 +186,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   its time resolving order-spend `TxRecord`s through random off-heap tx lookups. The next source
   export must use the spend point's block hash through `ImmutableDb.get(hash)` before falling back to
   tx-index lookup.
+- [ ] Keep the third sparse attempt tracked as a block-lookup blocker until rerun evidence replaces
+  it: `/home/angerman/cardano-bean-933c9f127`, run id `20260627T071841Z`, was stopped after about 33
+  minutes. It reached the same bounded 640 current pool rows, but `ImmutableDb.get(hash)` still read
+  full block bytes for every spent order candidate. The next source export must use the in-memory
+  `ImmutableDb.blockNo(hash)` accessor for candidate grouping.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.

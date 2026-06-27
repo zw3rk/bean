@@ -169,6 +169,12 @@ public final class ImmutableDb implements AutoCloseable {
     return read(byHash.get(HEX.formatHex(hash)));
   }
 
+  /** Look a block number up by header hash without reading block bytes from disk. */
+  public OptionalLong blockNo(byte[] hash) {
+    Entry e = byHash.get(HEX.formatHex(hash));
+    return e == null ? OptionalLong.empty() : OptionalLong.of(e.blockNo());
+  }
+
   /**
    * The block immediately after {@code afterHash} in the chain, or — when {@code afterHash} is
    * {@code null} (the origin) — the first retained block. Empty if {@code afterHash} is unknown or
