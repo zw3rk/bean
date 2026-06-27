@@ -24,10 +24,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.List;
-import java.util.SortedMap;
-import java.util.TreeMap;
 import org.bouncycastle.crypto.digests.KeccakDigest;
 
 /**
@@ -175,28 +172,28 @@ public final class Builtins {
       case EXP_MOD_INTEGER -> expModInteger(args);
 
       // ---- BLS12-381 (52-68, 73-77) ----
-      case BLS12_381_G1_ADD -> blsG1Add(args);
-      case BLS12_381_G1_NEG -> blsG1Neg(args);
-      case BLS12_381_G1_SCALAR_MUL -> blsG1ScalarMul(args);
-      case BLS12_381_G1_EQUAL -> blsG1Equal(args);
-      case BLS12_381_G1_HASH_TO_GROUP -> blsG1HashToGroup(args);
-      case BLS12_381_G1_COMPRESS -> blsG1Compress(args);
-      case BLS12_381_G1_UNCOMPRESS -> blsG1Uncompress(args);
-      case BLS12_381_G2_ADD -> blsG2Add(args);
-      case BLS12_381_G2_NEG -> blsG2Neg(args);
-      case BLS12_381_G2_SCALAR_MUL -> blsG2ScalarMul(args);
-      case BLS12_381_G2_EQUAL -> blsG2Equal(args);
-      case BLS12_381_G2_HASH_TO_GROUP -> blsG2HashToGroup(args);
-      case BLS12_381_G2_COMPRESS -> blsG2Compress(args);
-      case BLS12_381_G2_UNCOMPRESS -> blsG2Uncompress(args);
-      case BLS12_381_MILLER_LOOP -> blsMillerLoop(args);
-      case BLS12_381_MUL_ML_RESULT -> blsMulMlResult(args);
-      case BLS12_381_FINAL_VERIFY -> blsFinalVerify(args);
-      case BLS12_381_G1_ADD_AGGREGATE -> blsG1AddAggregate(args);
-      case BLS12_381_G2_ADD_AGGREGATE -> blsG2AddAggregate(args);
-      case BLS12_381_G1_VERIFY_AGGREGATE -> blsG1VerifyAggregate(args);
-      case BLS12_381_G2_VERIFY_AGGREGATE -> blsG2VerifyAggregate(args);
-      case BLS12_381_GG_VERIFY_AGGREGATE -> blsGgVerifyAggregate(args);
+      case BLS12_381_G1_ADD -> BuiltinBls.blsG1Add(args);
+      case BLS12_381_G1_NEG -> BuiltinBls.blsG1Neg(args);
+      case BLS12_381_G1_SCALAR_MUL -> BuiltinBls.blsG1ScalarMul(args);
+      case BLS12_381_G1_EQUAL -> BuiltinBls.blsG1Equal(args);
+      case BLS12_381_G1_HASH_TO_GROUP -> BuiltinBls.blsG1HashToGroup(args);
+      case BLS12_381_G1_COMPRESS -> BuiltinBls.blsG1Compress(args);
+      case BLS12_381_G1_UNCOMPRESS -> BuiltinBls.blsG1Uncompress(args);
+      case BLS12_381_G2_ADD -> BuiltinBls.blsG2Add(args);
+      case BLS12_381_G2_NEG -> BuiltinBls.blsG2Neg(args);
+      case BLS12_381_G2_SCALAR_MUL -> BuiltinBls.blsG2ScalarMul(args);
+      case BLS12_381_G2_EQUAL -> BuiltinBls.blsG2Equal(args);
+      case BLS12_381_G2_HASH_TO_GROUP -> BuiltinBls.blsG2HashToGroup(args);
+      case BLS12_381_G2_COMPRESS -> BuiltinBls.blsG2Compress(args);
+      case BLS12_381_G2_UNCOMPRESS -> BuiltinBls.blsG2Uncompress(args);
+      case BLS12_381_MILLER_LOOP -> BuiltinBls.blsMillerLoop(args);
+      case BLS12_381_MUL_ML_RESULT -> BuiltinBls.blsMulMlResult(args);
+      case BLS12_381_FINAL_VERIFY -> BuiltinBls.blsFinalVerify(args);
+      case BLS12_381_G1_ADD_AGGREGATE -> BuiltinBls.blsG1AddAggregate(args);
+      case BLS12_381_G2_ADD_AGGREGATE -> BuiltinBls.blsG2AddAggregate(args);
+      case BLS12_381_G1_VERIFY_AGGREGATE -> BuiltinBls.blsG1VerifyAggregate(args);
+      case BLS12_381_G2_VERIFY_AGGREGATE -> BuiltinBls.blsG2VerifyAggregate(args);
+      case BLS12_381_GG_VERIFY_AGGREGATE -> BuiltinBls.blsGgVerifyAggregate(args);
 
       // ---- ByteString comparisons (91-92) ----
       case LESS_THAN_BYTESTRING -> lessThanByteString(args);
@@ -207,17 +204,17 @@ public final class Builtins {
       case LENGTH_OF_ARRAY -> lengthOfArray(args);
       case LIST_TO_ARRAY -> listToArray(args);
       case INDEX_ARRAY -> indexArray(args);
-      case BLS12_381_G1_MULTI_SCALAR_MUL -> blsG1MultiScalarMul(args);
-      case BLS12_381_G2_MULTI_SCALAR_MUL -> blsG2MultiScalarMul(args);
+      case BLS12_381_G1_MULTI_SCALAR_MUL -> BuiltinBls.blsG1MultiScalarMul(args);
+      case BLS12_381_G2_MULTI_SCALAR_MUL -> BuiltinBls.blsG2MultiScalarMul(args);
 
       // ---- Multi-asset Value / MaryEraValue (CIP-153) ----
-      case INSERT_COIN -> insertCoin(args);
-      case LOOKUP_COIN -> lookupCoin(args);
-      case UNION_VALUE -> unionValue(args);
-      case VALUE_CONTAINS -> valueContains(args);
-      case VALUE_DATA -> valueData(args);
-      case UN_VALUE_DATA -> unValueData(args);
-      case SCALE_VALUE -> scaleValue(args);
+      case INSERT_COIN -> BuiltinValue.insertCoin(args);
+      case LOOKUP_COIN -> BuiltinValue.lookupCoin(args);
+      case UNION_VALUE -> BuiltinValue.unionValue(args);
+      case VALUE_CONTAINS -> BuiltinValue.valueContains(args);
+      case VALUE_DATA -> BuiltinValue.valueData(args);
+      case UN_VALUE_DATA -> BuiltinValue.unValueData(args);
+      case SCALE_VALUE -> BuiltinValue.scaleValue(args);
 
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default ->
@@ -1171,14 +1168,17 @@ public final class Builtins {
   // Argument extraction helpers
   // ===========================================================================
 
-  private static void checkArgCount(String name, List<UplcAst.Const> args, int expected) {
+  // The following arg-extraction helpers are package-private (not private) so the
+  // BuiltinBls / BuiltinValue helper classes — extracted to keep this file under the
+  // size limit — share the identical validation. Behaviour is unchanged.
+  static void checkArgCount(String name, List<UplcAst.Const> args, int expected) {
     if (args.size() != expected) {
       throw new IllegalArgumentException(
           name + ": expected " + expected + " arguments, got " + args.size());
     }
   }
 
-  private static BigInteger getInteger(List<UplcAst.Const> args, int idx, String name) {
+  static BigInteger getInteger(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.IntegerValue iv)) {
       throw new IllegalArgumentException(
@@ -1191,7 +1191,7 @@ public final class Builtins {
     return iv.value();
   }
 
-  private static byte[] getByteString(List<UplcAst.Const> args, int idx, String name) {
+  static byte[] getByteString(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.ByteStringValue bsv)) {
       throw new IllegalArgumentException(
@@ -1204,7 +1204,7 @@ public final class Builtins {
     return bsv.bytes();
   }
 
-  private static boolean getBool(List<UplcAst.Const> args, int idx, String name) {
+  static boolean getBool(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.BoolValue bv)) {
       throw new IllegalArgumentException(
@@ -1234,8 +1234,7 @@ public final class Builtins {
     }
   }
 
-  private static UplcAst.Const.ProtoList getProtoList(
-      List<UplcAst.Const> args, int idx, String name) {
+  static UplcAst.Const.ProtoList getProtoList(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.ProtoList pl)) {
       throw new IllegalArgumentException(
@@ -1263,25 +1262,13 @@ public final class Builtins {
     return pp;
   }
 
-  private static byte[] getData(List<UplcAst.Const> args, int idx, String name) {
+  static byte[] getData(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.DataValue dv)) {
       throw new IllegalArgumentException(
           name + ": argument " + idx + " must be DataValue, got " + arg.getClass().getSimpleName());
     }
     return dv.cbor();
-  }
-
-  private static byte[] getBlsG1Element(List<UplcAst.Const> args, int idx, String name) {
-    var arg = args.get(idx);
-    if (arg instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
-    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new IllegalArgumentException(
-        name
-            + ": argument "
-            + idx
-            + " must be Bls12_381_G1_Element or ByteStringValue, got "
-            + arg.getClass().getSimpleName());
   }
 
   private static UplcAst.Const.DataValue getDataValue(
@@ -1516,255 +1503,6 @@ public final class Builtins {
   }
 
   // ===========================================================================
-  // BLS12-381 G1 operations (via Bls12381 custom curve)
-  // ===========================================================================
-
-  private static UplcAst.Const blsG1Add(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_add"), args, 2);
-    return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1Add(g1Elem(args, 0), g1Elem(args, 1)));
-  }
-
-  private static UplcAst.Const blsG1Neg(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_neg"), args, 1);
-    return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1Neg(g1Elem(args, 0)));
-  }
-
-  private static UplcAst.Const blsG1ScalarMul(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_scalarMul"), args, 2);
-    BigInteger s = getInteger(args, 0, "bls12_381_G1_scalarMul");
-    return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1ScalarMul(g1Elem(args, 1), s));
-  }
-
-  private static UplcAst.Const blsG1Equal(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_equal"), args, 2);
-    byte[] a = getBlsG1Element(args, 0, "bls12_381_G1_equal");
-    byte[] b = getBlsG1Element(args, 1, "bls12_381_G1_equal");
-    return new UplcAst.Const.BoolValue(com.zw3rk.bean.crypto.sodium.Bls12381.g1Equal(a, b));
-  }
-
-  private static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_hashToGroup"), args, 2);
-    byte[] msg = getByteString(args, 0, "bls12_381_G1_hashToGroup");
-    byte[] dst = getByteString(args, 1, "bls12_381_G1_hashToGroup");
-    if (dst.length > 255)
-      throw new CekMachine.CekException("bls12_381_G1_hashToGroup: DST must be <= 255 bytes");
-    return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1HashToGroup(msg, dst));
-  }
-
-  private static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_compress"), args, 1);
-    byte[] p = getBlsG1Element(args, 0, "bls12_381_G1_compress");
-    return new UplcAst.Const.ByteStringValue(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1Compress(p));
-  }
-
-  private static UplcAst.Const blsG1Uncompress(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_uncompress"), args, 1);
-    byte[] c = getByteString(args, 0, "bls12_381_G1_uncompress");
-    return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1Uncompress(c));
-  }
-
-  private static UplcAst.Const blsG2Add(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_add"), args, 2);
-    return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2Add(g2Elem(args, 0), g2Elem(args, 1)));
-  }
-
-  private static UplcAst.Const blsG2Neg(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_neg"), args, 1);
-    return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2Neg(g2Elem(args, 0)));
-  }
-
-  private static UplcAst.Const blsG2ScalarMul(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_scalarMul"), args, 2);
-    BigInteger s = getInteger(args, 0, "bls12_381_G2_scalarMul");
-    return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2ScalarMul(g2Elem(args, 1), s));
-  }
-
-  private static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_equal"), args, 2);
-    return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
-  }
-
-  private static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_hashToGroup"), args, 2);
-    byte[] msg = getByteString(args, 0, "bls12_381_G2_hashToGroup");
-    byte[] dst = getByteString(args, 1, "bls12_381_G2_hashToGroup");
-    if (dst.length > 255)
-      throw new CekMachine.CekException("bls12_381_G2_hashToGroup: DST must be <= 255 bytes");
-    return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2HashToGroup(msg, dst));
-  }
-
-  private static UplcAst.Const blsG2Compress(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_compress"), args, 1);
-    return new UplcAst.Const.ByteStringValue(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2Compress(g2Elem(args, 0)));
-  }
-
-  private static UplcAst.Const blsG2Uncompress(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_uncompress"), args, 1);
-    return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2Uncompress(
-            getByteString(args, 0, "bls12_381_G2_uncompress")));
-  }
-
-  private static byte[] g1Elem(List<UplcAst.Const> args, int idx) {
-    var a = args.get(idx);
-    if (a instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
-    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new IllegalArgumentException("arg " + idx + " must be G1 element or bytestring");
-  }
-
-  private static byte[] g2Elem(List<UplcAst.Const> args, int idx) {
-    var a = args.get(idx);
-    if (a instanceof UplcAst.Const.Bls12_381_G2_Element g2) return g2.compressed();
-    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new IllegalArgumentException(
-        "arg " + idx + " must be G2 element or bytestring, got " + a.getClass().getSimpleName());
-  }
-
-  private static UplcAst.Const blsMillerLoop(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_millerLoop", args, 2);
-    return new UplcAst.Const.Bls12_381_MlResult(
-        com.zw3rk.bean.crypto.sodium.Bls12381.millerLoop(g1Elem(args, 0), g2Elem(args, 1)));
-  }
-
-  private static UplcAst.Const blsMulMlResult(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_mulMlResult", args, 2);
-    return new UplcAst.Const.Bls12_381_MlResult(
-        com.zw3rk.bean.crypto.sodium.Bls12381.mulMlResult(
-            mlResultBytes(args, 0), mlResultBytes(args, 1)));
-  }
-
-  private static UplcAst.Const blsFinalVerify(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_finalVerify", args, 2);
-    return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.sodium.Bls12381.finalVerify(
-            mlResultBytes(args, 0), mlResultBytes(args, 1)));
-  }
-
-  private static UplcAst.Const blsG1AddAggregate(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_G1_addAggregate", args, 1);
-    return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1AddAggregate(g1Elem(args, 0), new byte[48]));
-  }
-
-  private static UplcAst.Const blsG2AddAggregate(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_G2_addAggregate", args, 1);
-    return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2AddAggregate(g2Elem(args, 0), new byte[96]));
-  }
-
-  private static UplcAst.Const blsG1VerifyAggregate(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_G1_verifyAggregate", args, 2);
-    return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1VerifyAggregate(
-            getByteString(args, 0, "bls12_381_G1_verifyAggregate"),
-            getByteString(args, 1, "bls12_381_G1_verifyAggregate")));
-  }
-
-  private static UplcAst.Const blsG2VerifyAggregate(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_G2_verifyAggregate", args, 2);
-    return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2VerifyAggregate(
-            getByteString(args, 0, "bls12_381_G2_verifyAggregate"),
-            getByteString(args, 1, "bls12_381_G2_verifyAggregate")));
-  }
-
-  private static UplcAst.Const blsGgVerifyAggregate(List<UplcAst.Const> args) {
-    checkArgCount("bls12_381_GG_verifyAggregate", args, 3);
-    return new UplcAst.Const.BoolValue(
-        com.zw3rk.bean.crypto.sodium.Bls12381.ggVerifyAggregate(
-            getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
-            getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
-  }
-
-  // BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11):
-  // [Integer] -> [G_element] -> G_element, computing Σ scalars[i]·points[i].
-  // The two lists must be non-empty and of equal length, else evaluation fails.
-  private static UplcAst.Const blsG1MultiScalarMul(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G1_multiScalarMul"), args, 2);
-    var scalars = getProtoList(args, 0, "bls12_381_G1_multiScalarMul");
-    var points = getProtoList(args, 1, "bls12_381_G1_multiScalarMul");
-    // CIP-133: iterate over min(len) pairs (extra entries in the longer list are
-    // ignored); empty input yields the identity (handled downstream).
-    int n = Math.min(scalars.elements().size(), points.elements().size());
-    BigInteger[] s = new BigInteger[n];
-    byte[][] p = new byte[n][];
-    for (int i = 0; i < n; i++) {
-      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G1_multiScalarMul");
-      checkMsmScalarBound(s[i], "bls12_381_G1_multiScalarMul");
-      p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
-    }
-    return new UplcAst.Const.Bls12_381_G1_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g1MultiScalarMul(s, p));
-  }
-
-  private static UplcAst.Const blsG2MultiScalarMul(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("bls12_381_G2_multiScalarMul"), args, 2);
-    var scalars = getProtoList(args, 0, "bls12_381_G2_multiScalarMul");
-    var points = getProtoList(args, 1, "bls12_381_G2_multiScalarMul");
-    int n = Math.min(scalars.elements().size(), points.elements().size());
-    BigInteger[] s = new BigInteger[n];
-    byte[][] p = new byte[n][];
-    for (int i = 0; i < n; i++) {
-      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G2_multiScalarMul");
-      checkMsmScalarBound(s[i], "bls12_381_G2_multiScalarMul");
-      p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
-    }
-    return new UplcAst.Const.Bls12_381_G2_Element(
-        com.zw3rk.bean.crypto.sodium.Bls12381.g2MultiScalarMul(s, p));
-  }
-
-  // CIP-133: a multi-scalar-mul scalar must fit a signed 4096-bit range,
-  // i.e. -2^4095 <= scalar <= 2^4095 - 1; out of range is an evaluation failure.
-  private static final BigInteger MSM_SCALAR_MAX =
-      BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE);
-  private static final BigInteger MSM_SCALAR_MIN = BigInteger.ONE.shiftLeft(4095).negate();
-
-  private static void checkMsmScalarBound(BigInteger s, String name) {
-    if (s.compareTo(MSM_SCALAR_MAX) > 0 || s.compareTo(MSM_SCALAR_MIN) < 0)
-      throw new CekMachine.CekException(name + ": scalar out of range [-2^4095, 2^4095-1]");
-  }
-
-  private static BigInteger constInteger(UplcAst.Const c, String name) {
-    if (c instanceof UplcAst.Const.IntegerValue iv) return iv.value();
-    throw new CekMachine.CekException(
-        name + ": expected integer scalar, got " + c.getClass().getSimpleName());
-  }
-
-  private static byte[] constG1(UplcAst.Const c, String name) {
-    if (c instanceof UplcAst.Const.Bls12_381_G1_Element g) return g.compressed();
-    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new CekMachine.CekException(
-        name + ": expected G1 element, got " + c.getClass().getSimpleName());
-  }
-
-  private static byte[] constG2(UplcAst.Const c, String name) {
-    if (c instanceof UplcAst.Const.Bls12_381_G2_Element g) return g.compressed();
-    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new CekMachine.CekException(
-        name + ": expected G2 element, got " + c.getClass().getSimpleName());
-  }
-
-  private static byte[] mlResultBytes(List<UplcAst.Const> args, int idx) {
-    var arg = args.get(idx);
-    if (arg instanceof UplcAst.Const.Bls12_381_MlResult mr) return mr.bytes();
-    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new IllegalArgumentException(
-        "arg " + idx + " must be MlResult or bytestring, got " + arg.getClass().getSimpleName());
-  }
-
-  // ===========================================================================
   // ByteString comparisons (91-92)
   // ===========================================================================
 
@@ -1842,210 +1580,13 @@ public final class Builtins {
         name + ": expected array, got " + a.getClass().getSimpleName());
   }
 
-  // ===========================================================================
-  // Multi-asset Value / MaryEraValue (CIP-153, VanRossum/PV11)
-  //
-  // A Value is a canonical nested map policyId -> tokenName -> quantity, keyed by
-  // lowercase hex (hex order == byte order). Invariants kept on every result:
-  // sorted unique keys, no empty inner maps, no zero quantities, quantity within
-  // [-2^127, 2^127-1]. valueData/unValueData convert to/from the existing on-chain
-  // Value Data encoding (Map cs (Map tn qty)).
-  // ===========================================================================
-
-  private static final BigInteger COIN_MAX = BigInteger.ONE.shiftLeft(127).subtract(BigInteger.ONE);
-  private static final BigInteger COIN_MIN = BigInteger.ONE.shiftLeft(127).negate();
-  private static final int ASSET_KEY_MAX = 32;
-  private static final HexFormat HEX = HexFormat.of();
-
-  private static UplcAst.Const.ValueValue getValue(List<UplcAst.Const> args, int idx, String name) {
-    var a = args.get(idx);
-    if (a instanceof UplcAst.Const.ValueValue v) return v;
-    throw new CekMachine.CekException(
-        name + ": expected value, got " + a.getClass().getSimpleName());
-  }
-
-  private static void checkCoinBounds(BigInteger q, String name) {
-    if (q.compareTo(COIN_MIN) < 0 || q.compareTo(COIN_MAX) > 0)
-      throw new CekMachine.CekException(name + ": quantity out of range [-2^127, 2^127-1]");
-  }
-
-  private static void requireAllPositive(UplcAst.Const.ValueValue v, String name) {
-    for (var inner : v.assets().values())
-      for (var q : inner.values())
-        if (q.signum() < 0)
-          throw new CekMachine.CekException(name + ": negative quantity not allowed");
-  }
-
-  private static TreeMap<String, SortedMap<String, BigInteger>> deepCopy(
-      SortedMap<String, SortedMap<String, BigInteger>> src) {
-    var copy = new TreeMap<String, SortedMap<String, BigInteger>>();
-    for (var e : src.entrySet()) copy.put(e.getKey(), new TreeMap<>(e.getValue()));
-    return copy;
-  }
-
-  private static UplcAst.Const lookupCoin(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("lookupCoin"), args, 3);
-    byte[] cs = getByteString(args, 0, "lookupCoin");
-    byte[] tn = getByteString(args, 1, "lookupCoin");
-    var v = getValue(args, 2, "lookupCoin");
-    var inner = v.assets().get(HEX.formatHex(cs));
-    BigInteger q =
-        inner == null ? BigInteger.ZERO : inner.getOrDefault(HEX.formatHex(tn), BigInteger.ZERO);
-    return new UplcAst.Const.IntegerValue(q);
-  }
-
-  private static UplcAst.Const insertCoin(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("insertCoin"), args, 4);
-    byte[] cs = getByteString(args, 0, "insertCoin");
-    byte[] tn = getByteString(args, 1, "insertCoin");
-    BigInteger q = getInteger(args, 2, "insertCoin");
-    var v = getValue(args, 3, "insertCoin");
-    String csHex = HEX.formatHex(cs), tnHex = HEX.formatHex(tn);
-    var assets = deepCopy(v.assets());
-    if (q.signum() == 0) {
-      var inner = assets.get(csHex);
-      if (inner != null) {
-        inner.remove(tnHex);
-        if (inner.isEmpty()) assets.remove(csHex);
-      }
-    } else {
-      if (cs.length > ASSET_KEY_MAX || tn.length > ASSET_KEY_MAX)
-        throw new CekMachine.CekException(
-            "insertCoin: currency symbol / token name exceeds 32 bytes");
-      checkCoinBounds(q, "insertCoin");
-      assets.computeIfAbsent(csHex, k -> new TreeMap<>()).put(tnHex, q);
-    }
-    return new UplcAst.Const.ValueValue(assets);
-  }
-
-  private static UplcAst.Const unionValue(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("unionValue"), args, 2);
-    var a = getValue(args, 0, "unionValue");
-    var b = getValue(args, 1, "unionValue");
-    var assets = deepCopy(a.assets());
-    for (var pe : b.assets().entrySet()) {
-      var inner = assets.computeIfAbsent(pe.getKey(), k -> new TreeMap<>());
-      for (var te : pe.getValue().entrySet()) {
-        BigInteger sum = inner.getOrDefault(te.getKey(), BigInteger.ZERO).add(te.getValue());
-        if (sum.signum() == 0) {
-          inner.remove(te.getKey());
-        } else {
-          checkCoinBounds(sum, "unionValue"); // a summed quantity must stay in range
-          inner.put(te.getKey(), sum);
-        }
-      }
-      if (inner.isEmpty()) assets.remove(pe.getKey());
-    }
-    return new UplcAst.Const.ValueValue(assets);
-  }
-
-  private static UplcAst.Const valueContains(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("valueContains"), args, 2);
-    var a = getValue(args, 0, "valueContains");
-    var b = getValue(args, 1, "valueContains");
-    // CIP-153: containment requires positive amounts in both values; a negative
-    // quantity in either operand is an evaluation failure (not a false result).
-    requireAllPositive(a, "valueContains");
-    requireAllPositive(b, "valueContains");
-    for (var pe : b.assets().entrySet()) {
-      var ai = a.assets().get(pe.getKey());
-      for (var te : pe.getValue().entrySet()) {
-        BigInteger qa =
-            ai == null ? BigInteger.ZERO : ai.getOrDefault(te.getKey(), BigInteger.ZERO);
-        if (qa.compareTo(te.getValue()) < 0) return new UplcAst.Const.BoolValue(false);
-      }
-    }
-    return new UplcAst.Const.BoolValue(true);
-  }
-
-  private static UplcAst.Const scaleValue(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("scaleValue"), args, 2);
-    BigInteger n = getInteger(args, 0, "scaleValue");
-    var v = getValue(args, 1, "scaleValue");
-    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
-    if (n.signum() != 0) {
-      for (var pe : v.assets().entrySet()) {
-        var inner = new TreeMap<String, BigInteger>();
-        for (var te : pe.getValue().entrySet()) {
-          BigInteger scaled = te.getValue().multiply(n);
-          checkCoinBounds(scaled, "scaleValue");
-          inner.put(te.getKey(), scaled);
-        }
-        if (!inner.isEmpty()) assets.put(pe.getKey(), inner);
-      }
-    }
-    return new UplcAst.Const.ValueValue(assets);
-  }
-
-  private static UplcAst.Const valueData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("valueData"), args, 1);
-    var v = getValue(args, 0, "valueData");
-    List<UplcAst.Const.ProtoPair> outer = new ArrayList<>();
-    for (var pe : v.assets().entrySet()) {
-      List<UplcAst.Const.ProtoPair> inner = new ArrayList<>();
-      for (var te : pe.getValue().entrySet()) {
-        inner.add(
-            new UplcAst.Const.ProtoPair(
-                new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(te.getKey()))),
-                new UplcAst.Const.DataValue(encodeCborInteger(te.getValue()))));
-      }
-      outer.add(
-          new UplcAst.Const.ProtoPair(
-              new UplcAst.Const.DataValue(encodeCborByteString(HEX.parseHex(pe.getKey()))),
-              new UplcAst.Const.DataValue(encodeCborMap(inner))));
-    }
-    return new UplcAst.Const.DataValue(encodeCborMap(outer));
-  }
-
-  private static UplcAst.Const unValueData(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("unValueData"), args, 1);
-    byte[] cbor = getData(args, 0, "unValueData");
-    var outer = decodeCborMap(cbor);
-    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
-    String prevCs = null;
-    for (var e : outer.elements()) {
-      var pair = (UplcAst.Const.ProtoPair) e;
-      byte[] cs = decodeCborByteString(((UplcAst.Const.DataValue) pair.fst()).cbor());
-      if (cs.length > ASSET_KEY_MAX)
-        throw new CekMachine.CekException("unValueData: currency symbol exceeds 32 bytes");
-      String csHex = HEX.formatHex(cs);
-      if (prevCs != null && csHex.compareTo(prevCs) <= 0)
-        throw new CekMachine.CekException(
-            "unValueData: non-canonical (currency keys not strictly ascending)");
-      prevCs = csHex;
-      var innerMap = decodeCborMap(((UplcAst.Const.DataValue) pair.snd()).cbor());
-      var inner = new TreeMap<String, BigInteger>();
-      String prevTn = null;
-      for (var ie : innerMap.elements()) {
-        var ip = (UplcAst.Const.ProtoPair) ie;
-        byte[] tn = decodeCborByteString(((UplcAst.Const.DataValue) ip.fst()).cbor());
-        if (tn.length > ASSET_KEY_MAX)
-          throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
-        String tnHex = HEX.formatHex(tn);
-        if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
-          throw new CekMachine.CekException(
-              "unValueData: non-canonical (token keys not strictly ascending)");
-        prevTn = tnHex;
-        BigInteger q = decodeCborInteger(((UplcAst.Const.DataValue) ip.snd()).cbor());
-        if (q.signum() == 0)
-          throw new CekMachine.CekException("unValueData: non-canonical (zero quantity)");
-        checkCoinBounds(q, "unValueData");
-        inner.put(tnHex, q);
-      }
-      if (inner.isEmpty())
-        throw new CekMachine.CekException("unValueData: non-canonical (empty inner map)");
-      assets.put(csHex, inner);
-    }
-    return new UplcAst.Const.ValueValue(assets);
-  }
-
   private static void checkDivisionByZero(BigInteger divisor, String name) {
     if (divisor.signum() == 0) {
       throw new ArithmeticException(name + ": division by zero");
     }
   }
 
-  private static String builtinName(String name) {
+  static String builtinName(String name) {
     return name;
   }
 }

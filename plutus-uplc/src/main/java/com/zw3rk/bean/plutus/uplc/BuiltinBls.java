@@ -1,0 +1,281 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.plutus.uplc;
+
+import com.zw3rk.bean.crypto.sodium.Bls12381;
+import java.math.BigInteger;
+import java.util.List;
+
+/**
+ * BLS12-381 builtin implementations (Plutus {@code bls12_381_*}) — a behaviour-preserving split out
+ * of {@link Builtins} to keep that file under the size limit. Covers G1/G2 add/neg/scalarMul/equal/
+ * hashToGroup/compress/uncompress, the pairing path (millerLoop / mulMlResult / finalVerify), the
+ * aggregate verifies, and the CIP-133 multi-scalar-mul. All arithmetic runs through {@link
+ * Bls12381} (blst via FFM), unchanged.
+ *
+ * <p>Methods are package-private and dispatched from {@link Builtins#evaluateBuiltin}. Argument
+ * validation reuses the shared {@code Builtins.checkArgCount/getInteger/getByteString/getProtoList}
+ * helpers, so behaviour is byte-for-byte identical to the prior in-line implementation.
+ */
+final class BuiltinBls {
+
+  private BuiltinBls() {}
+
+  // ===========================================================================
+  // BLS12-381 G1 operations (via Bls12381 custom curve)
+  // ===========================================================================
+
+  static UplcAst.Const blsG1Add(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_add"), args, 2);
+    return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1Add(g1Elem(args, 0), g1Elem(args, 1)));
+  }
+
+  static UplcAst.Const blsG1Neg(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_neg"), args, 1);
+    return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1Neg(g1Elem(args, 0)));
+  }
+
+  static UplcAst.Const blsG1ScalarMul(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_scalarMul"), args, 2);
+    BigInteger s = Builtins.getInteger(args, 0, "bls12_381_G1_scalarMul");
+    return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1ScalarMul(g1Elem(args, 1), s));
+  }
+
+  static UplcAst.Const blsG1Equal(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_equal"), args, 2);
+    byte[] a = getBlsG1Element(args, 0, "bls12_381_G1_equal");
+    byte[] b = getBlsG1Element(args, 1, "bls12_381_G1_equal");
+    return new UplcAst.Const.BoolValue(Bls12381.g1Equal(a, b));
+  }
+
+  static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_hashToGroup"), args, 2);
+    byte[] msg = Builtins.getByteString(args, 0, "bls12_381_G1_hashToGroup");
+    byte[] dst = Builtins.getByteString(args, 1, "bls12_381_G1_hashToGroup");
+    if (dst.length > 255)
+      throw new CekMachine.CekException("bls12_381_G1_hashToGroup: DST must be <= 255 bytes");
+    return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1HashToGroup(msg, dst));
+  }
+
+  static UplcAst.Const blsG1Compress(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_compress"), args, 1);
+    byte[] p = getBlsG1Element(args, 0, "bls12_381_G1_compress");
+    return new UplcAst.Const.ByteStringValue(Bls12381.g1Compress(p));
+  }
+
+  static UplcAst.Const blsG1Uncompress(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_uncompress"), args, 1);
+    byte[] c = Builtins.getByteString(args, 0, "bls12_381_G1_uncompress");
+    return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1Uncompress(c));
+  }
+
+  static UplcAst.Const blsG2Add(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_add"), args, 2);
+    return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2Add(g2Elem(args, 0), g2Elem(args, 1)));
+  }
+
+  static UplcAst.Const blsG2Neg(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_neg"), args, 1);
+    return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2Neg(g2Elem(args, 0)));
+  }
+
+  static UplcAst.Const blsG2ScalarMul(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_scalarMul"), args, 2);
+    BigInteger s = Builtins.getInteger(args, 0, "bls12_381_G2_scalarMul");
+    return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2ScalarMul(g2Elem(args, 1), s));
+  }
+
+  static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_equal"), args, 2);
+    return new UplcAst.Const.BoolValue(Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
+  }
+
+  static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_hashToGroup"), args, 2);
+    byte[] msg = Builtins.getByteString(args, 0, "bls12_381_G2_hashToGroup");
+    byte[] dst = Builtins.getByteString(args, 1, "bls12_381_G2_hashToGroup");
+    if (dst.length > 255)
+      throw new CekMachine.CekException("bls12_381_G2_hashToGroup: DST must be <= 255 bytes");
+    return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2HashToGroup(msg, dst));
+  }
+
+  static UplcAst.Const blsG2Compress(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_compress"), args, 1);
+    return new UplcAst.Const.ByteStringValue(Bls12381.g2Compress(g2Elem(args, 0)));
+  }
+
+  static UplcAst.Const blsG2Uncompress(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_uncompress"), args, 1);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        Bls12381.g2Uncompress(Builtins.getByteString(args, 0, "bls12_381_G2_uncompress")));
+  }
+
+  private static byte[] g1Elem(List<UplcAst.Const> args, int idx) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
+    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException("arg " + idx + " must be G1 element or bytestring");
+  }
+
+  private static byte[] g2Elem(List<UplcAst.Const> args, int idx) {
+    var a = args.get(idx);
+    if (a instanceof UplcAst.Const.Bls12_381_G2_Element g2) return g2.compressed();
+    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException(
+        "arg " + idx + " must be G2 element or bytestring, got " + a.getClass().getSimpleName());
+  }
+
+  private static byte[] getBlsG1Element(List<UplcAst.Const> args, int idx, String name) {
+    var arg = args.get(idx);
+    if (arg instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
+    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException(
+        name
+            + ": argument "
+            + idx
+            + " must be Bls12_381_G1_Element or ByteStringValue, got "
+            + arg.getClass().getSimpleName());
+  }
+
+  static UplcAst.Const blsMillerLoop(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_millerLoop", args, 2);
+    return new UplcAst.Const.Bls12_381_MlResult(
+        Bls12381.millerLoop(g1Elem(args, 0), g2Elem(args, 1)));
+  }
+
+  static UplcAst.Const blsMulMlResult(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_mulMlResult", args, 2);
+    return new UplcAst.Const.Bls12_381_MlResult(
+        Bls12381.mulMlResult(mlResultBytes(args, 0), mlResultBytes(args, 1)));
+  }
+
+  static UplcAst.Const blsFinalVerify(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_finalVerify", args, 2);
+    return new UplcAst.Const.BoolValue(
+        Bls12381.finalVerify(mlResultBytes(args, 0), mlResultBytes(args, 1)));
+  }
+
+  static UplcAst.Const blsG1AddAggregate(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_G1_addAggregate", args, 1);
+    return new UplcAst.Const.Bls12_381_G1_Element(
+        Bls12381.g1AddAggregate(g1Elem(args, 0), new byte[48]));
+  }
+
+  static UplcAst.Const blsG2AddAggregate(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_G2_addAggregate", args, 1);
+    return new UplcAst.Const.Bls12_381_G2_Element(
+        Bls12381.g2AddAggregate(g2Elem(args, 0), new byte[96]));
+  }
+
+  static UplcAst.Const blsG1VerifyAggregate(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_G1_verifyAggregate", args, 2);
+    return new UplcAst.Const.BoolValue(
+        Bls12381.g1VerifyAggregate(
+            Builtins.getByteString(args, 0, "bls12_381_G1_verifyAggregate"),
+            Builtins.getByteString(args, 1, "bls12_381_G1_verifyAggregate")));
+  }
+
+  static UplcAst.Const blsG2VerifyAggregate(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_G2_verifyAggregate", args, 2);
+    return new UplcAst.Const.BoolValue(
+        Bls12381.g2VerifyAggregate(
+            Builtins.getByteString(args, 0, "bls12_381_G2_verifyAggregate"),
+            Builtins.getByteString(args, 1, "bls12_381_G2_verifyAggregate")));
+  }
+
+  static UplcAst.Const blsGgVerifyAggregate(List<UplcAst.Const> args) {
+    Builtins.checkArgCount("bls12_381_GG_verifyAggregate", args, 3);
+    return new UplcAst.Const.BoolValue(
+        Bls12381.ggVerifyAggregate(
+            Builtins.getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
+            Builtins.getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
+  }
+
+  // BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11):
+  // [Integer] -> [G_element] -> G_element, computing Σ scalars[i]·points[i].
+  // The two lists must be non-empty and of equal length, else evaluation fails.
+  static UplcAst.Const blsG1MultiScalarMul(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_multiScalarMul"), args, 2);
+    var scalars = Builtins.getProtoList(args, 0, "bls12_381_G1_multiScalarMul");
+    var points = Builtins.getProtoList(args, 1, "bls12_381_G1_multiScalarMul");
+    // CIP-133: iterate over min(len) pairs (extra entries in the longer list are
+    // ignored); empty input yields the identity (handled downstream).
+    int n = Math.min(scalars.elements().size(), points.elements().size());
+    BigInteger[] s = new BigInteger[n];
+    byte[][] p = new byte[n][];
+    for (int i = 0; i < n; i++) {
+      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G1_multiScalarMul");
+      checkMsmScalarBound(s[i], "bls12_381_G1_multiScalarMul");
+      p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
+    }
+    return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1MultiScalarMul(s, p));
+  }
+
+  static UplcAst.Const blsG2MultiScalarMul(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_multiScalarMul"), args, 2);
+    var scalars = Builtins.getProtoList(args, 0, "bls12_381_G2_multiScalarMul");
+    var points = Builtins.getProtoList(args, 1, "bls12_381_G2_multiScalarMul");
+    int n = Math.min(scalars.elements().size(), points.elements().size());
+    BigInteger[] s = new BigInteger[n];
+    byte[][] p = new byte[n][];
+    for (int i = 0; i < n; i++) {
+      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G2_multiScalarMul");
+      checkMsmScalarBound(s[i], "bls12_381_G2_multiScalarMul");
+      p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
+    }
+    return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2MultiScalarMul(s, p));
+  }
+
+  // CIP-133: a multi-scalar-mul scalar must fit a signed 4096-bit range,
+  // i.e. -2^4095 <= scalar <= 2^4095 - 1; out of range is an evaluation failure.
+  private static final BigInteger MSM_SCALAR_MAX =
+      BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE);
+  private static final BigInteger MSM_SCALAR_MIN = BigInteger.ONE.shiftLeft(4095).negate();
+
+  private static void checkMsmScalarBound(BigInteger s, String name) {
+    if (s.compareTo(MSM_SCALAR_MAX) > 0 || s.compareTo(MSM_SCALAR_MIN) < 0)
+      throw new CekMachine.CekException(name + ": scalar out of range [-2^4095, 2^4095-1]");
+  }
+
+  private static BigInteger constInteger(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.IntegerValue iv) return iv.value();
+    throw new CekMachine.CekException(
+        name + ": expected integer scalar, got " + c.getClass().getSimpleName());
+  }
+
+  private static byte[] constG1(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.Bls12_381_G1_Element g) return g.compressed();
+    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new CekMachine.CekException(
+        name + ": expected G1 element, got " + c.getClass().getSimpleName());
+  }
+
+  private static byte[] constG2(UplcAst.Const c, String name) {
+    if (c instanceof UplcAst.Const.Bls12_381_G2_Element g) return g.compressed();
+    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new CekMachine.CekException(
+        name + ": expected G2 element, got " + c.getClass().getSimpleName());
+  }
+
+  private static byte[] mlResultBytes(List<UplcAst.Const> args, int idx) {
+    var arg = args.get(idx);
+    if (arg instanceof UplcAst.Const.Bls12_381_MlResult mr) return mr.bytes();
+    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
+    throw new IllegalArgumentException(
+        "arg " + idx + " must be MlResult or bytestring, got " + arg.getClass().getSimpleName());
+  }
+}
