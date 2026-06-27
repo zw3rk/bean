@@ -77,11 +77,19 @@ public final class GovernanceTracker implements BlockSink {
   private final java.util.function.LongUnaryOperator slotToEpoch;
 
   /**
-   * The {@code govActionLifetime} pparam — {@code gasExpiresAfter = gasProposedIn + govActionLifetime}
-   * (cardano-ledger {@code Gov.addAction}). {@code -1} disables meta capture (with {@link
+   * Supplies the <em>currently-enacted</em> {@code govActionLifetime} pparam at fold time — {@code
+   * gasExpiresAfter = gasProposedIn + govActionLifetime} (cardano-ledger {@code Gov.addAction},
+   * where {@code pp} is the CURRENT protocol params at the action, not a frozen snapshot value). It
+   * is a supplier, not a captured {@code long}, because {@code govActionLifetime} is itself
+   * governance-updatable: a {@code ParameterChange} enacted between the snapshot point and a
+   * later-tabled proposal makes the snapshot value stale. Reading it through this supplier each
+   * fold uses the live effective value the enactment engine already produced ({@link
+   * GovernanceEnactor} writes the enacted PParams CBOR through to the served state; the production
+   * supplier reads {@code govActionLifetime} back from that same authoritative CBOR — no parallel
+   * pparams source). A supplied value {@code < 0} disables meta capture (with {@link
    * #slotToEpoch}).
    */
-  private final long govActionLifetime;
+  private final java.util.function.LongSupplier govActionLifetime;
 
   private GovState govState;
   private VoteDelegationState delegationState;
@@ -103,14 +111,17 @@ public final class GovernanceTracker implements BlockSink {
    * Seed from a snapshot, also capturing the byte-exact {@code GovActionState} meta ({@code
    * gasProposedIn}/{@code gasExpiresAfter} + verbatim procedure) for proposals tabled by followed
    * blocks — so the N2C {@code GetProposals} reply can serve a post-snapshot proposal byte-exactly
-   * (residual 2). {@code slotToEpoch} converts a block's slot to its epoch; {@code govActionLifetime}
-   * is the pparam used for the expiry. Production wiring path (FullNodeMain).
+   * (residual 2). {@code slotToEpoch} converts a block's slot to its epoch; {@code
+   * govActionLifetime} supplies the <em>currently-enacted</em> lifetime pparam used for the expiry
+   * (read each fold, so a governance {@code ParameterChange} to {@code govActionLifetime} is
+   * reflected in the expiry of any proposal tabled after the change — see the field Javadoc).
+   * Production wiring path (FullNodeMain).
    */
   public GovernanceTracker(
       GovState govState,
       VoteDelegationState delegationState,
       java.util.function.LongUnaryOperator slotToEpoch,
-      long govActionLifetime) {
+      java.util.function.LongSupplier govActionLifetime) {
     this(govState, delegationState, DEFAULT_HISTORY_DEPTH, slotToEpoch, govActionLifetime);
   }
 
@@ -125,9 +136,14 @@ public final class GovernanceTracker implements BlockSink {
     return new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, 1);
   }
 
+  /**
+   * A {@code govActionLifetime} supplier that disables meta capture (the legacy / no-meta path).
+   */
+  private static final java.util.function.LongSupplier META_DISABLED = () -> -1L;
+
   /** As above, with an explicit rollback-history depth (for tests; production uses {@code k}). */
   GovernanceTracker(GovState govState, VoteDelegationState delegationState, int maxHistory) {
-    this(govState, delegationState, maxHistory, null, -1);
+    this(govState, delegationState, maxHistory, null, META_DISABLED);
   }
 
   /** Full constructor: explicit history depth + the byte-exact GovActionState meta capture. */
@@ -136,7 +152,7 @@ public final class GovernanceTracker implements BlockSink {
       VoteDelegationState delegationState,
       int maxHistory,
       java.util.function.LongUnaryOperator slotToEpoch,
-      long govActionLifetime) {
+      java.util.function.LongSupplier govActionLifetime) {
     this.seedGovState = govState;
     this.seedDelegationState = delegationState;
     this.govState = govState;
@@ -166,8 +182,13 @@ public final class GovernanceTracker implements BlockSink {
     java.util.List<GovState.TxGov> govs = new java.util.ArrayList<>();
     java.util.List<DelegationCerts.TxDelegations> dels = new java.util.ArrayList<>();
     // The epoch this block is in (gasProposedIn) — for the byte-exact GovActionState meta of a
-    // proposal this block tables. -1 (no slotToEpoch / lifetime) ⇒ no meta capture (legacy fold).
-    long epoch = (slotToEpoch != null && govActionLifetime >= 0) ? slotToEpoch.applyAsLong(point.slot()) : -1;
+    // proposal this block tables. Read the CURRENTLY-ENACTED govActionLifetime now (this block's
+    // epoch), so a ParameterChange that has already enacted a new lifetime is reflected in the
+    // expiry of a proposal this block tables (cardano-ledger Gov.addAction uses the current pp, not
+    // a frozen snapshot value). -1 (no slotToEpoch / lifetime) ⇒ no meta capture (legacy fold).
+    long lifetime = govActionLifetime.getAsLong();
+    long epoch =
+        (slotToEpoch != null && lifetime >= 0) ? slotToEpoch.applyAsLong(point.slot()) : -1;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.valid()) {
         continue;
@@ -183,11 +204,7 @@ public final class GovernanceTracker implements BlockSink {
           govs.add(
               epoch >= 0
                   ? new GovState.TxGov(
-                      ConwayTx.txId(bodyBytes),
-                      gov,
-                      gw.rawProcedures(),
-                      epoch,
-                      govActionLifetime)
+                      ConwayTx.txId(bodyBytes), gov, gw.rawProcedures(), epoch, lifetime)
                   : new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
         }
       } catch (RuntimeException e) {
@@ -241,8 +258,11 @@ public final class GovernanceTracker implements BlockSink {
    * path). Package-visible for unit testing the meta capture without a full block.
    */
   synchronized void applyTxBody(byte[] bodyBytes, long epoch) {
+    // Read the CURRENTLY-ENACTED govActionLifetime now (see applyBlock / the field Javadoc): a
+    // ParameterChange enacted before this tx is reflected in the tabled proposal's expiry.
+    long lifetime = govActionLifetime.getAsLong();
     try {
-      if (epoch >= 0 && govActionLifetime >= 0) {
+      if (epoch >= 0 && lifetime >= 0) {
         Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
         if (!gw.gov().isEmpty()) {
           govState =
@@ -253,7 +273,7 @@ public final class GovernanceTracker implements BlockSink {
                           gw.gov(),
                           gw.rawProcedures(),
                           epoch,
-                          govActionLifetime)));
+                          lifetime)));
         }
       } else {
         Governance.TxGovernance gov = Governance.fromTxBody(bodyBytes);

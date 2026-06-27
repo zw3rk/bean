@@ -535,17 +535,23 @@ public final class FullNodeMain {
       // not needed here — the DRep stake distribution comes from the pulser snapshot, not from
       // re-deriving delegations). The follow path folds later votes on top. Defensive (never throws
       // out, so it cannot stall the follow loop); no precise rollback undo yet — see its Javadoc.
-      // Capture the byte-exact GovActionState meta (gasProposedIn = the block's epoch; gasExpiresAfter
-      // = gasProposedIn + govActionLifetime) for proposals tabled by FOLLOWED blocks, so GetProposals
-      // (31) can serve a post-snapshot proposal byte-exactly (residual 2). The govActionLifetime comes
-      // from the snapshot pparams (it is itself governance-updatable, but a change is rare and only
-      // shifts a newly-tabled proposal's expiry; the served value tracks the snapshot pparams).
+      // Capture the byte-exact GovActionState meta (gasProposedIn = the block's epoch;
+      // gasExpiresAfter = gasProposedIn + govActionLifetime) for proposals tabled by FOLLOWED
+      // blocks, so GetProposals (31) can serve a post-snapshot proposal byte-exactly (residual 2).
+      // govActionLifetime is itself governance-updatable: a ParameterChange enacted between the
+      // snapshot point and a later-tabled proposal makes the snapshot value stale. So read the
+      // CURRENTLY-ENACTED lifetime each fold from the SAME authoritative served PParams CBOR the
+      // enactment engine writes through — the GovernanceEnactor's `enact` consumer updates
+      // snapshotQueryState, and protocolParametersCbor() returns the live effective pparams (not a
+      // frozen snapshot value, and not a parallel pparams source). cardano-ledger Gov.addAction:
+      // gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL), where pp is the CURRENT
+      // enacted params at the action.
       final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
-      final long govActionLifetime =
-          snapshotStateBytes != null
-              ? SnapshotLoader.loadGovActionLifetime(
-                  SnapshotLoader.rawProtocolParams(snapshotStateBytes))
-              : -1;
+      final java.util.function.LongSupplier liveGovActionLifetime =
+          snapshotQueryState != null
+              ? () ->
+                  SnapshotLoader.loadGovActionLifetime(snapshotQueryState.protocolParametersCbor())
+              : () -> -1L;
       GovernanceTracker governanceTracker =
           snapshotUtxo != null
               ? (govSeed != null
@@ -553,7 +559,7 @@ public final class FullNodeMain {
                       govSeed.seed().govState(),
                       VoteDelegationState.EMPTY,
                       govEpochs::epochOf,
-                      govActionLifetime)
+                      liveGovActionLifetime)
                   : new GovernanceTracker())
               : null;
 

@@ -225,7 +225,8 @@ final class GovernanceTrackerTest {
     long lifetime = 30;
     long epoch = 305;
     GovernanceTracker t =
-        new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, slot -> epoch, lifetime);
+        new GovernanceTracker(
+            GovState.EMPTY, VoteDelegationState.EMPTY, slot -> epoch, () -> lifetime);
     byte[] body = proposalBody();
     t.applyTxBody(body, epoch);
 
@@ -250,6 +251,103 @@ final class GovernanceTrackerTest {
             .toByteArray();
     org.junit.jupiter.api.Assertions.assertArrayEquals(
         expectedProcedure, meta.rawProcedure(), "gasProposalProcedure captured verbatim");
+  }
+
+  @Test
+  void expiryUsesTheCurrentlyEnactedLifetimeAfterAParameterChange() {
+    // #98 / residual: govActionLifetime is governance-updatable. If a ParameterChange enacts a NEW
+    // lifetime (L0 → L1) between the snapshot point and a proposal tabled afterward,
+    // gasExpiresAfter
+    // for that later proposal must use the CURRENTLY-ENACTED L1, not the stale snapshot L0
+    // (cardano-ledger Gov.addAction: gasExpiresAfter = currentEpoch + pp ^. ppGovActionLifetimeL,
+    // where pp is the enacted params at the action). The tracker reads the lifetime through a
+    // supplier each fold; flipping it here models the enactment having written through to the
+    // served PParams (the production supplier reads it back from snapshotQueryState).
+    long l0 = 6;
+    long l1 = 14; // a ParameterChange enacts a different lifetime
+    long epochE = 410;
+    // A mutable holder the supplier reads — stands in for the live served-pparams lifetime.
+    long[] effectiveLifetime = {l0};
+    GovernanceTracker t =
+        new GovernanceTracker(
+            GovState.EMPTY, VoteDelegationState.EMPTY, slot -> epochE, () -> effectiveLifetime[0]);
+
+    // The ParameterChange has enacted (L0 → L1) BEFORE this proposal is tabled at epoch E.
+    effectiveLifetime[0] = l1;
+    t.applyTxBody(proposalBody(), epochE);
+
+    var ids = t.govState().postSnapshotProposalIds();
+    assertEquals(1, ids.size(), "one post-snapshot proposal recorded with meta");
+    var meta = t.govState().proposalMeta(ids.get(0)).orElseThrow();
+    assertEquals(epochE, meta.proposedIn(), "gasProposedIn = the epoch the proposal was tabled in");
+    // Hand-derived from the ledger rule: 410 + 14 = 424 (NOT the stale 410 + 6 = 416).
+    assertEquals(
+        epochE + l1,
+        meta.expiresAfter(),
+        "gasExpiresAfter must use the currently-enacted lifetime (L1), not the snapshot's L0");
+  }
+
+  @Test
+  void expiryUsesTheSnapshotLifetimeWhenNoParameterChange() {
+    // Negative / unchanged: with no ParameterChange the supplier keeps returning the snapshot
+    // value,
+    // so a followed-block proposal expires at E + L0 — the existing behaviour is preserved exactly.
+    long l0 = 6;
+    long epochE = 410;
+    long[] effectiveLifetime = {l0};
+    GovernanceTracker t =
+        new GovernanceTracker(
+            GovState.EMPTY, VoteDelegationState.EMPTY, slot -> epochE, () -> effectiveLifetime[0]);
+
+    t.applyTxBody(proposalBody(), epochE); // no enactment flips the lifetime
+
+    var ids = t.govState().postSnapshotProposalIds();
+    assertEquals(1, ids.size());
+    var meta = t.govState().proposalMeta(ids.get(0)).orElseThrow();
+    assertEquals(epochE + l0, meta.expiresAfter(), "unchanged lifetime ⇒ E + L0");
+  }
+
+  @Test
+  void snapshotTabledProposalsAreUnaffectedByALaterLifetimeChange() {
+    // A proposal that predates the snapshot carries its OWN gasExpiresAfter (frozen at the lifetime
+    // in force when it was tabled); a later govActionLifetime change must not rewrite it — only
+    // proposals the followed chain tables AFTER the change use the live lifetime. Build a seed
+    // GovState whose proposal was tabled at L0, then seed a tracker with a DIFFERENT live lifetime,
+    // table a new proposal, and assert the seed proposal's expiry is unchanged.
+    long l0 = 6;
+    long seedEpoch = 300;
+    GovernanceTracker seedTracker =
+        new GovernanceTracker(
+            GovState.EMPTY, VoteDelegationState.EMPTY, slot -> seedEpoch, () -> l0);
+    seedTracker.applyTxBody(proposalBody(), seedEpoch); // the pre-snapshot proposal (expiry 300+6)
+    GovState seed = seedTracker.govState();
+    var seedIds = seed.postSnapshotProposalIds();
+    assertEquals(1, seedIds.size());
+    var seedId = seedIds.get(0);
+    assertEquals(seedEpoch + l0, seed.proposalMeta(seedId).orElseThrow().expiresAfter());
+
+    long liveLifetime = 99; // a DIFFERENT live lifetime after the snapshot
+    long epochE = 305;
+    GovernanceTracker t =
+        new GovernanceTracker(seed, VoteDelegationState.EMPTY, slot -> epochE, () -> liveLifetime);
+    t.applyTxBody(
+        proposalBody(2_000_000L), epochE); // a NEW, post-snapshot proposal (distinct txId)
+
+    // The seed proposal keeps its frozen expiry — the live lifetime change does not rewrite it.
+    assertEquals(
+        seedEpoch + l0,
+        t.govState().proposalMeta(seedId).orElseThrow().expiresAfter(),
+        "snapshot proposal's expiry is frozen, not rewritten by the new lifetime");
+    // The new proposal (the one not in the seed) uses the live lifetime.
+    var newId =
+        t.govState().postSnapshotProposalIds().stream()
+            .filter(id -> id != seedId)
+            .findFirst()
+            .orElseThrow();
+    assertEquals(
+        epochE + liveLifetime,
+        t.govState().proposalMeta(newId).orElseThrow().expiresAfter(),
+        "the post-snapshot proposal uses the live lifetime");
   }
 
   @Test
