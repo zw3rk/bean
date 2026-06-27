@@ -34,9 +34,9 @@ public final class DexRegistry {
     this.defs = List.copyOf(Objects.requireNonNull(defs, "defs"));
   }
 
-  /** The mainnet registry (Minswap V1 + V2 today; more DEXs land in P5). */
+  /** The mainnet registry of DEX protocols with production-safe pool/order identification. */
   public static DexRegistry mainnet() {
-    return new DexRegistry(List.of(new MinswapV1(), new MinswapV2()));
+    return new DexRegistry(List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3()));
   }
 
   /** An empty registry for networks whose DEX identifiers have not been confirmed. */

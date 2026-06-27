@@ -111,16 +111,18 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   the Worker; run the schema migration or reload path first, then rerun route tests and public
   evidence.
 - [ ] Public DEX coverage is intentionally Minswap V1/V2-only today. For each non-Minswap protocol,
-  finish research, golden vectors, decoder implementation, registration, ClickHouse backfill/load,
-  public `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures.
+  finish research, golden vectors, decoder implementation, ClickHouse backfill/load, public
+  `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures. Sundae V3
+  is now locally registered, but it does not count as public coverage until the production backfill
+  evidence below is complete.
 - [ ] Keep the "why do we only see Minswap?" user-facing gap open until non-Minswap protocols are
   visible in production data and `/v1/dex/coverage` names the exact included protocol set. The
-  experimental Sundae transaction-context decoder does not count as public coverage until its
-  schema/API, registration, export, ClickHouse load, route tests, and observatory copy are complete.
+  Sundae transaction-context decoder does not count as public coverage until its schema/API, export,
+  ClickHouse load, route tests, and observatory copy are complete.
 - [ ] SundaeSwap V3 remains the first non-Minswap decoder target: the bounded transaction-context
-  decoder seam plus additive order-detail schema/API are implemented behind explicit experimental
-  gates, but public coverage still needs final UI presentation, registration, export, ClickHouse
-  backfill/load, deploy evidence, and `/v1/dex/coverage` updates.
+  decoder seam plus additive order-detail schema/API are implemented and the mainnet registry now
+  identifies Sundae pools/orders, but public coverage still needs production export, ClickHouse
+  backfill/load, deploy evidence, final UI presentation, and `/v1/dex/coverage` updates.
 - [x] Before public SundaeSwap V3 registration, make the registered DEX context-only rather than
   reserve-delta fallback-capable: `DexTradeTracker` and `DexCntEnricher` must emit exactly one
   order-context trade when the context decoder is present, and emit no trade when it is absent.
@@ -375,17 +377,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   NFT, wrong CIP-67 label, malformed/missing inline datum, extra traded assets, `protocol_fees > coin`,
   and datum pool-id mismatch.
 - [x] Implement and test a bounded, pure SundaeSwap V3 `Swap` order-intent datum decoder for the
-  unregistered pending-order path, covering pool id `Some`/`None`, ADA/native-asset singleton values,
-  malformed datums, invalid singleton values, all non-swap order constructors, and the fact that
-  `DexRegistry.mainnet()` still does not detect Sundae orders until registration is deliberately gated.
+  pending-order path, covering pool id `Some`/`None`, ADA/native-asset singleton values, malformed
+  datums, invalid singleton values, and all non-swap order constructors. Sundae mainnet registration
+  is now complete and the default mainnet registry detects Sundae orders.
 - [x] Implement and test the SundaeSwap V3 order/trade decoder, including pending-order intent decode
   in the production stream, consumed-output reconciliation fixtures, non-swap order variants, real
-  on-chain order datums, and scoop-transaction reconstruction. This is complete for the hidden
-  symmetric-fee context path: `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA
-  scoops plus malformed/redeemer/non-swap negatives, and `PendingDexOrderPushSinkTest` covers
-  test-registry Sundae pending/filled stream events while the default mainnet registry remains gated.
-  Real non-swap fixtures, public registration, and production backfill remain separate open todos
-  below.
+  on-chain order datums, and scoop-transaction reconstruction. This is complete for the context-only
+  path: `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA scoops plus
+  malformed/redeemer/non-swap negatives, and `PendingDexOrderPushSinkTest` covers default-mainnet
+  Sundae pending/filled stream events. Real non-swap fixtures and production backfill remain separate
+  open todos below.
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain order datum fixtures for `Swap`
   and explicit non-swap classification/rejection for `Deposit`, `Withdrawal`, `Donation`, `Record`,
   `Strategy`, and stake-address variants.
@@ -404,8 +405,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Thread the transaction-context trade decoder through `DexTradeTracker`, `DexCntEnricher`, and
   `CntDexExportMain` behind `--experimental-sundae-v3-context-trades`; consumed old-pool and order
   outputs are resolved only by `Transaction.Input` -> `OutputRef.of(input)` ->
-  `QueryIndex.getMatch(ref)`, with inline and hash-only datum lookup, and Sundae remains hidden from
-  `DexRegistry.mainnet()`.
+  `QueryIndex.getMatch(ref)`, with inline and hash-only datum lookup. Sundae is now in
+  `DexRegistry.mainnet()`, while trade emission still requires the transaction-context decoder.
 - [x] Decide whether current `DexTrade`/`dex_swap` rows can faithfully represent Sundae order-level
   trades: no. The current row shape is an aggregate pool-delta trade and deliberately fails closed on
   multiple matching orders, so public order-level Sundae rows require a schema/API extension.
@@ -428,15 +429,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
   real-fixture tracker/enricher/export plumbing, projection snapshot round-trip coverage, and
-  registry tripwires, unregistered Sundae pool golden vectors, and local Minswap pending/filled sink
-  reconciliation. `PendingDexOrderPushSinkTest` also covers real Sundae order-datum pending/filled
-  events behind a test-only registry injection while asserting the default mainnet registry still
-  suppresses Sundae. Exact public order-level trade evidence remains tracked in the production
-  backfill/public-route todos above.
+  registry tripwires, mainnet-registry Sundae pool golden vectors, and local Minswap pending/filled
+  sink reconciliation. `PendingDexOrderPushSinkTest` also covers real Sundae order-datum
+  pending/filled events through the default mainnet registry. Exact public order-level trade evidence
+  remains tracked in the production backfill/public-route todos above.
 - [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly.
-- [ ] Register SundaeSwap V3 in `DexRegistry` once the pool and order/trade paths have positive,
+- [x] Register SundaeSwap V3 in `DexRegistry` once the pool and order/trade paths have positive,
   negative, and regression tests.
 - [x] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
   because bid and ask fees differ: the Box B mainnet audit found 11 asymmetric-fee candidates out of
@@ -548,16 +548,15 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `protocol_fees_exceed_coin=1371`. The status map has no `asymmetric_fees` failure key, proving
   directional fees no longer trip the registration gate; remaining rejected candidates are reserve
   and protocol-fee issues.
-- [x] 2026-06-27 Sundae hidden symmetric order/trade decoder audit:
-  The Sundae V3 order/trade decoder implementation todo is complete for the hidden symmetric-fee
-  context path. `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA scoop
+- [x] 2026-06-27 Sundae context-only order/trade decoder audit:
+  The Sundae V3 order/trade decoder implementation todo is complete for the context-only path.
+  `SundaeSwapV3TradeDecoderTest` covers real NIGHT/USDM and NIGHT/USDA scoop
   reconstruction, matching consumed order datums, malformed consumed-order/current-pool datums,
   real redeemer payload rejection, duplicate matching order rejection, insufficient-offer rejection,
   non-swap constructor rejection, gross input/output, payout, minimum-output, order-ref, and symmetric
-  fee-side assertions. `PendingDexOrderPushSinkTest` covers real Sundae order-datum pending/filled
-  stream events behind test registry injection while default mainnet still suppresses Sundae.
-  Directional pool-state fees are now covered by the later schema/API/UI entry above; real non-swap
-  fixtures, public registration, and production backfill remain open todos.
+  fee-side assertions. This entry originally preceded mainnet registration; the later registration
+  entry below supersedes the old hidden-registry gate. Directional pool-state fees are covered by the
+  schema/API/UI entry above; real non-swap fixtures and production backfill remain open todos.
 - [x] 2026-06-27 populated order-detail public evidence guard:
   `scripts/cip26-public-evidence.sh` now has opt-in `--require-dex-order-detail` coverage for the
   post-backfill proof step. The guard fetches `/v1/dex/trades` only when requested and requires a
@@ -639,6 +638,24 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
   com.zw3rk.bean.index.dex.DexCntEnricherTest` and
   `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*'`.
+- [x] 2026-06-27 SundaeSwap V3 mainnet registry registration:
+  `DexRegistry.mainnet()` now includes `SundaeSwapV3` for pool/order identification. The DEX remains
+  context-only for trades, so a runtime/export without the transaction-context decoder emits pool
+  rows but fails closed on reserve-delta swap rows. `DexGoldenVectorsTest` now runs the durable
+  NIGHT/USDM and NIGHT/USDA pool fixtures through the mainnet registry, `DexRegistryTest` asserts
+  mainnet Sundae pool/order detection, `CntDexExportMainTest` proves filtered Sundae exports include
+  pool rows plus exact context swap rows, and `PendingDexOrderPushSinkTest` proves default-mainnet
+  Sundae pending/filled order events from the real order-datum fixture. Public coverage remains open
+  until ClickHouse backfill and `/v1/dex/coverage` evidence are complete. Verification:
+  `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.dex.DexRegistryTest
+  --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexGoldenVectorsTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.CntDexExportMainTest` and
+  `nix develop -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`.
 - [x] 2026-06-27 public DEX trades/order-detail deployment:
   Box A ClickHouse `sentry.dex_swap` was migrated with the six additive order-detail columns
   (`order_ref`, `order_gross_input`, `order_gross_output`, `order_min_output`, `order_payout`,
@@ -838,9 +855,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   com.zw3rk.bean.index.dex.DexRegistryTest` passed, covering the live ADA/ChairmanMeow pool,
   synthetic token/token asset ordering, order credential matching, and fail-closed negative fixtures.
 - [x] 2026-06-27 DEX package regression:
-  `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*'` passed with
-  Sundae V3 intentionally unregistered from `DexRegistry.mainnet()` until fee-model, order/trade,
-  export/backfill, and public coverage todos are complete.
+  `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*'` passed while
+  Sundae V3 was still intentionally unregistered; the later mainnet-registration entry supersedes
+  that staging state.
 - [x] 2026-06-27 bean-index regression:
   `nix develop -c gradle :bean-index:test` passed after adding the unregistered Sundae V3 pool-state
   decoder.

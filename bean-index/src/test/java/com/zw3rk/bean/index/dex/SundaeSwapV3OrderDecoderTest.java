@@ -33,7 +33,7 @@ import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
-/** SundaeSwap V3 order-datum decoding for the unregistered pending-order path. */
+/** SundaeSwap V3 order-datum decoding for the pending-order path. */
 final class SundaeSwapV3OrderDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
@@ -143,7 +143,7 @@ final class SundaeSwapV3OrderDecoderTest {
   }
 
   @Test
-  void customRegistryCanDetectSundaeOrderOutputButMainnetStillCannot() {
+  void mainnetRegistryDetectsSundaeOrderOutputAfterRegistration() {
     byte[] datum =
         orderDatum(
             Optional.of(POOL_ID),
@@ -158,11 +158,7 @@ final class SundaeSwapV3OrderDecoderTest {
                 Fixtures.datumOut(
                     orderAddress, 7_000_000L, new Transaction.Output.OutputDatum(null, datum))));
 
-    assertTrue(new PendingOrderDetector().detect(tx, "tx-mainnet").isEmpty());
-
-    List<PendingDexOrder> orders =
-        new PendingOrderDetector(new DexRegistry(List.of(new SundaeSwapV3())))
-            .detect(tx, "tx-sundae");
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-sundae");
 
     assertEquals(1, orders.size());
     assertEquals(Dex.SUNDAESWAP_V3, orders.get(0).dex());

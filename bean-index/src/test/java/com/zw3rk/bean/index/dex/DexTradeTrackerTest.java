@@ -161,7 +161,7 @@ final class DexTradeTrackerTest {
     DexTradeTracker defaultTracker =
         new DexTradeTracker(DexRegistry.mainnet(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
     defaultTracker.apply(c.block());
-    assertTrue(defaultTracker.pairs().isEmpty(), "Sundae is not public registry-backed yet");
+    assertTrue(defaultTracker.pairs().isEmpty(), "Sundae trades require the context decoder");
 
     DexTradeTracker tracker =
         new DexTradeTracker(

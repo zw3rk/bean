@@ -23,8 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.cnt.Bech32;
-import com.zw3rk.bean.index.dex.DexRegistry;
-import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
@@ -105,13 +103,6 @@ final class PendingDexOrderPushSinkTest {
     int port = server.getAddress().getPort();
     String url = "http://127.0.0.1:" + port;
     return new PendingDexOrderPushSink(url, url, "stream-token");
-  }
-
-  private PendingDexOrderPushSink sinkWithSundaeRegistry() {
-    int port = server.getAddress().getPort();
-    String url = "http://127.0.0.1:" + port;
-    return new PendingDexOrderPushSink(
-        url, url, "stream-token", ignored -> new DexRegistry(List.of(new SundaeSwapV3())));
   }
 
   private static SentryEvent txBodyEvent(String rawObjectKey) {
@@ -274,29 +265,14 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
-  void defaultMainnetRegistryDoesNotPostSundaeOrderBeforePublicRegistration()
-      throws InterruptedException {
-    coordinatorBody = sundaeOrderTransaction(SUNDAE_NIGHT_USDM);
-    String txId =
-        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
-
-    try (PendingDexOrderPushSink sink = sink()) {
-      sink.accept(txBodyEvent("mainnet", txId, "raw/mainnet/tx/" + txId));
-
-      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
-      assertNoHubPost();
-    }
-  }
-
-  @Test
-  void customRegistryPostsSundaePendingAndFilledOrdersFromRealDatumFixture()
+  void defaultMainnetRegistryPostsSundaePendingAndFilledOrdersFromRealDatumFixture()
       throws InterruptedException {
     byte[] pendingTx = sundaeOrderTransaction(SUNDAE_NIGHT_USDM);
     String pendingTxId =
         HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(pendingTx).rawBody()));
     coordinatorBody = pendingTx;
 
-    try (PendingDexOrderPushSink sink = sinkWithSundaeRegistry()) {
+    try (PendingDexOrderPushSink sink = sink()) {
       sink.accept(txBodyEvent("mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for Sundae order");

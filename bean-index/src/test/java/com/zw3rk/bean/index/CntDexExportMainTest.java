@@ -240,9 +240,8 @@ final class CntDexExportMainTest {
     }
 
     assertEquals(1, applied);
-    assertFalse(
-        Files.exists(outDir.resolve("dex_pool_state.jsonl")),
-        "Sundae pool rows stay hidden until registry/backfill is explicitly enabled");
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"SUNDAESWAP_V3\""), pool);
     String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
     assertTrue(swap.contains("\"dex\":\"SUNDAESWAP_V3\""), swap);
     assertTrue(swap.contains("\"ada_volume\":0"), swap);
@@ -283,9 +282,10 @@ final class CntDexExportMainTest {
     }
 
     assertEquals(3, sundaeApplied);
-    assertFalse(
-        Files.exists(sundaeOut.resolve("dex_pool_state.jsonl")),
-        "Sundae context-only export must not leak Minswap pool rows");
+    String sundaePool =
+        Files.readString(sundaeOut.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(sundaePool.contains("\"dex\":\"SUNDAESWAP_V3\""), sundaePool);
+    assertFalse(sundaePool.contains("\"dex\":\"MINSWAP_V1\""), sundaePool);
     String sundaeSwap =
         Files.readString(sundaeOut.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
     assertTrue(sundaeSwap.contains("\"dex\":\"SUNDAESWAP_V3\""), sundaeSwap);

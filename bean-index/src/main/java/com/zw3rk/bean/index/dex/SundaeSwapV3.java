@@ -30,9 +30,9 @@ import java.util.Optional;
 /**
  * SundaeSwap V3 pool-state decoder.
  *
- * <p>The active public registry does not register this decoder yet: Sundae V3 needs public
- * registration/backfill evidence. This implementation pins the pool UTxO semantics so that work has
- * positive and negative coverage.
+ * <p>Sundae V3 is registered for mainnet pool/order identification. Trade emission remains
+ * context-only via {@link #requiresContextTradeDecoder()}, so a deployment without the transaction
+ * context decoder fails closed instead of emitting reserve-delta approximations.
  */
 public final class SundaeSwapV3 implements DexDef {
 

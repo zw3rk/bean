@@ -36,8 +36,8 @@ import org.junit.jupiter.api.TestFactory;
  * (value + coin + inline datum) with its expected decode, run through the relevant {@link
  * DexRegistry}. This is the extensible table — <b>append real on-chain captures here</b> (see {@code
  * lode/research/dex/differential-harness.md} for the capture + the gated differential-vs-oracle
- * procedure the operator runs live). Public vectors use {@link DexRegistry#mainnet()}; unregistered
- * protocol vectors use an explicit test registry and assert the public registry still excludes them.
+ * procedure the operator runs live). Public vectors use {@link DexRegistry#mainnet()} so registry
+ * drift is caught by the same fixtures as the decoder.
  * The seed vectors below are <em>schema-derived</em> (built to the documented Minswap layouts),
  * exercising the V1 (constant-fee, ADA pair) and V2 (fee-from-datum) paths end-to-end through
  * registry identification + reserve/fee decode.
@@ -140,24 +140,19 @@ final class DexGoldenVectorsTest {
   }
 
   @TestFactory
-  java.util.stream.Stream<DynamicTest> unregisteredSundaePoolVectors() {
-    DexRegistry registry = new DexRegistry(List.of(new SundaeSwapV3()));
+  java.util.stream.Stream<DynamicTest> sundaePoolVectors() {
+    DexRegistry registry = DexRegistry.mainnet();
     return java.util.stream.Stream.of(
             SundaeSwapV3FixtureSupport.nightUsdm(), SundaeSwapV3FixtureSupport.nightUsda())
         .map(
             c ->
                 DynamicTest.dynamicTest(
                     "sundae-v3-" + c.pool().poolId(),
-                    () -> assertUnregisteredSundaePoolVector(registry, c)));
+                    () -> assertSundaePoolVector(registry, c)));
   }
 
-  private static void assertUnregisteredSundaePoolVector(
-      DexRegistry registry, SundaeSwapV3FixtureSupport.Case c) {
+  private static void assertSundaePoolVector(DexRegistry registry, SundaeSwapV3FixtureSupport.Case c) {
     Match m = c.pool().match();
-    assertTrue(
-        DexRegistry.mainnet().poolDexOf(m.assets()).isEmpty(),
-        "Sundae vectors must not expose Sundae through the public registry before registration");
-
     DexDef def = registry.poolDexOf(m.assets()).orElseThrow();
     assertEquals(Dex.SUNDAESWAP_V3, def.dex(), "identified DEX");
     PoolState p =

@@ -161,9 +161,9 @@ final class SundaeSwapV3PoolDecoderTest {
   }
 
   @Test
-  void mainnetRegistryDoesNotExposeSundaeUntilFeesAndTradesAreComplete() {
-    assertTrue(DexRegistry.mainnet().poolDexOf(liveValue()).isEmpty());
-    assertTrue(DexRegistry.mainnet().defs().stream().noneMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
+  void mainnetRegistryExposesSundaeAfterContextOnlyTradeGuard() {
+    assertEquals(Dex.SUNDAESWAP_V3, DexRegistry.mainnet().poolDexOf(liveValue()).orElseThrow().dex());
+    assertTrue(DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
   }
 
   @Test

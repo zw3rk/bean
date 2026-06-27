@@ -25,7 +25,7 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
 
-/** Operator audit for the unregistered SundaeSwap V3 pool decoder registration gate. */
+/** Operator audit for the SundaeSwap V3 pool decoder backfill gate. */
 public final class SundaeSwapV3PoolAudit {
 
   private static final SundaeSwapV3 DEF = new SundaeSwapV3();

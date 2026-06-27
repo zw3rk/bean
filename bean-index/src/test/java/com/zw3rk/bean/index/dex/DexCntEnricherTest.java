@@ -151,12 +151,12 @@ final class DexCntEnricherTest {
   }
 
   @Test
-  void optionalContextDecoderEmitsSundaeSwapWithoutPublicPoolRow() {
+  void optionalContextDecoderEmitsSundaeSwapWithRegisteredPoolRow() {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
     DexCntEnricher.BlockDexRows defaultRows =
         new DexCntEnricher(DexRegistry.mainnet()).enrich(c.block());
-    assertTrue(defaultRows.pools().isEmpty(), "Sundae pools are still hidden from mainnet registry");
-    assertTrue(defaultRows.swaps().isEmpty(), "context decoder is opt-in");
+    assertEquals(1, defaultRows.pools().size(), "Sundae pool state is registered");
+    assertTrue(defaultRows.swaps().isEmpty(), "Sundae trades require the context decoder");
 
     DexCntEnricher enricher =
         new DexCntEnricher(
@@ -164,7 +164,7 @@ final class DexCntEnricherTest {
 
     DexCntEnricher.BlockDexRows rows = enricher.enrich(c.block());
 
-    assertTrue(rows.pools().isEmpty(), "context path does not publish a pool-state row yet");
+    assertEquals(1, rows.pools().size(), "context path also publishes the registered pool-state row");
     assertEquals(1, rows.swaps().size());
     DexTrade trade = rows.swaps().getFirst();
     assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
