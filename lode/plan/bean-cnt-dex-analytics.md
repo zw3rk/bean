@@ -356,6 +356,19 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
+- [ ] Keep the eighteenth sparse attempt tracked as an order-input random-read blocker until rerun
+  evidence replaces it: `/home/angerman/cardano-bean-74c89a93e`, run id `20260627T181326Z`, was
+  stopped after `19m58s` and its partial raw/filter directories were removed. This run proved the
+  sequential pool-prefix path by reaching `pool_scan_done pool_candidates=482328 pool_rows=665
+  pool_spending_txs=480135`, but then moved into `SundaeV3FastBackfill.export` calling
+  `OffHeapIndex.getMatch`/`SortedRun.get` for redeemer input refs one at a time during order
+  discovery. The next source export must include `b13a1e45e`, which collects possible order input
+  refs during the pool-spend block scan and resolves them through the sorted off-heap bulk
+  `forEachMatchByRefs` path.
+- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `b13a1e45e`,
+  then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
+  populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
+  evidence before declaring Sundae deployed.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
