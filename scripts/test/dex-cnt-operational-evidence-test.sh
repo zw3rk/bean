@@ -135,6 +135,7 @@ const coverage = {
 function response(pathname) {
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
   if (pathname === "/v1/cnt/tokens") return [hosky];
+  if (pathname === "/v1/cnt/token") return [hosky];
   if (pathname === "/v1/dex/pools") return mode === "empty-pools" ? [] : [pawChicoin];
   if (pathname === "/v1/dex/pairs") return [aggregatePair];
   if (pathname === "/v1/dex/volume") return [volumeRow];
@@ -185,10 +186,12 @@ grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/d
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-audit.txt" >/dev/null
+grep -F 'CNT label audit: network=mainnet' "$TMP/evidence/cnt-label-audit.txt" >/dev/null
 [ -s "$TMP/evidence/public-dex-pools.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
 [ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
 [ -s "$TMP/evidence/dex-pair-label-audit.json" ]
+[ -s "$TMP/evidence/cnt-label-audit.json" ]
 
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \

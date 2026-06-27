@@ -279,6 +279,13 @@ fi
   "--limit=200" \
   "--timeout=$TIMEOUT" \
   "--out=$OUT_DIR/dex-pair-label-audit.json" >"$OUT_DIR/dex-pair-label-audit.txt"
+"$ROOT/scripts/cnt-label-audit.sh" \
+  "--network=$NETWORK" \
+  "--api-base=$API_BASE" \
+  "--limit=100" \
+  "--detail-limit=25" \
+  "--timeout=$TIMEOUT" \
+  "--out=$OUT_DIR/cnt-label-audit.json" >"$OUT_DIR/cnt-label-audit.txt"
 
 cat >"$OUT_DIR/evidence.properties" <<EOF
 network=$NETWORK
@@ -320,6 +327,8 @@ Artifacts:
 - \`public-route-evidence.txt\`
 - \`dex-pair-label-audit.json\`
 - \`dex-pair-label-audit.txt\`
+- \`cnt-label-audit.json\`
+- \`cnt-label-audit.txt\`
 EOF
 
 echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION"

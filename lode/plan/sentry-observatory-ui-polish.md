@@ -253,10 +253,11 @@ schemas.
 - [ ] CIP-26 label quality is complete for the current mainnet load, but remains a recurring
   production todo: every CNT refresh must use the Box B mirror plus `--cip26-dir`, fail closed on
   zero registry rows, staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence.
-- [ ] Keep the exact top-CNT raw-label report covered as a recurring UI/API guard: the
-  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must render `HOSKY` while registry metadata is
-  present, preserve raw and decimals-adjusted supply fields, and fall back to a shortened raw id only
-  when no registry, CIP-67/CIP-68, or printable-name label exists.
+- [x] Keep the exact top-CNT raw-label report covered as a recurring UI/API guard:
+  `scripts/cnt-label-audit.sh` now requires the
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row to render `HOSKY` on mainnet, records raw and
+  decimals-adjusted supply evidence, and accepts shortened raw ids only when no registry,
+  CIP-67/CIP-68, or printable-name label exists.
 - [ ] If the public UI appears to lack a CIP-26 registry metadata load, verify the Box B mirror
   source commit, `--cip26-dir` export argument, ClickHouse `cip26_rows`, and public evidence script
   before accepting the deploy as healthy.
@@ -414,6 +415,11 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   after extending the public evidence script to check `/v1/dex/pairs`, `/v1/dex/coverage`,
   `MINSWAP_V1`/`MINSWAP_V2` coverage, the reported raw `7ccb5f1c63/be18c25cdb` label class, and
   pool-NFT/CIP-67 prefix leaks such as `000de140`/`0014df10`.
+- [x] Reusable public CNT label audit: `scripts/cnt-label-audit.sh` now checks `/v1/cnt/tokens` and
+  sampled `/v1/cnt/token` detail rows for registry label priority, raw fingerprint/raw-hex leaks,
+  route/detail mismatches, HOSKY required-fingerprint evidence, and raw plus decimals-adjusted supply
+  display evidence. `scripts/dex-cnt-operational-evidence.sh` archives its JSON/text output beside
+  the DEX label audit after every DEX/CNT reload evidence run.
 - [x] Public recent-DEX-trades/order-detail deploy: Box A ClickHouse `sentry.dex_swap` now has the
   additive order-detail columns, Worker `bean-sentry-api` version
   `bd7cc70d-21d0-4ba6-aa2a-8c5b1c4d05b4` is live, public `index.html` contains the `DEX trades`

@@ -128,10 +128,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `scripts/dex-pair-label-audit.sh` now includes `/v1/dex/volume`, sampled `/v1/dex/trades`, and
   repeatable `--require-dex=<DEX>` checks so future decoder/backfill evidence can require an
   explicit per-protocol sample row and low-volume protocols cannot evade the top-N label gate.
-- [ ] Keep top-CNT label quality attached to the production CNT reload gate: the reported
-  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must render `HOSKY` while CIP-26 metadata is
-  loaded, preserve raw and decimals-adjusted supply, and fail public evidence if it regresses to a
-  fingerprint/raw-id primary label.
+- [x] Keep top-CNT label quality attached to the production CNT reload gate:
+  `scripts/cnt-label-audit.sh` now audits `/v1/cnt/tokens` plus sampled `/v1/cnt/token` detail rows,
+  requires the reported `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row to render `HOSKY` on
+  mainnet, records raw and decimals-adjusted supply evidence, and fails public evidence if registry
+  rows regress to fingerprint/raw-id primary labels.
 - [x] Add the CIP-26 registry-load question to the operational evidence checklist:
   `scripts/dex-cnt-operational-evidence.sh` now records ClickHouse `cnt_cip26_rows` and fails closed
   when the active `sentry.cnt_asset` table has zero registry-enriched rows, while the existing public
@@ -453,10 +454,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `/v1/cnt/tokens`, Worker version, and the public route evidence transcript. Future operator runs
   still use this after every DEX/CNT reload before treating empty public `/v1/dex/*` rows as decoder
   gaps.
-- [ ] Track top-CNT label quality as an operational gate, not a one-time bug: the exact reported
-  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case must stay covered by public-route/UI
-  regression tests, with label priority `CIP-26 ticker/name -> printable asset name -> shortened raw
-  fallback` and both raw supply plus decimals-adjusted display preserved.
+- [x] Track top-CNT label quality as an operational gate, not a one-time bug:
+  `scripts/cnt-label-audit.sh` covers the exact reported
+  `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case, validates label priority
+  `CIP-26 ticker/name -> printable asset name -> shortened raw fallback`, records raw supply plus
+  decimals-adjusted display evidence, and is archived by `scripts/dex-cnt-operational-evidence.sh`.
 - [ ] Keep the CIP-26 registry metadata path in the recurring production todo flow: refresh the Box B
   mirror, run CNT-only export with `--cip26-dir`, validate non-zero registry rows before promotion,
   staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence so top-CNT labels do not regress to
@@ -1005,6 +1007,20 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `scripts/test/dex-cnt-operational-evidence-test.sh`. Verification:
   `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh` and
   `nix develop -c bash -c 'shellcheck scripts/dex-cnt-operational-evidence.sh
+  scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 generic CNT label audit:
+  `scripts/cnt-label-audit.sh` now gives future CNT reloads a reusable public label-quality gate for
+  `/v1/cnt/tokens` and sampled `/v1/cnt/token` detail rows. It accepts registry labels, printable
+  asset-name labels, and explicit shortened raw fallbacks, but fails on raw fingerprints, full raw
+  asset ids, bare hex fragments, missing registry rows, malformed route responses, detail-route
+  mismatches, and missing required fingerprint samples. Mainnet defaults require the reported HOSKY
+  fingerprint to render `label=HOSKY` and the JSON summary records raw plus decimals-adjusted supply
+  evidence. `scripts/dex-cnt-operational-evidence.sh` archives `cnt-label-audit.json` and `.txt`
+  beside the DEX label audit and public route transcript. Verification:
+  `nix develop -c bash scripts/test/cnt-label-audit-test.sh`,
+  `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh`, and
+  `nix develop -c bash -c 'shellcheck scripts/cnt-label-audit.sh
+  scripts/test/cnt-label-audit-test.sh scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
 - [x] 2026-06-27 public DEX pairs evidence guard correction:
   the public `/v1/dex/pairs` route is a top-200 aggregate view ordered by pool count and reserves, so

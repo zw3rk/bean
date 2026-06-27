@@ -111,8 +111,10 @@ After DEX/CNT export, load, or backfill work, archive the combined operational e
 ClickHouse row/protocol counts, `cnt_cip26_rows`, public `/v1/dex/*` and `/v1/cnt/tokens` samples,
 and the public route-evidence transcript. The bundle also runs `scripts/dex-pair-label-audit.sh`
 across pools, pairs, volume, and sampled trades so raw pair-label fragments and naked
-pool-NFT/CIP-67 prefixes fail the reload evidence gate. For a new protocol backfill, pass
-`--require-dex=<DEX>` to the audit when archiving explicit per-protocol label evidence.
+pool-NFT/CIP-67 prefixes fail the reload evidence gate, and `scripts/cnt-label-audit.sh` across
+`/v1/cnt/tokens` plus sampled `/v1/cnt/token` detail rows so registry-loaded CNT rows cannot regress
+to fingerprint or raw-hex primary labels. For a new protocol backfill, pass `--require-dex=<DEX>` to
+the DEX audit when archiving explicit per-protocol label evidence.
 
 ```sh
 # Snapshot bootstrap, then live-follow a relay (recommended):
