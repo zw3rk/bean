@@ -156,10 +156,13 @@ schemas.
   `/home/angerman/cardano-bean-933c9f127`, run id `20260627T071841Z`, was stopped after about 33
   minutes. It used the spend point hash but `ImmutableDb.get(hash)` still materialized block bytes.
   Rerun only from a revision that uses an in-memory `ImmutableDb.blockNo(hash)` accessor.
-- [ ] The active fourth sparse Box B attempt must stay open until deploy evidence exists: source
-  export `/home/angerman/cardano-bean-5f7d48bea`, run id `20260627T080248Z`, uses
-  `ImmutableDb.blockNo(hash)`; at 2026-06-27T11:50Z it was still running with 640 current pool rows
-  and 9,774 swap temp rows. Do not mark Sundae public until the filtered artifact validates,
+- [ ] The fourth sparse Box B attempt is superseded and must remain tracked: source export
+  `/home/angerman/cardano-bean-5f7d48bea`, run id `20260627T080248Z`, was stopped after `3h55m16s`.
+  It used `ImmutableDb.blockNo(hash)`, kept the pool phase bounded at 640 rows, and reached 10,196
+  swap temp rows, but the Java stack showed the generic context decoder still doing
+  `OffHeapIndex.getMatch` random reads for candidate inputs. Rerun only from `9b9f9441a` or later,
+  where the fast exporter reuses scanned order datums and previous pool states.
+- [ ] Do not mark Sundae public from the optimized rerun until the filtered artifact validates,
   ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence passes.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded

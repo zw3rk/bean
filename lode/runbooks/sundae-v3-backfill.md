@@ -109,12 +109,13 @@ lookup. That run was stopped after about 33 minutes: it reached the same bounded
 rows, but `ImmutableDb.get(hash)` still read full block bytes for every spent order candidate. Use a
 source revision with `ImmutableDb.blockNo(hash)` for candidate grouping.
 
-The fourth sparse Box B export from `/home/angerman/cardano-bean-5f7d48bea`, run id
-`20260627T080248Z`, is the active `ImmutableDb.blockNo(hash)` validation run as of
-2026-06-27T11:50Z. At that point the pool phase remained bounded at 640 current rows and
-`dex_swap.jsonl.tmp` had reached 9,774 rows. Treat this as pending until the helper exits, the
-filtered artifact validates, ClickHouse staging/promotion completes, and public route evidence is
-archived.
+Do not rerun the fourth sparse Box B export from `/home/angerman/cardano-bean-5f7d48bea`, run id
+`20260627T080248Z`, without the candidate-input lookup fix. That run was stopped after `3h55m16s`:
+it used `ImmutableDb.blockNo(hash)`, kept the pool phase bounded at 640 current rows, and reached
+10,196 swap temp rows, but the Java stack still showed `OffHeapIndex.getMatch` inside the generic
+context decoder for candidate transaction inputs. Use a source revision at or after `9b9f9441a`,
+where the fast exporter carries consumed order datums and previous pool states from the sparse scans
+and avoids those random reads.
 
 The helper runs `cntDexExport` with:
 

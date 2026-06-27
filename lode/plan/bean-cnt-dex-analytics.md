@@ -191,12 +191,18 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   minutes. It reached the same bounded 640 current pool rows, but `ImmutableDb.get(hash)` still read
   full block bytes for every spent order candidate. The next source export must use the in-memory
   `ImmutableDb.blockNo(hash)` accessor for candidate grouping.
-- [ ] Track the active fourth sparse Box B run before declaring anything deployed:
-  `/home/angerman/cardano-bean-5f7d48bea`, run id `20260627T080248Z`, is using
-  `ImmutableDb.blockNo(hash)` and was still running at 2026-06-27T11:50Z. The pool phase was bounded
-  at 640 rows and `dex_swap.jsonl.tmp` had reached 9,774 rows; the remaining gates are helper exit,
-  validated `sundae-v3-backfill.properties`, non-zero filtered swaps with populated `order_ref`,
-  ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26 evidence.
+- [ ] Keep the fourth sparse attempt tracked as a candidate-input lookup blocker until rerun
+  evidence replaces it: `/home/angerman/cardano-bean-5f7d48bea`, run id `20260627T080248Z`, was
+  stopped after `3h55m16s`. It used `ImmutableDb.blockNo(hash)` and proved the pool phase stayed
+  bounded at 640 rows, but it still decoded candidate transactions through the generic context
+  decoder and repeatedly hit `OffHeapIndex.getMatch` for candidate inputs. At stop time
+  `dex_swap.jsonl.tmp` had 10,196 rows; the partial raw/filter dirs were removed. The next source
+  export must include `9b9f9441a`, which carries consumed order datums and previous pool states from
+  the sparse scans and avoids candidate-input random reads.
+- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `9b9f9441a`,
+  then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
+  populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
+  evidence before declaring Sundae deployed.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
