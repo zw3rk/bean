@@ -66,8 +66,7 @@ public final class V2CtxRcaMain {
       // round-trip (encode→applyParameterChange→re-parse). The budget RCA diffs this against the
       // RAW vendored vector evalV1V2dep is fed, to prove whether the round-trip mutates the vector
       // (the suspected over-count source). usage: dumpEpochVec <network> <slot>
-      EpochCostModelTable table =
-          EpochCostModelTable.forNetwork(args[1].trim());
+      EpochCostModelTable table = EpochCostModelTable.forNetwork(args[1].trim());
       if (table == null) {
         System.err.println("no vendored cost-model table for network " + args[1]);
         System.exit(2);
@@ -97,7 +96,8 @@ public final class V2CtxRcaMain {
       // does (bodySegments(slice.raw()) — NOT SegwitBlock.decode(raw).segments(), which the lean
       // scan used and which silently missed pre-Conway script txs in the budget RCA). Report
       // whether the target txid appears and, if found, emit its assembled tx + producer txids +
-      // bean's per-redeemer ScriptContext. usage: probeTx <immutableDir> <txIdHex> <outDir> <fromChunk> <toChunk>
+      // bean's per-redeemer ScriptContext. usage: probeTx <immutableDir> <txIdHex> <outDir>
+      // <fromChunk> <toChunk>
       probeTxMode(args);
       return;
     }
@@ -108,6 +108,18 @@ public final class V2CtxRcaMain {
       // then build bean's ScriptContext per redeemer. Identical entries to the soak (entryOf), but
       // O(#producers) heap instead of O(whole-chain). usage: lean <immutableDir> <txIdHex> <outDir>
       leanMode(args);
+      return;
+    }
+    if (args.length >= 1 && args[0].equals("evalTx")) {
+      // Mode 7 (the soak-faithful per-tx verdict): decode a captured target tx + its producer txs
+      // bean-side (the producers the strict node ctxdump cannot decode — the Conway/Babbage
+      // empty-list leniency), build the resolved UTxO via the same LedgerValidator.entryOf the soak
+      // uses, then run the PRODUCTION Phase2Validator.evaluateScripts against the EXACT per-epoch
+      // deployed cost model (EpochCostModelTable.forSlot) at the block's enacted protocol major —
+      // the byte-for-byte soak classification path. Reports per-redeemer pass/fail + the summed
+      // budget vs each redeemer's declared exUnits. usage:
+      //   evalTx <targetTx.hex-file> <producers.hex-file> <network> <slot> <protocolMajor>
+      evalTxMode(args);
       return;
     }
     if (args.length >= 1 && args[0].equals("wrapV2mint")) {
@@ -421,13 +433,12 @@ public final class V2CtxRcaMain {
         // SlotTime: -Dcardano.bean.rca.network=<net> wires the network slot→POSIX conversion so the
         // validity-interval (POSIXTime) field of the ScriptContext matches the soak's byte-for-byte
         // (the soak ALWAYS wires SlotTime — the 8b228174 validRange→POSIX fix). Without it the
-        // interval emits raw slots, which changes the ctx Data the script deconstructs → a different
+        // interval emits raw slots, which changes the ctx Data the script deconstructs → a
+        // different
         // budget. For the pre-Conway BUDGET RCA the validRange size matters, so wire it.
         String rcaNet = System.getProperty("cardano.bean.rca.network");
         com.zw3rk.bean.ledger.conway.SlotTime slotTime =
-            rcaNet == null
-                ? null
-                : com.zw3rk.bean.ledger.conway.SlotTime.forNetwork(rcaNet);
+            rcaNet == null ? null : com.zw3rk.bean.ledger.conway.SlotTime.forNetwork(rcaNet);
         byte[] ctx =
             ScriptContextBuilder.buildContext(lang, r, tx, ws, utxo, slotTime, protocolMajor);
         sb.append("  scriptContext=").append(HEX.formatHex(ctx)).append('\n');
@@ -573,11 +584,11 @@ public final class V2CtxRcaMain {
   /**
    * Diagnostic probe (budget RCA): scan a bounded chunk range decoding blocks EXACTLY as the soak's
    * {@code observeChunk} does — segments read via {@code bodySegments(slice.raw())} from the same
-   * {@code blockSlices} iteration, not via {@code SegwitBlock.decode(raw).segments()} (the lean scan
-   * silently failed to find pre-Conway script txs that way). When the target txid is found, collect
-   * its producer outputs (inputs ∪ refInputs ∪ collateral) within the range and drive the
-   * production {@link #dump}; also confirms presence + decoded txid. usage: probeTx &lt;immutableDir&gt;
-   * &lt;txIdHex&gt; &lt;outDir&gt; &lt;fromChunk&gt; &lt;toChunk&gt;.
+   * {@code blockSlices} iteration, not via {@code SegwitBlock.decode(raw).segments()} (the lean
+   * scan silently failed to find pre-Conway script txs that way). When the target txid is found,
+   * collect its producer outputs (inputs ∪ refInputs ∪ collateral) within the range and drive the
+   * production {@link #dump}; also confirms presence + decoded txid. usage: probeTx
+   * &lt;immutableDir&gt; &lt;txIdHex&gt; &lt;outDir&gt; &lt;fromChunk&gt; &lt;toChunk&gt;.
    */
   private static void probeTxMode(String[] args) throws IOException {
     Path immutableDir = Path.of(args[1]);
@@ -603,7 +614,8 @@ public final class V2CtxRcaMain {
         if (arm < 2) {
           continue;
         }
-        SegwitBlock block = SegwitBlock.decode(slice.raw().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+        SegwitBlock block =
+            SegwitBlock.decode(slice.raw().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
         // Decode the body the SOAK way: from the raw slice, skipping the header — the lean path's
         // SegwitBlock.decode(raw).segments() route is what failed to surface these txs.
         ConwayBlockBody body =
@@ -633,7 +645,8 @@ public final class V2CtxRcaMain {
       }
     }
     if (targetBt == null) {
-      System.out.printf("target NOT found in chunks [%d,%d] (scanned %d txs)%n", fromChunk, toChunk, scanned);
+      System.out.printf(
+          "target NOT found in chunks [%d,%d] (scanned %d txs)%n", fromChunk, toChunk, scanned);
       System.exit(1);
     }
 
@@ -666,10 +679,10 @@ public final class V2CtxRcaMain {
   }
 
   /**
-   * The all-era segwit body segments {@code [bodies, witnessSets, aux, invalid?]} read DIRECTLY from
-   * the raw {@code [arm, [header, …]]} slice — a verbatim copy of {@link
-   * com.zw3rk.bean.node.replay.Phase2GenesisSoak}'s {@code bodySegments}, so the probe decodes
-   * blocks byte-identically to the soak (and thus computes the same txids it logged).
+   * The all-era segwit body segments {@code [bodies, witnessSets, aux, invalid?]} read DIRECTLY
+   * from the raw {@code [arm, [header, …]]} slice — a verbatim copy of {@link
+   * com.zw3rk.bean.node.replay.Phase2GenesisSoak}'s {@code bodySegments}, so the probe
+   * decodes blocks byte-identically to the soak (and thus computes the same txids it logged).
    */
   private static List<byte[]> soakBodySegments(MemorySegment block) {
     com.zw3rk.bean.cbor.CborReader r = new com.zw3rk.bean.cbor.CborReader(block);
@@ -684,6 +697,104 @@ public final class V2CtxRcaMain {
       }
     }
     return segments;
+  }
+
+  /**
+   * Mode 7 (soak-faithful per-tx verdict): decode a captured target tx + its producer txs
+   * <em>bean-side</em> and run the production {@link
+   * com.zw3rk.bean.ledger.conway.Phase2Validator} over it against the exact per-epoch
+   * deployed cost model — exactly as {@link Phase2GenesisSoak} does. This is the authoritative
+   * answer to "what does the soak classify this tx as?", reproducible offline from the captured
+   * artifacts (the producers the strict node ctxdump rejects on the Conway/Babbage empty-list
+   * leniency decode the same byte-for-byte through bean's lenient decoder).
+   *
+   * <p>Args: {@code <targetTx.hex-file> <producers.hex-file> <network> <slot> <protocolMajor>}. The
+   * producer file is one assembled producing-tx hex per line ({@code [body, wits, isValid, aux]} as
+   * {@link #assembleTx} writes it). The resolved UTxO is built from every producer's outputs via
+   * {@link LedgerValidator#entryOf} — identical entries to the soak's carried map.
+   */
+  private static void evalTxMode(String[] args) throws IOException {
+    byte[] targetCbor = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
+    List<String> prodLines = Files.readAllLines(Path.of(args[2]));
+    String network = args[3].trim();
+    long slot = Long.parseLong(args[4].trim());
+    int protocolMajor = Integer.parseInt(args[5].trim());
+
+    // Resolve the producers' outputs into a tiny UTxO, byte-identically to the soak (entryOf).
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    for (String line : prodLines) {
+      if (line.isBlank()) {
+        continue;
+      }
+      var dt =
+          com.zw3rk.bean.ledger.conway.ConwayTx.decodeTransaction(HEX.parseHex(line.trim()));
+      List<Transaction.Output> outs = dt.body().outputs();
+      for (int i = 0; i < outs.size(); i++) {
+        utxo.put(new Transaction.Input(dt.body().txId(), i), LedgerValidator.entryOf(outs.get(i)));
+      }
+    }
+
+    var target = com.zw3rk.bean.ledger.conway.ConwayTx.decodeTransaction(targetCbor);
+    Transaction tx = target.body();
+    WitnessSet ws = target.witnessSet();
+
+    // The exact per-epoch deployed cost model the soak feeds (the vendored koios table), and the
+    // network SlotTime for the validity-interval POSIX conversion — the soak's wiring.
+    EpochCostModelTable table = EpochCostModelTable.forNetwork(network);
+    com.zw3rk.bean.ledger.conway.ProtocolParams pparams =
+        table != null ? table.forSlot(slot) : null;
+    com.zw3rk.bean.ledger.conway.SlotTime slotTime =
+        com.zw3rk.bean.ledger.conway.SlotTime.forNetwork(network);
+
+    System.out.printf(
+        "txid=%s is_valid=%s slot=%d pv=%d redeemers=%d%n",
+        HEX.formatHex(tx.txId()), target.valid(), slot, protocolMajor, ws.redeemers().size());
+
+    // Dump each redeemer's production-built context (the EXACT bytes evaluateScripts feeds the CEK)
+    // so the per-redeemer budget can be cross-checked against the canonical node tally on the SAME
+    // context — isolating a context-reconstruction delta from a redeemer-dedup delta.
+    List<WitnessSet.Redeemer> reds = ws.redeemers();
+    for (int i = 0; i < reds.size(); i++) {
+      WitnessSet.Redeemer rd = reds.get(i);
+      WitnessSet.PlutusScript sc =
+          com.zw3rk.bean.ledger.conway.Phase2Validator.resolveScriptForRedeemer(
+              rd, tx, ws, utxo);
+      if (sc == null) {
+        System.out.printf("  redeemer[%d] tag=%s idx=%d — no script%n", i, rd.tag(), rd.index());
+        continue;
+      }
+      byte[] ctx =
+          com.zw3rk.bean.ledger.conway.ScriptContextBuilder.buildContext(
+              sc.language(), rd, tx, ws, utxo, slotTime, protocolMajor);
+      System.out.printf(
+          "  redeemer[%d] tag=%s idx=%d declared(mem=%d,cpu=%d) ctxhash=%s%n",
+          i,
+          rd.tag(),
+          rd.index(),
+          rd.exUnitsMem(),
+          rd.exUnitsSteps(),
+          HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(ctx)).substring(0, 16));
+      System.out.printf("    ctx=%s%n", HEX.formatHex(ctx));
+    }
+
+    // The PRODUCTION soak path: Phase2Validator.evaluateScripts (restricting mode, per-redeemer
+    // declared exUnits ceiling) — its boolean verdict is what Phase2GenesisSoak.classify compares
+    // to the chain's is_valid.
+    com.zw3rk.bean.ledger.conway.Phase2Validator.Result r =
+        com.zw3rk.bean.ledger.conway.Phase2Validator.evaluateScripts(
+            tx, ws, pparams, utxo, slotTime, protocolMajor);
+    System.out.printf(
+        "SOAK VERDICT: bean valid=%s  (chain is_valid=%s) → %s%n",
+        r.valid(),
+        target.valid(),
+        r.valid() == target.valid() ? "MATCH" : (r.valid() ? "DANGEROUS" : "SAFE-DIRECTION"));
+    System.out.println("failed redeemers: " + r.failedRedeemers());
+    if (!r.errors().isEmpty()) {
+      System.out.println("errors:");
+      for (String e : r.errors()) {
+        System.out.println("  - " + e);
+      }
+    }
   }
 
   /**
@@ -719,7 +830,8 @@ public final class V2CtxRcaMain {
       for (ImmutableChunk.BlockSlice slice : slices) {
         int arm = slice.eraTag();
         // Accept every Shelley-era+ arm (Alonzo arm 5 / Babbage arm 6 / Conway arm 7), not just
-        // Conway: the pre-Conway phase-2 budget RCA targets Alonzo (PlutusV1) / Babbage (PlutusV1/V2)
+        // Conway: the pre-Conway phase-2 budget RCA targets Alonzo (PlutusV1) / Babbage
+        // (PlutusV1/V2)
         // script txs, which live in the pre-Conway arms. Decode with the pre-Conway flag (arm <
         // CONWAY_ARM) so the era-appropriate tx layout is parsed — mirrors pass-2 below.
         if (arm < 2) {
