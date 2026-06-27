@@ -341,9 +341,9 @@ final class CntDexExportMainTest {
     assertEquals(1, result.decodedBlocks());
     assertEquals(1, result.swapRows());
     assertEquals(
-        c.tx().inputs().size(),
+        c.tx().inputs().size() - 1,
         index.getMatchCalls(),
-        "fast path should inspect only candidate transaction inputs");
+        "fast path should skip the known pool input ref");
     assertEquals(
         List.of(c.scoop().blockNo(), c.scoop().blockNo()),
         requestedBlocks,

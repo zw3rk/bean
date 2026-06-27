@@ -25,6 +25,9 @@ import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoder;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -119,6 +122,7 @@ final class SundaeV3FastBackfill {
     Map<String, List<SundaeSwapV3TradeDecoder.ConsumedOrder>> consumedOrdersByTx =
         new LinkedHashMap<>();
     Map<String, List<PoolState>> previousPoolsByTx = new LinkedHashMap<>();
+    Map<String, Set<OutputRef>> previousPoolRefsByTx = new LinkedHashMap<>();
     Set<String> poolSpendingTxIds = new LinkedHashSet<>();
     Map<Long, Set<String>> poolSpendingTxsByBlock = new TreeMap<>();
 
@@ -160,6 +164,9 @@ final class SundaeV3FastBackfill {
                       previousPoolsByTx
                           .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
                           .add(pool);
+                      previousPoolRefsByTx
+                          .computeIfAbsent(txIdHex, ignored -> new LinkedHashSet<>())
+                          .add(match.ref());
                     });
             return;
           }
@@ -214,9 +221,14 @@ final class SundaeV3FastBackfill {
           continue;
         }
         processedPoolSpendingTxs++;
-        for (var input : btx.tx().inputs()) {
+        Set<OutputRef> poolRefs = previousPoolRefsByTx.getOrDefault(txIdHex, Set.of());
+        for (Transaction.Input input : spendingRedeemerInputs(btx)) {
+          OutputRef ref = OutputRef.of(input);
+          if (poolRefs.contains(ref)) {
+            continue;
+          }
           index
-              .getMatch(new OutputRef(input.txId(), input.index()))
+              .getMatch(ref)
               .ifPresent(
                   match -> {
                     if (!def.isOrderAddress(match.address())) {
@@ -418,11 +430,22 @@ final class SundaeV3FastBackfill {
     if (total <= 0) {
       return 1;
     }
-    return Math.max(1, Math.min(10_000, total / 20));
+    return Math.max(1, Math.min(5_000, total / 100));
   }
 
   private static boolean shouldLogProgress(long processed, long total, long every) {
     return processed == total || processed % every == 0;
+  }
+
+  private static List<Transaction.Input> spendingRedeemerInputs(BlockTransaction btx) {
+    List<Transaction.Input> sortedInputs = ScriptContextBuilder.sortedInputs(btx.tx().inputs());
+    List<Transaction.Input> out = new ArrayList<>();
+    for (WitnessSet.Redeemer redeemer : btx.witnessSet().redeemers()) {
+      if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND && redeemer.index() < sortedInputs.size()) {
+        out.add(sortedInputs.get(redeemer.index()));
+      }
+    }
+    return out.isEmpty() ? btx.tx().inputs() : out;
   }
 
   private static void log(String message) {
