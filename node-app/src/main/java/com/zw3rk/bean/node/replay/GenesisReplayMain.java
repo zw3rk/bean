@@ -120,6 +120,24 @@ public final class GenesisReplayMain {
       System.exit(2);
       return;
     }
+    // No EXACT vendored per-epoch table for this network ⇒ the gov-derived tracker is the
+    // cost-model fallback. It folds Conway ParameterChange actions but CANNOT reconstruct
+    // PRE-CONWAY
+    // (Alonzo/Babbage) cost-model history (those updates predate on-chain governance). So a
+    // from-genesis replay here is a TRUE oracle only from Conway on; pre-Conway safe-direction
+    // phase-2 divergences are cost-model-table artifacts, NOT bean bugs (RCA 2026-06-27: a Preview
+    // Babbage V2 SPEND over-counted CPU by ~11k against the fallback model). Warn loudly so this is
+    // not mistaken for a bug. preprod is vendored; preview/mainnet need a koios per-epoch table.
+    if (phase2 && network != null && !EpochCostModelTable.isVendored(network)) {
+      System.err.println(
+          "⚠ phase-2 on network '"
+              + network
+              + "' has no vendored exact per-epoch cost-model table — using the gov-derived"
+              + " fallback. PRE-CONWAY (Alonzo/Babbage) phase-2 divergences are NOT a valid oracle"
+              + " (cost-model history cannot be reconstructed before on-chain governance); only"
+              + " Conway-onward is trustworthy. Vendor a per-epoch table for full-history"
+              + " results.");
+    }
 
     // Install the libsodium Ed25519 verifier: ~3.4x faster per verify than BouncyCastle (the
     // replay's
