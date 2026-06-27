@@ -1037,7 +1037,6 @@ scripts/sundae-v3-backfill-load.sh \
   --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
   --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
   --cip26-dir=/srv/bean-index/cip26-registry/mappings \
-  --allow-empty-pools \
   --filter-only
 ```
 
@@ -1051,7 +1050,6 @@ scripts/sundae-v3-backfill-load.sh \
   --network=mainnet \
   --export-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-<run> \
   --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-<run> \
-  --allow-empty-pools \
   --apply-schema
 ```
 
