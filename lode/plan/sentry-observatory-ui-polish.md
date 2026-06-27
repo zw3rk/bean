@@ -205,6 +205,15 @@ schemas.
   pool-spend tx loop is advancing.
 - [ ] Do not mark Sundae public from the streamed-spentBy rerun until the filtered artifact validates,
   ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence passes.
+- [ ] The tenth sparse Box B attempt is superseded and must remain tracked: source export
+  `/home/angerman/cardano-bean-82cabc2dc`, run id `20260627T153100Z`, exposed the true pool-spend
+  fanout: `pool_candidates=556613`, `pool_rows=665`, `pool_spending_txs=480135`. It was stopped after
+  about 11 minutes in the streamed per-tx lookup loop without reaching the first progress checkpoint.
+  Rerun only from `61d73e1d0` or later, where decoded pool-spend txs are grouped by block and matching
+  scoop tx inputs are inspected from block-ordered reads.
+- [ ] Do not mark Sundae public from the block-grouped pool-spend rerun until the filtered artifact
+  validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
+  passes.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.

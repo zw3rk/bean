@@ -150,6 +150,14 @@ run was stopped after `44m04s`: it reached 640 current pool rows, then remained 
 revision at or after `fd842755e`, where `SundaeV3FastBackfill` streams `OffHeapIndex.forEachSpentBy`
 and logs `pool_scan_done`, `pool_spend_scan_progress`, and `pool_spend_scan_done`.
 
+Do not rerun the tenth sparse Box B export from `/home/angerman/cardano-bean-82cabc2dc`, run id
+`20260627T153100Z`, without block-grouping decoded pool-spend txs. That run showed
+`pool_candidates=556613`, `pool_rows=665`, `pool_spending_txs=480135`, then spent about 11 minutes in
+the streamed per-tx lookup loop without reaching the first 24k progress checkpoint. Use a source
+revision at or after `61d73e1d0`, where decoded pool-spend txs are grouped by block number and the
+order phase inspects matching scoop tx inputs from block-ordered reads instead of issuing one
+secondary-index lookup per decoded pool-spend tx.
+
 The helper runs `cntDexExport` with:
 
 ```text
