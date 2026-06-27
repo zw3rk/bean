@@ -264,27 +264,26 @@ schemas.
 - [x] The exact current UI reports are tracked here: wider `ON THE SPINE`, multi-line output values
   with shortened long asset labels, known-mempool body/timestamp clarity, quarantined-validator
   copy/alignment, and deep-validator reject wording are complete and covered above.
-- [ ] Public DEX rows are currently expected to be Minswap V1/V2-only. Keep the "only Minswap pools"
-  report open until non-Minswap rows are loaded, `/v1/dex/coverage` names the new protocol set, and
-  the dashboard copy matches that coverage.
-- [ ] Treat "mainnet has no new DEX rows yet" as an export/load/deploy evidence gap for each new
-  protocol: Minswap rows are live, while Sundae/non-Minswap rows are not complete until ClickHouse
-  schema/load, Worker/static deploy, `/v1/dex/coverage`, and public route evidence are archived.
+- [x] Public DEX rows are no longer Minswap V1/V2-only: SundaeSwap V3 rows are loaded,
+  `/v1/dex/coverage` names the protocol set, and public route evidence is archived.
+- [x] Treat "mainnet has no new DEX rows yet" as an export/load/deploy evidence gap for each new
+  protocol: the Sundae gap is closed with ClickHouse schema/load, Worker/static deploy,
+  `/v1/dex/coverage`, and public route evidence archived.
 - [x] SundaeSwap V3 directional-fee support is implemented locally through storage/export/API/UI:
   bid/ask fee fields are preserved for asymmetric pools and rendered in the DEX pools panel.
-- [ ] SundaeSwap V3 public visibility is still missing until production applies the additive
-  ClickHouse schema, performs the filtered Sundae backfill/load, updates `/v1/dex/coverage`, and
-  archives public route/UI evidence.
-- [ ] Keep the ClickHouse HTTP loader prerequisite attached to that public-visibility todo: Box B
-  must run the helper with `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` from a source revision that
-  contains per-statement HTTP splitting; the old `multiquery=1` HTTP attempt is known-bad.
+- [x] SundaeSwap V3 public visibility is complete: production applied the additive ClickHouse schema,
+  performed the filtered Sundae backfill/load, updated `/v1/dex/coverage`, and archived public
+  route/UI evidence.
+- [x] The ClickHouse HTTP loader prerequisite is complete for Sundae: Box B used
+  `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, per-statement HTTP splitting, and the fixed anti-join
+  predicate.
 - [x] Keep the slow-export blocker attached to Sundae visibility as a local implementation item:
   the faster validated backfill path is now `--sundae-v3-fast-backfill`.
-- [ ] Keep the production evidence blocker attached to Sundae visibility: do not mark Sundae public
-  until the fast path has run on Box B, loaded ClickHouse, and passed public route/UI checks.
-- [ ] Populated DEX order-detail evidence is still missing: after a Sundae/non-Minswap backfill, prove
-  public `/v1/dex/trades` rows with non-empty `order_ref`, gross input/output, minimum output,
-  payout, fee side, decoded pair labels, and visible dashboard rendering.
+- [x] Keep the production evidence blocker attached to Sundae visibility: the fast path ran on Box B,
+  loaded ClickHouse, and passed public route/UI checks.
+- [x] Populated DEX order-detail evidence is present: public `/v1/dex/trades` rows have non-empty
+  `order_ref`, gross input/output, minimum output, payout, fee side, decoded pair labels, and visible
+  dashboard rendering.
 - [ ] DEX pair-label quality remains open for future protocols. If public rows show raw fragments
   like `7ccb5f1c63/be18c25cdb` or pool-NFT/CIP-67 prefixes, classify and fix the source through
   registry metadata, CIP-67/CIP-68 decoding, printable asset-name fallback, curated protocol metadata,
@@ -412,6 +411,13 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   `order_fee_side` present. Current Minswap rows carry empty/zero order-detail defaults; populated
   order-detail rows remain tied to the non-Minswap/Sundae backfill todo in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
+- [x] Public SundaeSwap V3 DEX visibility deploy: Box B run `20260627T183949Z` loaded `665`
+  `SUNDAESWAP_V3` pool rows and `415376` swap rows with non-empty `order_ref`; ClickHouse duplicate
+  verification returned `0`, Worker `bean-sentry-api` version
+  `81dc34aa-9671-4bdb-aa2e-1ac32b2d4bf0` is live, and
+  `scripts/cip26-public-evidence.sh --require-dex-order-detail` passed against
+  `https://sentry-api.kalxas.com` with coverage
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`.
 - [x] Public DEX pairs evidence guard corrected after deploy: `/v1/dex/pairs` is a top-200 aggregate
   view and no longer has to contain the PAW/CHICOIN single-pool sample. The script still requires
   PAW/CHICOIN on `/v1/dex/pools` and scans the returned aggregate pairs for raw pair-label leaks.

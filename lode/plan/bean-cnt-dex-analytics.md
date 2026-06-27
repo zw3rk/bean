@@ -42,8 +42,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rendering, and `pending_order` stream rendering.
 - [x] Known-mempool body/timestamp UI questions are tracked: public rows now expose `last_seen`,
   relative-age rendering, and body-availability state. Deterministic body capture remains open below.
-- [ ] Non-Minswap DEX rows remain missing until each protocol decoder is researched, golden-tested,
-  registered, exported, loaded into ClickHouse, and shown in `/v1/dex/coverage`.
+- [ ] Additional non-Minswap DEX rows remain missing until each future protocol decoder is researched,
+  golden-tested, registered, exported, loaded into ClickHouse, and shown in `/v1/dex/coverage`.
 - [ ] Mainnet inbound mempool capture is not yet deterministic; keep the controlled-node feed and
   dated evidence package todos open until captured bodies, decoded orders, and reconciliation proof
   are present.
@@ -54,13 +54,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ### Current user-facing missing-item ledger (2026-06-27)
 
-- [ ] Latest DEX/CNT/CIP-26 user reports are tracked as active todos, not closed by explanation:
-  public mainnet DEX breadth is still Minswap V1/V2-only until non-Minswap rows are loaded and
-  `/v1/dex/coverage` names them; raw pair fragments such as `7ccb5f1c63/be18c25cdb` remain a
-  decode-quality gate after every DEX load; the reported top-CNT `HOSKY` row must keep proving
+- [x] Latest DEX/CNT/CIP-26 user reports are tracked as active todos, not closed by explanation:
+  public mainnet DEX breadth now includes SundaeSwap V3 as the first non-Minswap load and
+  `/v1/dex/coverage` names it; raw pair fragments such as `7ccb5f1c63/be18c25cdb` remain a
+  decode-quality gate after every DEX load; the reported top-CNT `HOSKY` row keeps proving
   CIP-26 enrichment instead of falling back to `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9`; and
   the public DEX route base remains `https://sentry-api.kalxas.com/v1/dex/*`.
-- [ ] Do not mark the current Sundae/non-Minswap work deployed until the Box B filtered backfill
+- [x] Do not mark the current Sundae/non-Minswap work deployed until the Box B filtered backfill
   finishes, ClickHouse staging/promotion succeeds, `/v1/dex/coverage` and `/v1/dex/trades` show
   public non-Minswap rows, and `scripts/cip26-public-evidence.sh --require-dex-order-detail` passes
   against `https://sentry-api.kalxas.com`.
@@ -68,25 +68,23 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   [sentry-observatory-ui-polish.md](sentry-observatory-ui-polish.md): wider `ON THE SPINE`, multi-line
   output values, known-mempool relative age/body availability, quarantined-validator copy/alignment,
   and clearer deep-validator copy.
-- [ ] Public DEX coverage is still Minswap V1/V2-only. Keep the user report "we only see Minswap"
-  open until at least one non-Minswap decoder is registered, exported, loaded, and visible in
-  `/v1/dex/coverage` with public route evidence.
+- [x] Public DEX coverage is no longer Minswap V1/V2-only: SundaeSwap V3 is registered, exported,
+  loaded, and visible in `/v1/dex/coverage` with public route evidence.
 - [ ] Mainnet "no DEX rows yet / waiting for CNT/DEX ClickHouse export/load" remains a recurring
   production-health gate: base Minswap rows are currently loaded, but every new protocol needs its own
   export, ClickHouse load, Worker/static deploy, and public route evidence before it is declared live.
 - [x] SundaeSwap V3 directional-fee representation is implemented locally: `PoolState`,
   projection bundles, `DexApi`, `DexCntEnricher`, ClickHouse schema/load paths, Worker `/v1/dex/pools`,
   dashboard fee rendering, and differential scripts now carry explicit bid/ask fee fields.
-- [ ] SundaeSwap V3 is still not public coverage until the additive ClickHouse schema is applied in
+- [x] SundaeSwap V3 is public coverage after the additive ClickHouse schema was applied in
   production, the filtered Sundae backfill/load runs, `/v1/dex/coverage` names Sundae, and public
   route evidence proves decoded pools plus populated `order_ref` trade rows.
-- [ ] Box B can reach ClickHouse over HTTP but not native client/TCP for the Sundae backfill path.
-  Before running the production load, export a source revision that contains the per-statement
-  `CLICKHOUSE_HTTP_URL` loader, run the helper with `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, and
-  do not use unsupported `multiquery=1`/multi-statement HTTP requests.
-- [ ] Public exact DEX order-detail rows remain missing until the Sundae/non-Minswap backfill writes
+- [x] Box B can reach ClickHouse over HTTP but not native client/TCP for the Sundae backfill path.
+  The production load used `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`; the helper now uses
+  per-statement HTTP requests and a ClickHouse-safe anti-join predicate.
+- [x] Public exact DEX order-detail rows are present after the Sundae backfill wrote
   non-empty `order_ref` rows and `scripts/cip26-public-evidence.sh --require-dex-order-detail`
-  passes against `https://sentry-api.kalxas.com`.
+  passed against `https://sentry-api.kalxas.com`.
 - [ ] Non-Minswap DEX pair labels remain a recurring decode-quality gate. After every new protocol
   backfill, audit `/v1/dex/pools` and `/v1/dex/pairs` for raw fragments like
   `7ccb5f1c63/be18c25cdb`, pool-NFT/CIP-67 prefixes, or missing ticker/name labels, then fix via
@@ -124,19 +122,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `order_ref`/gross/minimum/payout columns before Box A ClickHouse has those columns, do not promote
   the Worker; run the schema migration or reload path first, then rerun route tests and public
   evidence.
-- [ ] Public DEX coverage is intentionally Minswap V1/V2-only today. For each non-Minswap protocol,
+- [x] Public DEX coverage is no longer intentionally Minswap V1/V2-only: SundaeSwap V3 is live. For
+  each remaining non-Minswap protocol,
   finish research, golden vectors, decoder implementation, ClickHouse backfill/load, public
-  `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures. Sundae V3
-  is now locally registered, but it does not count as public coverage until the production backfill
-  evidence below is complete.
-- [ ] Keep the "why do we only see Minswap?" user-facing gap open until non-Minswap protocols are
-  visible in production data and `/v1/dex/coverage` names the exact included protocol set. The
-  Sundae transaction-context decoder does not count as public coverage until its schema/API, export,
-  ClickHouse load, route tests, and observatory copy are complete.
-- [ ] SundaeSwap V3 remains the first non-Minswap decoder target: the bounded transaction-context
+  `/v1/dex/coverage` update, observatory copy update, and route-level regression fixtures.
+- [x] The "why do we only see Minswap?" user-facing gap is closed for SundaeSwap V3: non-Minswap
+  rows are visible in production data and `/v1/dex/coverage` names the exact included protocol set.
+- [x] SundaeSwap V3 completed as the first non-Minswap decoder target: the bounded transaction-context
   decoder seam plus additive order-detail schema/API are implemented and the mainnet registry now
-  identifies Sundae pools/orders, but public coverage still needs production export, ClickHouse
-  backfill/load, deploy evidence, final UI presentation, and `/v1/dex/coverage` updates.
+  identifies Sundae pools/orders; production export, ClickHouse backfill/load, deploy evidence, final
+  UI presentation, and `/v1/dex/coverage` updates are complete.
 - [x] Before public SundaeSwap V3 registration, make the registered DEX context-only rather than
   reserve-delta fallback-capable: `DexTradeTracker` and `DexCntEnricher` must emit exactly one
   order-context trade when the context decoder is present, and emit no trade when it is absent.
@@ -910,6 +905,29 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c bash scripts/test/cip26-public-evidence-test.sh`, and
   `nix develop -c bash scripts/cip26-public-evidence.sh --network=mainnet
   --api-base=https://sentry-api.kalxas.com`.
+- [x] 2026-06-28 SundaeSwap V3 public backfill/load:
+  Box B source export `/home/angerman/cardano-bean-f2a61af27`, run id `20260627T183949Z`, completed
+  the sparse fast path in `1h24m12s`: `pool_candidates=482328`, `pool_rows=665`,
+  `pool_spending_txs=480135`, `order_candidates=560940`, `swap_order_rows=531787`,
+  `candidate_txs=453855`, `candidate_blocks=377625`, `decoded_blocks=377625`, and
+  `swap_rows=415376`. Filtered artifact
+  `/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-20260627T183949Z` validated
+  `filtered_pool_rows=665`, `filtered_swap_rows=415376`, zero non-Sundae rows, and zero empty
+  `order_ref` rows. The guarded helper staged rows into
+  `sentry.dex_pool_state_sundae_v3_20260627T183949Z` and
+  `sentry.dex_swap_sundae_v3_20260627T183949Z`; the ClickHouse anti-join needed the `8258fa3d8`
+  fix because default `LEFT JOIN` unmatched strings are empty, not NULL. Canonical ClickHouse now has
+  `SUNDAESWAP_V3` `pools=665`, `swaps=415376`, `empty_order_ref=0`, `duplicate_groups=0`, and
+  Minswap counts remained present (`MINSWAP_V1=3289130`, `MINSWAP_V2=1663166`). Worker/static deploy
+  published `bean-sentry-api` version `81dc34aa-9671-4bdb-aa2e-1ac32b2d4bf0`; public evidence passed
+  with `implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, order-detail rows present, HOSKY
+  CIP-26 metadata present, PAW/CHICOIN decoded, and no raw-label leaks. Verification:
+  `nix develop -c gradle :storage:test :bean-index:test`,
+  `scripts/test/sundae-v3-backfill-load-test.sh`, `shellcheck` on the helper/evidence scripts,
+  `nix develop -c make sentry-api-cf-test`, `nix develop -c make sentry-api-cf-deploy`,
+  `nix develop -c make sentry-api-cf-smoke`, and
+  `nix develop -c bash scripts/cip26-public-evidence.sh --network=mainnet
+  --api-base=https://sentry-api.kalxas.com --require-dex-order-detail`.
 - [x] 2026-06-27 public DEX pairs evidence guard correction:
   the public `/v1/dex/pairs` route is a top-200 aggregate view ordered by pool count and reserves, so
   the historical single-pool PAW/CHICOIN sample is not guaranteed to be present there. The evidence
