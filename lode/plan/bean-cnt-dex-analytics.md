@@ -643,7 +643,8 @@ evidence tasks remain below; this section is the quick audit surface.
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
   tests: real `Deposit`/`Withdrawal` order datums are present; remaining gaps are non-swap pool
   spends, `Donation`/`Record`/`Strategy` order datums, broader stake-address variants, selected
-  asymmetric fee-side evidence, and oracle comparison metadata.
+  asymmetric trade fee-side evidence, and oracle comparison metadata. A real asymmetric pool-state
+  fixture is now present.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -1316,6 +1317,14 @@ evidence tasks remain below; this section is the quick audit surface.
   and an ADA/VYFI seed vector. It keeps VyFinance registration blocked because no public source/build
   artifact, deployed hash appendix, signed hash list, or static script manifest ties deployed scripts
   to the audited commit.
+- [x] 2026-06-28 SundaeSwap V3 asymmetric pool-state fixture:
+  `bean-index/src/test/resources/dex/sundae-v3/pools/ada-robertkennedy-asymmetric.properties` pins a
+  live Koios ADA/RobertKennedy pool with bid fee `100`, ask fee `30`, pool NFT, token reserve,
+  protocol fees, datum hash, inline datum, block number, and slot. `SundaeSwapV3PoolDecoderTest` now
+  proves real directional pool fees are preserved in `PoolState` while legacy `feeNumerator` keeps
+  the bid side. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest`.
 - [x] 2026-06-27 Splash/Spectrum version-family split:
   `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
   and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder

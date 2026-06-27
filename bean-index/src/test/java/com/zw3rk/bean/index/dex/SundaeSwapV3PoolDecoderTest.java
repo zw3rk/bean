@@ -43,6 +43,8 @@ final class SundaeSwapV3PoolDecoderTest {
       loadLivePoolFixture("/dex/sundae-v3/pools/ada-chairman-meow.properties");
   private static final LivePoolFixture ADA_NIKEGIRL =
       loadLivePoolFixture("/dex/sundae-v3/pools/ada-nikegirl.properties");
+  private static final LivePoolFixture ADA_ROBERT_KENNEDY_ASYMMETRIC =
+      loadLivePoolFixture("/dex/sundae-v3/pools/ada-robertkennedy-asymmetric.properties");
   private static final LivePoolFixture NIGHT_USDM_BEFORE =
       loadLivePoolFixture("/dex/sundae-v3/pools/night-usdm-before-ecbc.properties");
   private static final LivePoolFixture NIGHT_USDM_AFTER =
@@ -92,6 +94,20 @@ final class SundaeSwapV3PoolDecoderTest {
     assertEquals(ADA_NIKEGIRL.assetB().orElseThrow(), p.assetB().orElseThrow());
     assertEquals(ADA_NIKEGIRL.expectedReserveB(), p.reserveB());
     assertEquals(30, p.feeNumerator());
+  }
+
+  @Test
+  void liveAdaRobertKennedyPoolPreservesDirectionalFeesFromDurableFixture() {
+    PoolState p = decode(ADA_ROBERT_KENNEDY_ASYMMETRIC);
+
+    assertTrue(p.isAdaA(), "datum asset order puts ADA first");
+    assertEquals(ADA_ROBERT_KENNEDY_ASYMMETRIC.expectedReserveA(), p.reserveA());
+    assertEquals(ADA_ROBERT_KENNEDY_ASYMMETRIC.assetB().orElseThrow(), p.assetB().orElseThrow());
+    assertEquals(ADA_ROBERT_KENNEDY_ASYMMETRIC.expectedReserveB(), p.reserveB());
+    assertEquals(100, p.feeNumerator(), "legacy fee field keeps bid side");
+    assertEquals(100, p.bidFeeNumerator());
+    assertEquals(30, p.askFeeNumerator());
+    assertTrue(p.hasDirectionalFees());
   }
 
   @Test
@@ -421,9 +437,12 @@ final class SundaeSwapV3PoolDecoderTest {
     assertEquals(fixture.expectedReserveA(), p.reserveA());
     assertEquals(fixture.assetB(), p.assetB());
     assertEquals(fixture.expectedReserveB(), p.reserveB());
-    assertEquals(fixture.bidFee(), fixture.askFee(), "fixture stays in the symmetric-fee gate");
     assertEquals(fixture.bidFee(), p.feeNumerator());
     assertEquals(10_000, p.feeDenominator());
+    assertEquals(fixture.bidFee(), p.bidFeeNumerator());
+    assertEquals(10_000, p.bidFeeDenominator());
+    assertEquals(fixture.askFee(), p.askFeeNumerator());
+    assertEquals(10_000, p.askFeeDenominator());
     return p;
   }
 
