@@ -205,7 +205,33 @@ final class SnapshotNodeQueryStateStakingTest {
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
     assertEquals(1, r.readMapHeader());
     readCredential(r);
-    assertEquals(KEY_DEPOSIT, r.readUInt(), "deposit is the keyDeposit pparam");
+    assertEquals(
+        KEY_DEPOSIT,
+        r.readUInt(),
+        "no explicit deposit recorded (tag-0-style reg) ⇒ keyDeposit fallback");
+  }
+
+  @Test
+  void depositsRetainedActualDepositOverridesKeyDeposit() {
+    // A cred registered via a Conway reg cert that paid a deposit DIFFERENT from the current
+    // keyDeposit (e.g. registered before a governance keyDeposit change). The query must serve the
+    // ACTUAL deposit it paid — byte-exact lookupDepositDState — NOT the current keyDeposit pparam.
+    long paidDeposit = 400_000L; // != KEY_DEPOSIT (2_000_000)
+    LedgerState ls = new LedgerState();
+    Credential cred = Credential.keyHash(h28(0xaa));
+    ls.applyStakeCerts(
+        new StakeDelegationCerts.TxStakeCerts(
+            List.of(),
+            List.of(cred), // registered
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(cred, paidDeposit))); // the explicit deposit the reg cert carried
+    byte[] cbor = queryState(ls).stakeDelegDepositsCbor(credSet(cred));
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(1, r.readMapHeader());
+    readCredential(r);
+    assertEquals(paidDeposit, r.readUInt(), "the actual paid deposit, not the keyDeposit pparam");
   }
 
   @Test

@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -214,6 +215,54 @@ final class StakeDelegationCertsTest {
     PoolDelegation pd = new PoolDelegation(Credential.keyHash(filled(28, 0x11)), poolId);
     pd.poolId()[0] = 0x00; // mutating the returned array must not affect the record
     assertArrayEquals(filled(28, 0xAA), pd.poolId());
+  }
+
+  @Test
+  void capturesExplicitRegistrationDepositsPerConwayCertTag() {
+    // The N2C GetStakeDelegDeposits reply serves the ACTUAL deposit each cred paid — so the decoder
+    // must capture the explicit coin from every Conway reg cert: reg_cert (7) field 2,
+    // stake_reg_deleg_cert (11) field 3, vote_reg_deleg_cert (12) field 3, stake_vote_reg_deleg_cert
+    // (13) field 4. The deprecated stake_registration (0) carries none → omitted.
+    byte[] c7 = filled(28, 0x07);
+    byte[] c11 = filled(28, 0x11);
+    byte[] c12 = filled(28, 0x12);
+    byte[] c13 = filled(28, 0x13);
+    byte[] c0 = filled(28, 0x00);
+    byte[] pool = filled(28, 0xAA);
+
+    CborWriter w = new CborWriter().writeArrayHeader(5);
+    // (7, [0, c7], 100)
+    w.writeArrayHeader(3).writeUInt(7);
+    cred(w, 0, c7);
+    w.writeUInt(100L);
+    // (11, [0, c11], pool, 110)
+    w.writeArrayHeader(4).writeUInt(11);
+    cred(w, 0, c11);
+    w.writeBytes(pool).writeUInt(110L);
+    // (12, [0, c12], [2] drep-abstain, 120)
+    w.writeArrayHeader(4).writeUInt(12);
+    cred(w, 0, c12);
+    w.writeArrayHeader(1).writeUInt(2); // drep = always-abstain
+    w.writeUInt(120L);
+    // (13, [0, c13], pool, [3] drep-no-confidence, 130)
+    w.writeArrayHeader(5).writeUInt(13);
+    cred(w, 0, c13);
+    w.writeBytes(pool);
+    w.writeArrayHeader(1).writeUInt(3); // drep = always-no-confidence
+    w.writeUInt(130L);
+    // (0, [0, c0]) — deprecated, no deposit
+    w.writeArrayHeader(2).writeUInt(0);
+    cred(w, 0, c0);
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    assertEquals(100L, c.registrationDeposits().get(Credential.keyHash(c7)), "reg_cert (7)");
+    assertEquals(110L, c.registrationDeposits().get(Credential.keyHash(c11)), "reg_deleg (11)");
+    assertEquals(120L, c.registrationDeposits().get(Credential.keyHash(c12)), "vote_reg_deleg (12)");
+    assertEquals(130L, c.registrationDeposits().get(Credential.keyHash(c13)), "stake_vote (13)");
+    assertNull(
+        c.registrationDeposits().get(Credential.keyHash(c0)), "deprecated tag-0 carries no deposit");
+    // All five credentials are still registered (the deposit capture must not break registration).
+    assertEquals(5, c.stakeRegistrations().size());
   }
 
   @Test

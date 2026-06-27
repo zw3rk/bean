@@ -122,6 +122,65 @@ final class LedgerStateTest {
   }
 
   @Test
+  void retainsExplicitRegistrationDepositAndRemovesOnDeregistration() {
+    // A Conway reg cert paid an explicit deposit; LedgerState retains it (the byte-exact source for
+    // GetStakeDelegDeposits). De-registration refunds it → the recorded deposit is dropped.
+    Credential staker = key(0x11);
+    long paid = 400_000L;
+    LedgerState s = new LedgerState();
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(staker),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(staker, paid)));
+    assertEquals(Optional.of(paid), s.stakeDepositOf(staker), "explicit deposit retained");
+
+    s.applyStakeCerts(
+        new TxStakeCerts(List.of(), List.of(), List.of(staker), List.of(), List.of()));
+    assertEquals(Optional.empty(), s.stakeDepositOf(staker), "deposit dropped on de-registration");
+  }
+
+  @Test
+  void tag0RegistrationRecordsNoExplicitDeposit() {
+    // The deprecated stake_registration (tag 0) carries no deposit field; LedgerState records none,
+    // so the query falls back to the keyDeposit pparam.
+    Credential staker = key(0x22);
+    LedgerState s = new LedgerState();
+    s.applyStakeCerts(
+        new TxStakeCerts(List.of(), List.of(staker), List.of(), List.of(), List.of()));
+    assertTrue(s.isRegistered(staker));
+    assertEquals(Optional.empty(), s.stakeDepositOf(staker), "no explicit deposit for tag-0 reg");
+  }
+
+  @Test
+  void rollbackRestoresAndClearsStakeDeposit() {
+    // A reorg must restore the deposit map exactly: a deposit recorded in a rolled-back block is
+    // cleared; a deposit removed (de-reg) in a rolled-back block is restored.
+    Credential staker = key(0x33);
+    long paid = 500_000L;
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+
+    s.beginBlock(pt(100));
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(staker),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(staker, paid)));
+    s.commitBlock();
+    assertEquals(Optional.of(paid), s.stakeDepositOf(staker));
+
+    s.rollbackTo(pt(0)); // undo the registration block
+    assertEquals(Optional.empty(), s.stakeDepositOf(staker), "rollback clears the recorded deposit");
+  }
+
+  @Test
   void redelegationOverwritesPreviousPool() {
     Credential staker = key(0x11);
     byte[] poolA = filled(28, 0xAA);

@@ -117,18 +117,46 @@ public final class StakeDelegationCerts {
 
   /**
    * The stake/pool-relevant certificate content of one transaction body, in certificate order: the
-   * pool delegations it casts, the stake credentials it registers/deregisters, and the pool
-   * registrations/retirements it performs.
+   * pool delegations it casts, the stake credentials it registers/deregisters, the pool
+   * registrations/retirements it performs, and the <b>explicit registration deposit</b> each
+   * Conway-style reg cert paid.
+   *
+   * <p>{@code registrationDeposits} maps a registered credential to the {@code coin} its
+   * registration certificate carried — Conway's {@code reg_cert} (7), {@code stake_reg_deleg_cert}
+   * (11), {@code vote_reg_deleg_cert} (12) and {@code stake_vote_reg_deleg_cert} (13) all carry an
+   * explicit deposit. The deprecated {@code stake_registration} (0) carries none and is omitted from
+   * the map (the fold then falls back to the {@code keyDeposit} pparam in force at registration). The
+   * N2C {@code GetStakeDelegDeposits} (22) reply serves the <em>actually-paid</em> deposit per
+   * credential, which can differ from the current {@code keyDeposit} after a governance change — so
+   * this is the byte-exact source rather than the live pparam.
    */
   public record TxStakeCerts(
       List<PoolDelegation> poolDelegations,
       List<Credential> stakeRegistrations,
       List<Credential> stakeDeregistrations,
       List<PoolRegistration> poolRegistrations,
-      List<PoolRetirement> poolRetirements) {
+      List<PoolRetirement> poolRetirements,
+      java.util.Map<Credential, Long> registrationDeposits) {
 
     public static final TxStakeCerts EMPTY =
-        new TxStakeCerts(List.of(), List.of(), List.of(), List.of(), List.of());
+        new TxStakeCerts(
+            List.of(), List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
+
+    /** Without explicit deposits (back-compat for callers that do not track the deposit). */
+    public TxStakeCerts(
+        List<PoolDelegation> poolDelegations,
+        List<Credential> stakeRegistrations,
+        List<Credential> stakeDeregistrations,
+        List<PoolRegistration> poolRegistrations,
+        List<PoolRetirement> poolRetirements) {
+      this(
+          poolDelegations,
+          stakeRegistrations,
+          stakeDeregistrations,
+          poolRegistrations,
+          poolRetirements,
+          java.util.Map.of());
+    }
 
     public boolean isEmpty() {
       return poolDelegations.isEmpty()
@@ -172,6 +200,9 @@ public final class StakeDelegationCerts {
     List<Credential> deregistrations = new ArrayList<>();
     List<PoolRegistration> poolRegistrations = new ArrayList<>();
     List<PoolRetirement> poolRetirements = new ArrayList<>();
+    // Explicit per-credential registration deposits (Conway reg_cert/reg_deleg_cert coin). Pre-Conway
+    // tag-0 registrations carry none and are absent — the fold falls back to keyDeposit-at-the-time.
+    java.util.Map<Credential, Long> registrationDeposits = new java.util.LinkedHashMap<>();
     forEachItem(
         r,
         () -> {
@@ -179,9 +210,15 @@ public final class StakeDelegationCerts {
           int tag = (int) r.readUInt();
           int read = 1; // the discriminant
           switch (tag) {
-            case 0, 7 -> { // (0|7, stake_credential[, coin]) — register
+            case 0 -> { // (0, stake_credential) — deprecated register, no deposit field
               registrations.add(decodeCredential(r));
               read += 1;
+            }
+            case 7 -> { // (7, stake_credential, coin) — register with explicit deposit
+              Credential c = decodeCredential(r);
+              registrations.add(c);
+              registrationDeposits.put(c, r.readUInt()); // coin = the paid deposit
+              read += 2;
             }
             case 1, 8 -> { // (1|8, stake_credential[, coin]) — deregister
               deregistrations.add(decodeCredential(r));
@@ -199,16 +236,29 @@ public final class StakeDelegationCerts {
               poolDelegations.add(new PoolDelegation(staker, pool));
               read += 2; // drep consumed by the trailing skip
             }
-            case 11, 13 -> { // (11|13, stake_credential, pool_keyhash, ...) — register + delegate
+            case 11 -> { // (11, stake_credential, pool_keyhash, coin) — register + delegate
               Credential staker = decodeCredential(r);
               byte[] pool = bytes(r.readByteString());
               registrations.add(staker);
               poolDelegations.add(new PoolDelegation(staker, pool));
-              read += 2; // drep/coin consumed by the trailing skip
+              registrationDeposits.put(staker, r.readUInt()); // coin = field 3
+              read += 3;
+            }
+            case 13 -> { // (13, stake_credential, pool_keyhash, drep, coin) — register + delegate
+              Credential staker = decodeCredential(r);
+              byte[] pool = bytes(r.readByteString());
+              registrations.add(staker);
+              poolDelegations.add(new PoolDelegation(staker, pool));
+              r.skipValue(); // drep (field 3)
+              registrationDeposits.put(staker, r.readUInt()); // coin = field 4
+              read += 4;
             }
             case 12 -> { // (12, stake_credential, drep, coin) — register (no pool)
-              registrations.add(decodeCredential(r));
-              read += 1; // drep + coin consumed by the trailing skip
+              Credential c = decodeCredential(r);
+              registrations.add(c);
+              r.skipValue(); // drep (field 2)
+              registrationDeposits.put(c, r.readUInt()); // coin = field 3
+              read += 3;
             }
             case 3 -> { // (3, operator, vrf, pledge, cost, margin, reward_account, owners, …)
               byte[] poolId = bytes(r.readByteString()); // operator (= pool id)
@@ -253,7 +303,12 @@ public final class StakeDelegationCerts {
           }
         });
     return new TxStakeCerts(
-        poolDelegations, registrations, deregistrations, poolRegistrations, poolRetirements);
+        poolDelegations,
+        registrations,
+        deregistrations,
+        poolRegistrations,
+        poolRetirements,
+        registrationDeposits);
   }
 
   /** {@code credential = [0, addr_keyhash // 1, script_hash]} (0 = key, 1 = script). */

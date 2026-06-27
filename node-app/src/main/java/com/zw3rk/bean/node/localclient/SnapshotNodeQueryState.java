@@ -201,16 +201,18 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       return null; // unsynced → {}
     }
     Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
-    // The deposit a registered cred would have refunded on de-registration. bean does not retain
-    // the
-    // historical per-cred deposit, so it answers the current keyDeposit pparam for every registered
-    // queried cred (exact whenever the deposit has not changed since registration — the common
-    // case); an unregistered cred is omitted, matching lookupDepositDState returning Nothing.
+    // The deposit a registered cred would have refunded on de-registration — what cardano-ledger's
+    // lookupDepositDState returns. For a cred bean registered via a Conway reg cert, that is the
+    // ACTUAL deposit it paid (retained at registration, byte-exact even after a governance change to
+    // keyDeposit). For a cred registered pre-Conway (tag 0, no deposit field) or seeded from the
+    // bootstrap snapshot (cert predates the followed blocks), bean has no recorded deposit, so it
+    // falls back to the current keyDeposit pparam (exact while unchanged since registration). An
+    // unregistered cred is omitted, matching lookupDepositDState returning Nothing.
     long keyDeposit = keyDeposit();
     Map<Credential, Long> deposits = new LinkedHashMap<>();
     for (Credential c : queried) {
       if (ls.isRegistered(c)) {
-        deposits.put(c, keyDeposit);
+        deposits.put(c, ls.stakeDepositOf(c).orElse(keyDeposit));
       }
     }
     return StakingQueryCodec.encodeDeposits(deposits);

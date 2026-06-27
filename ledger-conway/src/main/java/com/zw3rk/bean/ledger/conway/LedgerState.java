@@ -82,6 +82,19 @@ public final class LedgerState {
   /** the set of currently-registered staking credentials. */
   private final Set<Credential> registeredStake = new HashSet<>();
 
+  /**
+   * Each registered stake credential → the <b>actual deposit it paid</b> at registration (the
+   * explicit {@code coin} carried by its Conway {@code reg_cert}/{@code reg_deleg_cert}). This is the
+   * byte-exact source for the N2C {@code GetStakeDelegDeposits} (22) reply: cardano-ledger's {@code
+   * lookupDepositDState} returns the deposit recorded at registration, which can differ from the
+   * current {@code keyDeposit} pparam after a governance change. A credential absent here (a
+   * deprecated tag-0 registration, or one seeded from the bootstrap snapshot whose cert bean never
+   * folded) falls back, at query time, to the current {@code keyDeposit} (exact while unchanged since
+   * registration — the common case). De-registration removes the entry; the per-block undo restores
+   * it on a reorg.
+   */
+  private final Map<Credential, Long> stakeDeposits = new HashMap<>();
+
   /** registered pools: pool id (hex) → VRF key hash. */
   private final Map<String, byte[]> registeredPools = new HashMap<>();
 
@@ -190,6 +203,12 @@ public final class LedgerState {
   public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs) {
     for (Credential c : certs.stakeRegistrations()) {
       addRegistered(c);
+      // Record the actual deposit this registration paid (Conway reg certs carry it explicitly);
+      // a tag-0 registration carries none, so it is absent and the query falls back to keyDeposit.
+      Long deposit = certs.registrationDeposits().get(c);
+      if (deposit != null) {
+        putStakeDeposit(c, deposit);
+      }
     }
     for (StakeDelegationCerts.PoolDelegation d : certs.poolDelegations()) {
       putDelegation(d.staker(), d.poolId());
@@ -206,6 +225,7 @@ public final class LedgerState {
     for (Credential c : certs.stakeDeregistrations()) {
       removeRegistered(c);
       removeDelegation(c); // a deregistered credential no longer delegates
+      removeStakeDeposit(c); // the deposit was refunded — no longer owed to this credential
     }
   }
 
@@ -253,6 +273,28 @@ public final class LedgerState {
     }
     recordUndo(() -> registeredStake.add(c));
     registeredStake.remove(c);
+  }
+
+  /** Record {@code c}'s actual registration deposit (recording the prior value for undo). */
+  private void putStakeDeposit(Credential c, long deposit) {
+    Long prior = stakeDeposits.get(c);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            stakeDeposits.remove(c);
+          } else {
+            stakeDeposits.put(c, prior);
+          }
+        });
+    stakeDeposits.put(c, deposit);
+  }
+
+  /** Drop {@code c}'s recorded deposit (on de-registration; recording the prior value for undo). */
+  private void removeStakeDeposit(Credential c) {
+    Long prior = stakeDeposits.remove(c);
+    if (prior != null) {
+      recordUndo(() -> stakeDeposits.put(c, prior));
+    }
   }
 
   private void putPool(String hex, byte[] vrf) {
@@ -592,6 +634,18 @@ public final class LedgerState {
   /** Whether {@code staker} is currently a registered staking credential. */
   public boolean isRegistered(Credential staker) {
     return registeredStake.contains(staker);
+  }
+
+  /**
+   * The <b>actual deposit</b> {@code staker} paid at registration (the explicit {@code coin} of its
+   * Conway {@code reg_cert}/{@code reg_deleg_cert}), if bean folded that cert. Empty for a credential
+   * registered via the deprecated tag-0 cert (no deposit field), or one seeded from the bootstrap
+   * snapshot (whose registration predates the followed blocks) — the N2C {@code GetStakeDelegDeposits}
+   * reply then falls back to the current {@code keyDeposit} pparam. Feeds the byte-exact deposit per
+   * credential cardano-ledger's {@code lookupDepositDState} returns.
+   */
+  public Optional<Long> stakeDepositOf(Credential staker) {
+    return Optional.ofNullable(stakeDeposits.get(staker));
   }
 
   /** The number of currently-registered pools. */
