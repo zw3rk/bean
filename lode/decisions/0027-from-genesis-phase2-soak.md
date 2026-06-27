@@ -106,6 +106,33 @@ Alonzo), which surfaces and forces the byte-exact V1/V2 cost model.
 > derivable parts; the residue proven real). The `update`-PPU `cost_models` fold is the
 > correct mechanism regardless — it engages on any network whose pre-Conway updates do
 > carry key 18.
+>
+> **G7 — authoritative cost-model sources, koios dropped where covered (task #128,
+> 2026-06-27).** The owner prefers authoritative upstream (IOG config / ledger source)
+> over the third-party koios API. We mapped every per-epoch cost-model vector to its
+> authoritative source and made `AuthoritativeCostModels` assemble those, slimming the
+> koios `EpochCostModelTable` to *references* (`alonzo-genesis`/`conway-genesis`/
+> `v3-growth-297`/`vanRossem-V1/-V2/-V3`) resolved at load:
+> - **Alonzo V1 (166)** ← cardano-playground `alonzo-genesis.json` (commit `e18bf63`);
+>   **Conway V3-251** ← cardano-playground `conway-genesis.json`.
+> - **vanRossem V1/V2 (332)** ← plutus `builtinCostModelD.json` flatten; **vanRossem V3
+>   (350)** ← `builtinCostModelE.json` flatten (`CostModelFromFlat.flatten`, mirroring
+>   upstream `defaultCostModelParamsForVariant`); **V3-297** = conway-genesis-251 ++
+>   variant-E[251:296].
+> - All six verified **byte-identical to the koios ground truth** at every change point
+>   (`AuthoritativeCostModelsTest`); the live slimmed table reproduces the frozen koios
+>   oracle byte-exact (`SlimmedCostModelTableEqualsKoiosOracleTest`).
+> - **Irreducible koios residue (kept inline):** exactly **7 distinct** genuinely
+>   historical pre-vanRossem V1/V2 vectors — Babbage-pv7 V1/V2 (Vasil), pv8 "Valentine"
+>   V1/V2, Conway-pv9 (Chang) V1/V2, + preview's intra-pv8 V2 — which **no current
+>   upstream source carries** (the variant JSONs hold only the latest defaults;
+>   cardano-ledger sources cost models as `costModelParamsForTesting`, *not* deployed
+>   values; the cardano-node bench fixtures are next-fork-leaning and carry V2 at length
+>   185, not the historical 175). See `cost-model/README-koios.md`.
+> - `ChainDerivedCostModels` (the non-vendored-network fallback) now overlays the
+>   authoritative vanRossem V1/V2 once the enacted PV reaches vanRossem, so its V1/V2 are
+>   byte-exact at PV11 on any network; only the pre-vanRossem historical V1/V2 stay
+>   safe-approximated.
 
 **Acceptance predicate (the gate):**
 - **HARD:** 0 *dangerous* divergences (`VALID but is_valid=false`) across the full
