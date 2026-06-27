@@ -287,6 +287,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
+- [ ] Keep the twelfth sparse attempt tracked as a current-pool tx-record lookup blocker until rerun
+  evidence replaces it: `/home/angerman/cardano-bean-75cdc9f40`, run id `20260627T170300Z`, was stopped
+  after `5m09s` and its partial raw/filter directories were removed. It wrote only 62 temp pool rows
+  before the stack showed `SundaeV3FastBackfill.requireTx` resolving full tx records for current pool
+  outputs during the pool pass, with RSS above 21 GB. The next source export must include `e1fd0e21f`,
+  which uses `BlockLookup.blockNo(match.createdAt())` for current pool rows and falls back to
+  `index.tx()` only when the block store cannot map the creation point.
+- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `e1fd0e21f`,
+  then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
+  populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
+  evidence before declaring Sundae deployed.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
