@@ -54,9 +54,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 
 ### Current user-facing missing-item ledger (2026-06-27)
 
+- [x] Latest UI polish reports are mirrored in
+  [sentry-observatory-ui-polish.md](sentry-observatory-ui-polish.md): wider `ON THE SPINE`, multi-line
+  output values, known-mempool relative age/body availability, quarantined-validator copy/alignment,
+  and clearer deep-validator copy.
 - [ ] Public DEX coverage is still Minswap V1/V2-only. Keep the user report "we only see Minswap"
   open until at least one non-Minswap decoder is registered, exported, loaded, and visible in
   `/v1/dex/coverage` with public route evidence.
+- [ ] Mainnet "no DEX rows yet / waiting for CNT/DEX ClickHouse export/load" remains a recurring
+  production-health gate: base Minswap rows are currently loaded, but every new protocol needs its own
+  export, ClickHouse load, Worker/static deploy, and public route evidence before it is declared live.
 - [x] SundaeSwap V3 directional-fee representation is implemented locally: `PoolState`,
   projection bundles, `DexApi`, `DexCntEnricher`, ClickHouse schema/load paths, Worker `/v1/dex/pools`,
   dashboard fee rendering, and differential scripts now carry explicit bid/ask fee fields.
@@ -80,6 +87,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   health issue first: verify the Box B mirror source commit, exporter `--cip26-dir` argument,
   ClickHouse `cip26_rows`, staged-swap promotion, Worker route response, and
   `scripts/cip26-public-evidence.sh` before classifying the asset as genuinely unregistered.
+- [ ] Keep the "why don't we have a CIP-26 registry metadata load?" report attached to the recurring
+  CNT reload gate: the current mainnet load is enriched, but future loads must fail closed if the
+  exporter omits `--cip26-dir`, the mirror is stale/missing, or public evidence shows registry rows
+  falling back to fingerprints/raw asset ids.
 - [ ] Keep the public route map discoverable when answering DEX questions: base URL
   `https://sentry-api.kalxas.com`, with `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`,
   `/v1/dex/volume`, `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`.

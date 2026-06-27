@@ -170,9 +170,15 @@ schemas.
 
 ## Current Open User-Facing Missing Items
 
+- [x] The exact current UI reports are tracked here: wider `ON THE SPINE`, multi-line output values
+  with shortened long asset labels, known-mempool body/timestamp clarity, quarantined-validator
+  copy/alignment, and deep-validator reject wording are complete and covered above.
 - [ ] Public DEX rows are currently expected to be Minswap V1/V2-only. Keep the "only Minswap pools"
   report open until non-Minswap rows are loaded, `/v1/dex/coverage` names the new protocol set, and
   the dashboard copy matches that coverage.
+- [ ] Treat "mainnet has no new DEX rows yet" as an export/load/deploy evidence gap for each new
+  protocol: Minswap rows are live, while Sundae/non-Minswap rows are not complete until ClickHouse
+  schema/load, Worker/static deploy, `/v1/dex/coverage`, and public route evidence are archived.
 - [x] SundaeSwap V3 directional-fee support is implemented locally through storage/export/API/UI:
   bid/ask fee fields are preserved for asymmetric pools and rendered in the DEX pools panel.
 - [ ] SundaeSwap V3 public visibility is still missing until production applies the additive
@@ -192,6 +198,9 @@ schemas.
 - [ ] If the UI appears to have no CIP-26 registry metadata, verify the mirror source commit,
   exporter arguments, ClickHouse `cip26_rows`, Worker response, and public evidence script before
   treating the row as an unknown-token fallback.
+- [ ] Keep the "why don't we have a CIP-26 registry metadata load?" report attached to the recurring
+  CNT reload todo: every production CNT refresh must prove the Box B mirror, exporter `--cip26-dir`,
+  non-zero registry rows, staged ClickHouse swap, and public evidence before the UI is accepted.
 - [ ] Keep the public API route answer visible in this todo path: `https://sentry-api.kalxas.com`
   serves `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, `/v1/dex/volume`,
   `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`.
