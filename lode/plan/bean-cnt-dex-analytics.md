@@ -163,6 +163,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   then use that export for the Sundae production schema/apply/load. The previous
   `/home/angerman/cardano-bean-f6928fcde0` export contains Sundae registration and HTTP mode, but not
   the fix that splits multi-statement SQL into one HTTP request per statement.
+- [ ] Replace the current full-from-genesis Sundae export path before production backfill. The
+  2026-06-27 Box B `--filter-only` run from `/home/angerman/cardano-bean-050f5f311` reached only
+  `250,000/13,587,204` blocks (`1.8%`) at about `33 blk/s`, with an ETA around `6,736m`; it was
+  interrupted, the partial raw/filter dirs were removed, and ClickHouse still had zero Sundae rows.
+  Do not rerun that path blindly. Use a checkpointed/resumable export, a slot-bounded replay from the
+  first Sundae activity, an export from existing projection state plus targeted order-context replay,
+  or another reviewed faster backfill path before attempting promotion.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -462,6 +469,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] For Box B production loads, use `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` with the fixed
   helper rather than `clickhouse-client --multiquery`: ClickHouse 24.3 rejects `multiquery=1` over
   HTTP, so schema and staging SQL must be split into individual HTTP statements.
+- [ ] Add an operationally viable Sundae backfill mode before the next production attempt: either
+  resume/checkpoint `CntDexExportMain`, bound replay to slots/blocks after Sundae deployment while
+  still seeding required context, or export pool state from LSM and replay only transaction-context
+  trades. The current from-genesis path is measured at multi-day runtime on Box B.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
   counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:
@@ -1039,6 +1050,11 @@ scripts/sundae-v3-backfill-load.sh \
   --cip26-dir=/srv/bean-index/cip26-registry/mappings \
   --filter-only
 ```
+
+Do not rerun the current full-from-genesis `--filter-only` command on Box B without an optimization
+or an explicitly accepted multi-day window. On 2026-06-27 it reached only `250,000/13,587,204`
+blocks (`1.8%`) at about `33 blk/s`, with an ETA around `6,736m`; the run was interrupted and its
+partial output was removed before any ClickHouse write.
 
 Promote only after the Box B pool-audit gate and manual filtered-artifact review pass. The helper
 loads staging tables, rejects duplicate staged swap keys, and inserts into canonical ClickHouse via

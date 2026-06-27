@@ -80,6 +80,12 @@ scripts/sundae-v3-backfill-load.sh \
   --filter-only
 ```
 
+Do not rerun this full-from-genesis Box B export casually. On 2026-06-27, the current command from
+`/home/angerman/cardano-bean-050f5f311` reached only `250,000/13,587,204` blocks (`1.8%`) at about
+`33 blk/s`, with an ETA around `6,736m`. That attempt was interrupted before any ClickHouse write and
+the partial raw/filter directories were removed. Use a checkpointed/resumable export, a slot-bounded
+replay with correct context seeding, or another reviewed faster path before production promotion.
+
 The helper runs `cntDexExport` with:
 
 ```text
