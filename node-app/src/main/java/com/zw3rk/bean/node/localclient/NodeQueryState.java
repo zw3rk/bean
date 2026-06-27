@@ -113,4 +113,24 @@ public interface NodeQueryState {
   default byte[] poolStateCbor(byte[] maybePoolIdSetCbor) {
     return null;
   }
+
+  /**
+   * The {@code GetStakeSnapshots} result — the GetCBOR-wrapped {@code StakeSnapshots} (a CBOR byte
+   * string holding {@code [perPoolMarkSetGo, markTotal, setTotal, goTotal]}), or {@code null} for
+   * the empty form. {@code maybePoolIdSetCbor} is the inner {@code Maybe(set<poolId>)} filter
+   * verbatim.
+   */
+  default byte[] stakeSnapshotsCbor(byte[] maybePoolIdSetCbor) {
+    return null;
+  }
+
+  /**
+   * The {@code GetStakeDistribution2} result ({@code PoolDistr = [map<poolId,IndividualPoolStake>,
+   * totalActiveStake]} CBOR) for the current epoch, or {@code null} for the empty form (no
+   * distribution available / unsynced). Source on a ledger-backed node: {@code
+   * LedgerState.poolDistributionForEpoch(currentEpoch)}.
+   */
+  default byte[] stakeDistributionCbor() {
+    return null;
+  }
 }

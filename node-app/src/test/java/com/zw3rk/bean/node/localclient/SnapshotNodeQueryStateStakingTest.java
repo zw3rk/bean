@@ -314,6 +314,74 @@ final class SnapshotNodeQueryStateStakingTest {
     r.readUInt(); // poolDeposit (0 in this pparams)
   }
 
+  // ---- I4: GetStakeSnapshots + GetStakeDistribution2 ----------------------------------------
+
+  /** Seed pool 0x07 into mark/set/go with one delegator each, plus a pool distribution. */
+  private static LedgerState ledgerWithSnapshots() {
+    LedgerState ls = ledgerWithFullPool();
+    var stake = Map.of(Credential.keyHash(h28(0xaa)), 100L);
+    var deleg = Map.of(Credential.keyHash(h28(0xaa)), h28(0x07));
+    com.zw3rk.bean.ledger.conway.StakeSnapshot snap =
+        new com.zw3rk.bean.ledger.conway.StakeSnapshot(stake, deleg);
+    ls.seedSnapshots(snap, snap, snap, 42L);
+    return ls;
+  }
+
+  @Test
+  void stakeSnapshotsNullWhenNoLedgerBound() {
+    assertNull(queryState(null).stakeSnapshotsCbor(null));
+  }
+
+  @Test
+  void stakeSnapshotsNullWhenSnapshotsUnseeded() {
+    assertNull(queryState(ledgerWithFullPool()).stakeSnapshotsCbor(null), "snapshots not seeded");
+  }
+
+  @Test
+  void stakeSnapshotsWrapsPerPoolTripleAndTotals() {
+    byte[] cbor = queryState(ledgerWithSnapshots()).stakeSnapshotsCbor(null);
+    CborReader outer = new CborReader(MemorySegment.ofArray(cbor));
+    byte[] inner = readBytes(outer); // GetCBOR bytestring
+    CborReader r = new CborReader(MemorySegment.ofArray(inner));
+    assertEquals(4, r.readArrayHeader()); // [perPool, markTotal, setTotal, goTotal]
+    assertEquals(1, r.readMapHeader());
+    assertArrayEquals(h28(0x07), readBytes(r));
+    assertEquals(3, r.readArrayHeader()); // [mark, set, go]
+    assertEquals(100L, r.readUInt());
+    assertEquals(100L, r.readUInt());
+    assertEquals(100L, r.readUInt());
+    assertEquals(100L, r.readUInt(), "markTotal");
+    assertEquals(100L, r.readUInt(), "setTotal");
+    assertEquals(100L, r.readUInt(), "goTotal");
+  }
+
+  @Test
+  void stakeDistributionNullWhenNoLedgerBound() {
+    assertNull(queryState(null).stakeDistributionCbor());
+  }
+
+  @Test
+  void stakeDistributionNullWhenUnseeded() {
+    assertNull(queryState(ledgerWithFullPool()).stakeDistributionCbor(), "no distribution");
+  }
+
+  @Test
+  void stakeDistributionForCurrentEpoch() {
+    byte[] cbor = queryState(ledgerWithSnapshots()).stakeDistributionCbor();
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(2, r.readArrayHeader()); // [map<poolId, IndividualPoolStake>, totalActiveStake]
+    assertEquals(1, r.readMapHeader());
+    assertArrayEquals(h28(0x07), readBytes(r));
+    assertEquals(3, r.readArrayHeader()); // IndividualPoolStake [ratio, totalStake, vrf]
+    r.readTag(); // #6.30 ratio
+    r.readArrayHeader();
+    assertEquals(100L, r.readUInt(), "ratio numerator = pool stake");
+    assertEquals(100L, r.readUInt(), "ratio denominator = total active stake");
+    assertEquals(100L, r.readUInt(), "total pool stake");
+    assertArrayEquals(h32(0x99), readBytes(r), "vrf key hash");
+    assertEquals(100L, r.readUInt(), "totalActiveStake");
+  }
+
   // ---- helpers ------------------------------------------------------------------------------
 
   /**

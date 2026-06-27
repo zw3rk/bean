@@ -345,6 +345,66 @@ final class StakingQueryCodec {
     }
   }
 
+  // ---- I4: StakeSnapshots (tag 20, GetCBOR) + StakeDistribution2 (tag 37)
+  // ------------------------
+
+  /**
+   * {@code StakeSnapshots} (the {@code GetStakeSnapshots} inner result, before the GetCBOR
+   * bytestring wrap) = {@code [ map<poolId,[markCoin,setCoin,goCoin]>, markTotal, setTotal, goTotal
+   * ]}. Pool-id keys are in unsigned lexicographic ({@code Ord}) order; each value is the pool's
+   * mark/set/go coin triple.
+   */
+  static byte[] encodeStakeSnapshots(
+      Map<byte[], long[]> perPool, long markTotal, long setTotal, long goTotal) {
+    List<Map.Entry<byte[], long[]>> entries = new ArrayList<>(perPool.entrySet());
+    entries.sort(Map.Entry.comparingByKey(UNSIGNED_BYTES));
+    CborWriter w = new CborWriter().writeArrayHeader(4);
+    writeMapHeader(w, entries.size());
+    for (Map.Entry<byte[], long[]> e : entries) {
+      long[] msg = e.getValue();
+      w.writeBytes(e.getKey())
+          .writeArrayHeader(3)
+          .writeUInt(msg[0])
+          .writeUInt(msg[1])
+          .writeUInt(msg[2]);
+    }
+    finishVarLen(w, entries.size());
+    w.writeUInt(markTotal).writeUInt(setTotal).writeUInt(goTotal);
+    return w.toByteArray();
+  }
+
+  /**
+   * One {@code IndividualPoolStake} for the {@code GetStakeDistribution2} result: the pool id, its
+   * relative active stake as an exact {@code numerator/denominator}, its absolute total pool stake,
+   * and its 32-byte VRF key hash.
+   */
+  record IndividualPoolStake(
+      byte[] poolId, long stakeNumerator, long stakeDenominator, long totalPoolStake, byte[] vrf) {}
+
+  /**
+   * {@code GetStakeDistribution2} result = {@code PoolDistr = [ map<poolId,IndividualPoolStake>,
+   * totalActiveStake ]}, where {@code IndividualPoolStake = [ ratio(#6.30([num,den])),
+   * totalPoolStake, vrf(b32) ]}. Pool-id keys in unsigned lexicographic ({@code Ord}) order.
+   */
+  static byte[] encodePoolDistr(List<IndividualPoolStake> pools, long totalActiveStake) {
+    List<IndividualPoolStake> sorted = new ArrayList<>(pools);
+    sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
+    CborWriter w = new CborWriter().writeArrayHeader(2);
+    writeMapHeader(w, sorted.size());
+    for (IndividualPoolStake p : sorted) {
+      w.writeBytes(p.poolId()).writeArrayHeader(3); // IndividualPoolStake [ratio, totalStake, vrf]
+      // The relative stake is a #6.30 unit-interval rational num/den.
+      w.writeTag(30)
+          .writeArrayHeader(2)
+          .writeUInt(p.stakeNumerator())
+          .writeUInt(p.stakeDenominator());
+      w.writeUInt(p.totalPoolStake()).writeBytes(p.vrf());
+    }
+    finishVarLen(w, sorted.size());
+    w.writeUInt(totalActiveStake);
+    return w.toByteArray();
+  }
+
   /** Append a {@code map<poolId, V>} with pool-id keys in unsigned lexicographic order. */
   private static <V> void writePoolKeyedMap(
       CborWriter w, Map<byte[], V> map, ValueWriter<V> writeValue) {

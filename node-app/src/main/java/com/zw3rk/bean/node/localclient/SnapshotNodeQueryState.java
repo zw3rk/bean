@@ -18,8 +18,10 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.StakeSnapshots;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.HexFormat;
@@ -276,6 +278,79 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       }
     }
     return out;
+  }
+
+  // ---- I4: GetStakeSnapshots (20, GetCBOR) + GetStakeDistribution2 (37) ------------------------
+
+  @Override
+  public byte[] stakeSnapshotsCbor(byte[] maybePoolIdSetCbor) {
+    LedgerState ls = ledger();
+    if (ls == null) {
+      return null; // unsynced → wrapped empty struct
+    }
+    var snapsOpt = ls.stakeSnapshots();
+    if (snapsOpt.isEmpty()) {
+      return null; // snapshots not seeded → empty maps + 0 totals
+    }
+    StakeSnapshots snaps = snapsOpt.get();
+    Map<String, Long> mark = snaps.mark().stakeByPool();
+    Map<String, Long> set = snaps.set().stakeByPool();
+    Map<String, Long> go = snaps.go().stakeByPool();
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+
+    // Union of all pools that appear in any of the three snapshots (intersected with the filter).
+    Set<String> pools = new LinkedHashSet<>();
+    pools.addAll(mark.keySet());
+    pools.addAll(set.keySet());
+    pools.addAll(go.keySet());
+    if (filter != null) {
+      pools.retainAll(filter);
+    }
+    Map<byte[], long[]> perPool = new LinkedHashMap<>();
+    for (String hex : pools) {
+      perPool.put(
+          HEX.parseHex(hex),
+          new long[] {
+            mark.getOrDefault(hex, 0L), set.getOrDefault(hex, 0L), go.getOrDefault(hex, 0L)
+          });
+    }
+    long markTotal = sum(mark.values());
+    long setTotal = sum(set.values());
+    long goTotal = sum(go.values());
+    byte[] inner = StakingQueryCodec.encodeStakeSnapshots(perPool, markTotal, setTotal, goTotal);
+    return StakingQueryCodec.wrapCbor(inner);
+  }
+
+  @Override
+  public byte[] stakeDistributionCbor() {
+    LedgerState ls = ledger();
+    if (ls == null) {
+      return null; // unsynced → [{}, 0]
+    }
+    var distrOpt = ls.poolDistributionForEpoch(ls.currentEpoch());
+    if (distrOpt.isEmpty()) {
+      return null; // no distribution for the current epoch → empty
+    }
+    PoolDistribution distr = distrOpt.get();
+    List<StakingQueryCodec.IndividualPoolStake> pools = new java.util.ArrayList<>();
+    for (PoolDistribution.PoolStake p : distr.pools()) {
+      pools.add(
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(),
+              p.stakeNumerator(),
+              p.stakeDenominator(),
+              p.totalStake(),
+              p.vrfKeyHash()));
+    }
+    return StakingQueryCodec.encodePoolDistr(pools, distr.totalActiveStake());
+  }
+
+  private static long sum(java.util.Collection<Long> values) {
+    long total = 0;
+    for (long v : values) {
+      total += v;
+    }
+    return total;
   }
 
   /** The keyDeposit pparam from the currently-served protocol parameters. */

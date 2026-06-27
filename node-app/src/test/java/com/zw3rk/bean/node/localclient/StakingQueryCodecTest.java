@@ -329,7 +329,47 @@ final class StakingQueryCodecTest {
         h28(0x02), r.readByteString().toArray(ValueLayout.JAVA_BYTE), "0x02 sorts 2nd");
   }
 
-  // ---- I3 query-argument decoders ---------------------------------------------------------------
+  // ---- I4: StakeSnapshots (tag 20) + StakeDistribution2 (tag 37)
+  // ---------------------------------
+
+  @Test
+  void stakeSnapshotsIsPerPoolTripleAndTotals() {
+    // Pool 0x07 with mark/set/go = 10/20/30; totals 10/20/30.
+    Map<byte[], long[]> perPool = new LinkedHashMap<>();
+    perPool.put(h28(0x07), new long[] {10, 20, 30});
+    byte[] out = StakingQueryCodec.encodeStakeSnapshots(perPool, 10, 20, 30);
+    String pool = "581c" + "07".repeat(28);
+    // [ { pool: [10, 20, 30] }, 10, 20, 30 ]
+    assertArrayEquals(hex("84 a1" + pool + "83 0a 14 181e" + " 0a 14 181e"), out);
+  }
+
+  @Test
+  void stakeSnapshotsEmptyIsEmptyMapZeroTotals() {
+    assertArrayEquals(
+        hex("84 a0 00 00 00"),
+        StakingQueryCodec.encodeStakeSnapshots(new LinkedHashMap<>(), 0, 0, 0));
+  }
+
+  @Test
+  void poolDistrIsMapAndTotalActiveStake() {
+    // One pool 0x07: relative stake 1/4, total pool stake 250, vrf 0x99; total active stake 1000.
+    var ips = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 1, 4, 250, h32(0x99));
+    byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000);
+    String pool = "581c" + "07".repeat(28);
+    String ratio = "d81e82 01 04"; // #6.30([1, 4])
+    String total = "18fa"; // 250
+    String vrf = "5820" + "99".repeat(32);
+    String activeTotal = "1903e8"; // 1000
+    // [ { pool: [ratio, 250, vrf] }, 1000 ]
+    assertArrayEquals(hex("82 a1" + pool + "83" + ratio + total + vrf + activeTotal), out);
+  }
+
+  @Test
+  void poolDistrEmptyIsEmptyMapZeroTotal() {
+    assertArrayEquals(hex("82 a0 00"), StakingQueryCodec.encodePoolDistr(List.of(), 0));
+  }
+
+  // ---- I3/I4 query-argument decoders ------------------------------------------------------------
 
   @Test
   void poolIdSetDecodes() {

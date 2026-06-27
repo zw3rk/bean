@@ -325,4 +325,34 @@ final class LocalStateQueryDispatcherTest {
     LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
     assertArrayEquals(hex("81 43 83 00 00"), d.answer(hex("82 00 82 00 82 06 82 09 82 13 f6")));
   }
+
+  // ----- I4: GetStakeSnapshots (tag 20, GetCBOR) + GetStakeDistribution2 (tag 37) -----
+
+  @Test
+  void stakeSnapshotsEmptyForUnsyncedNodeIsWrappedEmpty() {
+    // GetCBOR [9, [20, null]] → tag 20 GetStakeSnapshots; unsynced → bstr .cbor [{},0,0,0].
+    byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 82 14 f6"));
+    // bstr(5) = 0x45 holding 84 a0 00 00 00.
+    assertArrayEquals(hex("81 45 84 a0 00 00 00"), out);
+  }
+
+  @Test
+  void stakeDistributionEmptyForUnsyncedNode() {
+    // era 6 → GetStakeDistribution2 [37]; unsynced → PoolDistr [{}, 0] → wrapped 81 82 a0 00.
+    assertArrayEquals(hex("81 82 a0 00"), preview.answer(hex("82 00 82 00 82 06 81 18 25")));
+  }
+
+  @Test
+  void stakeDistributionReturnsTheStateBytes() {
+    byte[] distr = hex("82 a0 1903e8"); // [{}, 1000] — opaque
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] stakeDistributionCbor() {
+            return distr;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    assertArrayEquals(hex("81 82 a0 1903e8"), d.answer(hex("82 00 82 00 82 06 81 18 25")));
+  }
 }

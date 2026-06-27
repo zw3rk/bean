@@ -100,8 +100,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * The inner Shelley query is {@code [2, 6, addrs]} GetUTxOByAddress / {@code [2, 15, txins]}
    * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1,
    * 16]} GetStakePools / {@code [2, 22, creds]} GetStakeDelegDeposits / {@code [2, 17, poolIds]}
-   * GetStakePoolParams / {@code [2, 9, inner]} GetCBOR (wrapping {@code GetPoolState} 19) / {@code
-   * [1, 3]} GetCurrentPParams. Results carry the current-era success envelope {@code [1, result]}
+   * GetStakePoolParams / {@code [1, 37]} GetStakeDistribution2 / {@code [2, 9, inner]} GetCBOR
+   * (wrapping {@code GetPoolState} 19 / {@code GetStakeSnapshots} 20) / {@code [1, 3]}
+   * GetCurrentPParams. Results carry the current-era success envelope {@code [1, result]}
    * (encodeEitherMismatch Right with the HardFork enabled). Conway era (index 6) only — non-Conway
    * is rejected (a clear failure, not a wrong answer).
    */
@@ -135,8 +136,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           case 22 -> stakeDelegDepositsOrEmpty(state.stakeDelegDepositsCbor(arg));
           // GetStakePoolParams — `query pool-params`. Result is map<poolId, StakePoolParams>.
           case 17 -> poolParamsOrEmpty(state.poolParamsCbor(arg));
-          // GetCBOR — `query pool-state` (19) is wrapped in GetCBOR; the inner query is the arg, and
-          // the result is a CBOR bytestring (mkSerialised).
+          // GetStakeDistribution2 — `query stake-distribution` (modern; tag 5 deprecated). Result is
+          // PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake].
+          case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor());
+          // GetCBOR — `query pool-state` (19) / `query stake-snapshot` (20) are wrapped in GetCBOR;
+          // the inner query is the arg, and the result is a CBOR bytestring (mkSerialised).
           case 9 -> getCbor(arg);
           default ->
               throw new UnsupportedOperationException(
@@ -192,11 +196,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
+   * {@code GetStakeDistribution2} result = {@code PoolDistr = [map<poolId, IndividualPoolStake>,
+   * totalActiveStake]}. An unsynced node answers the empty distribution {@code [{}, 0]}.
+   */
+  private static byte[] poolDistrOrEmpty(byte[] distr) {
+    return distr != null
+        ? distr
+        : new CborWriter().writeArrayHeader(2).writeMapHeader(0).writeUInt(0).toByteArray();
+  }
+
+  /**
    * {@code GetCBOR query} ({@code Ouroboros.Consensus.Shelley.Ledger.Query} tag 9): the inner query
    * is the argument, and the reply is its result re-serialised as a single CBOR byte string ({@code
-   * mkSerialised}). bean serves the GetCBOR-wrapped {@code GetPoolState} (19) here — its {@link
-   * NodeQueryState} method already returns the bytestring-wrapped result; an unsynced node returns
-   * the empty inner result, wrapped.
+   * mkSerialised}). bean serves the two GetCBOR-wrapped staking queries here — {@code GetPoolState}
+   * (19) and {@code GetStakeSnapshots} (20) — whose {@link NodeQueryState} methods already return
+   * the bytestring-wrapped result; an unsynced node returns the empty inner result, wrapped.
    *
    * @param innerQueryCbor the wrapped inner query {@code [tag, Maybe(set<poolId>)]}
    */
@@ -207,6 +221,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     byte[] arg = len >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
     return switch ((int) tag) {
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
+      case 20 -> stakeSnapshotsOrEmpty(state.stakeSnapshotsCbor(arg));
       default ->
           throw new UnsupportedOperationException("unsupported GetCBOR-wrapped query tag " + tag);
     };
@@ -228,6 +243,26 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
             .writeMapHeader(0)
             .writeMapHeader(0)
             .writeMapHeader(0)
+            .toByteArray();
+    return new CborWriter().writeBytes(empty).toByteArray();
+  }
+
+  /**
+   * {@code GetStakeSnapshots} reply = a CBOR bytestring holding {@code StakeSnapshots = [perPool,
+   * markTotal, setTotal, goTotal]}. The empty form (unsynced) is an empty per-pool map + zero
+   * totals, wrapped as a bytestring.
+   */
+  private static byte[] stakeSnapshotsOrEmpty(byte[] snapshots) {
+    if (snapshots != null) {
+      return snapshots;
+    }
+    byte[] empty =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeMapHeader(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
             .toByteArray();
     return new CborWriter().writeBytes(empty).toByteArray();
   }

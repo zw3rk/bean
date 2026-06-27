@@ -628,6 +628,15 @@ public final class LedgerState {
   }
 
   /**
+   * The rotating mark/set/go stake snapshots, or empty until seeded. Feeds the {@code
+   * GetStakeSnapshots} reply (per-pool mark/set/go sums + totals). The returned object is the live
+   * one held under the tracker monitor — read-only here.
+   */
+  public java.util.Optional<StakeSnapshots> stakeSnapshots() {
+    return java.util.Optional.ofNullable(snapshots);
+  }
+
+  /**
    * The reward-account credential of pool {@code poolIdHex}, if registered. Used to derive a pool's
    * <em>default</em> governance vote from what that account is delegated to (upstream {@code
    * defaultStakePoolVote}): a pool that does not vote on an action falls back to its reward
