@@ -214,6 +214,14 @@ schemas.
 - [ ] Do not mark Sundae public from the block-grouped pool-spend rerun until the filtered artifact
   validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
   passes.
+- [ ] The eleventh sparse Box B attempt is superseded and must remain tracked: source export
+  `/home/angerman/cardano-bean-1159d229f`, run id `20260627T161900Z`, moved to block-grouped reads but
+  then spent several minutes in `OffHeapIndex.getMatch` while resolving every input of matching scoop
+  txs. Rerun only from `9ca2aaf51` or later, where the order scan checks SPEND redeemer-indexed
+  inputs and skips known pool input refs before reading candidate order matches.
+- [ ] Do not mark Sundae public from the redeemer-filtered scoop-input rerun until the filtered
+  artifact validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26
+  evidence passes.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.

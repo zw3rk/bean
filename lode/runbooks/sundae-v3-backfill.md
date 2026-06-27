@@ -158,6 +158,13 @@ revision at or after `61d73e1d0`, where decoded pool-spend txs are grouped by bl
 order phase inspects matching scoop tx inputs from block-ordered reads instead of issuing one
 secondary-index lookup per decoded pool-spend tx.
 
+Do not rerun the eleventh sparse Box B export from `/home/angerman/cardano-bean-1159d229f`, run id
+`20260627T161900Z`, without redeemer-filtered scoop input lookup. That run reached
+`pool_spending_txs=480135` and `pool_spend_blocks=396803`, then stayed in `OffHeapIndex.getMatch`
+while resolving every input of matching scoop txs. Use a source revision at or after `9ca2aaf51`,
+where only SPEND redeemer-indexed inputs are considered and known previous pool input refs are skipped
+before reading candidate order matches.
+
 The helper runs `cntDexExport` with:
 
 ```text
