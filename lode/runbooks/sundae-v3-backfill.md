@@ -137,6 +137,12 @@ completed the first pool-policy pass at 640 rows and used the spent-order stream
 the whole historical order credential. Use a source revision at or after `43cf0cef7`, where order
 candidates are found through `spentBy(spendingTx)` for txs that spent a Sundae pool.
 
+Do not rerun the eighth sparse Box B export from `/home/angerman/cardano-bean-466c26825`, run id
+`20260627T134900Z`, without spent pool validation during the first pool pass. That run was stopped
+after `43m36s`: it completed the pool pass at 640 rows and used the spending-tx index, but the tx set
+was still built from broad pool-policy matches before validating the spent pool datum. Use a source
+revision at or after `c88d4297e`, where only decoded Sundae pool-spend txs feed order lookup.
+
 The helper runs `cntDexExport` with:
 
 ```text
