@@ -243,12 +243,23 @@ public final class GenesisReplayMain {
             network != null ? network : "raw-slot (no --network)",
             phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else if (perEpoch) {
-        // ADR-0027 Incr 2.5 — per-epoch cost models: fold the live-follow governance state machine
-        // from genesis so each block is phase-2'd against the cost model active at its epoch
-        // (PV9→10→11 + governance cost_models ParameterChange). The V3 base is the snapshot's
-        // pparams (when given) else conway-genesis' plutusV3CostModel.
-        Phase2CostModelTracker tracker =
-            Phase2CostModelTracker.fromGenesis(
+        // ADR-0027 G2.5/G4 — CHAIN-DERIVED per-epoch cost models (the principled, network-agnostic
+        // source — no vendored koios table). It folds the cost models straight out of the chain the
+        // soak already replays from genesis: PlutusV1 from the alonzo-genesis config (the Alonzo HF
+        // seed), the deployed (stable) V1/V2 from the optional Conway snapshot, PlutusV3 from
+        // conway-genesis, and EVERY Conway cost_models change from the on-chain governance fold
+        // (the
+        // same state machine the live follow uses) + any pre-Conway on-chain cost_models update
+        // PPU.
+        // So --network preview/mainnet are oracle-grade WITHOUT vendoring a per-network table — the
+        // cost models are on the chain, and we fold them. (See ChainDerivedCostModels for the one
+        // residue it cannot derive from the chain alone: the intra-Babbage HF-config V1/V2, which
+        // can
+        // only over-strict — safe-direction — never dangerous; the vendored table covers it
+        // exactly.)
+        // The enacted-PV source (the FIX-2 V1/V2 variant) is used when vendored for the network.
+        ChainDerivedCostModels fold =
+            ChainDerivedCostModels.fromGenesis(
                 Files.readString(shelleyGenesis),
                 Files.readString(byronGenesis),
                 Files.readString(alonzoGenesis),
@@ -256,12 +267,18 @@ public final class GenesisReplayMain {
                 network,
                 conwayProtocolMajor,
                 snapshotPParams);
-        phase2Soak = new Phase2GenesisSoak(staticFallback, tracker, slotTime, 200);
+        Phase2GenesisSoak.EnactedPv enactedPvSource = enactedPv != null ? enactedPv::forSlot : null;
+        phase2Soak =
+            new Phase2GenesisSoak(
+                staticFallback, fold, enactedPvSource, slotTime, 200, phase2Parallel);
         System.out.printf(
-            "[phase2] enabled — PER-EPOCH cost models (gov-tracked from genesis, V3 base from %s),"
-                + " SlotTime=%s%n",
-            snapshotPParams != null ? "snapshot" : "conway-genesis plutusV3CostModel",
-            network != null ? network : "raw-slot (no --network)");
+            "[phase2] enabled — CHAIN-DERIVED per-epoch cost models (folded from genesis: V1 from"
+                + " alonzo-genesis, V1/V2 stable from %s, V3 from conway-genesis + Conway gov),"
+                + " enacted-PV=%s, SlotTime=%s, eval=%s%n",
+            snapshotPParams != null ? "snapshot" : "(none — Alonzo-genesis V1 only)",
+            enactedPv != null ? "koios per-epoch" : "block header",
+            network != null ? network : "raw-slot (no --network)",
+            phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else {
         // Static V3 cost model from the snapshot (the A6/preprod windowed approach, Incr 1/G2).
         phase2Soak = new Phase2GenesisSoak(staticFallback, slotTime, 200);

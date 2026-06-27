@@ -63,7 +63,7 @@ import java.util.Map;
  * <p><b>Not thread-safe.</b> A replay is a sequential fold; feed blocks from the one replay thread,
  * the same thread {@link Phase2GenesisSoak} folds on.
  */
-public final class Phase2CostModelTracker {
+public final class Phase2CostModelTracker implements Phase2GenesisSoak.PerEpochCostModelFold {
 
   /**
    * The from-genesis staking + governance fold (the same composition GenesisStakingReplayMain
@@ -156,6 +156,7 @@ public final class Phase2CostModelTracker {
    * Call this for every segwit-era block, in the same chain order the soak observes, so the gov
    * fold stays in lock-step with the phase-2 cross-check.
    */
+  @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     replay.applyBlock(point, rawBlock);
   }
@@ -185,6 +186,7 @@ public final class Phase2CostModelTracker {
    * The cost model active at the epoch the absolute {@code slot} falls in — the soak's per-slot
    * selection ({@link Phase2GenesisSoak.PerEpochCostModel}).
    */
+  @Override
   public ProtocolParams forSlot(long slot) {
     return protocolParamsForEpoch(epochOf(slot));
   }

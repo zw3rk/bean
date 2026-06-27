@@ -192,6 +192,26 @@ public final class Phase2GenesisSoak {
   }
 
   /**
+   * A per-epoch cost-model source that <b>folds the chain</b> (ADR-0027 G2.5/G4): unlike the pure
+   * {@link PerEpochCostModel} lookup ({@link EpochCostModelTable}, the vendored table), a fold
+   * observes every segwit-era block in chain order to <em>derive</em> the per-epoch cost models
+   * from the chain's own state — the live-follow governance state machine ({@link
+   * Phase2CostModelTracker}) and/or the pre-Conway on-chain {@code update} PPUs ({@link
+   * ChainDerivedCostModels}). The soak feeds each block into {@link #applyBlock} before
+   * phase-2-evaluating it, then selects the model with {@link #forSlot}. This is what makes the
+   * soak oracle-grade on any network <b>without</b> a vendored per-network cost-model table — the
+   * cost models are on the chain, and the soak replays the chain from genesis, so it folds them.
+   */
+  public interface PerEpochCostModelFold extends PerEpochCostModel {
+    /**
+     * Fold one block (in chain order) so the per-epoch derivation is up to date by the time the
+     * block at the new epoch is phase-2'd: accumulate its pre-Conway {@code update} PPUs / advance
+     * the Conway governance enactment across any epoch boundary it crosses.
+     */
+    void applyBlock(LedgerPoint point, byte[] rawBlock);
+  }
+
+  /**
    * The <b>enacted</b> protocol major per slot (ADR-0027 G4 — the V3 variant-C fix). The block
    * header advertises an upgrade <em>before</em> consensus enacts it, so in the hard-fork window
    * the header PV runs ahead of the enacted PV; the cost-model variant (V3 C vs E) and the PV9
@@ -214,12 +234,15 @@ public final class Phase2GenesisSoak {
   private final ProtocolParams pparams;
 
   /**
-   * The from-genesis governance fold that advances {@code cost_models} across Conway epoch
-   * boundaries (ADR-0027 Incr 2.5), or {@code null} for the static fallback. When wired, {@link
-   * #observeChunk} folds <em>every</em> segwit-era block into it (in chain order) so the recurring
-   * enactment has run by the time each Conway block is phase-2'd.
+   * The from-genesis cost-model <b>fold</b> that derives {@code cost_models} across epoch
+   * boundaries (ADR-0027 Incr 2.5 / G2.5), or {@code null} for the static fallback / the pure
+   * vendored-table lookup. When wired, {@link #observeChunk} folds <em>every</em> segwit-era block
+   * into it (in chain order) so the derivation is up to date by the time each block is phase-2'd.
+   * Two implementations: the gov-derived {@link Phase2CostModelTracker} (Conway only) and the fully
+   * chain-derived {@link ChainDerivedCostModels} (all eras, the network-agnostic source — no
+   * vendored table needed).
    */
-  private final Phase2CostModelTracker tracker;
+  private final PerEpochCostModelFold tracker;
 
   /**
    * The per-epoch cost-model lookup the soak selects with (ADR-0027 Incr 2.5), or {@code null} for
@@ -317,6 +340,42 @@ public final class Phase2GenesisSoak {
       SlotTime slotTime,
       int progressEvery) {
     this(pparams, tracker, tracker == null ? null : tracker::forSlot, slotTime, progressEvery);
+  }
+
+  /**
+   * The <b>chain-derived</b> per-epoch-cost-model constructor (ADR-0027 G2.5/G4 — the principled,
+   * network-agnostic source): the soak folds every segwit block into {@code fold} (which derives
+   * the per-epoch {@code cost_models} from the chain's genesis config + on-chain governance/PPUs —
+   * {@link ChainDerivedCostModels}) and phase-2-evaluates each block against the model {@code fold}
+   * selects for its epoch. Unlike the vendored {@link EpochCostModelTable}, this needs <b>no
+   * per-network table</b> — the cost models are on the chain. {@code enactedPv} (when non-null)
+   * supplies the enacted protocol version per slot (the FIX-2 V1/V2 variant); {@code parallelism >
+   * 0} offloads the per-redeemer evaluation to that many workers (the {@code fold} itself stays on
+   * the fold thread).
+   *
+   * @param pparams the static fallback for any block whose epoch is unresolvable (may be {@code
+   *     null})
+   * @param fold the chain-derived per-epoch cost-model fold (folded per block, selected per slot)
+   * @param enactedPv the enacted-PV source, or {@code null} to fall back to the block-header PV
+   * @param slotTime the network slot→POSIX conversion, or {@code null} for the legacy raw-slot path
+   * @param progressEvery print a running tally every N script-bearing blocks (0 = silent)
+   * @param parallelism worker count for concurrent phase-2 evaluation (0 = sequential)
+   */
+  public Phase2GenesisSoak(
+      ProtocolParams pparams,
+      PerEpochCostModelFold fold,
+      EnactedPv enactedPv,
+      SlotTime slotTime,
+      int progressEvery,
+      int parallelism) {
+    this(
+        pparams,
+        fold,
+        fold == null ? null : fold::forSlot,
+        enactedPv,
+        slotTime,
+        progressEvery,
+        parallelism);
   }
 
   /**
@@ -418,7 +477,7 @@ public final class Phase2GenesisSoak {
    */
   Phase2GenesisSoak(
       ProtocolParams pparams,
-      Phase2CostModelTracker tracker,
+      PerEpochCostModelFold tracker,
       PerEpochCostModel perEpoch,
       EnactedPv enactedPv,
       SlotTime slotTime,
@@ -520,7 +579,10 @@ public final class Phase2GenesisSoak {
           slot = h.slot();
           protocolMajor = protocolMajorFor(slot, h.protocolMajor());
         }
-        // Only the gov-derived tracker needs the per-block fold; the exact table is a pure lookup.
+        // A fold source (gov-derived tracker or the chain-derived all-era source) needs the
+        // per-block
+        // fold so its derivation is current by the time this block is phase-2'd; the exact vendored
+        // table is a pure lookup (tracker == null), so it needs none.
         if (tracker != null) {
           tracker.applyBlock(new LedgerPoint(slot, Blake2b.hash256(header)), raw);
         }
