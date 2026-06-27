@@ -68,17 +68,8 @@ public final class KeepAliveClient {
     return measure(cookie).rtt();
   }
 
-  /**
-   * The outcome of one probe: the validated echoed cookie and the round-trip time. Returned so a
-   * caller can have both without a second probe (the periodic provers want the RTT; some call sites
-   * still want the echoed cookie).
-   */
-  public record Probe(int echoed, Duration rtt) {}
-
-  /** Convenience overload of {@link #probe} that also reports the RTT — see {@link #measure}. */
-  public Probe probeRttResult(int cookie) {
-    return measure(cookie);
-  }
+  /** The internal outcome of one probe: the validated echoed cookie and the round-trip time. */
+  private record Probe(int echoed, Duration rtt) {}
 
   private Probe measure(int cookie) {
     long startNanos = nanoClock.getAsLong();
