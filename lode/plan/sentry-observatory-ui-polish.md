@@ -321,9 +321,9 @@ schemas.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
-`scripts/cip26-cnt-reload.sh`, source-recording requirement, public API route examples, and
-production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was completed on
-2026-06-26T15:55Z; keep future reloads on the scripted staged-swap path.
+`scripts/cip26-cnt-reload.sh`, source-recording requirement, CNT label-audit artifact requirement,
+public API route examples, and production `cntDexExport`/staged-swap commands. The mainnet CIP-26
+reload was completed on 2026-06-26T15:55Z; keep future reloads on the scripted staged-swap path.
 
 ## Verification
 

@@ -252,7 +252,11 @@ NETWORK="$NETWORK" CNTDEX="$OUT_DIR" REQUIRE_CIP26_METADATA="$REQUIRE_CIP26_META
   "$ROOT/config/sentry-clickhouse/cnt-dex-verify.sh" -- "${CH_ARGS[@]}"
 
 if [ "$SKIP_PUBLIC_EVIDENCE" = "0" ]; then
-  "$ROOT/scripts/cip26-public-evidence.sh" --network="$NETWORK" --api-base="$PUBLIC_API_BASE"
+  "$ROOT/scripts/cip26-public-evidence.sh" --network="$NETWORK" --api-base="$PUBLIC_API_BASE" \
+    | tee "$OUT_DIR/public-route-evidence.txt"
+  "$ROOT/scripts/cnt-label-audit.sh" --network="$NETWORK" --api-base="$PUBLIC_API_BASE" \
+    --out="$OUT_DIR/cnt-label-audit.json" \
+    | tee "$OUT_DIR/cnt-label-audit.txt"
 fi
 
 echo "✓ CIP-26 CNT reload complete: backup=${BACKUP}"

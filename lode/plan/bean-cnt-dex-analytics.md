@@ -1022,6 +1022,16 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `nix develop -c bash -c 'shellcheck scripts/cnt-label-audit.sh
   scripts/test/cnt-label-audit-test.sh scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 CNT-only reload audit archive:
+  `scripts/cip26-cnt-reload.sh` now pipes the post-swap public route evidence to
+  `public-route-evidence.txt` and runs `scripts/cnt-label-audit.sh`, archiving
+  `cnt-label-audit.txt` and `cnt-label-audit.json` in the CNT export directory. The reload smoke test
+  now exercises the non-`--export-only` post-swap path with a fake ClickHouse client and fake public
+  API, proving both artifacts are written after `config/sentry-clickhouse/cnt-dex-verify.sh` passes.
+  Verification:
+  `nix develop -c bash scripts/test/cip26-cnt-reload-test.sh` and
+  `nix develop -c bash -c 'shellcheck scripts/cip26-cnt-reload.sh
+  scripts/test/cip26-cnt-reload-test.sh'`.
 - [x] 2026-06-27 public DEX pairs evidence guard correction:
   the public `/v1/dex/pairs` route is a top-200 aggregate view ordered by pool count and reserves, so
   the historical single-pool PAW/CHICOIN sample is not guaranteed to be present there. The evidence
@@ -1455,8 +1465,10 @@ metadata correction that should be reflected publicly. The script refreshes the 
 `--skip-registry-refresh` is passed, runs a CNT-only export, rejects missing metadata/partial files/DEX
 side effects, loads a staging table, checks row/key counts and core-field equality, atomically swaps
 `sentry.cnt_asset`, invokes `config/sentry-clickhouse/cnt-dex-verify.sh`, and then runs
-`scripts/cip26-public-evidence.sh` against the public API. Use `--export-only` to validate the mirror
-and export artifact without touching ClickHouse.
+`scripts/cip26-public-evidence.sh` plus `scripts/cnt-label-audit.sh` against the public API. The
+reload archives `public-route-evidence.txt`, `cnt-label-audit.txt`, and `cnt-label-audit.json` in the
+export directory. Use `--export-only` to validate the mirror and export artifact without touching
+ClickHouse.
 
 Canonical mainnet production export:
 

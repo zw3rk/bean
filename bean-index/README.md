@@ -102,9 +102,11 @@ scripts/cip26-cnt-reload.sh \
 
 After the ClickHouse swap, the script runs `scripts/cip26-public-evidence.sh` against
 `https://sentry-api.kalxas.com` to prove the public CNT route has registry-enriched rows and, on
-mainnet, that the known HOSKY and PAW/CHICOIN samples are not rendered as raw ids. Use `--export-only`
-for artifact validation without the ClickHouse swap. The script is the canonical weekly/urgent-fix
-operation for CIP-26 CNT metadata refreshes.
+mainnet, that the known HOSKY and PAW/CHICOIN samples are not rendered as raw ids. It also runs
+`scripts/cnt-label-audit.sh` and archives `public-route-evidence.txt`, `cnt-label-audit.txt`, and
+`cnt-label-audit.json` in the export directory. Use `--export-only` for artifact validation without
+the ClickHouse swap. The script is the canonical weekly/urgent-fix operation for CIP-26 CNT metadata
+refreshes.
 
 After DEX/CNT export, load, or backfill work, archive the combined operational evidence bundle with
 `scripts/dex-cnt-operational-evidence.sh --worker-version=<cloudflare-worker-version>`. It records
