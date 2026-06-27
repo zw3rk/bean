@@ -294,9 +294,7 @@ public final class SortedRun implements AutoCloseable {
         i = lowerBound(key);
         positioned = true;
       } else {
-        while (i < count && compareKeyToTarget(i, key) < 0) {
-          i++;
-        }
+        i = lowerBoundFrom(key, i);
       }
       if (i < count && compareKeyToTarget(i, key) == 0) {
         consumer.accept(key, valueAt(i));
@@ -404,6 +402,14 @@ public final class SortedRun implements AutoCloseable {
   private long lowerBound(byte[] target) {
     long lo = 0;
     long hi = count;
+    return lowerBound(target, lo, hi);
+  }
+
+  private long lowerBoundFrom(byte[] target, long lo) {
+    return lowerBound(target, lo, count);
+  }
+
+  private long lowerBound(byte[] target, long lo, long hi) {
     while (lo < hi) {
       long mid = (lo + hi) >>> 1;
       if (compareKeyToTarget(mid, target) < 0) {
