@@ -16,16 +16,11 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.crypto.Ed25519;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.bouncycastle.crypto.digests.KeccakDigest;
 
 /**
  * Evaluation of UPLC builtin functions on constant arguments.
@@ -133,13 +128,13 @@ public final class Builtins {
       case MK_NIL_PAIR_DATA -> mkNilPairData(args);
 
       // ---- Cryptography / hashing (16-19, 71-72) ----
-      case SHA2_256 -> sha2_256(args);
-      case SHA3_256 -> sha3_256(args);
-      case BLAKE2B_256 -> blake2b_256(args);
-      case BLAKE2B_224 -> blake2b_224(args);
-      case RIPEMD_160 -> ripemd160(args);
-      case KECCAK_256 -> keccak_256(args);
-      case VERIFY_ED25519_SIGNATURE -> verifyEd25519(args);
+      case SHA2_256 -> BuiltinCrypto.sha2_256(args);
+      case SHA3_256 -> BuiltinCrypto.sha3_256(args);
+      case BLAKE2B_256 -> BuiltinCrypto.blake2b_256(args);
+      case BLAKE2B_224 -> BuiltinCrypto.blake2b_224(args);
+      case RIPEMD_160 -> BuiltinCrypto.ripemd160(args);
+      case KECCAK_256 -> BuiltinCrypto.keccak_256(args);
+      case VERIFY_ED25519_SIGNATURE -> BuiltinCrypto.verifyEd25519(args);
 
       // ---- String operations (22-23) ----
       case APPEND_STRING -> appendString(args);
@@ -154,22 +149,22 @@ public final class Builtins {
       case INTEGER_TO_BYTE_STRING -> integerToByteString(args);
 
       // ---- secp256k1 signatures (20-21) ----
-      case VERIFY_ECDSA_SECP256K1_SIGNATURE -> verifyEcdsaSecp256k1(args);
-      case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> verifySchnorrSecp256k1(args);
+      case VERIFY_ECDSA_SECP256K1_SIGNATURE -> BuiltinCrypto.verifyEcdsaSecp256k1(args);
+      case VERIFY_SCHNORR_SECP256K1_SIGNATURE -> BuiltinCrypto.verifySchnorrSecp256k1(args);
 
       // ---- V3 bitwise builtins (78-89) ----
-      case AND_BYTE_STRING -> andByteString(args);
-      case OR_BYTE_STRING -> orByteString(args);
-      case XOR_BYTE_STRING -> xorByteString(args);
-      case COMPLEMENT_BYTE_STRING -> complementByteString(args);
-      case READ_BIT -> readBit(args);
-      case WRITE_BITS -> writeBits(args);
-      case REPLICATE_BYTE -> replicateByte(args);
-      case SHIFT_BYTE_STRING -> shiftByteString(args);
-      case ROTATE_BYTE_STRING -> rotateByteString(args);
-      case COUNT_SET_BITS -> countSetBits(args);
-      case FIND_FIRST_SET_BIT -> findFirstSetBit(args);
-      case EXP_MOD_INTEGER -> expModInteger(args);
+      case AND_BYTE_STRING -> BuiltinBitwise.andByteString(args);
+      case OR_BYTE_STRING -> BuiltinBitwise.orByteString(args);
+      case XOR_BYTE_STRING -> BuiltinBitwise.xorByteString(args);
+      case COMPLEMENT_BYTE_STRING -> BuiltinBitwise.complementByteString(args);
+      case READ_BIT -> BuiltinBitwise.readBit(args);
+      case WRITE_BITS -> BuiltinBitwise.writeBits(args);
+      case REPLICATE_BYTE -> BuiltinBitwise.replicateByte(args);
+      case SHIFT_BYTE_STRING -> BuiltinBitwise.shiftByteString(args);
+      case ROTATE_BYTE_STRING -> BuiltinBitwise.rotateByteString(args);
+      case COUNT_SET_BITS -> BuiltinBitwise.countSetBits(args);
+      case FIND_FIRST_SET_BIT -> BuiltinBitwise.findFirstSetBit(args);
+      case EXP_MOD_INTEGER -> BuiltinBitwise.expModInteger(args);
 
       // ---- BLS12-381 (52-68, 73-77) ----
       case BLS12_381_G1_ADD -> BuiltinBls.blsG1Add(args);
@@ -816,140 +811,6 @@ public final class Builtins {
   }
 
   // ===========================================================================
-  // Cryptography / hashing builtins
-  // ===========================================================================
-
-  private static UplcAst.Const sha2_256(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("sha2_256"), args, 1);
-    byte[] data = getByteString(args, 0, "sha2_256");
-    byte[] hash = messageDigest("SHA-256", data);
-    return new UplcAst.Const.ByteStringValue(hash);
-  }
-
-  private static UplcAst.Const sha3_256(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("sha3_256"), args, 1);
-    byte[] data = getByteString(args, 0, "sha3_256");
-    byte[] hash = messageDigest("SHA3-256", data);
-    return new UplcAst.Const.ByteStringValue(hash);
-  }
-
-  private static UplcAst.Const blake2b_256(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("blake2b_256"), args, 1);
-    byte[] data = getByteString(args, 0, "blake2b_256");
-    byte[] hash = Blake2b.hash256(data);
-    return new UplcAst.Const.ByteStringValue(hash);
-  }
-
-  private static UplcAst.Const blake2b_224(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("blake2b_224"), args, 1);
-    byte[] data = getByteString(args, 0, "blake2b_224");
-    byte[] hash = Blake2b.hash224(data);
-    return new UplcAst.Const.ByteStringValue(hash);
-  }
-
-  private static UplcAst.Const ripemd160(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("ripemd160"), args, 1);
-    byte[] data = getByteString(args, 0, "ripemd160");
-    var digest = new org.bouncycastle.crypto.digests.RIPEMD160Digest();
-    byte[] hash = new byte[digest.getDigestSize()];
-    digest.update(data, 0, data.length);
-    digest.doFinal(hash, 0);
-    return new UplcAst.Const.ByteStringValue(hash);
-  }
-
-  private static UplcAst.Const keccak_256(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("keccak_256"), args, 1);
-    byte[] data = getByteString(args, 0, "keccak_256");
-    KeccakDigest digest = new KeccakDigest(256);
-    digest.update(data, 0, data.length);
-    byte[] hash = new byte[32];
-    digest.doFinal(hash, 0);
-    return new UplcAst.Const.ByteStringValue(hash);
-  }
-
-  /** Helper: compute a MessageDigest hash. */
-  private static byte[] messageDigest(String algorithm, byte[] data) {
-    try {
-      return MessageDigest.getInstance(algorithm).digest(data);
-    } catch (NoSuchAlgorithmException e) {
-      throw new UnsupportedOperationException("hash algorithm " + algorithm + " not available", e);
-    }
-  }
-
-  // ===========================================================================
-  // Ed25519 signature verification
-  // ===========================================================================
-
-  private static UplcAst.Const verifyEd25519(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("verifyEd25519"), args, 3);
-    byte[] publicKey = getByteString(args, 0, "verifyEd25519");
-    byte[] message = getByteString(args, 1, "verifyEd25519");
-    byte[] signature = getByteString(args, 2, "verifyEd25519");
-    boolean valid = Ed25519.verifyOrThrow(publicKey, message, signature);
-    return new UplcAst.Const.BoolValue(valid);
-  }
-
-  // ===========================================================================
-  // secp256k1 ECDSA
-  // ===========================================================================
-
-  private static final java.math.BigInteger SECP256K1_N =
-      new java.math.BigInteger(
-          "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
-  private static final java.math.BigInteger SECP256K1_N_HALF = SECP256K1_N.shiftRight(1);
-
-  private static UplcAst.Const verifyEcdsaSecp256k1(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("verifyEcdsaSecp256k1Signature"), args, 3);
-    byte[] publicKey = getByteString(args, 0, "verifyEcdsaSecp256k1Signature");
-    byte[] message = getByteString(args, 1, "verifyEcdsaSecp256k1Signature");
-    byte[] signature = getByteString(args, 2, "verifyEcdsaSecp256k1Signature");
-    // Failure semantics must match the canonical Plutus denotation
-    // (PlutusCore/Crypto/Secp256k1.hs) + libsecp256k1: a script ERROR arises ONLY from a
-    // malformed input — a non-32-byte message, a bad public-key encoding, or a compact-signature
-    // PARSE OVERFLOW (r >= N or s >= N, which secp256k1_ecdsa_signature_parse_compact rejects). A
-    // well-formed-but-non-verifying signature — INCLUDING r==0 / s==0 (which parse fine; an
-    // all-zero signature is a common on-chain optional/threshold-sig slot) — must evaluate to the
-    // boolean FALSE, NOT abort the script (verifyDSIGN = Left _ ⇒ False). See
-    // lode/research/crypto/ecdsa-verify-zero-sig-rca.md.
-    if (message.length != 32)
-      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: message must be 32 bytes");
-    if (signature.length != 64)
-      throw new CekMachine.CekException(
-          "verifyEcdsaSecp256k1Signature: signature must be 64 bytes");
-    java.math.BigInteger r =
-        new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 0, 32));
-    java.math.BigInteger s =
-        new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 32, 64));
-    // Compact-parse overflow is the ONLY range condition that is a script error (r,s in [0, N)).
-    if (r.compareTo(SECP256K1_N) >= 0)
-      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: r out of range");
-    if (s.compareTo(SECP256K1_N) >= 0)
-      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: s out of range");
-    // Reject high-S signatures (BIP62 low-S rule): a parseable but non-canonical sig ⇒ False.
-    if (s.compareTo(SECP256K1_N_HALF) > 0) return new UplcAst.Const.BoolValue(false);
-    try {
-      // BouncyCastle's ECDSASigner.verifySignature returns false (does not throw) for any in-range
-      // non-verifying signature, including r==0 / s==0 — so a well-formed sig that simply fails to
-      // verify yields the boolean False, matching libsecp256k1.
-      boolean valid =
-          com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
-      return new UplcAst.Const.BoolValue(valid);
-    } catch (java.io.IOException e) {
-      throw new RuntimeException("secp256k1 signature decoding failed", e);
-    }
-  }
-
-  private static UplcAst.Const verifySchnorrSecp256k1(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("verifySchnorrSecp256k1Signature"), args, 3);
-    byte[] publicKey = getByteString(args, 0, "verifySchnorrSecp256k1Signature");
-    byte[] message = getByteString(args, 1, "verifySchnorrSecp256k1Signature");
-    byte[] signature = getByteString(args, 2, "verifySchnorrSecp256k1Signature");
-    boolean valid =
-        com.zw3rk.bean.crypto.SchnorrBip340.verifyOrThrow(publicKey, message, signature);
-    return new UplcAst.Const.BoolValue(valid);
-  }
-
-  // ===========================================================================
   // String encoding builtins
   // ===========================================================================
 
@@ -1279,227 +1140,6 @@ public final class Builtins {
           name + ": argument " + idx + " must be DataValue, got " + arg.getClass().getSimpleName());
     }
     return dv;
-  }
-
-  // ===========================================================================
-  // V3 bitwise builtins (78-88) + expModInteger (89)
-  // ===========================================================================
-
-  private static UplcAst.Const andByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("andByteString"), args, 3);
-    boolean pad = getBool(args, 0, "andByteString");
-    byte[] a = getByteString(args, 1, "andByteString");
-    byte[] b = getByteString(args, 2, "andByteString");
-    int resultLen = pad ? Math.max(a.length, b.length) : Math.min(a.length, b.length);
-    byte[] result = new byte[resultLen];
-    for (int i = 0; i < resultLen; i++) {
-      int ba = (i < a.length) ? (a[i] & 0xFF) : (pad ? 0xFF : 0);
-      int bb = (i < b.length) ? (b[i] & 0xFF) : (pad ? 0xFF : 0);
-      result[i] = (byte) (ba & bb);
-    }
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const orByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("orByteString"), args, 3);
-    boolean pad = getBool(args, 0, "orByteString");
-    byte[] a = getByteString(args, 1, "orByteString");
-    byte[] b = getByteString(args, 2, "orByteString");
-    int resultLen = pad ? Math.max(a.length, b.length) : Math.min(a.length, b.length);
-    byte[] result = new byte[resultLen];
-    for (int i = 0; i < resultLen; i++) {
-      byte ba = (i < a.length) ? a[i] : 0;
-      byte bb = (i < b.length) ? b[i] : 0;
-      result[i] = (byte) (ba | bb);
-    }
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const xorByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("xorByteString"), args, 3);
-    boolean pad = getBool(args, 0, "xorByteString");
-    byte[] a = getByteString(args, 1, "xorByteString");
-    byte[] b = getByteString(args, 2, "xorByteString");
-    int resultLen = pad ? Math.max(a.length, b.length) : Math.min(a.length, b.length);
-    byte[] result = new byte[resultLen];
-    for (int i = 0; i < resultLen; i++) {
-      byte ba = (i < a.length) ? a[i] : 0;
-      byte bb = (i < b.length) ? b[i] : 0;
-      result[i] = (byte) (ba ^ bb);
-    }
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const complementByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("complementByteString"), args, 1);
-    byte[] a = getByteString(args, 0, "complementByteString");
-    byte[] result = new byte[a.length];
-    for (int i = 0; i < a.length; i++) result[i] = (byte) ~a[i];
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const readBit(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("readBit"), args, 2);
-    byte[] s = getByteString(args, 0, "readBit");
-    BigInteger idx = getInteger(args, 1, "readBit");
-    long bitIndex = idx.longValue();
-    if (bitIndex < 0 || s.length == 0 || bitIndex / 8 >= s.length)
-      throw new CekMachine.CekException("readBit: position " + bitIndex + " out of bounds");
-    int byteIndex = s.length - 1 - (int) (bitIndex / 8);
-    int bitPos = (int) (bitIndex % 8);
-    boolean bit = ((s[byteIndex] >> bitPos) & 1) == 1;
-    return new UplcAst.Const.BoolValue(bit);
-  }
-
-  private static UplcAst.Const writeBits(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("writeBits"), args, 3);
-    byte[] s = getByteString(args, 0, "writeBits");
-    var positions = getProtoList(args, 1, "writeBits");
-    boolean bitValue = getBool(args, 2, "writeBits");
-    byte[] result = new byte[s.length];
-    System.arraycopy(s, 0, result, 0, s.length);
-    for (var elem : positions.elements()) {
-      if (!(elem instanceof UplcAst.Const.IntegerValue iv))
-        throw new IllegalArgumentException("writeBits: position list must contain integers");
-      long pos = iv.value().longValue();
-      if (pos < 0 || s.length == 0 || pos / 8 >= s.length)
-        throw new CekMachine.CekException("writeBits: bit position out of bounds");
-      int byteIdx = result.length - 1 - (int) (pos / 8);
-      int bitPos = (int) (pos % 8);
-      if (bitValue) {
-        result[byteIdx] |= (byte) (1 << bitPos);
-      } else {
-        result[byteIdx] &= (byte) ~(1 << bitPos);
-      }
-    }
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const replicateByte(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("replicateByte"), args, 2);
-    BigInteger n = getInteger(args, 0, "replicateByte");
-    BigInteger b = getInteger(args, 1, "replicateByte");
-    if (n.signum() < 0 || n.compareTo(BigInteger.valueOf(8192)) > 0)
-      throw new CekMachine.CekException("replicateByte: count out of range 0..8192");
-    if (b.signum() < 0 || b.compareTo(BigInteger.valueOf(255)) > 0)
-      throw new CekMachine.CekException("replicateByte: byte value out of range 0..255");
-    int count = n.intValueExact();
-    int byteVal = b.intValueExact();
-    byte[] result = new byte[count];
-    java.util.Arrays.fill(result, (byte) byteVal);
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const shiftByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("shiftByteString"), args, 2);
-    byte[] s = getByteString(args, 0, "shiftByteString");
-    BigInteger n = getInteger(args, 1, "shiftByteString");
-    long totalBits = (long) s.length * 8;
-    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    // The shift amount must fit a signed 64-bit integer; otherwise evaluation
-    // fails (it cannot be represented). Within range, large shifts clamp to
-    // total_bits (the result is all zeros either way).
-    long shift;
-    try {
-      shift = n.longValueExact();
-    } catch (ArithmeticException e) {
-      throw new CekMachine.CekException(
-          "shiftByteString: shift amount does not fit in a 64-bit integer");
-    }
-    if (shift > totalBits) shift = totalBits;
-    if (shift < -totalBits) shift = -totalBits;
-    byte[] result = new byte[s.length];
-    if (shift > 0) {
-      long byteShift = shift / 8;
-      long bitShift = shift % 8;
-      for (int i = (int) byteShift; i < s.length; i++) {
-        result[i - (int) byteShift] |= (byte) ((s[i] & 0xFF) << bitShift);
-        if (bitShift > 0 && i > byteShift) {
-          result[i - (int) byteShift - 1] |= (byte) ((s[i] & 0xFF) >> (8 - bitShift));
-        }
-      }
-    } else if (shift < 0) {
-      shift = -shift;
-      long byteShift = shift / 8;
-      long bitShift = shift % 8;
-      for (int i = 0; i < s.length; i++) {
-        if (i + byteShift < s.length) {
-          result[i + (int) byteShift] |= (byte) ((s[i] & 0xFF) >> bitShift);
-          if (bitShift > 0 && i + byteShift + 1 < s.length) {
-            result[i + (int) byteShift + 1] |= (byte) ((s[i] & 0xFF) << (8 - bitShift));
-          }
-        }
-      }
-    } else {
-      return new UplcAst.Const.ByteStringValue(s.clone());
-    }
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const rotateByteString(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("rotateByteString"), args, 2);
-    byte[] s = getByteString(args, 0, "rotateByteString");
-    BigInteger n = getInteger(args, 1, "rotateByteString");
-    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    // The rotation amount must fit a signed 64-bit integer; otherwise eval fails.
-    try {
-      n.longValueExact();
-    } catch (ArithmeticException e) {
-      throw new CekMachine.CekException(
-          "rotateByteString: rotation amount does not fit in a 64-bit integer");
-    }
-    int totalBits = s.length * 8;
-    long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();
-    if (shift == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    byte[] result = new byte[s.length];
-    long byteShift = shift / 8;
-    long bitShift = shift % 8;
-    for (int i = 0; i < s.length; i++) {
-      int si = (int) ((i + byteShift) % s.length);
-      result[i] |= (byte) ((s[si] & 0xFF) << bitShift);
-      if (bitShift > 0) {
-        int nextSi = (int) ((si + 1) % s.length);
-        result[i] |= (byte) ((s[nextSi] & 0xFF) >> (8 - bitShift));
-      }
-    }
-    return new UplcAst.Const.ByteStringValue(result);
-  }
-
-  private static UplcAst.Const countSetBits(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("countSetBits"), args, 1);
-    byte[] s = getByteString(args, 0, "countSetBits");
-    int count = 0;
-    for (byte b : s) count += Integer.bitCount(b & 0xff);
-    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(count));
-  }
-
-  private static UplcAst.Const findFirstSetBit(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("findFirstSetBit"), args, 1);
-    byte[] s = getByteString(args, 0, "findFirstSetBit");
-    for (int i = s.length - 1; i >= 0; i--) {
-      if (s[i] == 0) continue;
-      for (int bit = 0; bit < 8; bit++)
-        if ((s[i] & (1 << bit)) != 0)
-          return new UplcAst.Const.IntegerValue(
-              BigInteger.valueOf((long) (s.length - 1 - i) * 8 + bit));
-    }
-    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1));
-  }
-
-  private static UplcAst.Const expModInteger(List<UplcAst.Const> args) {
-    checkArgCount(builtinName("expModInteger"), args, 3);
-    BigInteger base = getInteger(args, 0, "expModInteger");
-    BigInteger exp = getInteger(args, 1, "expModInteger");
-    BigInteger mod = getInteger(args, 2, "expModInteger");
-    if (mod.signum() <= 0)
-      throw new CekMachine.CekException("expModInteger: modulus must be positive");
-    if (exp.signum() < 0) {
-      // Negative exponent: compute modular inverse
-      BigInteger invBase = base.modInverse(mod);
-      exp = exp.negate();
-      base = invBase;
-    }
-    return new UplcAst.Const.IntegerValue(base.modPow(exp, mod));
   }
 
   // ===========================================================================
