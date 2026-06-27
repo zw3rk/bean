@@ -124,9 +124,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Keep DEX pair-label quality as a recurring release gate: rows like the reported
   `7ccb5f1c63/be18c25cdb` must resolve to registry/CIP-67/CIP-68/printable/curated labels when
   available, or to an explicit shortened raw fallback when no better label exists.
-- [ ] Extend the generic DEX label audit beyond top-N `/v1/dex/pools` and `/v1/dex/pairs`: include
-  `/v1/dex/trades`, `/v1/dex/volume`, and at least one explicit per-protocol sample row after each
-  new decoder/backfill so low-volume protocols cannot evade the top-N label gate.
+- [x] Extend the generic DEX label audit beyond top-N `/v1/dex/pools` and `/v1/dex/pairs`:
+  `scripts/dex-pair-label-audit.sh` now includes `/v1/dex/volume`, sampled `/v1/dex/trades`, and
+  repeatable `--require-dex=<DEX>` checks so future decoder/backfill evidence can require an
+  explicit per-protocol sample row and low-volume protocols cannot evade the top-N label gate.
 - [ ] Keep top-CNT label quality attached to the production CNT reload gate: the reported
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must render `HOSKY` while CIP-26 metadata is
   loaded, preserve raw and decimals-adjusted supply, and fail public evidence if it regresses to a
@@ -982,12 +983,14 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
 - [x] 2026-06-28 generic DEX pair-label audit:
   `scripts/dex-pair-label-audit.sh` now gives future DEX reloads a reusable label-quality gate for
-  `/v1/dex/pools` and `/v1/dex/pairs`. It accepts decoded labels and explicit shortened raw
-  fallbacks, but fails on the reported raw-fragment class (`7ccb5f1c63/be18c25cdb`), naked
-  pool-NFT/CIP-67 prefixes (`000de140`/`0014df10`), full raw asset ids/fingerprints, raw side-label
-  leaks where `pair_label` looks decoded, malformed route responses, malformed pair labels, and
-  missing `pair_label` fields. `scripts/dex-cnt-operational-evidence.sh` archives
-  `dex-pair-label-audit.json` and `.txt` alongside the public evidence transcript. Verification:
+  `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and sampled `/v1/dex/trades`. It accepts
+  decoded labels and explicit shortened raw fallbacks, but fails on the reported raw-fragment class
+  (`7ccb5f1c63/be18c25cdb`), naked pool-NFT/CIP-67 prefixes (`000de140`/`0014df10`), full raw asset
+  ids/fingerprints, raw side-label leaks where `pair_label` looks decoded, malformed route
+  responses, malformed pair labels, missing `pair_label` fields, empty trade samples for candidate
+  pairs, and missing `--require-dex=<DEX>` samples. `scripts/dex-cnt-operational-evidence.sh`
+  archives `dex-pair-label-audit.json` and `.txt` alongside the public evidence transcript.
+  Verification:
   `nix develop -c bash scripts/test/dex-pair-label-audit-test.sh`,
   `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh`, and
   `nix develop -c bash -c 'shellcheck scripts/dex-pair-label-audit.sh

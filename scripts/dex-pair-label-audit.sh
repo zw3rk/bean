@@ -10,14 +10,19 @@ Options:
   --network=<net>              Network to audit (default: $NETWORK or mainnet)
   --api-base=<url>             Public API base (default: $PUBLIC_API_BASE or https://sentry-api.kalxas.com)
   --limit=<n>                  Rows to sample from /v1/dex/pools and /v1/dex/pairs (default: 200)
+  --trade-pair-limit=<n>       Candidate pairs to query from /v1/dex/trades (default: 20)
+  --trade-limit=<n>            Rows to fetch per candidate pair from /v1/dex/trades (default: 100)
   --timeout=<seconds>          curl timeout per route (default: 30)
   --out=<file>                 Write JSON audit summary to this path
+  --require-dex=<DEX>          Require at least one pool/trade sample for this DEX; repeatable
   --allow-empty                Permit both public DEX samples to be empty
+  --allow-empty-trades         Permit candidate pairs to return no public trade rows
   -h, --help                   Show this help
 
 The audit rejects naked hex fragments, full raw asset ids/fingerprints, and known pool-NFT/CIP-67
-prefixes as primary pair text. Explicit shortened raw fallbacks such as 000de14...7f05752b1 are
-accepted and counted so operators can distinguish nameless assets from missing metadata.
+prefixes as primary pair text across public pools, pairs, volume, and sampled trades. Explicit
+shortened raw fallbacks such as 000de14...7f05752b1 are accepted and counted so operators can
+distinguish nameless assets from missing metadata.
 EOF
 }
 
@@ -29,18 +34,26 @@ fail() {
 NETWORK="${NETWORK:-mainnet}"
 API_BASE="${PUBLIC_API_BASE:-https://sentry-api.kalxas.com}"
 LIMIT="${DEX_PAIR_LABEL_AUDIT_LIMIT:-200}"
+TRADE_PAIR_LIMIT="${DEX_PAIR_LABEL_AUDIT_TRADE_PAIR_LIMIT:-20}"
+TRADE_LIMIT="${DEX_PAIR_LABEL_AUDIT_TRADE_LIMIT:-100}"
 TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
 OUT_FILE=""
 ALLOW_EMPTY=0
+ALLOW_EMPTY_TRADES=0
+REQUIRED_DEXES=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --network=*) NETWORK="${1#--network=}" ;;
     --api-base=*) API_BASE="${1#--api-base=}" ;;
     --limit=*) LIMIT="${1#--limit=}" ;;
+    --trade-pair-limit=*) TRADE_PAIR_LIMIT="${1#--trade-pair-limit=}" ;;
+    --trade-limit=*) TRADE_LIMIT="${1#--trade-limit=}" ;;
     --timeout=*) TIMEOUT="${1#--timeout=}" ;;
     --out=*) OUT_FILE="${1#--out=}" ;;
+    --require-dex=*) REQUIRED_DEXES+=("${1#--require-dex=}") ;;
     --allow-empty) ALLOW_EMPTY=1 ;;
+    --allow-empty-trades) ALLOW_EMPTY_TRADES=1 ;;
     -h|--help)
       usage
       exit 0
@@ -60,10 +73,23 @@ case "$LIMIT" in
   ""|*[!0-9]*) fail "limit must be a positive integer" ;;
   0) fail "limit must be positive" ;;
 esac
+case "$TRADE_PAIR_LIMIT" in
+  ""|*[!0-9]*) fail "trade pair limit must be a positive integer" ;;
+  0) fail "trade pair limit must be positive" ;;
+esac
+case "$TRADE_LIMIT" in
+  ""|*[!0-9]*) fail "trade limit must be a positive integer" ;;
+  0) fail "trade limit must be positive" ;;
+esac
 case "$TIMEOUT" in
   ""|*[!0-9]*) fail "timeout must be a positive integer" ;;
   0) fail "timeout must be positive" ;;
 esac
+for dex in "${REQUIRED_DEXES[@]}"; do
+  case "$dex" in
+    ""|*[!A-Z0-9_:-]*) fail "required DEX names must contain only uppercase letters, digits, underscores, colons, or hyphens" ;;
+  esac
+done
 
 API_BASE="${API_BASE%/}"
 TMP="$(mktemp -d)"
@@ -73,16 +99,41 @@ command -v node >/dev/null || fail "node is required for DEX pair-label audit"
 
 pools_url="${API_BASE}/v1/dex/pools?network=${NETWORK}&limit=${LIMIT}"
 pairs_url="${API_BASE}/v1/dex/pairs?network=${NETWORK}&limit=${LIMIT}"
+volume_url="${API_BASE}/v1/dex/volume?network=${NETWORK}&limit=${LIMIT}"
 
 curl -fsS --max-time "$TIMEOUT" "$pools_url" -o "$TMP/dex-pools.json"
 curl -fsS --max-time "$TIMEOUT" "$pairs_url" -o "$TMP/dex-pairs.json"
+curl -fsS --max-time "$TIMEOUT" "$volume_url" -o "$TMP/dex-volume.json"
 
-node - "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$NETWORK" "$ALLOW_EMPTY" "$OUT_FILE" <<'NODE'
+required_dexes_csv=""
+if [ "${#REQUIRED_DEXES[@]}" -gt 0 ]; then
+  required_dexes_csv="$(IFS=,; printf '%s' "${REQUIRED_DEXES[*]}")"
+fi
+
+node - "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$NETWORK" "$ALLOW_EMPTY" "$ALLOW_EMPTY_TRADES" "$OUT_FILE" "$API_BASE" "$TIMEOUT" "$TRADE_PAIR_LIMIT" "$TRADE_LIMIT" "$required_dexes_csv" <<'NODE'
+const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const [poolsPath, pairsPath, network, allowEmptyRaw, outFile] = process.argv.slice(2);
+const [
+  poolsPath,
+  pairsPath,
+  volumePath,
+  network,
+  allowEmptyRaw,
+  allowEmptyTradesRaw,
+  outFile,
+  apiBase,
+  timeout,
+  tradePairLimitRaw,
+  tradeLimitRaw,
+  requiredDexesRaw,
+] = process.argv.slice(2);
 const allowEmpty = allowEmptyRaw === "1";
+const allowEmptyTrades = allowEmptyTradesRaw === "1";
+const tradePairLimit = Number(tradePairLimitRaw);
+const tradeLimit = Number(tradeLimitRaw);
+const requiredDexes = requiredDexesRaw ? requiredDexesRaw.split(",").filter(Boolean) : [];
 const forbiddenPrefixes = ["000de140", "0014df10"];
 
 function fail(message) {
@@ -118,6 +169,24 @@ function splitPair(label) {
     .filter(Boolean);
 }
 
+function sideKey(value) {
+  const raw = lower(value);
+  return raw === "lovelace" ? "ada" : raw;
+}
+
+function pairKeyFromAssets(row) {
+  const a = sideKey(row?.asset_a);
+  const b = sideKey(row?.asset_b);
+  if (!a || !b) return "";
+  return a <= b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+function candidatePairKey(row) {
+  const pair = lower(row?.pair);
+  if (/^[0-9a-f.|]+$/.test(pair)) return pair;
+  return pairKeyFromAssets(row);
+}
+
 function isShortenedRawFallback(label) {
   const value = lower(label);
   return (
@@ -139,6 +208,12 @@ function rawLabelReason(label) {
   if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
   if (/^[0-9a-f]{6,16}$/.test(value)) return "bare raw hex fragment";
   return "";
+}
+
+function recordDexSample(row, stats) {
+  const dex = text(row.dex);
+  if (!dex) return;
+  stats.dex_samples[dex] = (stats.dex_samples[dex] ?? 0) + 1;
 }
 
 function auditSideLabel(row, source, rowIndex, field, errors, stats) {
@@ -192,31 +267,95 @@ function auditPairLabel(row, source, rowIndex, errors, stats) {
 function auditRows(rows, source, errors, stats) {
   rows.forEach((row, index) => {
     stats.rows_checked++;
+    recordDexSample(row, stats);
     auditPairLabel(row, source, index, errors, stats);
     if ("asset_a_label" in row) auditSideLabel(row, source, index, "asset_a_label", errors, stats);
     if ("asset_b_label" in row) auditSideLabel(row, source, index, "asset_b_label", errors, stats);
+    if ("asset_in_label" in row) auditSideLabel(row, source, index, "asset_in_label", errors, stats);
+    if ("asset_out_label" in row) auditSideLabel(row, source, index, "asset_out_label", errors, stats);
   });
 }
 
 const pools = readRows(poolsPath, "DEX pools");
 const pairs = readRows(pairsPath, "DEX pairs");
-if (!allowEmpty && pools.length + pairs.length === 0) {
-  fail(`public DEX pool/pair routes are empty for ${network}`);
+const volume = readRows(volumePath, "DEX volume");
+if (!allowEmpty && pools.length + pairs.length + volume.length === 0) {
+  fail(`public DEX pool/pair/volume routes are empty for ${network}`);
+}
+
+function fetchTrades(pair, index) {
+  const url = `${apiBase}/v1/dex/trades?network=${encodeURIComponent(network)}&pair=${encodeURIComponent(pair)}&limit=${encodeURIComponent(String(tradeLimit))}`;
+  const out = `${process.env.TMPDIR || "/tmp"}/dex-pair-label-audit-trades-${process.pid}-${index}.json`;
+  const result = childProcess.spawnSync("curl", ["-fsS", "--max-time", timeout, url, "-o", out], {
+    stdio: "pipe",
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    fail(`DEX trades route failed for pair ${pair}: ${result.stderr || `curl exited ${result.status}`}`);
+  }
+  try {
+    return readRows(out, `DEX trades for pair ${pair}`);
+  } finally {
+    try {
+      fs.unlinkSync(out);
+    } catch {
+      // Best effort cleanup only.
+    }
+  }
 }
 
 const stats = {
   network,
   pools_rows: pools.length,
   pairs_rows: pairs.length,
+  volume_rows: volume.length,
+  trade_pairs_queried: 0,
+  trade_rows: 0,
   rows_checked: 0,
   checked_labels: 0,
   decoded_labels: 0,
   shortened_raw_fallbacks: 0,
+  dex_samples: {},
   errors: [],
 };
 
 auditRows(pools, "dex_pools", stats.errors, stats);
 auditRows(pairs, "dex_pairs", stats.errors, stats);
+auditRows(volume, "dex_volume", stats.errors, stats);
+
+const candidatePairs = [];
+for (const row of [...pairs, ...pools, ...volume]) {
+  const pair = candidatePairKey(row);
+  if (pair && !candidatePairs.includes(pair)) {
+    candidatePairs.push(pair);
+  }
+}
+for (const [index, pair] of candidatePairs.slice(0, tradePairLimit).entries()) {
+  const rows = fetchTrades(pair, index);
+  stats.trade_pairs_queried++;
+  stats.trade_rows += rows.length;
+  auditRows(rows, "dex_trades", stats.errors, stats);
+}
+if (!allowEmptyTrades && candidatePairs.length > 0 && stats.trade_rows === 0) {
+  stats.errors.push({
+    source: "dex_trades",
+    row: -1,
+    field: "rows",
+    reason: "no trades returned for candidate pairs",
+    label: candidatePairs.slice(0, tradePairLimit).join(","),
+  });
+}
+for (const dex of requiredDexes) {
+  if (!stats.dex_samples[dex]) {
+    stats.errors.push({
+      source: "dex_samples",
+      row: -1,
+      field: "dex",
+      reason: "required DEX sample missing",
+      label: dex,
+    });
+  }
+}
 stats.status = stats.errors.length === 0 ? "ok" : "failed";
 
 if (outFile) {
@@ -238,6 +377,7 @@ if (stats.errors.length > 0) {
 
 console.log(
   `✓ DEX pair-label audit: network=${network} pools=${stats.pools_rows} pairs=${stats.pairs_rows} ` +
-    `labels=${stats.checked_labels} shortened_raw_fallbacks=${stats.shortened_raw_fallbacks}`,
+    `volume=${stats.volume_rows} trades=${stats.trade_rows} labels=${stats.checked_labels} ` +
+    `shortened_raw_fallbacks=${stats.shortened_raw_fallbacks}`,
 );
 NODE

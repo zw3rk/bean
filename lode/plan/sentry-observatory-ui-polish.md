@@ -296,9 +296,9 @@ schemas.
   like `7ccb5f1c63/be18c25cdb` or pool-NFT/CIP-67 prefixes, classify and fix the source through
   registry metadata, CIP-67/CIP-68 decoding, printable asset-name fallback, curated protocol metadata,
   or an explicit shortened raw fallback.
-- [ ] Extend the generic label audit beyond top-N pools/pairs for future protocol work: trades,
-  volume rows, and explicit per-protocol samples still need coverage so low-volume protocols cannot
-  evade the public label gate.
+- [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
+  `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
+  `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.
 - [ ] CNT/CIP-26 quality is complete for the current mainnet load but stays in the recurring todo
   path: every CNT reload must refresh/use the Box B registry mirror, pass `--cip26-dir`, validate
   non-zero registry rows, promote through staging, and prove the top CNT still renders `HOSKY` instead

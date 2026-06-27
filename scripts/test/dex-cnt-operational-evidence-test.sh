@@ -109,6 +109,13 @@ const exactSundaeTrade = {
   order_payout: "299818735",
   order_fee_side: "symmetric",
 };
+const volumeRow = {
+  network: "mainnet",
+  pair: "aa.4e49474854|bb.5553444d",
+  pair_label: "NIGHT/USDM",
+  ada_volume: "123456",
+  trades: 42,
+};
 const coverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
@@ -119,6 +126,7 @@ function response(pathname) {
   if (pathname === "/v1/cnt/tokens") return [hosky];
   if (pathname === "/v1/dex/pools") return mode === "empty-pools" ? [] : [pawChicoin];
   if (pathname === "/v1/dex/pairs") return [aggregatePair];
+  if (pathname === "/v1/dex/volume") return [volumeRow];
   if (pathname === "/v1/dex/coverage") return coverage;
   if (pathname === "/v1/dex/trades") return [exactSundaeTrade];
   return { error: "not found" };

@@ -109,8 +109,10 @@ operation for CIP-26 CNT metadata refreshes.
 After DEX/CNT export, load, or backfill work, archive the combined operational evidence bundle with
 `scripts/dex-cnt-operational-evidence.sh --worker-version=<cloudflare-worker-version>`. It records
 ClickHouse row/protocol counts, public `/v1/dex/*` and `/v1/cnt/tokens` samples, and the public
-route-evidence transcript. The bundle also runs `scripts/dex-pair-label-audit.sh` so raw pair-label
-fragments and naked pool-NFT/CIP-67 prefixes fail the reload evidence gate.
+route-evidence transcript. The bundle also runs `scripts/dex-pair-label-audit.sh` across pools,
+pairs, volume, and sampled trades so raw pair-label fragments and naked pool-NFT/CIP-67 prefixes
+fail the reload evidence gate. For a new protocol backfill, pass `--require-dex=<DEX>` to the audit
+when archiving explicit per-protocol label evidence.
 
 ```sh
 # Snapshot bootstrap, then live-follow a relay (recommended):

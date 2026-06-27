@@ -51,6 +51,24 @@ const nightUsdm = {
   asset_b_label: "USDM",
   pair_label: "NIGHT/USDM",
 };
+const volumeRow = {
+  network: "mainnet",
+  pair: "aa.4e49474854|bb.5553444d",
+  ada_volume: "123456",
+  trades: 42,
+  pair_label: "NIGHT/USDM",
+};
+const tradeRow = {
+  network: "mainnet",
+  dex: "SUNDAESWAP_V3",
+  pool_id: "sun",
+  pair: "aa.4e49474854|bb.5553444d",
+  asset_in: "aa.4e49474854",
+  asset_in_label: "NIGHT",
+  asset_out: "bb.5553444d",
+  asset_out_label: "USDM",
+  pair_label: "NIGHT/USDM",
+};
 
 function rows(pathname) {
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
@@ -85,6 +103,12 @@ function rows(pathname) {
   if (pathname === "/v1/dex/pairs") {
     return [aggregatePair];
   }
+  if (pathname === "/v1/dex/volume") {
+    return [volumeRow];
+  }
+  if (pathname === "/v1/dex/trades") {
+    return [tradeRow];
+  }
   return { error: "not found" };
 }
 
@@ -115,11 +139,14 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
   --api-base="$API_BASE" \
   --out="$TMP/good.json" >"$TMP/good.out"
 
-grep -F '✓ DEX pair-label audit: network=mainnet pools=3 pairs=1' "$TMP/good.out" >/dev/null
+grep -F '✓ DEX pair-label audit: network=mainnet pools=3 pairs=1 volume=1 trades=' "$TMP/good.out" >/dev/null
 node - "$TMP/good.json" <<'NODE'
 const fs = require("node:fs");
 const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
+if (summary.volume_rows !== 1) throw new Error(`expected one volume row, got ${summary.volume_rows}`);
+if (summary.trade_rows === 0) throw new Error("expected at least one sampled trade row");
+if (summary.dex_samples.SUNDAESWAP_V3 === undefined) throw new Error("expected SUNDAESWAP_V3 sample count");
 if (summary.shortened_raw_fallbacks !== 2) {
   throw new Error(`expected two shortened fallback label observations, got ${summary.shortened_raw_fallbacks}`);
 }
@@ -150,6 +177,21 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
   esac
 done
 
+printf 'good\n' >"$mode_file"
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-dex=SUNDAESWAP_V3 >"$TMP/require-dex.out"
+grep -F 'trades=' "$TMP/require-dex.out" >/dev/null
+if "$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-dex=WINGRIDERS >/dev/null 2>"$TMP/require-missing.err"; then
+  echo "expected DEX pair-label audit to fail without a required WINGRIDERS sample" >&2
+  exit 1
+fi
+grep -F 'required DEX sample missing' "$TMP/require-missing.err" >/dev/null
+
 printf 'empty\n' >"$mode_file"
 if "$ROOT/scripts/dex-pair-label-audit.sh" \
   --network=mainnet \
@@ -160,7 +202,8 @@ fi
 "$ROOT/scripts/dex-pair-label-audit.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --allow-empty >"$TMP/empty-allowed.out"
-grep -F 'pools=0 pairs=0' "$TMP/empty-allowed.out" >/dev/null
+  --allow-empty \
+  --allow-empty-trades >"$TMP/empty-allowed.out"
+grep -F 'pools=0 pairs=0 volume=0 trades=0' "$TMP/empty-allowed.out" >/dev/null
 
 echo "dex-pair-label-audit-test: ok"
