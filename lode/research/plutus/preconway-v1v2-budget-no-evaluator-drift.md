@@ -190,3 +190,64 @@ same match. The validRange-closure *mechanism* itself (the root cause, V1 + V2) 
 `Regression_phase2_validrange_upperbound_preconway_inclusive`. A change re-introducing the
 Conway-exclusive upper bound for a pre-Conway script would push every one of these back to
 224044962/744230 (red).
+
+# The final 46-residual — duplicate redeemer pointers (the `Map.fromList` last-wins dedup)
+
+> **✅ RESOLVED.** After the validRange fix took the residual 12092→46, the last **46** safe-direction
+> over-counts (`dangerous=0`) were **two constant-delta classes**, both the **same root cause**: a
+> transaction's wire redeemer *list* (the legacy Alonzo/Babbage array form) carrying the **same
+> `RdmrPtr (tag, index)` more than once**. The node decodes redeemers as a `Map RdmrPtr (Data,
+> ExUnits)` — `RedeemersRaw . Map.fromList <$> decodeList …` (cardano-ledger `Alonzo/TxWits.hs`), and
+> `Data.Map.fromList` keeps the **last** value for a duplicate key. So duplicate pointers collapse, at
+> the node, to a single redeemer. Bean's `ConwayTx.decodeRedeemers` kept **every** wire entry in a flat
+> list, so it evaluated the discarded copies too. **Verdict: a LIVE bean bug** (the decoder), not a
+> harness/stale-fixture artifact — fixed by deduplicating at decode, last-wins, mirroring the node.
+
+## The two classes (ground-truth method)
+
+Both were root-caused with the **soak-faithful per-tx repro** (`V2CtxRcaMain evalTx`): decode the
+captured target tx + its producer txs *bean-side* (the producers the strict node `ctxdump` rejects on
+the Conway/Babbage empty-list leniency decode the same in bean's lenient decoder), build the resolved
+UTxO via the same `LedgerValidator.entryOf` the soak uses, and run the **production**
+`Phase2Validator.evaluateScripts` against the exact per-epoch deployed cost model
+(`EpochCostModelTable.forSlot`) at the block's protocol major. This reproduces the soak's classification
+**byte-for-byte** offline — the authoritative answer, since `ctxdump`'s `v1info`/`v2info` FromProducers
+path **cannot** decode these producers (the node-decoder's "Empty list found, expected non-empty" /
+"Empty list of scripts is not allowed" strictness on real on-chain Babbage producer bytes).
+
+- **V1 MINT — +5342 cpu** (mem under), 8 clauses. Headline txs
+  `1e204f30b1f1daba5c4c94c01a5c9eff8522dac9cf03ae8e581414ec252a60db` and
+  `999cfd75c2368f2877a115fa778861b32b856355c534751db02a1bd5492fabce` (both Babbage pv8). Each carries
+  **six `(MINT, 0)` redeemers** on the wire, data `01,01,02,02,03,03`. The minting validator errors on
+  the "wrong" redeemer value; the node keeps only the **last** (`03`, which succeeds within budget),
+  but bean ran all six — the four `01/02` copies take the wrong-redeemer branch, which spends **+5342
+  cpu** more and overruns the declared exUnits. The soak's actual divergence line: *redeemer 0..3 …
+  spent ExBudget[cpu=286622999, memory=1081240] exceeds limit ExBudget[cpu=286617657, memory=1082108]*
+  — `286622999 − 286617657 = +5342`, mem `1081240 < 1082108` (under). `evalTx` reproduces it exactly;
+  after dedup the tx has **1** redeemer (`03`) → **MATCH**.
+- **V2 SPEND — +66 mem** (cpu under), 88 clauses. Headline txs
+  `936a2562ee730125f1fd1461757e4e439d3368d461a44b1ab123f64d5c14ba39` and
+  `1ef639529fe766754392fa0dab5fe8aa77761c2ed3ae202ee0c926497d1cf4fe` (both Babbage pv8). Each carries
+  redeemers `(SPEND,0), (SPEND,1), (SPEND,0)` — a **duplicate `(SPEND,0)` pointer**. The extra entry
+  inflated the V2 `txInfoRedeemers` map the validator folds over **by one** (bean's `redeemersV2` over
+  `sortedRedeemers(ws)` emitted 3 map entries where the node has 2), a constant **+66 mem** over the
+  declared exUnits on the `(SPEND,0)` redeemer. The soak's divergence: *redeemer 0,2 … spent
+  ExBudget[cpu=145126835, memory=370339] exceeds limit ExBudget[cpu=145284434, memory=370273]* —
+  mem `370339 − 370273 = +66`, cpu `145126835 < 145284434` (under). After dedup the tx has **2**
+  redeemers (SPEND-0 once + SPEND-1) → **MATCH**.
+
+Both classes confirmed bean's CEK matches the canonical node `tallyv1v2` on the **same** context
+byte-for-byte (the V1-MINT success redeemer `03` = `286617657/1082108` = the declared exUnits, on both
+bean's CEK deployed-vector eval and `ctxdump tallyv1v2 V1 8`) — i.e. it was never a CEK or
+ScriptContext-field reconstruction error: it was bean evaluating redeemers the node had **deduplicated
+away**.
+
+## The fix + regression
+
+`ConwayTx.decodeRedeemers` now folds the wire entries into a `(tag,index) -> redeemer` map (last-wins),
+emitting one redeemer per `RdmrPtr` — exactly the node's `Map.fromList`. This corrects **both** the
+phase-2 eval loop (V1 MINT: only `03` survives) **and** the `ScriptContextBuilder` `txInfoRedeemers`
+map (V2 SPEND: the duplicate map entry is gone). `Regression_duplicate_redeemer_pointer_dedup`
+(ledger-conway) pins: six `(MINT,0)` pointers collapse to one with the **last** payload; a duplicate
+`(SPEND,0)` collapses to two distinct redeemers (last-wins); and the V2 `txInfoRedeemers` map carries
+one entry per distinct `(tag,index)`. (Reverting the dedup makes all three red.)

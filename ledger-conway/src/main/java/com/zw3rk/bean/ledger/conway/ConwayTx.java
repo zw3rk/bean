@@ -1231,8 +1231,30 @@ public final class ConwayTx {
    * [tag, index] => [data, ex_units] }}; earlier eras use an array {@code [ [tag, index, data,
    * ex_units], ... ]} (optionally set-tagged). Either way each redeemer carries one plutus_data and
    * ex_units {@code [mem, steps]}.
+   *
+   * <p><b>Deduplicate by {@code (tag, index)} — last-wins.</b> The node stores redeemers as a
+   * {@code Map RdmrPtr (Data, ExUnits)} (Alonzo {@code TxWits.hs}: {@code RedeemersRaw (Map RdmrPtr
+   * (Data era, ExUnits))}); the <em>legacy array</em> decoder is {@code RedeemersRaw . Map.fromList
+   * <$> decodeList …}, and {@code Data.Map.fromList} keeps the <b>last</b> value for a duplicate
+   * key. So a transaction whose wire redeemer <em>list</em> carries the same {@code RdmrPtr (tag,
+   * index)} more than once collapses, at the node, to a single redeemer — the last one. Bean
+   * previously kept every wire entry in a flat list, so it evaluated the duplicates too: the extra
+   * entries inflated the V2/V3 {@code txInfoRedeemers} map a script folds over (a constant
+   * safe-direction ExBudget over-count — the all-era soak's V2-SPEND +66-mem cluster) and, worse, a
+   * duplicate {@code RdmrPtr} carrying a <em>different</em> redeemer {@code Data} (e.g. a
+   * multi-redeemer minting policy whose later "wrong-redeemer" copies error) made bean reject a
+   * transaction the chain accepted (the V1-MINT +5342-cpu cluster — bean ran the discarded
+   * error-path copies). Mirror the node: fold into a {@code (tag,index) -> redeemer} map,
+   * last-wins. Both the eval loop and the {@code ScriptContextBuilder} redeemers map then see
+   * exactly the node's deduplicated set. Regression: {@code
+   * Regression_duplicate_redeemer_pointer_dedup}.
    */
   private static void decodeRedeemers(CborReader r, List<WitnessSet.Redeemer> out) {
+    // (tag<<32 | index) -> redeemer, last-wins, preserving first-seen iteration position (the
+    // downstream ScriptContext + eval re-sort by RdmrPtr Ord anyway). A LinkedHashMap keeps the
+    // result deterministic; replacing the value on a duplicate key is exactly Map.fromList
+    // last-wins.
+    java.util.LinkedHashMap<Long, WitnessSet.Redeemer> byPtr = new java.util.LinkedHashMap<>();
     if (r.peekMajorType() == 5) { // Conway map form
       long n = r.readMapHeader();
       boolean indef = n < 0;
@@ -1245,7 +1267,7 @@ public final class ConwayTx {
         r.readArrayHeader(); // ex_units: [mem, steps]
         long mem = r.readUInt();
         long steps = r.readUInt();
-        out.add(redeemer(tag, index, data, mem, steps));
+        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
       }
     } else { // legacy array form
       if (r.peekMajorType() == 6) requireSetTag258(r);
@@ -1259,9 +1281,10 @@ public final class ConwayTx {
             r.readArrayHeader(); // ex_units: [mem, steps]
             long mem = r.readUInt();
             long steps = r.readUInt();
-            out.add(redeemer(tag, index, data, mem, steps));
+            byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
           });
     }
+    out.addAll(byPtr.values());
   }
 
   private static WitnessSet.Redeemer redeemer(
@@ -1279,5 +1302,14 @@ public final class ConwayTx {
     // A redeemer carries no datum of its own — the datum comes from the spent output, resolved at
     // phase-2 time. Store the redeemer's plutus_data as the redeemer payload.
     return new WitnessSet.Redeemer(t, index, new byte[0], data, mem, steps);
+  }
+
+  /**
+   * A {@code RdmrPtr} dedup key from a redeemer's {@code (tag, index)} — the node's {@code Map
+   * RdmrPtr} key. {@code tag} is 0..5 and {@code index} a small non-negative wire integer, so
+   * {@code (tag << 32) | index} is collision-free across the valid domain.
+   */
+  private static long ptrKey(int tag, int index) {
+    return ((long) tag << 32) | (index & 0xffffffffL);
   }
 }
