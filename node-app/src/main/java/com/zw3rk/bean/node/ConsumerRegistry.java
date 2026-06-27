@@ -94,6 +94,21 @@ public final class ConsumerRegistry {
         });
   }
 
+  /**
+   * Record that we just rolled the header at {@code slot} forward to {@code id} (a ChainSync
+   * announce). Paired with the matching {@link #recordServed} (the BlockFetch pull of the same
+   * slot) to derive a per-consumer announce→pull latency. No-op if {@code id} is gone.
+   */
+  public void markAnnounced(String id, long slot) {
+    Instant t = clock.get();
+    consumers.computeIfPresent(
+        id,
+        (k, c) -> {
+          c.onAnnounced(slot, t);
+          return c;
+        });
+  }
+
   /** Set whether {@code id} is parked waiting at our tip (true) or actively serving (false). */
   public void setParked(String id, boolean parked) {
     consumers.computeIfPresent(
@@ -106,10 +121,11 @@ public final class ConsumerRegistry {
 
   /** Record {@code count} blocks served to {@code id}, the latest at {@code slot}. No-op if gone. */
   public void recordServed(String id, long slot, long count) {
+    Instant t = clock.get();
     consumers.computeIfPresent(
         id,
         (k, c) -> {
-          c.recordServed(slot, count);
+          c.recordServed(slot, count, t);
           // Bump the monotonic total inside the remap (runs only when present), so it stays in step
           // with the per-consumer count and a concurrent unregister can never double-count.
           totalBlocksServed.addAndGet(count);
@@ -187,7 +203,8 @@ public final class ConsumerRegistry {
       boolean parked,
       long blocksServed,
       Optional<Long> lastServedSlot,
-      Optional<Long> lastRequestNextIntervalMillis) {}
+      Optional<Long> lastRequestNextIntervalMillis,
+      Optional<Long> lastAnnounceToPullMillis) {}
 
   /**
    * Per-connection mutable state, confined behind its own monitor (see the class Javadoc). Small and
@@ -202,9 +219,19 @@ public final class ConsumerRegistry {
     private boolean parked;
     private long blocksServed;
     private long lastServedSlot = Long.MIN_VALUE; // sentinel: nothing served yet
+    // Step 5 (#48): announce→pull correlation. The slot/time we last announced to this consumer,
+    // and the latency to the matching pull (the block of the same slot). -1 = no match yet.
+    private long lastAnnouncedSlot = Long.MIN_VALUE;
+    private Instant lastAnnouncedAt;
+    private long lastAnnounceToPullMillis = -1;
 
     Consumer(Instant connectedAt) {
       this.connectedAt = connectedAt;
+    }
+
+    synchronized void onAnnounced(long slot, Instant t) {
+      lastAnnouncedSlot = slot;
+      lastAnnouncedAt = t;
     }
 
     synchronized void onRequestNext(Instant t) {
@@ -223,9 +250,14 @@ public final class ConsumerRegistry {
       return parked;
     }
 
-    synchronized void recordServed(long slot, long count) {
+    synchronized void recordServed(long slot, long count, Instant t) {
       blocksServed += count;
       lastServedSlot = slot;
+      // Announce→pull latency: if this pull is for the slot we last announced to this consumer,
+      // record how long it took it to fetch what we offered.
+      if (lastAnnouncedAt != null && slot == lastAnnouncedSlot) {
+        lastAnnounceToPullMillis = Duration.between(lastAnnouncedAt, t).toMillis();
+      }
     }
 
     synchronized Optional<Long> lastIntervalMillis() {
@@ -241,7 +273,10 @@ public final class ConsumerRegistry {
           parked,
           blocksServed,
           lastServedSlot == Long.MIN_VALUE ? Optional.empty() : Optional.of(lastServedSlot),
-          lastIntervalMillis < 0 ? Optional.empty() : Optional.of(lastIntervalMillis));
+          lastIntervalMillis < 0 ? Optional.empty() : Optional.of(lastIntervalMillis),
+          lastAnnounceToPullMillis < 0
+              ? Optional.empty()
+              : Optional.of(lastAnnounceToPullMillis));
     }
   }
 }

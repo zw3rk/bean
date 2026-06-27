@@ -143,6 +143,9 @@ public final class LoggingChainReader implements ChainReader {
     // peer we serve the header to, not only a tip-waiting one (the prior awaitNextHeader-only
     // hook).
     diffusion.onAnnounce(point.hash(), point.slotNo(), peer);
+    // #48 step 5: also record the announce against this consumer so a later pull of the same slot
+    // yields a per-consumer announce→pull latency.
+    consumers.ifPresent(c -> c.markAnnounced(peer, point.slotNo()));
   }
 
   @Override

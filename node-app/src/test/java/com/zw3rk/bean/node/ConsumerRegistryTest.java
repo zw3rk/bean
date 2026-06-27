@@ -164,6 +164,33 @@ final class ConsumerRegistryTest {
   }
 
   @Test
+  void announceToPullLatencyPerConsumer() {
+    // Step 5 (#48): correlate, per consumer, the time from when we announce a header (RollForward)
+    // to when that same consumer pulls the block (BlockFetch) — a per-peer "how slow is it to
+    // fetch what we offered". Matched by slot; the latest such latency is exposed.
+    Fixture f = new Fixture();
+    f.registry.register("c1");
+    f.at(1_000);
+    f.registry.markAnnounced("c1", 500L); // we rolled slot 500's header to c1
+    f.at(1_120);
+    f.registry.recordServed("c1", 500L, 1); // c1 pulled slot 500 → 120ms after the announce
+
+    ConsumerRegistry.ConsumerSnapshot s = f.registry.snapshot().get(0);
+    assertEquals(120, s.lastAnnounceToPullMillis().orElseThrow());
+  }
+
+  @Test
+  void announceToPullLatencyAbsentUntilAMatchingPull() {
+    Fixture f = new Fixture();
+    f.registry.register("c1");
+    f.at(0);
+    f.registry.markAnnounced("c1", 500L);
+    f.at(50);
+    f.registry.recordServed("c1", 999L, 1); // a pull for a DIFFERENT slot — not a match
+    assertTrue(f.registry.snapshot().get(0).lastAnnounceToPullMillis().isEmpty());
+  }
+
+  @Test
   void medianRequestNextIntervalAcrossConsumers() {
     // The periodic summary needs a single cadence figure; the registry exposes the median of each
     // consumer's most-recent RequestNext interval (consumers without an interval yet are excluded).
