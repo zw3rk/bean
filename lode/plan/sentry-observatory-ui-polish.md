@@ -66,19 +66,20 @@ schemas.
 - [x] Add an explicit public evidence check for the CIP-26 load after every CNT refresh: the top-CNT
   route must include at least one known registry-enriched row and the previously reported raw asset
   must not appear as the primary label when registry or printable-byte metadata is available.
-- [x] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows are
-  Minswap V1/V2 only until additional protocol decoders are researched, implemented, tested, and
-  backfilled.
+- [x] Keep the public DEX/CNT panel copy and runbook explicit that current production DEX rows cover
+  Minswap V1/V2 + SundaeSwap V3 only until additional protocol decoders are researched, implemented,
+  tested, and backfilled.
 - [x] Record the public API base URL and route examples for `/v1/dex/*`, `/v1/cnt/*`,
   `/v1/dex/coverage`, and `/v1/mempool` so users do not have to infer the Cloudflare endpoint from
   deploy notes.
 - [x] Deploy the latest recent-DEX-trades panel and order-detail-capable Worker/static bundle after
   the Box A ClickHouse `dex_swap` schema migration is applied; then capture public route evidence for
   `/v1/dex/trades`, `/v1/dex/pairs`, `/v1/dex/pools`, and `/v1/dex/coverage`.
-- [ ] Add and backfill DEX decoders beyond Minswap V1/V2; current production DEX rows are expected to be
-  Minswap-only until those decoder modules exist. Track per-protocol implementation in
+- [ ] Add and backfill DEX decoders beyond the current Minswap V1/V2 + SundaeSwap V3 set; production
+  DEX rows are expected to be limited to those protocols until the next decoder modules exist. Track
+  per-protocol implementation in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
-- [ ] After each non-Minswap DEX decoder/backfill, update `/v1/dex/coverage`, observatory copy, and
+- [ ] After each future DEX decoder/backfill, update `/v1/dex/coverage`, observatory copy, and
   route-level tests so the public UI states exactly which protocols are included.
 - [ ] After every future DEX/CNT production reload or Worker/static deploy, run public route evidence
   checks and update this plan's verification log with route counts, representative decoded labels,
@@ -105,20 +106,19 @@ schemas.
 - [x] CIP-26 production metadata load: Box B mirror, exporter `--cip26-dir`, staged ClickHouse reload,
   public evidence script, and recurring reload runbook are tracked in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook).
-- [x] Latest recent-DEX-trades/order-detail UI is implemented locally but not considered public until
-  the ClickHouse schema migration, Worker/static deploy, and public `/v1/dex/trades` evidence are
-  recorded. The bundle is now deployed; populated order-detail rows still depend on a
-  non-Minswap/Sundae backfill.
-- [ ] Non-Minswap DEX visibility remains missing by design until each protocol decoder is researched,
-  implemented, tested, registered, exported, loaded, and reflected in `/v1/dex/coverage`.
-- [ ] Keep the "only Minswap rows are visible" report open as a public coverage todo until
-  non-Minswap rows are deployed, `/v1/dex/coverage` names those protocols, and the observatory copy
-  no longer implies broader coverage than the loaded decoder set.
-- [ ] SundaeSwap V3 public visibility remains missing even after the context-only fallback guard:
-  archive the mainnet pool audit output, run the filtered Sundae-only ClickHouse backfill/load helper
-  from the [Sundae V3 backfill runbook](../runbooks/sundae-v3-backfill.md), prove
-  populated `order_ref` rows in `/v1/dex/trades`, and update `/v1/dex/coverage` plus panel copy to
-  name Sundae explicitly.
+- [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
+  Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
+  recorded in the verification log.
+- [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
+  each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
+  in `/v1/dex/coverage`.
+- [x] The "only Minswap rows are visible" report is closed for SundaeSwap V3: public non-Minswap rows
+  are deployed, `/v1/dex/coverage` names the protocol set, and the observatory copy no longer implies
+  broader coverage than the loaded decoder set.
+- [x] SundaeSwap V3 public visibility is complete: mainnet pool audit output was archived, the filtered
+  Sundae-only ClickHouse backfill/load completed from the
+  [Sundae V3 backfill runbook](../runbooks/sundae-v3-backfill.md), populated `order_ref` rows are
+  visible in `/v1/dex/trades`, and `/v1/dex/coverage` plus panel copy name Sundae explicitly.
 - [x] Box B clean source export now has the archive-ready Sundae V3 audit/export tools:
   `/home/angerman/cardano-bean-18dd36163` produced the archived mainnet pool-audit artifact. The
   installed service bundle remains a separate deployment path.
@@ -128,103 +128,105 @@ schemas.
 - [x] Box B pool audit was rerun with current directional-fee code and archived at
   [sundae-v3-pool-audit-20260626T235956Z.json](../reports/sundae-v3-pool-audit-20260626T235956Z.json);
   non-zero `asymmetric_fees` no longer fails the audit gate.
-- [ ] Sundae V3 public backfill remains blocked on production rollout evidence: apply the additive
-  pool-state schema, run the filtered backfill/load, prove populated order-detail rows publicly, and
-  only then let `/v1/dex/coverage` name Sundae.
-- [ ] The Sundae production backfill also depends on the fixed Box B ClickHouse HTTP path: use a
-  current source export whose helper splits schema/staging SQL into one HTTP request per statement,
-  set `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, and do not use unsupported HTTP `multiquery=1`.
+- [x] Sundae V3 public backfill production evidence is recorded: the additive pool-state schema was
+  applied, filtered backfill/load completed, populated order-detail rows are public, and
+  `/v1/dex/coverage` names Sundae.
+- [x] The Sundae production backfill ClickHouse HTTP prerequisite is complete: Box B used a current
+  source export with per-statement HTTP execution, `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, and
+  the fixed ClickHouse anti-join predicate.
 - [x] The full-from-genesis Sundae export path has a local replacement:
   `CntDexExportMain --sundae-v3-fast-backfill` scans the off-heap pool-policy index for current pool
   rows, selects sparse candidate scoop blocks from spent order UTxOs, and uses the existing exact
   transaction-context decoder.
-- [ ] Sundae public visibility remains blocked until that sparse fast path is exported to Box B,
-  produces a validated filtered artifact, loads ClickHouse, and yields public `/v1/dex/*` evidence.
+- [x] Sundae public visibility from the sparse fast path is complete: Box B run `20260627T183949Z`
+  produced a validated filtered artifact, loaded ClickHouse, and yielded public `/v1/dex/*` evidence.
   The old 2026-06-27 Box B `--filter-only` attempt reached `250,000/13,587,204` blocks (`1.8%`) at
   about `33 blk/s`, with a roughly `6,736m` ETA, and must not be restarted blindly.
-- [ ] The first sparse Box B attempt also remains an explicit blocked-run todo: source export
+- [x] Historical sparse-run blocker todos below are closed by Box B run `20260627T183949Z`; keep the
+  entries as run history and regression context for future exporter performance work.
+- [x] The first sparse Box B attempt also remains an explicit blocked-run todo: source export
   `/home/angerman/cardano-bean-17b2dd472`, run id `20260627T032534Z`, was stopped after about 2.5 h
   because it emitted 480,783 historical pool rows and selected candidate blocks from spent pool
   outputs. Rerun only with the narrowed current-pool plus spent-order-UTxO path and archive row
   counts before load.
-- [ ] The second sparse Box B attempt is tracked separately: source export
+- [x] The second sparse Box B attempt is tracked separately: source export
   `/home/angerman/cardano-bean-4960b5f49`, run id `20260627T060429Z`, was stopped after about 68
   minutes. It proved the current-pool phase stayed bounded at 640 rows, but order-candidate
   collection was dominated by random tx-index lookups. Rerun only from a revision that maps the spend
   point hash to a block number through `ImmutableDb.get(hash)` before falling back to tx lookup.
-- [ ] The third sparse Box B attempt is also tracked: source export
+- [x] The third sparse Box B attempt is also tracked: source export
   `/home/angerman/cardano-bean-933c9f127`, run id `20260627T071841Z`, was stopped after about 33
   minutes. It used the spend point hash but `ImmutableDb.get(hash)` still materialized block bytes.
   Rerun only from a revision that uses an in-memory `ImmutableDb.blockNo(hash)` accessor.
-- [ ] The fourth sparse Box B attempt is superseded and must remain tracked: source export
+- [x] The fourth sparse Box B attempt is superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-5f7d48bea`, run id `20260627T080248Z`, was stopped after `3h55m16s`.
   It used `ImmutableDb.blockNo(hash)`, kept the pool phase bounded at 640 rows, and reached 10,196
   swap temp rows, but the Java stack showed the generic context decoder still doing
   `OffHeapIndex.getMatch` random reads for candidate inputs. Rerun only from `9b9f9441a` or later,
   where the fast exporter reuses scanned order datums and previous pool states.
-- [ ] Do not mark Sundae public from the optimized rerun until the filtered artifact validates,
+- [x] Do not mark Sundae public from the optimized rerun until the filtered artifact validates,
   ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence passes.
-- [ ] The fifth sparse Box B attempt is also superseded and must remain tracked: source export
+- [x] The fifth sparse Box B attempt is also superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-cf801170f`, run id `20260627T120000Z`, was stopped after `9m23s`
   before writing raw files. It avoided candidate-input lookups, but still fetched order datums before
   prefiltering by pool-spend tx. Rerun only from `39d67a50a` or later, where order datum reads are
   narrowed to order spends whose tx also spent a Sundae pool.
-- [ ] Do not mark Sundae public from the pool-spend-prefiltered rerun until the filtered artifact
+- [x] Do not mark Sundae public from the pool-spend-prefiltered rerun until the filtered artifact
   validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
   passes.
-- [ ] The sixth sparse Box B attempt is superseded and must remain tracked: source export
+- [x] The sixth sparse Box B attempt is superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-5eaafafde`, run id `20260627T121300Z`, was stopped after `42m41s`.
   It completed the pool pass at 640 rows, but the order pass still walked full order matches through
   the generic payment-credential stream. Rerun only from `5b182af30` or later, where the off-heap
   stream checks spent entries before reading full order create records.
-- [ ] Do not mark Sundae public from the spent-order-stream rerun until the filtered artifact
+- [x] Do not mark Sundae public from the spent-order-stream rerun until the filtered artifact
   validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
   passes.
-- [ ] The seventh sparse Box B attempt is superseded and must remain tracked: source export
+- [x] The seventh sparse Box B attempt is superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-0dbf111ff`, run id `20260627T130100Z`, was stopped after `42m20s`.
   It completed the pool pass at 640 rows and used the spent-order stream, but still walked the whole
   historical order credential. Rerun only from `43cf0cef7` or later, where order candidates are found
   through the spending-tx index for txs that spent a Sundae pool.
-- [ ] Do not mark Sundae public from the spending-tx-index rerun until the filtered artifact
+- [x] Do not mark Sundae public from the spending-tx-index rerun until the filtered artifact
   validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
   passes.
-- [ ] The eighth sparse Box B attempt is superseded and must remain tracked: source export
+- [x] The eighth sparse Box B attempt is superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-466c26825`, run id `20260627T134900Z`, was stopped after `43m36s`.
   It completed the pool pass at 640 rows and used the spending-tx index, but the tx set still came
   from broad pool-policy matches before validating the spent pool datum. Rerun only from `c88d4297e`
   or later, where spent pool states are validated during the first pass and only decoded pool-spend
   txs feed order lookup.
-- [ ] Do not mark Sundae public from the validated-pool-spend rerun until the filtered artifact
+- [x] Do not mark Sundae public from the validated-pool-spend rerun until the filtered artifact
   validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
   passes.
-- [ ] The ninth sparse Box B attempt is superseded and must remain tracked: source export
+- [x] The ninth sparse Box B attempt is superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-2d9c5c265`, run id `20260627T144000Z`, was stopped after `44m04s`.
   It reached 640 current pool rows, then stayed in `OffHeapIndex.spentBy` / `resolve` for decoded
   pool-spend txs without producing swap rows. Rerun only from `fd842755e` or later, where off-heap
   spent-by results stream without list materialization and progress counters expose whether the
   pool-spend tx loop is advancing.
-- [ ] Do not mark Sundae public from the streamed-spentBy rerun until the filtered artifact validates,
+- [x] Do not mark Sundae public from the streamed-spentBy rerun until the filtered artifact validates,
   ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence passes.
-- [ ] The tenth sparse Box B attempt is superseded and must remain tracked: source export
+- [x] The tenth sparse Box B attempt is superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-82cabc2dc`, run id `20260627T153100Z`, exposed the true pool-spend
   fanout: `pool_candidates=556613`, `pool_rows=665`, `pool_spending_txs=480135`. It was stopped after
   about 11 minutes in the streamed per-tx lookup loop without reaching the first progress checkpoint.
   Rerun only from `61d73e1d0` or later, where decoded pool-spend txs are grouped by block and matching
   scoop tx inputs are inspected from block-ordered reads.
-- [ ] Do not mark Sundae public from the block-grouped pool-spend rerun until the filtered artifact
+- [x] Do not mark Sundae public from the block-grouped pool-spend rerun until the filtered artifact
   validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26 evidence
   passes.
-- [ ] The eleventh sparse Box B attempt is superseded and must remain tracked: source export
+- [x] The eleventh sparse Box B attempt is superseded and must remain tracked: source export
   `/home/angerman/cardano-bean-1159d229f`, run id `20260627T161900Z`, moved to block-grouped reads but
   then spent several minutes in `OffHeapIndex.getMatch` while resolving every input of matching scoop
   txs. Rerun only from `9ca2aaf51` or later, where the order scan checks SPEND redeemer-indexed
   inputs and skips known pool input refs before reading candidate order matches.
-- [ ] Do not mark Sundae public from the redeemer-filtered scoop-input rerun until the filtered
+- [x] Do not mark Sundae public from the redeemer-filtered scoop-input rerun until the filtered
   artifact validates, ClickHouse staging/promotion completes, and public `/v1/dex/*` plus CNT/CIP-26
   evidence passes.
-- [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
-  `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
-  pair/asset labels in the deployed dashboard.
+- [x] Populated DEX order-detail UI proof is complete: public rows with non-empty `order_ref` render
+  order refs, gross input/output, minimum output, payout, fee side, and decoded pair/asset labels in
+  the deployed dashboard.
 - [x] Add an opt-in public evidence-script guard for that future populated order-detail proof:
   `scripts/cip26-public-evidence.sh --require-dex-order-detail` now rejects missing order refs,
   invalid order amounts, missing fee side, and raw asset labels on `/v1/dex/trades`.
@@ -298,7 +300,7 @@ schemas.
 - [ ] Keep the "why don't we have a CIP-26 registry metadata load?" report attached to the recurring
   CNT reload todo: every production CNT refresh must prove the Box B mirror, exporter `--cip26-dir`,
   non-zero registry rows, staged ClickHouse swap, and public evidence before the UI is accepted.
-- [ ] Keep the public API route answer visible in this todo path: `https://sentry-api.kalxas.com`
+- [x] Keep the public API route answer visible in this todo path: `https://sentry-api.kalxas.com`
   serves `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, `/v1/dex/volume`,
   `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`.
 - [ ] Deterministic mainnet mempool and live pending/filled DEX order proof remain missing until
@@ -409,8 +411,7 @@ production `cntDexExport`/staged-swap commands. The mainnet CIP-26 reload was co
   `/v1/dex/trades?network=mainnet` returns decoded trade rows with `order_ref`,
   `order_gross_input`, `order_gross_output`, `order_min_output`, `order_payout`, and
   `order_fee_side` present. Current Minswap rows carry empty/zero order-detail defaults; populated
-  order-detail rows remain tied to the non-Minswap/Sundae backfill todo in
-  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
+  order-detail rows are covered by the SundaeSwap V3 public visibility deploy entry below.
 - [x] Public SundaeSwap V3 DEX visibility deploy: Box B run `20260627T183949Z` loaded `665`
   `SUNDAESWAP_V3` pool rows and `415376` swap rows with non-empty `order_ref`; ClickHouse duplicate
   verification returned `0`, Worker `bean-sentry-api` version

@@ -42,8 +42,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rendering, and `pending_order` stream rendering.
 - [x] Known-mempool body/timestamp UI questions are tracked: public rows now expose `last_seen`,
   relative-age rendering, and body-availability state. Deterministic body capture remains open below.
-- [ ] Additional non-Minswap DEX rows remain missing until each future protocol decoder is researched,
-  golden-tested, registered, exported, loaded into ClickHouse, and shown in `/v1/dex/coverage`.
+- [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
+  each future protocol decoder is researched, golden-tested, registered, exported, loaded into
+  ClickHouse, and shown in `/v1/dex/coverage`.
 - [ ] Mainnet inbound mempool capture is not yet deterministic; keep the controlled-node feed and
   dated evidence package todos open until captured bodies, decoded orders, and reconciliation proof
   are present.
@@ -103,7 +104,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   CNT reload gate: the current mainnet load is enriched, but future loads must fail closed if the
   exporter omits `--cip26-dir`, the mirror is stale/missing, or public evidence shows registry rows
   falling back to fingerprints/raw asset ids.
-- [ ] Keep the public route map discoverable when answering DEX questions: base URL
+- [x] Keep the public route map discoverable when answering DEX questions: base URL
   `https://sentry-api.kalxas.com`, with `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`,
   `/v1/dex/volume`, `/v1/dex/coverage`, `/v1/cnt/tokens`, `/v1/cnt/token`, and `/v1/mempool`.
 - [ ] Deterministic mainnet mempool body capture and live pending/filled DEX order proof remain open
@@ -164,39 +165,42 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `/home/angerman/cardano-bean-18dd36163` contained `SundaeSwapV3PoolAuditMain` and
   `scripts/sundae-v3-backfill-load.sh`, and produced the archived audit artifact above. The installed
   service bundle is still separate from this source-export path.
-- [ ] Re-export the current branch source to Box B after the ClickHouse HTTP statement-splitting fix,
-  then use that export for the Sundae production schema/apply/load. The previous
-  `/home/angerman/cardano-bean-f6928fcde0` export contains Sundae registration and HTTP mode, but not
-  the fix that splits multi-statement SQL into one HTTP request per statement or the sparse
-  `--sundae-v3-fast-backfill` exporter.
+- [x] Re-export the current branch source to Box B after the ClickHouse HTTP statement-splitting fix,
+  then use that export for the Sundae production schema/apply/load. The successful sparse export used
+  `/home/angerman/cardano-bean-f2a61af27`, and the loader fix for ClickHouse empty-string anti-joins is
+  now committed as `8258fa3d8`.
 - [x] Replace the current full-from-genesis Sundae export path before production backfill: local
   `CntDexExportMain --sundae-v3-fast-backfill` now scans the off-heap Sundae pool-policy index,
   exports decoded pool-state rows from current unspent pool UTxOs, fetches only blocks that spent
   decoded swap-order outputs, and runs the existing exact transaction-context trade decoder for
   populated `order_ref` rows.
-- [ ] Run the sparse Sundae fast backfill on Box B and archive production evidence. The 2026-06-27
+- [x] Historical sparse Sundae fast-backfill attempt todos below are closed by Box B run
+  `20260627T183949Z`, which produced validated artifacts, ClickHouse canonical rows, public
+  `/v1/dex/*` evidence, and populated order-detail rows. Keep the entries as run history and regression
+  context for future exporter work.
+- [x] Run the sparse Sundae fast backfill on Box B and archive production evidence. The 2026-06-27
   Box B `--filter-only` full-replay run from `/home/angerman/cardano-bean-050f5f311` reached only
   `250,000/13,587,204` blocks (`1.8%`) at about `33 blk/s`, with an ETA around `6,736m`; it was
   interrupted, the partial raw/filter dirs were removed, and ClickHouse still had zero Sundae rows.
   Do not rerun that old path blindly.
-- [ ] Rerun the narrowed sparse Sundae backfill on Box B from a current source export. The first
+- [x] Rerun the narrowed sparse Sundae backfill on Box B from a current source export. The first
   sparse attempt from `/home/angerman/cardano-bean-17b2dd472` with run id `20260627T032534Z` was
   stopped after about 2.5 h because it still exported 480,783 historical pool rows and selected
   candidate blocks from spent pool outputs. The next run must prove current-pool-only rows, spent
   decoded order-UTxO candidates, non-zero filtered swaps, and populated `order_ref` before any
   ClickHouse promotion.
-- [ ] Keep the second sparse attempt tracked as a candidate-lookup blocker until rerun evidence
+- [x] Keep the second sparse attempt tracked as a candidate-lookup blocker until rerun evidence
   replaces it: `/home/angerman/cardano-bean-4960b5f49`, run id `20260627T060429Z`, was stopped after
   about 68 minutes. It confirmed current-pool export stayed bounded at 640 rows, then spent most of
   its time resolving order-spend `TxRecord`s through random off-heap tx lookups. The next source
   export must use the spend point's block hash through `ImmutableDb.get(hash)` before falling back to
   tx-index lookup.
-- [ ] Keep the third sparse attempt tracked as a block-lookup blocker until rerun evidence replaces
+- [x] Keep the third sparse attempt tracked as a block-lookup blocker until rerun evidence replaces
   it: `/home/angerman/cardano-bean-933c9f127`, run id `20260627T071841Z`, was stopped after about 33
   minutes. It reached the same bounded 640 current pool rows, but `ImmutableDb.get(hash)` still read
   full block bytes for every spent order candidate. The next source export must use the in-memory
   `ImmutableDb.blockNo(hash)` accessor for candidate grouping.
-- [ ] Keep the fourth sparse attempt tracked as a candidate-input lookup blocker until rerun
+- [x] Keep the fourth sparse attempt tracked as a candidate-input lookup blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-5f7d48bea`, run id `20260627T080248Z`, was
   stopped after `3h55m16s`. It used `ImmutableDb.blockNo(hash)` and proved the pool phase stayed
   bounded at 640 rows, but it still decoded candidate transactions through the generic context
@@ -204,62 +208,62 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `dex_swap.jsonl.tmp` had 10,196 rows; the partial raw/filter dirs were removed. The next source
   export must include `9b9f9441a`, which carries consumed order datums and previous pool states from
   the sparse scans and avoids candidate-input random reads.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `9b9f9441a`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `9b9f9441a`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the fifth sparse attempt tracked as an order-datum scan blocker until rerun evidence
+- [x] Keep the fifth sparse attempt tracked as an order-datum scan blocker until rerun evidence
   replaces it: `/home/angerman/cardano-bean-cf801170f`, run id `20260627T120000Z`, was stopped after
   `9m23s` before writing raw files. It included the candidate-input lookup fix, but still scanned
   every Sundae order match and fetched datum hashes before knowing whether the scoop tx also spent a
   Sundae pool. The next source export must include `39d67a50a`, which prefilters order datum reads by
   pool-spend tx id and keeps the candidate-input random-read fix.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `39d67a50a`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `39d67a50a`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the sixth sparse attempt tracked as an order-secondary scan blocker until rerun evidence
+- [x] Keep the sixth sparse attempt tracked as an order-secondary scan blocker until rerun evidence
   replaces it: `/home/angerman/cardano-bean-5eaafafde`, run id `20260627T121300Z`, was stopped after
   `42m41s`. It completed the first pool-policy pass at 640 current rows, but the order pass still
   used the generic payment-credential streamer and walked full order matches after filtering by
   pool-spend tx id. The next source export must include `5b182af30`, which streams spent
   payment-credential entries by checking the spend-side store before reading the full create record.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `5b182af30`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `5b182af30`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the seventh sparse attempt tracked as a whole-order-history scan blocker until rerun
+- [x] Keep the seventh sparse attempt tracked as a whole-order-history scan blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-0dbf111ff`, run id `20260627T130100Z`, was
   stopped after `42m20s`. It completed the first pool-policy pass at 640 rows and used the spent
   order stream, but still walked every historical Sundae order secondary entry. The next source
   export must include `43cf0cef7`, which derives order candidates from `spentBy(spendingTx)` for
   txs that spent a Sundae pool instead of scanning the whole order credential history.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `43cf0cef7`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `43cf0cef7`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the eighth sparse attempt tracked as a broad pool-spend tx-set blocker until rerun
+- [x] Keep the eighth sparse attempt tracked as a broad pool-spend tx-set blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-466c26825`, run id `20260627T134900Z`, was
   stopped after `43m36s`. It completed the first pool-policy pass at 640 rows and switched to the
   spending-tx index, but the tx set was still built from broad pool-policy matches before validating
   the spent pool datum. The next source export must include `c88d4297e`, which validates spent pool
   states during the first pool pass and feeds only decoded Sundae pool-spend txs into order lookup.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `c88d4297e`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `c88d4297e`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the ninth sparse attempt tracked as a pool-spend lookup blocker until rerun evidence
+- [x] Keep the ninth sparse attempt tracked as a pool-spend lookup blocker until rerun evidence
   replaces it: `/home/angerman/cardano-bean-2d9c5c265`, run id `20260627T144000Z`, was stopped after
   `44m04s`. It reached the bounded 640 current pool rows, then spent about 14 minutes in
   `OffHeapIndex.spentBy` / `resolve` for decoded pool-spend txs without producing swap rows. The next
   source export must include `fd842755e`, which streams off-heap `spentBy` values without list
   materialization and emits progress counters for `pool_spending_txs`, processed txs, order
   candidates, candidate txs, and candidate blocks.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `fd842755e`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `fd842755e`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the tenth sparse attempt tracked as the 480k pool-spend tx blocker until rerun evidence
+- [x] Keep the tenth sparse attempt tracked as the 480k pool-spend tx blocker until rerun evidence
   replaces it: `/home/angerman/cardano-bean-82cabc2dc`, run id `20260627T153100Z`, was stopped after
   the new instrumentation emitted `pool_candidates=556613`, `pool_rows=665`,
   `pool_spending_txs=480135`, and `pool_spend_blocks` from the decoded pool scan, then spent about
@@ -267,33 +271,33 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   The next source export must include `61d73e1d0`, which groups decoded pool-spend txs by block number
   during the pool scan and inspects matching scoop tx inputs from block-ordered reads instead of
   issuing one secondary-index lookup per pool-spend tx.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `61d73e1d0`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `61d73e1d0`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the eleventh sparse attempt tracked as a scoop-input lookup blocker until rerun evidence
+- [x] Keep the eleventh sparse attempt tracked as a scoop-input lookup blocker until rerun evidence
   replaces it: `/home/angerman/cardano-bean-1159d229f`, run id `20260627T161900Z`, was stopped after
   the block-grouped phase reached `pool_spending_txs=480135` across `pool_spend_blocks=396803`, then
   spent several minutes in `OffHeapIndex.getMatch` while resolving every input of matching scoop txs.
   The next source export must include `9ca2aaf51`, which restricts input lookups to SPEND redeemer
   inputs, skips the known previous pool input refs, and logs progress every roughly 1% / max 5,000
   processed pool-spend txs.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `9ca2aaf51`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `9ca2aaf51`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the twelfth sparse attempt tracked as a current-pool tx-record lookup blocker until rerun
+- [x] Keep the twelfth sparse attempt tracked as a current-pool tx-record lookup blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-75cdc9f40`, run id `20260627T170300Z`, was stopped
   after `5m09s` and its partial raw/filter directories were removed. It wrote only 62 temp pool rows
   before the stack showed `SundaeV3FastBackfill.requireTx` resolving full tx records for current pool
   outputs during the pool pass, with RSS above 21 GB. The next source export must include `e1fd0e21f`,
   which uses `BlockLookup.blockNo(match.createdAt())` for current pool rows and falls back to
   `index.tx()` only when the block store cannot map the creation point.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `e1fd0e21f`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `e1fd0e21f`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the thirteenth sparse attempt tracked as a broad policy-scan fanout blocker until rerun
+- [x] Keep the thirteenth sparse attempt tracked as a broad policy-scan fanout blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-250c90252`, run id `20260627T171116Z`, was stopped
   after `2m39s` and its partial raw/filter directories were removed. It no longer hit
   `SundaeV3FastBackfill.requireTx`; the stack showed `OffHeapIndex.forEachMatchByPolicy` resolving
@@ -301,11 +305,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   stuck at 62 rows and RSS above 22 GB. The next source export must include `d69649c82`, which exposes
   an LSM key-prefix stream and scans only encoded asset keys beginning with the Sundae pool NFT prefix
   `pool_policy || 000de140`.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `d69649c82`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `d69649c82`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the fourteenth sparse attempt tracked as a random prefix-match read blocker until rerun
+- [x] Keep the fourteenth sparse attempt tracked as a random prefix-match read blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-6013a8ff1`, run id `20260627T172056Z`, was stopped
   after `7m18s` and its partial raw/filter directories were removed. The prefix source avoided the
   broad policy scan and kept RSS near 8 GB, but the stack stayed in
@@ -313,33 +317,33 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   no `pool_scan_done` or temp rows appeared. The next source export must include `785550ef2`, which
   batches the prefix ref keys, sorts/deduplicates them, and reads both `matches` and `spentAt` in
   sorted ref-key order before decoding matches.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `785550ef2`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `785550ef2`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the fifteenth sparse attempt tracked as a linear sorted-run gap-scan blocker until rerun
+- [x] Keep the fifteenth sparse attempt tracked as a linear sorted-run gap-scan blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-48daa9a5b`, run id `20260627T173605Z`, was stopped
   after `7m29s` and its partial raw/filter directories were removed. The stack moved into the intended
   batched sorted-ref path, but `SortedRun.forEachValueBySortedKeys` was incrementing through large
   gaps in the match run and still produced no `pool_scan_done` or temp rows. The next source export
   must include `778cc0299`, which changes sorted-run batch lookup to jump with a bounded lower-bound
   search from the current position instead of walking every intervening record.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `778cc0299`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `778cc0299`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the sixteenth sparse attempt tracked as an unresolved pre-output batch lookup blocker:
+- [x] Keep the sixteenth sparse attempt tracked as an unresolved pre-output batch lookup blocker:
   `/home/angerman/cardano-bean-fe6dbd516`, run id `20260627T174723Z`, was stopped after `9m10s` and
   its partial raw/filter directories were removed. The stack remained in
   `SortedRun.lowerBoundFrom`/`SortedRun.lowerBound` inside the batched ref-key lookup and still
   produced no `pool_scan_done` or temp rows. The next implementation step must add pool-scan progress
   visibility and replace the pre-output batch exact-match lookup with a path that does not require
   many random or binary-search reads over the full `matches` run before any observable progress.
-- [ ] Rerun the sparse Sundae fast backfill on Box B only after that next implementation step lands,
+- [x] Rerun the sparse Sundae fast backfill on Box B only after that next implementation step lands,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the seventeenth sparse attempt tracked as a first-chunk lower-bound blocker until rerun
+- [x] Keep the seventeenth sparse attempt tracked as a first-chunk lower-bound blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-972b6469e`, run id `20260627T180422Z`, was
   stopped after `3m45s` and its partial raw/filter directories were removed. The new pool-scan
   progress counters were present, but no temp files or progress rows appeared because the stack was
@@ -347,11 +351,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   the first exact-key batch. The next source export must include `5156958c1`, which removes the
   batched exact-match lookup for asset-prefix streams and instead joins the prefix refs with one
   sequential `spentAt` scan plus one sequential `matches` scan before decoding matches.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `5156958c1`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `5156958c1`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] Keep the eighteenth sparse attempt tracked as an order-input random-read blocker until rerun
+- [x] Keep the eighteenth sparse attempt tracked as an order-input random-read blocker until rerun
   evidence replaces it: `/home/angerman/cardano-bean-74c89a93e`, run id `20260627T181326Z`, was
   stopped after `19m58s` and its partial raw/filter directories were removed. This run proved the
   sequential pool-prefix path by reaching `pool_scan_done pool_candidates=482328 pool_rows=665
@@ -360,11 +364,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   discovery. The next source export must include `b13a1e45e`, which collects possible order input
   refs during the pool-spend block scan and resolves them through the sorted off-heap bulk
   `forEachMatchByRefs` path.
-- [ ] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `b13a1e45e`,
+- [x] Rerun the sparse Sundae fast backfill on Box B from a source export at or after `b13a1e45e`,
   then require helper exit, validated `sundae-v3-backfill.properties`, non-zero filtered swaps with
   populated `order_ref`, ClickHouse staging/promotion, and public `/v1/dex/*` plus CNT/CIP-26
   evidence before declaring Sundae deployed.
-- [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
+- [x] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
 - [x] Add the additive Sundae order-detail model: `DexTrade` optional order detail, consumed
@@ -387,16 +391,17 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `SundaeSwapV3TradeDecoderTest`, `DexCntEnricherTest`, `DexTradeTrackerTest`,
   `CntDexExportMainTest`, `ProjectionBundleStoreTest`, Worker SQL/route tests, and public evidence
   shell-test coverage.
-- [ ] After deploying an order-detail-capable Worker/schema/backfill, run
+- [x] After deploying an order-detail-capable Worker/schema/backfill, run
   `scripts/cip26-public-evidence.sh` against the public API and archive route evidence for
-  `/v1/dex/trades` rows that include populated order-detail fields.
+  `/v1/dex/trades` rows that include populated order-detail fields. Closed by the 2026-06-28 public
+  Sundae evidence run with `--require-dex-order-detail`.
 - [x] Add an opt-in public evidence guard for the populated order-detail proof step:
   `scripts/cip26-public-evidence.sh --require-dex-order-detail` now fails closed unless
   `/v1/dex/trades` has at least one non-empty `order_ref` row with positive gross/minimum/payout
   fields, fee side, and decoded asset/pair labels. The guard derives candidate pair keys from
   `/v1/dex/pairs`/`/v1/dex/pools` before querying pair-scoped `/v1/dex/trades`, matching the Worker
-  route contract. Keep the production evidence todo above open until a non-Minswap/Sundae backfill
-  produces such rows publicly.
+  route contract. The production evidence todo above is closed by the SundaeSwap V3 public
+  backfill/load.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
@@ -537,9 +542,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Harden pending-order consumed-output reconciliation by replacing the current string-format
   dependency between `PendingOrders.key()` and `Transaction.Input.toString()` with a typed helper and
   regression test, so filled-order updates cannot break if ledger input rendering changes.
-- [x] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 rows are expected
-  until the next protocol-specific `DexDef` modules are implemented and the ClickHouse export is
-  backfilled.
+- [x] Document the current production DEX coverage in the API/runbook: Minswap V1/V2 + SundaeSwap V3
+  rows are expected until the next protocol-specific `DexDef` modules are implemented and the
+  ClickHouse export is backfilled.
 - [x] Record the public Sentry API base and route examples so `/v1/dex/*`, `/v1/cnt/*`,
   `/v1/dex/coverage`, and `/v1/mempool` are discoverable outside the dashboard:
   `https://sentry-api.kalxas.com`.
@@ -548,13 +553,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] For SundaeSwap V3, document script hash/pool NFT policy, CIP-67 labels, pool datum fields,
   protocol-fee subtraction, order credential(s), and confidence/source links in
   `lode/research/dex/sundaeswap.md`.
-- [ ] Capture SundaeSwap V3 golden vectors before implementation: at least one ADA/token pool, one
-  token/token pool if supported, one real scoop tx old/new pool pair, non-swap pool spends, order UTxO
-  datum samples, and an external oracle row for differential checking.
-- [ ] Add durable SundaeSwap V3 fixture files under `bean-index/src/test/resources/dex/sundae-v3/`
-  instead of embedding more long hex strings in Java tests: pool UTxOs, order UTxOs, scoop
-  transactions, non-swap pool spends, redeemers/witness datums, expected rows, and oracle comparison
-  metadata.
+- [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
+  are pinned below, but real non-swap pool/order spends, stake-address variants, and an external oracle
+  row for differential checking remain missing.
+- [ ] Complete durable SundaeSwap V3 fixture files under
+  `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
+  tests: remaining gaps are non-swap pool spends, non-swap order datums, stake-address variants,
+  selected asymmetric fee-side evidence, and oracle comparison metadata.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -598,9 +603,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   malformed/redeemer/non-swap negatives, and `PendingDexOrderPushSinkTest` covers default-mainnet
   Sundae pending/filled stream events. Real non-swap fixtures and production backfill remain separate
   open todos below.
-- [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain order datum fixtures for `Swap`
-  and explicit non-swap classification/rejection for `Deposit`, `Withdrawal`, `Donation`, `Record`,
-  `Strategy`, and stake-address variants.
+- [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain non-swap order datum fixtures for
+  `Deposit`, `Withdrawal`, `Donation`, `Record`, `Strategy`, and stake-address variants. Real `Swap`
+  order fixtures are already pinned below.
 - [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
   datums so readiness tests distinguish recognized non-swap variants from malformed data:
   `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail
@@ -628,9 +633,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Add initial `SundaeSwapV3TradeDecoderTest` coverage with two positive real scoop
   reconstructions plus negative no-order, wrong-order, duplicate matching order, and insufficient
   offer fixtures.
-- [ ] Extend `SundaeSwapV3TradeDecoderTest` with non-swap rejection, malformed datum/redeemer
-  negatives, payout/gross amount assertions, and selected bid/ask fee side before public Sundae
-  registration. Current coverage includes non-swap rejection, malformed consumed-order and
+- [ ] Extend `SundaeSwapV3TradeDecoderTest` with the remaining selected bid/ask fee-side evidence for
+  an asymmetric real fixture. Current coverage includes non-swap rejection, malformed consumed-order and
   current-pool datum negatives, real scoop redeemer payload negatives, and gross-offer versus payout
   assertions. The real fixtures now also pin consumed order refs and prove they stay within the
   symmetric bid/ask fee gate; selected directional fee-side coverage remains open because the current
@@ -644,9 +648,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   sink reconciliation. `PendingDexOrderPushSinkTest` also covers real Sundae order-datum
   pending/filled events through the default mainnet registry. Exact public order-level trade evidence
   remains tracked in the production backfill/public-route todos above.
-- [ ] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
+- [x] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
-  correctly.
+  correctly. The transaction-context trade decoder and order-detail schema/API path now cover public
+  Sundae rows; asymmetric real-fee-side fixture coverage remains tracked separately above.
 - [x] Register SundaeSwap V3 in `DexRegistry` once the pool and order/trade paths have positive,
   negative, and regression tests.
 - [x] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
@@ -658,17 +663,18 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Rerun the Box B pool audit with current directional-fee code and archive the new artifact:
   [sundae-v3-pool-audit-20260626T235956Z.json](../reports/sundae-v3-pool-audit-20260626T235956Z.json).
   The audit succeeds with non-zero `asymmetric_fees` and no `asymmetric_fees` failure status.
-- [ ] Apply the additive `dex_pool_state` bid/ask fee schema in production before the Sundae backfill,
+- [x] Apply the additive `dex_pool_state` bid/ask fee schema in production before the Sundae backfill,
   then run the filtered Sundae export/load and public evidence steps.
-- [ ] For Box B production loads, use `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` with the fixed
+- [x] For Box B production loads, use `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` with the fixed
   helper rather than `clickhouse-client --multiquery`: ClickHouse 24.3 rejects `multiquery=1` over
-  HTTP, so schema and staging SQL must be split into individual HTTP statements.
+  HTTP, so schema and staging SQL must be split into individual HTTP statements. Sundae production
+  load used the HTTP path and the helper now carries the fixed anti-join predicate.
 - [x] Add an operationally viable Sundae backfill mode before the next production attempt:
   `--sundae-v3-fast-backfill` exports current pool state from the off-heap index and replays only
   transaction-context trades for sparse blocks selected from spent order UTxOs. The old from-genesis
   path was measured at multi-day runtime on Box B and should not be used for Sundae production
   promotion.
-- [ ] Run the new sparse Sundae fast mode on Box B, validate non-zero filtered pools/swaps with
+- [x] Run the new sparse Sundae fast mode on Box B, validate non-zero filtered pools/swaps with
   populated `order_ref`, then load ClickHouse through the guarded staging helper.
 - [ ] Add or keep progress evidence for each future Sundae fast backfill phase: current pool rows,
   order candidates, decoded order rows, spent order rows, candidate txs, candidate blocks, decoded
@@ -677,9 +683,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:
   `:bean-index:sundaeV3PoolAudit -PsundaeV3PoolAuditArgs="--off-heap-index=<dir>"`.
-- [ ] Rerun/backfill DEX export after registering SundaeSwap V3, load ClickHouse, and verify
+- [x] Rerun/backfill DEX export after registering SundaeSwap V3, load ClickHouse, and verify
   non-Minswap pool/trade rows appear publicly without regressing Minswap V1/V2 counts or labels.
-- [ ] After SundaeSwap V3 backfill, update `/v1/dex/coverage`, public observatory copy, and route tests
+- [x] After SundaeSwap V3 backfill, update `/v1/dex/coverage`, public observatory copy, and route tests
   so users can tell Sundae rows are included and not confused with Minswap-only coverage.
 - [ ] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
   result under [`wingriders.md`](../research/dex/wingriders.md). Initial source trail and model gaps
@@ -876,8 +882,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   NIGHT/USDM and NIGHT/USDA pool fixtures through the mainnet registry, `DexRegistryTest` asserts
   mainnet Sundae pool/order detection, `CntDexExportMainTest` proves filtered Sundae exports include
   pool rows plus exact context swap rows, and `PendingDexOrderPushSinkTest` proves default-mainnet
-  Sundae pending/filled order events from the real order-datum fixture. Public coverage remains open
-  until ClickHouse backfill and `/v1/dex/coverage` evidence are complete. Verification:
+  Sundae pending/filled order events from the real order-datum fixture. Public coverage was later
+  closed by the 2026-06-28 ClickHouse backfill and `/v1/dex/coverage` evidence entry. Verification:
   `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.dex.DexRegistryTest
   --tests com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest --tests
   com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
@@ -939,10 +945,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   the observatory now includes a `DEX trades` panel. For the selected network it fetches
   `/v1/dex/pairs`, derives the canonical pair key using the same `ada`/native-asset sort as
   `DexTradeTracker.pairKey`, fetches `/v1/dex/trades`, and renders recent fills with decoded
-  amount labels plus `formatDexOrderDetailHtml`. Current Minswap rows display the aggregate fallback;
-  future Sundae rows with `order_ref` display exact order refs, gross input/output, minimum output,
-  payout, and fee side. Public coverage copy remains Minswap V1/V2 until a decoder/backfill deploy
-  changes `/v1/dex/coverage`. Verification:
+  amount labels plus `formatDexOrderDetailHtml`. Minswap rows display the aggregate fallback; populated
+  Sundae rows with `order_ref` now display exact order refs, gross input/output, minimum output,
+  payout, and fee side after the later decoder/backfill deploy changed `/v1/dex/coverage`.
+  Verification:
   `nix develop -c sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types
   test/panel-format.test.ts'`, `nix develop -c make sentry-api-cf-test`, and
   `nix develop -c make sentry-api-cf-smoke`.
