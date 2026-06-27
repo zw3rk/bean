@@ -124,6 +124,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Keep DEX pair-label quality as a recurring release gate: rows like the reported
   `7ccb5f1c63/be18c25cdb` must resolve to registry/CIP-67/CIP-68/printable/curated labels when
   available, or to an explicit shortened raw fallback when no better label exists.
+- [ ] Extend the generic DEX label audit beyond top-N `/v1/dex/pools` and `/v1/dex/pairs`: include
+  `/v1/dex/trades`, `/v1/dex/volume`, and at least one explicit per-protocol sample row after each
+  new decoder/backfill so low-volume protocols cannot evade the top-N label gate.
 - [ ] Keep top-CNT label quality attached to the production CNT reload gate: the reported
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row must render `HOSKY` while CIP-26 metadata is
   loaded, preserve raw and decimals-adjusted supply, and fail public evidence if it regresses to a
@@ -431,10 +434,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
   route/UI regression fixtures.
-- [ ] Keep a public-route regression and evidence check for DEX pair labels after every Worker/static
-  deploy and ClickHouse DEX reload: sample `/v1/dex/pools` and `/v1/dex/pairs`, reject naked
-  pool-NFT/CIP-67 label prefixes as primary text, and record whether any remaining raw-looking label
-  is an expected shortened fallback for a nameless native asset.
+- [x] Add the reusable public-route regression and evidence check for DEX pair labels after every
+  Worker/static deploy and ClickHouse DEX reload: `scripts/dex-pair-label-audit.sh` samples
+  `/v1/dex/pools` and `/v1/dex/pairs`, rejects naked pool-NFT/CIP-67 label prefixes, bare raw hex
+  fragments, full raw asset ids, fingerprints, and missing `pair_label` fields, while recording
+  explicit shortened raw fallbacks for nameless native assets. The operational evidence helper now
+  archives this audit on every DEX/CNT evidence run.
 - [x] Extend `scripts/cip26-public-evidence.sh` and its shell tests to cover `/v1/dex/pairs` and
   `/v1/dex/coverage`: require the expected protocol set for the current production coverage, reject
   naked pool-NFT/CIP-67 prefixes such as `000de140`/`0014df10`, and keep the reported
@@ -974,6 +979,19 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   ClickHouse DEX counts, and empty public DEX-pool sample. Verification:
   `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh` and
   `nix develop -c bash -c 'shellcheck scripts/dex-cnt-operational-evidence.sh
+  scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 generic DEX pair-label audit:
+  `scripts/dex-pair-label-audit.sh` now gives future DEX reloads a reusable label-quality gate for
+  `/v1/dex/pools` and `/v1/dex/pairs`. It accepts decoded labels and explicit shortened raw
+  fallbacks, but fails on the reported raw-fragment class (`7ccb5f1c63/be18c25cdb`), naked
+  pool-NFT/CIP-67 prefixes (`000de140`/`0014df10`), full raw asset ids/fingerprints, raw side-label
+  leaks where `pair_label` looks decoded, malformed route responses, malformed pair labels, and
+  missing `pair_label` fields. `scripts/dex-cnt-operational-evidence.sh` archives
+  `dex-pair-label-audit.json` and `.txt` alongside the public evidence transcript. Verification:
+  `nix develop -c bash scripts/test/dex-pair-label-audit-test.sh`,
+  `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh`, and
+  `nix develop -c bash -c 'shellcheck scripts/dex-pair-label-audit.sh
+  scripts/test/dex-pair-label-audit-test.sh scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
 - [x] 2026-06-27 public DEX pairs evidence guard correction:
   the public `/v1/dex/pairs` route is a top-200 aggregate view ordered by pool count and reserves, so

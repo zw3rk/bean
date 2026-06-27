@@ -234,9 +234,11 @@ schemas.
   raw pair fragments, classify each as missing CIP-26 metadata, CIP-67/CIP-68 decoding, printable
   asset-name fallback, curated protocol alias, or expected shortened raw fallback before marking the
   protocol's public coverage complete.
-- [ ] Keep route/UI regression coverage for the reported DEX pair-label class after every DEX reload:
-  `/v1/dex/pools` and `/v1/dex/pairs` must prefer decoded labels and must not show pool-NFT/CIP-67
-  prefixes such as `000de140`/`0014df10` as the primary pair text.
+- [x] Add reusable route/UI regression coverage for the reported DEX pair-label class after every DEX
+  reload: `scripts/dex-pair-label-audit.sh` samples `/v1/dex/pools` and `/v1/dex/pairs`, rejects
+  raw fragments and pool-NFT/CIP-67 prefixes such as `000de140`/`0014df10` as primary pair text,
+  and records explicit shortened raw fallbacks for nameless native assets. The operational evidence
+  helper archives this audit on every DEX/CNT evidence run.
 - [x] Extend the public evidence script and Worker tests so every DEX/CNT deploy checks
   `/v1/dex/pairs`, `/v1/dex/coverage`, the expected current protocol set, and the reported
   `7ccb5f1c63/be18c25cdb` raw-label class before accepting the public UI as healthy.
@@ -294,6 +296,9 @@ schemas.
   like `7ccb5f1c63/be18c25cdb` or pool-NFT/CIP-67 prefixes, classify and fix the source through
   registry metadata, CIP-67/CIP-68 decoding, printable asset-name fallback, curated protocol metadata,
   or an explicit shortened raw fallback.
+- [ ] Extend the generic label audit beyond top-N pools/pairs for future protocol work: trades,
+  volume rows, and explicit per-protocol samples still need coverage so low-volume protocols cannot
+  evade the public label gate.
 - [ ] CNT/CIP-26 quality is complete for the current mainnet load but stays in the recurring todo
   path: every CNT reload must refresh/use the Box B registry mirror, pass `--cip26-dir`, validate
   non-zero registry rows, promote through staging, and prove the top CNT still renders `HOSKY` instead

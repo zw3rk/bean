@@ -267,6 +267,12 @@ if [ "$REQUIRE_DEX_ORDER_DETAIL" = "1" ]; then
   PUBLIC_EVIDENCE_ARGS+=("--require-dex-order-detail")
 fi
 "$ROOT/scripts/cip26-public-evidence.sh" "${PUBLIC_EVIDENCE_ARGS[@]}" >"$OUT_DIR/public-route-evidence.txt"
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  "--network=$NETWORK" \
+  "--api-base=$API_BASE" \
+  "--limit=200" \
+  "--timeout=$TIMEOUT" \
+  "--out=$OUT_DIR/dex-pair-label-audit.json" >"$OUT_DIR/dex-pair-label-audit.txt"
 
 cat >"$OUT_DIR/evidence.properties" <<EOF
 network=$NETWORK
@@ -305,6 +311,8 @@ Artifacts:
 - \`public-dex-coverage.json\`
 - \`public-cnt-tokens.json\`
 - \`public-route-evidence.txt\`
+- \`dex-pair-label-audit.json\`
+- \`dex-pair-label-audit.txt\`
 EOF
 
 echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION"

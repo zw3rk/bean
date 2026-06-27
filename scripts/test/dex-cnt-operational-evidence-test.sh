@@ -164,9 +164,11 @@ grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/e
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
+grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-audit.txt" >/dev/null
 [ -s "$TMP/evidence/public-dex-pools.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
 [ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
+[ -s "$TMP/evidence/dex-pair-label-audit.json" ]
 
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \

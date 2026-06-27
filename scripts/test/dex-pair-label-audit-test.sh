@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP="$(mktemp -d)"
+SERVER_PID=
+trap 'kill "$SERVER_PID" >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
+
+mode_file="$TMP/mode"
+printf 'good\n' >"$mode_file"
+server_js="$TMP/server.mjs"
+cat >"$server_js" <<'EOF'
+import fs from "node:fs";
+import http from "node:http";
+
+const modeFile = process.env.FAKE_API_MODE_FILE;
+
+const pawChicoin = {
+  network: "mainnet",
+  dex: "MINSWAP_V1",
+  asset_a: "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157",
+  asset_b: "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e",
+  asset_a_label: "PAW",
+  asset_b_label: "CHICOIN",
+  pair_label: "PAW/CHICOIN",
+};
+const aggregatePair = {
+  network: "mainnet",
+  dex: "MINSWAP_V2",
+  asset_a: "lovelace",
+  asset_b: "29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6.4d494e",
+  asset_a_label: "ADA",
+  asset_b_label: "MIN",
+  pair_label: "ADA/MIN",
+};
+const shortenedFallback = {
+  network: "mainnet",
+  dex: "SUNDAESWAP_V3",
+  asset_a: "lovelace",
+  asset_b: "000de1406b3f5bb4fae5dbd157876f649aec5f9d7840fbb479dfa167f05752b1",
+  asset_a_label: "ADA",
+  asset_b_label: "000de14...7f05752b1",
+  pair_label: "ADA/000de14...7f05752b1",
+};
+const nightUsdm = {
+  network: "mainnet",
+  dex: "SUNDAESWAP_V3",
+  asset_a: "aa.4e49474854",
+  asset_b: "bb.5553444d",
+  asset_a_label: "NIGHT",
+  asset_b_label: "USDM",
+  pair_label: "NIGHT/USDM",
+};
+
+function rows(pathname) {
+  const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
+  if (mode === "empty") return [];
+  if (mode === "object-response" && pathname === "/v1/dex/pools") return { rows: [pawChicoin] };
+  if (pathname === "/v1/dex/pools") {
+    if (mode === "raw-fragment") {
+      return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
+    }
+    if (mode === "cip67-prefix") {
+      return [{ ...pawChicoin, asset_a_label: "000de140", asset_b_label: "0014df10", pair_label: "000de140/0014df10" }];
+    }
+    if (mode === "full-asset-id") {
+      return [{ ...pawChicoin, asset_a_label: pawChicoin.asset_a, pair_label: `${pawChicoin.asset_a}/CHICOIN` }];
+    }
+    if (mode === "raw-fingerprint") {
+      return [{ ...pawChicoin, asset_a_label: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9", pair_label: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9/CHICOIN" }];
+    }
+    if (mode === "raw-side-label") {
+      return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "CHICOIN", pair_label: "PAW/CHICOIN" }];
+    }
+    if (mode === "missing-pair-label") {
+      const row = { ...pawChicoin };
+      delete row.pair_label;
+      return [row];
+    }
+    if (mode === "malformed-pair-label") {
+      return [{ ...pawChicoin, pair_label: "PAW/CHICOIN/EXTRA" }];
+    }
+    return [pawChicoin, shortenedFallback, nightUsdm];
+  }
+  if (pathname === "/v1/dex/pairs") {
+    return [aggregatePair];
+  }
+  return { error: "not found" };
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const body = rows(url.pathname);
+  const notFound = !Array.isArray(body) && body && typeof body === "object" && "error" in body;
+  res.writeHead(notFound ? 404 : 200, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+});
+
+server.listen(0, "127.0.0.1", () => {
+  console.log(server.address().port);
+});
+EOF
+
+FAKE_API_MODE_FILE="$mode_file" node "$server_js" >"$TMP/port" &
+SERVER_PID=$!
+for _ in $(seq 1 100); do
+  [ -s "$TMP/port" ] && break
+  sleep 0.05
+done
+[ -s "$TMP/port" ] || { echo "fake API did not start" >&2; exit 1; }
+API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
+
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out="$TMP/good.json" >"$TMP/good.out"
+
+grep -F '✓ DEX pair-label audit: network=mainnet pools=3 pairs=1' "$TMP/good.out" >/dev/null
+node - "$TMP/good.json" <<'NODE'
+const fs = require("node:fs");
+const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
+if (summary.shortened_raw_fallbacks !== 2) {
+  throw new Error(`expected two shortened fallback label observations, got ${summary.shortened_raw_fallbacks}`);
+}
+if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
+NODE
+
+for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label missing-pair-label malformed-pair-label object-response; do
+  printf '%s\n' "$mode" >"$mode_file"
+  if "$ROOT/scripts/dex-pair-label-audit.sh" \
+    --network=mainnet \
+    --api-base="$API_BASE" \
+    --out="$TMP/${mode}.json" >/dev/null 2>"$TMP/${mode}.err"; then
+    echo "expected DEX pair-label audit to fail in mode $mode" >&2
+    exit 1
+  fi
+  if [ "$mode" != "object-response" ]; then
+    grep -F '"status": "failed"' "$TMP/${mode}.json" >/dev/null
+  fi
+  case "$mode" in
+    raw-fragment) grep -F 'bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    cip67-prefix) grep -F 'naked pool-NFT/CIP-67 prefix' "$TMP/${mode}.err" >/dev/null ;;
+    full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
+    raw-fingerprint) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
+    raw-side-label) grep -F 'asset_a_label bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    missing-pair-label) grep -F 'missing pair_label' "$TMP/${mode}.err" >/dev/null ;;
+    malformed-pair-label) grep -F 'pair_label must have two sides' "$TMP/${mode}.err" >/dev/null ;;
+    object-response) grep -F 'DEX pools route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;
+  esac
+done
+
+printf 'empty\n' >"$mode_file"
+if "$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" >/dev/null 2>&1; then
+  echo "expected DEX pair-label audit to fail when both samples are empty" >&2
+  exit 1
+fi
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --allow-empty >"$TMP/empty-allowed.out"
+grep -F 'pools=0 pairs=0' "$TMP/empty-allowed.out" >/dev/null
+
+echo "dex-pair-label-audit-test: ok"
