@@ -217,6 +217,83 @@ final class StakeDelegationCertsTest {
   }
 
   @Test
+  void poolRegistrationCapturesVerbatimRelaysAndMetadataSubCbor() {
+    // The N2C GetStakePoolParams/GetPoolState replies must re-emit the relays + metadata fields
+    // byte-identically to what the pool registered with. So decoding a pool_registration cert must
+    // capture the *verbatim* relays-array and metadata-field CBOR (not just the normalised model).
+    // Vector: a single_host_addr (ipv4 + a port) relay and a [url, hash] metadata.
+    byte[] poolId = filled(28, 0xAA);
+    byte[] vrf = filled(32, 0xBB);
+    byte[] rewardAcct = new byte[29];
+    rewardAcct[0] = (byte) 0xE1;
+    Arrays.fill(rewardAcct, 1, 29, (byte) 0x44);
+    byte[] owner = filled(28, 0x88);
+    byte[] ipv4 = {1, 2, 3, 4};
+    byte[] metaHash = filled(32, 0x77);
+
+    // Build the relays sub-CBOR independently so we can assert the captured bytes equal it exactly.
+    byte[] relaysCbor =
+        new CborWriter()
+            .writeArrayHeader(1) // [* relay]
+            .writeArrayHeader(4) // single_host_addr = [0, port, ipv4, nil]
+            .writeUInt(0)
+            .writeUInt(3001)
+            .writeBytes(ipv4)
+            .writeNull()
+            .toByteArray();
+    byte[] metadataCbor =
+        new CborWriter()
+            .writeArrayHeader(2) // pool_metadata = [url, hash]
+            .writeText("https://x")
+            .writeBytes(metaHash)
+            .toByteArray();
+
+    CborWriter w = new CborWriter().writeArrayHeader(1);
+    w.writeArrayHeader(10).writeUInt(3);
+    w.writeBytes(poolId).writeBytes(vrf);
+    w.writeUInt(1_000_000L).writeUInt(340L);
+    w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(50);
+    w.writeBytes(rewardAcct);
+    w.writeArrayHeader(1).writeBytes(owner);
+    w.writeEncoded(relaysCbor); // relays (verbatim)
+    w.writeEncoded(metadataCbor); // pool_metadata (verbatim)
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    assertEquals(1, c.poolRegistrations().size());
+    PoolParameters pp = c.poolRegistrations().get(0).params();
+    assertTrue(pp.rawRelays().isPresent(), "relays sub-CBOR captured verbatim");
+    assertArrayEquals(relaysCbor, pp.rawRelays().get(), "relays bytes are byte-identical");
+    assertTrue(pp.rawMetadata().isPresent(), "metadata sub-CBOR captured verbatim");
+    assertArrayEquals(metadataCbor, pp.rawMetadata().get(), "metadata bytes are byte-identical");
+  }
+
+  @Test
+  void poolRegistrationWithNullMetadataCapturesTheNull() {
+    // A pool registered with no metadata: pool_metadata = null (f6). The captured raw metadata must
+    // be exactly the CBOR null, so the reply re-emits f6 (== encodeNullStrictMaybe SNothing).
+    byte[] poolId = filled(28, 0xAA);
+    byte[] vrf = filled(32, 0xBB);
+    byte[] rewardAcct = new byte[29];
+    rewardAcct[0] = (byte) 0xE1;
+    Arrays.fill(rewardAcct, 1, 29, (byte) 0x44);
+
+    CborWriter w = new CborWriter().writeArrayHeader(1);
+    w.writeArrayHeader(10).writeUInt(3);
+    w.writeBytes(poolId).writeBytes(vrf);
+    w.writeUInt(0L).writeUInt(0L);
+    w.writeTag(30).writeArrayHeader(2).writeUInt(0).writeUInt(1);
+    w.writeBytes(rewardAcct);
+    w.writeArrayHeader(0); // no owners
+    w.writeArrayHeader(0); // no relays
+    w.writeNull(); // pool_metadata = null
+
+    TxStakeCerts c = StakeDelegationCerts.decodeCertificates(reader(w.toByteArray()));
+    PoolParameters pp = c.poolRegistrations().get(0).params();
+    assertTrue(pp.rawMetadata().isPresent(), "the null metadata field is still captured");
+    assertArrayEquals(new byte[] {(byte) 0xf6}, pp.rawMetadata().get(), "CBOR null captured");
+  }
+
+  @Test
   void decodesPoolRegistrationWithASingleHostNameRelay_realCardanoCliCert() {
     // A verbatim `cardano-cli conway stake-pool registration-certificate` output (BEAN2: relay
     // x.zw3rkpool.com:3001, margin 1/1, metadata), wrapped in a 1-element certificates array.

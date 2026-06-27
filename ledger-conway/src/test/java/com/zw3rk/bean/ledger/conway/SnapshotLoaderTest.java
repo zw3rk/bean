@@ -221,4 +221,59 @@ final class SnapshotLoaderTest {
     byte[] empty = stakePoolStatePrefix().writeArrayHeader(0).toByteArray(); // SNothing as []
     assertNull(SnapshotLoader.stakePoolStateMetadata(new CborReader(MemorySegment.ofArray(empty))));
   }
+
+  // ---- stakePoolStateRawWire (N2C byte-exact relays + metadata, indices 6 + 7) ----
+
+  /** A StakePoolState prefix (fields 0-5) so a test can write its own relays (6) + metadata (7). */
+  private static CborWriter stakePoolStateThroughOwners() {
+    return new CborWriter()
+        .writeArrayHeader(8)
+        .writeBytes(new byte[32]) // 0 spsVrf
+        .writeUInt(0) // 1 spsPledge
+        .writeUInt(0) // 2 spsCost
+        .writeUInt(0) // 3 spsMargin (placeholder)
+        .writeBytes(new byte[28]) // 4 spsAccountId
+        .writeArrayHeader(0); // 5 spsOwners
+  }
+
+  @Test
+  void rawWireCapturesRelaysVerbatimAndMetadataAsWireForm() {
+    // spsRelays (index 6) is captured byte-for-byte; spsMetadata (index 7, here inline [url, hash])
+    // is re-encoded to the encodeNullStrictMaybe wire form (the inline 2-array).
+    byte[] hash = new byte[32];
+    Arrays.fill(hash, (byte) 0xCD);
+    byte[] relays =
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeArrayHeader(3) // single_host_name [1, port, dns]
+            .writeUInt(1)
+            .writeUInt(3001)
+            .writeText("relay.example")
+            .toByteArray();
+    byte[] cbor =
+        stakePoolStateThroughOwners()
+            .writeEncoded(relays) // 6 spsRelays (verbatim)
+            .writeArrayHeader(2) // 7 spsMetadata = inline [url, hash]
+            .writeText("https://meta")
+            .writeBytes(hash)
+            .toByteArray();
+    byte[][] raw = SnapshotLoader.stakePoolStateRawWire(new CborReader(MemorySegment.ofArray(cbor)));
+    assertArrayEquals(relays, raw[0], "relays captured verbatim");
+    byte[] expectedMeta =
+        new CborWriter().writeArrayHeader(2).writeText("https://meta").writeBytes(hash).toByteArray();
+    assertArrayEquals(expectedMeta, raw[1], "metadata in encodeNullStrictMaybe wire form");
+  }
+
+  @Test
+  void rawWireMetadataSNothingBecomesCborNull() {
+    // SNothing (snapshot null) → the wire null (f6), what encodeNullStrictMaybe SNothing emits.
+    byte[] cbor =
+        stakePoolStateThroughOwners()
+            .writeArrayHeader(0) // 6 spsRelays = []
+            .writeNull() // 7 spsMetadata = SNothing
+            .toByteArray();
+    byte[][] raw = SnapshotLoader.stakePoolStateRawWire(new CborReader(MemorySegment.ofArray(cbor)));
+    assertArrayEquals(new byte[] {(byte) 0x80}, raw[0], "empty relays array []");
+    assertArrayEquals(new byte[] {(byte) 0xf6}, raw[1], "SNothing → CBOR null");
+  }
 }

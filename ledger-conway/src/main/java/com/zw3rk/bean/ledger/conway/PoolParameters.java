@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * A stake pool's registration parameters: the operator's {@code pledge} and fixed {@code cost}, the
@@ -30,6 +31,24 @@ import java.util.List;
  * SnapshotLoader#loadPoolParameters}) carries no relays — those pools get an empty relay list until
  * they re-register on-chain (or until a registered-pool-params snapshot decode is added); the 5-arg
  * constructor is used there.
+ *
+ * <p><b>Byte-exact re-emission ({@code rawRelays}/{@code rawMetadata}).</b> For the N2C {@code
+ * GetStakePoolParams}/{@code GetPoolState} replies to be <em>byte-identical</em> to a stock
+ * cardano-node, the {@code relays} and {@code metadata} fields must re-emit the exact CBOR bytes the
+ * pool registered with — not a re-encoding of bean's normalised {@link Relay} model (which splits a
+ * dual-stack {@code single_host_addr}, drops a nil-port relay, and carries no metadata at all). So a
+ * pool-registration cert (and the bootstrap snapshot's {@code StakePoolState}) captures the verbatim
+ * sub-CBOR of the {@code relays} array and the {@code metadata} field ({@code [url, hash] / null});
+ * the codec emits those bytes unchanged. The cardano-ledger {@code EncCBORGroup StakePoolParams}
+ * shape ({@code … relays, encodeNullStrictMaybe metadata}) is identical to the {@code
+ * pool_registration} cert's wire shape for these two fields, so the captured bytes drop in verbatim.
+ * Both are {@link Optional}: a 5-/6-arg constructor (snapshot reward-state row, tests, callers that
+ * do not need byte-exactness) leaves them absent and the codec falls back to re-encoding {@link
+ * #relays} + a {@code null} metadata.
+ *
+ * <p>The {@code rawRelays}/{@code rawMetadata} accessors return the stored array directly (a
+ * reference, not a copy) for the hot re-emit path; callers must not mutate it. The compact
+ * constructor defensively copies on the way in.
  */
 public record PoolParameters(
     long pledge,
@@ -37,16 +56,65 @@ public record PoolParameters(
     Ratio margin,
     Credential rewardAccount,
     List<Credential> owners,
-    List<Relay> relays) {
+    List<Relay> relays,
+    Optional<byte[]> rawRelays,
+    Optional<byte[]> rawMetadata) {
 
   public PoolParameters {
     owners = List.copyOf(owners);
     relays = List.copyOf(relays);
+    // Defensive copy of the verbatim sub-CBOR (a reference into the cert/snapshot buffer otherwise).
+    rawRelays = rawRelays == null ? Optional.empty() : rawRelays.map(byte[]::clone);
+    rawMetadata = rawMetadata == null ? Optional.empty() : rawMetadata.map(byte[]::clone);
+  }
+
+  /**
+   * The verbatim {@code relays} array CBOR captured at registration, if any. <b>The returned array
+   * is the stored reference, not a copy</b> — do not mutate it (the byte-exact re-emit path reads it
+   * directly).
+   */
+  @Override
+  public Optional<byte[]> rawRelays() {
+    return rawRelays;
+  }
+
+  /**
+   * The verbatim {@code metadata} field CBOR ({@code [url, hash] / null}) captured at registration,
+   * if any. <b>The returned array is the stored reference, not a copy</b> — do not mutate it.
+   */
+  @Override
+  public Optional<byte[]> rawMetadata() {
+    return rawMetadata;
+  }
+
+  /**
+   * Full parameters including relays but <em>without</em> the byte-exact raw sub-CBOR (the codec
+   * re-encodes {@link #relays} + a {@code null} metadata). Retained for callers/tests that do not
+   * need byte-identical re-emission.
+   */
+  public PoolParameters(
+      long pledge,
+      long cost,
+      Ratio margin,
+      Credential rewardAccount,
+      List<Credential> owners,
+      List<Relay> relays) {
+    this(pledge, cost, margin, rewardAccount, owners, relays, Optional.empty(), Optional.empty());
   }
 
   /** Parameters with no relays (snapshot reward-state rows + reward-only callers). */
   public PoolParameters(
       long pledge, long cost, Ratio margin, Credential rewardAccount, List<Credential> owners) {
     this(pledge, cost, margin, rewardAccount, owners, List.of());
+  }
+
+  /**
+   * The same reward-relevant parameters with the verbatim {@code relays}/{@code metadata} sub-CBOR
+   * attached for byte-exact re-emission — used when folding a pool-registration cert (or seeding a
+   * bootstrap {@code StakePoolState}) once the raw bytes are captured.
+   */
+  public PoolParameters withRawWire(Optional<byte[]> rawRelays, Optional<byte[]> rawMetadata) {
+    return new PoolParameters(
+        pledge, cost, margin, rewardAccount, owners, relays, rawRelays, rawMetadata);
   }
 }

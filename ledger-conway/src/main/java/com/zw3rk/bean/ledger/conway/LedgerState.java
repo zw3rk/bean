@@ -693,6 +693,29 @@ public final class LedgerState {
     poolParams.putAll(params);
   }
 
+  /**
+   * Attach the verbatim {@code relays}/{@code metadata} wire CBOR ({@link
+   * SnapshotLoader#loadStakePoolRawWire}: each value is the pair {@code (rawRelays, rawMetadata)}) to
+   * the already-seeded {@link #poolParams}, so the N2C {@code GetStakePoolParams}/{@code
+   * GetPoolState} replies re-emit those two fields <b>byte-identically</b> for snapshot-seeded pools
+   * (the reward-state rows {@link #seedPoolParams} loads carry no relays/metadata). Must run after
+   * {@link #seedPoolParams}; a pool absent from {@code poolParams} (e.g. a registered pool with no
+   * reward-state row) is skipped. Best-effort enrichment — never consensus-relevant.
+   */
+  public void seedPoolRawWire(Map<String, byte[][]> rawWireByPool) {
+    rawWireByPool.forEach(
+        (hex, pair) -> {
+          PoolParameters base = poolParams.get(hex);
+          if (base != null && pair.length == 2) {
+            poolParams.put(
+                hex,
+                base.withRawWire(
+                    java.util.Optional.ofNullable(pair[0]),
+                    java.util.Optional.ofNullable(pair[1])));
+          }
+        });
+  }
+
   /** The reward-relevant parameters of pool {@code poolIdHex}, if registered. */
   public Optional<PoolParameters> poolParametersOf(String poolIdHex) {
     return Optional.ofNullable(poolParams.get(poolIdHex));

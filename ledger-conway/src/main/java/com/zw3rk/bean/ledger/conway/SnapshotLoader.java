@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -867,6 +868,79 @@ public final class SnapshotLoader {
       r.skipValue(); // 7 metadata (+ any future fields)
     }
     return relays;
+  }
+
+  /**
+   * The verbatim {@code relays} + {@code metadata} wire CBOR for each currently-registered pool — so
+   * the N2C {@code GetStakePoolParams}/{@code GetPoolState} replies re-emit those two fields
+   * <b>byte-identically</b> to a stock cardano-node for the pools the snapshot seeded (not just for
+   * pools that re-register after the snapshot point, which the cert path covers). Same verified
+   * {@code PState → psStakePools → {poolId => StakePoolState}} walk as {@link #loadStakePoolParams},
+   * reading {@code spsRelays} (index 6, captured raw) and {@code spsMetadata} (index 7, a {@code
+   * StrictMaybe PoolMetadata} normalised to the {@code encodeNullStrictMaybe} wire form: {@code null}
+   * for SNothing, the inline {@code [url, hash]} for SJust). Keyed by pool-id hex; each value is the
+   * pair {@code (rawRelays, rawMetadata)} carried on a {@link PoolParameters} via {@link
+   * PoolParameters#withRawWire}. Best-effort like the relay seed — a decode hiccup degrades only the
+   * (otherwise still-correct-but-re-encoded) reply, never consensus.
+   */
+  public static Map<String, byte[][]> loadStakePoolRawWire(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState (index 0)
+    r.readArrayHeader(); // PState = [psVRFKeyHashes, psStakePools, …]
+    r.skipValue(); // psVRFKeyHashes (index 0)
+    HexFormat hex = HexFormat.of();
+    Map<String, byte[][]> out = new HashMap<>();
+    long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      out.put(hex.formatHex(poolId), stakePoolStateRawWire(r));
+    }
+    return out;
+  }
+
+  /**
+   * The {@code (rawRelays, rawMetadata)} pair of one {@code StakePoolState}: {@code spsRelays} (index
+   * 6) captured verbatim, and {@code spsMetadata} (index 7) normalised to the {@code
+   * encodeNullStrictMaybe} wire form (CBOR {@code null} for SNothing, inline {@code [url, hash]} for
+   * SJust — stripping the snapshot's optional one-element SJust wrapper). Package-visible for the
+   * unit test.
+   */
+  static byte[][] stakePoolStateRawWire(CborReader r) {
+    long len = r.readArrayHeader();
+    for (int i = 0; i < 6; i++) {
+      r.skipValue(); // 0 vrf, 1 pledge, 2 cost, 3 margin, 4 accountId, 5 owners
+    }
+    byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // 6 spsRelays (verbatim)
+    byte[] rawMetadata = readStrictMaybePoolMetadataWire(r); // 7 spsMetadata → wire form
+    for (long i = 8; i < len; i++) {
+      r.skipValue();
+    }
+    return new byte[][] {rawRelays, rawMetadata};
+  }
+
+  /**
+   * Decode the snapshot's {@code spsMetadata} ({@code StrictMaybe PoolMetadata}) and re-encode it to
+   * the {@code encodeNullStrictMaybe} wire form the {@code StakePoolParams} field uses: CBOR {@code
+   * null} ({@code f6}) for SNothing, or the inline {@code [url, hash]} 2-array for SJust. Tolerant of
+   * the same snapshot encodings as {@link #readStrictMaybePoolMetadata} (null / {@code []} / inline /
+   * one-element wrapper) so the byte form is canonical regardless of how the snapshot wrapped it.
+   */
+  private static byte[] readStrictMaybePoolMetadataWire(CborReader r) {
+    Cert.PoolRegister.MetadataRef m = readStrictMaybePoolMetadata(r);
+    if (m == null) {
+      return new CborWriter().writeNull().toByteArray(); // SNothing → null (f6)
+    }
+    return new CborWriter()
+        .writeArrayHeader(2) // PoolMetadata = [url, hash]
+        .writeText(m.url())
+        .writeBytes(m.hash())
+        .toByteArray();
   }
 
   /**

@@ -227,6 +227,45 @@ final class StakingQueryCodecTest {
   }
 
   @Test
+  void stakePoolParamsReEmitsVerbatimRelaysAndMetadata() {
+    // When the PoolParameters carry the raw relays + metadata sub-CBOR captured at registration, the
+    // 9-element StakePoolParams must re-emit those bytes verbatim (byte-exact vs cardano-node) —
+    // NOT a re-encoding of the normalised relay model, and NOT a null metadata.
+    byte[] rawRelays = hex("81 84 00 190bb9 4401020304 f6"); // [ [0, 3001, h'01020304', nil] ]
+    byte[] rawMeta = hex("82 69 68747470733a2f2f78 5820" + "77".repeat(32)); // ["https://x", h32]
+    PoolParameters pp =
+        new PoolParameters(
+                1_000_000L,
+                340L,
+                new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
+                Credential.keyHash(h28(0x55)),
+                List.of(Credential.keyHash(h28(0xaa))),
+                // The normalised relay model deliberately DIFFERS from rawRelays (empty here) so the
+                // test proves the verbatim bytes win, not the re-encode path.
+                List.of())
+            .withRawWire(
+                java.util.Optional.of(rawRelays), java.util.Optional.of(rawMeta));
+    var spp = new StakingQueryCodec.StakePoolParam(h28(0x07), h32(0x99), pp, 0);
+    CborWriter w = new CborWriter();
+    StakingQueryCodec.writeStakePool(w, spp);
+    byte[] out = w.toByteArray();
+
+    String poolId = "581c" + "07".repeat(28);
+    String vrf = "5820" + "99".repeat(32);
+    String pledge = "1a000f4240";
+    String cost = "190154";
+    String margin = "d81e82" + "01" + "1832";
+    String reward = "581d" + "e0" + "55".repeat(28);
+    String owners = "81" + "581c" + "aa".repeat(28);
+    String relays = "81 84 00 190bb9 4401020304 f6"; // verbatim raw relays
+    String metadata = "82 69 68747470733a2f2f78 5820" + "77".repeat(32); // verbatim raw metadata
+    assertArrayEquals(
+        hex("89" + poolId + vrf + pledge + cost + margin + reward + owners + relays + metadata),
+        out,
+        "relays + metadata fields are byte-identical to the captured registration CBOR");
+  }
+
+  @Test
   void rewardAccountHeaderEncodesKindAndNetwork() {
     // key-hash, mainnet → 0xE0 | 1 = 0xE1; script-hash, testnet → 0xE0 | 0x10 = 0xF0.
     assertArrayEquals(

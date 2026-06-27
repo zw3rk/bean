@@ -208,13 +208,15 @@ final class StakingQueryCodec {
    * {@link PoolParameters} (pledge/cost/margin/rewardAccount/owners/relays), and the network id (0
    * testnet / 1 mainnet) that fixes the reward-account address header.
    *
-   * <p><b>Best-effort fidelity.</b> bean's pool model carries no pool <em>metadata</em> (the
-   * registration cert's {@code [url, hash]} is consumed but not retained), so {@link
-   * #writeStakePool} emits {@code metadata = null}; and {@code relays} are re-encoded from the
-   * normalised {@link Relay} forms (a dual-stack {@code single_host_addr} was split, a nil-port
-   * relay dropped at decode time), so the relay sub-array may not be byte-identical to the original
-   * wire. The first eight fields (id, vrf, pledge, cost, margin, rewardAccount, owners) are exact.
-   * Flagged for the live cross-check (n2c-staking-queries I6).
+   * <p><b>Byte-exact metadata + relays.</b> When the pool's {@link PoolParameters} carry the
+   * verbatim {@code relays}/{@code metadata} sub-CBOR captured at registration (the common case — a
+   * followed pool-registration cert, or a bootstrap {@code StakePoolState}), {@link #writeStakePool}
+   * re-emits those bytes <em>verbatim</em>, so fields 8 ({@code relays}) and 9 ({@code metadata}) are
+   * byte-identical to the cardano-node reply. When the raw bytes are absent (a snapshot reward-state
+   * row, or a test fixture), it falls back to re-encoding {@link PoolParameters#relays} (lossy: a
+   * dual-stack relay was split / a nil-port relay dropped) and a {@code null} metadata — the prior
+   * best-effort behaviour. The other seven fields (id, vrf, pledge, cost, margin, rewardAccount,
+   * owners) are always exact.
    */
   record StakePoolParam(byte[] poolId, byte[] vrfKeyHash, PoolParameters params, int networkId) {}
 
@@ -285,8 +287,20 @@ final class StakingQueryCodec {
     writeUnitInterval(w, pp.margin());
     w.writeBytes(rewardAccountBytes(pp.rewardAccount(), p.networkId()));
     writeOwnerSet(w, pp.owners());
-    writeRelays(w, pp.relays());
-    w.writeNull(); // metadata — not modelled (see StakePoolParam)
+    // relays (field 8): emit the verbatim CBOR captured at registration when available (byte-exact),
+    // else re-encode the normalised model (lossy fallback for snapshot reward-state rows / tests).
+    if (pp.rawRelays().isPresent()) {
+      w.writeEncoded(pp.rawRelays().get());
+    } else {
+      writeRelays(w, pp.relays());
+    }
+    // metadata (field 9): emit the verbatim [url, hash] / null captured at registration when
+    // available (byte-exact, == encodeNullStrictMaybe), else a null (bean modelled none).
+    if (pp.rawMetadata().isPresent()) {
+      w.writeEncoded(pp.rawMetadata().get());
+    } else {
+      w.writeNull();
+    }
   }
 
   /** A unit-interval rational {@code #6.30([numerator, denominator])} (margin). */

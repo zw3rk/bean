@@ -21,6 +21,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Conway <b>stake-side</b> certificate decoder — the {@code stake_credential → pool_keyhash}
@@ -217,13 +218,25 @@ public final class StakeDelegationCerts {
               Ratio margin = readUnitInterval(r); // tag 30 [num, den]
               Credential rewardAccount = readRewardAccount(r); // 29-byte stake address
               List<Credential> owners = readOwners(r); // set<addr_keyhash>
-              List<Relay> relays = Relay.decodeList(r); // [* relay] → P2P ledger-peer discovery
+              // Capture the relays array's verbatim CBOR for byte-exact N2C re-emission (the
+              // GetStakePoolParams/GetPoolState relays field must be byte-identical to what the pool
+              // registered with — bean's normalised Relay model is lossy), then decode the captured
+              // bytes into the model used for P2P ledger-peer discovery.
+              byte[] rawRelays = bytes(r.readRawItem()); // [* relay] (verbatim)
+              List<Relay> relays = Relay.decodeList(new CborReader(MemorySegment.ofArray(rawRelays)));
+              // pool_metadata = [url, hash] / null — captured verbatim too (the StakePoolParams wire
+              // form is encodeNullStrictMaybe, byte-identical to the cert's metadata field). It is
+              // field index 9 (after the discriminant + 7 params + relays = 9 items consumed), so it
+              // is present iff the cert array has more than 9 elements.
+              byte[] rawMetadata = (read + 8) < n ? bytes(r.readRawItem()) : null;
               poolRegistrations.add(
                   new PoolRegistration(
                       poolId,
                       vrf,
-                      new PoolParameters(pledge, cost, margin, rewardAccount, owners, relays)));
-              read += 8; // 7 params + relays read here; pool_metadata consumed by the trailing skip
+                      new PoolParameters(pledge, cost, margin, rewardAccount, owners, relays)
+                          .withRawWire(
+                              Optional.of(rawRelays), Optional.ofNullable(rawMetadata))));
+              read += rawMetadata != null ? 9 : 8; // 7 params + relays (+ metadata) read here
             }
             case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
               byte[] poolId = bytes(r.readByteString());

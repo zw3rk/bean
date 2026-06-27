@@ -1411,6 +1411,15 @@ public final class FullNodeMain {
       } catch (RuntimeException e) {
         System.err.println("ledger-peer relays unavailable (peer discovery degraded): " + e);
       }
+      // N2C byte-exactness: attach the verbatim relays + metadata wire CBOR from psStakePools so
+      // GetStakePoolParams/GetPoolState re-emit those two fields byte-identically for the
+      // snapshot-seeded pools (the reward-state rows above carry neither). Best-effort: a decode
+      // hiccup leaves the (re-encoded, lossy) fallback, never a consensus effect.
+      try {
+        ls.seedPoolRawWire(SnapshotLoader.loadStakePoolRawWire(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println("pool relays/metadata raw-wire unavailable (N2C re-emit re-encoded): " + e);
+      }
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
       ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));
