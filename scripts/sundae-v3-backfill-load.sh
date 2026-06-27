@@ -414,7 +414,7 @@ ch_query() {
 ch_multiquery() {
   local query="$1"
   if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
-    printf '%s' "$query" | ch_http_post "$(http_url_with_setting 'multiquery=1')"
+    printf '%s\n' "$query" | sql_split_stream | ch_http_statement_batch
   else
     "${CH[@]}" --multiquery --query "$query"
   fi
@@ -423,10 +423,36 @@ ch_multiquery() {
 ch_multiquery_file() {
   local file="$1"
   if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
-    ch_http_post "$(http_url_with_setting 'multiquery=1')" < "$file"
+    sql_split_stream < "$file" | ch_http_statement_batch
   else
     "${CH[@]}" --multiquery < "$file"
   fi
+}
+
+sql_split_stream() {
+  awk '
+    {
+      stmt = stmt $0 "\n"
+      if ($0 ~ /;[[:space:]]*$/) {
+        printf "%s\036", stmt
+        stmt = ""
+      }
+    }
+    END {
+      if (stmt ~ /[^[:space:]]/) {
+        printf "%s\036", stmt
+      }
+    }
+  '
+}
+
+ch_http_statement_batch() {
+  local statement
+  while IFS= read -r -d $'\036' statement; do
+    if printf '%s' "$statement" | grep -q '[^[:space:]]'; then
+      printf '%s' "$statement" | ch_http_post "$CLICKHOUSE_HTTP_URL"
+    fi
+  done
 }
 
 ch_insert_json_each_row() {

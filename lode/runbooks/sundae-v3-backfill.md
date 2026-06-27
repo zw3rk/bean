@@ -23,6 +23,9 @@ production `dex_swap` data.
 - The Cardano Token Registry mirror exists at `/srv/bean-index/cip26-registry/mappings`.
 - Box A ClickHouse schema has the additive bid/ask fee columns in `sentry.dex_pool_state` and the
   additive order-detail columns in `sentry.dex_swap`.
+- If running from Box B, the source export contains the `CLICKHOUSE_HTTP_URL` helper that splits
+  multi-statement SQL into one HTTP request per statement. Box B reaches ClickHouse at
+  `http://10.0.40.1:8123/`; do not rely on `clickhouse-client` or HTTP `multiquery=1`.
 - The public Worker/static bundle can serve `/v1/dex/trades` order-detail fields.
 
 ## 1. Archive The Pool-Audit Gate
@@ -93,17 +96,19 @@ the expected `network`, and non-empty `order_ref` values.
 Promote only after the audit gate and manual filtered-artifact review pass:
 
 ```sh
+CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/ \
 scripts/sundae-v3-backfill-load.sh \
   --network=mainnet \
   --export-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-<run> \
   --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-<run> \
   --allow-empty-pools \
-  --apply-schema \
-  -- --host "$BOX_A_CLICKHOUSE_HOST" --user sentry_loader
+  --apply-schema
 ```
 
 The helper loads staging tables, rejects duplicate staged swap keys, and inserts into canonical
 ClickHouse via anti-join on `(network,dex,pool_id,tx_id,slot_no,order_ref)`.
+In HTTP mode, the helper sends schema/staging statements one at a time and only uses
+`input_format_defaults_for_omitted_fields=1` for JSONEachRow inserts.
 
 ## 4. Archive Public Evidence
 

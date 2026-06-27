@@ -131,6 +131,9 @@ schemas.
 - [ ] Sundae V3 public backfill remains blocked on production rollout evidence: apply the additive
   pool-state schema, run the filtered backfill/load, prove populated order-detail rows publicly, and
   only then let `/v1/dex/coverage` name Sundae.
+- [ ] The Sundae production backfill also depends on the fixed Box B ClickHouse HTTP path: use a
+  current source export whose helper splits schema/staging SQL into one HTTP request per statement,
+  set `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, and do not use unsupported HTTP `multiquery=1`.
 - [ ] Populated DEX order-detail UI proof remains missing until public rows with non-empty
   `order_ref` render order refs, gross input/output, minimum output, payout, fee side, and decoded
   pair/asset labels in the deployed dashboard.
@@ -184,6 +187,9 @@ schemas.
 - [ ] SundaeSwap V3 public visibility is still missing until production applies the additive
   ClickHouse schema, performs the filtered Sundae backfill/load, updates `/v1/dex/coverage`, and
   archives public route/UI evidence.
+- [ ] Keep the ClickHouse HTTP loader prerequisite attached to that public-visibility todo: Box B
+  must run the helper with `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` from a source revision that
+  contains per-statement HTTP splitting; the old `multiquery=1` HTTP attempt is known-bad.
 - [ ] Populated DEX order-detail evidence is still missing: after a Sundae/non-Minswap backfill, prove
   public `/v1/dex/trades` rows with non-empty `order_ref`, gross input/output, minimum output,
   payout, fee side, decoded pair labels, and visible dashboard rendering.

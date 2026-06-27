@@ -70,6 +70,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] SundaeSwap V3 is still not public coverage until the additive ClickHouse schema is applied in
   production, the filtered Sundae backfill/load runs, `/v1/dex/coverage` names Sundae, and public
   route evidence proves decoded pools plus populated `order_ref` trade rows.
+- [ ] Box B can reach ClickHouse over HTTP but not native client/TCP for the Sundae backfill path.
+  Before running the production load, export a source revision that contains the per-statement
+  `CLICKHOUSE_HTTP_URL` loader, run the helper with `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/`, and
+  do not use unsupported `multiquery=1`/multi-statement HTTP requests.
 - [ ] Public exact DEX order-detail rows remain missing until the Sundae/non-Minswap backfill writes
   non-empty `order_ref` rows and `scripts/cip26-public-evidence.sh --require-dex-order-detail`
   passes against `https://sentry-api.kalxas.com`.
@@ -155,6 +159,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   `/home/angerman/cardano-bean-18dd36163` contained `SundaeSwapV3PoolAuditMain` and
   `scripts/sundae-v3-backfill-load.sh`, and produced the archived audit artifact above. The installed
   service bundle is still separate from this source-export path.
+- [ ] Re-export the current branch source to Box B after the ClickHouse HTTP statement-splitting fix,
+  then use that export for the Sundae production schema/apply/load. The previous
+  `/home/angerman/cardano-bean-f6928fcde0` export contains Sundae registration and HTTP mode, but not
+  the fix that splits multi-statement SQL into one HTTP request per statement.
 - [ ] After the Sundae/non-Minswap backfill writes populated `order_ref` rows, capture public
   `/v1/dex/trades` evidence that order refs, gross input/output, minimum output, payout, fee side,
   decoded labels, and `/v1/dex/coverage` all agree.
@@ -451,6 +459,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   The audit succeeds with non-zero `asymmetric_fees` and no `asymmetric_fees` failure status.
 - [ ] Apply the additive `dex_pool_state` bid/ask fee schema in production before the Sundae backfill,
   then run the filtered Sundae export/load and public evidence steps.
+- [ ] For Box B production loads, use `CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/` with the fixed
+  helper rather than `clickhouse-client --multiquery`: ClickHouse 24.3 rejects `multiquery=1` over
+  HTTP, so schema and staging SQL must be split into individual HTTP statements.
 - [x] Add a repeatable SundaeSwap V3 pool audit command that scans an existing off-heap/LSM index,
   counts unspent pool candidates by decoder status, and reports directional-fee counts separately so
   the registration/backfill gate above is not a manual one-off query:
@@ -629,8 +640,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rows, duplicate staged swap keys, and promotes through ClickHouse staging tables with anti-join
   inserts on `(network,dex,pool_id,tx_id,slot_no,order_ref)`. `Makefile` lint now runs the smoke
   test. It also supports `CLICKHOUSE_HTTP_URL` so Box B can apply schema and load through ClickHouse
-  HTTP when `clickhouse-client` is unavailable; the fake-curl regression covers schema apply, staged
-  inserts, validation select, and promotion queries. Verification:
+  HTTP when `clickhouse-client` is unavailable. The HTTP path now splits schema/staging
+  multi-statements into one request per statement instead of using unsupported `multiquery=1`; the
+  fake-curl regression covers schema apply, staged table creation, staged inserts, validation select,
+  and promotion queries. Verification:
   `nix develop -c bash scripts/test/sundae-v3-backfill-load-test.sh`,
   `nix develop -c bash -c 'shellcheck scripts/sundae-v3-backfill-load.sh
   scripts/test/sundae-v3-backfill-load-test.sh'`, `nix develop -c make docs-check`, and
@@ -1033,14 +1046,18 @@ loads staging tables, rejects duplicate staged swap keys, and inserts into canon
 anti-join so an idempotent rerun cannot append duplicate `dex_swap` rows:
 
 ```sh
+CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/ \
 scripts/sundae-v3-backfill-load.sh \
   --network=mainnet \
   --export-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-raw-<run> \
   --filtered-dir=/home/angerman/cardano-bean/sentry-dex-mainnet-sundae-v3-only-<run> \
   --allow-empty-pools \
-  --apply-schema \
-  -- --host "$BOX_A_CLICKHOUSE_HOST" --user sentry_loader
+  --apply-schema
 ```
+
+Box B currently has HTTP access to ClickHouse (`http://10.0.40.1:8123/`) but not native
+`clickhouse-client`/TCP access. Do not append `multiquery=1` to that HTTP endpoint; ClickHouse 24.3
+rejects it. Use a source export that contains the helper's per-statement HTTP splitter.
 
 After promotion, capture the operational evidence row required above: pre/post Minswap swap counts,
 Sundae staged/promoted counts, duplicate-swap verification, public `/v1/dex/trades` populated

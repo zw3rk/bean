@@ -141,8 +141,12 @@ CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
   --apply-schema >"$TMP/http-load.out"
 grep -F 'OK staged Sundae load complete:' "$TMP/http-load.out" >/dev/null
 grep -F 'pools=1 swaps=1' "$TMP/http-load.out" >/dev/null
-grep -F 'multiquery=1' "$fake_curl_dir/urls" >/dev/null
+if grep -F 'multiquery=1' "$fake_curl_dir/urls" >/dev/null; then
+  echo "HTTP mode must split multi-statements instead of using unsupported multiquery=1" >&2
+  exit 1
+fi
 grep -F 'input_format_defaults_for_omitted_fields=1' "$fake_curl_dir/urls" >/dev/null
+grep -R -F 'CREATE TABLE sentry.dex_pool_state_sundae_v3_test_http' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INSERT INTO sentry.dex_pool_state' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INSERT INTO sentry.dex_swap' "$fake_curl_dir"/body-* >/dev/null
 
