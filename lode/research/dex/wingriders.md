@@ -18,6 +18,12 @@ adding a `DexDef`.
   <https://github.com/WingRiders/cardano-datum-registry/blob/main/projects/WingRidersDexV2/pool.cddl>
 - Request datum CDDL:
   <https://github.com/WingRiders/cardano-datum-registry/blob/main/projects/WingRidersDexV2/request.cddl>
+- WingRiders Blockfrost adapter:
+  <https://github.com/WingRiders/dex-blockfrost-adapter>
+- WingRiders V2 contract source:
+  <https://github.com/WingRiders/dex-v2-contracts>
+- WingRiders datum serializer:
+  <https://github.com/WingRiders/dex-serializer>
 
 Pinned source revision (verified 2026-06-27): `WingRiders/cardano-datum-registry` `main`
 `5b283330424a1b4a8a1a89d3e922f90a6c130679`.
@@ -26,6 +32,18 @@ Pinned source revision (verified 2026-06-27): `WingRiders/cardano-datum-registry
   `48048c4dee1fe030e14219ef9966057c0e1dbd45`
 - `projects/WingRidersDexV2/request.cddl` blob
   `a6210f865c8410897a4fe690a474178a136f5ced`
+
+Pinned deployed-identifier helper sources (verified 2026-06-28):
+
+- `WingRiders/dex-blockfrost-adapter` `main` revision
+  `99a1c7106dfcc2c32ff62345991608f222ad92a8`; `src/constants.ts` blob
+  `5ff762895f4ee5a61628df4f69052234537a1100`.
+- `WingRiders/dex-v2-contracts` `master` revision
+  `280a9e895077ab746c2713880efba79038fea50f`; `src/DEX/Constants.hs` blob
+  `3819eb6cfe007e7b233a30307d7b4f6569e6576d`, `scripts/ExportDEX.hs` blob
+  `885dc8efa8e63aa21d57b928027faee14d61bd7d`.
+- `WingRiders/dex-serializer` `main` revision
+  `acc572a40acc498a8843db79e2d3afa409f509b1`.
 
 Local background: [bean-index.md](../indexer/bean-index.md) describes WingRiders V2 as a pool/share
 token protocol with reserves in the UTxO value and fee/asset pair fields in datum. Confirm that
@@ -48,15 +66,38 @@ CDDL encodes `Pool = Constr(0, [...])` with:
 `SwapAction = Constr(0, [swapDirection, minWantedTokens])`, with A-to-B/B-to-A directions as
 constructors 0/1.
 
-## Identifiers still to capture
+## Identifiers and live confirmations
 
-The official datum-registry source does not publish deployed mainnet validator hashes or NFT/policy
-identifiers. Those still need live UTxO or official deployment-source confirmation before code.
+Live mainnet audit (2026-06-28):
+[WingRiders live identifier audit](../../reports/2026-06-28-wingriders-live-identifier-audit.md).
 
-- Mainnet pool script payment credential(s).
-- Request/order script payment credential(s).
-- Pool NFT, share/LP, license, agent, and batcher-related policies.
-- Version boundaries between constant-product and stableswap pools.
+- Constant-product liquidity policy:
+  `026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570`; validity token
+  `026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570.4c`.
+- Stableswap liquidity policy:
+  `980e8c567670d34d4ec13a0c3b6de6199f260ae5dc9dc9e867bc5c93`; validity token
+  `980e8c567670d34d4ec13a0c3b6de6199f260ae5dc9dc9e867bc5c93.4c`.
+- Constant-product request script hash:
+  `86ae9eebd8b97944a45201e4aec1330a72291af2d071644bba015959`; live script address
+  `addr1wxr2a8htmzuhj39y2gq7ftkpxv98y2g67tg8zezthgq4jkg0a4ul4`.
+- Stableswap request script hash:
+  `c5e0385012d5f010b1dc7ab42ba632944052de232051ec6ce3bfd72e`; live script address
+  `addr1w8z7qwzszt2lqy93m3atg2axx22yq5k7yvs9rmrvuwlawts2wzadz`.
+- Live constant-product ADA/WRT pool sample:
+  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26#0`, payment credential
+  `e6c90a5923713af5786963dee0fdffd830ca7e0c86a041d9e5833e91`, datum hash
+  `cea20b26d407f1d67921b59bc7ec3c95034419881be9aae1338580dd364dcf87`.
+- Live stableswap pool sample:
+  `b64806d29fe43676bd1f4ca7faea986bdd21a93b00450e2aa3340ef804f3a872#0`, payment credential
+  `9868d58fbfcc2b14cfc7d9eec0b765e7e6fc4e950c9c2748ace9ce61`, datum hash
+  `caf4f1bc363ba76b6745ce325a19c20c371a119335a82efe83973df1e3ef3c76`.
+
+Still to capture before code:
+
+- Full datum bytes for the pool and request samples.
+- Old/new pool pairs and request spends for swap, add-liquidity, withdraw-liquidity, and treasury
+  paths.
+- External adapter/app/API comparison row for reserves, price, and trade reconstruction.
 
 ## Datum and model notes
 

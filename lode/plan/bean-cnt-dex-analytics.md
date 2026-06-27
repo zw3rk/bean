@@ -772,10 +772,12 @@ evidence tasks remain below; this section is the quick audit surface.
   non-Minswap pool/trade rows appear publicly without regressing Minswap V1/V2 counts or labels.
 - [x] After SundaeSwap V3 backfill, update `/v1/dex/coverage`, public observatory copy, and route tests
   so users can tell Sundae rows are included and not confused with Minswap-only coverage.
-- [ ] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
+- [x] Research WingRiders identifiers, pool datum, order datum, fees, and script credentials; record the
   result under [`wingriders.md`](../research/dex/wingriders.md). Initial source trail and model gaps
-  are recorded, and the official CDDL source revision/blob hashes are pinned; deployed mainnet
-  identifiers and live fixtures still need confirmation.
+  are recorded; official CDDL, adapter, contract, and serializer source revisions/blob hashes are
+  pinned; and deployed mainnet policies/request hashes plus live pool/request UTxOs are recorded in
+  the [WingRiders live identifier audit](../reports/2026-06-28-wingriders-live-identifier-audit.md).
+  Golden vectors, external oracle rows, and implementation/backfill remain open below.
 - [x] For WingRiders, decide initial protocol scope before implementation: constant-product pools only
   versus stableswap too, and how to represent swap/protocol/project/reserve fees, `agentFeeAda`, and
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
@@ -1266,6 +1268,13 @@ evidence tasks remain below; this section is the quick audit surface.
   V2 script hashes, and Koios evidence showing live source-listed V1/V1.1 config/ref UTxOs. This
   closes the V1/V1.1 live-reference research gap; V2 deployment refs/config/ref NFT, order golden
   vectors, order-book schema/API modeling, and implementation/backfill remain open.
+- [x] 2026-06-28 WingRiders live identifier audit:
+  `lode/reports/2026-06-28-wingriders-live-identifier-audit.md` records the official datum-registry,
+  Blockfrost-adapter, V2-contract, and serializer source revisions; source-listed constant-product
+  and stableswap validity-token policies; request script hashes; live Koios asset/pool/request UTxO
+  samples; and derived pool payment credentials. This closes the deployed-identifier research gap.
+  Golden vectors, old/new pool pairs, request datum bytes, non-swap spends, external oracle rows, and
+  implementation/backfill remain open.
 - [x] 2026-06-27 Splash/Spectrum version-family split:
   `lode/research/dex/splash-spectrum.md` now records the scope decision to treat Spectrum legacy CFMM
   and current Splash as separate version families. Spectrum legacy CFMM is the only initial decoder
