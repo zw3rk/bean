@@ -157,9 +157,13 @@ final class OffHeapIndexTest {
             List.of(),
             List.of(matchingA, wrongSamePolicy, matchingB, wrongAdjacentPrefix),
             0L);
+    byte[] spendTxId = filled((byte) 0x44);
+    Transaction spend =
+        new Transaction(spendTxId, List.of(new Transaction.Input(txId, 0)), List.of(), 0L);
 
     try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
       off.apply(new IngestBlock(new IndexPoint(100, hashOf(100)), 1, List.of(btx(tx, true))));
+      off.apply(new IngestBlock(new IndexPoint(200, hashOf(200)), 2, List.of(btx(spend, true))));
       off.compact();
 
       List<Match> matches = new ArrayList<>();
@@ -168,6 +172,13 @@ final class OffHeapIndexTest {
       Set<OutputRef> refs = new HashSet<>();
       matches.forEach(match -> refs.add(match.ref()));
       assertEquals(Set.of(new OutputRef(txId, 0), new OutputRef(txId, 2)), refs);
+      assertFalse(
+          matches.stream()
+              .filter(match -> match.ref().equals(new OutputRef(txId, 0)))
+              .findFirst()
+              .orElseThrow()
+              .isUnspent(),
+          "batched prefix stream merges spend-side records");
     }
   }
 

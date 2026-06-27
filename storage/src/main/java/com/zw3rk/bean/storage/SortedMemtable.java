@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 
 /**
@@ -125,6 +126,12 @@ final class SortedMemtable {
               return vals.stream().map(v -> new SortedRun.Entry(key, v));
             })
         .iterator();
+  }
+
+  void forEachValueBySortedKeys(List<byte[]> sortedKeys, BiConsumer<byte[], byte[]> consumer) {
+    for (byte[] key : sortedKeys) {
+      get(key).ifPresent(value -> consumer.accept(key, value));
+    }
   }
 
   /** Approximate bytes the buffered entries occupy (drives the flush budget). */

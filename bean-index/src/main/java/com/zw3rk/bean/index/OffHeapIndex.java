@@ -38,6 +38,7 @@ import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -352,10 +353,18 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   /** Stream asset matches whose encoded asset key starts with {@code assetKeyPrefix}. */
   public void forEachMatchByAssetPrefix(byte[] assetKeyPrefix, Consumer<Match> consumer) {
-    byAsset.forEachEntryWithKeyPrefix(
-        assetKeyPrefix,
-        (assetKey, rk) ->
-            matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
+    List<byte[]> refs = new ArrayList<>();
+    byAsset.forEachEntryWithKeyPrefix(assetKeyPrefix, (assetKey, rk) -> refs.add(rk));
+    refs.sort(Arrays::compareUnsigned);
+    Map<ByteArrayKey, byte[]> spends = new HashMap<>();
+    spentAt.forEachValueBySortedKeys(refs, (rk, b) -> spends.put(new ByteArrayKey(rk), b));
+    matches.forEachValueBySortedKeys(
+        refs,
+        (rk, b) -> {
+          Match match = MatchCodec.decode(b);
+          byte[] spend = spends.get(new ByteArrayKey(rk));
+          consumer.accept(spend == null ? match : match.withSpend(MatchCodec.decodeSpend(spend)));
+        });
   }
 
   public List<Match> createdBy(byte[] txId) {
@@ -480,6 +489,18 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   public void close() {
     for (LsmSortedStore m : all) {
       m.close();
+    }
+  }
+
+  private record ByteArrayKey(byte[] bytes) {
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof ByteArrayKey k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(bytes);
     }
   }
 

@@ -34,6 +34,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 
 /**
  * One immutable LSM run with <b>variable-length {@code byte[]} keys</b>, the building block of the
@@ -282,6 +283,25 @@ public final class SortedRun implements AutoCloseable {
         return entryAt(i++);
       }
     };
+  }
+
+  /** Values for sorted exact keys, read by moving monotonically through the run. */
+  public void forEachValueBySortedKeys(List<byte[]> sortedKeys, BiConsumer<byte[], byte[]> consumer) {
+    long i = 0;
+    boolean positioned = false;
+    for (byte[] key : sortedKeys) {
+      if (!positioned) {
+        i = lowerBound(key);
+        positioned = true;
+      } else {
+        while (i < count && compareKeyToTarget(i, key) < 0) {
+          i++;
+        }
+      }
+      if (i < count && compareKeyToTarget(i, key) == 0) {
+        consumer.accept(key, valueAt(i));
+      }
+    }
   }
 
   /** Every entry in sorted (key, value) order — for the k-way merge / compaction. */

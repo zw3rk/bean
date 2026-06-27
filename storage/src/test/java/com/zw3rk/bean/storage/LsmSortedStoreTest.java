@@ -146,6 +146,30 @@ final class LsmSortedStoreTest {
   }
 
   @Test
+  void forEachValueBySortedKeysStreamsRequestedKeysInKeyOrder(@TempDir Path dir)
+      throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "matches", new MergePolicy.KeepFirst(), 1 << 20, 10)) {
+      m.put(b("a"), b("ref-a"));
+      m.put(b("b"), b("ref-b"));
+      m.flush();
+      m.put(b("c"), b("ref-c"));
+      m.flush();
+      m.put(b("d"), b("ref-d"));
+
+      List<String> refs = new ArrayList<>();
+      m.forEachValueBySortedKeys(
+          List.of(b("c"), b("missing"), b("a"), b("c"), b("d")),
+          (key, value) -> refs.add(s(key) + "=" + s(value)));
+
+      assertEquals(
+          List.of("d=ref-d", "a=ref-a", "c=ref-c"),
+          refs,
+          "memtable first, then sorted exact-key values from older runs");
+    }
+  }
+
+  @Test
   void accumulatorGetSumsPartialsAcrossRuns(@TempDir Path dir) throws IOException {
     try (LsmSortedStore m =
         LsmSortedStore.create(dir, "supply", new MergePolicy.Accumulate(SUM), 1 << 20, 10)) {

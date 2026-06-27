@@ -201,6 +201,26 @@ public final class LsmSortedStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Stream values for exact keys after sorting and de-duplicating the requested keys.
+   *
+   * <p>For compacted read-only stores this turns many random exact lookups into one monotonic pass per
+   * run. It is intended for unique-key side tables such as {@code matches}; for un-compacted stores
+   * duplicate key appearances across runs can still be emitted.
+   */
+  public void forEachValueBySortedKeys(List<byte[]> keys, BiConsumer<byte[], byte[]> consumer) {
+    if (keys.isEmpty()) {
+      return;
+    }
+    TreeSet<byte[]> sorted = new TreeSet<>(Arrays::compareUnsigned);
+    sorted.addAll(keys);
+    List<byte[]> unique = new ArrayList<>(sorted);
+    memtable.forEachValueBySortedKeys(unique, consumer);
+    for (SortedRun run : runs) {
+      run.forEachValueBySortedKeys(unique, consumer);
+    }
+  }
+
   /** Whether {@code key} has any value (across the memtable and runs). */
   public boolean containsKey(byte[] key) {
     if (memtable.get(key).isPresent()) {
