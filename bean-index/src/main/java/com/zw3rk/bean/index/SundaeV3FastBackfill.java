@@ -36,6 +36,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 /**
@@ -119,6 +120,7 @@ final class SundaeV3FastBackfill {
         new LinkedHashMap<>();
     Map<String, List<PoolState>> previousPoolsByTx = new LinkedHashMap<>();
     Set<String> poolSpendingTxIds = new LinkedHashSet<>();
+    Map<Long, Set<String>> poolSpendingTxsByBlock = new TreeMap<>();
 
     poolCandidates.forEach(
         match -> {
@@ -135,7 +137,8 @@ final class SundaeV3FastBackfill {
             if (spend.isEmpty()) {
               return;
             }
-            String txIdHex = HEX.formatHex(spend.orElseThrow().spendingTxId());
+            Match.Spend poolSpend = spend.orElseThrow();
+            String txIdHex = HEX.formatHex(poolSpend.spendingTxId());
             def.decodePool(
                     match.assets(),
                     match.coin(),
@@ -147,6 +150,13 @@ final class SundaeV3FastBackfill {
                 .ifPresent(
                     pool -> {
                       poolSpendingTxIds.add(txIdHex);
+                      addPoolSpendingTx(
+                          index,
+                          blocks,
+                          poolSpendingTxsByBlock,
+                          poolSpend,
+                          txIdHex,
+                          "Sundae pool spend from " + match.ref());
                       previousPoolsByTx
                           .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
                           .add(pool);
@@ -181,59 +191,79 @@ final class SundaeV3FastBackfill {
             + " pool_spending_txs="
             + counters.poolSpendingTxs
             + " previous_pool_txs="
-            + previousPoolsByTx.size());
+            + previousPoolsByTx.size()
+            + " pool_spend_blocks="
+            + poolSpendingTxsByBlock.size());
 
     long processedPoolSpendingTxs = 0;
     long progressEvery = progressEvery(counters.poolSpendingTxs);
-    for (String txIdHex : poolSpendingTxIds) {
-      processedPoolSpendingTxs++;
-      forEachSpentBy(
-          index,
-          HEX.parseHex(txIdHex),
-          match -> {
-            if (!def.isOrderAddress(match.address())) {
-              return;
-            }
-            counters.orderCandidates++;
-            Optional<Match.Spend> spend = match.spent();
-            if (spend.isEmpty()) {
-              return;
-            }
-            Match.Spend actualSpend = spend.orElseThrow();
-            Optional<byte[]> datum = datum(match, index);
-            if (datum.isEmpty() || def.decodeSwapOrder(datum.get()).isEmpty()) {
-              return;
-            }
-            counters.swapOrderRows++;
-            counters.spentOrderRows++;
-            addCandidateTx(
-                index,
-                blocks,
-                candidateTxsByBlock,
-                candidateTxIds,
-                actualSpend,
-                "Sundae order spend from " + match.ref());
-            consumedOrdersByTx
-                .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
-                .add(
-                    new SundaeSwapV3TradeDecoder.ConsumedOrder(
-                        orderRef(match.ref()), datum.get()));
-          });
-      if (shouldLogProgress(processedPoolSpendingTxs, counters.poolSpendingTxs, progressEvery)) {
-        log(
-            "pool_spend_scan_progress"
-                + " processed="
-                + processedPoolSpendingTxs
-                + "/"
-                + counters.poolSpendingTxs
-                + " order_candidates="
-                + counters.orderCandidates
-                + " swap_order_rows="
-                + counters.swapOrderRows
-                + " candidate_txs="
-                + candidateTxIds.size()
-                + " candidate_blocks="
-                + candidateTxsByBlock.size());
+    for (Map.Entry<Long, Set<String>> poolSpendBlock : poolSpendingTxsByBlock.entrySet()) {
+      IngestBlock block =
+          blocks
+              .block(poolSpendBlock.getKey())
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "missing block " + poolSpendBlock.getKey() + " for Sundae pool spends"));
+      for (BlockTransaction btx : block.transactions()) {
+        if (!btx.valid()) {
+          continue;
+        }
+        String txIdHex = HEX.formatHex(btx.tx().txId());
+        if (!poolSpendBlock.getValue().contains(txIdHex)) {
+          continue;
+        }
+        processedPoolSpendingTxs++;
+        for (var input : btx.tx().inputs()) {
+          index
+              .getMatch(new OutputRef(input.txId(), input.index()))
+              .ifPresent(
+                  match -> {
+                    if (!def.isOrderAddress(match.address())) {
+                      return;
+                    }
+                    counters.orderCandidates++;
+                    Optional<Match.Spend> spend = match.spent();
+                    if (spend.isEmpty()) {
+                      return;
+                    }
+                    Match.Spend actualSpend = spend.orElseThrow();
+                    Optional<byte[]> datum = datum(match, index);
+                    if (datum.isEmpty() || def.decodeSwapOrder(datum.get()).isEmpty()) {
+                      return;
+                    }
+                    counters.swapOrderRows++;
+                    counters.spentOrderRows++;
+                    addCandidateTx(
+                        index,
+                        blocks,
+                        candidateTxsByBlock,
+                        candidateTxIds,
+                        actualSpend,
+                        "Sundae order spend from " + match.ref());
+                    consumedOrdersByTx
+                        .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
+                        .add(
+                            new SundaeSwapV3TradeDecoder.ConsumedOrder(
+                                orderRef(match.ref()), datum.get()));
+                  });
+        }
+        if (shouldLogProgress(processedPoolSpendingTxs, counters.poolSpendingTxs, progressEvery)) {
+          log(
+              "pool_spend_scan_progress"
+                  + " processed="
+                  + processedPoolSpendingTxs
+                  + "/"
+                  + counters.poolSpendingTxs
+                  + " order_candidates="
+                  + counters.orderCandidates
+                  + " swap_order_rows="
+                  + counters.swapOrderRows
+                  + " candidate_txs="
+                  + candidateTxIds.size()
+                  + " candidate_blocks="
+                  + candidateTxsByBlock.size());
+        }
       }
     }
     log(
@@ -339,6 +369,21 @@ final class SundaeV3FastBackfill {
     return txIdHex;
   }
 
+  private static void addPoolSpendingTx(
+      QueryIndex index,
+      BlockLookup blocks,
+      Map<Long, Set<String>> poolSpendingTxsByBlock,
+      Match.Spend spend,
+      String txIdHex,
+      String context) {
+    OptionalLong blockNo = blocks.blockNo(spend.point());
+    long n =
+        blockNo.isPresent()
+            ? blockNo.getAsLong()
+            : requireTx(index, spend.spendingTxId(), context + " " + txIdHex).blockNo();
+    poolSpendingTxsByBlock.computeIfAbsent(n, ignored -> new LinkedHashSet<>()).add(txIdHex);
+  }
+
   private static String tradeKey(DexTrade t) {
     return t.dex()
         + "|"
@@ -367,15 +412,6 @@ final class SundaeV3FastBackfill {
 
   private static String orderRef(OutputRef ref) {
     return ref.txIdHex() + "#" + ref.index();
-  }
-
-  private static void forEachSpentBy(
-      QueryIndex index, byte[] txId, Consumer<Match> consumer) {
-    if (index instanceof OffHeapIndex offHeap) {
-      offHeap.forEachSpentBy(txId, consumer);
-    } else {
-      index.spentBy(txId).forEach(consumer);
-    }
   }
 
   private static long progressEvery(long total) {

@@ -340,8 +340,14 @@ final class CntDexExportMainTest {
     assertEquals(1, result.candidateBlocks());
     assertEquals(1, result.decodedBlocks());
     assertEquals(1, result.swapRows());
-    assertEquals(0, index.getMatchCalls(), "fast path should not random-read candidate inputs");
-    assertEquals(List.of(c.scoop().blockNo()), requestedBlocks, "only candidate blocks are fetched");
+    assertEquals(
+        c.tx().inputs().size(),
+        index.getMatchCalls(),
+        "fast path should inspect only candidate transaction inputs");
+    assertEquals(
+        List.of(c.scoop().blockNo(), c.scoop().blockNo()),
+        requestedBlocks,
+        "pool-spend blocks are fetched for input inspection and swap decode");
 
     String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
     assertTrue(pool.contains("\"dex\":\"SUNDAESWAP_V3\""), pool);
@@ -401,8 +407,7 @@ final class CntDexExportMainTest {
                     sink);
               }
             });
-    assertTrue(
-        ex.getMessage().contains("missing tx record for Sundae order spend"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("missing tx record for Sundae pool spend"), ex.getMessage());
   }
 
   @Test
