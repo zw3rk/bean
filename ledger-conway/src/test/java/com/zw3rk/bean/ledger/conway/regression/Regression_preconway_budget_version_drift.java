@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway.regression;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.CostModel;
@@ -33,50 +33,52 @@ import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression — the two engine-level facts behind the pre-Conway phase-2 budget over-count: a
- * logically-valid pre-Conway script <em>overruns</em> its historical declared exUnits in
- * restricting mode (bean INVALID ⇒ a conservative safe-direction over-count) yet <em>succeeds</em>
- * in counting mode with the canonical-node-exact budget. Both are pinned directly on {@link
+ * Regression — the two engine-level facts behind the pre-Conway phase-2 budget over-count, AFTER it
+ * was root-caused to the {@code txInfoValidRange} closure and fixed: on the corrected (inclusive,
+ * pre-Conway PV7) ScriptContext a logically-valid pre-Conway script <em>succeeds within</em> its
+ * historical declared exUnits in restricting mode (no overrun — the over-count is gone), and
+ * counting mode consumes exactly the declared budget. Both are pinned directly on {@link
  * CekMachine} + {@link CostModel}, independent of any soak classification.
  *
- * <p><b>No reclassification.</b> An earlier band-aid added a {@code versionDrift} soak counter that
- * moved such over-counts OUT of {@code safeDirection} on the premise of a plutus-evaluator-version
- * drift. That premise is <b>refuted</b>: the plutus evaluator, cost model, AND cardano-ledger
- * context translation are all byte-identical 2022→now, so it is NOT an evaluator-version drift —
- * the residual is a ScriptContext/resolved-input <em>reconstruction</em> difference (see
- * lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md). The over-count is a real
- * safe-direction over-count, to be fixed by pinning the reconstruction difference, not hidden. The
- * counter has been removed; the two facts below remain valid and CI-able on their own.
+ * <p><b>No reclassification — fixed at the source.</b> An earlier band-aid added a {@code
+ * versionDrift} soak counter that moved such over-counts OUT of {@code safeDirection} on the
+ * premise of a plutus-evaluator-version drift. That premise is <b>refuted</b>: the plutus
+ * evaluator, cost model, AND cardano-ledger context translation are all byte-identical 2022→now.
+ * The residual was a single ScriptContext field — the {@code txInfoValidRange} upper-bound closure
+ * (Conway emits an <em>exclusive</em> bound; pre-Conway PV≤8 is <em>inclusive</em>, {@code PV1.to
+ * t}) — now produced correctly by {@link com.zw3rk.bean.ledger.conway.ScriptDataBuilder}. The
+ * over-count is FIXED, not hidden; the counter has been removed (see
+ * lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md).
  *
  * <p><b>The fixture.</b> The same captured preprod V1 SPEND {@code a2bc547b…} as {@code
  * Regression_preconway_v1v2_budget_node_byte_exact} — peeled flat validator, production-built
- * ScriptContext, resolved datum, redeemer, and the real koios preprod-epoch-28 PlutusV1 cost vector
- * (Babbage pv7, variant A). Its declared on-chain exUnits are {@code cpu=223136341 / mem=741964}
- * (decoded from the raw redeemer's {@code exUnits} array); the current evaluator (bean == node)
- * computes {@code cpu=224044962 / mem=744230}.
+ * ScriptContext (the corrected inclusive form), resolved datum, redeemer, and the real koios
+ * preprod-epoch-28 PlutusV1 cost vector (Babbage pv7, variant A). Its declared on-chain exUnits are
+ * {@code cpu=223136341 / mem=741964} (decoded from the raw redeemer's {@code exUnits} array); on
+ * the corrected context the current evaluator (bean == node) computes <em>exactly</em> that.
  *
  * <p><b>What this pins.</b>
  *
  * <ol>
- *   <li><b>Restricting mode at the declared budget overruns</b> — {@link CostModel.BudgetExhausted}
- *       (the restricting-mode trigger that surfaces this tx as a safe-direction over-count in the
- *       soak).
- *   <li><b>Counting mode (no ceiling) succeeds</b> with the node-exact full budget — the script is
- *       <em>logically valid</em>; only the budget number differs from the historical declared one.
+ *   <li><b>Restricting mode at the declared budget SUCCEEDS</b> — no {@link
+ *       CostModel.BudgetExhausted}: on the corrected context the script fits exactly within its
+ *       declared exUnits, matching the on-chain {@code is_valid=true}. (The stale Conway-exclusive
+ *       form overran here.)
+ *   <li><b>Counting mode (no ceiling) consumes exactly the declared budget</b> — the over-count is
+ *       gone; bean == node == the on-chain declared exUnits.
  * </ol>
  *
- * The dangerous gate is untouched and the live enforce {@code Phase2Validator} path (which still
- * rejects an over-budget redeemer) is byte-identical.
+ * The dangerous gate is untouched and the live enforce {@code Phase2Validator} path is
+ * byte-identical.
  */
 final class Regression_preconway_budget_version_drift {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  /** The current-evaluator counting budget (bean == canonical node oracle). */
-  private static final ExBudget COUNTING_BUDGET = new ExBudget(224044962L, 744230L);
-
   /**
-   * The HISTORICAL on-chain declared exUnits (the older-evaluator output) — the restricting cap.
+   * The on-chain declared exUnits of the {@code a2bc547b} V1 SPEND — and, on the corrected
+   * (inclusive-validRange) context, both the current-evaluator counting budget (bean == canonical
+   * node) and the restricting cap the script fits within exactly.
    */
   private static final ExBudget DECLARED_EXUNITS = new ExBudget(223136341L, 741964L);
 
@@ -130,31 +132,32 @@ final class Regression_preconway_budget_version_drift {
       com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelParts parts) {}
 
   @Test
-  void restrictingAtDeclaredBudgetOverruns() {
-    // The restricting-mode trigger: the logically-valid script overruns its HISTORICAL declared
-    // exUnits under the current evaluator — exactly as Phase2Validator does in the soak, where it
-    // surfaces as a conservative safe-direction over-count.
+  void restrictingAtDeclaredBudgetSucceeds() {
+    // The over-count is gone: on the corrected (inclusive-validRange) context the logically-valid
+    // script fits EXACTLY within its declared exUnits, so restricting mode does NOT abort — exactly
+    // as Phase2Validator does in the soak (bean VALID == is_valid=true, a MATCH). Restricting
+    // aborts
+    // only on strict overrun (CostModel#charge: budget > ceiling), and budget == ceiling here.
     CostModel restricting =
         new CostModel(deployedV1Parts().parts(), DECLARED_EXUNITS, CostModelTemplate.VARIANT_A);
-    assertThrows(
-        CostModel.BudgetExhausted.class,
+    assertDoesNotThrow(
         () -> CekMachine.evaluateWithinBudget(appliedFixtureTerm(), restricting),
-        "restricting at the historical declared exUnits must overrun (current evaluator costs"
-            + " higher than the 2022 evaluator that produced the declared exUnits)");
+        "restricting at the declared exUnits must succeed — bean's recompute on the corrected"
+            + " inclusive-validRange context fits exactly within the declared budget");
   }
 
   @Test
-  void countingModeSucceedsWithTheNodeExactBudget() {
-    // With NO ceiling the script evaluates to completion (it is logically valid — only the budget
-    // number differs from the historical declared one), consuming the canonical-node-exact budget.
+  void countingModeConsumesExactlyTheDeclaredBudget() {
+    // With NO ceiling the script evaluates to completion (logically valid) consuming exactly the
+    // on-chain declared budget — the over-count is gone; bean == canonical node == declared
+    // exUnits.
     CostModel counting =
         new CostModel(deployedV1Parts().parts(), null, CostModelTemplate.VARIANT_A);
     ExBudget budget = CekMachine.evaluateWithinBudget(appliedFixtureTerm(), counting).budget();
     assertEquals(
-        COUNTING_BUDGET,
+        DECLARED_EXUNITS,
         budget,
-        "counting mode must succeed with the canonical-node budget — the script is logically valid;"
-            + " the restricting-mode overrun is a real safe-direction over-count, not a"
-            + " divergence");
+        "counting mode must consume exactly the on-chain declared exUnits (== the canonical node)"
+            + " on the corrected inclusive-validRange context — the over-count is gone");
   }
 }

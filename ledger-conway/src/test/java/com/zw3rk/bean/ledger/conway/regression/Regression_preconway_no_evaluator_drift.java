@@ -17,7 +17,6 @@
 package com.zw3rk.bean.ledger.conway.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.CostModel;
@@ -44,17 +43,28 @@ import org.junit.jupiter.api.Test;
  * source diff of {@code IntersectMBO/plutus} {@code a56c965}↔{@code d42f3e6} and {@code
  * IntersectMBO/cardano-ledger} {@code node/1.35.3}↔master). So the same script + context + cost
  * vector yields the <em>same</em> budget under 2022 and current plutus — there is no evaluator
- * drift to vendor. The +908621/+2266 gap vs the on-chain declared exUnits is therefore a
- * <em>ScriptContext / resolved-input reconstruction</em> residual, not an evaluator one.
+ * drift to vendor. The +908621/+2266 gap vs the on-chain declared exUnits was therefore a
+ * <em>ScriptContext reconstruction</em> residual — and it has now been pinned to a single field and
+ * FIXED: the {@code txInfoValidRange} upper-bound <b>closure</b>. The fixture was captured with the
+ * Conway <em>exclusive</em> upper bound (Closure {@code Constr 0}); the correct pre-Conway
+ * (Alonzo/Babbage, PV≤8) form is <em>inclusive</em> (Closure {@code Constr 1}, {@code PV1.to t}),
+ * which {@link com.zw3rk.bean.ledger.conway.ScriptDataBuilder} now produces (the {@code
+ * upperExclusive} PV gating). The single Closure flip makes a {@code ttl}-checking validator take a
+ * different branch — that accounts for the entire +908621/+2266 (per-category {@code tallyv1v2}
+ * diff + a field-by-field structural diff of bean's {@code TxInfo} vs the node's {@code ctxdump
+ * v1info FromProducers}, built from the real on-chain producing txs: only {@code validRange}
+ * differed; inputs/outputs/fee/mint/dcert/wdrl/signatories/data/id were byte-identical, so there is
+ * NO resolved-input difference). The fixture is regenerated to the corrected inclusive form.
  *
  * <p><b>The fixture.</b> The captured preprod V1 SPEND {@code a2bc547b…} (Babbage pv7, validity
  * upper bound POSIX {@code 1666472925000} = 2022-10-22): peeled flat validator, production-built
- * ScriptContext, resolved datum, redeemer, and the real koios preprod-e13 Babbage PlutusV1
- * 166-param cost vector. Its builtins are <em>only</em> {@code unConstrData}, {@code fstPair},
- * {@code sndPair}, {@code headList}, {@code tailList}, {@code chooseList}, {@code ifThenElse},
- * {@code un{B,I,List,Map}Data}, {@code equalsInteger}, {@code equalsByteString} — it uses
- * <em>neither</em> {@code multiplyInteger} nor {@code verifyEd25519Signature}, the only two
- * builtins whose cost-function <em>shape</em> differs between variants A and B.
+ * ScriptContext (the corrected inclusive form), resolved datum, redeemer, and the real koios
+ * preprod-e13 Babbage PlutusV1 166-param cost vector. Its builtins are <em>only</em> {@code
+ * unConstrData}, {@code fstPair}, {@code sndPair}, {@code headList}, {@code tailList}, {@code
+ * chooseList}, {@code ifThenElse}, {@code un{B,I,List,Map}Data}, {@code equalsInteger}, {@code
+ * equalsByteString} — it uses <em>neither</em> {@code multiplyInteger} nor {@code
+ * verifyEd25519Signature}, the only two builtins whose cost-function <em>shape</em> differs between
+ * variants A and B.
  *
  * <p><b>What this pins (and why each matters):</b>
  *
@@ -63,12 +73,13 @@ import org.junit.jupiter.api.Test;
  *       "{@code multiplyInteger} {@code added_sizes}↔{@code multiplied_sizes}" theory is falsified
  *       for this script. A future change that introduced a variant-sensitive divergence here would
  *       break this assertion (red).
- *   <li><b>bean == current plutus.</b> The counting budget equals the documented 224044962/744230
- *       (bean's CEK + cost model match the canonical current evaluator, per {@code ctxdump
- *       tallyv1v2}).
- *   <li><b>bean &gt; declared.</b> It strictly exceeds the on-chain declared 223136341/741964 — the
- *       over-count this whole investigation is about. Since the evaluator/variant is provably not
- *       the cause, the residual lives in the reconstructed context/inputs.
+ *   <li><b>bean == declared exUnits.</b> On the corrected (inclusive-validRange) context the
+ *       counting budget equals the tx's on-chain declared exUnits {@code 223136341/741964} exactly
+ *       — which is also what the canonical node computes ({@code ctxdump tallyv1v2 V1 7} on the
+ *       same context). The over-count is gone (a MATCH), confirming the validRange closure was the
+ *       sole cause. A regression that re-introduced the Conway-exclusive upper bound for a
+ *       pre-Conway script would push this back to {@code 224044962/744230} and break the assertion
+ *       (red).
  * </ol>
  */
 final class Regression_preconway_no_evaluator_drift {
@@ -76,10 +87,12 @@ final class Regression_preconway_no_evaluator_drift {
   private static final HexFormat HEX = HexFormat.of();
   private static final String DIR = "/phase2/preconway-budget/";
 
-  /** The current-evaluator counting budget (bean == canonical node oracle). */
-  private static final ExBudget COUNTING_BUDGET = new ExBudget(224044962L, 744230L);
-
-  /** The HISTORICAL on-chain declared exUnits (what the 2022 node validated against). */
+  /**
+   * The on-chain DECLARED exUnits of the {@code a2bc547b} V1 SPEND. On the corrected
+   * (inclusive-validRange) ScriptContext, bean's CEK (== the canonical node) computes exactly this
+   * — a MATCH, not an over-count. (The stale fixture's Conway-exclusive validRange gave 224044962 /
+   * 744230, the +908621 / +2266 over-count this RCA pinned to the validRange closure flip.)
+   */
   private static final ExBudget DECLARED_EXUNITS = new ExBudget(223136341L, 741964L);
 
   private static String fx(String name) {
@@ -139,28 +152,18 @@ final class Regression_preconway_no_evaluator_drift {
   }
 
   @Test
-  void beanEqualsCurrentEvaluatorBudget() {
-    // bean's CEK + cost model == the canonical current plutus (which, per source diff, == the
-    // 2022-Vasil evaluator on the SAME inputs).
+  void beanMatchesTheOnChainDeclaredExUnits() {
+    // The over-count is GONE. On the corrected (inclusive-validRange) reconstructed context, bean's
+    // CEK + cost model under the era variant (A) computes EXACTLY the on-chain declared exUnits —
+    // which is also what the canonical node computes (ctxdump tallyv1v2 V1 7) on the same context.
+    // This pins that the reconstruction residual was the txInfoValidRange upper-bound closure and
+    // is
+    // fixed: bean's reconstructed context now equals the real 2022 on-chain (PV7) context to the
+    // byte, so the budget matches. (The stale Conway-exclusive form gave 224044962/744230.)
     assertEquals(
-        COUNTING_BUDGET,
+        DECLARED_EXUNITS,
         budgetUnder(CostModelTemplate.VARIANT_A),
-        "bean must compute the canonical current-evaluator budget under the era variant (A)");
-  }
-
-  @Test
-  void beanExceedsHistoricalDeclaredExUnits() {
-    // The over-count itself: bean (= current = 2022 evaluator, on bean's reconstructed inputs)
-    // exceeds the on-chain declared exUnits. Since the evaluator/cost-model/ledger-translation are
-    // all proven era-stable, this gap is a reconstruction residual (the real on-chain context
-    // differs from bean's), NOT an evaluator-version drift.
-    ExBudget bean = budgetUnder(CostModelTemplate.VARIANT_A);
-    assertTrue(
-        bean.cpu() > DECLARED_EXUNITS.cpu() && bean.memory() > DECLARED_EXUNITS.memory(),
-        "bean's recompute must exceed the historical declared exUnits (the over-count); "
-            + "bean="
-            + bean
-            + " declared="
-            + DECLARED_EXUNITS);
+        "bean's recompute on the corrected inclusive-validRange context must equal the on-chain "
+            + "declared exUnits exactly (the over-count is gone)");
   }
 }

@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.CostModel;
-import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
@@ -33,47 +32,56 @@ import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression — the pre-Conway V1/V2 phase-2 "budget over-count" RCA close-out.
+ * Regression — the pre-Conway V1/V2 phase-2 "budget over-count" RCA close-out: the over-count is a
+ * {@code txInfoValidRange} reconstruction difference (now FIXED), and the corrected context's
+ * budget <b>matches the on-chain declared exUnits exactly</b>.
  *
- * <p><b>The claim under test (and the prior hypothesis it disproves).</b> A from-genesis preprod
- * phase-2 soak reported ~18.5k safe-direction budget over-counts on Alonzo/Babbage PlutusV1/V2
- * scripts (bean's recomputed {@code ExBudget} a few tenths of a percent above the on-chain declared
- * {@code exUnits}). An earlier RCA hypothesised a <em>cost-accumulation divergence</em> — that
- * bean's CEK charges slightly more per the same program + context + cost model than the node. This
- * regression <strong>disproves</strong> that: on a <em>byte-identical</em> (script, ScriptContext,
- * deployed cost vector, argument list) bean's CEK budget is <strong>byte-exact</strong> with the
- * canonical Plutus evaluator.
+ * <p><b>The claim under test (and the RCA conclusion).</b> A from-genesis preprod phase-2 soak
+ * reported ~18.5k safe-direction budget over-counts on Alonzo/Babbage PlutusV1/V2 scripts (bean's
+ * recomputed {@code ExBudget} a few tenths of a percent above the on-chain declared {@code
+ * exUnits}). Two earlier RCAs were both wrong: a <em>cost-accumulation divergence</em> (bean's CEK
+ * over-charges) AND an <em>evaluator-version drift</em>. The true cause is a single {@code
+ * ScriptContext} reconstruction field — the {@code txInfoValidRange} <b>upper-bound closure</b>. A
+ * captured fixture built bean's context with the Conway <em>exclusive</em> upper bound (Closure
+ * {@code Constr 0}); the correct pre-Conway (Alonzo/Babbage, PV≤8) form is <em>inclusive</em>
+ * (Closure {@code Constr 1}, {@code PV1.to t}), now produced by {@link
+ * com.zw3rk.bean.ledger.conway.ScriptDataBuilder} (the {@code upperExclusive} PV gating).
+ * That single Closure flip makes a {@code ttl}-checking validator take a different branch, and
+ * accounts for the entire {@code +908621 cpu / +2266 mem} gap — confirmed both by the per-category
+ * {@code tallyv1v2} diff and a field-by-field structural diff of bean's {@code TxInfo} against the
+ * node's {@code ctxdump v1info} built {@code FromProducers} (the real on-chain producing txs):
+ * every field — inputs, outputs, fee, mint, dcert, wdrl, signatories, data, id — is byte-identical;
+ * <em>only</em> {@code validRange} differed, and there the node oracle is the one that lags (it
+ * runs at Conway PV10, exclusive), while bean's PV7 inclusive form equals the real 2022 on-chain
+ * context.
  *
- * <p><b>The fixture is the prior RCA's headline tx</b> — preprod V1 SPEND
- * {@code a2bc547b956fccf9b7d805626b852a66acb2b3310e4835398bfc6de162311ab6} (Babbage, chunk 499,
- * epoch 28). The peeled flat validator, the production-built {@code ScriptContext}, the resolved
- * spending datum, and the redeemer were captured verbatim from the production
- * {@link com.zw3rk.bean.ledger.conway.Phase2Validator} forensic hook
- * ({@code -Dcardano.bean.phase2.capture}); the deployed cost vector is the real koios preprod
- * epoch-28 PlutusV1 {@code cost_models} (166 params, byte-identical to the vendored e13 segment).
+ * <p><b>The fixture is the prior RCA's headline tx</b> — preprod V1 SPEND {@code
+ * a2bc547b956fccf9b7d805626b852a66acb2b3310e4835398bfc6de162311ab6} (Babbage, chunk 499, epoch 28).
+ * The peeled flat validator, the production-built {@code ScriptContext} (now the correct inclusive
+ * form), the resolved spending datum, and the redeemer were captured verbatim from the production
+ * {@code V2CtxRcaMain lean} dump (the same carried UTxO + builder the from-genesis soak uses, via
+ * {@link com.zw3rk.bean.ledger.conway.ScriptContextBuilder}); the deployed cost vector is the
+ * real koios preprod epoch-28 PlutusV1 {@code cost_models} (166 params, byte-identical to the
+ * vendored e13 segment).
  *
  * <p><b>The oracle.</b> The canonical node evaluator — {@code ctxdump tallyv1v2 V1 7 <flat> <ctx>
- * <vec> <datum> <redeemer>} (cardano-ledger's {@code PlutusLedgerApi.V1} {@code mkEvaluationContext}
- * + {@code mkTermToEvaluate} + {@code runCekDeBruijn}) — computes {@code cpu=224044962
- * mem=744230} for these exact inputs. The node's reconstructed V1 {@code TxInfo} ({@code ctxdump
- * v1info}) was additionally verified byte-identical to bean's built {@code ScriptContext} TxInfo, so
- * the context fed here is the node's, not merely bean's. This test pins that bean's CEK reproduces
- * the same {@code ExBudget} exactly. (Full RCA: {@code
- * lode/research/plutus/preconway-v1v2-budget-overcount.md}.)
- *
- * <p><b>Note on the residual.</b> The full counting budget (224044962) exceeds this tx's on-chain
- * declared exUnits (223136341) — but so does the canonical node's, on the identical reconstructed
- * context. Bean is therefore <em>not</em> over-counting relative to the node; the residual lives in
- * the historical-replay {@code ScriptContext} reconstruction (the era-translation / resolved-UTxO
- * the from-genesis soak carries), not in bean's CEK or cost model. All affected redeemers are
- * safe-direction ({@code dangerous=0}); the live deployed-tip path is unaffected.
+ * <vec> <datum> <redeemer>} (cardano-ledger's {@code PlutusLedgerApi.V1} {@code
+ * mkEvaluationContext} + {@code mkTermToEvaluate} + {@code runCekDeBruijn}) — on the corrected
+ * (inclusive) context computes {@code cpu=223136341 mem=741964}, which is <em>exactly the tx's
+ * on-chain declared exUnits</em>. So bean's CEK on its (now-correct) reconstructed context
+ * reproduces the declared budget to the byte: the over-count is gone, not reclassified. (Full RCA:
+ * {@code lode/research/plutus/preconway-v1v2-budget-no-evaluator-drift.md}.)
  */
 final class Regression_preconway_v1v2_budget_node_byte_exact {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  /** The canonical-node {@code ctxdump tallyv1v2} budget for the V1 SPEND fixture (the oracle). */
-  private static final ExBudget NODE_ORACLE_BUDGET = new ExBudget(224044962L, 744230L);
+  /**
+   * The on-chain DECLARED exUnits of the {@code a2bc547b} V1 SPEND — and, on the corrected
+   * (inclusive-validRange) ScriptContext, both bean's CEK and the canonical node ({@code ctxdump
+   * tallyv1v2 V1 7}) compute exactly this. The over-count is gone: budget == declared, a MATCH.
+   */
+  private static final ExBudget DECLARED_AND_NODE_BUDGET = new ExBudget(223136341L, 741964L);
 
   private static final String FIXTURE_DIR = "/phase2/preconway-budget/";
 
@@ -104,10 +112,12 @@ final class Regression_preconway_v1v2_budget_node_byte_exact {
   }
 
   @Test
-  void v1SpendBudgetIsByteExactWithTheCanonicalNode() {
-    // The real on-chain peeled flat validator + its production-built ScriptContext + resolved
-    // datum + redeemer (the captured a2bc547b V1 SPEND).
-    UplcAst.Program program = UplcFlatDecoder.decode(HEX.parseHex(readFixture("a2bc547b-v1spend.flat")));
+  void v1SpendBudgetMatchesTheOnChainDeclaredExUnits() {
+    // The real on-chain peeled flat validator + its production-built (corrected,
+    // inclusive-validRange)
+    // ScriptContext + resolved datum + redeemer (the captured a2bc547b V1 SPEND).
+    UplcAst.Program program =
+        UplcFlatDecoder.decode(HEX.parseHex(readFixture("a2bc547b-v1spend.flat")));
     String ctx = readFixture("a2bc547b-v1spend.ctx");
     String datum = readFixture("a2bc547b-v1spend.datum");
     String redeemer = readFixture("a2bc547b-v1spend.redeemer");
@@ -129,10 +139,15 @@ final class Regression_preconway_v1v2_budget_node_byte_exact {
 
     ExBudget budget = CekMachine.evaluateWithBudget(applied, cost).budget();
 
-    // Byte-exact with the canonical node oracle: NO cost-accumulation divergence.
+    // The over-count is GONE: on the corrected (inclusive-validRange) context bean's CEK budget
+    // equals the tx's on-chain declared exUnits exactly — which is also what the canonical node
+    // computes (ctxdump tallyv1v2 V1 7 on the same context). A regression that re-introduced the
+    // Conway-exclusive upper bound for a pre-Conway script would push this back to
+    // 224044962/744230.
     assertEquals(
-        NODE_ORACLE_BUDGET,
+        DECLARED_AND_NODE_BUDGET,
         budget,
-        "bean's CEK budget for the a2bc547b V1 SPEND must equal the canonical node tally exactly");
+        "bean's CEK budget for the a2bc547b V1 SPEND must equal the on-chain declared exUnits "
+            + "(== the canonical node tally) on the corrected inclusive-validRange context");
   }
 }
