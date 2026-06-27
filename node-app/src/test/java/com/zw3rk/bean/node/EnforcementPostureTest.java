@@ -26,31 +26,63 @@ final class EnforcementPostureTest {
 
   @Test
   void monitorModeSinglePeerIsHonestlyReported() {
-    String b = EnforcementPosture.banner(false, false, 0);
+    String b = EnforcementPosture.banner(false, false, 0, false);
     assertTrue(b.contains("single-peer"), "topology is single-peer");
     assertTrue(b.contains("recommended enforcing topology"), "nudges to multi-peer");
     assertTrue(b.contains("header   : single-peer monitor"), "single-peer header is monitor");
     assertTrue(b.contains("phase-1  : follow monitor"), "phase-1 follow is monitor");
     assertTrue(b.contains("does not reject"), "monitor mode says it does not reject");
-    // Phase-2 is monitor-only regardless of the flag — the is_valid trust point (HE-C6).
+    // In monitor mode phase-2 follows the posture and only logs (still trusts is_valid).
     assertTrue(b.contains("phase-2  : follow MONITOR-only (trusts is_valid)"));
   }
 
   @Test
   void enforceModeMultiPeerIsHonestlyReported() {
-    String b = EnforcementPosture.banner(true, true, 5);
+    String b = EnforcementPosture.banner(true, true, 5, true);
     assertTrue(b.contains("multi-peer (5 peers)"), "topology names the peer count");
     assertFalse(b.contains("recommended enforcing topology"), "no nudge when already multi-peer");
     assertTrue(
         b.contains("header   : single-peer enforce (halts)  |  multi-peer enforce (de-peers)"));
     assertTrue(b.contains("phase-1  : follow enforce (halts)  |  mempool enforce"));
-    // Even in enforce mode, phase-2 on the follow path still trusts is_valid (the honest caveat).
-    assertTrue(b.contains("phase-2  : follow MONITOR-only (trusts is_valid)"));
+    // HE-C6 flip (2026-06-27): under the enforce posture phase-2 on the follow path now ENFORCES
+    // (recompute-and-reject), no longer unconditionally trusting is_valid — HE-C5 is discharged
+    // (the from-genesis is_valid aggregate is byte-exact across all eras).
+    assertTrue(
+        b.contains("phase-2  : follow enforce (halts)"),
+        "phase-2 follow enforces under the enforce posture (HE-C6 flipped)");
     assertFalse(b.contains("does not reject"), "enforce mode omits the monitor-only note");
   }
 
   @Test
+  void phase2CanStayMonitorEvenWhileHeaderAndPhase1Enforce() {
+    // The -Dcardano.bean.phase2.enforce=false override keeps phase-2 monitor while header + phase-1
+    // enforce — the banner must report that split honestly (per-layer truth, HE-A3).
+    String b = EnforcementPosture.banner(true, true, 3, false);
+    assertTrue(b.contains("phase-1  : follow enforce (halts)"), "phase-1 still enforces");
+    assertTrue(
+        b.contains("phase-2  : follow MONITOR-only (trusts is_valid)"),
+        "phase-2 honestly reports monitor when its override is off");
+  }
+
+  @Test
+  void resolvePhase2EnforceFollowsPostureUnlessOverridden() {
+    // HE-C6 flip: with no explicit override, phase-2 block-path enforce FOLLOWS the header/phase-1
+    // posture — enforce ⇒ enforce, monitor ⇒ monitor.
+    assertTrue(
+        EnforcementPosture.resolvePhase2Enforce(true, null), "enforce posture ⇒ phase-2 enforces");
+    assertFalse(
+        EnforcementPosture.resolvePhase2Enforce(false, null), "monitor posture ⇒ phase-2 monitors");
+    // An explicit override wins both ways: force-off this layer alone under enforce (its
+    // kill-switch), or force-on under monitor (e.g. a soak driving the block path).
+    assertFalse(
+        EnforcementPosture.resolvePhase2Enforce(true, "false"),
+        "override=false disables on enforce");
+    assertTrue(
+        EnforcementPosture.resolvePhase2Enforce(false, "true"), "override=true enables on monitor");
+  }
+
+  @Test
   void singularPeerIsGrammatical() {
-    assertTrue(EnforcementPosture.banner(true, true, 1).contains("multi-peer (1 peer)"));
+    assertTrue(EnforcementPosture.banner(true, true, 1, true).contains("multi-peer (1 peer)"));
   }
 }

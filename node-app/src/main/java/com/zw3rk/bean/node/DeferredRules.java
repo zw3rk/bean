@@ -42,12 +42,8 @@ public final class DeferredRules {
    */
   public static final List<Deferred> CURRENT =
       List.of(
-          new Deferred(
-              "phase-2 is_valid (block path)",
-              "the follow path trusts the block's is_valid flag by default; a recompute-and-reject"
-                  + " enforce path exists (-Dcardano.bean.phase2.enforce) but stays off until the"
-                  + " from-genesis differential is clean; the mempool recomputes it",
-              "HE-C5 (from-genesis differential) gates the HE-C6 default-on"),
+          // phase-2 is_valid (block path) — CLOSED by the HE-C6 flip (2026-06-27): now default-on
+          // under the enforce posture (HE-C5 discharged, from-genesis is_valid byte-exact all-era).
           new Deferred(
               "script_data_hash",
               "the recompute mechanism is landed + byte-exact-tested (ScriptIntegrity: language"

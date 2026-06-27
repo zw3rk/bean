@@ -76,17 +76,20 @@ public final class BlockValidator {
   private final int networkId;
   private final boolean enforce;
 
-  // HE-C6: a SEPARATE, default-off enforce for PHASE-2. The block path otherwise trusts the chain's
-  // is_valid flag; with this on, BlockValidator recomputes script validity (phase2Divergences) and
-  // REJECTS a block whose is_valid disagrees with bean's verdict — closing the #1 trust point. Kept
-  // independent of `enforce` and default-off on purpose: bean's phase-2 is not yet node-verified
-  // from genesis (gated on HE-C5), so flipping it before that risks halting on a valid block. Opt
-  // in
-  // via setPhase2Enforce / -Dcardano.bean.phase2.enforce.
+  // HE-C6: enforce for PHASE-2. The block path otherwise trusts the chain's is_valid flag; with
+  // this
+  // on, BlockValidator recomputes script validity (phase2Divergences) and REJECTS a block whose
+  // is_valid disagrees with bean's verdict — closing the #1 trust point. FLIPPED 2026-06-27: the
+  // wiring (FullNodeMain) now sets this from the enforce posture by default — HE-C5 is discharged
+  // (the from-genesis is_valid aggregate is byte-exact across all eras: per-PV cost models +
+  // enacted PV; safeDirection=0/dangerous=0 over 5.7M redeemers). Still independently settable
+  // (setPhase2Enforce / -Dcardano.bean.phase2.enforce); the field default stays false so a plain
+  // BlockValidator (monitor) never rejects until the wiring opts it in. See EnforcementPosture.
   private boolean phase2Enforce = false;
 
   // HE-B1 flip: when the recurring enactment is APPLYING (the served govActionDeposit tracks the
-  // network), the ProposalDepositIncorrect carve-out below is removed and the check is enforced like
+  // network), the ProposalDepositIncorrect carve-out below is removed and the check is enforced
+  // like
   // every other phase-1 rule. Default false → the carve-out holds (monitor-only), because without
   // recurring enactment bean's govActionDeposit goes stale and would false-reject. Set in lock-step
   // with -Dcardano.bean.ratify.enact (FullNodeMain).
@@ -132,8 +135,8 @@ public final class BlockValidator {
   /**
    * Enable phase-2 enforce (HE-C6): recompute every Plutus tx's validity and REJECT a block whose
    * {@code is_valid} disagrees with bean's verdict, instead of trusting the flag. Separate from
-   * {@link #enforcing} and default-off (gated on the from-genesis differential, HE-C5). Set by the
-   * FullNodeMain wiring / tests.
+   * {@link #enforcing}; the FullNodeMain wiring sets it from the enforce posture by default (HE-C6
+   * flipped 2026-06-27, HE-C5 discharged). Also set directly by tests.
    */
   public void setPhase2Enforce(boolean phase2Enforce) {
     this.phase2Enforce = phase2Enforce;
@@ -398,7 +401,8 @@ public final class BlockValidator {
     // enforce-mode follower.
     // HE-B1: with the recurring enactment applying, the served govActionDeposit is current, so the
     // carve-out is removed and ProposalDepositIncorrect is enforced like every other phase-1 rule.
-    // Default (no recurring apply) keeps the carve-out — stale pparams would otherwise false-reject.
+    // Default (no recurring apply) keeps the carve-out — stale pparams would otherwise
+    // false-reject.
     List<String> enforceable =
         ratifyEnact
             ? divergences

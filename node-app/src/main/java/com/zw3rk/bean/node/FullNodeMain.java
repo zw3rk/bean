@@ -293,10 +293,15 @@ public final class FullNodeMain {
       // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
       // unit) so time-checking validators agree with the network.
       blockValidator.setSlotTime(SlotTime.forNetwork(network));
-      // HE-C6: opt-in, default-off phase-2 enforce (recompute is_valid + reject on mismatch). Off
-      // until the from-genesis differential is clean (HE-C5) — enabling early risks halting on a
-      // valid block. The mempool enforces phase-2 independently of this flag.
-      blockValidator.setPhase2Enforce(Boolean.getBoolean("cardano.bean.phase2.enforce"));
+      // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
+      // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
+      // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid
+      // aggregate a TRUE oracle, byte-exact across all eras (safeDirection=0/dangerous=0 over 5.7M
+      // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false; the
+      // mempool enforces phase-2 independently (admission cannot fork).
+      blockValidator.setPhase2Enforce(
+          EnforcementPosture.resolvePhase2Enforce(
+              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
       System.err.println(
           enforceValidation
               ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
@@ -1177,7 +1182,12 @@ public final class FullNodeMain {
 
       // HE-A3 / HE-E2: print the honest per-layer × per-path enforcement posture before following,
       // so an operator sees exactly what the node enforces vs only monitors (never an overclaim).
-      EnforcementPosture.print(enforceValidation, !peers.isEmpty(), peers.size());
+      EnforcementPosture.print(
+          enforceValidation,
+          !peers.isEmpty(),
+          peers.size(),
+          EnforcementPosture.resolvePhase2Enforce(
+              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
       // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
       DeferredRules.print();
 

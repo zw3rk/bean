@@ -37,11 +37,14 @@ final class DeferredRulesTest {
   }
 
   @Test
-  void bannerSurfacesTheIsValidTrustPoint() {
-    // The single most important honest admission: the block path trusts the chain's is_valid.
+  void theIsValidBlockPathGapIsClosedNotDeferred() {
+    // HE-C6 flip (2026-06-27): phase-2 block-path enforce is now default-on under the enforce
+    // posture (HE-C5 discharged — from-genesis is_valid byte-exact across all eras), so the
+    // is_valid trust point is no longer a deferred rule. The honest self-report must NOT list it.
     String banner = DeferredRules.banner();
-    assertTrue(banner.contains("is_valid"), banner);
-    assertTrue(banner.contains("HE-C6"), banner);
     assertTrue(banner.contains("deferred validation"), banner);
+    assertFalse(
+        DeferredRules.CURRENT.stream().anyMatch(d -> d.rule().contains("phase-2 is_valid")),
+        "the phase-2 is_valid block-path gap is closed (HE-C6 flipped) — must not be deferred");
   }
 }
