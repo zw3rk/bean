@@ -54,6 +54,7 @@ import java.util.function.Consumer;
 final class SundaeV3FastBackfill {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final long POOL_SCAN_PROGRESS_EVERY = 5_000L;
 
   private SundaeV3FastBackfill() {}
 
@@ -129,6 +130,20 @@ final class SundaeV3FastBackfill {
     poolCandidates.forEach(
         match -> {
           counters.poolCandidates++;
+          if (counters.poolCandidates % POOL_SCAN_PROGRESS_EVERY == 0) {
+            log(
+                "pool_scan_progress"
+                    + " pool_candidates="
+                    + counters.poolCandidates
+                    + " pool_rows="
+                    + counters.poolRows
+                    + " pool_spending_txs="
+                    + poolSpendingTxIds.size()
+                    + " previous_pool_txs="
+                    + previousPoolsByTx.size()
+                    + " pool_spend_blocks="
+                    + poolSpendingTxsByBlock.size());
+          }
           if (def.poolIdOf(match.assets()).isEmpty()) {
             return;
           }

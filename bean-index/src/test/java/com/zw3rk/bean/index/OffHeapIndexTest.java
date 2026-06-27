@@ -147,7 +147,9 @@ final class OffHeapIndexTest {
     byte[] addr = new byte[29];
     addr[0] = 0x61;
     addr[1] = 0x01;
-    Transaction.Output matchingA = assetOutput(addr, new AssetId(policy, bytes("pool-a")));
+    Transaction.Output matchingA =
+        assetOutput(
+            addr, new AssetId(policy, bytes("pool-a")), new AssetId(policy, bytes("pool-aa")));
     Transaction.Output wrongSamePolicy = assetOutput(addr, new AssetId(policy, bytes("other")));
     Transaction.Output matchingB = assetOutput(addr, new AssetId(policy, bytes("pool-b")));
     Transaction.Output wrongAdjacentPrefix = assetOutput(addr, new AssetId(policy, bytes("poolish")));
@@ -179,6 +181,36 @@ final class OffHeapIndexTest {
               .orElseThrow()
               .isUnspent(),
           "batched prefix stream merges spend-side records");
+    }
+  }
+
+  @Test
+  void streamsAssetPrefixMatchesAcrossBatches(@TempDir Path dir) throws IOException {
+    byte[] policy = new byte[28];
+    java.util.Arrays.fill(policy, (byte) 0x55);
+    byte[] txId = filled((byte) 0x66);
+    byte[] addr = new byte[29];
+    addr[0] = 0x61;
+    addr[1] = 0x02;
+    int n = OffHeapIndex.ASSET_PREFIX_MATCH_BATCH_SIZE + 3;
+    List<Transaction.Output> outputs = new ArrayList<>(n + 1);
+    for (int i = 0; i < n; i++) {
+      outputs.add(assetOutput(addr, new AssetId(policy, bytes("pool-" + i))));
+    }
+    outputs.add(assetOutput(addr, new AssetId(policy, bytes("poolish"))));
+    Transaction tx = new Transaction(txId, List.of(), outputs, 0L);
+
+    try (OffHeapIndex off = new OffHeapIndex(dir, 32 * 1024, 10)) {
+      off.apply(new IngestBlock(new IndexPoint(100, hashOf(100)), 1, List.of(btx(tx, true))));
+      off.compact();
+
+      List<Match> matches = new ArrayList<>();
+      off.forEachMatchByAssetPrefix(assetKeyPrefix(policy, bytes("pool-")), matches::add);
+
+      Set<OutputRef> refs = new HashSet<>();
+      matches.forEach(match -> refs.add(match.ref()));
+      assertEquals(n, refs.size(), "all prefixed outputs stream across batch boundaries");
+      assertFalse(refs.contains(new OutputRef(txId, n)), "adjacent non-prefix asset is excluded");
     }
   }
 
@@ -365,11 +397,14 @@ final class OffHeapIndexTest {
     return prefix;
   }
 
-  private static Transaction.Output assetOutput(byte[] address, AssetId asset) {
+  private static Transaction.Output assetOutput(byte[] address, AssetId... assets) {
+    Map<AssetId, BigInteger> quantities = new java.util.LinkedHashMap<>();
+    for (AssetId asset : assets) {
+      quantities.put(asset, BigInteger.ONE);
+    }
     return new Transaction.Output(
         address,
-        new Transaction.Value(
-            2_000_000L, new MultiAsset(Map.of(asset, BigInteger.ONE))));
+        new Transaction.Value(2_000_000L, new MultiAsset(quantities)));
   }
 
   private static byte[] hashOf(long slot) {

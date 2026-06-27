@@ -40,6 +40,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -67,6 +68,8 @@ import java.util.function.Consumer;
  * Spent outputs stay queryable with their {@code spent_at} (Kupo semantics).
  */
 public final class OffHeapIndex implements QueryIndex, AutoCloseable {
+
+  static final int ASSET_PREFIX_MATCH_BATCH_SIZE = 4_096;
 
   // The match set + its secondary indexes + side tables, each a mutable mmap'd map.
   private final LsmSortedStore matches; // refKey -> MatchCodec(create-only match) — never rewritten
@@ -353,8 +356,27 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   /** Stream asset matches whose encoded asset key starts with {@code assetKeyPrefix}. */
   public void forEachMatchByAssetPrefix(byte[] assetKeyPrefix, Consumer<Match> consumer) {
-    List<byte[]> refs = new ArrayList<>();
-    byAsset.forEachEntryWithKeyPrefix(assetKeyPrefix, (assetKey, rk) -> refs.add(rk));
+    Set<ByteArrayKey> seen = new HashSet<>();
+    List<byte[]> refs = new ArrayList<>(ASSET_PREFIX_MATCH_BATCH_SIZE);
+    byAsset.forEachEntryWithKeyPrefix(
+        assetKeyPrefix,
+        (assetKey, rk) -> {
+          if (!seen.add(new ByteArrayKey(rk))) {
+            return;
+          }
+          refs.add(rk);
+          if (refs.size() >= ASSET_PREFIX_MATCH_BATCH_SIZE) {
+            emitAssetPrefixBatch(refs, consumer);
+            refs.clear();
+          }
+        });
+    emitAssetPrefixBatch(refs, consumer);
+  }
+
+  private void emitAssetPrefixBatch(List<byte[]> refs, Consumer<Match> consumer) {
+    if (refs.isEmpty()) {
+      return;
+    }
     refs.sort(Arrays::compareUnsigned);
     Map<ByteArrayKey, byte[]> spends = new HashMap<>();
     spentAt.forEachValueBySortedKeys(refs, (rk, b) -> spends.put(new ByteArrayKey(rk), b));
