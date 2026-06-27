@@ -1,3 +1,8 @@
+---
+type: Research
+title: "RCA — unConstrData truncates a Constr 2^64-1 index to -1 (phase-2 error term)"
+---
+
 # RCA — phase-2 "Encountered error term" = `unConstrData` truncates a `Constr 2^64-1` index to `-1`
 
 **Status:** root-caused + **FIXED** (TDD; conformance 999/999 preserved).

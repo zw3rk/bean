@@ -1,3 +1,8 @@
+---
+type: Research
+title: "ECDSA verify returns False on a parseable non-verifying signature (RCA)"
+---
+
 <!--
 Copyright 2026 zw3rk pte. ltd.
 Copyright 2026 Moritz Angermann <moritz@zw3rk.com>

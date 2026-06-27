@@ -1,3 +1,8 @@
+---
+type: Research
+title: "RCA — V3 SPEND unConstrData (tag 2) is a chooseData bignum misclassification"
+---
+
 # RCA — V3 SPEND `unConstrData (tag 2)` is a `chooseData` bignum misclassification (NOT a ScriptContext bug)
 
 **Status:** root-caused, not fixed (reported for the senior engineer to direct the fix).

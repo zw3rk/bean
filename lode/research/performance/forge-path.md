@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Forge path: timing, block diffusion, and the mempool"
+---
+
 # Forge path: timing, block diffusion, and the mempool
 
 What happens from "we are slot leader" to "the block is on the network", why the
