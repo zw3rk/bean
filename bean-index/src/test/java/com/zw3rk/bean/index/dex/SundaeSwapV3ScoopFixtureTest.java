@@ -42,6 +42,7 @@ final class SundaeSwapV3ScoopFixtureTest {
   void rawScoopTransactionCborFixturesDecodeAndCarrySpendRedeemers() {
     assertScoopTx("/dex/sundae-v3/scoops/night-usdm-ecbc.properties");
     assertScoopTx("/dex/sundae-v3/scoops/night-usda-9ecf.properties");
+    assertScoopTx("/dex/sundae-v3/scoops/ada-robertkennedy-8b48.properties");
   }
 
   private static void assertScoopTx(String resource) {

@@ -178,7 +178,7 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Future DEX label quality: after every protocol backfill, rerun label audits and fix raw
   fragments through registry metadata, CIP-67/CIP-68 decoding, printable labels, curated aliases, or
   shortened raw fallbacks before closing that protocol's public coverage.
-- [ ] Sundae V3 asymmetric trade fixture: pin the live ADA/RobertKennedy scoop candidate
+- [x] Sundae V3 asymmetric trade fixture: pin the live ADA/RobertKennedy scoop candidate
   `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, add old-pool/current-pool
   and consumed-order fixtures, assert the decoded asset direction, order detail amounts, and
   non-symmetric bid/ask fee-side label, then close the broader selected directional fee-side coverage
@@ -647,9 +647,9 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
   tests: real `Deposit`/`Withdrawal` order datums are present; remaining gaps are non-swap pool
-  spends, `Donation`/`Record`/`Strategy` order datums, broader stake-address variants, selected
-  asymmetric trade fee-side evidence, and oracle comparison metadata. A real asymmetric pool-state
-  fixture is now present.
+  spends, `Donation`/`Record`/`Strategy` order datums, broader stake-address variants, and oracle
+  comparison metadata. Real asymmetric pool-state and asymmetric trade fee-side fixtures are now
+  present.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -724,16 +724,13 @@ evidence tasks remain below; this section is the quick audit surface.
 - [x] Add initial `SundaeSwapV3TradeDecoderTest` coverage with two positive real scoop
   reconstructions plus negative no-order, wrong-order, duplicate matching order, and insufficient
   offer fixtures.
-- [ ] Extend `SundaeSwapV3TradeDecoderTest` with the remaining selected bid/ask fee-side evidence for
+- [x] Extend `SundaeSwapV3TradeDecoderTest` with the remaining selected bid/ask fee-side evidence for
   an asymmetric real fixture. Current coverage includes non-swap rejection, malformed consumed-order and
   current-pool datum negatives, real scoop redeemer payload negatives, and gross-offer versus payout
   assertions. The real fixtures now also pin consumed order refs and prove they stay within the
-  symmetric bid/ask fee gate; selected directional fee-side coverage remains open because the current
-  real scoop fixtures have equal bid/ask fees. A live ADA/RobertKennedy asymmetric candidate is
-  identified at tx
-  `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, but remains open until its
-  old pool, current pool, consumed order, raw transaction, decoded direction, and fee-side assertion
-  are pinned in durable fixtures.
+  symmetric bid/ask fee gate; the ADA/RobertKennedy asymmetric fixture now pins tx
+  `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, its old pool, current pool,
+  consumed order, raw transaction, decoded B-in/A-out direction, and `ask` fee-side assertion.
 - [x] Extend `DexCntEnricherTest`, `DexTradeTrackerTest`, `SwapsTest`, `DexGoldenVectorsTest`, and
   sentry `PendingDexOrderPushSinkTest` so Sundae trade and pending/filled events are covered by real
   fixtures and cannot silently fall back to Minswap-style reserve deltas. Current coverage includes
@@ -745,7 +742,7 @@ evidence tasks remain below; this section is the quick audit surface.
 - [x] Replace or extend reserve-delta-only swap reconstruction where needed so Sundae scoop
   transactions decode consumed order datums, payouts, gross input/output, and bid-vs-ask fee side
   correctly. The transaction-context trade decoder and order-detail schema/API path now cover public
-  Sundae rows; asymmetric real-fee-side fixture coverage remains tracked separately above.
+  Sundae rows, including real asymmetric B-in/A-out `ask` fee-side fixture coverage.
 - [x] Register SundaeSwap V3 in `DexRegistry` once the pool and order/trade paths have positive,
   negative, and regression tests.
 - [x] Before SundaeSwap V3 registration/backfill, measure how many live Sundae pool states are skipped
@@ -862,6 +859,18 @@ evidence tasks remain below; this section is the quick audit surface.
 
 ## Active verification log
 
+- [x] 2026-06-28 SundaeSwap V3 asymmetric trade fee-side fixture:
+  `SundaeSwapV3TradeDecoder` now labels directional fee side from the pool's canonical asset order:
+  A-in/B-out is `bid`, B-in/A-out is `ask`, and equal bid/ask pools remain `symmetric`. Durable
+  Koios-sourced resources now pin the ADA/RobertKennedy asymmetric scoop
+  `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, including old pool, current
+  pool, consumed swap order datum, raw transaction CBOR, reserve deltas, gross offer, minimum receive,
+  payout, and spend redeemer indices. The regression proves the B-in/A-out trade selects `ask` and
+  preserves bid `100/10000` versus ask `30/10000` on the pool. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoderTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3ScoopFixtureTest --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3PoolDecoderTest`.
 - [x] 2026-06-27 SundaeSwap V3 directional-fee schema/API/UI extension:
   `PoolState` now stores legacy fee plus explicit `bid_fee_*` and `ask_fee_*` fields; the old
   11-argument constructor and 11-field projection bundle reader default those directional fields to

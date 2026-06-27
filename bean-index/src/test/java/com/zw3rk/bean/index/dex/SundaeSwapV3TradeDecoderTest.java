@@ -53,6 +53,13 @@ final class SundaeSwapV3TradeDecoderTest {
           "/dex/sundae-v3/pools/night-usda-before-9ecf.properties",
           "/dex/sundae-v3/orders/swap-night-usda-d442.properties",
           "/dex/sundae-v3/scoops/night-usda-9ecf.properties");
+  private static final FixtureCase ADA_ROBERT_KENNEDY =
+      loadCase(
+          "/dex/sundae-v3/pools/ada-robertkennedy-before-8b48.properties",
+          "/dex/sundae-v3/orders/swap-robertkennedy-8eee.properties",
+          "/dex/sundae-v3/scoops/ada-robertkennedy-8b48.properties");
+  private static final PoolFixture ADA_ROBERT_KENNEDY_AFTER =
+      loadPoolFixture("/dex/sundae-v3/pools/ada-robertkennedy-asymmetric.properties");
 
   @Test
   void decodesRealNightUsdmScoopWhenConsumedOrderMatchesPoolDelta() {
@@ -62,6 +69,51 @@ final class SundaeSwapV3TradeDecoderTest {
   @Test
   void decodesRealNightUsdaScoopWhenConsumedOrderMatchesPoolDelta() {
     assertTrade(NIGHT_USDA);
+  }
+
+  @Test
+  void decodesRealAdaRobertKennedyScoopWithAskFeeSide() {
+    DexTrade trade =
+        decode(ADA_ROBERT_KENNEDY, List.of(ADA_ROBERT_KENNEDY.order().inlineDatum()))
+            .orElseThrow();
+    PoolState current = decodePool(ADA_ROBERT_KENNEDY_AFTER);
+
+    assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
+    assertEquals(ADA_ROBERT_KENNEDY.previousPool().poolId(), trade.poolId());
+    assertTrue(ADA_ROBERT_KENNEDY.previousPool().isAdaA());
+    assertEquals(ADA_ROBERT_KENNEDY.order().offerAsset(), trade.assetIn(), "RobertKennedy in");
+    assertEquals(ADA_ROBERT_KENNEDY.previousPool().assetB(), trade.assetIn());
+    assertEquals(ADA_ROBERT_KENNEDY.scoop().expectedDeltaB(), trade.amountIn());
+    assertEquals(ADA_ROBERT_KENNEDY.order().minimumReceiveAsset(), trade.assetOut(), "ADA out");
+    assertEquals(ADA_ROBERT_KENNEDY.previousPool().assetA(), trade.assetOut());
+    assertEquals(ADA_ROBERT_KENNEDY.scoop().expectedDeltaA().negate(), trade.amountOut());
+    assertEquals(
+        ADA_ROBERT_KENNEDY.scoop().expectedDeltaA(),
+        current.reserveA().subtract(ADA_ROBERT_KENNEDY.previousPool().reserveA()));
+    assertEquals(
+        ADA_ROBERT_KENNEDY.scoop().expectedDeltaB(),
+        current.reserveB().subtract(ADA_ROBERT_KENNEDY.previousPool().reserveB()));
+
+    DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+    assertEquals(ADA_ROBERT_KENNEDY.order().ref(), detail.orderRef());
+    assertEquals(ADA_ROBERT_KENNEDY.order().offerAmount(), detail.grossInputAmount());
+    assertEquals(trade.amountOut(), detail.grossOutputAmount());
+    assertEquals(ADA_ROBERT_KENNEDY.order().minimumReceiveAmount(), detail.minimumOutputAmount());
+    assertEquals(trade.amountOut(), detail.payoutAmount());
+    assertEquals("ask", detail.feeSide(), "Sundae contracts define B -> A swaps as ask side");
+    assertEquals(100, ADA_ROBERT_KENNEDY.previousPool().bidFeeNumerator());
+    assertEquals(30, ADA_ROBERT_KENNEDY.previousPool().askFeeNumerator());
+    assertTrue(ADA_ROBERT_KENNEDY.previousPool().hasDirectionalFees());
+    assertEquals(
+        ADA_ROBERT_KENNEDY.order().offerAmount().subtract(trade.amountIn()),
+        ADA_ROBERT_KENNEDY.scoop().orderOfferAmount()
+            .subtract(ADA_ROBERT_KENNEDY.scoop().expectedDeltaB()),
+        "fixture pins gross order offer minus net pool input");
+    assertEquals(
+        trade.amountOut().subtract(ADA_ROBERT_KENNEDY.order().minimumReceiveAmount()),
+        ADA_ROBERT_KENNEDY.scoop().expectedDeltaA().negate()
+            .subtract(ADA_ROBERT_KENNEDY.scoop().orderMinimumReceiveAmount()),
+        "fixture pins actual payout above the order minimum receive");
   }
 
   @Test

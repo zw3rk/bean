@@ -84,7 +84,7 @@ public final class SundaeSwapV3TradeDecoder {
       return Optional.empty();
     }
     return exactlyOneMatchingOrder(previousPool.poolId(), trade.get(), consumedOrders)
-        .map(match -> trade.get().withOrderDetail(orderDetail(trade.get(), match)));
+        .map(match -> trade.get().withOrderDetail(orderDetail(previousPool, trade.get(), match)));
   }
 
   private Optional<PoolState> currentPool(long slot, long blockNo, Transaction tx, String poolId) {
@@ -112,14 +112,30 @@ public final class SundaeSwapV3TradeDecoder {
     return matching.size() == 1 ? Optional.of(matching.get(0)) : Optional.empty();
   }
 
-  private static DexTrade.OrderDetail orderDetail(DexTrade trade, MatchedOrder match) {
+  private static DexTrade.OrderDetail orderDetail(
+      PoolState previousPool, DexTrade trade, MatchedOrder match) {
     return new DexTrade.OrderDetail(
         match.consumed().ref(),
         match.order().offer().amount(),
         trade.amountOut(),
         match.order().minReceived().amount(),
         trade.amountOut(),
-        "symmetric");
+        feeSide(previousPool, trade));
+  }
+
+  private static String feeSide(PoolState previousPool, DexTrade trade) {
+    if (!previousPool.hasDirectionalFees()) {
+      return "symmetric";
+    }
+    if (sameAsset(trade.assetIn(), previousPool.assetA())
+        && sameAsset(trade.assetOut(), previousPool.assetB())) {
+      return "bid";
+    }
+    if (sameAsset(trade.assetIn(), previousPool.assetB())
+        && sameAsset(trade.assetOut(), previousPool.assetA())) {
+      return "ask";
+    }
+    return "directional";
   }
 
   private static boolean matches(String poolId, DexTrade trade, SundaeSwapV3.SwapOrder order) {
