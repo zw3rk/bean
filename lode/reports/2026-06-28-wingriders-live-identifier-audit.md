@@ -123,6 +123,44 @@ Observed request-script samples:
 | Constant-product request | `86ae9eebd8b97944a45201e4aec1330a72291af2d071644bba015959` | `addr1wxr2a8htmzuhj39y2gq7ftkpxv98y2g67tg8zezthgq4jkg0a4ul4` | `d849dc9a7d8b16730399d732a9c87e2e1283b863b3029651c002b2771fe73147#0` | 4400000 | `f38cb27dd80cd77b9f6a28c3ac5b2c701fdf81147b6cce85f63a2400508762ac` | 0 |
 | Stableswap request | `c5e0385012d5f010b1dc7ab42ba632944052de232051ec6ce3bfd72e` | `addr1w8z7qwzszt2lqy93m3atg2axx22yq5k7yvs9rmrvuwlawts2wzadz` | `676f8db9f96472ec9785ad800797111eb5eb16ade303e2171622931c310748bf#0` | 3500000 | `58cd5c640f4fce7eeadca022430562c18869c24698add0a4bcee10a229aeef26` | 1 |
 
+## Datum bytes
+
+Koios `datum_info` was queried for the live-confirmed pool/request datum hashes on 2026-06-28.
+All four sample UTxOs are hash-only in `utxo_info`; these bytes are the decoded datum evidence to
+turn into durable fixtures before decoder implementation.
+
+Constant-product ADA/WRT pool
+`8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26#0`,
+datum hash `cea20b26d407f1d67921b59bc7ec3c95034419881be9aae1338580dd364dcf87`:
+
+```text
+d8799f581c86ae9eebd8b97944a45201e4aec1330a72291af2d071644bba015959d8799fd8799fd8799f4040ffd8799f581cc0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d50734a57696e67526964657273ffff1b0000019effbb52981a001a3a471a05b1dff6ffff
+```
+
+Stableswap pool
+`b64806d29fe43676bd1f4ca7faea986bdd21a93b00450e2aa3340ef804f3a872#0`,
+datum hash `caf4f1bc363ba76b6745ce325a19c20c371a119335a82efe83973df1e3ef3c76`:
+
+```text
+d8799f581cc5e0385012d5f010b1dc7ab42ba632944052de232051ec6ce3bfd72ed8799fd8799fd8799f581c8db269c3ec630e06ae29f74bc39edd1f87c819f1056206e879a1cd614c446a65644d6963726f555344ffd8799f581cc48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad480014df105553444dffff1b000001990a5ed0900000ffff
+```
+
+Constant-product request
+`d849dc9a7d8b16730399d732a9c87e2e1283b863b3029651c002b2771fe73147#0`,
+datum hash `f38cb27dd80cd77b9f6a28c3ac5b2c701fdf81147b6cce85f63a2400508762ac`:
+
+```text
+d8799fd8799fd8799fd8799f581cb3c8312b7cb9b4b449b08e2a7a18528a287d51a56da2b4fe877ca179ffd8799fd8799fd8799f581c723bb0d8d4cd78a0305348fec9cc11ea8a3c345b8d61e5b080a7e5b5ffffffff581cb3c8312b7cb9b4b449b08e2a7a18528a287d51a56da2b4fe877ca1791b00000185f7b51483d8799fd8799f4040ffd8799f581c751662cd83b23ab0294b3a9ce99a96cfb73e5e17a0bcb96a39c1cbf844444a4544ffffffd8799fd8798003ffff
+```
+
+Stableswap request
+`676f8db9f96472ec9785ad800797111eb5eb16ade303e2171622931c310748bf#0`,
+datum hash `58cd5c640f4fce7eeadca022430562c18869c24698add0a4bcee10a229aeef26`:
+
+```text
+d8799fd8799fd8799fd8799f581c5bbb044fa6619fa96f178fe3d07eb2cdcf8d1a0c323e0a4a02925c35ffd8799fd8799fd8799f581cc9be2e4c1aafe5cd54ebc4abbcee08a9d453d27dfa2741b92844ec44ffffffff581c5bbb044fa6619fa96f178fe3d07eb2cdcf8d1a0c323e0a4a02925c351b000001895a35b388d8799fd8799f581c8db269c3ec630e06ae29f74bc39edd1f87c819f1056206e879a1cd614c446a65644d6963726f555344ffd8799f581cf66d78b4a3cb3d37afa0ec36461e51ecbde00f26c8f0a68f94b698804469555344ffffffd8799fd87a8001ffff
+```
+
 ## Decision
 
 WingRiders V2 deployed identifiers are now source-pinned and live-confirmed enough to seed decoder
@@ -136,7 +174,6 @@ fixtures:
 
 Remaining work:
 
-- persist full datum bytes for the pool and request samples;
 - capture old/new pool pairs from swap transactions;
 - capture add-liquidity, withdraw-liquidity, treasury/reward, and other non-swap spends;
 - add wrong-policy, malformed/no-inline-datum, extra-value, unsupported-stableswap, and treasury

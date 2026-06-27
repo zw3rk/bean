@@ -92,9 +92,14 @@ Live mainnet audit (2026-06-28):
   `9868d58fbfcc2b14cfc7d9eec0b765e7e6fc4e950c9c2748ace9ce61`, datum hash
   `caf4f1bc363ba76b6745ce325a19c20c371a119335a82efe83973df1e3ef3c76`.
 
+Captured fixture seeds:
+
+- Full datum bytes for the live constant-product pool, stableswap pool, constant-product request, and
+  stableswap request samples are recorded in the
+  [WingRiders live identifier audit](../../reports/2026-06-28-wingriders-live-identifier-audit.md#datum-bytes).
+
 Still to capture before code:
 
-- Full datum bytes for the pool and request samples.
 - Old/new pool pairs and request spends for swap, add-liquidity, withdraw-liquidity, and treasury
   paths.
 - External adapter/app/API comparison row for reserves, price, and trade reconstruction.
@@ -131,8 +136,11 @@ WingRiders may require an explicit scope decision before code:
 
 ## Golden vectors needed
 
-- One real constant-product pool UTxO.
-- One real stableswap pool UTxO, if live and in scope.
+- One real constant-product pool UTxO with datum bytes. Captured as ADA/WRT pool
+  `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26#0`.
+- One real stableswap pool UTxO with datum bytes. Captured as
+  `b64806d29fe43676bd1f4ca7faea986bdd21a93b00450e2aa3340ef804f3a872#0`, but stableswap remains
+  out of initial decoder scope.
 - One old/new pool pair from a swap tx.
 - Add-liquidity, withdraw-liquidity, treasury/reward extraction, and other non-swap pool spends.
 - Request UTxOs for swap A-to-B, swap B-to-A, add liquidity, withdraw liquidity, and treasury paths.
