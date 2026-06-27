@@ -50,6 +50,10 @@ final class SundaeSwapV3OrderDecoderTest {
       loadNonSwapOrderFixture("/dex/sundae-v3/orders/deposit-finalpooltest-7410.properties");
   private static final NonSwapOrderFixture REAL_WITHDRAWAL_ORDER =
       loadNonSwapOrderFixture("/dex/sundae-v3/orders/withdrawal-ed24-898e.properties");
+  private static final NonSwapOrderFixture REAL_STRATEGY_ORDER =
+      loadNonSwapOrderFixture("/dex/sundae-v3/orders/strategy-78ed-140f.properties");
+  private static final NonSwapOrderFixture REAL_DONATION_ORDER =
+      loadNonSwapOrderFixture("/dex/sundae-v3/orders/donation-0ced-702a.properties");
 
   @Test
   void decodesSwapOrderIntentWithSpecificPoolId() {
@@ -93,6 +97,8 @@ final class SundaeSwapV3OrderDecoderTest {
   void classifiesRealNonSwapOrderDatumFixturesAndKeepsThemOutOfSwapIntent() {
     assertRealNonSwapOrder(REAL_DEPOSIT_ORDER);
     assertRealNonSwapOrder(REAL_WITHDRAWAL_ORDER);
+    assertRealNonSwapOrder(REAL_STRATEGY_ORDER);
+    assertRealNonSwapOrder(REAL_DONATION_ORDER);
   }
 
   @Test
@@ -280,9 +286,11 @@ final class SundaeSwapV3OrderDecoderTest {
   private static void assertRealNonSwapOrder(NonSwapOrderFixture fixture) {
     assertTrue(fixture.ref().contains("#"), "fixture pins the exact output ref");
     assertTrue(fixture.address().startsWith("addr1"), "fixture pins the full order address");
-    assertTrue(fixture.stakeAddress().startsWith("stake1"), "fixture covers a staked order address");
+    assertTrue(
+        fixture.stakeAddress().isEmpty() || fixture.stakeAddress().startsWith("stake1"),
+        "fixture pins the stake address when present");
     assertTrue(fixture.coin() > 0, "fixture pins the order lovelace amount");
-    assertTrue(fixture.detailConstructor() > 1, "fixture is a non-swap order detail");
+    assertTrue(fixture.detailConstructor() != 1, "fixture is a non-swap order detail");
     assertEquals(Optional.of(fixture.expectedKind()), DEF.classifyOrder(fixture.inlineDatum()));
     assertTrue(DEF.decodeSwapOrder(fixture.inlineDatum()).isEmpty());
   }
@@ -305,7 +313,7 @@ final class SundaeSwapV3OrderDecoderTest {
     return new NonSwapOrderFixture(
         txId + "#" + outputIndex,
         required(p, "address"),
-        required(p, "stake_address"),
+        optional(p, "stake_address"),
         Long.parseLong(required(p, "coin")),
         Integer.parseInt(required(p, "detail_constructor")),
         SundaeSwapV3.OrderKind.valueOf(required(p, "expected_kind")),
@@ -348,6 +356,10 @@ final class SundaeSwapV3OrderDecoderTest {
       throw new IllegalStateException("missing " + key);
     }
     return value.trim();
+  }
+
+  private static String optional(Properties p, String key) {
+    return p.getProperty(key, "").trim();
   }
 
   private static byte[] scriptAddr(byte[] cred) {

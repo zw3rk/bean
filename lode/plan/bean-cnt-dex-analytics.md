@@ -641,13 +641,13 @@ evidence tasks remain below; this section is the quick audit surface.
   protocol-fee subtraction, order credential(s), and confidence/source links in
   `lode/research/dex/sundaeswap.md`.
 - [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
-  are pinned below, and real `Deposit`/`Withdrawal` non-swap order datum fixtures are now pinned, but
-  real non-swap pool spends, `Donation`/`Record`/`Strategy` order datums, broader stake-address
-  variants, and an external oracle row for differential checking remain missing.
+  are pinned below, and real `Deposit`/`Withdrawal`/`Donation`/`Strategy` non-swap order datum
+  fixtures are now pinned, but real non-swap pool spends, `Record` order datums, broader
+  stake-address variants, and an external oracle row for differential checking remain missing.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
-  tests: real `Deposit`/`Withdrawal` order datums are present; remaining gaps are non-swap pool
-  spends, `Donation`/`Record`/`Strategy` order datums, broader stake-address variants, and oracle
+  tests: real `Deposit`/`Withdrawal`/`Donation`/`Strategy` order datums are present; remaining gaps
+  are non-swap pool spends, `Record` order datums, broader stake-address variants, and oracle
   comparison metadata. Real asymmetric pool-state and asymmetric trade fee-side fixtures are now
   present.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
@@ -695,13 +695,15 @@ evidence tasks remain below; this section is the quick audit surface.
   open todos below.
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain non-swap order datum fixtures for
   `Deposit`, `Withdrawal`, `Donation`, `Record`, `Strategy`, and stake-address variants. Real `Swap`,
-  `Deposit`, and `Withdrawal` order fixtures are already pinned below; `Donation`, `Record`,
-  `Strategy`, and broader stake-address variant evidence remain open.
+  `Deposit`, `Withdrawal`, `Donation`, and `Strategy` order fixtures are already pinned below;
+  `Record` and broader stake-address variant evidence remain open. Public Koios current-UTxO plus
+  bounded historical scans found no `Record` datum, so finish that item from Box B indexed chain data
+  or a local db-sync/Koios mirror rather than public offset pagination.
 - [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
   datums so readiness tests distinguish recognized non-swap variants from malformed data:
   `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail
   constructors are classified, while `decodeSwapOrder` remains fail-closed for every non-swap kind.
-  Real non-swap fixtures and stake-address variant evidence remain open in the todo above.
+  Real `Record` and broader stake-address variant evidence remain open in the todo above.
 - [x] Add real consumed SundaeSwap V3 `Swap` order datum fixtures for the pure order-intent decoder:
   `swap-night-usdm-11cc.properties` and `swap-night-usda-d442.properties` decode offered and minimum
   received assets/amounts from mainnet inline datums. Non-swap real fixtures remain open.
@@ -859,6 +861,15 @@ evidence tasks remain below; this section is the quick audit surface.
 
 ## Active verification log
 
+- [x] 2026-06-28 SundaeSwap V3 Strategy/Donation order fixtures:
+  `bean-index/src/test/resources/dex/sundae-v3/orders/strategy-78ed-140f.properties` and
+  `donation-0ced-702a.properties` pin live Koios order UTxOs whose datums are hash-only on the UTxO
+  and resolved through `datum_info`. `SundaeSwapV3OrderDecoderTest` now classifies both real datums
+  as `STRATEGY` and `DONATION` while proving `decodeSwapOrder()` remains fail-closed for them. The
+  public Koios current-credential scan found Strategy/Donation but no Record datum; `Record` remains
+  open for a Box B/local indexed-chain search. Verification:
+  `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest`.
 - [x] 2026-06-28 SundaeSwap V3 asymmetric trade fee-side fixture:
   `SundaeSwapV3TradeDecoder` now labels directional fee side from the pool's canonical asset order:
   A-in/B-out is `bid`, B-in/A-out is `ask`, and equal bid/ask pools remain `symmetric`. Durable
