@@ -332,6 +332,7 @@ final class CntDexExportMainTest {
 
     assertEquals(3, result.poolCandidates());
     assertEquals(1, result.poolRows(), "only the current unspent pool output is exported");
+    assertEquals(1, result.poolSpendingTxs());
     assertEquals(1, result.orderCandidates());
     assertEquals(1, result.swapOrderRows());
     assertEquals(1, result.spentOrderRows());
@@ -435,6 +436,7 @@ final class CntDexExportMainTest {
     }
 
     assertEquals(1, result.candidateTxs());
+    assertEquals(1, result.poolSpendingTxs());
     assertEquals(1, result.candidateBlocks());
     assertEquals(1, result.swapRows());
     String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);

@@ -70,6 +70,7 @@ final class SundaeV3FastBackfill {
   record Result(
       long poolCandidates,
       long poolRows,
+      long poolSpendingTxs,
       long orderCandidates,
       long swapOrderRows,
       long spentOrderRows,
@@ -170,36 +171,83 @@ final class SundaeV3FastBackfill {
           counters.poolRows++;
         });
 
+    counters.poolSpendingTxs = poolSpendingTxIds.size();
+    log(
+        "pool_scan_done"
+            + " pool_candidates="
+            + counters.poolCandidates
+            + " pool_rows="
+            + counters.poolRows
+            + " pool_spending_txs="
+            + counters.poolSpendingTxs
+            + " previous_pool_txs="
+            + previousPoolsByTx.size());
+
+    long processedPoolSpendingTxs = 0;
+    long progressEvery = progressEvery(counters.poolSpendingTxs);
     for (String txIdHex : poolSpendingTxIds) {
-      for (Match match : index.spentBy(HEX.parseHex(txIdHex))) {
-        if (!def.isOrderAddress(match.address())) {
-          continue;
-        }
-        counters.orderCandidates++;
-        Optional<Match.Spend> spend = match.spent();
-        if (spend.isEmpty()) {
-          continue;
-        }
-        Match.Spend actualSpend = spend.orElseThrow();
-        Optional<byte[]> datum = datum(match, index);
-        if (datum.isEmpty() || def.decodeSwapOrder(datum.get()).isEmpty()) {
-          continue;
-        }
-        counters.swapOrderRows++;
-        counters.spentOrderRows++;
-        addCandidateTx(
-            index,
-            blocks,
-            candidateTxsByBlock,
-            candidateTxIds,
-            actualSpend,
-            "Sundae order spend from " + match.ref());
-        consumedOrdersByTx
-            .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
-            .add(
-                new SundaeSwapV3TradeDecoder.ConsumedOrder(orderRef(match.ref()), datum.get()));
+      processedPoolSpendingTxs++;
+      forEachSpentBy(
+          index,
+          HEX.parseHex(txIdHex),
+          match -> {
+            if (!def.isOrderAddress(match.address())) {
+              return;
+            }
+            counters.orderCandidates++;
+            Optional<Match.Spend> spend = match.spent();
+            if (spend.isEmpty()) {
+              return;
+            }
+            Match.Spend actualSpend = spend.orElseThrow();
+            Optional<byte[]> datum = datum(match, index);
+            if (datum.isEmpty() || def.decodeSwapOrder(datum.get()).isEmpty()) {
+              return;
+            }
+            counters.swapOrderRows++;
+            counters.spentOrderRows++;
+            addCandidateTx(
+                index,
+                blocks,
+                candidateTxsByBlock,
+                candidateTxIds,
+                actualSpend,
+                "Sundae order spend from " + match.ref());
+            consumedOrdersByTx
+                .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
+                .add(
+                    new SundaeSwapV3TradeDecoder.ConsumedOrder(
+                        orderRef(match.ref()), datum.get()));
+          });
+      if (shouldLogProgress(processedPoolSpendingTxs, counters.poolSpendingTxs, progressEvery)) {
+        log(
+            "pool_spend_scan_progress"
+                + " processed="
+                + processedPoolSpendingTxs
+                + "/"
+                + counters.poolSpendingTxs
+                + " order_candidates="
+                + counters.orderCandidates
+                + " swap_order_rows="
+                + counters.swapOrderRows
+                + " candidate_txs="
+                + candidateTxIds.size()
+                + " candidate_blocks="
+                + candidateTxsByBlock.size());
       }
     }
+    log(
+        "pool_spend_scan_done"
+            + " processed="
+            + processedPoolSpendingTxs
+            + " order_candidates="
+            + counters.orderCandidates
+            + " swap_order_rows="
+            + counters.swapOrderRows
+            + " candidate_txs="
+            + candidateTxIds.size()
+            + " candidate_blocks="
+            + candidateTxsByBlock.size());
 
     SundaeSwapV3TradeDecoder decoder = new SundaeSwapV3TradeDecoder();
     Set<String> emittedSwaps = new HashSet<>();
@@ -242,6 +290,7 @@ final class SundaeV3FastBackfill {
     return new Result(
         counters.poolCandidates,
         counters.poolRows,
+        counters.poolSpendingTxs,
         counters.orderCandidates,
         counters.swapOrderRows,
         counters.spentOrderRows,
@@ -320,9 +369,34 @@ final class SundaeV3FastBackfill {
     return ref.txIdHex() + "#" + ref.index();
   }
 
+  private static void forEachSpentBy(
+      QueryIndex index, byte[] txId, Consumer<Match> consumer) {
+    if (index instanceof OffHeapIndex offHeap) {
+      offHeap.forEachSpentBy(txId, consumer);
+    } else {
+      index.spentBy(txId).forEach(consumer);
+    }
+  }
+
+  private static long progressEvery(long total) {
+    if (total <= 0) {
+      return 1;
+    }
+    return Math.max(1, Math.min(10_000, total / 20));
+  }
+
+  private static boolean shouldLogProgress(long processed, long total, long every) {
+    return processed == total || processed % every == 0;
+  }
+
+  private static void log(String message) {
+    System.err.println("[sundae-v3-fast-backfill] " + message);
+  }
+
   private static final class Counters {
     long poolCandidates;
     long poolRows;
+    long poolSpendingTxs;
     long orderCandidates;
     long swapOrderRows;
     long spentOrderRows;

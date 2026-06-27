@@ -358,6 +358,12 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return resolve(bySpendingTx.getAll(txId));
   }
 
+  /** Stream outputs consumed by {@code txId} without materializing the secondary-key result list. */
+  public void forEachSpentBy(byte[] txId, Consumer<Match> consumer) {
+    bySpendingTx.forEachValue(
+        txId, rk -> matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
+  }
+
   public Optional<byte[]> datum(byte[] hash) {
     return datumByHash.get(hash);
   }

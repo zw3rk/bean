@@ -98,6 +98,9 @@ final class OffHeapIndexTest {
       assertFalse(off.getMatch(ref).orElseThrow().isUnspent(), "the output is spent off-heap");
       assertEquals(heap.getMatch(ref), off.getMatch(ref), "spent match agrees with on-heap");
       assertEquals(asSet(heap.spentBy(t2)), asSet(off.spentBy(t2)), "spentBy agrees");
+      List<Match> streamedSpent = new ArrayList<>();
+      off.forEachSpentBy(t2, streamedSpent::add);
+      assertEquals(asSet(off.spentBy(t2)), asSet(streamedSpent), "streamed spentBy agrees");
       // The create record + the spend-side store must also merge correctly through a SECONDARY
       // query
       // (resolve -> decodeMatch -> spentAt), not just getMatch by ref.
@@ -125,6 +128,9 @@ final class OffHeapIndexTest {
       assertTrue(
           off.getMatch(new OutputRef(t1, 0)).isEmpty(), "no bogus match for the uncreated ref");
       assertTrue(off.spentBy(t2).isEmpty(), "the orphan spend does not surface via spentBy");
+      List<Match> streamedSpent = new ArrayList<>();
+      off.forEachSpentBy(t2, streamedSpent::add);
+      assertTrue(streamedSpent.isEmpty(), "the orphan spend does not stream via spentBy");
       assertEquals(0, off.allMatches().size(), "no matches at all");
     }
   }
