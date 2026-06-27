@@ -170,8 +170,7 @@ final class SundaeV3FastBackfill {
                     });
             return;
           }
-          TxRecord created =
-              requireTx(index, match.ref().txId(), "Sundae pool output " + match.ref());
+          long createdBlockNo = createdBlockNo(index, blocks, match);
           Optional<PoolState> pool =
               def.decodePool(
                   match.assets(),
@@ -179,7 +178,7 @@ final class SundaeV3FastBackfill {
                   datum.get(),
                   match.address(),
                   match.createdAt().slot(),
-                  created.blockNo(),
+                  createdBlockNo,
                   match.ref().txIdHex());
           if (pool.isEmpty()) {
             return;
@@ -358,6 +357,13 @@ final class SundaeV3FastBackfill {
             () ->
                 new IllegalStateException(
                     "missing tx record for " + context + " (" + HEX.formatHex(txId) + ")"));
+  }
+
+  private static long createdBlockNo(QueryIndex index, BlockLookup blocks, Match match) {
+    OptionalLong blockNo = blocks.blockNo(match.createdAt());
+    return blockNo.isPresent()
+        ? blockNo.getAsLong()
+        : requireTx(index, match.ref().txId(), "Sundae pool output " + match.ref()).blockNo();
   }
 
   private static String addCandidateTx(

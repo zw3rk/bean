@@ -449,6 +449,51 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void sundaeFastBackfillUsesCreatedPointBlockLookupBeforeTxIndex(@TempDir Path dir)
+      throws Exception {
+    SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
+    FastSundaeIndex index = fastSundaeIndex(c);
+    index.removeTx(c.tx().txId());
+    Path outDir = dir.resolve("created-point-lookup");
+
+    SundaeV3FastBackfill.MatchSource currentPoolOnly =
+        consumer ->
+            index.matchesByPolicy(SundaeSwapV3.poolPolicy()).stream()
+                .filter(Match::isUnspent)
+                .forEach(consumer);
+
+    SundaeV3FastBackfill.Result result;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      result =
+          SundaeV3FastBackfill.export(
+              "mainnet",
+              index,
+              currentPoolOnly,
+              index::forEachOrderCandidate,
+              new SundaeV3FastBackfill.BlockLookup() {
+                @Override
+                public Optional<IngestBlock> block(long blockNo) {
+                  return Optional.empty();
+                }
+
+                @Override
+                public OptionalLong blockNo(IndexPoint point) {
+                  return point.equals(c.block().point())
+                      ? OptionalLong.of(c.scoop().blockNo())
+                      : OptionalLong.empty();
+                }
+              },
+              sink);
+    }
+
+    assertEquals(2, result.poolCandidates());
+    assertEquals(1, result.poolRows());
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"SUNDAESWAP_V3\""), pool);
+    assertTrue(pool.contains("\"tx_id\":\"" + c.scoop().txId() + "\""), pool);
+  }
+
+  @Test
   void dexExportHelperFiltersRowsToRequestedDex(@TempDir Path dir) throws Exception {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
     List<IngestBlock> blocks =
