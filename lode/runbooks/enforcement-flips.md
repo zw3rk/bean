@@ -157,18 +157,21 @@ ImmutableDB; a live run additionally needs a host with a Mithril snapshot (`make
   header/phase-1. **Multi-peer keeps a reject recoverable** (de-peer, not halt); the **mempool
   enforces phase-2 throughout** (admission can't fork). Residual belt-and-suspenders (not a gate):
   a Preview from-genesis phase-2 confirmation + a live multi-epoch enforce follow.
-  - **Preview from-genesis is NOT yet oracle-grade (RCA 2026-06-27).** A Preview soak reported a
-    Babbage V2 SPEND safe-direction divergence (~11k CPU over-count). Root cause is the *harness*,
-    not bean: Preview has **no vendored exact per-epoch cost-model table**, so the soak falls back to
-    the gov-derived `Phase2CostModelTracker`, which can't reconstruct **pre-Conway** cost-model
-    history (it predates on-chain governance) — the documented systematic safe-direction over-charge
-    (`EpochCostModelTable` javadoc). `GenesisReplayMain` now **warns** on a non-vendored network
-    (`EpochCostModelTable.isVendored`; regression
-    `Regression_preview_costmodel_not_vendored_preconway_false_oracle`). To make Preview from-genesis
-    oracle-grade, vendor `preview-epoch-cost-models.json` (koios per-epoch `cost_models`) as preprod
-    has. **The live Preview-Conway enforce is unaffected** — the follower validates Conway only and
-    uses the chain's deployed cost models (correct by construction); only preprod's full-history
-    from-genesis is the byte-exact oracle today.
+  - **Preview from-genesis is now oracle-grade (2026-06-27).** A Preview soak first reported a
+    Babbage V2 SPEND safe-direction divergence (~11k CPU over-count) — a *harness* false oracle, not
+    a bean bug: Preview had **no vendored per-epoch cost-model table**, so the soak fell back to the
+    gov-derived `Phase2CostModelTracker`, which can't reconstruct **pre-Conway** cost-model history
+    (it predates on-chain governance) — the documented systematic safe-direction over-charge
+    (`EpochCostModelTable` javadoc). **Fixed:** vendored `preview-epoch-cost-models.json` (koios
+    `epoch_params` e0-1341, 7 change points; Preview launched directly in Alonzo pv6 at e0) +
+    `resourceFor("preview")`; the bounded replay (chunks 0-200) cleared **safeDir 1→0**, the divergent
+    tx (`1689b017…`, epoch 10) byte-matches koios. `GenesisReplayMain` also **warns** on any still
+    non-vendored network (`EpochCostModelTable.isVendored`; regression
+    `Regression_preview_costmodel_not_vendored_preconway_false_oracle`). **The live Preview-Conway
+    enforce was never affected** (the follower validates Conway only, deployed cost models, correct by
+    construction). **In progress (#127):** a chain-derived pre-Conway PPU fold to eliminate the
+    per-network vendored tables entirely — derive cost models from the chain's own `update` PPUs on
+    any network, cross-checked to equal the vendored preprod table.
 
 ---
 
