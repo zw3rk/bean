@@ -58,7 +58,10 @@ import java.util.TreeMap;
  *       models are <em>stable</em> after their final pre-Conway value (the "Valentine" pv8 update),
  *       so a Conway snapshot's deployed {@code cost_models} carries their settled values — a
  *       chain-state source (FIX 1, the same one {@link Phase2CostModelTracker} uses). When a
- *       snapshot is supplied, its V1/V2 are applied across the pre-Conway phase-2 window.
+ *       snapshot is supplied, its V1/V2 take over at the <b>Babbage HF</b> (the first Babbage block
+ *       observed): the Alonzo segment keeps its alonzo-genesis V1 (Alonzo V1 ≠ Babbage V1), and
+ *       from Babbage on the stable V1/V2 are used (byte-exact from pv8; a safe over-strict
+ *       approximation across the narrow Babbage-pv7 window).
  *   <li><b>PlutusV3 + all Conway changes — the on-chain governance fold.</b> V3 activates at the
  *       Conway HF ({@code conway-genesis.json}'s {@code plutusV3CostModel}); thereafter every
  *       cost-model change is an on-chain Conway governance {@code ParameterChange}. The inner
