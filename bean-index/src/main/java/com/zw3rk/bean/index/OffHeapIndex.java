@@ -41,7 +41,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.BinaryOperator;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -355,33 +355,62 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
 
   /** Stream asset matches whose encoded asset key starts with {@code assetKeyPrefix}. */
   public void forEachMatchByAssetPrefix(byte[] assetKeyPrefix, Consumer<Match> consumer) {
-    Set<ByteArrayKey> wanted = new HashSet<>();
+    Set<byte[]> refs = new TreeSet<>(Arrays::compareUnsigned);
     byAsset.forEachEntryWithKeyPrefix(
-        assetKeyPrefix, (assetKey, rk) -> wanted.add(new ByteArrayKey(rk)));
-    if (wanted.isEmpty()) {
+        assetKeyPrefix, (assetKey, rk) -> refs.add(rk.clone()));
+    forEachMatchBySortedRefKeys(refs, consumer);
+  }
+
+  void forEachMatchByRefs(Set<OutputRef> refs, Consumer<Match> consumer) {
+    if (refs.isEmpty()) {
       return;
     }
+    Set<byte[]> refKeys = new TreeSet<>(Arrays::compareUnsigned);
+    refs.forEach(ref -> refKeys.add(refKey(ref)));
+    forEachMatchBySortedRefKeys(refKeys, consumer);
+  }
 
+  private void forEachMatchBySortedRefKeys(Iterable<byte[]> refKeys, Consumer<Match> consumer) {
     Map<ByteArrayKey, byte[]> spends = new HashMap<>();
-    Iterator<SortedRun.Entry> spent = spentEntries();
-    while (spent.hasNext()) {
-      SortedRun.Entry entry = spent.next();
-      ByteArrayKey ref = new ByteArrayKey(entry.key());
-      if (wanted.contains(ref)) {
-        spends.put(ref, entry.value());
-      }
-    }
+    forEachEntryBySortedKeys(
+        spentEntries(), refKeys, (rk, b) -> spends.put(new ByteArrayKey(rk), b));
 
-    Iterator<SortedRun.Entry> matchEntries = matchEntries();
-    while (matchEntries.hasNext()) {
-      SortedRun.Entry entry = matchEntries.next();
-      ByteArrayKey ref = new ByteArrayKey(entry.key());
-      if (!wanted.contains(ref)) {
-        continue;
+    forEachEntryBySortedKeys(
+        matchEntries(),
+        refKeys,
+        (rk, b) -> {
+          ByteArrayKey ref = new ByteArrayKey(rk);
+          Match match = MatchCodec.decode(b);
+          byte[] spend = spends.get(ref);
+          consumer.accept(spend == null ? match : match.withSpend(MatchCodec.decodeSpend(spend)));
+        });
+  }
+
+  private static void forEachEntryBySortedKeys(
+      Iterator<SortedRun.Entry> entries, Iterable<byte[]> sortedKeys, BiConsumer<byte[], byte[]> f) {
+    Iterator<byte[]> keys = sortedKeys.iterator();
+    if (!keys.hasNext()) {
+      return;
+    }
+    byte[] target = keys.next();
+    while (entries.hasNext()) {
+      SortedRun.Entry entry = entries.next();
+      byte[] entryKey = entry.key();
+      while (target != null) {
+        int cmp = Arrays.compareUnsigned(entryKey, target);
+        if (cmp < 0) {
+          break;
+        }
+        if (cmp == 0) {
+          f.accept(entryKey, entry.value());
+          target = keys.hasNext() ? keys.next() : null;
+          break;
+        }
+        target = keys.hasNext() ? keys.next() : null;
       }
-      Match match = MatchCodec.decode(entry.value());
-      byte[] spend = spends.get(ref);
-      consumer.accept(spend == null ? match : match.withSpend(MatchCodec.decodeSpend(spend)));
+      if (target == null) {
+        return;
+      }
     }
   }
 

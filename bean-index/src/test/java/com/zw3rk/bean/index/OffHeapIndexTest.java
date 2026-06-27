@@ -215,6 +215,53 @@ final class OffHeapIndexTest {
   }
 
   @Test
+  void streamsMatchesByRefsWithSequentialJoin(@TempDir Path dir) throws IOException {
+    byte[] policy = new byte[28];
+    java.util.Arrays.fill(policy, (byte) 0x56);
+    byte[] txId = filled((byte) 0x67);
+    byte[] addr = new byte[29];
+    addr[0] = 0x61;
+    addr[1] = 0x03;
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(),
+            List.of(
+                assetOutput(addr, new AssetId(policy, bytes("a"))),
+                assetOutput(addr, new AssetId(policy, bytes("b"))),
+                assetOutput(addr, new AssetId(policy, bytes("c")))),
+            0L);
+    byte[] spendTxId = filled((byte) 0x68);
+    Transaction spend =
+        new Transaction(spendTxId, List.of(new Transaction.Input(txId, 1)), List.of(), 0L);
+
+    try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
+      off.apply(new IngestBlock(new IndexPoint(100, hashOf(100)), 1, List.of(btx(tx, true))));
+      off.apply(new IngestBlock(new IndexPoint(200, hashOf(200)), 2, List.of(btx(spend, true))));
+      off.compact();
+
+      List<Match> matches = new ArrayList<>();
+      off.forEachMatchByRefs(
+          Set.of(
+              new OutputRef(txId, 1),
+              new OutputRef(txId, 2),
+              new OutputRef(filled((byte) 0x69), 0)),
+          matches::add);
+
+      Set<OutputRef> refs = new HashSet<>();
+      matches.forEach(match -> refs.add(match.ref()));
+      assertEquals(Set.of(new OutputRef(txId, 1), new OutputRef(txId, 2)), refs);
+      assertFalse(
+          matches.stream()
+              .filter(match -> match.ref().equals(new OutputRef(txId, 1)))
+              .findFirst()
+              .orElseThrow()
+              .isUnspent(),
+          "bulk ref stream merges spend-side records");
+    }
+  }
+
+  @Test
   void holdsManySyntheticOutputsOffHeap(@TempDir Path dir) throws IOException {
     int n = 20_000;
     try (OffHeapIndex off = new OffHeapIndex(dir, n * 2L)) {

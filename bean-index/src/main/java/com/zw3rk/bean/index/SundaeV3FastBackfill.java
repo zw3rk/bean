@@ -126,6 +126,7 @@ final class SundaeV3FastBackfill {
     Map<String, Set<OutputRef>> previousPoolRefsByTx = new LinkedHashMap<>();
     Set<String> poolSpendingTxIds = new LinkedHashSet<>();
     Map<Long, Set<String>> poolSpendingTxsByBlock = new TreeMap<>();
+    Map<OutputRef, String> orderInputTxByRef = new LinkedHashMap<>();
 
     poolCandidates.forEach(
         match -> {
@@ -241,38 +242,7 @@ final class SundaeV3FastBackfill {
           if (poolRefs.contains(ref)) {
             continue;
           }
-          index
-              .getMatch(ref)
-              .ifPresent(
-                  match -> {
-                    if (!def.isOrderAddress(match.address())) {
-                      return;
-                    }
-                    counters.orderCandidates++;
-                    Optional<Match.Spend> spend = match.spent();
-                    if (spend.isEmpty()) {
-                      return;
-                    }
-                    Match.Spend actualSpend = spend.orElseThrow();
-                    Optional<byte[]> datum = datum(match, index);
-                    if (datum.isEmpty() || def.decodeSwapOrder(datum.get()).isEmpty()) {
-                      return;
-                    }
-                    counters.swapOrderRows++;
-                    counters.spentOrderRows++;
-                    addCandidateTx(
-                        index,
-                        blocks,
-                        candidateTxsByBlock,
-                        candidateTxIds,
-                        actualSpend,
-                        "Sundae order spend from " + match.ref());
-                    consumedOrdersByTx
-                        .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
-                        .add(
-                            new SundaeSwapV3TradeDecoder.ConsumedOrder(
-                                orderRef(match.ref()), datum.get()));
-                  });
+          orderInputTxByRef.putIfAbsent(ref, txIdHex);
         }
         if (shouldLogProgress(processedPoolSpendingTxs, counters.poolSpendingTxs, progressEvery)) {
           log(
@@ -281,6 +251,8 @@ final class SundaeV3FastBackfill {
                   + processedPoolSpendingTxs
                   + "/"
                   + counters.poolSpendingTxs
+                  + " order_input_refs="
+                  + orderInputTxByRef.size()
                   + " order_candidates="
                   + counters.orderCandidates
                   + " swap_order_rows="
@@ -296,6 +268,78 @@ final class SundaeV3FastBackfill {
         "pool_spend_scan_done"
             + " processed="
             + processedPoolSpendingTxs
+            + " order_input_refs="
+            + orderInputTxByRef.size()
+            + " order_candidates="
+            + counters.orderCandidates
+            + " swap_order_rows="
+            + counters.swapOrderRows
+            + " candidate_txs="
+            + candidateTxIds.size()
+            + " candidate_blocks="
+            + candidateTxsByBlock.size());
+
+    log("order_ref_resolution_start refs=" + orderInputTxByRef.size());
+    long orderRefProgressEvery = progressEvery(orderInputTxByRef.size());
+    long[] resolvedOrderRefs = {0L};
+    forEachMatchByRefs(
+        index,
+        orderInputTxByRef.keySet(),
+        match -> {
+          resolvedOrderRefs[0]++;
+          if (!def.isOrderAddress(match.address())) {
+            return;
+          }
+          counters.orderCandidates++;
+          Optional<Match.Spend> spend = match.spent();
+          if (spend.isEmpty()) {
+            return;
+          }
+          Match.Spend actualSpend = spend.orElseThrow();
+          String txIdHex = orderInputTxByRef.get(match.ref());
+          if (txIdHex == null || !txIdHex.equals(HEX.formatHex(actualSpend.spendingTxId()))) {
+            return;
+          }
+          Optional<byte[]> datum = datum(match, index);
+          if (datum.isEmpty() || def.decodeSwapOrder(datum.get()).isEmpty()) {
+            return;
+          }
+          counters.swapOrderRows++;
+          counters.spentOrderRows++;
+          addCandidateTx(
+              index,
+              blocks,
+              candidateTxsByBlock,
+              candidateTxIds,
+              actualSpend,
+              "Sundae order spend from " + match.ref());
+          consumedOrdersByTx
+              .computeIfAbsent(txIdHex, ignored -> new ArrayList<>())
+              .add(new SundaeSwapV3TradeDecoder.ConsumedOrder(orderRef(match.ref()), datum.get()));
+          if (shouldLogProgress(
+              resolvedOrderRefs[0], orderInputTxByRef.size(), orderRefProgressEvery)) {
+            log(
+                "order_ref_resolution_progress"
+                    + " resolved="
+                    + resolvedOrderRefs[0]
+                    + "/"
+                    + orderInputTxByRef.size()
+                    + " order_candidates="
+                    + counters.orderCandidates
+                    + " swap_order_rows="
+                    + counters.swapOrderRows
+                    + " candidate_txs="
+                    + candidateTxIds.size()
+                    + " candidate_blocks="
+                    + candidateTxsByBlock.size());
+          }
+        });
+    log(
+        "order_ref_resolution_done"
+            + " refs="
+            + orderInputTxByRef.size()
+            + " resolved="
+            + resolvedOrderRefs[0]
             + " order_candidates="
             + counters.orderCandidates
             + " swap_order_rows="
@@ -363,6 +407,18 @@ final class SundaeV3FastBackfill {
     }
     byte[] hash = match.datum().hash();
     return hash == null ? Optional.empty() : index.datum(hash);
+  }
+
+  private static void forEachMatchByRefs(
+      QueryIndex index, Set<OutputRef> refs, Consumer<Match> consumer) {
+    if (refs.isEmpty()) {
+      return;
+    }
+    if (index instanceof OffHeapIndex off) {
+      off.forEachMatchByRefs(refs, consumer);
+      return;
+    }
+    refs.forEach(ref -> index.getMatch(ref).ifPresent(consumer));
   }
 
   private static TxRecord requireTx(QueryIndex index, byte[] txId, String context) {
