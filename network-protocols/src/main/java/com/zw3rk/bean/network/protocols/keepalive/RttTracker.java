@@ -25,8 +25,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Per-peer exponentially-weighted moving average (EWMA) of KeepAlive round-trip time, fed by the
  * periodic provers ({@link KeepAliveClient#probeRtt}). It exposes both the latest sample and a
  * smoothed value, so a single jittery probe does not swing the reported latency while a sustained
- * shift still tracks. For an inbound peer reached through a reverse SSH forward the RTT includes the
- * tunnel, so this quantifies that tunnel's latency.
+ * shift still tracks. The provers probe the outbound upstreams we dial, so this is our direct RTT to
+ * those peers (a per-peer latency signal); it does NOT measure the inbound reverse-SSH-forward
+ * tunnel, which is on the responder path we do not probe.
  *
  * <p>The smoothing recurrence (the standard RFC 6298 / Jacobson form):
  *

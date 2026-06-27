@@ -57,8 +57,9 @@ public final class KeepAliveClient {
   /**
    * Send a keep-alive with {@code cookie}, validate the echoed cookie, and return the measured
    * round-trip time — the interval between handing the probe to the bearer and decoding the
-   * validated response. For an inbound peer reached through a reverse SSH forward this RTT includes
-   * the tunnel, so it quantifies that tunnel's latency. The cookie-mismatch contract is unchanged: a
+   * validated response. The provers call this on the outbound peers we dial, so it is the direct
+   * round-trip to that upstream; it does NOT traverse (or measure) the inbound reverse-SSH-forward
+   * tunnel. The cookie-mismatch contract is unchanged: a
    * wrong echo is a {@link ProtocolException}.
    *
    * @return the measured RTT

@@ -66,9 +66,11 @@ provers (`NodeFollower.periodicKeepAlive`, `MultiPeerFollower`'s keepalive loop)
 fold every sample into a per-peer EWMA (`RttTracker`, the standard RFC 6298 form
 — first sample seeds the average) and log a per-peer line tagged with the
 direction. The provers all **dial out**, so they tag the RTT `out`; a tagged-`in`
-split is reserved for the responder side. The point of measuring: an outbound
-dial may traverse the operator's **reverse SSH forward** to a tunnelled relay, so
-its RTT quantifies that tunnel's latency. RTT is **not** wired into peer ranking
+split is reserved for the responder side. The value is our **direct** round-trip to the
+upstreams we follow — a per-peer latency signal (the input C2/#50 would rank hot peers on). It does
+**not** measure the operator's inbound reverse-SSH forward: that tunnel is on the path of peers
+dialing *us* (the responder side, which we don't probe), so its cost surfaces in inbound
+block-serving/diffusion timing (task #48), not here. RTT is **not** wired into peer ranking
 (`PeerMetrics.quality`) — that is a separate, later task (#50).
 
 > Earlier this section claimed RTT was measured; in fact the initiator was
