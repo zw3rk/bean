@@ -150,6 +150,7 @@ grep -F 'input_format_defaults_for_omitted_fields=1' "$fake_curl_dir/urls" >/dev
 grep -R -F 'CREATE TABLE sentry.dex_pool_state_sundae_v3_test_http' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INSERT INTO sentry.dex_pool_state' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INSERT INTO sentry.dex_swap' "$fake_curl_dir"/body-* >/dev/null
+grep -R -F "WHERE c.tx_id = '' OR c.tx_id IS NULL" "$fake_curl_dir"/body-* >/dev/null
 
 raw_no_sundae="$TMP/raw-no-sundae"
 mkdir -p "$raw_no_sundae"

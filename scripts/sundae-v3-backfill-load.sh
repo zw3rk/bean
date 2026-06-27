@@ -364,7 +364,7 @@ LEFT JOIN
 ) AS c
 ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
    AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
-WHERE c.tx_id IS NULL
+WHERE c.tx_id = '' OR c.tx_id IS NULL
 "
 
   ch_query "
@@ -384,7 +384,7 @@ LEFT JOIN
 ) AS c
 ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
    AND s.tx_id = c.tx_id AND s.slot_no = c.slot_no AND s.order_ref = c.order_ref
-WHERE c.tx_id IS NULL
+WHERE c.tx_id = '' OR c.tx_id IS NULL
 "
 
   echo "OK staged Sundae load complete: pool_stage=$pool_stage swap_stage=$swap_stage pools=$pool_rows swaps=$swap_rows"
