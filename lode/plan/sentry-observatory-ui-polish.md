@@ -118,8 +118,9 @@ schemas.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.
-- [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes, one
-  ADA/WRT old/new swap pair, and the local constant-product decoder are complete, but remaining
+- [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes,
+  WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures,
+  and the local constant-product decoder are complete, but remaining treasury/reward/negative
   vectors, production backfill/load, `/v1/dex/coverage`, and public evidence remain open in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 - [x] The "only Minswap rows are visible" report is closed for SundaeSwap V3: public non-Minswap rows

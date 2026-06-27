@@ -179,8 +179,9 @@ evidence tasks remain below; this section is the quick audit surface.
   GeniusYield, Splash/Spectrum, and VyFinance remain missing until their research, golden vectors,
   implementation, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are
   complete.
-- [ ] WingRiders public coverage remains missing: identifiers, fixture seeds, one ADA/WRT old/new
-  swap pair, and the local constant-product decoder are captured, but remaining vectors, production
+- [ ] WingRiders public coverage remains missing: identifiers, fixture seeds, WRT-to-ADA and
+  ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures, and the local
+  constant-product decoder are captured, but remaining treasury/reward/negative vectors, production
   backfill, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are not
   complete.
 - [ ] MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance public rows remain missing until each
@@ -212,9 +213,10 @@ This is the current short ledger for the latest user-facing gaps. Keep these unc
 linked implementation, production load, public API evidence, and UI evidence are all present.
 
 - [ ] WingRiders public coverage is still missing even though the local constant-product decoder
-  exists. Close only after remaining vectors cover the opposite swap direction, liquidity/non-swap
-  cases, and negative cases, then the production backfill/load updates ClickHouse and public
-  `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` prove WingRiders rows.
+  exists. Close only after remaining vectors cover treasury/reward extraction, other non-swap pool
+  spends, pending request/order variants, negative cases, and external comparison rows, then the
+  production backfill/load updates ClickHouse and public `/v1/dex/coverage`, `/v1/dex/pools`,
+  `/v1/dex/pairs`, and `/v1/dex/trades` prove WingRiders rows.
 - [ ] Additional non-Minswap/non-Sundae protocols remain missing: MuesliSwap, GeniusYield,
   Splash/Spectrum, and VyFinance each need source-pinned identifiers, real golden vectors, decoder
   implementation, export/backfill, ClickHouse load, Worker/static deploy, coverage-route evidence,
