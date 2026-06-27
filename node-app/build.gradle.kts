@@ -134,6 +134,22 @@ tasks.register<JavaExec>("downloadSnapshot") {
     }
 }
 
+// N2C staking-query cross-check capture tool (n2c-staking-queries I6): connect to a node's N2C
+// socket (a stock cardano-node oracle, or a running bean), run the nine staking LSQ queries, and
+// write each reply's raw MsgResult payload CBOR (binary + hex) to an output dir — the goldens the
+// offline StakingQueryGoldenCrossCheckIT asserts bean's encoder matches byte-for-byte.
+//   gradle :node-app:captureStakingQueries -PcaptureArgs="--socket <path> --out <dir> [--magic 2] [--creds …] [--pools …]"
+tasks.register<JavaExec>("captureStakingQueries") {
+    group = "application"
+    description = "Capture N2C staking-query reply goldens from a node socket (oracle or bean)."
+    mainClass.set("com.zw3rk.bean.node.localclient.StakingQueryCaptureMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("captureArgs")) {
+        args((project.property("captureArgs") as String).split(" "))
+    }
+}
+
 // Measurement harness (lode/plan/sync-measurement-harness.md): export a fixed block corpus from a
 // local ImmutableDb (the blocks a prior `make node` run settled).
 //   gradle :node-app:corpusExport -PcorpusArgs="--immutable <file> --out <dir> --from-block N --count M"
