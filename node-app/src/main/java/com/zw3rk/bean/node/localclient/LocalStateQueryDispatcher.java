@@ -53,6 +53,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /** Conway's index in the Cardano era telescope (Byron 0 … Conway 6). */
   private static final int CONWAY_ERA_INDEX = Era.CONWAY.telescopeIndex();
 
+  /**
+   * Dijkstra's index in the era telescope (7). Dijkstra reuses the Conway ledger-query surface — the
+   * inner Shelley queries are identical — so the only wire difference for a staking query is the era
+   * index in the {@code QueryIfCurrent} envelope. We serve era 7 alongside Conway (#99).
+   */
+  private static final int DIJKSTRA_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
+
   private final long networkMagic;
   private final NodeQueryState state;
 
@@ -125,18 +132,25 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * GetFilteredVoteDelegatees / {@code [2, 31, gids]} GetProposals / {@code [2, 9, inner]} GetCBOR
    * (wrapping {@code GetPoolState} 19 / {@code GetStakeSnapshots} 20) / {@code [1, 3]}
    * GetCurrentPParams. Results carry the current-era success envelope {@code [1, result]}
-   * (encodeEitherMismatch Right with the HardFork enabled). Conway era (index 6) only — non-Conway
-   * is rejected (a clear failure, not a wrong answer).
+   * (encodeEitherMismatch Right with the HardFork enabled). Conway (index 6) and Dijkstra (index 7)
+   * are served — Dijkstra reuses the Conway query surface (#99); any other era is rejected (a clear
+   * failure, not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
     long eraIndex = r.readUInt();
-    if (eraIndex != CONWAY_ERA_INDEX && eraIndex != currentEra.get().telescopeIndex()) {
-      // The inner Shelley query (pparams/utxo/deleg) is era-independent, so we serve both Conway
-      // and
-      // the live tip era (Dijkstra after the hard fork) — a cardano-cli queries the current era.
+    // The inner Shelley query (pparams/utxo/deleg/staking) is era-independent, so we serve both
+    // Conway (6) and Dijkstra (7) — Dijkstra reuses the Conway query surface, the only wire
+    // difference being the era index in the envelope (#99). A from-genesis / snapshot follower's
+    // currentEra defaults to Conway, yet a Dijkstra-aware cardano-cli wraps the same query in the
+    // era-7 envelope; we accept it regardless of the tracked tip era. We also keep accepting the
+    // live tip era explicitly, so a future era the tip reports is served as it lands. Any other era
+    // is rejected — a clear failure (the server turns it into MsgFailure), not a wrong answer.
+    if (eraIndex != CONWAY_ERA_INDEX
+        && eraIndex != DIJKSTRA_ERA_INDEX
+        && eraIndex != currentEra.get().telescopeIndex()) {
       throw new UnsupportedOperationException(
-          "only Conway / current-era ("
+          "only Conway / Dijkstra / current-era ("
               + currentEra.get().displayName()
               + ") queries are served; era "
               + eraIndex);
