@@ -473,6 +473,25 @@ final class StakingQueryCodec {
     return new CborWriter().writeArrayHeader(0).toByteArray();
   }
 
+  /**
+   * {@code GetProposals} result = {@code Seq (GovActionState era)}, encoded from the <b>verbatim</b>
+   * ordered {@code GovActionState} CBOR captured from the snapshot's proposals omap (see {@link
+   * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadProposalGovActionStatesRaw}).
+   * cardano-ledger serialises a {@code Seq} with the variable-length list convention (definite ≤ 23,
+   * indefinite otherwise) — the same as a set/map header here — and each element is re-emitted
+   * unchanged, so the reply is byte-identical to {@code proposalsActions} on the snapshot proposals.
+   * The given list must already be in proposal (insertion) order.
+   */
+  static byte[] encodeProposals(List<byte[]> govActionStatesRaw) {
+    CborWriter w = new CborWriter();
+    writeSetHeader(w, govActionStatesRaw.size()); // Seq uses the same ≤23-definite / >23-indefinite
+    for (byte[] gas : govActionStatesRaw) {
+      w.writeEncoded(gas); // the GovActionState bytes verbatim (byte-exact)
+    }
+    finishVarLen(w, govActionStatesRaw.size());
+    return w.toByteArray();
+  }
+
   /** Append a {@code map<poolId, V>} with pool-id keys in unsigned lexicographic order. */
   private static <V> void writePoolKeyedMap(
       CborWriter w, Map<byte[], V> map, ValueWriter<V> writeValue) {

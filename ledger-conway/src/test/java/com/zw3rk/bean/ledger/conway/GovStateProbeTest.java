@@ -227,4 +227,73 @@ final class GovStateProbeTest {
     assertEquals(
         11, Enact.protocolVersionOf(outcome.pparams()).major(), "served PV enacts to major 11");
   }
+
+  /**
+   * Hermetic: {@code loadProposalGovActionStatesRaw} captures each {@code GovActionState} from the
+   * proposals omap <b>verbatim</b> and in proposal order, keyed by its {@code gasId} — the byte-exact
+   * source for the N2C {@code GetProposals} reply (including the {@code gasProposedIn}/{@code
+   * gasExpiresAfter} fields the live fold drops). Builds a minimal {@code ConwayGovState} whose
+   * proposals = {@code [roots, omap]}.
+   */
+  @Test
+  void loadProposalGovActionStatesRawCapturesVerbatimInOrder() {
+    byte[] txA = new byte[28];
+    java.util.Arrays.fill(txA, (byte) 0xAA);
+    byte[] txB = new byte[28];
+    java.util.Arrays.fill(txB, (byte) 0xBB);
+
+    // Two GovActionStates: [gasId, ccVotes{}, drepVotes{}, poolVotes{}, procedure, proposedIn,
+    // expiresAfter]. The procedure is a minimal InfoAction proposal_procedure.
+    com.zw3rk.bean.cbor.CborWriter govState =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(7); // ConwayGovState
+    govState.writeArrayHeader(2); // proposals = [roots, omap]
+    govState.writeArrayHeader(4); // roots = 4× StrictMaybe GovActionId
+    for (int i = 0; i < 4; i++) {
+      govState.writeArrayHeader(0); // SNothing
+    }
+    govState.writeArrayHeader(2); // omap = [gasA, gasB]
+    byte[] gasA = govActionStateBytes(txA, 0, 300, 330);
+    byte[] gasB = govActionStateBytes(txB, 1, 301, 331);
+    govState.writeEncoded(gasA);
+    govState.writeEncoded(gasB);
+    // idx 1..6 of ConwayGovState — never reached by the proposals loader, but present for shape.
+    for (int i = 1; i < 7; i++) {
+      govState.writeArrayHeader(0);
+    }
+
+    Map<GovActionId, byte[]> raw =
+        SnapshotGovStateLoader.loadProposalGovActionStatesRaw(govState.toByteArray());
+    assertEquals(2, raw.size());
+    java.util.Iterator<Map.Entry<GovActionId, byte[]>> it = raw.entrySet().iterator();
+    Map.Entry<GovActionId, byte[]> first = it.next();
+    assertEquals(new GovActionId(txA, 0), first.getKey(), "first key is gasA's gasId, in order");
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        gasA, first.getValue(), "gasA captured verbatim");
+    Map.Entry<GovActionId, byte[]> second = it.next();
+    assertEquals(new GovActionId(txB, 1), second.getKey());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        gasB, second.getValue(), "gasB captured verbatim");
+  }
+
+  /** A 7-field GovActionState: id, empty cc/drep/pool vote maps, an InfoAction procedure, epochs. */
+  private static byte[] govActionStateBytes(byte[] txId, int idx, long proposedIn, long expires) {
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeArrayHeader(7)
+        .writeArrayHeader(2)
+        .writeBytes(txId)
+        .writeUInt(idx) // gasId = [txId, index]
+        .writeMapHeader(0) // gasCommitteeVotes {}
+        .writeMapHeader(0) // gasDRepVotes {}
+        .writeMapHeader(0) // gasStakePoolVotes {}
+        .writeArrayHeader(4) // proposal_procedure = [deposit, reward_account, gov_action, anchor]
+        .writeUInt(1_000_000)
+        .writeBytes(new byte[29]) // reward_account stub
+        .writeArrayHeader(1)
+        .writeUInt(6) // gov_action = [6] (InfoAction)
+        .writeNull() // anchor
+        .writeUInt(proposedIn) // gasProposedIn
+        .writeUInt(expires) // gasExpiresAfter
+        .toByteArray();
+  }
 }

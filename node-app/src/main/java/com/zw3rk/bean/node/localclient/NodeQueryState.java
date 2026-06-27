@@ -140,14 +140,10 @@ public interface NodeQueryState {
    * <em>empty</em> map. {@code stakeCredSetCbor} is the query argument (a set of credentials)
    * verbatim.
    *
-   * <p><b>bean's live ledger query source ({@code LedgerState}) does not track per-credential vote
-   * delegation</b> — the Conway vote-delegation certs (tags 9–12) are folded for the DRep stake
-   * <em>distribution</em> ({@code GovernanceTracker}'s {@code VoteDelegationState}) but that map is
-   * not on the query path, and {@code LedgerState} carries no staker→DRep map. So this answers the
-   * empty map, which is correct for the common case (most stake credentials have no DRep
-   * delegation) and lets {@code cardano-cli query stake-address-info} complete; it is
-   * <em>incomplete</em> for a credential that has in fact delegated its vote (flagged for the I6
-   * live cross-check). A node that wires the staker→DRep map into the query source can override.
+   * <p>The default (a stub / unsynced node) answers the empty map. A chain-following node ({@code
+   * SnapshotNodeQueryState}) overrides this by reading the {@code GovernanceTracker}'s {@code
+   * VoteDelegationState} (the staker→DRep map it already folds from the Conway vote-delegation
+   * certs), domain-restricted to the queried credentials — the real, byte-exact answer.
    */
   default byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
     return null;
@@ -159,14 +155,21 @@ public interface NodeQueryState {
    * sequence. {@code govActionIdSetCbor} is the query argument (a set of gov-action ids; {@code
    * cardano-cli} sends the empty set = "all") verbatim.
    *
-   * <p><b>bean does not expose the full {@code GovActionState} structure on the query path.</b> Its
-   * {@code LedgerState} tracks proposal <em>deposits</em> (id → deposit + return account + expiry,
-   * for the boundary deposit refund) but not the heavy Conway {@code GovActionState} (procedure +
-   * votes + ratification metadata) the wire reply needs. Re-deriving it would be new ledger
-   * state-tracking, out of scope here, so this answers the empty sequence — a spec-valid,
-   * shape-correct reply that lets {@code cardano-cli query stake-address-info} complete (the cli
-   * tolerates an empty proposal set for an address with no proposals); a non-empty answer is left
-   * for I6. A node that exposes the gov state can override.
+   * <p>The default (a stub / unsynced node) answers the empty sequence. A chain-following node
+   * ({@code SnapshotNodeQueryState}) overrides this to serve the <b>verbatim {@code GovActionState}
+   * CBOR captured from the bootstrap snapshot's proposals omap</b> (byte-exact — including the {@code
+   * gasProposedIn}/{@code gasExpiresAfter} fields bean's live fold does not retain), filtered to the
+   * proposals still live-tabled by the followed chain (so an enacted/expired one is dropped).
+   *
+   * <p><b>Residual gap (flagged for the live cross-check).</b> A proposal tabled by a <em>followed
+   * block after the snapshot point</em> is <b>not</b> included: bean's live {@code GovState} fold
+   * keeps the procedure + votes but <em>not</em> {@code gasProposedIn}/{@code gasExpiresAfter}, so it
+   * cannot reconstruct a byte-exact {@code GovActionState} for such a proposal — and bean does not
+   * fabricate the missing epoch fields. On a chain with no new post-snapshot proposals (the common
+   * case for {@code query stake-address-info}) the reply is complete and byte-exact; with new
+   * post-snapshot proposals it is a (byte-exact) subset. Closing this needs the live fold to retain
+   * the two epoch fields (a small {@code GovState} extension) or to re-serialise from {@code
+   * Proposals} — future work.
    */
   default byte[] proposalsCbor(byte[] govActionIdSetCbor) {
     return null;

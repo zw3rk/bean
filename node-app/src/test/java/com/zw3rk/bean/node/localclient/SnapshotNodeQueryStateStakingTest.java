@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.network.protocols.ChainReader;
@@ -411,27 +412,75 @@ final class SnapshotNodeQueryStateStakingTest {
   // ---- I5: GetFilteredVoteDelegatees + GetProposals -----------------------------------------
 
   @Test
-  void voteDelegateesNullEvenWithLedgerBound() {
-    // bean's SnapshotNodeQueryState query source (LedgerState) does NOT track per-credential vote
-    // delegation, so it does not override voteDelegateesCbor — the default null stands even for a
-    // populated ledger. The dispatcher turns that into the empty map (correct for the common case;
-    // incomplete for a cred that has delegated its vote — flagged for the I6 live cross-check).
+  void voteDelegateesNullWhenNoDelegationSourceBound() {
+    // No GovernanceTracker bound (or no ledger) → the query answers null → dispatcher empties.
     assertNull(
         queryState(populatedLedger()).voteDelegateesCbor(credSet(Credential.keyHash(h28(0xaa)))),
-        "no per-cred vote-deleg tracking on the query path → null → dispatcher empties");
+        "no vote-deleg source bound → null");
     assertNull(queryState(null).voteDelegateesCbor(credSet()));
   }
 
   @Test
-  void proposalsNullEvenWithLedgerBound() {
-    // bean does not expose the full GovActionState on the query path, so it does not override
-    // proposalsCbor — the default null stands. The dispatcher turns that into the empty Seq [], a
-    // shape-correct reply that lets `query stake-address-info` complete (non-empty left for I6).
+  void voteDelegateesServesTheRealStakerToDRepMap() {
+    // With the GovernanceTracker's VoteDelegationState bound, GetFilteredVoteDelegatees serves the
+    // real staker → DRep map, domain-restricted to the queried creds. A queried cred with no
+    // delegation is absent.
+    Credential delegated = Credential.keyHash(h28(0xaa));
+    Credential undelegated = Credential.keyHash(h28(0xbb));
+    com.zw3rk.bean.ledger.conway.VoteDelegationState vds =
+        com.zw3rk.bean.ledger.conway.VoteDelegationState.EMPTY.applyTx(
+            new com.zw3rk.bean.ledger.conway.DelegationCerts.TxDelegations(
+                List.of(
+                    new com.zw3rk.bean.ledger.conway.DelegationCerts.VoteDelegation(
+                        delegated,
+                        new com.zw3rk.bean.ledger.conway.DelegationCerts.DRep.Abstain())),
+                List.of(),
+                List.of()));
+    SnapshotNodeQueryState s =
+        new SnapshotNodeQueryState(pparamsWithKeyDeposit(), null, stubReader(), true);
+    s.bindVoteDelegation(() -> vds);
+
+    byte[] cbor = s.voteDelegateesCbor(credSet(delegated, undelegated));
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(1, r.readMapHeader(), "only the delegated cred is in the map");
+    readCredential(r);
+    assertEquals(1, r.readArrayHeader(), "DRepAlwaysAbstain → single-element array [2]");
+    assertEquals(2, r.readUInt());
+  }
+
+  @Test
+  void proposalsNullWhenNoProposalsBound() {
+    // No snapshot proposals bound → the query answers null → dispatcher emits the empty Seq [].
     assertNull(
         queryState(populatedLedger())
             .proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray()),
-        "no GovActionState on the query path → null → dispatcher empties");
+        "no snapshot proposals bound → null");
     assertNull(queryState(null).proposalsCbor(null));
+  }
+
+  @Test
+  void proposalsServesSnapshotGovActionStatesVerbatimFilteredToLiveTabled() {
+    // The snapshot carries two GovActionStates (byte-exact verbatim); the live fold has since
+    // enacted/removed the second. GetProposals must serve only the first, byte-identically.
+    byte[] gasA = new byte[] {(byte) 0x87, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}; // 7-array stub
+    byte[] gasB = new byte[] {(byte) 0x87, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17};
+    GovActionId idA = new GovActionId(h28(0xaa), 0); // distinct ids (txId 28-byte, index)
+    GovActionId idB = new GovActionId(h28(0xbb), 1);
+    java.util.LinkedHashMap<GovActionId, byte[]> snap = new java.util.LinkedHashMap<>();
+    snap.put(idA, gasA);
+    snap.put(idB, gasB);
+
+    SnapshotNodeQueryState s =
+        new SnapshotNodeQueryState(pparamsWithKeyDeposit(), null, stubReader(), true);
+    // Only idA is still live-tabled (idB was enacted/expired after the snapshot).
+    s.bindProposals(snap, () -> java.util.Set.of(idA));
+
+    byte[] cbor = s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
+    // Seq of one GovActionState (gasA verbatim): definite array header 0x81 then gasA bytes.
+    byte[] expected = new byte[1 + gasA.length];
+    expected[0] = (byte) 0x81;
+    System.arraycopy(gasA, 0, expected, 1, gasA.length);
+    assertArrayEquals(expected, cbor, "byte-exact verbatim GovActionState, stale one filtered out");
   }
 
   // ---- helpers ------------------------------------------------------------------------------

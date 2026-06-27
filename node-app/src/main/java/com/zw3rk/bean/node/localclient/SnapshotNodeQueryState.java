@@ -17,11 +17,14 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeSnapshots;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.HexFormat;
@@ -71,6 +74,23 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // producer uses for leader-election σ — so a query thread reads a consistent snapshot of the
   // reference while the follow thread folds blocks.
   private volatile Supplier<LedgerState> ledgerStateSource;
+
+  // A read handle onto the live vote-delegation state (the GovernanceTracker's VoteDelegationState),
+  // supplying the staker → DRep map for GetFilteredVoteDelegatees (28). Late-bound + volatile for the
+  // same reason as ledgerStateSource (built after this query-state in FullNodeMain); null until
+  // bound, or on a node that does not track governance (then tag 28 answers the empty map). The
+  // supplier returns the tracker's synchronized current state.
+  private volatile Supplier<VoteDelegationState> voteDelegationSource;
+
+  // The snapshot's verbatim GovActionState CBOR keyed by gasId, in proposalsActions order — the
+  // byte-exact source for GetProposals (31). Set once at bootstrap (the snapshot proposals are
+  // static). Empty/absent ⇒ tag 31 answers the empty Seq.
+  private volatile Map<GovActionId, byte[]> snapshotProposalsRaw;
+
+  // A supplier of the gov-action ids still live-tabled (the GovernanceTracker's GovState), so a
+  // snapshot proposal the live fold has since enacted/expired is dropped from the reply. Null ⇒ no
+  // filtering (serve every snapshot proposal).
+  private volatile Supplier<Set<GovActionId>> liveTabledIdsSource;
 
   /** Without a UTxO — pparams + tip only (e.g. when only the {@code state} file is given). */
   public SnapshotNodeQueryState(byte[] snapshotState, ChainReader reader) {
@@ -141,6 +161,30 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    */
   public void bindLedgerState(Supplier<LedgerState> source) {
     this.ledgerStateSource = source;
+  }
+
+  /**
+   * Bind the read handle onto the live vote-delegation state (the {@link
+   * com.zw3rk.bean.node.GovernanceTracker}'s {@code delegationState}), enabling {@code
+   * GetFilteredVoteDelegatees} (28). Called once from {@code FullNodeMain}; a {@code null} source
+   * leaves the query answering the empty map.
+   */
+  public void bindVoteDelegation(Supplier<VoteDelegationState> source) {
+    this.voteDelegationSource = source;
+  }
+
+  /**
+   * Bind the byte-exact source for {@code GetProposals} (31): the snapshot's verbatim {@code
+   * GovActionState} CBOR (keyed by gasId, in proposalsActions order — {@link
+   * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadProposalGovActionStatesRaw}) and a
+   * supplier of the gov-action ids still live-tabled (so a snapshot proposal the followed chain has
+   * since enacted/expired is dropped). Called once from {@code FullNodeMain}; either argument {@code
+   * null} leaves the query answering the empty Seq.
+   */
+  public void bindProposals(
+      Map<GovActionId, byte[]> snapshotProposalsRaw, Supplier<Set<GovActionId>> liveTabledIds) {
+    this.snapshotProposalsRaw = snapshotProposalsRaw;
+    this.liveTabledIdsSource = liveTabledIds;
   }
 
   /**
@@ -345,6 +389,51 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
               p.vrfKeyHash()));
     }
     return StakingQueryCodec.encodePoolDistr(pools, distr.totalActiveStake());
+  }
+
+  // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------
+
+  @Override
+  public byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
+    Supplier<VoteDelegationState> src = voteDelegationSource;
+    if (src == null) {
+      return null; // no governance tracking bound → empty map
+    }
+    VoteDelegationState vds = src.get();
+    Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
+    // cardano-ledger's GetFilteredVoteDelegatees domain-restricts the reply to the queried creds that
+    // HAVE a vote delegation; a cred with none is simply absent (matching Map.restrictKeys ∩ dom).
+    Map<Credential, DRep> delegatees = new LinkedHashMap<>();
+    for (Credential c : queried) {
+      vds.delegationOf(c).ifPresent(drep -> delegatees.put(c, drep));
+    }
+    return StakingQueryCodec.encodeVoteDelegatees(delegatees);
+  }
+
+  // ---- I5: GetProposals (31) ------------------------------------------------------------------
+
+  @Override
+  public byte[] proposalsCbor(byte[] govActionIdSetCbor) {
+    Map<GovActionId, byte[]> snap = snapshotProposalsRaw;
+    if (snap == null || snap.isEmpty()) {
+      return null; // no snapshot proposals → empty Seq (dispatcher emits [])
+    }
+    // Serve the snapshot's verbatim GovActionStates, dropping any the live fold has since
+    // enacted/expired (so a stale proposal is not reported). Proposals tabled by a followed block
+    // AFTER the snapshot are NOT included — bean's live GovState fold does not retain
+    // gasProposedIn/gasExpiresAfter, so it cannot reconstruct a byte-exact GovActionState for them
+    // (see NodeQueryState#proposalsCbor; flagged for the live cross-check). The query argument (a
+    // gov-action-id filter; cardano-cli sends the empty set = "all") is ignored — cardano-ledger's
+    // GetProposals returns proposalsActions (all tabled), and the cli filters client-side.
+    Supplier<Set<GovActionId>> liveSrc = liveTabledIdsSource;
+    Set<GovActionId> live = liveSrc == null ? null : liveSrc.get();
+    List<byte[]> ordered = new java.util.ArrayList<>(snap.size());
+    for (Map.Entry<GovActionId, byte[]> e : snap.entrySet()) {
+      if (live == null || live.contains(e.getKey())) {
+        ordered.add(e.getValue());
+      }
+    }
+    return StakingQueryCodec.encodeProposals(ordered);
   }
 
   private static long sum(java.util.Collection<Long> values) {

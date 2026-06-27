@@ -509,4 +509,26 @@ final class StakingQueryCodecTest {
     // branch).
     assertArrayEquals(hex("80"), StakingQueryCodec.encodeProposalsEmpty());
   }
+
+  @Test
+  void proposalsSeqEmitsVerbatimGovActionStatesInOrder() {
+    // GetProposals = Seq (GovActionState), each element re-emitted verbatim. Two stub GovActionStates
+    // → a definite 2-array (≤ 23) of their exact bytes, in the given (proposal) order.
+    byte[] gasA = hex("87 01 02 03 04 05 06 07");
+    byte[] gasB = hex("87 11 12 13 14 15 16 17");
+    byte[] out = StakingQueryCodec.encodeProposals(List.of(gasA, gasB));
+    assertArrayEquals(hex("82 87 01 02 03 04 05 06 07 87 11 12 13 14 15 16 17"), out);
+  }
+
+  @Test
+  void proposalsSeqOver23IsIndefinite() {
+    // > 23 elements ⇒ indefinite-length Seq (0x9f … 0xff), matching encodeSeq's variable-length form.
+    java.util.List<byte[]> many = new java.util.ArrayList<>();
+    for (int i = 0; i < 24; i++) {
+      many.add(hex("81 00")); // a trivial 1-element array element
+    }
+    byte[] out = StakingQueryCodec.encodeProposals(many);
+    assertEquals((byte) 0x9f, out[0], "indefinite array header");
+    assertEquals((byte) 0xff, out[out.length - 1], "break terminator");
+  }
 }

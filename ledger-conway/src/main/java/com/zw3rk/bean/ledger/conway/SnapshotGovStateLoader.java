@@ -161,6 +161,45 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * The <b>verbatim</b> ordered {@code GovActionState} CBOR of each tabled proposal from the
+   * snapshot's {@code ConwayGovState} proposals omap ({@code proposals = [roots, omap]}) — so the
+   * N2C {@code GetProposals} (31) reply re-emits them <em>byte-identically</em> to a stock
+   * cardano-node. cardano-ledger's {@code GetProposals} returns {@code proposalsActions =
+   * OMap.toStrictSeq omap}, i.e. <em>all</em> tabled {@code GovActionState}s in proposal (insertion)
+   * order; the snapshot's omap is exactly that sequence. Each element is captured raw (a 7-field
+   * {@code [gasId, gasCommitteeVotes, gasDRepVotes, gasStakePoolVotes, gasProposalProcedure,
+   * gasProposedIn, gasExpiresAfter]} array), so even the two fields bean does not otherwise track
+   * ({@code gasProposedIn}/{@code gasExpiresAfter}) round-trip exactly.
+   *
+   * <p><b>Scope.</b> This is byte-exact for the proposals present <em>at the snapshot point</em>
+   * (the realistic case for {@code query stake-address-info}'s gov-deposit column on a snapshot-seeded
+   * node). A proposal tabled by a <em>followed</em> block after the snapshot is NOT included here —
+   * bean's live {@code GovState} fold does not retain {@code gasProposedIn}/{@code gasExpiresAfter},
+   * so it cannot reconstruct a byte-exact GovActionState for it (documented in {@link
+   * com.zw3rk.bean.node.localclient.NodeQueryState#proposalsCbor}; flagged for the live
+   * cross-check).
+   */
+  public static Map<GovActionId, byte[]> loadProposalGovActionStatesRaw(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState = 7-element array
+    r.readArrayHeader(); // proposals = [roots, omap]
+    decodeRoots(r); // skip roots (consumes them; we only want the omap that follows)
+    // Insertion-ordered (LinkedHashMap) so the served Seq preserves proposalsActions order; keyed by
+    // gasId so a caller can drop a proposal the live fold has since enacted/expired.
+    Map<GovActionId, byte[]> out = new LinkedHashMap<>();
+    forEachItem(
+        r,
+        () -> {
+          byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+          // gasId is the first element of the GovActionState array — decode just that for the key.
+          CborReader gr = new CborReader(MemorySegment.ofArray(raw));
+          gr.readArrayHeader(); // GovActionState 7-array
+          out.put(decodeGovActionId(gr), raw);
+        });
+    return out;
+  }
+
+  /**
    * {@code DRep} stake-distribution key: {@code [0,kh]} / {@code [1,sh]} (credentialed) / {@code
    * [2]} (always-abstain) / {@code [3]} (always-no-confidence) — upstream {@code EncCBOR DRep}
    * (cardano-ledger {@code DRep.hs}), the same wire as {@link DelegationCerts}'s certificate DReps.

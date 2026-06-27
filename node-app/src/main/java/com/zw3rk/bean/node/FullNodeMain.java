@@ -622,6 +622,34 @@ public final class FullNodeMain {
         // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
         snapshotQueryState.setNetworkId(networkId);
       }
+      // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
+      // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info` fires.
+      // The tracker already folds every Conway vote-delegation cert (staker → DRep); this exposes
+      // that map on the query path. Until now tag 28 always answered empty.
+      if (snapshotQueryState != null && governanceTracker != null) {
+        final GovernanceTracker gtForQueries = governanceTracker;
+        snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
+        // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
+        // column). Serve the snapshot's verbatim GovActionState CBOR (byte-exact, incl. the
+        // gasProposedIn/gasExpiresAfter fields bean does not otherwise track), filtered to the
+        // proposals still live-tabled by the followed chain. A proposal tabled AFTER the snapshot is
+        // not byte-reconstructible from bean's live GovState, so it is omitted (documented; flagged
+        // for the live cross-check). Best-effort: a decode hiccup leaves tag 31 answering the empty
+        // Seq, never stalls the node.
+        if (snapshotStateBytes != null) {
+          try {
+            java.util.Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]>
+                snapshotProposals =
+                    SnapshotGovStateLoader.loadProposalGovActionStatesRaw(
+                        SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+            snapshotQueryState.bindProposals(
+                snapshotProposals,
+                () -> gtForQueries.govState().tabledProposals().keySet());
+          } catch (RuntimeException e) {
+            System.err.println("snapshot proposals unavailable (GetProposals serves empty): " + e);
+          }
+        }
+      }
 
       // #159 σ-exactness diagnostic (-Dcardano.bean.stake.check=true): every 60s, diff the live
       // incremental per-credential UTxO stake against a fresh UTxO re-scan and log any divergence —
