@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -60,10 +61,14 @@ public final class DiffusionTracker implements DiffusionObserver {
   private static final long DEFAULT_FLUSH_MS = 30_000;
   private static final Path DIFFUSION_CSV =
       Path.of(System.getProperty("bean.diffusion.csv", "forge-diffusion.csv"));
+  // #48: ready_consumers is a TRAILING column (appended at the end, after pull10_ms) so older rows
+  // written before this build — and the live producer until it is redeployed — still parse: a
+  // reader that selects by column name simply ignores it, and a positional reader of the first 16
+  // fields is unaffected. It carries the parked-at-tip consumer count sampled at the forge instant.
   static final String CSV_HEADER =
       "forged_iso,slot,block_no,hash,announce_ms,n_pulls,"
           + "pull1_ms,pull2_ms,pull3_ms,pull4_ms,pull5_ms,"
-          + "pull6_ms,pull7_ms,pull8_ms,pull9_ms,pull10_ms\n";
+          + "pull6_ms,pull7_ms,pull8_ms,pull9_ms,pull10_ms,ready_consumers\n";
 
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
   // #102: announce times that arrived BEFORE register() — the append→serve race (ForgeLoop appends
@@ -75,28 +80,55 @@ public final class DiffusionTracker implements DiffusionObserver {
   private final Consumer<String> csvSink;
   private final long flushAfterMillis;
   private final boolean autoFlush;
+  // #48: samples the count of consumers parked at our tip, read at the forge instant (register) so
+  // ready_consumers reflects readiness WHEN we forged, not seconds later at flush. Default returns
+  // -1 ("unknown / not wired") which renders as a blank column — so the tracker stays decoupled
+  // from ConsumerRegistry (it only needs an int) and an un-wired tracker behaves as before.
+  private final IntSupplier readyConsumers;
 
   /** Production: nanoTime clock, append to {@code forge-diffusion.csv}, 30s settle window. */
   public DiffusionTracker() {
-    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true);
+    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, () -> -1);
+  }
+
+  /**
+   * Production with consumer-readiness wired: as {@link #DiffusionTracker()} but {@code
+   * readyConsumers} (e.g. {@code registry::parkedAtTipCount}) is sampled at each forge to populate
+   * the {@code ready_consumers} column (#48).
+   */
+  public DiffusionTracker(IntSupplier readyConsumers) {
+    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, readyConsumers);
   }
 
   /**
    * Test seam: inject the clock and the row sink, and disable the timer so flushes are explicit. A
-   * null {@code csvSink} uses the default file appender.
+   * null {@code csvSink} uses the default file appender. Readiness is unknown (blank column).
    */
   DiffusionTracker(
       LongSupplier nowNanos, Consumer<String> csvSink, long flushAfterMillis, boolean autoFlush) {
+    this(nowNanos, csvSink, flushAfterMillis, autoFlush, () -> -1);
+  }
+
+  /** As above, plus the readiness sampler (for the {@code ready_consumers} column, #48). */
+  DiffusionTracker(
+      LongSupplier nowNanos,
+      Consumer<String> csvSink,
+      long flushAfterMillis,
+      boolean autoFlush,
+      IntSupplier readyConsumers) {
     this.nowNanos = nowNanos;
     this.csvSink = csvSink != null ? csvSink : DiffusionTracker::appendToFile;
     this.flushAfterMillis = flushAfterMillis;
     this.autoFlush = autoFlush;
+    this.readyConsumers = readyConsumers;
   }
 
   /** Begin tracking a freshly forged block. Call right after the block's bytes are ready. */
   public void register(byte[] hash, long slot, long blockNo) {
     String key = HexFormat.of().formatHex(hash);
-    Entry e = new Entry(slot, blockNo, key, Instant.now(), nowNanos.getAsLong());
+    // #48: sample the parked-at-tip consumer count NOW (the forge instant), freezing it on the
+    // entry — readiness at the moment we forged, not at flush seconds later.
+    Entry e = new Entry(slot, blockNo, key, Instant.now(), nowNanos.getAsLong(), readyConsumers.getAsInt());
     // #102 race fix: the block is servable the instant ForgeLoop appends it — BEFORE this register
     // —
     // so a tip-following peer's RollForward can fire onAnnounce first (it stashed the time by
@@ -182,7 +214,14 @@ public final class DiffusionTracker implements DiffusionObserver {
       pullMs[i] = (pulls.get(i) - e.forgeNanos) / 1e6;
     }
     csvSink.accept(
-        diffusionCsvRow(e.forgedAt.toString(), e.slot, e.blockNo, e.hashHex, announceMs, pullMs));
+        diffusionCsvRow(
+            e.forgedAt.toString(),
+            e.slot,
+            e.blockNo,
+            e.hashHex,
+            announceMs,
+            pullMs,
+            e.readyConsumers));
   }
 
   /**
@@ -195,8 +234,9 @@ public final class DiffusionTracker implements DiffusionObserver {
       long blockNo,
       String hashHex,
       double announceMs,
-      double[] pullMs) {
-    StringBuilder sb = new StringBuilder(160);
+      double[] pullMs,
+      int readyConsumers) {
+    StringBuilder sb = new StringBuilder(176);
     sb.append(forgedIso)
         .append(',')
         .append(slot)
@@ -213,6 +253,12 @@ public final class DiffusionTracker implements DiffusionObserver {
       if (i < pullMs.length) {
         sb.append(String.format(Locale.ROOT, "%.3f", pullMs[i]));
       }
+    }
+    // #48: trailing ready_consumers. A negative value (unknown / not wired) ⇒ blank, so the row is
+    // identical to the pre-#48 format plus one empty field — older tooling reads it as NA.
+    sb.append(',');
+    if (readyConsumers >= 0) {
+      sb.append(readyConsumers);
     }
     return sb.append('\n').toString();
   }
@@ -244,15 +290,23 @@ public final class DiffusionTracker implements DiffusionObserver {
     final String hashHex;
     final Instant forgedAt;
     final long forgeNanos;
+    final int readyConsumers; // #48: parked-at-tip count frozen at the forge instant (-1 = unknown)
     final AtomicLong announceNanos = new AtomicLong(Long.MIN_VALUE);
     final List<Long> pullNanos = new ArrayList<>(); // guarded by itself; capped at MAX_PULLS
 
-    Entry(long slot, long blockNo, String hashHex, Instant forgedAt, long forgeNanos) {
+    Entry(
+        long slot,
+        long blockNo,
+        String hashHex,
+        Instant forgedAt,
+        long forgeNanos,
+        int readyConsumers) {
       this.slot = slot;
       this.blockNo = blockNo;
       this.hashHex = hashHex;
       this.forgedAt = forgedAt;
       this.forgeNanos = forgeNanos;
+      this.readyConsumers = readyConsumers;
     }
   }
 }

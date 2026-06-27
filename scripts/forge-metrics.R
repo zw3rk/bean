@@ -230,9 +230,13 @@ stage_dur <- ord %>%
 prop_pts <- NULL
 prop_line <- NULL
 orphan_lab <- NULL
+ready_lab <- NULL   # #48: per-row "ready=N" label (consumers parked at our tip when we forged)
 xmax_data <- max(stage_dur$end)
 if (file.exists(dcsv)) {
-  d <- read.csv(dcsv, stringsAsFactors = FALSE) %>% filter(as.character(block_no) %in% forge_order)
+  # fill = TRUE so a file mixing the old 16-col rows with the new 17-col ones (e.g. spanning a
+  # redeploy) still reads — short rows are NA-padded rather than erroring.
+  d <- read.csv(dcsv, stringsAsFactors = FALSE, fill = TRUE) %>%
+    filter(as.character(block_no) %in% forge_order)
   if (nrow(d) > 0) {
     d$row <- rowmap[as.character(d$block_no)]
     d$total_ms <- totalmap[as.character(d$block_no)]
@@ -253,6 +257,25 @@ if (file.exists(dcsv)) {
       left_join(distinct(d, row, total_ms), by = "row")
     orphan_lab <- d %>% filter(n_pulls == 0) %>% transmute(row, x = total_ms)
     if (nrow(prop_pts) > 0) xmax_data <- max(xmax_data, max(prop_pts$x))
+    # #48 consumer readiness: the trailing ready_consumers column (parked-at-tip count at the forge
+    # instant). TOLERANT — absent (old format) or blank (live producer pre-redeploy) ⇒ no label and
+    # the plot is exactly as before. Where present, annotate the forge point with "rdy=N": a row
+    # that orphaned with rdy=0 means no consumer was parked to pull it (the suspected bottleneck),
+    # whereas rdy>0 with 0 pulls points elsewhere.
+    if ("ready_consumers" %in% names(d)) {
+      rc <- suppressWarnings(as.integer(d$ready_consumers))
+      ready_lab <- d %>%
+        mutate(rdy = rc) %>%
+        filter(!is.na(rdy)) %>%
+        transmute(row, x = total_ms, label = sprintf("rdy=%d", rdy))
+      if (nrow(ready_lab) == 0) ready_lab <- NULL
+      ok_rdy <- !is.na(rc)
+      if (any(ok_rdy)) {
+        cat(sprintf(
+          "consumer readiness: ready_consumers present on %d/%d forged block(s); mean parked-at-tip %.1f\n",
+          sum(ok_rdy), nrow(d), mean(rc[ok_rdy])))
+      }
+    }
     cat(sprintf("\ndiffusion: %d forged block(s) from %s\n", nrow(d), dcsv))
   }
 }
@@ -333,6 +356,15 @@ if (!is.null(orphan_lab) && nrow(orphan_lab) > 0) {
   pA <- pA + geom_text(
     data = orphan_lab, aes(x = x, y = row, label = "  0 pulls"),
     inherit.aes = FALSE, hjust = 0, colour = "#D55E00", size = 2.7, fontface = "italic"
+  )
+}
+# #48: consumer-readiness label at the forge point (just below the row, grey, small) — how many
+# consumers were parked at our tip when we forged. Guarded: drawn only where the trailing
+# ready_consumers column was present and parseable, so absent/blank data renders exactly as before.
+if (!is.null(ready_lab)) {
+  pA <- pA + geom_text(
+    data = ready_lab, aes(x = x, y = row - 0.3, label = label),
+    inherit.aes = FALSE, hjust = 1.1, vjust = 1, colour = "grey45", size = 2.2
   )
 }
 # node-restart markers: a HORIZONTAL dashed line across Panel A at the row boundary, so a forge

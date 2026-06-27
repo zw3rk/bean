@@ -445,16 +445,17 @@ public final class FullNodeMain {
                 ? overlayForPrune.currentPoint().slot()
                 : Long.MAX_VALUE,
         running::get);
-    // Diffusion timing (perf D10): the producer registers each forged block; the serve paths
-    // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
-    // LoggingChainReader → it writes forge-diffusion.csv. A single shared instance.
-    DiffusionTracker diffusion = new DiffusionTracker();
     // Consumer observability (#48): one shared registry tracks every peer consuming our chain — on
     // the inbound relay AND on the outbound duplex connections — keyed by the connection/session id
     // (never the source IP: the reverse-SSH tunnel makes every inbound peer 127.0.0.1). It answers
     // how many consumers there are to pull a forged block and how many were parked-at-tip the
     // instant we forged (the forge-readiness figure DiffusionTracker writes to forge-diffusion.csv).
     ConsumerRegistry consumers = new ConsumerRegistry();
+    // Diffusion timing (perf D10): the producer registers each forged block; the serve paths
+    // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
+    // LoggingChainReader → it writes forge-diffusion.csv. #48: also sample the registry's
+    // parked-at-tip count at each forge for the trailing ready_consumers column. A shared instance.
+    DiffusionTracker diffusion = new DiffusionTracker(consumers::parkedAtTipCount);
     // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
     // RequestNext interval=… — observability only, throttled, no behaviour change.
     ConsumerSummaryLogger.start(consumers, running::get);

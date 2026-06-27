@@ -55,7 +55,9 @@ final class DiffusionTrackerTest {
 
     assertEquals(1, f.rows.size());
     String[] c = f.rows.get(0).trim().split(",", -1);
-    assertEquals(16, c.length, f.rows.get(0));
+    // #48: a trailing ready_consumers column was appended (17 cols now, was 16). The default
+    // fixture wires no readiness supplier, so the value is blank (an old-format-equivalent row).
+    assertEquals(17, c.length, f.rows.get(0));
     assertEquals("115230955", c[1]); // slot
     assertEquals("4398374", c[2]); // block_no
     assertEquals("4bb31f", c[3]); // hash
@@ -65,6 +67,7 @@ final class DiffusionTrackerTest {
     assertEquals("20.000", c[7]); // pull2_ms
     assertEquals("", c[8]); // pull3_ms — absent ⇒ blank (R reads NA)
     assertEquals("", c[15]); // pull10_ms
+    assertEquals("", c[16]); // ready_consumers — no supplier wired ⇒ blank
   }
 
   @Test
@@ -145,7 +148,7 @@ final class DiffusionTrackerTest {
 
   @Test
   void csvRowFormatsAbsentAnnounceAndPullsAsBlanks() {
-    // Pure format: NaN announce ⇒ blank; only 1 of 10 pull slots filled.
+    // Pure format: NaN announce ⇒ blank; only 1 of 10 pull slots filled; ready_consumers present.
     String row =
         DiffusionTracker.diffusionCsvRow(
             "2026-06-20T20:00:00Z",
@@ -153,13 +156,50 @@ final class DiffusionTrackerTest {
             4398374L,
             "4bb31f",
             Double.NaN,
-            new double[] {7.25});
+            new double[] {7.25},
+            4); // ready_consumers
     String[] c = row.trim().split(",", -1);
-    assertEquals(16, c.length);
+    assertEquals(17, c.length); // #48: + trailing ready_consumers
     assertEquals("", c[4], "NaN announce ⇒ empty field");
     assertEquals("1", c[5]);
     assertEquals("7.250", c[6]);
     assertEquals("", c[7]); // pull2..pull10 blank
+    assertEquals("4", c[16], "ready_consumers is the trailing column");
     assertTrue(row.endsWith("\n"));
+  }
+
+  @Test
+  void readyConsumersBlankWhenUnknown() {
+    // #48: a negative readiness value (the "not wired / unknown" sentinel) renders as a blank
+    // trailing field — so the live producer, before this build is deployed, still reads cleanly and
+    // older tooling treats it as NA.
+    String row =
+        DiffusionTracker.diffusionCsvRow(
+            "2026-06-20T20:00:00Z", 1L, 1L, "ab", 1.0, new double[] {}, -1);
+    String[] c = row.trim().split(",", -1);
+    assertEquals(17, c.length);
+    assertEquals("", c[16], "unknown readiness ⇒ blank trailing field");
+  }
+
+  @Test
+  void capturesReadyConsumersAtForgeInstant() {
+    // #48: the producer registers the block at the forge instant, so the readiness (parked-at-tip
+    // count) is sampled THEN — not at flush, seconds later when peers have moved on. A mutable
+    // counter proves the value is read at register time and frozen on the row.
+    AtomicLong now = new AtomicLong();
+    List<String> rows = new ArrayList<>();
+    int[] ready = {3}; // 3 consumers parked at our tip at the forge instant
+    DiffusionTracker tracker =
+        new DiffusionTracker(now::get, rows::add, 30_000, /* autoFlush= */ false, () -> ready[0]);
+
+    now.set(0);
+    tracker.register(HASH, 5L, 9L); // readiness sampled here = 3
+    ready[0] = 0; // peers later all leave — must NOT change the captured value
+    now.set(10_000_000);
+    tracker.onPull(HASH, 5L, "peerA");
+    tracker.flush(HASH_HEX);
+
+    String[] c = rows.get(0).trim().split(",", -1);
+    assertEquals("3", c[16], "ready_consumers captured at the forge instant, not at flush");
   }
 }
