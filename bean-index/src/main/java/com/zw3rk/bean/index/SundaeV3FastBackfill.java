@@ -88,7 +88,7 @@ final class SundaeV3FastBackfill {
     Objects.requireNonNull(index, "index");
     MatchSource source =
         index instanceof OffHeapIndex off
-            ? consumer -> off.forEachMatchByPolicy(SundaeSwapV3.poolPolicy(), consumer)
+            ? consumer -> off.forEachMatchByAssetPrefix(SundaeSwapV3.poolNftAssetPrefix(), consumer)
             : consumer -> index.matchesByPolicy(SundaeSwapV3.poolPolicy()).forEach(consumer);
     return export(network, index, source, blocks, sink);
   }

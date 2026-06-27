@@ -64,6 +64,14 @@ public final class SundaeSwapV3 implements DexDef {
     return POOL_POLICY.clone();
   }
 
+  /** Prefix of encoded pool-NFT asset keys: policy id followed by the CIP-67 pool NFT label. */
+  public static byte[] poolNftAssetPrefix() {
+    byte[] prefix = new byte[POOL_POLICY.length + POOL_NFT_LABEL.length];
+    System.arraycopy(POOL_POLICY, 0, prefix, 0, POOL_POLICY.length);
+    System.arraycopy(POOL_NFT_LABEL, 0, prefix, POOL_POLICY.length, POOL_NFT_LABEL.length);
+    return prefix;
+  }
+
   /** The SundaeSwap V3 order script payment credential hash. Returns a defensive copy. */
   public static byte[] orderCredentialHash() {
     return HexFormat.of().parseHex(ORDER_CRED_HEX);

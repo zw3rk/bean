@@ -187,6 +187,20 @@ public final class LsmSortedStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Stream entries whose key starts with {@code prefix}.
+   *
+   * <p>This is for compacted read-only high-fan-out secondary indexes where the caller needs a
+   * narrower range than an exact key, for example an asset-name label under one policy. Like
+   * {@link #forEachValue(byte[], Consumer)}, it does not de-duplicate across un-compacted runs.
+   */
+  public void forEachEntryWithKeyPrefix(byte[] prefix, BiConsumer<byte[], byte[]> consumer) {
+    memtable.scan(prefix).forEachRemaining(e -> consumer.accept(e.key(), e.value()));
+    for (SortedRun run : runs) {
+      run.scan(prefix).forEachRemaining(e -> consumer.accept(e.key(), e.value()));
+    }
+  }
+
   /** Whether {@code key} has any value (across the memtable and runs). */
   public boolean containsKey(byte[] key) {
     if (memtable.get(key).isPresent()) {

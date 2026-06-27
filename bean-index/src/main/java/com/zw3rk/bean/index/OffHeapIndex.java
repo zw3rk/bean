@@ -350,6 +350,14 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
         policyId, rk -> matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
   }
 
+  /** Stream asset matches whose encoded asset key starts with {@code assetKeyPrefix}. */
+  public void forEachMatchByAssetPrefix(byte[] assetKeyPrefix, Consumer<Match> consumer) {
+    byAsset.forEachEntryWithKeyPrefix(
+        assetKeyPrefix,
+        (assetKey, rk) ->
+            matches.get(rk).ifPresent(b -> consumer.accept(decodeMatch(rk, b))));
+  }
+
   public List<Match> createdBy(byte[] txId) {
     return resolve(byCreatingTx.getAll(txId));
   }

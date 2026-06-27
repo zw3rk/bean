@@ -122,6 +122,30 @@ final class LsmSortedStoreTest {
   }
 
   @Test
+  void forEachEntryWithKeyPrefixStreamsAcrossRunsAndMemtable(@TempDir Path dir)
+      throws IOException {
+    try (LsmSortedStore m =
+        LsmSortedStore.create(dir, "byAsset", new MergePolicy.KeepAll(), 1 << 20, 10)) {
+      m.add(b("asset:pool:a"), b("ref1"));
+      m.add(b("asset:other"), b("wrong-before"));
+      m.add(b("asset:poolish"), b("wrong-after"));
+      m.flush();
+      m.add(b("asset:pool:b"), b("ref2"));
+      m.flush();
+      m.add(b("asset:pool:c"), b("ref3"));
+
+      List<String> refs = new ArrayList<>();
+      m.forEachEntryWithKeyPrefix(
+          b("asset:pool:"), (key, value) -> refs.add(s(key) + "=" + s(value)));
+
+      assertEquals(
+          List.of("asset:pool:c=ref3", "asset:pool:a=ref1", "asset:pool:b=ref2"),
+          refs,
+          "memtable first, then older runs, with only matching prefixed keys");
+    }
+  }
+
+  @Test
   void accumulatorGetSumsPartialsAcrossRuns(@TempDir Path dir) throws IOException {
     try (LsmSortedStore m =
         LsmSortedStore.create(dir, "supply", new MergePolicy.Accumulate(SUM), 1 << 20, 10)) {

@@ -22,17 +22,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -132,6 +136,38 @@ final class OffHeapIndexTest {
       off.forEachSpentBy(t2, streamedSpent::add);
       assertTrue(streamedSpent.isEmpty(), "the orphan spend does not stream via spentBy");
       assertEquals(0, off.allMatches().size(), "no matches at all");
+    }
+  }
+
+  @Test
+  void streamsMatchesByAssetKeyPrefix(@TempDir Path dir) throws IOException {
+    byte[] policy = new byte[28];
+    java.util.Arrays.fill(policy, (byte) 0x42);
+    byte[] txId = filled((byte) 0x33);
+    byte[] addr = new byte[29];
+    addr[0] = 0x61;
+    addr[1] = 0x01;
+    Transaction.Output matchingA = assetOutput(addr, new AssetId(policy, bytes("pool-a")));
+    Transaction.Output wrongSamePolicy = assetOutput(addr, new AssetId(policy, bytes("other")));
+    Transaction.Output matchingB = assetOutput(addr, new AssetId(policy, bytes("pool-b")));
+    Transaction.Output wrongAdjacentPrefix = assetOutput(addr, new AssetId(policy, bytes("poolish")));
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(),
+            List.of(matchingA, wrongSamePolicy, matchingB, wrongAdjacentPrefix),
+            0L);
+
+    try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
+      off.apply(new IngestBlock(new IndexPoint(100, hashOf(100)), 1, List.of(btx(tx, true))));
+      off.compact();
+
+      List<Match> matches = new ArrayList<>();
+      off.forEachMatchByAssetPrefix(assetKeyPrefix(policy, bytes("pool-")), matches::add);
+
+      Set<OutputRef> refs = new HashSet<>();
+      matches.forEach(match -> refs.add(match.ref()));
+      assertEquals(Set.of(new OutputRef(txId, 0), new OutputRef(txId, 2)), refs);
     }
   }
 
@@ -305,6 +341,24 @@ final class OffHeapIndexTest {
     byte[] x = new byte[32];
     java.util.Arrays.fill(x, b);
     return x;
+  }
+
+  private static byte[] bytes(String s) {
+    return s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  }
+
+  private static byte[] assetKeyPrefix(byte[] policy, byte[] namePrefix) {
+    byte[] prefix = new byte[policy.length + namePrefix.length];
+    System.arraycopy(policy, 0, prefix, 0, policy.length);
+    System.arraycopy(namePrefix, 0, prefix, policy.length, namePrefix.length);
+    return prefix;
+  }
+
+  private static Transaction.Output assetOutput(byte[] address, AssetId asset) {
+    return new Transaction.Output(
+        address,
+        new Transaction.Value(
+            2_000_000L, new MultiAsset(Map.of(asset, BigInteger.ONE))));
   }
 
   private static byte[] hashOf(long slot) {

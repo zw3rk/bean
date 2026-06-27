@@ -113,6 +113,20 @@ final class SortedMemtable {
     return getAll(key).iterator();
   }
 
+  /** Buffered entries whose key starts with {@code prefix}, in sorted key order. */
+  Iterator<SortedRun.Entry> scan(byte[] prefix) {
+    return map.tailMap(prefix, true).entrySet().stream()
+        .takeWhile(e -> startsWith(e.getKey(), prefix))
+        .flatMap(
+            e -> {
+              byte[] key = e.getKey();
+              List<byte[]> vals = new ArrayList<>(e.getValue());
+              vals.sort(Arrays::compareUnsigned);
+              return vals.stream().map(v -> new SortedRun.Entry(key, v));
+            })
+        .iterator();
+  }
+
   /** Approximate bytes the buffered entries occupy (drives the flush budget). */
   long byteSize() {
     return bytes;
@@ -147,5 +161,17 @@ final class SortedMemtable {
     map.clear();
     bytes = 0;
     pairs = 0;
+  }
+
+  private static boolean startsWith(byte[] key, byte[] prefix) {
+    if (key.length < prefix.length) {
+      return false;
+    }
+    for (int i = 0; i < prefix.length; i++) {
+      if (key[i] != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 }
