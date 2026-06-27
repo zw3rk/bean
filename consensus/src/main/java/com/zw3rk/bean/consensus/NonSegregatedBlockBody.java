@@ -1,0 +1,189 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * The Dijkstra-era (CIP-176) <b>non-segregated</b> block body and its consensus body hash.
+ *
+ * <p>This is the forward (M7 hard-fork) Dijkstra block-body shape from the frozen-ish upstream
+ * {@code cardano-ledger} CDDL, and it is structurally different from every prior era:
+ *
+ * <pre>
+ *   block      = [header, block_body]
+ *   block_body = [ invalid_transactions : invalid_transactions / nil
+ *                , transactions         : [* transaction]
+ *                , peras_certificate    : peras_certificate ]
+ *   transaction = [transaction_body, transaction_witness_set, auxiliary_data / nil]
+ * </pre>
+ *
+ * The transactions are <b>not segregated</b> into parallel witness arrays — each {@code
+ * transaction} keeps its body+witness+aux together (CIP-176). Crucially, the {@code
+ * block_body_hash} the header commits to is therefore <b>NOT</b> the Conway/Leios-prototype
+ * merkle-of-segments hash. Upstream ({@code
+ * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs}) computes it as:
+ *
+ * <pre>
+ *   hashBlockBody (MkDijkstraBlockBody m) = extractHash $ getMemoBytesHash m
+ * </pre>
+ *
+ * i.e. a single {@code Blake2b256} over the <b>flat CBOR serialization of the whole {@code
+ * block_body} array</b> (the {@code MemoBytes}-memoized original bytes). Contrast {@link
+ * SegwitBlock#computedBodyHash()} (Alonzo→Conway) and the Leios-prototype ranking block, which both
+ * compute {@code Blake2b256( ‖ Blake2b256(segmentᵢ) )} over separate witness segments.
+ *
+ * <p><b>Do not follow the stale CDDL inline comment</b> {@code block_body_hash : hash32 ; merkle
+ * triple root} — it predates the non-segregated reshaping and describes the old construction. See
+ * {@code lode/research/dijkstra/block-body-formats.md} and {@code lode/plan/dijkstra-hardfork.md}
+ * §6.
+ *
+ * <p>This class is deliberately <b>tx-body-agnostic</b>: it preserves each transaction (and the two
+ * optional fields) as raw CBOR bytes and never decodes their interior. The body hash is over the
+ * body's own serialized bytes, so it is correct regardless of the in-flux Dijkstra tx-body
+ * novelties (guards / sub_transactions / direct_deposits / account_balance_intervals), which are
+ * the separate {@code ledger-dijkstra} work stream's concern. That keeps this consensus-critical
+ * hash primitive independent of the moving ledger spec (rule: gate byte codecs on the freeze, but
+ * the body-array framing + flat-hash construction is stable).
+ *
+ * <p>{@code byte[]} accessors return internal references — treat as read-only.
+ */
+public record NonSegregatedBlockBody(
+    byte[] rawBody,
+    Optional<byte[]> invalidTransactions,
+    List<byte[]> transactions,
+    Optional<byte[]> perasCertificate) {
+
+  /** The number of top-level fields in a Dijkstra {@code block_body} array. */
+  private static final int BODY_FIELDS = 3;
+
+  /** CBOR major type 4 — an array (the {@code transactions} field). */
+  private static final int MAJOR_ARRAY = 4;
+
+  /** CBOR null (0xF6) — a {@code StrictMaybe} that is {@code Nothing} / an absent field. */
+  private static final byte CBOR_NULL = (byte) 0xF6;
+
+  public NonSegregatedBlockBody {
+    rawBody = rawBody.clone();
+    invalidTransactions = invalidTransactions.map(byte[]::clone);
+    transactions = transactions.stream().map(byte[]::clone).toList();
+    perasCertificate = perasCertificate.map(byte[]::clone);
+  }
+
+  /** A defensive copy of the verbatim serialized {@code block_body} bytes (the hash preimage). */
+  @Override
+  public byte[] rawBody() {
+    return rawBody.clone();
+  }
+
+  /**
+   * The Dijkstra {@code block_body_hash} = {@code Blake2b256(rawBody)} — a single Blake2b-256 over
+   * the flat CBOR bytes of the {@code [invalid_transactions, transactions, peras_certificate]}
+   * array. This is the value a Dijkstra header's {@code block_body_hash} must equal, and the value
+   * a forger must commit to. NOT a merkle-of-segments hash (see the class doc).
+   */
+  public byte[] bodyHash() {
+    return Blake2b.hash256(rawBody);
+  }
+
+  /**
+   * Decode a Dijkstra non-segregated {@code block_body} array, preserving the original bytes for
+   * hashing (CBOR-in-CBOR discipline — the body hash is over exactly these bytes, never a
+   * re-encode) and each transaction / optional field as raw CBOR.
+   *
+   * @throws IllegalArgumentException if the bytes are not a 3-element {@code block_body} array
+   *     whose middle field is a transactions array
+   */
+  public static NonSegregatedBlockBody decode(byte[] blockBody) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
+      if (r.readArrayHeader() != BODY_FIELDS) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body must be a " + BODY_FIELDS + "-element array");
+      }
+
+      Optional<byte[]> invalid = readStrictMaybe(r);
+
+      if (r.peekMajorType() != MAJOR_ARRAY) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body transactions field must be an array");
+      }
+      long txCount = r.readArrayHeader();
+      List<byte[]> txs = new ArrayList<>();
+      for (long i = 0; i < txCount; i++) {
+        txs.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+
+      Optional<byte[]> peras = readStrictMaybe(r);
+
+      return new NonSegregatedBlockBody(blockBody, invalid, txs, peras);
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed Dijkstra block_body", e);
+    }
+  }
+
+  /**
+   * Assemble a non-segregated {@code block_body} from its parts — the inverse of {@link #decode}
+   * and the forge-path direction. Each part is spliced in verbatim (no re-encode), so the resulting
+   * bytes round-trip to the same {@link #bodyHash()} a verifier computes. An empty {@code Optional}
+   * encodes the field as CBOR {@code null}.
+   */
+  public static byte[] assemble(
+      Optional<byte[]> invalidTransactions,
+      List<byte[]> transactions,
+      Optional<byte[]> perasCertificate) {
+    CborWriter w = new CborWriter().writeArrayHeader(BODY_FIELDS);
+    writeStrictMaybe(w, invalidTransactions);
+    w.writeArrayHeader(transactions.size());
+    for (byte[] tx : transactions) {
+      w.writeEncoded(tx);
+    }
+    writeStrictMaybe(w, perasCertificate);
+    return w.toByteArray();
+  }
+
+  /**
+   * Read a {@code StrictMaybe}: CBOR {@code null} (0xF6) → {@link Optional#empty()}; any other item
+   * → its raw CBOR bytes. Reading the whole raw item (rather than peeking a fixed byte) handles
+   * multi-byte present values correctly.
+   */
+  private static Optional<byte[]> readStrictMaybe(CborReader r) {
+    byte[] item = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    if (item.length == 1 && item[0] == CBOR_NULL) {
+      return Optional.empty();
+    }
+    return Optional.of(item);
+  }
+
+  /** Write a {@code StrictMaybe}: empty → CBOR {@code null}; present → its raw bytes verbatim. */
+  private static void writeStrictMaybe(CborWriter w, Optional<byte[]> field) {
+    if (field.isEmpty()) {
+      w.writeNull();
+    } else {
+      w.writeEncoded(field.get());
+    }
+  }
+}
