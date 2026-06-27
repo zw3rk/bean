@@ -141,6 +141,47 @@ proxy for how many peers fanned the block onward in time. **2–4 pulls → land
 competitor out-propagates us). This is the #38 adoption-latency mechanism, in terms
 of peer-readiness.
 
+### Consumer observability (#48) — measuring the fan-in directly
+Until #48 the parked-and-ready quantity above was only *inferred* (from `announce ≈ 0`
+on the blocks we happened to forge). `ConsumerRegistry`
+(`node-app/.../ConsumerRegistry.java`) now measures it directly, as a first-class
+view of diffusion **fan-in** — who consumes our chain, how often, and how many were
+ready when we forged. Observability only; it changes no diffusion behaviour.
+
+- **Keyed by connection/session id, never by IP.** Our node is reached over a reverse
+  `ssh -R` forward, so *every* inbound peer terminates on `127.0.0.1` — the source IP
+  cannot tell consumers apart (`RelayServer` already collapses the per-IP cap for
+  loopback for the same reason, `:376-390`). The key is the per-connection peer label
+  (`inbound:<remoteSocketAddress>` / `outbound:<address>`), whose ephemeral port keeps
+  two tunnelled peers distinct.
+- **Lifecycle.** A consumer is registered when a connection handshakes and starts
+  serving, unregistered when it drops — on **both** serve paths: inbound via
+  `RelayServer`'s new `onPeerConnected`/`onPeerDisconnected` callbacks, outbound via
+  `MultiPeerFollower.tcpFactory` (register on handshake, unregister on session close).
+- **Per-consumer signal.** The same `ChainReader` hook seam used for the announce
+  (`onServedForward`) is extended with `onRequestNext` (every `MsgRequestNext` — the
+  *poll cadence*, previously unrecorded) and `onAwaitTip`/`onTipAvailable` (bracketing
+  the caught-up park in `ChainSyncResponder.awaitNextHeader`), driven into the registry
+  by the per-connection `LoggingChainReader`. Each consumer carries: `connectedAt`,
+  `lastRequestNextAt` + RequestNext count/interval, `parked` (at our tip), `blocksServed`,
+  `lastServedSlot`.
+- **Forge-time readiness.** `DiffusionTracker.register` (called from
+  `ProducerWiring.onForged`) samples `ConsumerRegistry.parkedAtTipCount()` **at the
+  forge instant** and writes it as the new trailing `ready_consumers` column on
+  `forge-diffusion.csv` (appended at the end so older rows / the live producer until
+  redeployed still parse; `forge-metrics.R` reads it tolerantly and annotates each forge
+  row `rdy=N`). This turns the "decisive quantity" above into a recorded number: an
+  orphan with `rdy=0` is the fan-in bottleneck (nobody was parked to pull it); an orphan
+  with `rdy>0` but 0 pulls points elsewhere (we lost the propagation race despite ready
+  consumers).
+- **Live heartbeat.** `ConsumerSummaryLogger` logs a throttled (~30 s) line —
+  `consumers=N parked=P fetched-last-window=F median RequestNext interval=…` —
+  the live counterpart to the CSV. `fetched-last-window` is a delta of the registry's
+  monotonic `totalBlocksServed()` (survives connect/disconnect churn, never negative).
+
+This **measures** the suspected propagation bottleneck (how thin / how parked the
+consumer set is); it is not itself a fix.
+
 ---
 
 ## 4. The mempool — feeding the forge, and tx diffusion
@@ -272,6 +313,7 @@ immediately`.
 
 - Forge loop / stages: `consensus/.../ForgeLoop.java:192-305`; `node-app/.../forge/ProducerService.java:248-321` (`wake` at `:268,293`; spin `:351-378`); `BlockForge.body` `consensus/.../BlockForge.java:88-119`.
 - ChainDb append / settlement / fsync: `storage/.../ChainDb.java:84-141` (settle `:99-105`, wake `:106-107`, await `:127-141`); `ImmutableDb.java:128-165`; `Segment.java:207-229` (fsync `:221`).
-- Diffusion: `network-protocols/.../chainsync/ChainSyncResponder.java:106-130`; `blockfetch/BlockFetchServer.java:65-87`; `node-app/.../relay/{ChainDbChainReader,LoggingChainReader,N2nDuplex,N2nResponders}.java`; `DiffusionTracker.java`.
+- Diffusion: `network-protocols/.../chainsync/ChainSyncResponder.java` (`handleNext`, `awaitNextHeader`); `blockfetch/BlockFetchServer.java:65-87`; `node-app/.../relay/{ChainDbChainReader,LoggingChainReader,N2nDuplex,N2nResponders}.java`; `DiffusionTracker.java`.
+- Consumer observability (#48): `node-app/.../{ConsumerRegistry,ConsumerSummaryLogger}.java`; hooks `onRequestNext`/`onAwaitTip`/`onTipAvailable` on `network-protocols/.../ChainReader.java`; `RelayServer` `onPeerConnected`/`onPeerDisconnected`; `forge-diffusion.csv` trailing `ready_consumers` column (`scripts/forge-metrics.R`).
 - Mempool / tx: `ledger-conway/.../Mempool.java`; `node-app/.../relay/{MempoolTxProvider,MempoolTxConsumer}.java`; `MempoolPruneBlockSink.java`; `network-protocols/.../txsubmission2/*`.
 - Wiring: `node-app/.../FullNodeMain.java`, `ProducerWiring.java`, `MultiPeerFollower.java`.
