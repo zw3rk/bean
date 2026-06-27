@@ -85,6 +85,67 @@ grep -F 'OK filtered Sundae rows: pools=0 swaps=1' "$TMP/fake-filter.out" >/dev/
 grep -F 'raw_pool_other_dex_rows=0' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=0' "$fake_filtered/sundae-v3-backfill.properties" >/dev/null
 
+fake_curl_dir="$TMP/fake-curl"
+mkdir -p "$fake_curl_dir"
+cat >"$fake_curl_dir/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+dir="${FAKE_CURL_DIR:?}"
+count_file="$dir/count"
+count=0
+[ -f "$count_file" ] && count="$(cat "$count_file")"
+count=$((count + 1))
+printf '%s' "$count" >"$count_file"
+body="$dir/body-$count"
+data_arg=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --data-binary)
+      data_arg="$2"
+      shift 2
+      ;;
+    --max-time)
+      shift 2
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      url="$1"
+      shift
+      ;;
+  esac
+done
+printf '%s\n' "$url" >>"$dir/urls"
+if [ "$data_arg" = "@-" ]; then
+  cat >"$body"
+else
+  printf '%s' "$data_arg" >"$body"
+fi
+if grep -Fq "SELECT" "$body" \
+  && grep -Fq "(SELECT count() FROM sentry.dex_pool_state_sundae_v3_test_http)" "$body"; then
+  printf '1\t1\t0\t0\n'
+fi
+EOF
+chmod +x "$fake_curl_dir/curl"
+http_filtered="$TMP/http-filtered"
+FAKE_CURL_DIR="$fake_curl_dir" \
+PATH="$fake_curl_dir:$PATH" \
+CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+"$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$http_filtered" \
+  --run-id=test_http \
+  --apply-schema >"$TMP/http-load.out"
+grep -F 'OK staged Sundae load complete:' "$TMP/http-load.out" >/dev/null
+grep -F 'pools=1 swaps=1' "$TMP/http-load.out" >/dev/null
+grep -F 'multiquery=1' "$fake_curl_dir/urls" >/dev/null
+grep -F 'input_format_defaults_for_omitted_fields=1' "$fake_curl_dir/urls" >/dev/null
+grep -R -F 'INSERT INTO sentry.dex_pool_state' "$fake_curl_dir"/body-* >/dev/null
+grep -R -F 'INSERT INTO sentry.dex_swap' "$fake_curl_dir"/body-* >/dev/null
+
 raw_no_sundae="$TMP/raw-no-sundae"
 mkdir -p "$raw_no_sundae"
 grep -F '"dex":"MINSWAP_V1"' "$raw/dex_pool_state.jsonl" >"$raw_no_sundae/dex_pool_state.jsonl"

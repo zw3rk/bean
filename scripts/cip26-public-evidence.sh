@@ -84,18 +84,14 @@ cnt_url="${API_BASE}/v1/cnt/tokens?network=${NETWORK}"
 dex_pools_url="${API_BASE}/v1/dex/pools?network=${NETWORK}"
 dex_pairs_url="${API_BASE}/v1/dex/pairs?network=${NETWORK}"
 dex_coverage_url="${API_BASE}/v1/dex/coverage?network=${NETWORK}"
-dex_trades_url="${API_BASE}/v1/dex/trades?network=${NETWORK}&limit=100"
 
 curl -fsS --max-time "$TIMEOUT" "$cnt_url" -o "$TMP/cnt.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pools_url" -o "$TMP/dex-pools.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pairs_url" -o "$TMP/dex-pairs.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_coverage_url" -o "$TMP/dex-coverage.json"
-if [ "$REQUIRE_DEX_ORDER_DETAIL" = "1" ]; then
-  curl -fsS --max-time "$TIMEOUT" "$dex_trades_url" -o "$TMP/dex-trades.json"
-else
-  printf '[]\n' >"$TMP/dex-trades.json"
-fi
+printf '[]\n' >"$TMP/dex-trades.json"
 
+export API_BASE TMP TIMEOUT
 node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" <<'NODE'
 const fs = require("node:fs");
 
@@ -202,47 +198,72 @@ function assertPawChicoinDecoded(row, label) {
   }
 }
 
+function pairKeyFromAssets(row) {
+  const side = (value) => {
+    const text = String(value ?? "").trim().toLowerCase();
+    return text === "lovelace" ? "ada" : text;
+  };
+  const a = side(row?.asset_a);
+  const b = side(row?.asset_b);
+  if (!a || !b) return "";
+  return a <= b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+function orderDetailCandidatePairs(pairRows, poolRows) {
+  const pairs = [];
+  for (const row of [...pairRows, ...poolRows]) {
+    const pair = String(row?.pair ?? "").trim().toLowerCase() || pairKeyFromAssets(row);
+    if (/^[0-9a-f.|]+$/.test(pair) && !pairs.includes(pair)) {
+      pairs.push(pair);
+    }
+  }
+  return pairs.slice(0, 100);
+}
+
 function isPositiveIntegerString(value) {
   return /^\d+$/.test(String(value ?? "")) && BigInt(String(value)) > 0n;
 }
 
-function assertDecodedAssetLabel(row, field, labelField, rowIndex) {
+function decodedAssetLabelError(row, field, labelField, rowIndex) {
   const asset = String(row?.[field] ?? "").trim();
   const label = String(row?.[labelField] ?? "").trim();
   if (!asset) {
-    fail(`DEX trades order-detail row ${rowIndex} is missing ${field}: ${JSON.stringify(row)}`);
+    return `DEX trades order-detail row ${rowIndex} is missing ${field}: ${JSON.stringify(row)}`;
   }
   if (!label) {
-    fail(`DEX trades order-detail row ${rowIndex} is missing ${labelField}: ${JSON.stringify(row)}`);
+    return `DEX trades order-detail row ${rowIndex} is missing ${labelField}: ${JSON.stringify(row)}`;
   }
   if (label === asset || /^[0-9a-f]{8,}$/i.test(label)) {
-    fail(`DEX trades order-detail row ${rowIndex} has an undecoded ${labelField}: ${JSON.stringify(row)}`);
+    return `DEX trades order-detail row ${rowIndex} has an undecoded ${labelField}: ${JSON.stringify(row)}`;
   }
+  return "";
 }
 
-function assertDexOrderDetail(rows) {
+function dexOrderDetailEvidence(rows) {
   const detailRows = rows.filter((row) => String(row?.order_ref ?? "").trim() !== "");
   if (detailRows.length === 0) {
-    fail("DEX trades route has no populated order_ref rows");
+    return { rows: 0, error: "DEX trades route has no populated order_ref rows" };
   }
-  detailRows.forEach((row, index) => {
+  for (const [index, row] of detailRows.entries()) {
     ["order_gross_input", "order_gross_output", "order_min_output", "order_payout"].forEach((field) => {
       if (!isPositiveIntegerString(row?.[field])) {
-        fail(`DEX trades order-detail row ${index} has invalid ${field}: ${JSON.stringify(row)}`);
+        throw new Error(`DEX trades order-detail row ${index} has invalid ${field}: ${JSON.stringify(row)}`);
       }
     });
     const feeSide = String(row?.order_fee_side ?? "").trim();
     if (!feeSide) {
-      fail(`DEX trades order-detail row ${index} is missing order_fee_side: ${JSON.stringify(row)}`);
+      return { rows: 0, error: `DEX trades order-detail row ${index} is missing order_fee_side: ${JSON.stringify(row)}` };
     }
-    assertDecodedAssetLabel(row, "asset_in", "asset_in_label", index);
-    assertDecodedAssetLabel(row, "asset_out", "asset_out_label", index);
+    const inputLabelError = decodedAssetLabelError(row, "asset_in", "asset_in_label", index);
+    if (inputLabelError) return { rows: 0, error: inputLabelError };
+    const outputLabelError = decodedAssetLabelError(row, "asset_out", "asset_out_label", index);
+    if (outputLabelError) return { rows: 0, error: outputLabelError };
     const pair = String(row?.pair_label ?? "").trim();
     if (!pair || !pair.includes("/")) {
-      fail(`DEX trades order-detail row ${index} is missing decoded pair_label: ${JSON.stringify(row)}`);
+      return { rows: 0, error: `DEX trades order-detail row ${index} is missing decoded pair_label: ${JSON.stringify(row)}` };
     }
-  });
-  return detailRows.length;
+  }
+  return { rows: detailRows.length, error: "" };
 }
 
 function findPawChicoin(rows) {
@@ -253,7 +274,7 @@ const cntRows = readRows(cntPath, "CNT");
 const dexPoolRows = readRows(dexPoolsPath, "DEX pools");
 const dexPairRows = readRows(dexPairsPath, "DEX pairs");
 const dexCoverage = readObject(dexCoveragePath, "DEX coverage");
-const dexTradeRows = readRows(dexTradesPath, "DEX trades");
+let dexTradeRows = readRows(dexTradesPath, "DEX trades");
 if (cntRows.length === 0) {
   fail(`public CNT route is empty for ${network}`);
 }
@@ -282,7 +303,40 @@ if (requireMainnetSamples) {
 
 let orderDetailRows = 0;
 if (requireDexOrderDetail) {
-  orderDetailRows = assertDexOrderDetail(dexTradeRows);
+  const candidatePairs = orderDetailCandidatePairs(dexPairRows, dexPoolRows);
+  if (candidatePairs.length === 0) {
+    fail("DEX pairs/pools routes expose no valid pair keys for order-detail evidence");
+  }
+  let lastError = "not checked";
+  for (const pair of candidatePairs) {
+    const url = `${process.env.API_BASE}/v1/dex/trades?network=${encodeURIComponent(network)}&pair=${encodeURIComponent(pair)}&limit=100`;
+    const out = `${process.env.TMP}/dex-trades-${candidatePairs.indexOf(pair)}.json`;
+    const result = require("node:child_process").spawnSync("curl", ["-fsS", "--max-time", process.env.TIMEOUT, url, "-o", out], {
+      stdio: "pipe",
+      encoding: "utf8",
+    });
+    if (result.status !== 0) {
+      lastError = result.stderr || `curl exited ${result.status}`;
+      continue;
+    }
+    const rows = readRows(out, `DEX trades for pair ${pair}`);
+    try {
+      const evidence = dexOrderDetailEvidence(rows);
+      orderDetailRows = evidence.rows;
+      dexTradeRows = rows;
+      if (orderDetailRows === 0) {
+        lastError = evidence.error;
+        continue;
+      }
+      break;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      orderDetailRows = 0;
+    }
+  }
+  if (orderDetailRows === 0) {
+    fail(`no pair produced populated DEX order-detail evidence; last error: ${lastError}`);
+  }
 }
 
 console.log(`✓ public CNT evidence: network=${network} rows=${cntRows.length} cip26_rows=${cip26Rows.length}`);

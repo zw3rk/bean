@@ -184,8 +184,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] Add an opt-in public evidence guard for the populated order-detail proof step:
   `scripts/cip26-public-evidence.sh --require-dex-order-detail` now fails closed unless
   `/v1/dex/trades` has at least one non-empty `order_ref` row with positive gross/minimum/payout
-  fields, fee side, and decoded asset/pair labels. Keep the production evidence todo above open until
-  a non-Minswap/Sundae backfill produces such rows publicly.
+  fields, fee side, and decoded asset/pair labels. The guard derives candidate pair keys from
+  `/v1/dex/pairs`/`/v1/dex/pools` before querying pair-scoped `/v1/dex/trades`, matching the Worker
+  route contract. Keep the production evidence todo above open until a non-Minswap/Sundae backfill
+  produces such rows publicly.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in
@@ -559,10 +561,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   schema/API/UI entry above; real non-swap fixtures and production backfill remain open todos.
 - [x] 2026-06-27 populated order-detail public evidence guard:
   `scripts/cip26-public-evidence.sh` now has opt-in `--require-dex-order-detail` coverage for the
-  post-backfill proof step. The guard fetches `/v1/dex/trades` only when requested and requires a
-  populated `order_ref`, positive gross input/output, minimum output, payout, non-empty fee side, and
-  decoded asset/pair labels. The fake public API smoke test covers the positive exact Sundae row plus
-  missing `order_ref`, zero amount, missing fee side, and raw-label negative cases. Verification:
+  post-backfill proof step. The guard fetches `/v1/dex/trades` only when requested, derives valid
+  pair keys from `/v1/dex/pairs` and `/v1/dex/pools`, tries pair-scoped trades until one has
+  populated order detail, and requires positive gross input/output, minimum output, payout, non-empty
+  fee side, and decoded asset/pair labels. The fake public API smoke test covers the positive exact
+  Sundae row plus missing `order_ref`, zero amount, missing fee side, and raw-label negative cases.
+  Verification:
   `nix develop -c bash scripts/test/cip26-public-evidence-test.sh`,
   `nix develop -c bash -c 'shellcheck scripts/cip26-public-evidence.sh
   scripts/test/cip26-public-evidence-test.sh'`, and `git diff --check`.
@@ -624,7 +628,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   writes a separate Sundae-only artifact, rejects zero swaps, non-Sundae leaks, empty `order_ref`
   rows, duplicate staged swap keys, and promotes through ClickHouse staging tables with anti-join
   inserts on `(network,dex,pool_id,tx_id,slot_no,order_ref)`. `Makefile` lint now runs the smoke
-  test. Verification: `nix develop -c bash scripts/test/sundae-v3-backfill-load-test.sh`,
+  test. It also supports `CLICKHOUSE_HTTP_URL` so Box B can apply schema and load through ClickHouse
+  HTTP when `clickhouse-client` is unavailable; the fake-curl regression covers schema apply, staged
+  inserts, validation select, and promotion queries. Verification:
+  `nix develop -c bash scripts/test/sundae-v3-backfill-load-test.sh`,
   `nix develop -c bash -c 'shellcheck scripts/sundae-v3-backfill-load.sh
   scripts/test/sundae-v3-backfill-load-test.sh'`, `nix develop -c make docs-check`, and
   `nix develop -c make lint`.

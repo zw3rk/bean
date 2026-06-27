@@ -31,6 +31,10 @@ Options:
 Environment:
   BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
   CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
+  CLICKHOUSE_HTTP_URL          Optional ClickHouse HTTP endpoint. When set, curl is used instead of
+                               clickhouse-client and clickhouse-client args after -- are rejected.
+  CLICKHOUSE_HTTP_TIMEOUT      HTTP request timeout seconds (default: 600).
+  CURL_BIN                     Optional curl path for CLICKHOUSE_HTTP_URL mode (default: curl).
 
 When this script runs cntDexExport, it uses --dex-only --dex=SUNDAESWAP_V3 and
 --experimental-sundae-v3-context-trades. Existing raw exports are still filtered and validated, but
@@ -125,6 +129,7 @@ allow_empty_pools=$ALLOW_EMPTY_POOLS
 apply_schema=$APPLY_SCHEMA
 bean_index_bin=${BEAN_INDEX_BIN:-}
 clickhouse_client_bin=${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}
+clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
 clickhouse_args=${CH_ARGS[*]:-}
 EOF
 }
@@ -295,14 +300,19 @@ load_clickhouse() {
   local swap_stage="sentry.dex_swap_sundae_v3_${RUN_ID}"
   local pool_rows swap_rows leak_rows duplicate_swaps
 
-  command -v "$ch_bin" >/dev/null 2>&1 || fail "missing clickhouse client: $ch_bin"
-  CH=("$ch_bin" "${CH_ARGS[@]}")
-
-  if [ "$APPLY_SCHEMA" = "1" ]; then
-    "${CH[@]}" --multiquery < "$ROOT/config/sentry-clickhouse/schema.sql"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    [ "${#CH_ARGS[@]}" = "0" ] || fail "clickhouse-client args after -- are not supported with CLICKHOUSE_HTTP_URL"
+    command -v "${CURL_BIN:-curl}" >/dev/null 2>&1 || fail "missing curl: ${CURL_BIN:-curl}"
+  else
+    command -v "$ch_bin" >/dev/null 2>&1 || fail "missing clickhouse client: $ch_bin"
+    CH=("$ch_bin" "${CH_ARGS[@]}")
   fi
 
-  "${CH[@]}" --multiquery --query "
+  if [ "$APPLY_SCHEMA" = "1" ]; then
+    ch_multiquery_file "$ROOT/config/sentry-clickhouse/schema.sql"
+  fi
+
+  ch_multiquery "
 DROP TABLE IF EXISTS ${pool_stage};
 DROP TABLE IF EXISTS ${swap_stage};
 CREATE TABLE ${pool_stage} AS sentry.dex_pool_state ENGINE = MergeTree ORDER BY (network, dex, pool_id, slot_no, tx_id);
@@ -310,14 +320,12 @@ CREATE TABLE ${swap_stage} AS sentry.dex_swap ENGINE = MergeTree ORDER BY (netwo
 "
 
   if [ -s "$pool_file" ]; then
-    "${CH[@]}" --input_format_defaults_for_omitted_fields=1 \
-      --query "INSERT INTO ${pool_stage} FORMAT JSONEachRow" < "$pool_file"
+    ch_insert_json_each_row "INSERT INTO ${pool_stage} FORMAT JSONEachRow" "$pool_file"
   fi
-  "${CH[@]}" --input_format_defaults_for_omitted_fields=1 \
-    --query "INSERT INTO ${swap_stage} FORMAT JSONEachRow" < "$swap_file"
+  ch_insert_json_each_row "INSERT INTO ${swap_stage} FORMAT JSONEachRow" "$swap_file"
 
   read -r pool_rows swap_rows leak_rows duplicate_swaps < <(
-    "${CH[@]}" --query "
+    ch_query "
 SELECT
   (SELECT count() FROM ${pool_stage}),
   (SELECT count() FROM ${swap_stage}),
@@ -337,7 +345,7 @@ FORMAT TSV"
   [ "$leak_rows" = "0" ] || fail "stage has non-Sundae, wrong-network, or empty-order rows: $leak_rows"
   [ "$duplicate_swaps" = "0" ] || fail "stage has duplicate Sundae swap groups: $duplicate_swaps"
 
-  "${CH[@]}" --query "
+  ch_query "
 INSERT INTO sentry.dex_pool_state
   (network, dex, pool_id, asset_a, reserve_a, asset_b, reserve_b, fee_numerator, fee_denominator,
    bid_fee_numerator, bid_fee_denominator, ask_fee_numerator, ask_fee_denominator,
@@ -358,7 +366,7 @@ ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
 WHERE c.tx_id IS NULL
 "
 
-  "${CH[@]}" --query "
+  ch_query "
 INSERT INTO sentry.dex_swap
   (network, dex, pool_id, pair, asset_in, amount_in, asset_out, amount_out, ada_volume, slot_no,
    block_no, tx_id, order_ref, order_gross_input, order_gross_output, order_min_output,
@@ -379,6 +387,59 @@ WHERE c.tx_id IS NULL
 "
 
   echo "OK staged Sundae load complete: pool_stage=$pool_stage swap_stage=$swap_stage pools=$pool_rows swaps=$swap_rows"
+}
+
+http_url_with_setting() {
+  local setting="$1"
+  case "${CLICKHOUSE_HTTP_URL:-}" in
+    *\?*) printf '%s&%s' "$CLICKHOUSE_HTTP_URL" "$setting" ;;
+    *) printf '%s?%s' "$CLICKHOUSE_HTTP_URL" "$setting" ;;
+  esac
+}
+
+ch_http_post() {
+  local url="$1"
+  "${CURL_BIN:-curl}" -fsS --max-time "${CLICKHOUSE_HTTP_TIMEOUT:-600}" --data-binary @- "$url"
+}
+
+ch_query() {
+  local query="$1"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    printf '%s' "$query" | ch_http_post "$CLICKHOUSE_HTTP_URL"
+  else
+    "${CH[@]}" --query "$query"
+  fi
+}
+
+ch_multiquery() {
+  local query="$1"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    printf '%s' "$query" | ch_http_post "$(http_url_with_setting 'multiquery=1')"
+  else
+    "${CH[@]}" --multiquery --query "$query"
+  fi
+}
+
+ch_multiquery_file() {
+  local file="$1"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    ch_http_post "$(http_url_with_setting 'multiquery=1')" < "$file"
+  else
+    "${CH[@]}" --multiquery < "$file"
+  fi
+}
+
+ch_insert_json_each_row() {
+  local query="$1"
+  local file="$2"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    {
+      printf '%s\n' "$query"
+      cat "$file"
+    } | ch_http_post "$(http_url_with_setting 'input_format_defaults_for_omitted_fields=1')"
+  else
+    "${CH[@]}" --input_format_defaults_for_omitted_fields=1 --query "$query" < "$file"
+  fi
 }
 
 run_export_if_needed
