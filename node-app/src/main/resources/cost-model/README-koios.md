@@ -1,66 +1,63 @@
-# The slimmed koios cost-model tables — what stays, and why
+# The per-epoch cost-model tables — fully authoritative, no koios residue
 
 `{preprod,preview}-epoch-cost-models.json` are the per-epoch Plutus `cost_models`
-sources for the from-genesis phase-2 soak (ADR-0027, task #128). They were
-**authoritative-first slimmed**: every vector a current authoritative upstream
-source can reproduce **byte-exactly** is now a string **reference**, resolved at
-load time by `AuthoritativeCostModels.forRef` — not a third-party koios value.
+sources for the from-genesis phase-2 soak (ADR-0027, task #128). They are now
+**fully authoritative**: **every** vector is a string **reference**, resolved at
+load time by `AuthoritativeCostModels.forRef` to a byte-exact upstream IOG/plutus
+source — no third-party koios integer array remains inline.
 
-## Authoritative refs (no longer koios)
+## Authoritative refs
 
 | ref string | source | covers |
 |---|---|---|
 | `alonzo-genesis` | cardano-playground `alonzo-genesis.json` (PlutusV1, flattened) @ `e18bf63` | Alonzo V1 166 — preprod e7 / preview e0 |
+| `babbage-pv7-V1` | cardano-playground `plutus-costmodels-secp256k1-3.json` PlutusV1 (named, flattened) @ `3b3ebf8b06` | Babbage-pv7 (Vasil) V1 166 — preprod e13 / preview e9 |
+| `babbage-pv7-V2` | cardano-playground `plutus-costmodels-secp256k1-3.json` PlutusV2 (named, flattened) | Babbage-pv7 (Vasil) V2 175 — SECP **disabled** (2e10) — preprod e13 / preview e9 |
+| `pv8-secp-enabled-V2` | cardano-playground `plutus-costmodels-secp256k1-enabled.json` PlutusV2 (flattened) | intra-pv8 V2 175 — SECP **enabled**, Ed25519 still Vasil — preview e22 |
+| `pv8-valentine-V1` | cardano-playground `cost-model-secp-preprod-mainnet.json` PlutusV1 (flattened) | pv8 Valentine V1 166 — preprod e51 / preview e107 |
+| `pv8-valentine-V2` | cardano-playground `cost-model-secp-preprod-mainnet.json` PlutusV2 (flattened) | pv8 Valentine V2 175 — preprod e51 / preview e107 |
+| `conway-pv9-V1` | plutus `builtinCostModelB.json` flattened (V1, prefix 166) @ `252301c` | Conway-pv9 (Chang) V1 166 — preprod e163 / preview e646 |
+| `conway-pv9-V2` | plutus `builtinCostModelB.json` flattened (V2, prefix 175) @ `252301c` | Conway-pv9 (Chang) V2 175 — preprod e163 / preview e646 |
 | `conway-genesis` | cardano-playground `conway-genesis.json` `plutusV3CostModel` @ `e18bf63` | Conway V3 251 — preprod e163 / preview e646 |
 | `v3-growth-297` | `conway-genesis` V3-251 ++ plutus variant-E[251:296] | intra-pv9 V3 297 — preprod e180 / preview e736 |
 | `vanRossem-V1` | plutus `builtinCostModelD.json` flattened (V1) @ `252301c` | PV11 V1 332 — preprod e289 / preview e1270 |
 | `vanRossem-V2` | plutus `builtinCostModelD.json` flattened (V2) @ `252301c` | PV11 V2 332 — preprod e289 / preview e1270 |
 | `vanRossem-V3` | plutus `builtinCostModelE.json` flattened (V3) @ `252301c` | PV11 V3 350 — preprod e289 / preview e1270 |
 
-(These mirror upstream `defaultCostModelParamsForVariant`: V1/V2 → variant D, V3 →
-variant E; cf. plutus `dump-cost-model-parameters/Main.hs`.)
+## The history sweep that removed the residue
 
-## The irreducible koios residue (still inline integer arrays)
+The seven pre-vanRossem V1/V2 vectors (Babbage-pv7 V1/V2, the intra-pv8
+SECP-enabled V2, pv8 "Valentine" V1/V2, Conway-pv9 "Chang" V1/V2) were previously
+kept inline as the "irreducible koios residue", on the belief that no current
+upstream source carried them. The `work/variant-ab-costmodels` sweep found a
+byte-exact authoritative source for **every** one:
 
-Seven **distinct** genuinely historical, version-pinned cost models remain inline
-— they were deployed by **specific past plutus releases** and **no current
-upstream source carries them**:
+- **The deployed Vasil/Valentine crypto coefficients are the on-chain SECP
+  cost-model UPDATE PROPOSALS.** When SECP was added at Vasil it was deployed
+  *disabled* — the on-chain PlutusV2 `cost_models` set the SECP coefficients to a
+  prohibitive `20000000000` placeholder; the Valentine PV8 intra-era hard fork
+  un-gated SECP and a cost-model update replaced the placeholder with real costs.
+  IOG published these exact proposals in `input-output-hk/cardano-playground`
+  (`docs/resources/`), vendored under `cost-model/secp-update-proposals/` and
+  flattened in the canonical `CostModelParamOrder`. The plutus *benchmark* defaults
+  (`builtinCostModelA.json`) re-measured the SECP/Ed25519 costs after Vasil, which
+  the test networks never re-deployed — which is why these vectors are NOT in the
+  variant JSONs but ARE in the cardano-playground proposals.
+- **The Chang V1/V2 are the variant-B flatten prefix.** The first 166/175 leaves of
+  the vendored `252301c` `builtinCostModelB.json` flatten equal the deployed
+  Conway-pv9 V1/V2 byte-exact (stable from plutus 1.29.0.0, the variant-split
+  release).
 
-| vector | preprod | preview | why koios-only |
-|---|---|---|---|
-| Babbage-pv7 (Vasil) V1 | e13 | e9 | Vasil re-costed V1 (`205665, 812, …`); pinned to the Vasil-era plutus, gone from current source |
-| Babbage-pv7 V2 | e13 | e9 | first V2; the Vasil-era V2 175 |
-| pv8 "Valentine" V1 | e51 | e107 | the Valentine bump; pinned to that release |
-| pv8 "Valentine" V2 | e51 | e107 | " |
-| Conway-pv9 (Chang) V1 | e163 | e646 | the Chang-era V1 175→… deployed value |
-| Conway-pv9 (Chang) V2 | e163 | e646 | the Chang-era V2 |
-| intra-pv8 V2 (preview-only) | — | e22 | a preview-specific intermediate V2 with no preprod analogue |
+So the earlier note (below, superseded) was wrong that "no current upstream source
+carries them" — the gap was that the prior investigation only checked plutus
+*master* + the current variant JSONs, missing the cardano-playground SECP proposals
+and the plutus git history.
 
-Why these cannot be made authoritative from current upstream:
+## The byte-exact gates
 
-- The plutus **semantics-variant JSONs** (`builtinCostModel{A..E}.json`) carry only
-  the **latest** default coefficients at their pinned commit; variant A at HEAD
-  already contains the SECP/serialiseData additions, so it does **not** preserve
-  the distinct Vasil-pv7 vs Valentine-pv8 historical states.
-- **cardano-ledger** sources cost models as `costModelParamsForTesting` (from
-  `PlutusLedgerApi`) — explicitly **"for testing", not the deployed values** — and
-  hard-codes only the init param *counts* (166/175/251), no historical vectors.
-- **cardano-node** benchmark fixtures (`bench/tx-generator/data/protocol-parameters-v{8,9,10}.json`)
-  and `cardano-node-tests` proposal payloads DO contain deployed-family integer
-  arrays, but they are **engineering/test fixtures** (not a ledger source of
-  truth), they are **next-fork-leaning** (e.g. they carry V2 at length **185**, the
-  Plomin growth, not the historical **175**), and they conflate the pv7/pv8 states
-  — so they do not cleanly isolate these exact historical vectors.
-
-So the canonical source for these deployed historical pre-vanRossem V1/V2 cost
-models remains the on-chain capture (koios `epoch_params`, ground truth). Keeping
-them inline preserves byte-exactness without forcing a wrong value.
-
-## The byte-exact gate
-
-`AuthoritativeCostModelsTest` proves every authoritative ref reproduces the koios
-ground truth byte-exactly at each change point, and pins the residue to exactly
-these seven vectors. `SlimmedCostModelTableEqualsKoiosOracleTest` proves the live,
-slimmed table reproduces the **frozen full-inline koios oracle**
-(`test/resources/cost-model/koios-oracle/`) byte-exactly at every change point —
-so the slimming changed no value the soak phase-2 sees.
+`AuthoritativeCostModelsTest` proves every ref reproduces the frozen koios ground
+truth byte-exactly at each change point, and asserts the residue is now **empty**.
+`SlimmedCostModelTableEqualsKoiosOracleTest` proves the live, fully-referenced table
+reproduces the frozen full-inline koios oracle (`test/resources/cost-model/koios-oracle/`)
+byte-exactly at every change point — so referencing changed no value the soak
+phase-2 sees.

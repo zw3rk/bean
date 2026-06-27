@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.node.mithril.MithrilJson;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import java.io.IOException;
 import java.io.InputStream;
@@ -69,15 +70,27 @@ import java.util.Map;
  *       </ul>
  * </ol>
  *
- * <p><b>What is NOT here (the koios residue).</b> The genuinely historical, version-pinned
- * intra-Babbage / Conway-pv9 V1/V2 vectors — Babbage-pv7 V1/V2, the pv8 "Valentine" V1/V2, the
- * preview-specific intra-pv8 V2, and the Conway-pv9 (Chang) V1/V2 — are <em>not</em> derivable from
- * any current upstream source. They were the cost models deployed by specific past plutus releases
- * (the {@code builtinCostModel} JSON at those commits), which current source no longer carries (the
- * variant JSONs carry only the latest defaults; cardano-ledger sources cost models as upstream
- * {@code costModelParamsForTesting}, explicitly <em>not</em> the deployed values). So those stay in
- * the slimmed koios tables (the documented irreducible residue); see {@code
- * cost-model/README-koios.md}.
+ * <p><b>The historical pre-vanRossem V1/V2 vectors (formerly the koios residue) — now also
+ * authoritative.</b> The genuinely historical, version-pinned intra-Babbage / Conway-pv9 V1/V2
+ * vectors — Babbage-pv7 V1/V2, the pv8 "Valentine" V1/V2, the intra-pv8 SECP-enabled V2, and the
+ * Conway-pv9 (Chang) V1/V2 — were previously kept inline as the "irreducible koios residue". An
+ * upstream git-history sweep (branch {@code work/variant-ab-costmodels}) found a byte-exact
+ * authoritative source for every one:
+ *
+ * <ol>
+ *   <li>The five Vasil/Valentine V1/V2 vectors are the on-chain SECP cost-model <b>update
+ *       proposals</b>, published verbatim in <b>cardano-playground</b> ({@code
+ *       docs/resources/plutus-costmodels-secp256k1-3.json} = disabled, {@code
+ *       plutus-costmodels-secp256k1-enabled.json}, {@code cost-model-secp-preprod-mainnet.json} =
+ *       Valentine), vendored under {@code cost-model/secp-update-proposals/} and flattened by
+ *       {@link #flattenSecpFixture} ({@link #BABBAGE_PV7_V1}/{@link #BABBAGE_PV7_V2}/{@link
+ *       #PV8_SECP_ENABLED_V2}/{@link #PV8_VALENTINE_V1}/{@link #PV8_VALENTINE_V2}).
+ *   <li>The two Conway-pv9 (Chang) V1/V2 vectors are the V1/V2 flatten prefix of the vendored
+ *       {@code 252301c} variant-B JSON ({@link #CONWAY_PV9_V1}/{@link #CONWAY_PV9_V2}).
+ * </ol>
+ *
+ * <p>So <b>no koios value remains inline</b> — every per-epoch vector is now a named authoritative
+ * reference; see {@code cost-model/README-koios.md}.
  *
  * <p><b>Immutable.</b> All vectors are computed once into immutable arrays; accessors return
  * defensive copies (the arrays feed mutable cost-model overlays downstream).
@@ -109,6 +122,29 @@ public final class AuthoritativeCostModels {
   /** {@code "vanRossem-V3"} — {@link #VAN_ROSSEM_V3} (variant-E flatten, 350). */
   public static final String REF_VAN_ROSSEM_V3 = "vanRossem-V3";
 
+  /** {@code "babbage-pv7-V1"} — {@link #BABBAGE_PV7_V1} (Vasil-deployed V1, 166). */
+  public static final String REF_BABBAGE_PV7_V1 = "babbage-pv7-V1";
+
+  /**
+   * {@code "babbage-pv7-V2"} — {@link #BABBAGE_PV7_V2} (Vasil-deployed V2 w/ SECP disabled, 175).
+   */
+  public static final String REF_BABBAGE_PV7_V2 = "babbage-pv7-V2";
+
+  /** {@code "pv8-valentine-V1"} — {@link #PV8_VALENTINE_V1} (Valentine-deployed V1, 166). */
+  public static final String REF_PV8_VALENTINE_V1 = "pv8-valentine-V1";
+
+  /** {@code "pv8-valentine-V2"} — {@link #PV8_VALENTINE_V2} (Valentine-deployed V2, 175). */
+  public static final String REF_PV8_VALENTINE_V2 = "pv8-valentine-V2";
+
+  /** {@code "pv8-secp-enabled-V2"} — {@link #PV8_SECP_ENABLED_V2} (intra-pv8 V2, SECP on, 175). */
+  public static final String REF_PV8_SECP_ENABLED_V2 = "pv8-secp-enabled-V2";
+
+  /** {@code "conway-pv9-V1"} — {@link #CONWAY_PV9_V1} (Chang-deployed V1, 166). */
+  public static final String REF_CONWAY_PV9_V1 = "conway-pv9-V1";
+
+  /** {@code "conway-pv9-V2"} — {@link #CONWAY_PV9_V2} (Chang-deployed V2, 175). */
+  public static final String REF_CONWAY_PV9_V2 = "conway-pv9-V2";
+
   // ── semantics-variant flattens (current deployed / vanRossem defaults) ───────
 
   /**
@@ -137,6 +173,141 @@ public final class AuthoritativeCostModels {
    */
   private static final long[] V3_VARIANT_E = VAN_ROSSEM_V3;
 
+  // ── historical pre-vanRossem V1/V2 vectors (the former koios residue) ─────────
+  //
+  // The genuinely historical, version-pinned intra-Babbage / Conway-pv9 V1/V2 cost models deployed
+  // at the Vasil (Babbage-pv7), "Valentine" (pv8) and Chang (Conway-pv9) hard forks. The owner's
+  // upstream sweep (branch work/variant-ab-costmodels) found each is reproducible BYTE-EXACT from a
+  // single authoritative IOG source — no koios value, no derived overlay:
+  //
+  //   • The five Vasil/Valentine V1/V2 vectors are the actual on-chain SECP cost-model UPDATE
+  //     PROPOSALS, published verbatim in input-output-hk/cardano-playground (the IOG network-config
+  //     repo bean already vendors genesis from). These are NAMED PlutusV{1,2} cost-model objects;
+  //     flattening them in the canonical ParamName order (as AlonzoGenesisCostModels does for the
+  //     Alonzo seed) reproduces the on-chain vector exactly:
+  //       – secp256k1-disabled.json  → babbage-pv7 V1 + V2 (Vasil; SECP present but disabled with
+  //         the prohibitive 2e10 placeholder cost — the documented Vasil disable, see the file).
+  //       – secp256k1-enabled.json   → the intra-pv8 V2 with SECP enabled (real benchmarked costs)
+  //         but Ed25519 still at the Vasil value (covers preview e22).
+  //       – secp-preprod-mainnet.json→ pv8 "Valentine" V1 + V2 (SECP enabled + Ed25519 re-benched;
+  //         the cost-model update that accompanied the Valentine PV8 intra-era HF un-gating SECP).
+  //   • The two Conway-pv9 (Chang) V1/V2 vectors are the V1/V2 flatten PREFIX of the vendored
+  //     252301c variant-B builtinCostModel JSON (the same file the PV9/PV10 protocol-version path
+  //     folds onto; its first-166/175 leaves are stable from plutus 1.29.0.0 and equal the deployed
+  //     Chang coefficients byte-exact).
+  //
+  // The on-chain cost_models carries only the activated PREFIX of the full ParamName order (V1 166,
+  // V2 175). For the named playground fixtures we take exactly the names they carry, in canonical
+  // order (a prefix); for the variant-B flatten we truncate. Every vector is gated byte-exact vs
+  // the
+  // frozen koios oracle by AuthoritativeCostModelsTest +
+  // SlimmedCostModelTableEqualsKoiosOracleTest.
+
+  /** Deployed V2 (PlutusV2) param count at Babbage/Conway pre-vanRossem — the on-chain prefix. */
+  private static final int DEPLOYED_V2_LEN = 175;
+
+  /** The vendored cardano-playground SECP cost-model update-proposal fixtures, on the classpath. */
+  private static final String SECP_DIR = "/cost-model/secp-update-proposals/";
+
+  /** Babbage-pv7 (Vasil) PlutusV1 (166) — secp256k1-disabled.json PlutusV1, flattened. */
+  public static final long[] BABBAGE_PV7_V1 =
+      flattenSecpFixture("secp256k1-disabled.json", PlutusLanguage.PLUTUS_V1);
+
+  /**
+   * Babbage-pv7 (Vasil) PlutusV2 (175) — secp256k1-disabled.json PlutusV2 (SECP off), flattened.
+   */
+  public static final long[] BABBAGE_PV7_V2 =
+      flattenSecpFixture("secp256k1-disabled.json", PlutusLanguage.PLUTUS_V2);
+
+  /**
+   * Intra-pv8 PlutusV2 (175) with SECP enabled, Ed25519 still Vasil — secp256k1-enabled.json V2.
+   */
+  public static final long[] PV8_SECP_ENABLED_V2 =
+      flattenSecpFixture("secp256k1-enabled.json", PlutusLanguage.PLUTUS_V2);
+
+  /** pv8 "Valentine" PlutusV1 (166) — secp-preprod-mainnet.json PlutusV1, flattened. */
+  public static final long[] PV8_VALENTINE_V1 =
+      flattenSecpFixture("secp-preprod-mainnet.json", PlutusLanguage.PLUTUS_V1);
+
+  /** pv8 "Valentine" PlutusV2 (175) — secp-preprod-mainnet.json PlutusV2, flattened. */
+  public static final long[] PV8_VALENTINE_V2 =
+      flattenSecpFixture("secp-preprod-mainnet.json", PlutusLanguage.PLUTUS_V2);
+
+  /** Conway-pv9 (Chang) PlutusV1 (166) — the variant-B V1 flatten, truncated. */
+  public static final long[] CONWAY_PV9_V1 =
+      Arrays.copyOf(
+          CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V1, CostModelTemplate.VARIANT_B), 166);
+
+  /** Conway-pv9 (Chang) PlutusV2 (175) — the variant-B V2 flatten, truncated. */
+  public static final long[] CONWAY_PV9_V2 =
+      Arrays.copyOf(
+          CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V2, CostModelTemplate.VARIANT_B),
+          DEPLOYED_V2_LEN);
+
+  /**
+   * Flatten a vendored cardano-playground SECP update-proposal fixture's named PlutusV{1,2}
+   * cost-model object into the canonical {@link CostModelParamOrder} (the on-chain wire order) —
+   * the same {@code zip(order, values)} the ledger applies, taking exactly the (prefix of) names
+   * the fixture carries. Fixtures use the current lowerKebab param names, so no legacy aliasing is
+   * needed.
+   */
+  private static long[] flattenSecpFixture(String fixture, PlutusLanguage language) {
+    String json = readSecpFixture(fixture);
+    Object root = MithrilJson.parse(json);
+    String langKey =
+        switch (language) {
+          case PLUTUS_V1 -> "PlutusV1";
+          case PLUTUS_V2 -> "PlutusV2";
+          case PLUTUS_V3 -> "PlutusV3";
+        };
+    if (!(root instanceof Map<?, ?> m) || !(m.get(langKey) instanceof Map<?, ?> named)) {
+      throw new IllegalStateException(
+          "vendored SECP fixture " + fixture + ": missing/non-object '" + langKey + "'");
+    }
+    List<String> order = CostModelParamOrder.names(language);
+    long[] out = new long[named.size()];
+    int n = 0;
+    for (String name : order) {
+      Object value = named.get(name);
+      if (value == null) {
+        continue; // a canonical-order param not present in this (prefix) fixture — skip it
+      }
+      if (!(value instanceof Number num)) {
+        throw new IllegalStateException(
+            "SECP fixture " + fixture + " " + langKey + ": non-integer for '" + name + "'");
+      }
+      if (n == out.length) {
+        throw new IllegalStateException(
+            "SECP fixture " + fixture + " " + langKey + ": more matched params than entries");
+      }
+      out[n++] = num.longValue();
+    }
+    if (n != out.length) {
+      throw new IllegalStateException(
+          "SECP fixture "
+              + fixture
+              + " "
+              + langKey
+              + ": "
+              + (named.size() - n)
+              + " param(s) not in the canonical order (unrecognized name?)");
+    }
+    return out;
+  }
+
+  /** Read a vendored SECP update-proposal fixture from the classpath, or throw if absent. */
+  private static String readSecpFixture(String name) {
+    String resource = SECP_DIR + name;
+    try (InputStream in = AuthoritativeCostModels.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("vendored SECP fixture not found: " + resource);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw new UncheckedIOException("reading vendored SECP fixture " + resource, e);
+    }
+  }
+
   // ── public accessors (defensive copies) ──────────────────────────────────────
 
   /**
@@ -152,6 +323,13 @@ public final class AuthoritativeCostModels {
       case REF_VAN_ROSSEM_V1 -> VAN_ROSSEM_V1.clone();
       case REF_VAN_ROSSEM_V2 -> VAN_ROSSEM_V2.clone();
       case REF_VAN_ROSSEM_V3 -> VAN_ROSSEM_V3.clone();
+      case REF_BABBAGE_PV7_V1 -> BABBAGE_PV7_V1.clone();
+      case REF_BABBAGE_PV7_V2 -> BABBAGE_PV7_V2.clone();
+      case REF_PV8_VALENTINE_V1 -> PV8_VALENTINE_V1.clone();
+      case REF_PV8_VALENTINE_V2 -> PV8_VALENTINE_V2.clone();
+      case REF_PV8_SECP_ENABLED_V2 -> PV8_SECP_ENABLED_V2.clone();
+      case REF_CONWAY_PV9_V1 -> CONWAY_PV9_V1.clone();
+      case REF_CONWAY_PV9_V2 -> CONWAY_PV9_V2.clone();
       default -> throw new IllegalArgumentException("unknown authoritative cost-model ref: " + ref);
     };
   }

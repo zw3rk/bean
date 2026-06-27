@@ -26,5 +26,7 @@ The **vanRossem** V1/V2/V3 (332/332/350) cost models are NOT here: they are the
 *current* deployed defaults and are flattened directly from the vendored upstream
 `plutus` semantics-variant cost-model JSONs (`plutus-uplc/.../builtinCostModel{D,E}.json`
 @ `252301c`) via `CostModelFromFlat.flatten`. The genuinely *historical*
-intra-Babbage / Conway-pv9 V1/V2 vectors (which no current upstream source
-carries) remain in the slimmed koios tables — see `cost-model/README-koios.md`.
+intra-Babbage / Conway-pv9 V1/V2 vectors are sourced from the cardano-playground
+SECP cost-model update proposals (vendored under `cost-model/secp-update-proposals/`)
+and the variant-B flatten — there is no longer any inline koios residue; see
+`cost-model/README-koios.md`.

@@ -122,6 +122,69 @@ final class AuthoritativeCostModelsTest {
   }
 
   @Test
+  void historicalV1V2MatchKoiosAtEveryPreVanRossemChangePoint() {
+    // The seven formerly-koios vectors, now sourced authoritatively (cardano-playground SECP
+    // update proposals + the variant-B flatten). Each must equal the frozen koios ground truth at
+    // its change point, on BOTH networks where it appears.
+    // Babbage-pv7 (Vasil): preprod e13 / preview e9 — V1, and V2 (SECP disabled).
+    assertArrayEquals(
+        koiosVector("preprod", 13, "PlutusV1"),
+        AuthoritativeCostModels.BABBAGE_PV7_V1,
+        "preprod e13: babbage-pv7 V1 == koios");
+    assertArrayEquals(
+        koiosVector("preview", 9, "PlutusV1"),
+        AuthoritativeCostModels.BABBAGE_PV7_V1,
+        "preview e9: babbage-pv7 V1 == koios");
+    assertArrayEquals(
+        koiosVector("preprod", 13, "PlutusV2"),
+        AuthoritativeCostModels.BABBAGE_PV7_V2,
+        "preprod e13: babbage-pv7 V2 (SECP disabled) == koios");
+    assertArrayEquals(
+        koiosVector("preview", 9, "PlutusV2"),
+        AuthoritativeCostModels.BABBAGE_PV7_V2,
+        "preview e9: babbage-pv7 V2 (SECP disabled) == koios");
+    // Intra-pv8 SECP-enabled V2 — preview e22 only (no preprod analogue).
+    assertArrayEquals(
+        koiosVector("preview", 22, "PlutusV2"),
+        AuthoritativeCostModels.PV8_SECP_ENABLED_V2,
+        "preview e22: pv8 SECP-enabled V2 == koios");
+    // pv8 Valentine: preprod e51 / preview e107 — V1 + V2.
+    assertArrayEquals(
+        koiosVector("preprod", 51, "PlutusV1"),
+        AuthoritativeCostModels.PV8_VALENTINE_V1,
+        "preprod e51: pv8 Valentine V1 == koios");
+    assertArrayEquals(
+        koiosVector("preview", 107, "PlutusV1"),
+        AuthoritativeCostModels.PV8_VALENTINE_V1,
+        "preview e107: pv8 Valentine V1 == koios");
+    assertArrayEquals(
+        koiosVector("preprod", 51, "PlutusV2"),
+        AuthoritativeCostModels.PV8_VALENTINE_V2,
+        "preprod e51: pv8 Valentine V2 == koios");
+    assertArrayEquals(
+        koiosVector("preview", 107, "PlutusV2"),
+        AuthoritativeCostModels.PV8_VALENTINE_V2,
+        "preview e107: pv8 Valentine V2 == koios");
+    // Conway-pv9 (Chang): preprod e163 / preview e646 — V1 + V2.
+    assertArrayEquals(
+        koiosVector("preprod", 163, "PlutusV1"),
+        AuthoritativeCostModels.CONWAY_PV9_V1,
+        "preprod e163: conway-pv9 V1 == koios");
+    assertArrayEquals(
+        koiosVector("preview", 646, "PlutusV1"),
+        AuthoritativeCostModels.CONWAY_PV9_V1,
+        "preview e646: conway-pv9 V1 == koios");
+    assertArrayEquals(
+        koiosVector("preprod", 163, "PlutusV2"),
+        AuthoritativeCostModels.CONWAY_PV9_V2,
+        "preprod e163: conway-pv9 V2 == koios");
+    assertArrayEquals(
+        koiosVector("preview", 646, "PlutusV2"),
+        AuthoritativeCostModels.CONWAY_PV9_V2,
+        "preview e646: conway-pv9 V2 == koios");
+  }
+
+  @Test
   void refResolverMatchesTheDirectAccessors() {
     // The "<lang>Ref" indirection the slimmed table uses resolves to the same vectors.
     assertArrayEquals(
@@ -142,21 +205,39 @@ final class AuthoritativeCostModelsTest {
     assertArrayEquals(
         AuthoritativeCostModels.VAN_ROSSEM_V3,
         AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_VAN_ROSSEM_V3, "preprod"));
+    assertArrayEquals(
+        AuthoritativeCostModels.BABBAGE_PV7_V1,
+        AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_BABBAGE_PV7_V1, "preprod"));
+    assertArrayEquals(
+        AuthoritativeCostModels.BABBAGE_PV7_V2,
+        AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_BABBAGE_PV7_V2, "preview"));
+    assertArrayEquals(
+        AuthoritativeCostModels.PV8_SECP_ENABLED_V2,
+        AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_PV8_SECP_ENABLED_V2, "preview"));
+    assertArrayEquals(
+        AuthoritativeCostModels.PV8_VALENTINE_V1,
+        AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_PV8_VALENTINE_V1, "preprod"));
+    assertArrayEquals(
+        AuthoritativeCostModels.PV8_VALENTINE_V2,
+        AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_PV8_VALENTINE_V2, "preview"));
+    assertArrayEquals(
+        AuthoritativeCostModels.CONWAY_PV9_V1,
+        AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_CONWAY_PV9_V1, "preprod"));
+    assertArrayEquals(
+        AuthoritativeCostModels.CONWAY_PV9_V2,
+        AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_CONWAY_PV9_V2, "preview"));
   }
 
-  // ── 2. the honest residue: what the authoritative sources do NOT cover ───────
+  // ── 2. the residue is now EMPTY: every koios vector is authoritatively covered ─
 
   @Test
-  void theKoiosResidueIsExactlyTheHistoricalV1V2Vectors() {
-    // Walk every (network, change-point, language) koios vector; classify each as covered by an
-    // authoritative source or not. The UNCOVERED entries must be exactly the genuinely historical
-    // (version-pinned) intra-Babbage / Conway-pv9 V1/V2 vectors — the documented irreducible koios
-    // residue. A run-length segment that REPEATS an earlier (still uncovered) V1/V2 — e.g. the
-    // V3-growth segment preprod e180 / preview e736 carries the same Conway-pv9 V1/V2 as e163/e646,
-    // since only V3 changed there — is the same residue vector, so it is listed by its FIRST
-    // occurrence only (dedup by content). If a NEW residue vector appears (or a covered one
-    // drifts),
-    // this fails.
+  void everyKoiosVectorIsCoveredByAnAuthoritativeSource() {
+    // Walk every (network, change-point, language) koios vector and classify each as covered by an
+    // authoritative source or not. After the work/variant-ab-costmodels sweep, EVERY vector — the
+    // genesis seeds, the vanRossem defaults, the V3 growth, AND the seven formerly-residue
+    // pre-vanRossem V1/V2 vectors (now sourced from the cardano-playground SECP update proposals +
+    // the variant-B flatten) — is covered. The residue must be EMPTY; if any vector drifts or a new
+    // uncovered one appears, this fails.
     List<String> residue = new ArrayList<>();
     List<long[]> seenResidue = new ArrayList<>();
     for (String net : List.of("preprod", "preview")) {
@@ -177,31 +258,10 @@ final class AuthoritativeCostModelsTest {
         }
       }
     }
-    // The expected residue is exactly SEVEN distinct historical V1/V2 vectors (dedup is by content
-    // ACROSS networks, since preprod and preview share most of their historical cost models). The
-    // preprod walk reaches them first; preview adds only its network-unique intra-pv8 V2:
-    //   • Babbage-pv7 V1 + V2 (preprod e13 = preview e9, same bytes)
-    //   • pv8 "Valentine" V1 + V2 (preprod e51 = preview e107, same bytes)
-    //   • Conway-pv9 (Chang) V1 + V2 (preprod e163 = preview e646, same bytes)
-    //   • preview-only intra-pv8 V2 (preview e22 — preprod has no analogue)
-    // These are the vectors no current upstream source carries (the variant JSONs hold only the
-    // latest defaults; cardano-ledger sources cost models as `costModelParamsForTesting`, not the
-    // deployed values; the cardano-node bench fixtures are next-fork-leaning and don't isolate the
-    // historical 175-length V2 states) — so they stay in the slimmed koios tables.
-    List<String> expected =
-        List.of(
-            "preprod e13 PlutusV1 (len 166)", // Babbage-pv7 V1 (Vasil)
-            "preprod e13 PlutusV2 (len 175)", // Babbage-pv7 V2
-            "preprod e51 PlutusV1 (len 166)", // pv8 Valentine V1
-            "preprod e51 PlutusV2 (len 175)", // pv8 Valentine V2
-            "preprod e163 PlutusV1 (len 166)", // Conway-pv9 Chang V1
-            "preprod e163 PlutusV2 (len 175)", // Conway-pv9 Chang V2
-            "preview e22 PlutusV2 (len 175)"); // preview-only intra-pv8 V2
     assertEquals(
-        expected,
+        List.of(),
         residue,
-        "the koios residue must be exactly the historical V1/V2 vectors no upstream source"
-            + " carries");
+        "no koios residue must remain — every per-epoch vector is authoritatively sourced");
   }
 
   /**
@@ -212,8 +272,16 @@ final class AuthoritativeCostModelsTest {
     return switch (lang) {
       case "PlutusV1" ->
           java.util.Arrays.equals(koios, AuthoritativeCostModels.alonzoV1ForNetwork(net))
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.BABBAGE_PV7_V1)
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.PV8_VALENTINE_V1)
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.CONWAY_PV9_V1)
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.VAN_ROSSEM_V1);
-      case "PlutusV2" -> java.util.Arrays.equals(koios, AuthoritativeCostModels.VAN_ROSSEM_V2);
+      case "PlutusV2" ->
+          java.util.Arrays.equals(koios, AuthoritativeCostModels.BABBAGE_PV7_V2)
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.PV8_SECP_ENABLED_V2)
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.PV8_VALENTINE_V2)
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.CONWAY_PV9_V2)
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.VAN_ROSSEM_V2);
       case "PlutusV3" ->
           java.util.Arrays.equals(koios, AuthoritativeCostModels.conwayV3Initial(net))
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.v3Growth297ForNetwork(net))
