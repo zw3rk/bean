@@ -58,8 +58,21 @@ Messages (CBOR array, tag = first element):
 - `[5]` batchDone
 
 ### KeepAlive (8)
-Periodic `[0, cookie:u16]` / `[1, cookie]` round-trips; keeps the bearer alive
-and measures RTT.
+Periodic `[0, cookie:u16]` / `[1, cookie]` round-trips that keep the bearer alive
+**and measure per-peer round-trip time** (#49). Each probe times the interval
+between handing the request to the bearer and decoding the validated echoed
+cookie (`KeepAliveClient.probeRtt`, monotonic `System.nanoTime`); the periodic
+provers (`NodeFollower.periodicKeepAlive`, `MultiPeerFollower`'s keepalive loop)
+fold every sample into a per-peer EWMA (`RttTracker`, the standard RFC 6298 form
+— first sample seeds the average) and log a per-peer line tagged with the
+direction. The provers all **dial out**, so they tag the RTT `out`; a tagged-`in`
+split is reserved for the responder side. The point of measuring: an outbound
+dial may traverse the operator's **reverse SSH forward** to a tunnelled relay, so
+its RTT quantifies that tunnel's latency. RTT is **not** wired into peer ranking
+(`PeerMetrics.quality`) — that is a separate, later task (#50).
+
+> Earlier this section claimed RTT was measured; in fact the initiator was
+> liveness-only until #49. It now genuinely is.
 
 ## Deferred (M3)
 TxSubmission2 (4), PeerSharing (10).
