@@ -395,7 +395,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
         }
         const raw = parseInt(url.searchParams.get("limit") ?? "100", 10);
         const limit = Math.max(1, Math.min(500, Number.isFinite(raw) ? raw : 100));
-        return json(enrichDexRows(await query(env, dexOrderbookFillsSql(limit, net, pair))));
+        return json(enrichDexRows(await queryOrderbookFills(env, dexOrderbookFillsSql(limit, net, pair))));
       }
       if (p === "/v1/dex/ohlc") {
         const pair = (url.searchParams.get("pair") ?? "").toLowerCase();
@@ -550,4 +550,21 @@ function json(o: unknown, status = 200): Response {
       ...CORS,
     },
   });
+}
+
+async function queryOrderbookFills(env: Env, sql: string): Promise<unknown> {
+  try {
+    return await query(env, sql);
+  } catch (error) {
+    if (isMissingOrderbookFillTable(error)) return [];
+    throw error;
+  }
+}
+
+function isMissingOrderbookFillTable(error: unknown): boolean {
+  const message = String(error instanceof Error ? error.message : error);
+  return (
+    message.includes("sentry.dex_orderbook_fill") &&
+    /UNKNOWN_TABLE|does not exist|doesn't exist|unknown table/i.test(message)
+  );
 }

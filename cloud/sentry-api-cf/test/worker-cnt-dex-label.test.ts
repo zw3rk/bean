@@ -300,6 +300,67 @@ test("GET /v1/dex/orderbook/fills labels assets while preserving order-book evid
   ]);
 });
 
+test("GET /v1/dex/orderbook/fills is empty while the optional ClickHouse table is missing", async () => {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  let sql = "";
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async (_url, init) => {
+    sql = String(init?.body ?? "");
+    return new Response("Code: 60. DB::Exception: Table sentry.dex_orderbook_fill does not exist", {
+      status: 500,
+    });
+  };
+  try {
+    const resp = await worker.fetch(
+      new Request("https://sentry.example/v1/dex/orderbook/fills?network=mainnet&limit=5"),
+      fakeEnv() as any,
+      ctx as any,
+    );
+
+    assert.equal(resp.status, 200);
+    assert.match(sql, /FROM sentry\.dex_orderbook_fill/);
+    assert.deepEqual(await resp.json(), []);
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+});
+
+test("GET /v1/dex/orderbook/fills preserves non-missing ClickHouse failures", async () => {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async () => new Response("Code: 241. DB::Exception: Memory limit exceeded", { status: 500 });
+  try {
+    const resp = await worker.fetch(
+      new Request("https://sentry.example/v1/dex/orderbook/fills?network=mainnet&limit=5"),
+      fakeEnv() as any,
+      ctx as any,
+    );
+
+    assert.equal(resp.status, 502);
+    assert.match(JSON.stringify(await resp.json()), /Memory limit exceeded/);
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+});
+
 test("GET /v1/dex/orderbook/fills rejects malformed pair filters before ClickHouse", async () => {
   const origFetch = globalThis.fetch;
   const origCaches = (globalThis as any).caches;
