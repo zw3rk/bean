@@ -26,6 +26,8 @@ import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.dex.Dex;
+import com.zw3rk.bean.index.dex.DexOrderBookFill;
+import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
@@ -116,14 +118,19 @@ final class CntDexExportMainTest {
     Files.createDirectories(outDir);
     Path stalePoolState = outDir.resolve("dex_pool_state.jsonl");
     Path staleSwap = outDir.resolve("dex_swap.jsonl");
+    Path staleOrderBookFill = outDir.resolve("dex_orderbook_fill.jsonl");
     Files.writeString(stalePoolState, "stale-pool-state\n", StandardCharsets.UTF_8);
     Files.writeString(staleSwap, "stale-swap\n", StandardCharsets.UTF_8);
+    Files.writeString(staleOrderBookFill, "stale-order-book-fill\n", StandardCharsets.UTF_8);
 
     CntDexExportMain.main(args(indexDir, outDir, dir.resolve("work")));
 
     assertTrue(Files.exists(outDir.resolve("cnt_asset.jsonl")), "CNT output is still written");
     assertFalse(Files.exists(outDir.resolve("dex_pool_state.jsonl.tmp")), "pool tmp untouched");
     assertFalse(Files.exists(outDir.resolve("dex_swap.jsonl.tmp")), "swap tmp untouched");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl.tmp")),
+        "order-book fill tmp untouched");
     assertEquals(
         "stale-pool-state\n",
         Files.readString(stalePoolState, StandardCharsets.UTF_8),
@@ -132,6 +139,10 @@ final class CntDexExportMainTest {
         "stale-swap\n",
         Files.readString(staleSwap, StandardCharsets.UTF_8),
         "cnt-only must not rewrite an existing swap export");
+    assertEquals(
+        "stale-order-book-fill\n",
+        Files.readString(staleOrderBookFill, StandardCharsets.UTF_8),
+        "cnt-only must not rewrite an existing order-book fill export");
   }
 
   @Test
@@ -248,7 +259,8 @@ final class CntDexExportMainTest {
                       "--experimental-sundae-v3-context-trades"
                     }));
     assertTrue(
-        ex.getMessage().contains("--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3"),
+        ex.getMessage()
+            .contains("--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3"),
         ex.getMessage());
   }
 
@@ -320,10 +332,107 @@ final class CntDexExportMainTest {
             "\"order_ref\":\"" + c.order().ref().txIdHex() + "#" + c.order().ref().index() + "\""),
         swap);
     assertTrue(swap.contains("\"order_gross_input\":" + c.order().offerAmount()), swap);
-    assertTrue(swap.contains("\"order_gross_output\":" + c.scoop().expectedDeltaB().negate()), swap);
+    assertTrue(
+        swap.contains("\"order_gross_output\":" + c.scoop().expectedDeltaB().negate()), swap);
     assertTrue(swap.contains("\"order_min_output\":" + c.order().minimumReceiveAmount()), swap);
     assertTrue(swap.contains("\"order_payout\":" + c.scoop().expectedDeltaB().negate()), swap);
     assertTrue(swap.contains("\"order_fee_side\":\"symmetric\""), swap);
+  }
+
+  @Test
+  void dexExportHelperWritesOrderBookFillRowsFromContextDecoder(@TempDir Path dir)
+      throws Exception {
+    IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
+    Path outDir = dir.resolve("orderbook-out");
+    DexTransactionContextOrderBookFillDecoder decoder =
+        (slot, blockNo, tx, index) ->
+            List.of(syntheticOrderBookFill(slot, blockNo, HEX.formatHex(tx.txId())));
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(block),
+              new InMemoryIndex(),
+              DexTransactionContextTradeDecoders.none(),
+              List.of(decoder),
+              sink,
+              Optional.empty());
+    }
+
+    assertEquals(1, applied);
+    String fill =
+        Files.readString(outDir.resolve("dex_orderbook_fill.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(fill.contains("\"dex\":\"GENIUSYIELD\""), fill);
+    assertTrue(
+        fill.contains(
+            "\"order_ref\":\""
+                + HEX.formatHex(block.transactions().getFirst().tx().txId())
+                + "#0\""),
+        fill);
+    assertTrue(fill.contains("\"amount_in\":42"), fill);
+    assertTrue(fill.contains("\"amount_out\":84"), fill);
+    assertTrue(fill.contains("\"maker_fee\":1"), fill);
+    assertTrue(fill.contains("\"oracle_metadata\":\"synthetic\""), fill);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_swap.jsonl")), "order-book fill is not a swap row");
+  }
+
+  @Test
+  void orderBookContextDecoderFailuresFailClosed(@TempDir Path dir) throws Exception {
+    IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
+    Path outDir = dir.resolve("orderbook-fail-closed");
+    DexTransactionContextOrderBookFillDecoder decoder =
+        (slot, blockNo, tx, index) -> {
+          throw new IllegalArgumentException("malformed order-book context");
+        };
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(block),
+              new InMemoryIndex(),
+              DexTransactionContextTradeDecoders.none(),
+              List.of(decoder),
+              sink,
+              Optional.empty());
+    }
+
+    assertEquals(1, applied);
+    assertTrue(
+        Files.exists(outDir.resolve("dex_pool_state.jsonl")), "normal pool rows still write");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "malformed optional order-book context must not write a fill row");
+  }
+
+  @Test
+  void dexFilterAppliesToOrderBookFillRows(@TempDir Path dir) throws Exception {
+    IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
+    Path outDir = dir.resolve("orderbook-filtered");
+    DexTransactionContextOrderBookFillDecoder decoder =
+        (slot, blockNo, tx, index) ->
+            List.of(syntheticOrderBookFill(slot, blockNo, HEX.formatHex(tx.txId())));
+
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          List.of(block),
+          new InMemoryIndex(),
+          DexTransactionContextTradeDecoders.none(),
+          List.of(decoder),
+          sink,
+          Optional.of(Dex.MINSWAP_V1));
+    }
+
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"MINSWAP_V1\""), pool);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "GENIUSYIELD order-book fill must respect a MINSWAP-only export filter");
   }
 
   @Test
@@ -447,7 +556,8 @@ final class CntDexExportMainTest {
                     sink);
               }
             });
-    assertTrue(ex.getMessage().contains("missing tx record for Sundae pool spend"), ex.getMessage());
+    assertTrue(
+        ex.getMessage().contains("missing tx record for Sundae pool spend"), ex.getMessage());
   }
 
   @Test
@@ -625,22 +735,43 @@ final class CntDexExportMainTest {
         List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
   }
 
+  private static DexOrderBookFill syntheticOrderBookFill(long slot, long blockNo, String txId) {
+    return new DexOrderBookFill(
+        Dex.GENIUSYIELD,
+        txId,
+        txId + "#0",
+        0,
+        "synthetic",
+        "apply",
+        "config#0",
+        Optional.empty(),
+        BigInteger.valueOf(42),
+        Optional.of(new AssetId(MIN_TOKEN_POLICY, "MIN".getBytes(StandardCharsets.UTF_8))),
+        BigInteger.valueOf(84),
+        BigInteger.ONE,
+        BigInteger.TWO,
+        BigInteger.valueOf(3),
+        "addr_test1synthetic",
+        txId + "#1",
+        txId + "#2",
+        "synthetic",
+        slot,
+        blockNo);
+  }
+
   private static FastSundaeIndex fastSundaeIndex(SundaeSwapV3FixtureSupport.Case c) {
     FastSundaeIndex index = new FastSundaeIndex();
     Match spentPool =
-        c.pool()
-            .match()
-            .withSpend(new Match.Spend(c.block().point(), c.tx().txId(), 0, null));
+        c.pool().match().withSpend(new Match.Spend(c.block().point(), c.tx().txId(), 0, null));
     index.addPoolCandidate(spentPool);
     Match spentOrder =
-        c.order()
-            .match()
-            .withSpend(new Match.Spend(c.block().point(), c.tx().txId(), 0, null));
+        c.order().match().withSpend(new Match.Spend(c.block().point(), c.tx().txId(), 0, null));
     index.addOrderCandidate(spentOrder);
     index.addPoolCandidate(outputMatch(c.tx(), 0, c.tx().outputs().get(0), c.block()));
     index.addPoolCandidate(nonPoolSamePolicyMatch());
     index.addTx(
-        c.pool().ref().txId(), new TxRecord(c.pool().match().createdAt(), c.scoop().blockNo() - 57, 0));
+        c.pool().ref().txId(),
+        new TxRecord(c.pool().match().createdAt(), c.scoop().blockNo() - 57, 0));
     index.addTx(c.tx().txId(), new TxRecord(c.block().point(), c.scoop().blockNo(), 0));
     return index;
   }
@@ -857,6 +988,10 @@ final class CntDexExportMainTest {
     assertFalse(Files.exists(outDir.resolve("dex_pool_state.jsonl.tmp")), "no pool-state tmp");
     assertFalse(Files.exists(outDir.resolve("dex_swap.jsonl")), "no swap export");
     assertFalse(Files.exists(outDir.resolve("dex_swap.jsonl.tmp")), "no swap tmp");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")), "no order-book fill export");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl.tmp")), "no order-book fill tmp");
   }
 
   private static String cip26Mapping(AssetId asset) {

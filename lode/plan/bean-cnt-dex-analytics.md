@@ -225,10 +225,14 @@ linked implementation, production load, public API evidence, and UI evidence are
   rows: `sentry.dex_orderbook_fill`, `DexOrderBookFill`, the JSONEachRow renderer, optional
   `dex_orderbook_fill.jsonl` loader/verification hooks, and `/v1/dex/orderbook/fills` exist for
   future proven fills. This does not add any public GeniusYield/MuesliSwap rows by itself.
+- [x] The standard CNT/DEX exporter path can now emit future order-book fills: generic
+  transaction-context fill decoders feed `DexCntEnricher.BlockDexRows.orderBookFills`, and
+  `CntDexExportMain.exportDexRows` writes `dex_orderbook_fill.jsonl` while preserving fail-closed
+  decoder behavior and `--dex` filtering.
 - [ ] Order-book decoder/export/backfill work remains missing: future MuesliSwap/GeniusYield decoders
-  still need real fixtures, transaction-context decoding, exporter wiring to emit
-  `dex_orderbook_fill.jsonl`, ClickHouse load evidence, Worker/static deploy evidence, and public UI
-  evidence before they count as coverage.
+  still need real fixtures, transaction-context decoding, protocol-specific fill decoder wiring,
+  ClickHouse load evidence, Worker/static deploy evidence, and public UI evidence before they count
+  as coverage.
 - [ ] DEX pair label quality stays open for every new protocol load. Rows that look like
   `7ccb5f1c63/be18c25cdb`, pool-NFT labels, CIP-67/CIP-68-prefixed raw labels, or nameless policy
   fragments must be classified and fixed through registry metadata, printable asset-name decoding,
@@ -911,6 +915,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   decoder: `sentry.dex_orderbook_fill` is separate from `dex_swap`, keyed by transaction, consumed
   order ref, and fill index, and carries filled assets/amounts, fees, payout evidence,
   config/reference evidence, and optional oracle metadata.
+- [x] Add the shared exporter bridge for future order-book decoders:
+  `DexTransactionContextOrderBookFillDecoder` plus `CntDexExportMain.exportDexRows` can now write
+  `dex_orderbook_fill.jsonl` without adding any MuesliSwap/GeniusYield protocol decoder or public
+  coverage.
 - [ ] Model MuesliSwap order-book analytics against the new order-book fill contract before decoder
   code: map consumed order datums, redeemers, payout outputs, maker/taker/creator semantics, fills,
   cancels, and partial matches explicitly instead of forcing rows through reserve-delta `dex_swap`.
@@ -947,6 +955,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   `sentry.dex_orderbook_fill`, `DexOrderBookFill`, `DexCntEnricher.orderBookFillRow`,
   load/verification hooks, and Worker `/v1/dex/orderbook/fills` route exist, while `GENIUSYIELD`
   remains absent from `DexRegistry.mainnet()` and `/v1/dex/coverage`.
+- [x] Add the generic exporter hook required by future GeniusYield execution decoding:
+  transaction-context order-book fill decoders can now emit `dex_orderbook_fill.jsonl` through the
+  standard CNT/DEX exporter, with tests proving positive rows, fail-closed decoder errors, CNT-only
+  no-rewrite behavior, and `--dex` filtering.
 - [ ] Implement and test GeniusYield order-book execution decoding now that the order-book row/table
   schema exists: transaction-context decoding must consume order datums, redeemers,
   config/reference inputs, payouts, maker/taker/contained fees, partial fills, complete fills,
@@ -989,6 +1001,15 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 order-book fill exporter bridge:
+  The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
+  includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through
+  the same `RowSink` path as pool and swap rows. Synthetic exporter coverage proves positive fill
+  output, decoder-error fail-closed behavior, `--dex` filtering, and CNT-only no-rewrite behavior
+  without registering any protocol decoder. Verification: `nix develop --accept-flake-config -c
+  gradle :bean-index:test --tests com.zw3rk.bean.index.CntDexExportMainTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.dex.DexOrderBookFillTest --rerun-tasks`.
 - [x] 2026-06-28 inert order-book fill storage/API contract:
   `sentry.dex_orderbook_fill`, `DexOrderBookFill`, the ClickHouse JSONEachRow renderer,
   loader/verification hooks, Worker SQL builder, and `/v1/dex/orderbook/fills` route were added as a

@@ -49,6 +49,7 @@ public final class DexCntEnricher {
   private final DexRegistry registry;
   private final QueryIndex contextIndex;
   private final List<DexTransactionContextTradeDecoder> contextTradeDecoders;
+  private final List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders;
   private final Set<Dex> contextOnlyDexes;
   private final Map<String, PoolState> prevPool =
       new HashMap<>(); // DEX:poolId -> last state (for swaps)
@@ -58,28 +59,47 @@ public final class DexCntEnricher {
   }
 
   public DexCntEnricher(DexRegistry registry) {
-    this(registry, null, DexTransactionContextTradeDecoders.none());
+    this(
+        registry,
+        null,
+        DexTransactionContextTradeDecoders.none(),
+        DexTransactionContextOrderBookFillDecoders.none());
   }
 
   public DexCntEnricher(
       DexRegistry registry,
       QueryIndex contextIndex,
       List<DexTransactionContextTradeDecoder> contextTradeDecoders) {
+    this(
+        registry,
+        contextIndex,
+        contextTradeDecoders,
+        DexTransactionContextOrderBookFillDecoders.none());
+  }
+
+  public DexCntEnricher(
+      DexRegistry registry,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders) {
     this.registry = Objects.requireNonNull(registry, "registry");
     this.contextTradeDecoders = List.copyOf(contextTradeDecoders);
+    this.contextOrderBookFillDecoders = List.copyOf(contextOrderBookFillDecoders);
     this.contextOnlyDexes =
         registry.defs().stream()
             .filter(DexDef::requiresContextTradeDecoder)
             .map(DexDef::dex)
             .collect(Collectors.toUnmodifiableSet());
-    if (!this.contextTradeDecoders.isEmpty() && contextIndex == null) {
-      throw new IllegalArgumentException("contextIndex is required with context trade decoders");
+    if ((!this.contextTradeDecoders.isEmpty() || !this.contextOrderBookFillDecoders.isEmpty())
+        && contextIndex == null) {
+      throw new IllegalArgumentException("contextIndex is required with context decoders");
     }
     this.contextIndex = contextIndex;
   }
 
   /** A block's DEX rows: every touched pool's state + each net swap. */
-  public record BlockDexRows(List<PoolState> pools, List<DexTrade> swaps) {}
+  public record BlockDexRows(
+      List<PoolState> pools, List<DexTrade> swaps, List<DexOrderBookFill> orderBookFills) {}
 
   /** Fold one block into its pool-state + swap rows. */
   public BlockDexRows enrich(IngestBlock block) {
@@ -90,6 +110,7 @@ public final class DexCntEnricher {
     contextTrades(block).stream()
         .filter(t -> swapKeys.add(DexTradeTracker.tradeKey(t)))
         .forEach(swaps::add);
+    List<DexOrderBookFill> orderBookFills = contextOrderBookFills(block);
     pools.forEach(
         (poolId, current) -> {
           PoolState previous = prevPool.put(poolId, current);
@@ -99,7 +120,7 @@ public final class DexCntEnricher {
                 .ifPresent(swaps::add);
           }
         });
-    return new BlockDexRows(poolRows, swaps);
+    return new BlockDexRows(poolRows, swaps, orderBookFills);
   }
 
   private Optional<DexTrade> reserveDeltaTrade(PoolState previous, PoolState current) {
@@ -119,6 +140,26 @@ public final class DexCntEnricher {
         continue;
       }
       for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
+        try {
+          out.addAll(decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex));
+        } catch (RuntimeException ignored) {
+          // Optional context decoders are additive; malformed protocol context must fail closed.
+        }
+      }
+    }
+    return out;
+  }
+
+  private List<DexOrderBookFill> contextOrderBookFills(IngestBlock block) {
+    if (contextIndex == null || contextOrderBookFillDecoders.isEmpty()) {
+      return List.of();
+    }
+    List<DexOrderBookFill> out = new ArrayList<>();
+    for (BlockTransaction btx : block.transactions()) {
+      if (!btx.valid()) {
+        continue;
+      }
+      for (DexTransactionContextOrderBookFillDecoder decoder : contextOrderBookFillDecoders) {
         try {
           out.addAll(decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex));
         } catch (RuntimeException ignored) {

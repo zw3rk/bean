@@ -22,6 +22,8 @@ import com.zw3rk.bean.index.cnt.CntAssetRows;
 import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexCntEnricher;
 import com.zw3rk.bean.index.dex.DexRegistry;
+import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoder;
+import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoders;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
@@ -75,6 +77,8 @@ public final class CntDexExportMain {
         sundaeContextTrades
             ? DexTransactionContextTradeDecoders.sundaeSwapV3()
             : DexTransactionContextTradeDecoders.none();
+    List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders =
+        DexTransactionContextOrderBookFillDecoders.none();
 
     try (JsonEachRowSinks.RowSink sink = sink(opts)) {
       InMemoryIndex memoryIndex = null;
@@ -132,15 +136,20 @@ public final class CntDexExportMain {
                   sundaeContextTrades && offHeapIndex != null
                       ? OffHeapIndex.openExisting(offHeapIndex)
                       : null) {
+            boolean hasContextDecoders =
+                !contextTradeDecoders.isEmpty() || !contextOrderBookFillDecoders.isEmpty();
             InMemoryIndex replayMemoryIndex =
-                offHeapIndex == null && (!dexOnly || !contextTradeDecoders.isEmpty())
+                offHeapIndex == null && (!dexOnly || hasContextDecoders)
                     ? new InMemoryIndex()
                     : null;
             memoryIndex = replayMemoryIndex;
             QueryIndex contextIndex = contextOffHeap != null ? contextOffHeap : replayMemoryIndex;
             DexCntEnricher dex =
                 new DexCntEnricher(
-                    DexRegistry.forNetwork(network), contextIndex, contextTradeDecoders);
+                    DexRegistry.forNetwork(network),
+                    contextIndex,
+                    contextTradeDecoders,
+                    contextOrderBookFillDecoders);
             applied =
                 ImmutableDbBackfill.run(
                     db,
@@ -231,7 +240,13 @@ public final class CntDexExportMain {
       List<DexTransactionContextTradeDecoder> contextTradeDecoders,
       JsonEachRowSinks.RowSink sink) {
     return exportDexRows(
-        network, blocks, contextIndex, contextTradeDecoders, sink, Optional.empty());
+        network,
+        blocks,
+        contextIndex,
+        contextTradeDecoders,
+        DexTransactionContextOrderBookFillDecoders.none(),
+        sink,
+        Optional.empty());
   }
 
   static long exportDexRows(
@@ -241,9 +256,30 @@ public final class CntDexExportMain {
       List<DexTransactionContextTradeDecoder> contextTradeDecoders,
       JsonEachRowSinks.RowSink sink,
       Optional<Dex> dexFilter) {
+    return exportDexRows(
+        network,
+        blocks,
+        contextIndex,
+        contextTradeDecoders,
+        DexTransactionContextOrderBookFillDecoders.none(),
+        sink,
+        dexFilter);
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
+      JsonEachRowSinks.RowSink sink,
+      Optional<Dex> dexFilter) {
     DexCntEnricher dex =
         new DexCntEnricher(
-            DexRegistry.forNetwork(network), contextIndex, contextTradeDecoders);
+            DexRegistry.forNetwork(network),
+            contextIndex,
+            contextTradeDecoders,
+            contextOrderBookFillDecoders);
     long applied = 0;
     for (IngestBlock block : blocks) {
       writeDexRows(network, dex, block, sink, dexFilter);
@@ -259,14 +295,16 @@ public final class CntDexExportMain {
       JsonEachRowSinks.RowSink sink,
       Optional<Dex> dexFilter) {
     DexCntEnricher.BlockDexRows rows = dex.enrich(block);
-    rows.pools()
-        .stream()
+    rows.pools().stream()
         .filter(p -> matchesDexFilter(p.dex(), dexFilter))
         .forEach(p -> sink.accept("dex_pool_state", DexCntEnricher.poolStateRow(network, p)));
-    rows.swaps()
-        .stream()
+    rows.swaps().stream()
         .filter(s -> matchesDexFilter(s.dex(), dexFilter))
         .forEach(s -> sink.accept("dex_swap", DexCntEnricher.swapRow(network, s)));
+    rows.orderBookFills().stream()
+        .filter(f -> matchesDexFilter(f.dex(), dexFilter))
+        .forEach(
+            f -> sink.accept("dex_orderbook_fill", DexCntEnricher.orderBookFillRow(network, f)));
   }
 
   private static boolean matchesDexFilter(Dex dex, Optional<Dex> dexFilter) {
@@ -292,8 +330,7 @@ public final class CntDexExportMain {
       throw new IllegalArgumentException(
           "--dex=SUNDAESWAP_V3 requires --experimental-sundae-v3-context-trades");
     }
-    if (sundaeFastBackfill
-        && (!dexOnly || dexFilter.filter(Dex.SUNDAESWAP_V3::equals).isEmpty())) {
+    if (sundaeFastBackfill && (!dexOnly || dexFilter.filter(Dex.SUNDAESWAP_V3::equals).isEmpty())) {
       throw new IllegalArgumentException(
           "--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3");
     }
@@ -429,7 +466,10 @@ public final class CntDexExportMain {
         }
       }
       System.out.println(
-          "[cnt-dex-export] cnt compact holder pairs=" + assetAddressPairs + " work_dir=" + workDir);
+          "[cnt-dex-export] cnt compact holder pairs="
+              + assetAddressPairs
+              + " work_dir="
+              + workDir);
       holders.compact();
       Map<AssetId, Integer> counts = countHolders(holders);
       System.out.println("[cnt-dex-export] cnt holder_count_assets=" + counts.size());
