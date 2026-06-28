@@ -396,6 +396,11 @@ applicable.
 - [x] Latest "make sure we track all of these missing items" follow-up was rechecked on 2026-06-28:
   every still-open user-facing gap remains an unchecked item below, and recently closed local-only
   slices stay separate from production/public-coverage gates.
+- [x] Latest follow-up after the CIP-26 registry-metadata-load question was rechecked on 2026-06-28:
+  the current mainnet CIP-26 load is recorded as present evidence, while the still-missing items stay
+  open below as recurring production gates: future DEX protocol coverage, per-protocol label quality,
+  CNT/CIP-26 reload health, deterministic mempool bodies, live pending/filled order proof,
+  deploy/status evidence, and linear-only branch integration.
 - [x] Local public-status route support is implemented for the deploy evidence gate:
   `/v1/status` exposes service, app version, Worker version/source, optional git/deploy/build metadata,
   implemented DEX coverage, Worker tests, the local Wrangler smoke, and

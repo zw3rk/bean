@@ -469,6 +469,12 @@ schemas.
   pools/pairs rows with matching `dex` fields and clean labels, and can scope order-detail proof to
   the requested DEX when `--require-dex-order-detail` is set. This remains a future-coverage guard,
   not a claim that any additional protocol is deployed.
+- [x] Latest follow-up after the CIP-26 registry-metadata-load question is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  the current mainnet CIP-26 load remains recorded as present evidence, while future DEX protocol
+  coverage, per-protocol label quality, recurring CNT/CIP-26 reload health, deterministic mempool
+  bodies, live pending/filled order proof, deploy/status evidence, and linear-only integration remain
+  unchecked evidence gates.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.
