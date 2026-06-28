@@ -460,7 +460,9 @@ applicable.
   protocol counts, public `/v1/dex/coverage`, and public label-audit samples before a future
   protocol backfill can be accepted. This is a closure condition for future WingRiders/MuesliSwap/
   GeniusYield/Splash/Spectrum/VyFinance deploys; it does not claim any of those protocols are public
-  coverage yet.
+  coverage yet. Regression coverage now also proves a required-DEX raw-label failure from
+  `scripts/dex-pair-label-audit.sh` bubbles through the operational evidence wrapper instead of
+  being hidden by the higher-level archive flow.
 - [x] Deterministic per-protocol public route filtering is implemented:
   `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` accept optional
   `dex=<DEX>` filters, and the required-DEX evidence path fetches filtered pools/pairs/volume/trades
@@ -2402,7 +2404,8 @@ unchecked until the named implementation, evidence, and deployment gates are act
   evidence bundle and fails closed unless every required DEX appears in the ClickHouse protocol set,
   public `/v1/dex/coverage`, and the archived `dex-pair-label-audit` samples. Regression coverage
   proves a positive `MINSWAP_V1` run plus invalid DEX names, missing ClickHouse protocol rows,
-  missing coverage rows, and missing public label-audit samples. Verification:
+  missing coverage rows, missing public label-audit samples, and required-DEX raw volume-label audit
+  failures bubbling through the operational wrapper. Verification:
   `bash scripts/test/dex-cnt-operational-evidence-test.sh` and
   `bash scripts/test/dex-pair-label-audit-test.sh`.
 - [x] 2026-06-28 deterministic per-protocol DEX route filters:

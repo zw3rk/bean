@@ -254,22 +254,23 @@ function response(url) {
     return [hosky];
   }
   if (pathname === "/v1/dex/pools") {
-    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingPool];
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingPool];
     return mode === "empty-pools" ? [] : [pawChicoin];
   }
   if (pathname === "/v1/dex/pairs") {
-    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingPool];
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingPool];
     return [aggregatePair];
   }
   if (pathname === "/v1/dex/volume") {
+    if (dex === "WINGRIDERS_V2" && mode === "wing-raw-volume-label") return [{ ...wingVolume, pair_label: "ADA/575254" }];
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingVolume];
     if (mode === "bad-volume-route") return { rows: [volumeRow] };
     if (mode === "empty-volume") return [];
     return [volumeRow];
   }
-  if (pathname === "/v1/dex/coverage") return mode === "coverage-wing" || mode === "wing" ? coverageWithWing : coverage;
+  if (pathname === "/v1/dex/coverage") return mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label" ? coverageWithWing : coverage;
   if (pathname === "/v1/dex/trades") {
-    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingTrade];
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingTrade];
     if (mode === "bad-trades-route") return { rows: [exactSundaeTrade] };
     if (mode === "empty-trades") return [];
     return [exactSundaeTrade];
@@ -496,6 +497,20 @@ grep -F '"WINGRIDERS_V2"' "$TMP/required-dex-wing-good/dex-pair-label-audit.json
 [ -s "$TMP/required-dex-wing-good/public-dex-pools-WINGRIDERS_V2.json" ]
 [ -s "$TMP/required-dex-wing-good/public-dex-pairs-WINGRIDERS_V2.json" ]
 [ -s "$TMP/required-dex-wing-good/public-dex-volume-WINGRIDERS_V2.json" ]
+
+printf 'wing-raw-volume-label\n' >"$mode_file"
+if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-dex-wing-raw-volume-label" \
+  --run-id=required_dex_wing_raw_volume_label \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 >"$TMP/required-dex-wing-raw-volume-label.out" 2>"$TMP/required-dex-wing-raw-volume-label.err"; then
+  echo "expected operational evidence to fail when required DEX label audit finds a raw volume label" >&2
+  exit 1
+fi
+grep -F 'dex_volume:WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment: "575254"' \
+  "$TMP/required-dex-wing-raw-volume-label.err" >/dev/null
 
 printf 'good\n' >"$mode_file"
 

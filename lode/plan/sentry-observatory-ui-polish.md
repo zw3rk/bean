@@ -606,9 +606,9 @@ schemas.
   WingRiders source-shaped no-trade hardening, protocol backfill final-target reconciliation,
   synthetic pending/filled raw-object and stream correlation, and local label/CIP-26 drift fixtures
   were made explicit there; the raw-object/stream correlation, final-target reconciliation,
-  CNT/CIP-26 detail-drift, local DEX raw-label fixture, and WingRiders synthetic treasury/reward
-  no-trade slices are now checked locally while real mainnet/browser proof and production coverage
-  gates remain open.
+  CNT/CIP-26 detail-drift, local DEX raw-label fixture, required-DEX raw-label wrapper propagation,
+  and WingRiders synthetic treasury/reward no-trade slices are now checked locally while real
+  mainnet/browser proof and production coverage gates remain open.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence
