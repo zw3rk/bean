@@ -409,6 +409,9 @@ applicable.
 - [x] Harden WingRiders malformed swap-direction request coverage: unsupported direction
   constructors keep the request UTxO visible to pending-order detection, but do not decode as a swap
   intent or produce a false pending trade.
+- [x] Add WingRiders synthetic treasury/reward no-trade coverage: gross balances and treasury fields
+  can move together while treasury-adjusted reserves stay unchanged, and that must not emit
+  `dex_swap` rows.
 - [x] WingRiders guarded backfill/load helper is implemented as production-enablement only:
   `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and

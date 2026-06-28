@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -75,6 +76,39 @@ public final class WingRidersV2FixtureSupport {
     return new Case(before, after, scoop);
   }
 
+  public static Case adaWrtTreasuryExtraction() {
+    PoolFixture before =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties");
+    BigInteger treasuryA = BigInteger.valueOf(before.coin()).subtract(before.expectedReserveA());
+    BigInteger treasuryB = before.assetBQuantity().subtract(before.expectedReserveB());
+    BigInteger extractedAda = BigInteger.valueOf(1_000_000L);
+    BigInteger extractedWrt = BigInteger.valueOf(50_000_000L);
+    if (treasuryA.compareTo(extractedAda) <= 0 || treasuryB.compareTo(extractedWrt) <= 0) {
+      throw new IllegalStateException("WingRiders treasury fixture lacks synthetic extraction headroom");
+    }
+    PoolFixture after =
+        new PoolFixture(
+            before.txId() + "-treasury",
+            BigInteger.valueOf(before.coin()).subtract(extractedAda).longValueExact(),
+            compactPoolDatum(
+                before.assetB(), treasuryA.subtract(extractedAda), treasuryB.subtract(extractedWrt)),
+            before.blockNo() + 1,
+            before.validityToken(),
+            before.lpToken(),
+            before.assetB(),
+            before.assetBQuantity().subtract(extractedWrt),
+            before.expectedReserveA(),
+            before.expectedReserveB());
+    ScoopFixture scoop =
+        new ScoopFixture(
+            before.txId() + "-treasury",
+            before.blockNo() + 1,
+            before.blockNo() + 1,
+            BigInteger.ZERO,
+            BigInteger.ZERO);
+    return new Case(before, after, scoop);
+  }
+
   private static PoolFixture loadPool(String resource) {
     Properties p = loadProperties(resource);
     Optional<AssetId> assetB = assetRef(p, "asset_b");
@@ -126,6 +160,35 @@ public final class WingRidersV2FixtureSupport {
       address[i] = 0x07;
     }
     return address;
+  }
+
+  private static byte[] compactPoolDatum(
+      AssetId assetB, BigInteger treasuryA, BigInteger treasuryB) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(2);
+    w.writeBytes(HEX.parseHex(WingRidersV2.REQUEST_CRED_HEX));
+    w.writeTag(121).writeArrayHeader(4);
+    writeAssetPair(w, Optional.empty(), Optional.of(assetB));
+    w.writeUInt(1);
+    w.writeInteger(treasuryA);
+    w.writeInteger(treasuryB);
+    return w.toByteArray();
+  }
+
+  private static void writeAssetPair(
+      CborWriter w, Optional<AssetId> assetA, Optional<AssetId> assetB) {
+    w.writeTag(121).writeArrayHeader(2);
+    writeAsset(w, assetA);
+    writeAsset(w, assetB);
+  }
+
+  private static void writeAsset(CborWriter w, Optional<AssetId> asset) {
+    w.writeTag(121).writeArrayHeader(2);
+    if (asset.isEmpty()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      w.writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+    }
   }
 
   private static Optional<AssetId> assetRef(Properties p, String prefix) {

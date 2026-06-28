@@ -320,4 +320,22 @@ final class DexTradeTrackerTest {
         "fixture must be a same-sign withdraw-liquidity reserve movement");
     assertTrue(tracker.pairs().isEmpty(), "withdraw-liquidity must not create a swap trade");
   }
+
+  @Test
+  void wingRidersTreasuryOnlyReserveMovementDoesNotRecordTrade() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtTreasuryExtraction();
+    DexTradeTracker tracker =
+        new DexTradeTracker(DexRegistry.mainnet(), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    tracker.apply(c.beforeBlock());
+    tracker.apply(c.afterBlock());
+
+    assertEquals(BigInteger.ZERO, c.scoop().expectedDeltaReserveA());
+    assertEquals(BigInteger.ZERO, c.scoop().expectedDeltaReserveB());
+    assertEquals(c.before().expectedReserveA(), c.after().expectedReserveA());
+    assertEquals(c.before().expectedReserveB(), c.after().expectedReserveB());
+    assertTrue(
+        tracker.pairs().isEmpty(),
+        "treasury-only gross balance movement must not create a swap trade");
+  }
 }
