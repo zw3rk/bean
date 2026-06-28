@@ -31,7 +31,7 @@ off the public net (the locked hosting decision).
 nix develop -c make sentry-api-cf-test    # 70 unit tests (model, sql, hub, render, stream, panels)
 nix develop -c make sentry-api-cf-smoke   # live miniflare: SSE init · push→update · auth 401 · WS init
 nix develop --accept-flake-config .#coordinator-cf -c \
-  sh -c 'cd cloud/sentry-api-cf && wrangler deploy --dry-run --outdir /tmp/_b'   # bundles w/ the DO
+  bash scripts/sentry-api-cf-deploy.sh --dry-run --outdir /tmp/_b   # bundles w/ the DO
 ```
 
 The smoke (`test/stream-smoke.sh`) drives the **real** Worker+DO in the local workers runtime, so it
@@ -45,6 +45,12 @@ empty `init`); the only thing it can't prove is *live data* — that's the post-
 ```bash
 nix develop -c make sentry-api-cf-deploy   # wrangler deploy → bean-sentry-api
 ```
+
+The deploy target runs `scripts/sentry-api-cf-deploy.sh`, which passes public status metadata to
+Wrangler as deploy vars: `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and
+`WORKER_BUILD_ID`. Operators may override any of those environment variables, but the default uses the
+current git SHA plus a UTC deploy timestamp. Post-deploy evidence should reject `/v1/status` responses
+with `version_source=default` or empty git/deploy/build fields.
 
 First deploy applies the DO `v1` migration (`new_sqlite_classes = ["ChainHubDO"]` — the SQLite-backed
 class that supports WebSocket Hibernation). Existing secrets persist (`CLICKHOUSE_PASSWORD` is already

@@ -409,10 +409,10 @@ applicable.
 - [x] Latest "track all of these missing items" follow-up was rechecked after the status-route deploy
   evidence: the unchecked items in this open-only section remain the active todo list, and closed
   public facts are separated from recurring evidence gates.
-- [ ] Public status metadata enrichment remains missing. The route is live, but the current public
-  response still uses default `app_version`/`worker_version` metadata and null git/deploy/build fields;
-  wire `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and `WORKER_BUILD_ID` or equivalent
-  deploy-time metadata into future Worker deploys and evidence bundles.
+- [ ] Public status metadata enrichment is in progress: wire deploy-time `WORKER_VERSION`,
+  `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and `WORKER_BUILD_ID` into the Worker deploy command, make
+  recurring evidence fail closed on default/null status metadata, update the runbook, run tests, then
+  deploy and archive public `/v1/status` evidence before closing.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
@@ -1329,6 +1329,16 @@ applicable.
 
 ## Active verification log
 
+- [x] 2026-06-28 status deploy metadata wiring:
+  `scripts/sentry-api-cf-deploy.sh` now deploys `bean-sentry-api` with `WORKER_VERSION`,
+  `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and `WORKER_BUILD_ID` Wrangler vars; `make
+  sentry-api-cf-deploy` and `npm run deploy` use that wrapper; recurring DEX/CNT operational
+  evidence now fails closed if public `/v1/status` reports `version_source=default`, a mismatched
+  worker version, or empty git/deploy/build metadata. Verification: `bash
+  scripts/test/sentry-api-cf-deploy-test.sh`, `bash scripts/test/dex-cnt-operational-evidence-test.sh`,
+  `nix develop --accept-flake-config .#coordinator-cf -c make sentry-api-cf-test`,
+  `nix develop --accept-flake-config .#coordinator-cf -c make sentry-api-cf-smoke`, `git diff
+  --check`, and `make verify-rules`.
 - [x] 2026-06-28 public Worker status-route deploy:
   Worker `bean-sentry-api` deployed as version `7f09c79a-8bb1-4b69-9256-d2ce031638a4`; public
   `/v1/status` returns service/app/version/coverage metadata; public `/v1/dex/coverage` still reports

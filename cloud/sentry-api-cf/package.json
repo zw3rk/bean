@@ -8,6 +8,6 @@
   "scripts": {
     "test": "node --test --experimental-transform-types test/*.test.ts",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "bash ../../scripts/sentry-api-cf-deploy.sh"
   }
 }

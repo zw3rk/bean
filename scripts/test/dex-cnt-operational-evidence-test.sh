@@ -141,6 +141,16 @@ const status = {
   deployed_at: "2026-06-28T12:00:00Z",
   build_id: "test-build",
 };
+const defaultStatus = {
+  status: "ok",
+  service: "bean-sentry-api",
+  app_version: "0.1.0",
+  worker_version: "0.1.0",
+  version_source: "default",
+  git_sha: null,
+  deployed_at: null,
+  build_id: null,
+};
 
 function response(pathname) {
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
@@ -151,7 +161,7 @@ function response(pathname) {
   if (pathname === "/v1/dex/volume") return [volumeRow];
   if (pathname === "/v1/dex/coverage") return coverage;
   if (pathname === "/v1/dex/trades") return [exactSundaeTrade];
-  if (pathname === "/v1/status") return status;
+  if (pathname === "/v1/status") return mode === "default-status" ? defaultStatus : status;
   return { error: "not found" };
 }
 
@@ -250,5 +260,17 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   echo "expected operational evidence to fail with empty public DEX pools sample" >&2
   exit 1
 fi
+
+printf 'default-status\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/default-status" \
+  --run-id=default_status \
+  --worker-version=test-worker-version >"$TMP/default-status.out" 2>"$TMP/default-status.err"; then
+  echo "expected operational evidence to fail when /v1/status reports default deploy metadata" >&2
+  exit 1
+fi
+grep -F 'expected "env"' "$TMP/default-status.err" >/dev/null
 
 echo "dex-cnt-operational-evidence-test: ok"

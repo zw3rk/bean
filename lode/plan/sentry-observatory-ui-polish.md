@@ -451,9 +451,10 @@ schemas.
 - [x] Latest "track all of these missing items" follow-up is mirrored in the analytics open-only
   ledger after the status-route deploy evidence, with current facts separated from recurring missing
   gates.
-- [ ] Public status metadata enrichment remains missing: `/v1/status` is live, but the current response
-  still reports default version metadata and null git/deploy/build fields until the deploy pipeline
-  passes explicit Worker version, git SHA, deployed-at, and build id metadata.
+- [ ] Public status metadata enrichment is in progress: `/v1/status` is live, but this remains open
+  until the Worker deploy path passes explicit Worker version, git SHA, deployed-at, and build id
+  metadata, recurring evidence rejects default/null metadata, and fresh public deploy evidence is
+  archived.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

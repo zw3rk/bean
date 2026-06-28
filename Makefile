@@ -182,6 +182,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/wingriders-v2-backfill-load-test.sh
 	$(NIX) bash scripts/test/dex-pair-label-audit-test.sh
 	$(NIX) bash scripts/test/dex-cnt-operational-evidence-test.sh
+	$(NIX) bash scripts/test/sentry-api-cf-deploy-test.sh
 	$(NIX) bash scripts/test/pending-order-local-evidence-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
 
@@ -251,7 +252,7 @@ sentry-api-cf-dev: ## 🌩  Run the observatory Worker locally (miniflare; SSE s
 	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && wrangler dev'
 
 sentry-api-cf-deploy: ## 🚀 Publish the observatory Worker (needs wrangler login + secrets)
-	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && wrangler deploy'
+	$(NIX_CF) bash scripts/sentry-api-cf-deploy.sh
 
 sentry-api-cf-smoke: ## 🌩  Live smoke of the streaming hub (wrangler dev: SSE init + push→update + WS)
 	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && bash test/stream-smoke.sh'

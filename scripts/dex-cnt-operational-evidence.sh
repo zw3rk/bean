@@ -213,7 +213,7 @@ CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/status" -o "$OUT_DIR/public-worker-status.json"
 
-node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
+EXPECTED_WORKER_VERSION="$WORKER_VERSION" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
 const fs = require("node:fs");
 const [poolsPath, coveragePath, cntPath, statusPath] = process.argv.slice(2);
 
@@ -270,6 +270,17 @@ if (typeof status.worker_version !== "string" || status.worker_version.length ==
 }
 if (typeof status.app_version !== "string" || status.app_version.length === 0) {
   fail("Worker status has no app_version");
+}
+if (status.version_source !== "env") {
+  fail(`Worker status version_source is ${JSON.stringify(status.version_source)}, expected "env"`);
+}
+if (status.worker_version !== process.env.EXPECTED_WORKER_VERSION) {
+  fail(`Worker status worker_version ${JSON.stringify(status.worker_version)} does not match expected ${JSON.stringify(process.env.EXPECTED_WORKER_VERSION)}`);
+}
+for (const field of ["git_sha", "deployed_at", "build_id"]) {
+  if (typeof status[field] !== "string" || status[field].length === 0) {
+    fail(`Worker status has no ${field}`);
+  }
 }
 console.log(`public_dex_pools_sample_rows=${pools.length}`);
 console.log(`public_cnt_tokens_sample_rows=${cnt.length}`);
