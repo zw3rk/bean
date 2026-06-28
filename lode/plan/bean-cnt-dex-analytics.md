@@ -301,9 +301,10 @@ applicable.
   `dex_orderbook_fill` rows, ClickHouse loads them, Worker/static deploy exposes the rows, and public
   route/UI evidence proves the fills without counting them as AMM reserve-delta swaps.
 - [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds, the first
-  unregistered pool-state decoder, and two old/new reserve-delta vectors are not enough by
-  themselves; non-swap AMM batch-order vectors, malformed/wrong-address negatives, external
-  comparison, backfill/load, coverage-route evidence, and dashboard evidence are still required.
+  unregistered pool-state decoder, two old/new reserve-delta vectors, and one real `Withdraw`
+  non-swap vector are not enough by themselves; `Deposit`/`OneSideDeposit` vectors,
+  malformed/wrong-address negatives, external comparison, backfill/load, coverage-route evidence, and
+  dashboard evidence are still required.
 - [x] Resolve the local hash-only pool-datum blocker for future MuesliSwap AMM
   backfills. DEX pool folding must resolve datum-hash outputs through `QueryIndex.datum(hash)` when
   an index is available, while preserving inline-only behavior and fail-closed behavior when the
@@ -994,10 +995,10 @@ applicable.
 - [ ] Capture MuesliSwap AMM golden vectors before any public registration: deployed pool address,
   pool NFT/LP/factory identifiers, full pool inline datum bytes, pool UTxO value, and AMM batch-order
   datum bytes now have durable seed coverage, and two old/new pool-state vectors are pinned, including
-  a source-shaped `DirectSwap` redeemer. Non-swap AMM batch-order spends (`Deposit`, `Withdraw`,
-  `OneSideDeposit`), malformed/wrong-address negatives, and an external oracle/app/API comparison row
-  remain missing.
-- [ ] IN PROGRESS: Capture at least one real MuesliSwap AMM non-swap batch-order spend vector and
+  a source-shaped `DirectSwap` redeemer. One real `Withdraw` batch-order spend is now pinned and
+  proves same-sign reserve deltas do not emit swaps. `Deposit`/`OneSideDeposit` vectors,
+  malformed/wrong-address negatives, and an external oracle/app/API comparison row remain missing.
+- [x] Capture at least one real MuesliSwap AMM non-swap batch-order spend vector and
   prove it does not produce a reserve-delta swap row. Prefer `Deposit`, `Withdraw`, or
   `OneSideDeposit` evidence from Koios `tx_utxos`/`utxo_info`/`datum_info`; keep public coverage
   gated until the remaining non-swap variants, oracle comparison, and production backfill evidence
@@ -1987,6 +1988,17 @@ applicable.
   --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --tests
   com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest --rerun-tasks`.
+- [x] 2026-06-28 MuesliSwap AMM non-swap Withdraw vector:
+  [MuesliSwap AMM old/new pool vectors](../reports/2026-06-28-muesliswap-amm-swap-vector.md)
+  now also records transaction `1750fa665aca20b66e7b4ed8a346be6c7c082ff01f0f3308c6bb446c597db6da`,
+  which spends a worldmobiletoken `Withdraw` batch order. The fixture pins `odStep` constructor `1`,
+  consumed LP `488850848`, reserve deltas `-265512667/-1060545776`, matching total-liquidity
+  decrease, `Swaps.fromDelta` silence, local tracker/enricher no-swap behavior, and default
+  mainnet-registry silence. Remaining Muesli AMM gates are `Deposit`/`OneSideDeposit` vectors,
+  malformed/wrong-address negatives, oracle/app comparison, production backfill/load, coverage-route
+  evidence, and dashboard evidence. Verification: `nix develop --accept-flake-config -c gradle
+  :bean-index:test --tests com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest`.
 
 ## Public Sentry API routes
 

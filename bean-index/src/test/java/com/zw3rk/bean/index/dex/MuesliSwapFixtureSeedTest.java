@@ -46,7 +46,10 @@ final class MuesliSwapFixtureSeedTest {
             "/dex/muesliswap/amm/pool-muesliswaptestpool-6cba.properties",
             "/dex/muesliswap/amm/pool-worldmobile-before-2812.properties",
             "/dex/muesliswap/amm/pool-worldmobile-after-2812.properties",
-            "/dex/muesliswap/amm/batch-order-a6cf.properties")) {
+            "/dex/muesliswap/amm/pool-worldmobile-withdraw-before-1750.properties",
+            "/dex/muesliswap/amm/pool-worldmobile-withdraw-after-1750.properties",
+            "/dex/muesliswap/amm/batch-order-a6cf.properties",
+            "/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties")) {
       DatumFixture fixture = loadDatumFixture(resource);
 
       assertTrue(fixture.ref().contains("#"), resource);
@@ -138,6 +141,66 @@ final class MuesliSwapFixtureSeedTest {
   }
 
   @Test
+  void ammWithdrawBatchOrderSeedPinsOrderStepAndLpAsset() {
+    DatumFixture batch =
+        loadDatumFixture("/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties");
+    PlutusData.Constr top =
+        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(batch.inlineDatum()));
+    PlutusData.Constr step = assertInstanceOf(PlutusData.Constr.class, top.fields().get(3));
+
+    assertEquals(
+        Integer.parseInt(required(batch.properties(), "expected_order_step_constructor")),
+        step.alternative());
+    assertEquals("Withdraw", required(batch.properties(), "expected_order_step"));
+    assertEquals(2, step.fields().size());
+    assertEquals(
+        new BigInteger(required(batch.properties(), "expected_min_coin_a")),
+        assertInstanceOf(PlutusData.DataInt.class, step.fields().get(0)).value());
+    assertEquals(
+        new BigInteger(required(batch.properties(), "expected_min_coin_b")),
+        assertInstanceOf(PlutusData.DataInt.class, step.fields().get(1)).value());
+    assertEquals("488850848", required(batch.properties(), "lp_token_quantity"));
+    assertEquals(
+        "af3d70acf4bd5b3abb319a7d75c89fb3e56eafcdd46b2e9b57a2557f",
+        required(batch.properties(), "lp_token_policy"));
+    assertEquals(
+        "f6602f7b01ba8ca752f4859092d403d753ea425061eb78bc13bb9d328e221608",
+        required(batch.properties(), "lp_token_name"));
+  }
+
+  @Test
+  void ammWithdrawSeedPinsSameSignDeltasAndLiquidityBurn() {
+    DatumFixture before =
+        loadDatumFixture("/dex/muesliswap/amm/pool-worldmobile-withdraw-before-1750.properties");
+    DatumFixture after =
+        loadDatumFixture("/dex/muesliswap/amm/pool-worldmobile-withdraw-after-1750.properties");
+    DatumFixture batch =
+        loadDatumFixture("/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties");
+    Properties withdraw = loadProperties("/dex/muesliswap/amm/withdraw-worldmobile-1750.properties");
+
+    assertEquals(required(withdraw, "before_pool_ref"), before.ref());
+    assertEquals(required(withdraw, "after_pool_ref"), after.ref());
+    assertEquals(required(withdraw, "batch_order_ref"), batch.ref());
+    assertEquals(required(before.properties(), "spent_by_tx_id"), required(withdraw, "tx_id"));
+    assertEquals(required(batch.properties(), "spent_by_tx_id"), required(withdraw, "tx_id"));
+
+    BigInteger deltaA = BigInteger.valueOf(after.coin()).subtract(BigInteger.valueOf(before.coin()));
+    BigInteger deltaB =
+        bigInt(after.properties(), "pool_token_quantity")
+            .subtract(bigInt(before.properties(), "pool_token_quantity"));
+    BigInteger liquidityDelta =
+        bigInt(after.properties(), "expected_total_liquidity")
+            .subtract(bigInt(before.properties(), "expected_total_liquidity"));
+
+    assertEquals(bigInt(withdraw, "expected_delta_reserve_a"), deltaA);
+    assertEquals(bigInt(withdraw, "expected_delta_reserve_b"), deltaB);
+    assertEquals(bigInt(withdraw, "expected_delta_total_liquidity"), liquidityDelta);
+    assertTrue(deltaA.signum() < 0);
+    assertTrue(deltaB.signum() < 0);
+    assertEquals(bigInt(batch.properties(), "lp_token_quantity").negate(), liquidityDelta);
+  }
+
+  @Test
   void orderBookOpenOrderSeedsRecordDatumAvailabilityBeforeDecoderWork() {
     OrderFixture v1 =
         loadOrderFixture("/dex/muesliswap/orderbook/order-v1-lovelace-76f3.properties");
@@ -224,6 +287,10 @@ final class MuesliSwapFixtureSeedTest {
       throw new IllegalStateException("missing " + key);
     }
     return value.trim();
+  }
+
+  private static BigInteger bigInt(Properties p, String key) {
+    return new BigInteger(required(p, key));
   }
 
   private record DatumFixture(

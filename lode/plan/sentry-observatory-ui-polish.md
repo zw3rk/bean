@@ -375,8 +375,9 @@ schemas.
 - [x] MuesliSwap live fixture seed progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   V1/V1.1 open order seeds, AMM pool/batch-order datum seeds, and two AMM old/new reserve-delta
-  vectors are now pinned and tested, while matched/cancel order-book transactions, non-swap AMM
-  vectors, additional negative fixtures, oracle comparison, and public coverage remain open.
+  vectors are now pinned and tested; the first real AMM `Withdraw` non-swap vector is also pinned and
+  tested. Matched/cancel order-book transactions, remaining AMM `Deposit`/`OneSideDeposit` vectors,
+  additional negative fixtures, oracle comparison, and public coverage remain open.
 - [x] MuesliSwap AMM local decoder progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   the first pool-state decoder is implemented and tested against the pinned pool datum, but remains

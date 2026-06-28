@@ -6,9 +6,9 @@ title: "MuesliSwap AMM old/new pool vectors"
 # MuesliSwap AMM old/new pool vectors
 
 Date: 2026-06-28
-Scope: add two durable MuesliSwap AMM pool-state update vectors before any public registration. This
-does not claim public MuesliSwap coverage; non-swap batch-order spends, order-book fills, backfill,
-and external oracle comparison remain open.
+Scope: add durable MuesliSwap AMM pool-state update vectors before any public registration. This
+does not claim public MuesliSwap coverage; remaining non-swap batch-order variants, order-book fills,
+backfill, and external oracle comparison remain open.
 
 ## Source
 
@@ -30,27 +30,36 @@ curl -fsS -X POST 'https://api.koios.rest/api/v1/address_info' \
 curl -fsS -X POST 'https://api.koios.rest/api/v1/tx_utxos' \
   -H 'content-type: application/json' \
   -d '{"_tx_hashes":["6cba5eb7f7c9e31345b613d7175a8e621bb24465e027c1813d9a8dbe39cedaa2",
-                     "2812c28542106117217617f5eee63e83cc8ff8239929b332e383d4a9d07bb467"]}'
+                     "2812c28542106117217617f5eee63e83cc8ff8239929b332e383d4a9d07bb467",
+                     "1750fa665aca20b66e7b4ed8a346be6c7c082ff01f0f3308c6bb446c597db6da"]}'
 
 curl -fsS -X POST 'https://api.koios.rest/api/v1/utxo_info' \
   -H 'content-type: application/json' \
   -d '{"_utxo_refs":["227c332d9235ea73f95c9649dc4efabe37dfb5cc56324f417345074381b095f9#2",
                      "6cba5eb7f7c9e31345b613d7175a8e621bb24465e027c1813d9a8dbe39cedaa2#2",
                      "f569fb1358ccafe324686cff12f982b56bbc35fe7be9087aa4e3d49f59e0bcf6#4",
-                     "2812c28542106117217617f5eee63e83cc8ff8239929b332e383d4a9d07bb467#3"],
+                     "2812c28542106117217617f5eee63e83cc8ff8239929b332e383d4a9d07bb467#3",
+                     "a5ae92ce9b479d4e377cf9f3753b5f5ccf4fdf9ff6b931c594b5843d116c3054#1",
+                     "1750fa665aca20b66e7b4ed8a346be6c7c082ff01f0f3308c6bb446c597db6da#1",
+                     "c4ba583a286ad7ca9f212ea6f7b87bdcb83298f8f76f1eb23ff132c02a26bb3b#0"],
        "_extended":true}'
 
 curl -fsS -X POST 'https://api.koios.rest/api/v1/datum_info' \
   -H 'content-type: application/json' \
   -d '{"_datum_hashes":["0963890ce6dbfe95ce46bfff69040806fc2ac61dda65b8d4ee5ee09d2b498b65",
-                       "a206b51f5e578c9f7e4e121211e3d366b2e08c0ef06d87f1396cec15bb0748c9"]}'
+                       "a206b51f5e578c9f7e4e121211e3d366b2e08c0ef06d87f1396cec15bb0748c9",
+                       "18a6500746620f047c71b1fcf01c571157fd8ea3118d46838c9accbab2027371",
+                       "d4cf9ca0a1a52b37314f492f9a956cc6512bbcf78a9bf71cc4719482d5759200"]}'
 
 curl -fsS -X POST 'https://api.koios.rest/api/v1/tx_info' \
   -H 'content-type: application/json' \
   -d '{"_tx_hashes":["227c332d9235ea73f95c9649dc4efabe37dfb5cc56324f417345074381b095f9",
                      "6cba5eb7f7c9e31345b613d7175a8e621bb24465e027c1813d9a8dbe39cedaa2",
                      "f569fb1358ccafe324686cff12f982b56bbc35fe7be9087aa4e3d49f59e0bcf6",
-                     "2812c28542106117217617f5eee63e83cc8ff8239929b332e383d4a9d07bb467"]}'
+                     "2812c28542106117217617f5eee63e83cc8ff8239929b332e383d4a9d07bb467",
+                     "a5ae92ce9b479d4e377cf9f3753b5f5ccf4fdf9ff6b931c594b5843d116c3054",
+                     "c4ba583a286ad7ca9f212ea6f7b87bdcb83298f8f76f1eb23ff132c02a26bb3b",
+                     "1750fa665aca20b66e7b4ed8a346be6c7c082ff01f0f3308c6bb446c597db6da"]}'
 ```
 
 ## Vector A - DirectSwap over existing fixture pool
@@ -121,11 +130,58 @@ Expected reserve delta:
 
 `Swaps.fromDelta` therefore classifies the pool update as ADA in and `worldmobiletoken` out.
 
+## Vector C - worldmobiletoken Withdraw batch order
+
+The transaction `1750fa665aca20b66e7b4ed8a346be6c7c082ff01f0f3308c6bb446c597db6da` consumes a
+batch-order UTxO and a pool UTxO:
+
+- batch-order ref:
+  `c4ba583a286ad7ca9f212ea6f7b87bdcb83298f8f76f1eb23ff132c02a26bb3b#0`
+- batch-order datum hash:
+  `d4cf9ca0a1a52b37314f492f9a956cc6512bbcf78a9bf71cc4719482d5759200`
+- batch-order top constructor/field count: `0` / `8`
+- `odStep` constructor: `1`, which the pinned source maps to `Withdraw`
+- consumed LP:
+  `af3d70acf4bd5b3abb319a7d75c89fb3e56eafcdd46b2e9b57a2557f.f6602f7b01ba8ca752f4859092d403d753ea425061eb78bc13bb9d328e221608`
+  quantity `488,850,848`
+
+Before pool:
+
+- ref: `a5ae92ce9b479d4e377cf9f3753b5f5ccf4fdf9ff6b931c594b5843d116c3054#1`
+- block: `13381037`
+- slot: `186451716`
+- lovelace reserve: `26,840,089,421`
+- `worldmobiletoken` reserve: `107,208,231,315`
+- datum total liquidity: `49,416,853,073`
+
+After pool:
+
+- ref: `1750fa665aca20b66e7b4ed8a346be6c7c082ff01f0f3308c6bb446c597db6da#1`
+- block: `13381118`
+- slot: `186452958`
+- lovelace reserve: `26,574,576,754`
+- `worldmobiletoken` reserve: `106,147,685,539`
+- datum total liquidity: `48,928,002,225`
+
+Expected deltas:
+
+- ADA side: `-265,512,667`
+- `worldmobiletoken` side: `-1,060,545,776`
+- datum total liquidity: `-488,850,848`, matching the consumed LP quantity.
+
+Both reserves decrease, so this is a liquidity withdrawal, not a reserve-delta swap. The local
+regression asserts `Swaps.fromDelta` returns empty and that `DexTradeTracker`/`DexCntEnricher` do not
+emit a swap row for the pool update.
+
 ## Repository artifacts
 
 - `bean-index/src/test/resources/dex/muesliswap/amm/pool-worldmobile-before-2812.properties`
 - `bean-index/src/test/resources/dex/muesliswap/amm/pool-worldmobile-after-2812.properties`
 - `bean-index/src/test/resources/dex/muesliswap/amm/swap-worldmobile-2812.properties`
+- `bean-index/src/test/resources/dex/muesliswap/amm/pool-worldmobile-withdraw-before-1750.properties`
+- `bean-index/src/test/resources/dex/muesliswap/amm/pool-worldmobile-withdraw-after-1750.properties`
+- `bean-index/src/test/resources/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties`
+- `bean-index/src/test/resources/dex/muesliswap/amm/withdraw-worldmobile-1750.properties`
 - `bean-index/src/test/resources/dex/muesliswap/amm/pool-muesliswaptestpool-before-6cba.properties`
 - `bean-index/src/test/resources/dex/muesliswap/amm/swap-muesliswaptestpool-6cba.properties`
 

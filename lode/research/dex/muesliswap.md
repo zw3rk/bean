@@ -133,8 +133,22 @@ AMM old/new vector increment (2026-06-28, Koios mainnet `tx_utxos`, `utxo_info`,
   `swap-worldmobile-2812.properties` pin a second old/new reserve-delta pair for
   `worldmobiletoken`, with reserve delta `+617_137_331` lovelace and `-3_308_809_402` token units.
 
-These close the first old/new AMM pool-state vector gap. Non-swap AMM batch-order spends, external
-oracle/app comparison, production backfill/load, and public coverage remain open.
+These close the first old/new AMM pool-state vector gap.
+
+Non-swap AMM vector increment (2026-06-28, Koios mainnet `tx_utxos`, `utxo_info`, `datum_info`, and
+`tx_info`; details in
+[MuesliSwap AMM old/new pool vectors](../../reports/2026-06-28-muesliswap-amm-swap-vector.md)):
+
+- `batch-order-withdraw-worldmobile-c4ba.properties`,
+  `pool-worldmobile-withdraw-before-1750.properties`,
+  `pool-worldmobile-withdraw-after-1750.properties`, and `withdraw-worldmobile-1750.properties` pin
+  a real `Withdraw` batch-order spend. `odStep` constructor `1` consumes `488_850_848` LP units, the
+  pool reserves move by `-265_512_667` lovelace and `-1_060_545_776` `worldmobiletoken`, and the
+  pool datum total-liquidity field decreases by the consumed LP amount.
+
+This closes the first real non-swap AMM batch-order evidence slice. Remaining AMM gaps are `Deposit`
+and `OneSideDeposit` vectors, malformed/wrong-address negatives beyond the current local pool decoder
+coverage, external oracle/app comparison, production backfill/load, and public coverage.
 
 ## Datum and model notes
 
@@ -187,8 +201,9 @@ rows or a schema/API extension that records consumed order datums, redeemers, pa
 creator/taker semantics.
 
 AMM batch orders are not swaps by themselves. Treat `Deposit`, `Withdraw`, and `OneSideDeposit` as
-non-swap order intents until paired with a pool old/new state or a direct-swap fixture. Fail closed on
-them in the first decoder.
+non-swap order intents unless a separate transaction-context decoder proves a swap-like effect. The
+first real `Withdraw` vector now proves same-sign reserve deltas must not be emitted as reserve-delta
+swap rows.
 
 ## Legacy order-book fill model
 

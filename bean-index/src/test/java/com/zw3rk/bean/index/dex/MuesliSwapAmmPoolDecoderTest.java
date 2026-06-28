@@ -70,6 +70,14 @@ final class MuesliSwapAmmPoolDecoderTest {
       loadSwap("/dex/muesliswap/amm/swap-worldmobile-2812.properties");
   private static final BatchOrderFixture BATCH_ORDER =
       loadBatchOrder("/dex/muesliswap/amm/batch-order-a6cf.properties");
+  private static final PoolFixture WORLD_MOBILE_WITHDRAW_BEFORE =
+      loadPool("/dex/muesliswap/amm/pool-worldmobile-withdraw-before-1750.properties");
+  private static final PoolFixture WORLD_MOBILE_WITHDRAW_AFTER =
+      loadPool("/dex/muesliswap/amm/pool-worldmobile-withdraw-after-1750.properties");
+  private static final BatchOrderFixture WORLD_MOBILE_WITHDRAW_ORDER =
+      loadBatchOrder("/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties");
+  private static final NonSwapFixture WORLD_MOBILE_WITHDRAW =
+      loadNonSwap("/dex/muesliswap/amm/withdraw-worldmobile-1750.properties");
 
   @Test
   void livePoolDatumDecodesPoolIdFeeAndReserves() {
@@ -120,6 +128,53 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertTrackerAndEnricherSwap(WORLD_MOBILE_BEFORE, WORLD_MOBILE_AFTER, WORLD_MOBILE_SWAP);
   }
 
+  @Test
+  void liveWithdrawBatchOrderVectorDoesNotProduceReserveDeltaSwap() {
+    assertReserveDeltaNoSwap(
+        WORLD_MOBILE_WITHDRAW_BEFORE, WORLD_MOBILE_WITHDRAW_AFTER, WORLD_MOBILE_WITHDRAW);
+    assertTrue(DEF.poolIdOf(WORLD_MOBILE_WITHDRAW_ORDER.value()).isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                WORLD_MOBILE_WITHDRAW_ORDER.value(),
+                WORLD_MOBILE_WITHDRAW_ORDER.coin(),
+                WORLD_MOBILE_WITHDRAW_ORDER.inlineDatum(),
+                batchOrderAddress(),
+                WORLD_MOBILE_WITHDRAW.slot(),
+                WORLD_MOBILE_WITHDRAW_ORDER.blockNo(),
+                WORLD_MOBILE_WITHDRAW_ORDER.txId())
+            .isEmpty());
+  }
+
+  @Test
+  void localTrackerAndEnricherDoNotEmitWithdrawAsSwap() {
+    IngestBlock beforeBlock =
+        blockWithPoolOutput(WORLD_MOBILE_WITHDRAW_BEFORE, WORLD_MOBILE_WITHDRAW.slot() - 1);
+    IngestBlock afterBlock =
+        blockWithPoolOutput(WORLD_MOBILE_WITHDRAW_AFTER, WORLD_MOBILE_WITHDRAW.slot());
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    DexTradeTracker tracker =
+        new DexTradeTracker(
+            localRegistry,
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            null,
+            DexTransactionContextTradeDecoders.none());
+
+    tracker.apply(beforeBlock);
+    tracker.apply(afterBlock);
+
+    assertTrue(tracker.pairs().isEmpty(), "withdraw deltas must not create a trade pair");
+
+    DexCntEnricher enricher = new DexCntEnricher(localRegistry);
+    DexCntEnricher.BlockDexRows seedRows = enricher.enrich(beforeBlock);
+    assertEquals(1, seedRows.pools().size());
+    assertTrue(seedRows.swaps().isEmpty());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(afterBlock);
+    assertEquals(1, rows.pools().size());
+    assertTrue(rows.swaps().isEmpty(), "withdraw deltas must not export a swap row");
+    assertTrue(new DexCntEnricher(DexRegistry.mainnet()).enrich(afterBlock).pools().isEmpty());
+  }
+
   private static void assertReserveDeltaSwap(
       PoolFixture beforeFixture, PoolFixture afterFixture, SwapFixture swap) {
     PoolState before = decode(beforeFixture, swap.slot() - 1);
@@ -142,6 +197,24 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertEquals(swap.slot(), trade.slot());
     assertEquals(swap.blockNo(), trade.blockNo());
     assertEquals(swap.txId(), trade.txId());
+  }
+
+  private static void assertReserveDeltaNoSwap(
+      PoolFixture beforeFixture, PoolFixture afterFixture, NonSwapFixture nonSwap) {
+    PoolState before = decode(beforeFixture, nonSwap.slot() - 1);
+    PoolState after = decode(afterFixture, nonSwap.slot());
+
+    assertEquals(nonSwap.poolId(), before.poolId());
+    assertEquals(before.poolId(), after.poolId());
+    assertEquals(nonSwap.txId(), after.txId());
+    assertEquals(nonSwap.blockNo(), after.blockNo());
+    assertEquals(Optional.empty(), before.assetA());
+    assertEquals(Optional.of(nonSwap.poolToken()), before.assetB());
+    assertEquals(nonSwap.expectedDeltaReserveA(), after.reserveA().subtract(before.reserveA()));
+    assertEquals(nonSwap.expectedDeltaReserveB(), after.reserveB().subtract(before.reserveB()));
+    assertTrue(nonSwap.expectedDeltaReserveA().signum() < 0);
+    assertTrue(nonSwap.expectedDeltaReserveB().signum() < 0);
+    assertTrue(Swaps.fromDelta(before, after).isEmpty());
   }
 
   private static void assertTrackerAndEnricherSwap(
@@ -298,6 +371,7 @@ final class MuesliSwapAmmPoolDecoderTest {
   @Test
   void batchOrderFixtureDoesNotDecodeAsPool() {
     assertTrue(DEF.poolIdOf(BATCH_ORDER.value()).isEmpty());
+    assertTrue(DEF.poolIdOf(WORLD_MOBILE_WITHDRAW_ORDER.value()).isEmpty());
     assertTrue(
         DEF.decodePool(
                 BATCH_ORDER.value(),
@@ -307,6 +381,16 @@ final class MuesliSwapAmmPoolDecoderTest {
                 1,
                 BATCH_ORDER.blockNo(),
                 BATCH_ORDER.txId())
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                WORLD_MOBILE_WITHDRAW_ORDER.value(),
+                WORLD_MOBILE_WITHDRAW_ORDER.coin(),
+                WORLD_MOBILE_WITHDRAW_ORDER.inlineDatum(),
+                batchOrderAddress(),
+                1,
+                WORLD_MOBILE_WITHDRAW_ORDER.blockNo(),
+                WORLD_MOBILE_WITHDRAW_ORDER.txId())
             .isEmpty());
   }
 
@@ -470,6 +554,18 @@ final class MuesliSwapAmmPoolDecoderTest {
         bigInt(p, "expected_amount_out"));
   }
 
+  private static NonSwapFixture loadNonSwap(String resource) {
+    Properties p = load(resource);
+    return new NonSwapFixture(
+        required(p, "tx_id"),
+        longValue(p, "slot"),
+        longValue(p, "block_no"),
+        required(p, "pool_nft_name"),
+        asset(p, "pool_token"),
+        bigInt(p, "expected_delta_reserve_a"),
+        bigInt(p, "expected_delta_reserve_b"));
+  }
+
   private static Map<AssetId, BigInteger> withExtra(MultiAsset value, AssetId extra) {
     Map<AssetId, BigInteger> out = new LinkedHashMap<>(value.quantities());
     out.put(extra, BigInteger.ONE);
@@ -580,6 +676,15 @@ final class MuesliSwapAmmPoolDecoderTest {
       BigInteger expectedDeltaReserveB,
       BigInteger expectedAmountIn,
       BigInteger expectedAmountOut) {}
+
+  private record NonSwapFixture(
+      String txId,
+      long slot,
+      long blockNo,
+      String poolId,
+      AssetId poolToken,
+      BigInteger expectedDeltaReserveA,
+      BigInteger expectedDeltaReserveB) {}
 
   private static final class DatumOnlyIndex implements QueryIndex {
     private final Map<String, byte[]> datums;
