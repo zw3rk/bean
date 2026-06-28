@@ -514,6 +514,11 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   closed local fixture seeds are explicitly separated from the still-open public coverage, label,
   CNT/CIP-26, mempool, deploy-evidence, and linear-history todo gates.
+- [x] Current GeniusYield partial-fill-shaped hardening is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29):
+  synthetic reduced offer/payout contexts stay fail-closed locally until real partial-fill vectors are
+  captured; public GeniusYield order-book coverage remains gated on real vectors and production
+  evidence.
 - [x] Local deploy-status support is now implemented: `/v1/status` returns public Worker metadata, the
   Worker tests and local smoke cover it, and the DEX/CNT operational evidence script archives the route
   payload.

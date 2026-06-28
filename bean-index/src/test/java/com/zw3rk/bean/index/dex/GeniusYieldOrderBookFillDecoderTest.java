@@ -616,6 +616,45 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void partialFillShapedValuesFailClosedUntilRealSemanticsArePinned() {
+    Scenario partialNativeOffer =
+        scenario(
+            ORDER_DATUM,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT.subtract(BigInteger.ONE))),
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
+    Scenario partialNativePayout =
+        scenario(
+            ORDER_DATUM,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(USDA, USDA_AMOUNT.subtract(BigInteger.ONE))));
+    Scenario partialAdaOffer =
+        scenario(
+            orderDatum(CREATOR, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0),
+            ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).subtract(BigInteger.ONE).longValueExact(),
+            MultiAsset.EMPTY,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
+    Scenario partialAdaPayout =
+        scenario(
+            orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.empty(), ADA_AMOUNT, 0),
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+            ADA_AMOUNT.subtract(BigInteger.ONE).longValueExact(),
+            MultiAsset.EMPTY);
+
+    for (Scenario s :
+        List.of(partialNativeOffer, partialNativePayout, partialAdaOffer, partialAdaPayout)) {
+      assertTrue(
+          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          "partial-fill-shaped synthetic values must stay fail-closed until real vectors define them");
+    }
+  }
+
+  @Test
   void nonPositiveOfferAssetClutterFailsClosed() {
     for (BigInteger clutter : List.of(BigInteger.ZERO, BigInteger.valueOf(-1))) {
       Scenario s = scenario();

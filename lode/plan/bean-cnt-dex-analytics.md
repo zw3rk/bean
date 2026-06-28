@@ -955,6 +955,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.GeniusYieldOrderBookFillDecoderTest --tests
   com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
+- [x] Harden local GeniusYield partial-fill-shaped boundaries without claiming public coverage:
+  synthetic V2 fixed-price fills now prove reduced consumed offer values and reduced creator payouts,
+  for both native-token and ADA sides, stay fail-closed until real partial-fill vectors define the
+  semantics. The decoder remains opt-in only and absent from `DexRegistry.mainnet()`.
 - [x] Harden synthetic MuesliSwap/GeniusYield order-book fill value accounting without claiming public
   coverage: both package-local decoders now reject non-positive native-asset clutter on consumed
   order values and creator payouts before writing `dex_orderbook_fill` rows. Focused regression tests
