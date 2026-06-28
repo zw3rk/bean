@@ -370,8 +370,13 @@ schemas.
 - [x] MuesliSwap live fixture seed progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   V1/V1.1 open order seeds and AMM pool/batch-order datum seeds are now pinned and tested, while
-  matched/cancel order-book transactions, old/new AMM swaps, redeemers, negative fixtures, decoder
-  implementation, and public coverage remain open.
+  matched/cancel order-book transactions, old/new AMM swaps, redeemers, additional negative fixtures,
+  and public coverage remain open.
+- [x] MuesliSwap AMM local decoder progress is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
+  the first pool-state decoder is implemented and tested against the pinned pool datum, but remains
+  absent from mainnet registry/public coverage until old/new swap vectors, backfill/load, and public
+  evidence exist.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,

@@ -152,8 +152,15 @@ plus a schema/API shape beyond `dex_pool_state` and reserve-delta `dex_swap`.
 ## Scope decision
 
 Initial implementation scope is **MuesliSwap AMM constant-product pools only**, after deployed pool
-identifiers and live fixtures are captured. That path can plausibly produce `PoolState` rows from the
-pool UTxO value plus `PoolDatum`.
+identifiers and live fixtures are captured. `MuesliSwapAmm` now decodes the first pinned pool datum
+locally into a `PoolState`, using the pool NFT as pool id, the source-pinned pool payment credential,
+factory token, datum asset order, reserve values, and fee `30/10000`. It remains absent from
+`DexRegistry.mainnet()`, ClickHouse export coverage, Worker `/v1/dex/coverage`, and observatory copy
+until old/new swap vectors, non-swap negatives, backfill/load, and public route/UI evidence exist.
+Current local tests also prove the default mainnet registry stays silent, a local registry can emit a
+pool-state row, batch-order outputs do not decode as pools, and missing/duplicate/non-one pool NFTs,
+missing factory/datum, wrong address, malformed datum, extra assets, and missing reserve all fail
+closed.
 
 Legacy order-book support is a separate analytics family. It must not be registered as DEX pool
 coverage and should not be forced through reserve-delta swap reconstruction, because `FullMatch`
@@ -243,7 +250,8 @@ transaction, not blindly sum row-level ADA volume.
 
 ## Code seams
 
-- Split implementation into order-book and AMM modules or clearly versioned `DexDef` classes.
+- Split implementation into order-book and AMM modules or clearly versioned `DexDef` classes. The
+  first local AMM class is `MuesliSwapAmm`; it must stay unregistered until public evidence gates pass.
 - AMM pools may use `DexDef.decodePool`; order-book trades need `DexTradeTracker`/`DexCntEnricher`
   to understand consumed orders and payouts directly.
 - Use `DexTransactionContextOrderBookFillDecoder` and `DexOrderBookFill` for legacy order-book fills;

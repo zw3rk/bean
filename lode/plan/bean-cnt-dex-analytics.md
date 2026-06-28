@@ -288,9 +288,9 @@ applicable.
   cancelled, redeemer, payout, and fill fixtures are captured, protocol decoders emit
   `dex_orderbook_fill` rows, ClickHouse loads them, Worker/static deploy exposes the rows, and public
   route/UI evidence proves the fills without counting them as AMM reserve-delta swaps.
-- [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds are not enough by
-  themselves; direct-swap old/new pool vectors, decoder/schema decisions, backfill/load, coverage-route
-  evidence, and dashboard evidence are still required.
+- [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds plus the first
+  unregistered pool-state decoder are not enough by themselves; direct-swap old/new pool vectors,
+  backfill/load, coverage-route evidence, and dashboard evidence are still required.
 - [x] Pin and test the first MuesliSwap live fixture seeds from Koios evidence: V1
   hashless open order, V1.1 datum-hash-only open order, AMM pool datum bytes, and AMM batch-order
   datum bytes. This narrows the golden-vector gap but does not close AMM or order-book coverage.
@@ -979,10 +979,13 @@ applicable.
   datum bytes now have durable seed coverage; a direct-swap or old/new pool-state transaction,
   non-swap AMM batch-order spends (`Deposit`, `Withdraw`, `OneSideDeposit`), malformed/wrong-address
   negatives, and an external oracle/app/API comparison row remain missing.
-- [ ] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
+- [x] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,
   backfill/load, and public evidence all pass.
+- [x] Implement the first unregistered MuesliSwap AMM pool-state decoder against the
+  pinned AMM pool datum seed, with positive datum/value coverage and fail-closed negative tests. Do not
+  add it to `DexRegistry.mainnet()` or public coverage in this step.
 - [x] Add the shared inert order-book fill schema/API contract before any MuesliSwap/GeniusYield
   decoder: `sentry.dex_orderbook_fill` is separate from `dex_swap`, keyed by transaction, consumed
   order ref, and fill index, and carries filled assets/amounts, fees, payout evidence,
@@ -1928,6 +1931,17 @@ applicable.
   asset quantities, and the datum-availability distinction for open order outputs. Verification:
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --rerun-tasks`.
+- [x] 2026-06-28 MuesliSwap AMM local pool-state decoder:
+  `MuesliSwapAmm` decodes the pinned real pool datum into a local `PoolState`, using the pool NFT as
+  pool id, the source-pinned pool payment credential, the factory token gate, datum asset order, ADA
+  and native reserve amounts, and fee `30/10000`. `MuesliSwapAmmPoolDecoderTest` covers the positive
+  pool decode, local-registry pool-row emission, default mainnet-registry silence, batch-order
+  rejection, missing/duplicate/non-one pool NFT, missing factory/datum, wrong address, malformed
+  datum, extra asset, missing reserve, and the guard that `DexRegistry.mainnet()` still does not expose
+  `MUESLISWAP_AMM`. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
 
 ## Public Sentry API routes
 

@@ -22,6 +22,7 @@ public enum Dex {
   MINSWAP_V2("Minswap V2"),
   SUNDAESWAP_V3("SundaeSwap V3"),
   WINGRIDERS_V2("WingRiders V2"),
+  MUESLISWAP_AMM("MuesliSwap AMM"),
   MUESLISWAP_ORDERBOOK("MuesliSwap order-book"),
   GENIUSYIELD("GeniusYield");
 
