@@ -63,6 +63,33 @@ require_count() {
   [ "$actual" = "$expected" ] || fail "$message: expected $expected, got $actual"
 }
 
+require_tx_body_raw_object_keys() {
+  local tx_file="$1"
+  awk -F '"' '
+    {
+      network = ""
+      tx = ""
+      raw = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i == "network") {
+          network = $(i + 2)
+        }
+        if ($i == "tx_id") {
+          tx = $(i + 2)
+        }
+        if ($i == "raw_object_key") {
+          raw = $(i + 2)
+        }
+      }
+      expected = "raw/" network "/tx/" tx
+      if (network == "" || tx == "" || raw == "" || raw != expected) {
+        bad = 1
+      }
+    }
+    END { exit bad ? 1 : 0 }
+  ' "$tx_file" || fail "tx-body-seen.jsonl raw_object_key fields do not match network/tx_id"
+}
+
 require_announced_body_fetches() {
   local tx_file="$1"
   local fetch_file="$2"
@@ -72,6 +99,7 @@ require_announced_body_fetches() {
       {
         network = ""
         tx = ""
+        raw = ""
         for (i = 1; i <= NF; i++) {
           if ($i == "network") {
             network = $(i + 2)
@@ -79,24 +107,81 @@ require_announced_body_fetches() {
           if ($i == "tx_id") {
             tx = $(i + 2)
           }
+          if ($i == "raw_object_key") {
+            raw = $(i + 2)
+          }
         }
-        if (network == "" || tx == "") {
+        if (network == "" || tx == "" || raw == "") {
           bad = 1
           next
         }
-        print "/v1/bodies/" network "/tx/" tx
+        suffix = raw
+        sub(/^raw\//, "", suffix)
+        print "/v1/bodies/" suffix
       }
       END { exit bad ? 1 : 0 }
     ' "$tx_file"
-  )" || fail "tx-body-seen.jsonl lacks parseable network/tx_id fields"
+  )" || fail "tx-body-seen.jsonl lacks parseable network/tx_id/raw_object_key fields"
 
   while IFS= read -r expected_path; do
     [ -n "$expected_path" ] || continue
     awk -F '\t' -v expected="$expected_path" \
       'NR > 1 && $1 == "GET" && $2 == expected && $3 == "200" { found = 1; exit }
        END { exit found ? 0 : 1 }' \
-      "$fetch_file" || fail "coordinator-fetches.tsv lacks successful fetch for announced tx body: $expected_path"
+    "$fetch_file" || fail "coordinator-fetches.tsv lacks successful fetch for announced tx body: $expected_path"
   done <<<"$expected_paths"
+}
+
+require_pending_filled_correlation() {
+  local file="$1"
+  local message="$2"
+  awk -F '"' '
+    function string_field(name,    i) {
+      for (i = 1; i <= NF; i++) {
+        if ($i == name) {
+          return $(i + 2)
+        }
+      }
+      return ""
+    }
+    function numeric_field(name,    i, value) {
+      for (i = 1; i <= NF; i++) {
+        if ($i == name) {
+          value = $(i + 1)
+          sub(/^[^0-9-]*/, "", value)
+          sub(/[^0-9-].*$/, "", value)
+          return value
+        }
+      }
+      return ""
+    }
+    {
+      status = string_field("status")
+      if (status != "pending" && status != "filled") {
+        next
+      }
+      dex = string_field("dex")
+      tx = string_field("tx_id")
+      output = numeric_field("output_index")
+      if (dex == "" || tx == "" || output == "") {
+        bad = 1
+        next
+      }
+      key = dex ":" tx "#" output
+      if (status == "pending") {
+        pending_count++
+        pending_key = key
+      } else {
+        filled_count++
+        filled_key = key
+      }
+    }
+    END {
+      if (bad || pending_count != 1 || filled_count != 1 || pending_key != filled_key) {
+        exit 1
+      }
+    }
+  ' "$file" || fail "$message"
 }
 
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
@@ -164,6 +249,7 @@ require_summary_value "coordinator_fetches" "2"
 require_summary_value "pending_order_posts" "2"
 require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/tx-body-seen.jsonl")" "2" \
   "tx-body-seen.jsonl row count mismatch"
+require_tx_body_raw_object_keys "$OUT_DIR/tx-body-seen.jsonl"
 require_count \
   "$(awk -F '\t' 'NR > 1 && $1 == "GET" && $2 ~ /^\/v1\/bodies\// && $3 == "200" { count++ }
                   END { print count + 0 }' "$OUT_DIR/coordinator-fetches.tsv")" \
@@ -182,6 +268,8 @@ require_line_pair "$OUT_DIR/pending-order-posts.jsonl" '"status":"pending"' '"in
   "pending-order-posts.jsonl lacks decoded pending intent"
 require_line_pair "$OUT_DIR/pending-order-posts.jsonl" '"status":"filled"' '"intent":' \
   "pending-order-posts.jsonl lacks decoded filled intent"
+require_pending_filled_correlation "$OUT_DIR/pending-order-posts.jsonl" \
+  "pending-order-posts.jsonl pending and filled events do not reference the same order"
 grep -F 'event: pending_order' "$OUT_DIR/stream-frames.txt" >/dev/null \
   || fail "stream-frames.txt lacks pending_order frames"
 require_count \
@@ -193,5 +281,7 @@ require_line_triple "$OUT_DIR/stream-frames.txt" 'data: ' '"status":"pending"' '
   "stream-frames.txt lacks decoded pending_order pending frame"
 require_line_triple "$OUT_DIR/stream-frames.txt" 'data: ' '"status":"filled"' '"intent":' \
   "stream-frames.txt lacks decoded pending_order filled frame"
+require_pending_filled_correlation "$OUT_DIR/stream-frames.txt" \
+  "stream-frames.txt pending and filled frames do not reference the same order"
 
 echo "✓ pending-order local evidence: $OUT_DIR"

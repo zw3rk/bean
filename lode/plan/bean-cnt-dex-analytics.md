@@ -885,11 +885,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `scripts/pending-order-local-evidence.sh` now proves every `tx-body-seen.jsonl` transaction id has
   a matching successful `/v1/bodies/<network>/tx/<tx_id>` coordinator fetch. Regression coverage
   rejects a two-fetch artifact whose second fetch points at the wrong tx id.
-- [ ] Synthetic pending/filled evidence correlation still needs a stricter local artifact matrix:
-  `scripts/pending-order-local-evidence.sh` should reject missing or mismatched `raw_object_key`
-  values in `tx-body-seen.jsonl`, prove filled events correlate to the original consumed output and
-  rendered overlay state, and reject mismatched pending/filled stream frames. This remains local
-  evidence only; deterministic mainnet mempool proof stays open.
+- [x] Harden synthetic pending/filled local evidence raw-object and order-identity correlation without
+  claiming live mainnet proof: `scripts/pending-order-local-evidence.sh` now rejects missing or
+  mismatched `raw_object_key` values in `tx-body-seen.jsonl`, derives coordinator fetch expectations
+  from those raw keys, and requires the pending and filled JSONL posts plus SSE frames to reference
+  the same `dex`/`tx_id`/`output_index` order. Regression coverage rejects missing raw keys,
+  mismatched raw keys, mismatched pending/filled posts, and mismatched stream frames.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair

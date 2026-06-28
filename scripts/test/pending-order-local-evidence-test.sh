@@ -32,66 +32,91 @@ printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\
 printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/bb\t200\n' \
   >"$out/coordinator-fetches.tsv"
 
+pending_post='{"status":"pending","dex":"MINSWAP_V1","tx_id":"aa","output_index":0,"intent":{}}'
+filled_post='{"status":"filled","dex":"MINSWAP_V1","tx_id":"aa","output_index":0,"intent":{}}'
+good_summary='coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n'
+
+write_posts_and_frames() {
+  local pending="$1"
+  local filled="$2"
+  printf '%s\n%s\n' "$pending" "$filled" >"$out/pending-order-posts.jsonl"
+  printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' "$pending" "$filled" \
+    >"$out/stream-frames.txt"
+}
+
 case "${FAKE_GRADLE_MODE:-good}" in
   bad_summary)
-    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
-      >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
-      >"$out/stream-frames.txt"
+    write_posts_and_frames "$pending_post" "$filled_post"
     printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=false\ndecoded_intents=1\n' >"$out/summary.properties"
     ;;
   bad_fetch_count)
     printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\n' \
       >"$out/coordinator-fetches.tsv"
-    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
-      >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
-      >"$out/stream-frames.txt"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   mismatched_fetch_path)
     printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/cc\t200\n' \
       >"$out/coordinator-fetches.tsv"
-    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
-      >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
-      >"$out/stream-frames.txt"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  missing_raw_object_key)
+    printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\n{"network":"mainnet","tx_id":"bb"}\n' \
+      >"$out/tx-body-seen.jsonl"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  mismatched_raw_object_key)
+    printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\n{"network":"mainnet","tx_id":"bb","raw_object_key":"raw/mainnet/tx/cc"}\n' \
+      >"$out/tx-body-seen.jsonl"
+    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/cc\t200\n' \
+      >"$out/coordinator-fetches.tsv"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   filled_no_intent)
-    printf '{"status":"pending","intent":{}}\n{"status":"filled"}\n' \
-      >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled"}\n\n' \
-      >"$out/stream-frames.txt"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    write_posts_and_frames \
+      "$pending_post" \
+      '{"status":"filled","dex":"MINSWAP_V1","tx_id":"aa","output_index":0}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   missing_filled_frame)
-    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
-      >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\n' \
+    printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\n' "$pending_post" \
       >"$out/stream-frames.txt"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   extra_post)
-    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n{"status":"pending","intent":{}}\n' \
+    printf '%s\n%s\n%s\n' "$pending_post" "$filled_post" "$pending_post" \
       >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' "$pending_post" "$filled_post" \
       >"$out/stream-frames.txt"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   extra_frame)
-    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
-      >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+    printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
+      "$pending_post" "$filled_post" "$filled_post" \
       >"$out/stream-frames.txt"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  mismatched_post_order)
+    write_posts_and_frames \
+      "$pending_post" \
+      '{"status":"filled","dex":"MINSWAP_V1","tx_id":"cc","output_index":0,"intent":{}}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  mismatched_frame_order)
+    printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
+      "$pending_post" '{"status":"filled","dex":"MINSWAP_V1","tx_id":"cc","output_index":0,"intent":{}}' \
+      >"$out/stream-frames.txt"
+    printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   *)
-    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
-      >"$out/pending-order-posts.jsonl"
-    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
-      >"$out/stream-frames.txt"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
 esac
 EOF
@@ -156,6 +181,26 @@ fi
 grep -F 'lacks successful fetch for announced tx body: /v1/bodies/mainnet/tx/bb' \
   "$TMP/mismatched-fetch-path.err" >/dev/null
 
+if FAKE_GRADLE_MODE=missing_raw_object_key GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_raw_object_key \
+  --out-dir="$TMP/missing-raw-object-key" >/dev/null 2>"$TMP/missing-raw-object-key.err"; then
+  echo "expected missing raw object key to fail" >&2
+  exit 1
+fi
+grep -F 'raw_object_key fields do not match network/tx_id' \
+  "$TMP/missing-raw-object-key.err" >/dev/null
+
+if FAKE_GRADLE_MODE=mismatched_raw_object_key GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=mismatched_raw_object_key \
+  --out-dir="$TMP/mismatched-raw-object-key" >/dev/null 2>"$TMP/mismatched-raw-object-key.err"; then
+  echo "expected mismatched raw object key to fail" >&2
+  exit 1
+fi
+grep -F 'raw_object_key fields do not match network/tx_id' \
+  "$TMP/mismatched-raw-object-key.err" >/dev/null
+
 if FAKE_GRADLE_MODE=missing_filled_frame GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=missing_filled_frame \
@@ -179,5 +224,25 @@ if FAKE_GRADLE_MODE=extra_frame GRADLE_BIN="$fake_gradle" \
   echo "expected extra stream frame to fail" >&2
   exit 1
 fi
+
+if FAKE_GRADLE_MODE=mismatched_post_order GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=mismatched_post_order \
+  --out-dir="$TMP/mismatched-post-order" >/dev/null 2>"$TMP/mismatched-post-order.err"; then
+  echo "expected mismatched post order to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl pending and filled events do not reference the same order' \
+  "$TMP/mismatched-post-order.err" >/dev/null
+
+if FAKE_GRADLE_MODE=mismatched_frame_order GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=mismatched_frame_order \
+  --out-dir="$TMP/mismatched-frame-order" >/dev/null 2>"$TMP/mismatched-frame-order.err"; then
+  echo "expected mismatched stream frame order to fail" >&2
+  exit 1
+fi
+grep -F 'stream-frames.txt pending and filled frames do not reference the same order' \
+  "$TMP/mismatched-frame-order.err" >/dev/null
 
 echo "✓ pending-order-local-evidence wrapper tests passed"
