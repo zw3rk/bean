@@ -764,6 +764,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `b3d5336486b95c0111e21acb79b03363f33313c03b0cf82b9d0a71f4` returned no current UTxOs or historical
   credential transactions in the bounded check, so a real indexed mainnet scan or another authoritative
   source remains required.
+- [ ] Next local-only GeniusYield slice: add a package-private synthetic V2 fixed-price
+  `GeniusYieldOrderBookFillDecoder` through the existing `dex_orderbook_fill` plumbing, with
+  fail-closed tests for cancel, malformed/missing datum, unsupported oracle pricing, wrong
+  credential, ambiguous payout, and missing config/reference context. Keep `DexRegistry.mainnet()`
+  silent and do not mark public GeniusYield coverage complete until real golden vectors and
+  production evidence exist.
 - [ ] Splash/Spectrum public coverage is still open. Spectrum legacy `cfmm:v1`, Splash current
   `cfmm:v5`/`cfmm:v6`, and `weighted:v2` have local unregistered slices, but source-to-deployed-script
   closure, broader golden vectors, registration, export/backfill, ClickHouse load, Worker/static deploy,
@@ -2250,6 +2256,16 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh` and
   `nix develop -c bash -c 'shellcheck scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 deploy/status route artifact hardening:
+  `scripts/dex-cnt-operational-evidence.sh` now archives public `/v1/dex/volume`, derives and
+  archives a representative `/v1/dex/trades` sample, records their row counts and sampled pair in
+  `evidence.properties`, and captures the public observatory HTML with byte count and SHA-256. The
+  HTML gate fails if the deployed dashboard no longer contains the mempool, DEX pools, DEX trades, or
+  CNT panels and their expected public route fetches. Regression coverage adds malformed/empty volume,
+  malformed/empty trades, and missing-dashboard-marker negatives. Verification:
+  `bash scripts/test/dex-cnt-operational-evidence-test.sh` and
+  `nix develop --accept-flake-config -c shellcheck scripts/dex-cnt-operational-evidence.sh
+  scripts/test/dex-cnt-operational-evidence-test.sh`.
 - [x] 2026-06-28 protocol-specific DEX evidence guard:
   `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>` now writes `required_dexes` into the
   evidence bundle and fails closed unless every required DEX appears in the ClickHouse protocol set,

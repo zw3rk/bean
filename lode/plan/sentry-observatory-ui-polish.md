@@ -516,6 +516,10 @@ schemas.
 - [x] Recurring public deploy/status evidence now checks that the order-book fill route remains
   available: `scripts/dex-cnt-operational-evidence.sh` archives `public-dex-orderbook-fills.json`
   and rejects non-array responses, so the placeholder route cannot silently regress to a `502` again.
+- [x] Recurring public deploy/status evidence now also archives `/v1/dex/volume`,
+  representative `/v1/dex/trades`, and the deployed observatory HTML. The evidence gate records
+  sample counts, the sampled trade pair, HTML byte count/SHA-256, and fails if the dashboard no
+  longer exposes the mempool, DEX pools, DEX trades, or CNT panels and their expected route fetches.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

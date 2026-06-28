@@ -226,10 +226,83 @@ CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pools?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pools.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pairs?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pairs.json"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/volume?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-volume.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/orderbook/fills?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-orderbook-fills.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/coverage?network=${NETWORK}" -o "$OUT_DIR/public-dex-coverage.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/status" -o "$OUT_DIR/public-worker-status.json"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/" -o "$OUT_DIR/public-observatory-index.html"
+
+PUBLIC_DEX_TRADES_PAIR="$(
+  node - "$OUT_DIR/public-dex-volume.json" "$OUT_DIR/public-dex-pairs.json" <<'NODE'
+const fs = require("node:fs");
+const [volumePath, pairsPath] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function readJson(path, label) {
+  try {
+    return JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch (error) {
+    fail(`${label} evidence is not valid JSON: ${error.message}`);
+  }
+}
+
+function validPair(pair) {
+  return /^[0-9a-f.|]+$/.test(pair);
+}
+
+function pairSide(asset) {
+  const raw = String(asset ?? "").toLowerCase();
+  return raw === "lovelace" ? "ada" : raw;
+}
+
+function pairKey(row) {
+  const a = pairSide(row.asset_a);
+  const b = pairSide(row.asset_b);
+  if (!a || !b) return "";
+  return a <= b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+const volume = readJson(volumePath, "DEX volume");
+if (!Array.isArray(volume)) {
+  fail(`DEX volume evidence returned ${Array.isArray(volume) ? "array" : typeof volume}, expected array`);
+}
+if (volume.length === 0) {
+  fail("public /v1/dex/volume sample is empty");
+}
+for (const row of volume) {
+  const pair = String(row?.pair ?? "").toLowerCase();
+  if (pair && validPair(pair)) {
+    console.log(pair);
+    process.exit(0);
+  }
+}
+
+const pairs = readJson(pairsPath, "DEX pairs");
+if (!Array.isArray(pairs)) {
+  fail(`DEX pairs evidence returned ${Array.isArray(pairs) ? "array" : typeof pairs}, expected array`);
+}
+for (const row of pairs) {
+  const pair = pairKey(row);
+  if (pair && validPair(pair)) {
+    console.log(pair);
+    process.exit(0);
+  }
+}
+fail("could not derive a valid DEX trade pair from public volume or pairs evidence");
+NODE
+)"
+PUBLIC_DEX_TRADES_PAIR_ENCODED="$(
+  node - "$PUBLIC_DEX_TRADES_PAIR" <<'NODE'
+console.log(encodeURIComponent(process.argv[2]));
+NODE
+)"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/trades?network=${NETWORK}&pair=${PUBLIC_DEX_TRADES_PAIR_ENCODED}&limit=5" \
+  -o "$OUT_DIR/public-dex-trades.json"
 
 artifact_dex_name() {
   printf '%s' "$1" | tr -c 'A-Za-z0-9_' '_'
@@ -245,9 +318,20 @@ for dex in "${REQUIRED_DEXES[@]}"; do
     -o "$OUT_DIR/public-dex-volume-${artifact_dex}.json"
 done
 
-EXPECTED_WORKER_VERSION="$WORKER_VERSION" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-orderbook-fills.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
+EXPECTED_WORKER_VERSION="$WORKER_VERSION" PUBLIC_DEX_TRADES_PAIR="$PUBLIC_DEX_TRADES_PAIR" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-pairs.json" "$OUT_DIR/public-dex-volume.json" "$OUT_DIR/public-dex-trades.json" "$OUT_DIR/public-dex-orderbook-fills.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" "$OUT_DIR/public-observatory-index.html" <<'NODE' >"$OUT_DIR/public-summary.properties"
 const fs = require("node:fs");
-const [poolsPath, orderbookFillsPath, coveragePath, cntPath, statusPath] = process.argv.slice(2);
+const crypto = require("node:crypto");
+const [
+  poolsPath,
+  pairsPath,
+  volumePath,
+  tradesPath,
+  orderbookFillsPath,
+  coveragePath,
+  cntPath,
+  statusPath,
+  observatoryPath,
+] = process.argv.slice(2);
 
 function fail(message) {
   console.error(`error: ${message}`);
@@ -268,6 +352,30 @@ if (!Array.isArray(pools)) {
 }
 if (pools.length === 0) {
   fail("public /v1/dex/pools sample is empty");
+}
+
+const pairs = readJson(pairsPath, "DEX pairs");
+if (!Array.isArray(pairs)) {
+  fail(`DEX pairs evidence returned ${Array.isArray(pairs) ? "array" : typeof pairs}, expected array`);
+}
+if (pairs.length === 0) {
+  fail("public /v1/dex/pairs sample is empty");
+}
+
+const volume = readJson(volumePath, "DEX volume");
+if (!Array.isArray(volume)) {
+  fail(`DEX volume evidence returned ${Array.isArray(volume) ? "array" : typeof volume}, expected array`);
+}
+if (volume.length === 0) {
+  fail("public /v1/dex/volume sample is empty");
+}
+
+const trades = readJson(tradesPath, "DEX trades");
+if (!Array.isArray(trades)) {
+  fail(`DEX trades evidence returned ${Array.isArray(trades) ? "array" : typeof trades}, expected array`);
+}
+if (trades.length === 0) {
+  fail(`public /v1/dex/trades sample is empty for pair ${process.env.PUBLIC_DEX_TRADES_PAIR}`);
 }
 
 const orderbookFills = readJson(orderbookFillsPath, "DEX orderbook fills");
@@ -319,9 +427,34 @@ for (const field of ["git_sha", "deployed_at", "build_id"]) {
     fail(`Worker status has no ${field}`);
   }
 }
+
+const observatoryHtml = fs.readFileSync(observatoryPath, "utf8");
+if (observatoryHtml.length === 0) {
+  fail("public observatory HTML is empty");
+}
+for (const marker of [
+  'id="mempool"',
+  'id="dexpools"',
+  'id="dextrades"',
+  'id="cnttokens"',
+  "/v1/dex/pools",
+  "/v1/dex/trades",
+  "/v1/cnt/tokens",
+]) {
+  if (!observatoryHtml.includes(marker)) {
+    fail(`public observatory HTML is missing marker ${marker}`);
+  }
+}
+const observatorySha256 = crypto.createHash("sha256").update(observatoryHtml).digest("hex");
 console.log(`public_dex_pools_sample_rows=${pools.length}`);
+console.log(`public_dex_pairs_sample_rows=${pairs.length}`);
+console.log(`public_dex_volume_sample_rows=${volume.length}`);
+console.log(`public_dex_trades_sample_rows=${trades.length}`);
+console.log(`public_dex_trades_pair=${process.env.PUBLIC_DEX_TRADES_PAIR ?? ""}`);
 console.log(`public_dex_orderbook_fills_sample_rows=${orderbookFills.length}`);
 console.log(`public_cnt_tokens_sample_rows=${cnt.length}`);
+console.log(`public_observatory_html_bytes=${Buffer.byteLength(observatoryHtml, "utf8")}`);
+console.log(`public_observatory_html_sha256=${observatorySha256}`);
 console.log(`implemented_dexes=${implementedDexes}`);
 console.log(`worker_status_service=${status.service}`);
 console.log(`worker_status_app_version=${status.app_version}`);
@@ -333,8 +466,14 @@ console.log(`worker_status_build_id=${status.build_id ?? ""}`);
 NODE
 
 PUBLIC_DEX_POOLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_pools_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_DEX_PAIRS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_pairs_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_DEX_VOLUME_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_volume_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_DEX_TRADES_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_trades_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_DEX_TRADES_PAIR="$(awk -F= '$1 == "public_dex_trades_pair" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_orderbook_fills_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_CNT_TOKENS_SAMPLE_ROWS="$(awk -F= '$1 == "public_cnt_tokens_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_OBSERVATORY_HTML_BYTES="$(awk -F= '$1 == "public_observatory_html_bytes" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_OBSERVATORY_HTML_SHA256="$(awk -F= '$1 == "public_observatory_html_sha256" { print $2 }' "$OUT_DIR/public-summary.properties")"
 IMPLEMENTED_DEXES="$(awk -F= '$1 == "implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_APP_VERSION="$(awk -F= '$1 == "worker_status_app_version" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_VERSION="$(awk -F= '$1 == "worker_status_version" { print $2 }' "$OUT_DIR/public-summary.properties")"
@@ -413,8 +552,14 @@ cnt_cip26_rows=$CNT_CIP26_ROWS
 clickhouse_protocol_set=$CH_PROTOCOL_SET
 implemented_dexes=$IMPLEMENTED_DEXES
 public_dex_pools_sample_rows=$PUBLIC_DEX_POOLS_SAMPLE_ROWS
+public_dex_pairs_sample_rows=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS
+public_dex_volume_sample_rows=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS
+public_dex_trades_sample_rows=$PUBLIC_DEX_TRADES_SAMPLE_ROWS
+public_dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR
 public_dex_orderbook_fills_sample_rows=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS
 public_cnt_tokens_sample_rows=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS
+public_observatory_html_bytes=$PUBLIC_OBSERVATORY_HTML_BYTES
+public_observatory_html_sha256=$PUBLIC_OBSERVATORY_HTML_SHA256
 required_dexes=$REQUIRED_DEXES_CSV
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
 EOF
@@ -430,7 +575,8 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
-- public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
+- public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_pairs=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS\`, \`dex_volume=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS\`, \`dex_trades=$PUBLIC_DEX_TRADES_SAMPLE_ROWS\`, \`dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
+- public observatory HTML: \`bytes=$PUBLIC_OBSERVATORY_HTML_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_HTML_SHA256\`
 - required DEXes: \`${REQUIRED_DEXES_CSV:-<none>}\`
 
 Artifacts:
@@ -439,10 +585,13 @@ Artifacts:
 - \`clickhouse-dex-protocol-counts.tsv\`
 - \`public-dex-pools.json\`
 - \`public-dex-pairs.json\`
+- \`public-dex-volume.json\`
+- \`public-dex-trades.json\`
 - \`public-dex-orderbook-fills.json\`
 - \`public-dex-coverage.json\`
 - \`public-cnt-tokens.json\`
 - \`public-worker-status.json\`
+- \`public-observatory-index.html\`
 - \`public-dex-pools-<required-dex>.json\`, \`public-dex-pairs-<required-dex>.json\`, and
   \`public-dex-volume-<required-dex>.json\` when \`required_dexes\` is set
 - \`public-route-evidence.txt\`

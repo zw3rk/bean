@@ -192,11 +192,25 @@ const defaultStatus = {
   deployed_at: null,
   build_id: null,
 };
+const observatoryHtml = `<!doctype html>
+<html><body>
+  <table id="mempool"></table>
+  <table id="dexpools"></table>
+  <table id="dextrades"></table>
+  <table id="cnttokens"></table>
+  <script>
+    fetch("/v1/dex/pools");
+    fetch("/v1/dex/trades");
+    fetch("/v1/cnt/tokens");
+  </script>
+</body></html>`;
+const badObservatoryHtml = `<!doctype html><html><body><table id="mempool"></table></body></html>`;
 
 function response(url) {
   const pathname = url.pathname;
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
   const dex = url.searchParams.get("dex") ?? "";
+  if (pathname === "/") return mode === "bad-observatory-html" ? badObservatoryHtml : observatoryHtml;
   if (pathname === "/v1/cnt/tokens") return [hosky];
   if (pathname === "/v1/cnt/token") return [hosky];
   if (pathname === "/v1/dex/pools") {
@@ -209,11 +223,15 @@ function response(url) {
   }
   if (pathname === "/v1/dex/volume") {
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingVolume];
+    if (mode === "bad-volume-route") return { rows: [volumeRow] };
+    if (mode === "empty-volume") return [];
     return [volumeRow];
   }
   if (pathname === "/v1/dex/coverage") return mode === "coverage-wing" || mode === "wing" ? coverageWithWing : coverage;
   if (pathname === "/v1/dex/trades") {
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingTrade];
+    if (mode === "bad-trades-route") return { rows: [exactSundaeTrade] };
+    if (mode === "empty-trades") return [];
     return [exactSundaeTrade];
   }
   if (pathname === "/v1/dex/orderbook/fills") {
@@ -227,6 +245,11 @@ function response(url) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const body = response(url);
+  if (typeof body === "string") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(body);
+    return;
+  }
   const notFound = !Array.isArray(body) && body && typeof body === "object" && "error" in body;
   res.writeHead(notFound ? 404 : 200, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
@@ -272,17 +295,27 @@ grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evid
 grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_dex_pairs_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_dex_volume_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_dex_trades_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_dex_trades_pair=aa.4e49474854|bb.5553444d' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_orderbook_fills_sample_rows=0' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -E '^public_observatory_html_bytes=[1-9][0-9]*$' "$TMP/evidence/evidence.properties" >/dev/null
+grep -E '^public_observatory_html_sha256=[0-9a-f]{64}$' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'public required DEX evidence: dex=MINSWAP_V1 pools=1 pairs=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-audit.txt" >/dev/null
 grep -F 'CNT label audit: network=mainnet' "$TMP/evidence/cnt-label-audit.txt" >/dev/null
 grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/public-dex-pools.json" ]
+[ -s "$TMP/evidence/public-dex-pairs.json" ]
+[ -s "$TMP/evidence/public-dex-volume.json" ]
+[ -s "$TMP/evidence/public-dex-trades.json" ]
 [ -s "$TMP/evidence/public-dex-orderbook-fills.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
 [ -s "$TMP/evidence/public-worker-status.json" ]
+[ -s "$TMP/evidence/public-observatory-index.html" ]
 [ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
 [ -s "$TMP/evidence/dex-pair-label-audit.json" ]
 [ -s "$TMP/evidence/cnt-label-audit.json" ]
@@ -435,5 +468,65 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   exit 1
 fi
 grep -F 'DEX orderbook fills evidence returned object, expected array' "$TMP/bad-orderbook-route.err" >/dev/null
+
+printf 'bad-volume-route\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/bad-volume-route" \
+  --run-id=bad_volume_route \
+  --worker-version=test-worker-version >"$TMP/bad-volume-route.out" 2>"$TMP/bad-volume-route.err"; then
+  echo "expected operational evidence to fail when DEX volume route is not an array" >&2
+  exit 1
+fi
+grep -F 'DEX volume evidence returned object, expected array' "$TMP/bad-volume-route.err" >/dev/null
+
+printf 'empty-volume\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/empty-volume" \
+  --run-id=empty_volume \
+  --worker-version=test-worker-version >"$TMP/empty-volume.out" 2>"$TMP/empty-volume.err"; then
+  echo "expected operational evidence to fail with empty public DEX volume sample" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/volume sample is empty' "$TMP/empty-volume.err" >/dev/null
+
+printf 'bad-trades-route\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/bad-trades-route" \
+  --run-id=bad_trades_route \
+  --worker-version=test-worker-version >"$TMP/bad-trades-route.out" 2>"$TMP/bad-trades-route.err"; then
+  echo "expected operational evidence to fail when DEX trades route is not an array" >&2
+  exit 1
+fi
+grep -F 'DEX trades evidence returned object, expected array' "$TMP/bad-trades-route.err" >/dev/null
+
+printf 'empty-trades\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/empty-trades" \
+  --run-id=empty_trades \
+  --worker-version=test-worker-version >"$TMP/empty-trades.out" 2>"$TMP/empty-trades.err"; then
+  echo "expected operational evidence to fail with empty public DEX trades sample" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades sample is empty for pair aa.4e49474854|bb.5553444d' "$TMP/empty-trades.err" >/dev/null
+
+printf 'bad-observatory-html\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/bad-observatory-html" \
+  --run-id=bad_observatory_html \
+  --worker-version=test-worker-version >"$TMP/bad-observatory-html.out" 2>"$TMP/bad-observatory-html.err"; then
+  echo "expected operational evidence to fail when observatory HTML lacks panel markers" >&2
+  exit 1
+fi
+grep -F 'public observatory HTML is missing marker id="dexpools"' "$TMP/bad-observatory-html.err" >/dev/null
 
 echo "dex-cnt-operational-evidence-test: ok"
