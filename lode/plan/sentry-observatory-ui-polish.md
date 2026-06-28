@@ -427,6 +427,10 @@ schemas.
 - [x] WingRiders guarded backfill/load helper work is complete in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   this is an operator safety path for future production load, not public coverage evidence by itself.
+- [x] WingRiders native-offer request hardening is complete in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  native-token pending swap intents now fail closed without the required ADA oil plus batcher fee and
+  with extra positive native offer assets, while public WingRiders coverage remains evidence-gated.
 - [x] MuesliSwap AMM batch-order local step recognizer is complete in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   this is local batch-order classification only and must not be treated as public AMM coverage.

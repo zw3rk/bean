@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -206,6 +207,28 @@ final class WingRidersV2OrderDecoderTest {
                 ADA_TO_WRT.inlineDatum())
             .isEmpty(),
         "ADA-offer requests need positive coin after WingRiders oil and batcher fee");
+  }
+
+  @Test
+  void nativeOfferRequiresOilBatcherFeeAndNoExtraNativeAssets() {
+    Map<AssetId, BigInteger> extraNative = new LinkedHashMap<>(WRT_TO_ADA.value().quantities());
+    extraNative.put(
+        new AssetId(
+            HEX.parseHex("11111111111111111111111111111111111111111111111111111111"),
+            HEX.parseHex("58545241")),
+        BigInteger.ONE);
+
+    assertTrue(
+        DEF.decodeOrderIntent(
+                WRT_TO_ADA.value(),
+                WingRidersV2.REQUEST_OIL_ADA + WingRidersV2.REQUEST_BATCHER_FEE_ADA - 1,
+                WRT_TO_ADA.inlineDatum())
+            .isEmpty(),
+        "native-asset requests still need ADA oil plus batcher fee");
+    assertTrue(
+        DEF.decodeOrderIntent(new MultiAsset(extraNative), WRT_TO_ADA.coin(), WRT_TO_ADA.inlineDatum())
+            .isEmpty(),
+        "native-asset requests must offer exactly the datum-selected native asset");
   }
 
   @Test

@@ -396,6 +396,9 @@ applicable.
   datum asset pairs: `WingRidersV2PoolDecoderTest` now proves pool-looking values cannot decode when
   the compact datum points at the wrong request script, repeats ADA on both sides, or names a missing
   reserve asset.
+- [x] Harden WingRiders native-offer pending request value validation: a native-token swap request must
+  fail closed when the UTxO does not carry at least the required WingRiders ADA oil plus batcher fee,
+  and malformed extra native-asset offers must not decode as pending swap intents.
 - [x] WingRiders guarded backfill/load helper is implemented as production-enablement only:
   `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
@@ -1357,6 +1360,12 @@ applicable.
   retained inline datum or decoded intent. Verification: `nix develop -c gradle :bean-index:test
   --tests com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
   com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
+- [x] 2026-06-28 WingRiders native-offer value negatives:
+  `WingRidersV2OrderDecoderTest` now proves native-token swap requests fail closed when the UTxO lacks
+  the required ADA oil plus batcher fee, and when the value carries an extra positive native asset
+  beyond the datum-selected offer asset. The real WRT-to-ADA, ADA-to-WRT, and ADA-to-DJED request
+  fixtures still decode. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
+  --tests com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 SundaeSwap V3 real non-swap pending-order coverage:
   `SundaeSwapV3OrderDecoderTest` now sends every pinned real `Deposit`, `Withdrawal`, `Strategy`, and
   `Donation` order fixture through `PendingOrderDetector` at its real bech32 address. Base addresses
