@@ -741,6 +741,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance,
   DEX label quality, CNT/CIP-26 registry health, deterministic mempool capture, live pending/filled
   order proof, deploy/status evidence, and linear-only branch integration.
+- [x] Current "make sure we track all of these missing items in the todo list" follow-up was rechecked
+  after the CIP-26 metadata-load question and the latest Splash/Spectrum local hardening slices: no
+  remaining user-facing gap is only tracked in chat, and the active unchecked todo set below still
+  covers public protocol breadth, per-protocol labels, recurring CNT/CIP-26 health, deterministic
+  mempool evidence, live pending/filled orders, deploy/status evidence, and linear-only integration.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and

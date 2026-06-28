@@ -561,6 +561,11 @@ schemas.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.
+- [x] Current "make sure we track all of these missing items in the todo list" follow-up is mirrored in
+  the analytics plan's latest complete missing-item todo sync: the unchecked gates there remain the
+  source of truth for public DEX breadth, WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield
+  order-book, Splash/Spectrum, VyFinance, labels, CNT/CIP-26 health, mempool proof, live
+  pending/filled-order proof, deploy/status evidence, and linear-only integration.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence
