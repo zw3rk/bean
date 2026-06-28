@@ -594,6 +594,13 @@ applicable.
   coverage: decode the pinned source-mapped v5/v6 pool fixtures into gross pool-state rows behind an
   explicit local registry, keep reserve-delta trades disabled, reject malformed/wrong-address/value
   cases, and prove `DexRegistry.mainnet()` plus public coverage stay silent.
+- [x] Add a local Splash/Spectrum `weighted:v2` datum parser slice without public coverage: decode the
+  pinned source-mapped weighted pool datum into typed asset, weight, fee, treasury, staking
+  credential, and tail-byte fields; reject CFMM/malformed datums; and prove `DexRegistry.mainnet()`
+  plus public coverage stay silent. Verification: `nix develop --accept-flake-config -c gradle
+  :bean-index:test --tests com.zw3rk.bean.index.dex.SplashWeightedDatumDecoderTest --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.SplashCfmmDatumDecoderTest --rerun-tasks`.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
@@ -1548,6 +1555,15 @@ applicable.
   com.zw3rk.bean.index.dex.SplashCfmmDatumDecoderTest --tests
   com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --tests
   com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --rerun-tasks`.
+- [x] 2026-06-28 Splash/Spectrum weighted v2 local datum parser:
+  `SplashWeightedDatumDecoder` parses the pinned source-mapped `weighted:v2` fixture into typed pool
+  NFT, ADA/native assets, LQ token, source-mapped `1/4` weights, fee denominator `100000`,
+  treasury fields, staking credential, and tail bytes. It rejects legacy/current CFMM datums,
+  malformed data, and null input, and remains outside `DexRegistry.mainnet()` plus public coverage.
+  Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SplashWeightedDatumDecoderTest --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.SplashCfmmDatumDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
   includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through
