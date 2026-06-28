@@ -288,7 +288,17 @@ function assertCntTokenDetail(summaryRow, label) {
   if (!detail) {
     fail(`public mainnet CNT token detail route is missing ${label}: ${JSON.stringify(detailRows)}`);
   }
-  for (const field of ["policy_id", "asset_name", "fingerprint", "ticker", "name", "label"]) {
+  for (const field of [
+    "policy_id",
+    "asset_name",
+    "fingerprint",
+    "ticker",
+    "name",
+    "label",
+    "supply",
+    "holder_count",
+    "first_mint_slot",
+  ]) {
     if (String(detail?.[field] ?? "") !== String(summaryRow?.[field] ?? "")) {
       fail(
         `public mainnet CNT token detail ${label} field ${field} differs from token list: `

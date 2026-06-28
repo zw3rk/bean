@@ -138,6 +138,9 @@ function responseRows(url) {
     if (policy !== hosky.policy_id || name !== hosky.asset_name) return [];
     if (mode === "missing-hosky-detail") return [];
     if (mode === "raw-hosky-detail") return [{ ...hosky, ticker: "", name: "", label: hosky.fingerprint }];
+    if (mode === "hosky-detail-supply-drift") return [{ ...hosky, supply: "999" }];
+    if (mode === "hosky-detail-decimals-drift") return [{ ...hosky, decimals: 6 }];
+    if (mode === "hosky-detail-name-drift") return [{ ...hosky, name: "Wrong HOSKY" }];
     return [hosky];
   }
   if (pathname === "/v1/dex/pools") {
@@ -343,6 +346,36 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   exit 1
 fi
 grep -F 'CNT token detail HOSKY field ticker differs from token list' "$TMP/raw-hosky-detail.err" >/dev/null
+
+printf 'hosky-detail-supply-drift\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/hosky-detail-supply-drift.out" 2>"$TMP/hosky-detail-supply-drift.err"; then
+  echo "expected public evidence to fail with HOSKY token detail supply drift" >&2
+  exit 1
+fi
+grep -F 'CNT token detail HOSKY field supply differs from token list' "$TMP/hosky-detail-supply-drift.err" >/dev/null
+
+printf 'hosky-detail-decimals-drift\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/hosky-detail-decimals-drift.out" 2>"$TMP/hosky-detail-decimals-drift.err"; then
+  echo "expected public evidence to fail with HOSKY token detail decimals drift" >&2
+  exit 1
+fi
+grep -F 'CNT token detail HOSKY decimals differ from token list' "$TMP/hosky-detail-decimals-drift.err" >/dev/null
+
+printf 'hosky-detail-name-drift\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/hosky-detail-name-drift.out" 2>"$TMP/hosky-detail-name-drift.err"; then
+  echo "expected public evidence to fail with HOSKY token detail metadata drift" >&2
+  exit 1
+fi
+grep -F 'CNT token detail HOSKY field name differs from token list' "$TMP/hosky-detail-name-drift.err" >/dev/null
 
 printf 'raw-dex-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

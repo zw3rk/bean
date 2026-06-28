@@ -898,10 +898,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair
   fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed names classified and fixed or
   explicitly shortened.
-- [ ] Local label/CIP-26 evidence-script hardening remains open: expand fake-route fixtures for future
-  protocols and CNT detail drift so raw side labels across pools, pairs, volume, trades, and
-  order-book fills fail closed, accepted shortened raw fallbacks stay explicit, and
-  `/v1/cnt/tokens` versus `/v1/cnt/token` supply, decimals, and metadata mismatches are rejected.
+- [x] Harden local CIP-26 public evidence detail-drift fixtures: `scripts/cip26-public-evidence.sh`
+  now compares `/v1/cnt/tokens` versus `/v1/cnt/token` supply, holder count, first-mint slot,
+  decimals, and registry metadata for the HOSKY sample, and regression coverage rejects supply,
+  decimals, and name drift.
+- [ ] Local future-protocol DEX label evidence-script hardening remains open: expand fake-route
+  fixtures for raw side labels across pools, pairs, volume, trades, and order-book fills, while
+  keeping accepted shortened raw fallbacks explicit.
 - [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
   registry mirror source, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion,
   HOSKY/top-CNT display quality, public `/v1/cnt/*` responses, and dashboard rendering.
