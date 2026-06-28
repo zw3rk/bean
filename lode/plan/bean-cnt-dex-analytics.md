@@ -390,6 +390,11 @@ applicable.
 - [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
   payout/fill fixtures, protocol decoders, `dex_orderbook_fill` export rows, ClickHouse load, Worker
   deploy, public routes, and UI evidence are still required before they count as public coverage.
+- [x] MuesliSwap order-book local recognizer is implemented without public coverage:
+  `MuesliSwapOrderBook` recognizes the source-pinned V1/V1.1 order credentials in local registries,
+  local pending-order tests keep the pinned open-order seeds visible but undecoded, wrong credentials
+  and the default mainnet registry stay silent, and `DexCntEnricher` emits no pool, swap, or
+  `dex_orderbook_fill` rows from recognition alone.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Each needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence.
@@ -2034,6 +2039,13 @@ applicable.
   per-field mapping to `DexOrderBookFill`, cancel/no-row behavior, fail-closed negatives, and the rule
   that raw fill rows are not DEX volume/OHLC until matched-pair de-duplication exists. Verification:
   `nix develop --accept-flake-config -c make docs-check`.
+- [x] 2026-06-28 MuesliSwap order-book local recognizer:
+  `MuesliSwapOrderBook` is an unregistered local `DexDef` for the source-pinned V1/V1.1 order
+  credentials. `MuesliSwapOrderBookTest` proves local pending-order visibility for the pinned open
+  orders, wrong-credential silence, default mainnet-registry silence, empty pending intent, and no pool,
+  swap, or `dex_orderbook_fill` rows from recognition alone. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapOrderBookTest`.
 - [x] 2026-06-28 MuesliSwap live fixture seed increment:
   `MuesliSwapFixtureSeedTest` pins durable resources for the V1 hashless open order, V1.1 hash-only
   XRAY open order, AMM pool datum bytes, and AMM batch-order datum bytes. The test verifies recorded

@@ -214,6 +214,12 @@ coverage and should not be forced through reserve-delta swap reconstruction, bec
 consumes paired order UTxOs rather than mutating a standing pool. It needs tx-level order-book trade
 rows or a schema/API extension that records consumed order datums, redeemers, payout outputs, and
 creator/taker semantics.
+`MuesliSwapOrderBook` now provides a local-only, unregistered recognizer for the source-pinned V1 and
+V1.1 order validator credentials. A local registry can surface the pinned open-order UTxOs through
+`PendingOrderDetector`, but the recognizer deliberately returns no pending intent, no pools, no swaps,
+and no `dex_orderbook_fill` rows. It remains absent from `DexRegistry.mainnet()` and public
+`/v1/dex/coverage` until matched/cancelled/redeemer/payout/fill fixtures and a transaction-context
+fill decoder exist.
 
 AMM batch orders are not swaps by themselves. Treat `Deposit`, `Withdraw`, and `OneSideDeposit` as
 non-swap order intents unless a separate transaction-context decoder proves a swap-like effect. The

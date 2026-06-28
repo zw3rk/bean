@@ -412,6 +412,10 @@ schemas.
 - [x] Local deploy-status support is now implemented: `/v1/status` returns public Worker metadata, the
   Worker tests and local smoke cover it, and the DEX/CNT operational evidence script archives the route
   payload.
+- [x] MuesliSwap order-book local recognizer work is complete in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  this is local pending-order visibility only, remains absent from public mainnet DEX coverage, and
+  emits no order-book fill rows without future matched/fill fixtures and a transaction-context decoder.
 - [ ] Public deploy/status UI evidence remains open until every Worker/static deploy and DEX/CNT reload
   archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT registry rows, the
   public Worker/version/status response, and dashboard screenshots/evidence.
