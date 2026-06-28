@@ -1588,6 +1588,12 @@ integration gate is actually complete.
   `/v1/cnt/tokens`, Worker version, and the public route evidence transcript. Future operator runs
   still use this after every DEX/CNT reload before treating empty public `/v1/dex/*` rows as decoder
   gaps.
+- [x] Add local fake-ClickHouse coverage for `cnt-dex-verify.sh`:
+  `scripts/test/cnt-dex-verify-test.sh` now proves the verification command rejects invalid network
+  names, invalid `REQUIRE_CIP26_METADATA`, zero trimmed CIP-26 metadata when required, duplicate
+  `dex_swap` and `dex_orderbook_fill` groups, and JSONL/ClickHouse row-count mismatches. The script's
+  metadata predicate now trims ticker/name, matching the newer operational evidence path. This
+  strengthens the recurring operator gate without closing any future production reload evidence.
 - [x] Track top-CNT label quality as an operational gate, not a one-time bug:
   `scripts/cnt-label-audit.sh` covers the exact reported
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` case, validates label priority

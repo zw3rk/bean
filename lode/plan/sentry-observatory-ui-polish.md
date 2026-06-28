@@ -651,6 +651,9 @@ schemas.
   now runs `--require-dex=WINGRIDERS_V2` with a valid screenshot artifact and still fails closed when
   the required-DEX label audit reports a raw `dex_volume` label fragment. Future deploy evidence must
   pass both browser-artifact capture and label-quality gates.
+- [x] Local `cnt-dex-verify.sh` operator-gate hardening is mirrored in the analytics plan:
+  fake-ClickHouse regressions now cover invalid environment, trimmed CIP-26 metadata, duplicate
+  swap/fill groups, and row-count mismatch, while future public reload/deploy evidence remains open.
 - [x] Splash current CFMM local hardening is mirrored in the analytics plan: same-asset `cfmm:v5` and
   `cfmm:v6` datum mutations now fail closed locally, while public Splash/Spectrum coverage and
   UI/status acceptance remain gated on production evidence.
