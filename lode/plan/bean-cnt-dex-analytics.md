@@ -446,6 +446,10 @@ applicable.
   proof: `GeniusYieldFixtureSeedTest` persists the four unique V2 order/stake validator hashes from
   the source manifest, tests duplicate title-to-hash grouping, and keeps V2 deployment/config/ref-NFT
   verification open.
+- [x] Add a local GeniusYield V1/V1.1 config decoder slice before order execution decoding: parse the
+  pinned config datums into signer, fee, ratio, minimum-deposit, and ref-NFT-checkable fields; add
+  malformed datum/value negatives; prove no `GENIUSYIELD` mainnet registry or order-book decoder is
+  enabled by config parsing alone.
 - [x] MuesliSwap order-book local recognizer is implemented without public coverage:
   `MuesliSwapOrderBook` recognizes the source-pinned V1/V1.1 order credentials in local registries,
   local pending-order tests keep the pinned open-order seeds visible but undecoded, wrong credentials
@@ -1291,6 +1295,12 @@ applicable.
 
 ## Active verification log
 
+- [x] 2026-06-28 GeniusYield config decoder slice:
+  `GeniusYieldConfigDecoder` parses the pinned V1/V1.1 config datum fields, validates exact config
+  ref-NFT presence when requested, rejects malformed signer/NFT/fee/ratio/deposit shapes, and keeps
+  `GENIUSYIELD` absent from `DexRegistry.mainnet()` and order-book decoder defaults. Verification:
+  focused `GeniusYieldConfigDecoderTest`, `make docs-check`, `make verify-rules`, and full
+  `:bean-index:test`.
 - [x] 2026-06-28 GeniusYield V1/V1.1 config datum seeds:
   `bean-index/src/test/resources/dex/geniusyield/config/` now contains live mainnet V1 and V1.1
   config datum resources with source revision, block metadata, full inline datum bytes, ref NFT
