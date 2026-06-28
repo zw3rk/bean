@@ -1618,6 +1618,12 @@ integration gate is actually complete.
   `tx-body-seen.jsonl`, `coordinator-fetches.tsv`, `pending-order-posts.jsonl`,
   `stream-frames.txt`, and `summary.properties`. This is local synthetic evidence only; it does not
   close the live mainnet controlled-node proof above.
+- [x] Harden local pending-order summary correlation:
+  `pending-order-local-evidence.sh` now requires `summary.properties` `network`, `pending_tx_id`, and
+  `spending_tx_id` to match the `tx-body-seen.jsonl` rows, and requires pending-order POST tx ids to
+  match the summarized pending order. Shell regressions cover summary network drift and summary tx-id
+  drift, and the real local evidence task passes. Live mainnet body capture and pending/filled UI
+  proof remain open above.
 - [ ] Preserve linear integration when this branch lands on `master`: rebase or fast-forward only, no
   merge commits.
 

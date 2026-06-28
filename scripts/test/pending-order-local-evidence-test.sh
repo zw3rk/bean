@@ -76,7 +76,7 @@ pending_post='{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id"
 filled_post='{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
 preview_pending_post="${pending_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
 preview_filled_post="${filled_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
-good_summary='coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n'
+good_summary="network=mainnet\npending_tx_id=$pending_tx_id\nspending_tx_id=$spending_tx_id\ncoordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n"
 
 write_posts_and_frames() {
   local pending="$1"
@@ -89,7 +89,8 @@ write_posts_and_frames() {
 case "${FAKE_GRADLE_MODE:-good}" in
   bad_summary)
     write_posts_and_frames "$pending_post" "$filled_post"
-    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=false\ndecoded_intents=1\n' >"$out/summary.properties"
+    printf '%b' "${good_summary/filled_seen=true/filled_seen=false}" \
+      | sed 's/decoded_intents=2/decoded_intents=1/' >"$out/summary.properties"
     ;;
   bad_fetch_count)
     printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\n' \
@@ -185,6 +186,14 @@ case "${FAKE_GRADLE_MODE:-good}" in
       "$pending_fetched_at" "not-a-time"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  summary_network_drift)
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "${good_summary/network=mainnet/network=preview}" >"$out/summary.properties"
+    ;;
+  summary_pending_tx_drift)
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "${good_summary/pending_tx_id=$pending_tx_id/pending_tx_id=$other_tx_id}" >"$out/summary.properties"
     ;;
   filled_no_intent)
     write_posts_and_frames \
@@ -328,6 +337,11 @@ grep -F 'filled_seen=true' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'decoded_intents=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'coordinator_fetches=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'pending_order_posts=2' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'network=mainnet' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'pending_tx_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+  "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'spending_tx_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \
+  "$TMP/evidence/summary.properties" >/dev/null
 grep -F '"observed_at":"2026-06-29T00:00:00Z"' "$TMP/evidence/tx-body-seen.jsonl" >/dev/null
 grep -F $'body_sha256\tfetched_at' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
 grep -F '2026-06-29T00:00:03Z' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
@@ -494,6 +508,26 @@ if FAKE_GRADLE_MODE=malformed_fetched_at GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'coordinator-fetches.tsv row 3 fetched_at has invalid UTC timestamp' \
   "$TMP/malformed-fetched-at.err" >/dev/null
+
+if FAKE_GRADLE_MODE=summary_network_drift GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=summary_network_drift \
+  --out-dir="$TMP/summary-network-drift" >/dev/null 2>"$TMP/summary-network-drift.err"; then
+  echo "expected summary network drift to fail" >&2
+  exit 1
+fi
+grep -F 'tx-body-seen.jsonl row 1 network "mainnet" does not match summary network "preview"' \
+  "$TMP/summary-network-drift.err" >/dev/null
+
+if FAKE_GRADLE_MODE=summary_pending_tx_drift GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=summary_pending_tx_drift \
+  --out-dir="$TMP/summary-pending-tx-drift" >/dev/null 2>"$TMP/summary-pending-tx-drift.err"; then
+  echo "expected summary pending tx drift to fail" >&2
+  exit 1
+fi
+grep -F 'summary.properties pending/spending tx ids do not match tx-body-seen.jsonl' \
+  "$TMP/summary-pending-tx-drift.err" >/dev/null
 
 if FAKE_GRADLE_MODE=malformed_tx_body_json GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \

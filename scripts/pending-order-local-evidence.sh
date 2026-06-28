@@ -320,6 +320,107 @@ require_pending_filled_correlation() {
   ' "$file" || fail "$message"
 }
 
+require_summary_evidence_correlation() {
+  local summary_file="$1"
+  local tx_file="$2"
+  local posts_file="$3"
+  node - "$summary_file" "$tx_file" "$posts_file" <<'NODE'
+const fs = require("node:fs");
+
+const [summaryPath, txPath, postsPath] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function parseSummary(path) {
+  const summary = {};
+  for (const [index, line] of fs.readFileSync(path, "utf8").split(/\r?\n/).entries()) {
+    if (line.trim().length === 0) continue;
+    const equals = line.indexOf("=");
+    if (equals <= 0) {
+      fail(`summary.properties line ${index + 1} is not key=value`);
+    }
+    summary[line.slice(0, equals)] = line.slice(equals + 1);
+  }
+  return summary;
+}
+
+function parseJson(value, label) {
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      fail(`${label} is not a JSON object`);
+    }
+    return parsed;
+  } catch (error) {
+    fail(`${label} is not valid JSON: ${error.message}`);
+  }
+}
+
+function jsonLines(path, label) {
+  return fs
+    .readFileSync(path, "utf8")
+    .split(/\r?\n/)
+    .map((line, index) => ({ line, lineNo: index + 1 }))
+    .filter(({ line }) => line.trim().length > 0)
+    .map(({ line, lineNo }) => parseJson(line, `${label} line ${lineNo}`));
+}
+
+function requireSummaryString(summary, key) {
+  const value = summary[key];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    fail(`summary.properties missing ${key}`);
+  }
+  return value.trim();
+}
+
+function requireTxId(value, label) {
+  if (!/^[0-9a-f]{64}$/.test(value)) {
+    fail(`${label} is not a 64-byte hex transaction id`);
+  }
+}
+
+const summary = parseSummary(summaryPath);
+const network = requireSummaryString(summary, "network");
+const pendingTxId = requireSummaryString(summary, "pending_tx_id");
+const spendingTxId = requireSummaryString(summary, "spending_tx_id");
+requireTxId(pendingTxId, "summary.properties pending_tx_id");
+requireTxId(spendingTxId, "summary.properties spending_tx_id");
+if (pendingTxId === spendingTxId) {
+  fail("summary.properties pending_tx_id and spending_tx_id must differ");
+}
+
+const txRows = jsonLines(txPath, "tx-body-seen.jsonl");
+const txIds = new Set();
+for (const [index, row] of txRows.entries()) {
+  const label = `tx-body-seen.jsonl row ${index + 1}`;
+  if (row.network !== network) {
+    fail(`${label} network ${JSON.stringify(row.network)} does not match summary network ${JSON.stringify(network)}`);
+  }
+  if (typeof row.tx_id !== "string") {
+    fail(`${label} missing tx_id`);
+  }
+  txIds.add(row.tx_id);
+}
+if (txIds.size !== 2 || !txIds.has(pendingTxId) || !txIds.has(spendingTxId)) {
+  fail("summary.properties pending/spending tx ids do not match tx-body-seen.jsonl");
+}
+
+const posts = jsonLines(postsPath, "pending-order-posts.jsonl");
+for (const [index, row] of posts.entries()) {
+  const label = `pending-order-posts.jsonl row ${index + 1}`;
+  if (row.network !== network) {
+    fail(`${label} network ${JSON.stringify(row.network)} does not match summary network ${JSON.stringify(network)}`);
+  }
+  if (row.tx_id !== pendingTxId) {
+    fail(`${label} tx_id ${JSON.stringify(row.tx_id)} does not match summary pending_tx_id`);
+  }
+}
+NODE
+}
+
 require_json_evidence_shapes() {
   local tx_file="$1"
   local posts_file="$2"
@@ -629,5 +730,9 @@ require_json_evidence_shapes \
   "$OUT_DIR/tx-body-seen.jsonl" \
   "$OUT_DIR/pending-order-posts.jsonl" \
   "$OUT_DIR/stream-frames.txt"
+require_summary_evidence_correlation \
+  "$OUT_DIR/summary.properties" \
+  "$OUT_DIR/tx-body-seen.jsonl" \
+  "$OUT_DIR/pending-order-posts.jsonl"
 
 echo "✓ pending-order local evidence: $OUT_DIR"
