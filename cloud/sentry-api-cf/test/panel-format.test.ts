@@ -136,15 +136,25 @@ test("assetDisplayName falls back to shortened policy for unnamed assets", () =>
 
 test("asset label helpers decode DEX/CNT asset names", () => {
   assert.equal(assetNameFromHex("484f534b59"), "HOSKY");
+  assert.equal(assetNameFromHex("50414c4d0a"), "PALM");
+  assert.equal(assetNameFromHex("50410a4c4d"), "");
   assert.equal(assetNameFromHex("000de14074657261666162"), "terafab");
   assert.equal(assetNameFromHex("0014df105553444d"), "USDM");
   assert.equal(assetIdLabel("lovelace"), "ADA");
   assert.equal(assetIdLabel("7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157"), "PAW");
   assert.equal(
+    assetIdLabel("b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50410a4c4d"),
+    "b7c5cd5...6c28eaf4d",
+  );
+  assert.equal(
     pairDisplayLabel(
       "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157|be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e",
     ),
     "PAW/CHICOIN",
+  );
+  assert.equal(
+    pairDisplayLabel("ada|b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50414c4d0a"),
+    "ADA/PALM",
   );
   assert.equal(
     dexPairKey("lovelace", "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157"),

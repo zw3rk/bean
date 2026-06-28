@@ -17,15 +17,32 @@ export function assetNameFromHex(hex: unknown): string {
   if (h.length === 0 || h.length % 2 !== 0 || !/^[0-9a-f]+$/.test(h)) return "";
   const bytes: number[] = [];
   for (let i = 0; i < h.length; i += 2) bytes.push(parseInt(h.slice(i, i + 2), 16));
-  const displayBytes = nameWithoutCip67Label(bytes);
+  const displayBytes = trimDisplayEdges(nameWithoutCip67Label(bytes));
   if (displayBytes.length === 0) return "";
-  for (const b of displayBytes) if (b < 0x20 || b > 0x7e) return shortHash(h, 7, 9);
+  for (const b of displayBytes) if (b < 0x20 || b > 0x7e) return rawAssetNameFallback(h);
   return displayBytes.map((b) => String.fromCharCode(b)).join("");
 }
 
 function nameWithoutCip67Label(bytes: number[]): number[] {
   const label = cip67LabelOf(bytes);
   return label === undefined ? bytes : bytes.slice(4);
+}
+
+function trimDisplayEdges(bytes: number[]): number[] {
+  let start = 0;
+  let end = bytes.length;
+  while (start < end && isEdgeTrimByte(bytes[start])) start++;
+  while (end > start && isEdgeTrimByte(bytes[end - 1])) end--;
+  return start === 0 && end === bytes.length ? bytes : bytes.slice(start, end);
+}
+
+function isEdgeTrimByte(byte: number): boolean {
+  return byte <= 0x20 || byte === 0x7f;
+}
+
+function rawAssetNameFallback(hex: string): string {
+  const fallback = shortHash(hex, 7, 9);
+  return fallback === hex && /^[0-9a-f]{6,16}$/.test(hex) ? "" : fallback;
 }
 
 function cip67LabelOf(bytes: number[]): number | undefined {

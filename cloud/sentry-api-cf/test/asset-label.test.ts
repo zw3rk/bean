@@ -19,6 +19,16 @@ test("assetNameFromHex decodes printable on-chain asset names", () => {
   assert.equal(assetNameFromHex("434849434f494e"), "CHICOIN");
 });
 
+test("assetNameFromHex trims edge control bytes but rejects embedded controls", () => {
+  assert.equal(assetNameFromHex("50414c4d0a"), "PALM");
+  assert.equal(assetNameFromHex("0950414c4d00"), "PALM");
+  assert.equal(assetNameFromHex("50410a4c4d"), "");
+  assert.equal(
+    assetIdLabel("b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50410a4c4d"),
+    "b7c5cd5...6c28eaf4d",
+  );
+});
+
 test("assetNameFromHex strips valid CIP-67 labels before display", () => {
   assert.equal(assetNameFromHex("000de14074657261666162"), "terafab");
   assert.equal(assetNameFromHex("0014df105553444d"), "USDM");
@@ -46,6 +56,10 @@ test("asset labels render lovelace and policy.asset-name ids for DEX rows", () =
       "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad.0014df105553444d|fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456.55534441",
     ),
     "USDM/USDA",
+  );
+  assert.equal(
+    pairLabel("ada|b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50414c4d0a"),
+    "ADA/PALM",
   );
 });
 

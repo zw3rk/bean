@@ -184,6 +184,27 @@ test("GET /v1/dex/trades preserves additive Sundae order-detail fields", async (
   ]);
 });
 
+test("GET /v1/dex/volume decodes printable asset names with trailing control bytes", async () => {
+  const rows = await routeJson("/v1/dex/volume?network=mainnet&limit=100", [
+    {
+      network: "mainnet",
+      pair: "ada|b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50414c4d0a",
+      ada_volume: "9130350718106",
+      trades: "12110",
+    },
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      pair: "ada|b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50414c4d0a",
+      ada_volume: "9130350718106",
+      trades: "12110",
+      pair_label: "ADA/PALM",
+    },
+  ]);
+});
+
 test("DEX routes accept a dex filter and pass it into ClickHouse SQL", async () => {
   const pools = await routeSql("/v1/dex/pools?network=mainnet&dex=WINGRIDERS_V2");
   assert.equal(pools.status, 200);

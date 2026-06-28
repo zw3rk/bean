@@ -629,6 +629,13 @@ applicable.
   local regressions cover trimmed printable asset names like `50414c4d0a` (`PALM` plus trailing
   control byte) and embedded-control fallback, the Worker and dashboard label paths are fixed, the
   Worker/static bundle is deployed, the public label audit passes, and evidence is archived.
+- [x] Local Worker/dashboard fix for the public `ADA/50414c4d0a` DEX volume label regression is
+  implemented without claiming public closure: `assetNameFromHex` in the Worker and panel formatter
+  now trims only edge control/whitespace bytes for display, decodes `50414c4d0a` as `PALM`, keeps
+  embedded controls on the fallback path, and avoids returning short bare raw hex fragments as labels.
+  Regressions cover the helper, `/v1/dex/volume`, dashboard formatter, and a synthetic
+  `dex-pair-label-audit.sh` volume failure. Verification: `make sentry-api-cf-test`,
+  `bash scripts/test/dex-pair-label-audit-test.sh`, and `git diff --check`.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw

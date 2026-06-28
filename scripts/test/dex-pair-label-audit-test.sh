@@ -138,6 +138,7 @@ function rows(url) {
   }
   if (pathname === "/v1/dex/volume") {
     if (dex === "WINGRIDERS_V2") return [wingVolume];
+    if (mode === "volume-raw-fragment") return [{ ...volumeRow, pair_label: "ADA/50414c4d0a" }];
     return [volumeRow];
   }
   if (pathname === "/v1/dex/trades") {
@@ -189,7 +190,7 @@ if (summary.shortened_raw_fallbacks !== 2) {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label missing-pair-label malformed-pair-label object-response; do
+for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label volume-raw-fragment missing-pair-label malformed-pair-label object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -207,6 +208,7 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
     full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
     raw-fingerprint) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     raw-side-label) grep -F 'asset_a_label bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    volume-raw-fragment) grep -F 'dex_volume row 0 pair_label[1] bare raw hex fragment: "50414c4d0a"' "$TMP/${mode}.err" >/dev/null ;;
     missing-pair-label) grep -F 'missing pair_label' "$TMP/${mode}.err" >/dev/null ;;
     malformed-pair-label) grep -F 'pair_label must have two sides' "$TMP/${mode}.err" >/dev/null ;;
     object-response) grep -F 'DEX pools route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;

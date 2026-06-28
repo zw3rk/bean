@@ -491,6 +491,10 @@ schemas.
   Worker/static bundle is deployed, `scripts/dex-pair-label-audit.sh` passes publicly, and evidence is
   archived in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live).
+- [x] The local Worker/dashboard side of that DEX volume label fix is mirrored in the analytics todo
+  ledger: `50414c4d0a` now decodes as `PALM`, embedded controls still fail closed to fallback labels,
+  and local Worker, panel-format, and audit-script regressions pass. The public deploy/evidence gate
+  remains unchecked until production routes show the fixed label.
 - [ ] Current mainnet-index-dependent Muesli/GeniusYield evidence work remains open in the analytics
   todo ledger: this checkout has no usable mainnet off-heap/LSM index, so Muesli AMM
   `OneSideDeposit`, Muesli order-book fill/cancel, and GeniusYield order execution evidence stay
