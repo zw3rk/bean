@@ -109,6 +109,36 @@ public final class WingRidersV2FixtureSupport {
     return new Case(before, after, scoop);
   }
 
+  public static Case adaWrtTreasuryRewardAccrual() {
+    PoolFixture before =
+        loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties");
+    BigInteger treasuryA = BigInteger.valueOf(before.coin()).subtract(before.expectedReserveA());
+    BigInteger treasuryB = before.assetBQuantity().subtract(before.expectedReserveB());
+    BigInteger rewardedAda = BigInteger.valueOf(2_000_000L);
+    BigInteger rewardedWrt = BigInteger.valueOf(75_000_000L);
+    PoolFixture after =
+        new PoolFixture(
+            before.txId() + "-reward",
+            BigInteger.valueOf(before.coin()).add(rewardedAda).longValueExact(),
+            compactPoolDatum(
+                before.assetB(), treasuryA.add(rewardedAda), treasuryB.add(rewardedWrt)),
+            before.blockNo() + 1,
+            before.validityToken(),
+            before.lpToken(),
+            before.assetB(),
+            before.assetBQuantity().add(rewardedWrt),
+            before.expectedReserveA(),
+            before.expectedReserveB());
+    ScoopFixture scoop =
+        new ScoopFixture(
+            before.txId() + "-reward",
+            before.blockNo() + 1,
+            before.blockNo() + 1,
+            BigInteger.ZERO,
+            BigInteger.ZERO);
+    return new Case(before, after, scoop);
+  }
+
   private static PoolFixture loadPool(String resource) {
     Properties p = loadProperties(resource);
     Optional<AssetId> assetB = assetRef(p, "asset_b");

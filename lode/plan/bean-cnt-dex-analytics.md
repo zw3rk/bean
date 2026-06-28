@@ -480,12 +480,16 @@ applicable.
   `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and dashboard evidence are still required. The
   future production evidence run must include
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`.
-- [ ] WingRiders local request/no-trade hardening still has a source-shaped follow-up: add any
-  remaining request, non-swap, treasury, and reward variants as fail-closed tests in
-  `WingRidersV2OrderDecoderTest`, `WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and
-  `DexCntEnricherTest`, proving request outputs stay visible, swap intent stays empty where
-  appropriate, and no false `dex_swap` row is emitted. This is local readiness only and does not
-  close public WingRiders coverage.
+- [x] WingRiders local request/no-trade hardening is covered without claiming public coverage:
+  real add/withdraw request outputs stay visible with empty swap intent, malformed/unsupported
+  compact requests fail closed, synthetic treasury extraction and reward-accrual pool movements keep
+  treasury-adjusted reserves unchanged, and `WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`,
+  and `DexCntEnricherTest` prove no false `dex_swap` row is emitted. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --rerun-tasks`.
 - [x] Harden WingRiders compact-pool negative coverage for wrong request-validator hashes and invalid
   datum asset pairs: `WingRidersV2PoolDecoderTest` now proves pool-looking values cannot decode when
   the compact datum points at the wrong request script, repeats ADA on both sides, or names a missing
@@ -506,9 +510,9 @@ applicable.
   address remains unregistered for constant-product pending orders. Verification:
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
-- [x] Add WingRiders synthetic treasury/reward no-trade coverage: gross balances and treasury fields
-  can move together while treasury-adjusted reserves stay unchanged, and that must not emit
-  `dex_swap` rows.
+- [x] Add WingRiders synthetic treasury/reward no-trade coverage: both extraction-like decreases and
+  reward-accrual increases move gross balances and treasury fields together while treasury-adjusted
+  reserves stay unchanged, and neither path emits `dex_swap` rows.
 - [x] WingRiders guarded backfill/load helper is implemented as production-enablement only:
   `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
@@ -1560,7 +1564,8 @@ unchecked until the named implementation, evidence, and deployment gates are act
   action negatives now cover
   alternatives `1..6` plus a generic high alternative through pending-order detection, and hash-only
   request/pool outputs now fail closed without losing order-address visibility. ADA-side and native
-  asset-side treasury overflow negatives are covered locally; real enterprise/base request-address
+  asset-side treasury overflow negatives are covered locally; synthetic treasury extraction and
+  reward-accrual no-trade movements are covered locally; real enterprise/base request-address
   variants are covered locally; remaining gaps are real treasury/reward vectors, additional real
   non-swap/request variants if found, and external comparison evidence.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new

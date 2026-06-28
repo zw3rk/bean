@@ -178,6 +178,39 @@ final class WingRidersV2PoolDecoderTest {
   }
 
   @Test
+  void syntheticTreasuryRewardAccrualKeepsAdjustedReservesUnchangedAndEmitsNoSwap() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtTreasuryRewardAccrual();
+    PoolState before =
+        DEF.decodePool(
+                c.before().value(),
+                c.before().coin(),
+                c.before().inlineDatum(),
+                poolAddress(),
+                1,
+                c.before().blockNo(),
+                c.before().txId())
+            .orElseThrow();
+    PoolState after =
+        DEF.decodePool(
+                c.after().value(),
+                c.after().coin(),
+                c.after().inlineDatum(),
+                poolAddress(),
+                2,
+                c.after().blockNo(),
+                c.after().txId())
+            .orElseThrow();
+
+    assertEquals(before.reserveA(), after.reserveA());
+    assertEquals(before.reserveB(), after.reserveB());
+    assertEquals(BigInteger.ZERO, c.scoop().expectedDeltaReserveA());
+    assertEquals(BigInteger.ZERO, c.scoop().expectedDeltaReserveB());
+    assertTrue(
+        Swaps.fromDelta(before, after).isEmpty(),
+        "treasury reward accrual must not reconstruct a swap");
+  }
+
+  @Test
   void mainnetRegistryIdentifiesWingRidersPoolByValidityAndLpToken() {
     DexDef def = DexRegistry.mainnet().poolDexOf(AFTER.value()).orElseThrow();
 

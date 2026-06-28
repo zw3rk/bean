@@ -380,6 +380,31 @@ final class DexCntEnricherTest {
   }
 
   @Test
+  void wingRidersTreasuryRewardAccrualExportsPoolRowsButNoSwapRows() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtTreasuryRewardAccrual();
+    DexCntEnricher enricher = new DexCntEnricher(DexRegistry.mainnet());
+
+    DexCntEnricher.BlockDexRows seedRows = enricher.enrich(c.beforeBlock());
+    assertEquals(1, seedRows.pools().size());
+    assertTrue(seedRows.swaps().isEmpty());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(c.afterBlock());
+
+    assertEquals(1, rows.pools().size());
+    PoolState pool = rows.pools().getFirst();
+    assertEquals(c.before().expectedReserveA(), pool.reserveA());
+    assertEquals(c.before().expectedReserveB(), pool.reserveB());
+    assertEquals(c.after().expectedReserveA(), pool.reserveA());
+    assertEquals(c.after().expectedReserveB(), pool.reserveB());
+    assertTrue(rows.swaps().isEmpty(), "treasury reward accrual must not export a swap row");
+
+    String poolRow = DexCntEnricher.poolStateRow("mainnet", pool);
+    assertTrue(poolRow.contains("\"dex\":\"WINGRIDERS_V2\""), poolRow);
+    assertTrue(poolRow.contains("\"reserve_a\":" + c.after().expectedReserveA()), poolRow);
+    assertTrue(poolRow.contains("\"reserve_b\":" + c.after().expectedReserveB()), poolRow);
+  }
+
+  @Test
   void localSpectrumLegacyRegistryExportsPoolRowsButMainnetRegistryStaysSilent() {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
         SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1();
