@@ -902,9 +902,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   now compares `/v1/cnt/tokens` versus `/v1/cnt/token` supply, holder count, first-mint slot,
   decimals, and registry metadata for the HOSKY sample, and regression coverage rejects supply,
   decimals, and name drift.
-- [ ] Local future-protocol DEX label evidence-script hardening remains open: expand fake-route
-  fixtures for raw side labels across pools, pairs, volume, trades, and order-book fills, while
-  keeping accepted shortened raw fallbacks explicit.
+- [x] Harden local future-protocol DEX label evidence-script fixtures:
+  `scripts/test/dex-pair-label-audit-test.sh` now rejects raw side labels from pools, pairs,
+  optional volume side labels, sampled trades, and order-book fills, and proves both shortened raw
+  hex and shortened raw fingerprint fallbacks remain explicitly accepted and counted. Public DEX
+  label quality remains a release gate for every future protocol load.
 - [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
   registry mirror source, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion,
   HOSKY/top-CNT display quality, public `/v1/cnt/*` responses, and dashboard rendering.

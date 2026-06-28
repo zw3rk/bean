@@ -34,6 +34,15 @@ const aggregatePair = {
   asset_b_label: "MIN",
   pair_label: "ADA/MIN",
 };
+const shortenedFingerprintPair = {
+  network: "mainnet",
+  dex: "VYFINANCE",
+  asset_a: "lovelace",
+  asset_b: "asset1abcd0000000000000000000000000000000000wxyz",
+  asset_a_label: "ADA",
+  asset_b_label: "asset1abcd…00wxyz",
+  pair_label: "ADA/asset1abcd…00wxyz",
+};
 const shortenedFallback = {
   network: "mainnet",
   dex: "SUNDAESWAP_V3",
@@ -149,15 +158,24 @@ function rows(url) {
   }
   if (pathname === "/v1/dex/pairs") {
     if (dex === "WINGRIDERS_V2") return [wingPool];
-    return [aggregatePair];
+    if (mode === "pairs-raw-side-label") {
+      return [{ ...aggregatePair, asset_b_label: "4d494e", pair_label: "ADA/MIN" }];
+    }
+    return [aggregatePair, shortenedFingerprintPair];
   }
   if (pathname === "/v1/dex/volume") {
     if (dex === "WINGRIDERS_V2") return [wingVolume];
     if (mode === "volume-raw-fragment") return [{ ...volumeRow, pair_label: "ADA/50414c4d0a" }];
+    if (mode === "volume-raw-side-label") {
+      return [{ ...volumeRow, asset_a_label: "NIGHT", asset_b_label: "5553444d", pair_label: "NIGHT/USDM" }];
+    }
     return [volumeRow];
   }
   if (pathname === "/v1/dex/trades") {
     if (dex === "WINGRIDERS_V2") return [wingTrade];
+    if (mode === "trades-raw-side-label") {
+      return [{ ...tradeRow, asset_out_label: "5553444d", pair_label: "NIGHT/USDM" }];
+    }
     return [tradeRow];
   }
   if (pathname === "/v1/dex/orderbook/fills") {
@@ -199,7 +217,7 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
   --api-base="$API_BASE" \
   --out="$TMP/good.json" >"$TMP/good.out"
 
-grep -F '✓ DEX pair-label audit: network=mainnet pools=3 pairs=1 volume=1 orderbook_fills=1 trades=' "$TMP/good.out" >/dev/null
+grep -F '✓ DEX pair-label audit: network=mainnet pools=3 pairs=2 volume=1 orderbook_fills=1 trades=' "$TMP/good.out" >/dev/null
 node - "$TMP/good.json" <<'NODE'
 const fs = require("node:fs");
 const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
@@ -209,13 +227,13 @@ if (summary.orderbook_fill_rows !== 1) throw new Error(`expected one orderbook f
 if (summary.trade_rows === 0) throw new Error("expected at least one sampled trade row");
 if (summary.dex_samples.SUNDAESWAP_V3 === undefined) throw new Error("expected SUNDAESWAP_V3 sample count");
 if (summary.dex_samples.GENIUSYIELD === undefined) throw new Error("expected GENIUSYIELD orderbook fill sample count");
-if (summary.shortened_raw_fallbacks !== 2) {
-  throw new Error(`expected two shortened fallback label observations, got ${summary.shortened_raw_fallbacks}`);
+if (summary.shortened_raw_fallbacks !== 4) {
+  throw new Error(`expected four shortened fallback label observations, got ${summary.shortened_raw_fallbacks}`);
 }
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label volume-raw-fragment orderbook-raw-label orderbook-raw-pair-label missing-pair-label malformed-pair-label object-response orderbook-object-response; do
+for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label orderbook-raw-label orderbook-raw-pair-label missing-pair-label malformed-pair-label object-response orderbook-object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -233,7 +251,10 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
     full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
     raw-fingerprint) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     raw-side-label) grep -F 'asset_a_label bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    pairs-raw-side-label) grep -F 'dex_pairs row 0 asset_b_label bare raw hex fragment: "4d494e"' "$TMP/${mode}.err" >/dev/null ;;
     volume-raw-fragment) grep -F 'dex_volume row 0 pair_label[1] bare raw hex fragment: "50414c4d0a"' "$TMP/${mode}.err" >/dev/null ;;
+    volume-raw-side-label) grep -F 'dex_volume row 0 asset_b_label bare raw hex fragment: "5553444d"' "$TMP/${mode}.err" >/dev/null ;;
+    trades-raw-side-label) grep -F 'dex_trades row 0 asset_out_label bare raw hex fragment: "5553444d"' "$TMP/${mode}.err" >/dev/null ;;
     orderbook-raw-label) grep -F 'dex_orderbook_fills row 0 asset_in_label bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
     orderbook-raw-pair-label) grep -F 'dex_orderbook_fills row 0 pair_label[0] bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
     missing-pair-label) grep -F 'missing pair_label' "$TMP/${mode}.err" >/dev/null ;;
@@ -303,8 +324,8 @@ NODE
 if "$ROOT/scripts/dex-pair-label-audit.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --require-dex=VYFINANCE >/dev/null 2>"$TMP/require-missing.err"; then
-  echo "expected DEX pair-label audit to fail without a required VYFINANCE sample" >&2
+  --require-dex=AXO >/dev/null 2>"$TMP/require-missing.err"; then
+  echo "expected DEX pair-label audit to fail without a required AXO sample" >&2
   exit 1
 fi
 grep -F 'required DEX sample missing' "$TMP/require-missing.err" >/dev/null

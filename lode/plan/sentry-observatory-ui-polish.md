@@ -599,9 +599,9 @@ schemas.
 - [x] Latest open-item audit after order-book DEX filtering is mirrored in the analytics todo sync:
   WingRiders source-shaped no-trade hardening, protocol backfill final-target reconciliation,
   synthetic pending/filled raw-object and stream correlation, and local label/CIP-26 drift fixtures
-  were made explicit there; the raw-object/stream correlation, final-target reconciliation, and
-  CNT/CIP-26 detail-drift slices are now checked locally while future DEX raw-label fixtures,
-  real mainnet/browser proof, and production coverage gates remain open.
+  were made explicit there; the raw-object/stream correlation, final-target reconciliation,
+  CNT/CIP-26 detail-drift, and local DEX raw-label fixture slices are now checked locally while
+  real mainnet/browser proof and production coverage gates remain open.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence
