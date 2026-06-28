@@ -367,6 +367,11 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
   the legacy V1/V1.1 order-book row mapping is documented for future `dex_orderbook_fill` decoder work,
   while golden vectors, decoder implementation, and public coverage remain open.
+- [x] Latest open missing-item re-audit is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
+  WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,
+  Splash/Spectrum, VyFinance, DEX label quality, recurring CIP-26 health, deterministic mempool proof,
+  public deployment/status evidence, and linear-only integration remain explicit unchecked todos there.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,

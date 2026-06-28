@@ -273,6 +273,48 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [ ] Linear integration remains open: update from `master` only by rebase or fast-forward and do not
   create or accept a merge commit.
 
+### Latest open missing-item todo ledger (2026-06-28 re-audit)
+
+This is the compact open-only todo list for the latest user reports. Keep each item unchecked until
+implementation, production load, public-route evidence, UI evidence, and lode verification exist where
+applicable.
+
+- [ ] WingRiders is not public DEX coverage yet. The local constant-product decoder, exporter gate,
+  and local API read model exist, but close this only after the remaining treasury/reward/non-swap,
+  pending request/order, negative, and external-comparison vectors are complete and production
+  ClickHouse/public `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades`
+  evidence shows WingRiders rows.
+- [ ] MuesliSwap and GeniusYield order-book coverage is still missing. Close only after real matched,
+  cancelled, redeemer, payout, and fill fixtures are captured, protocol decoders emit
+  `dex_orderbook_fill` rows, ClickHouse loads them, Worker/static deploy exposes the rows, and public
+  route/UI evidence proves the fills without counting them as AMM reserve-delta swaps.
+- [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds are not enough by
+  themselves; direct-swap old/new pool vectors, decoder/schema decisions, backfill/load, coverage-route
+  evidence, and dashboard evidence are still required.
+- [ ] Splash/Spectrum and VyFinance are still missing from public coverage. Keep them open until each
+  has source-to-deployed-script evidence, golden vectors, a registered decoder, export/backfill,
+  ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and dashboard evidence.
+- [ ] DEX pair-label quality remains a release gate for every new protocol load. Raw fragments such as
+  `7ccb5f1c63/be18c25cdb`, pool-NFT labels, CIP-67/CIP-68-prefixed raw names, fingerprints, and
+  nameless policy fragments must be classified and fixed through CIP-26, CIP-67/CIP-68, printable
+  asset-name decoding, curated protocol metadata, or an explicit shortened raw fallback.
+- [ ] CIP-26 registry metadata is loaded for the current mainnet CNT table, but the recurring production
+  todo remains open. Every CNT refresh must refresh or record the Box B registry mirror, pass
+  `--cip26-dir`, validate non-zero `cip26_rows`, prove the HOSKY/top-CNT label and supply display,
+  promote through staging, and archive public `/v1/cnt/*` evidence before the UI is accepted.
+- [ ] If a user reports "no CIP-26 registry metadata load" again, treat it as a production-health
+  investigation first: verify the mirror source commit, exporter arguments, staged ClickHouse rows,
+  Worker response, public evidence scripts, and UI deploy before classifying any asset as genuinely
+  unregistered.
+- [ ] Deterministic mainnet mempool body capture remains missing until the controlled-node feed archives
+  captured tx bodies, decoded pending DEX intents, consumed-output reconciliation, stream frames, and
+  browser rendering evidence.
+- [ ] Public deployment/status reporting remains incomplete until every DEX/CNT reload or Worker/static
+  deploy archives route counts, decoded-label samples, `/v1/dex/coverage`, UI evidence, and a public
+  Worker/version/status signal rather than only an operator-side deploy note.
+- [ ] Linear branch integration remains open: rebase or fast-forward to `master` only, never create or
+  accept a merge commit.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public
