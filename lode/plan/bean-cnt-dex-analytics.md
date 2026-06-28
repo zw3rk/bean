@@ -569,6 +569,11 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [ ] Prove live pending/filled DEX orders end-to-end on mainnet: captured body, decoded order intent,
   `pending_order` stream frame, consumed-output reconciliation, `filled_order`/reconcile evidence,
   and public UI rendering.
+- [x] Add deterministic local pending-order evidence packaging that runs the real
+  `PendingDexOrderPushSink` against local coordinator/Chain Hub mocks and writes
+  `tx-body-seen.jsonl`, `coordinator-fetches.tsv`, `pending-order-posts.jsonl`,
+  `stream-frames.txt`, and `summary.properties`. This is local synthetic evidence only; it does not
+  close the live mainnet controlled-node proof above.
 - [ ] Preserve linear integration when this branch lands on `master`: rebase or fast-forward only, no
   merge commits.
 
@@ -663,6 +668,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   order body posts `status:"pending"`, a later fetched body that spends the same order output posts
   `status:"filled"` with the original decoded intent. The live inbound mainnet proof above remains
   open.
+- [x] Add a repeatable local evidence command for the same path:
+  `scripts/pending-order-local-evidence.sh` runs `:sentry-ingest:pendingOrderEvidence`, requires both
+  pending and filled events with decoded intents, and writes a portable evidence bundle. The wrapper
+  has positive and negative regression coverage in `scripts/test/pending-order-local-evidence-test.sh`.
 - [x] Update the public stream client to handle `pending_order` frames from Chain Hub so the proof can
   be visible in the UI, not only in raw WebSocket/SSE capture.
 - [x] Add local decoded intent plumbing for pending-order overlay events: `DexDef.decodeOrderIntent`,
@@ -929,6 +938,21 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 local pending-order evidence harness:
+  `:sentry-ingest:pendingOrderEvidence` now writes deterministic local evidence for the
+  coordinator-body-fetch -> decoded pending intent -> consumed-output reconciliation -> filled-order
+  path without production node access. The bundle contains `tx-body-seen.jsonl`,
+  `coordinator-fetches.tsv`, `pending-order-posts.jsonl`, `stream-frames.txt`, and
+  `summary.properties`; the summary requires `coordinator_fetches=2`, `pending_order_posts=2`,
+  `decoded_intents=2`, `pending_seen=true`, and `filled_seen=true`. The wrapper
+  `scripts/pending-order-local-evidence.sh` fails closed on missing files, missing pending/filled
+  status, or missing decoded intent, and its shell regression covers dry-run, invalid run id, positive
+  artifact validation, and missing filled proof. Verification:
+  `nix develop -c gradle :sentry-ingest:pendingOrderEvidence -PpendingOrderEvidenceOut=<tmp>`,
+  `nix develop -c bash scripts/pending-order-local-evidence.sh --run-id=test_run --out-dir=<tmp>`,
+  `nix develop -c bash scripts/test/pending-order-local-evidence-test.sh`,
+  `nix develop -c make lint`, and `git diff --check`. The live mainnet
+  controlled-node/body-capture/browser proof remains open.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

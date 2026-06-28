@@ -17,3 +17,15 @@ dependencies {
 application {
     mainClass = "com.zw3rk.bean.sentry.ingest.IngestMain"
 }
+
+tasks.register<JavaExec>("pendingOrderEvidence") {
+    group = "verification"
+    description = "Write deterministic local pending-order evidence artifacts"
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "com.zw3rk.bean.sentry.ingest.PendingOrderEvidenceMain"
+    val outDir = providers.gradleProperty("pendingOrderEvidenceOut")
+        .orElse(layout.buildDirectory.dir("pending-order-evidence").map { it.asFile.absolutePath })
+    doFirst {
+        args("--out", outDir.get())
+    }
+}

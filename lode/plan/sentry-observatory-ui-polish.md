@@ -328,6 +328,10 @@ schemas.
 - [ ] Deterministic mainnet mempool and live pending/filled DEX order proof remain missing until
   captured bodies, decoded intents, consumed-output reconciliation, public stream evidence, and
   browser rendering are archived.
+- [x] Local pending-order evidence packaging exists for the non-live path:
+  `scripts/pending-order-local-evidence.sh` runs the real ingest sink against local mocks and archives
+  fetched body keys, pending/filled posts with decoded intents, stream-frame text, and summary
+  counters. This remains synthetic and does not close the live browser/mainnet proof above.
 - [ ] Preserve linear history when landing this branch: rebase or fast-forward only, no merge commit.
 
 ## Latest User-Report Todo Sync
