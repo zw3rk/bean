@@ -1018,6 +1018,12 @@ applicable.
   negatives, oracle/app comparison, production backfill/load, and public route/UI evidence exist.
 - [ ] Capture a real MuesliSwap AMM `OneSideDeposit` batch-order spend vector and prove it does not
   emit an incorrect reserve-delta swap row before public MuesliSwap AMM registration.
+- [x] Run and record a bounded MuesliSwap AMM `OneSideDeposit` search before expanding to heavier
+  local-chain scans: [MuesliSwap AMM OneSideDeposit bounded search](../reports/2026-06-28-muesliswap-oneside-search.md)
+  checked current live batch-order UTxOs plus the newest 500 consumed batch-order refs from the
+  newest 1000 Koios address transactions and found only `Deposit`/`Withdraw` constructors. This does
+  not close the real `OneSideDeposit` vector todo; it records that the next search needs local
+  mainnet chain/index data, a paginated dbsync/Koios mirror, or a future live candidate.
 - [x] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,

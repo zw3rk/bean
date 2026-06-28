@@ -156,6 +156,13 @@ Remaining AMM gaps are a real `OneSideDeposit` vector, malformed/wrong-address n
 current local pool decoder coverage, external oracle/app comparison, production backfill/load, and
 public coverage.
 
+Bounded `OneSideDeposit` search (2026-06-28, details in
+[MuesliSwap AMM OneSideDeposit bounded search](../../reports/2026-06-28-muesliswap-oneside-search.md)):
+current live batch-order UTxOs and the newest 500 consumed batch-order refs from the newest 1000
+Koios address transactions contained only `Deposit` and `Withdraw` constructors. The real
+`OneSideDeposit` vector remains open and likely needs a local mainnet chain/index scan, a paginated
+dbsync/Koios mirror, or a future live candidate.
+
 ## Datum and model notes
 
 Pinned source read on 2026-06-27:
