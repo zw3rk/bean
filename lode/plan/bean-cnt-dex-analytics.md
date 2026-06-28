@@ -767,6 +767,14 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
   registry mirror source, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion,
   HOSKY/top-CNT display quality, public `/v1/cnt/*` responses, and dashboard rendering.
+- [x] Harden reused CIP-26 mirror provenance for the CNT reload path:
+  `scripts/cip26-cnt-reload.sh --skip-registry-refresh` now requires
+  `<registry-mirror>/source.properties`, a non-empty `commit`, positive `mapping_count`, exact
+  `cip26_dir`, and a matching actual `*.json` mapping count before starting the export. Regression
+  coverage rejects missing source metadata, stale counts, and wrong `cip26_dir`; the reload smoke fake
+  API also serves `/v1/dex/volume` so public evidence stays route-complete. Verification:
+  `bash scripts/test/cip26-registry-refresh-test.sh` and
+  `bash scripts/test/cip26-cnt-reload-test.sh`.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.

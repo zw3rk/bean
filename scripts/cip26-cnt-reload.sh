@@ -131,6 +131,46 @@ clickhouse_args=${CH_ARGS[*]:-}
 EOF
 }
 
+source_property() {
+  local file="$1"
+  local key="$2"
+  awk -F= -v key="$key" '
+    $1 == key {
+      sub(/^[^=]*=/, "")
+      print
+      found = 1
+      exit
+    }
+    END {
+      if (!found) {
+        exit 1
+      }
+    }
+  ' "$file"
+}
+
+validate_cip26_mirror_source() {
+  local source_file="$REGISTRY_MIRROR/source.properties"
+  [ -f "$source_file" ] || fail "missing CIP-26 registry source metadata: $source_file"
+
+  local commit mapping_count recorded_cip26_dir actual_count
+  commit="$(source_property "$source_file" commit || true)"
+  mapping_count="$(source_property "$source_file" mapping_count || true)"
+  recorded_cip26_dir="$(source_property "$source_file" cip26_dir || true)"
+
+  [ -n "$commit" ] || fail "CIP-26 registry source metadata has no commit: $source_file"
+  case "$mapping_count" in
+    ""|*[!0-9]*) fail "CIP-26 registry source metadata has invalid mapping_count: ${mapping_count:-<empty>}" ;;
+    0) fail "CIP-26 registry source metadata has zero mapping_count: $source_file" ;;
+  esac
+  [ "$recorded_cip26_dir" = "$CIP26_MAPPINGS_DIR" ] \
+    || fail "CIP-26 registry source metadata cip26_dir mismatch: recorded=${recorded_cip26_dir:-<empty>} expected=$CIP26_MAPPINGS_DIR"
+
+  actual_count="$(find "$CIP26_MAPPINGS_DIR" -type f -name '*.json' | wc -l | tr -d ' ')"
+  [ "$actual_count" = "$mapping_count" ] \
+    || fail "CIP-26 registry source metadata mapping_count mismatch: recorded=$mapping_count actual=$actual_count"
+}
+
 if [ "$DRY_RUN" = "1" ]; then
   print_plan
   exit 0
@@ -144,6 +184,7 @@ if [ "$SKIP_REGISTRY_REFRESH" = "0" ]; then
 fi
 
 [ -d "$CIP26_MAPPINGS_DIR" ] || fail "missing CIP-26 mappings dir: $CIP26_MAPPINGS_DIR"
+validate_cip26_mirror_source
 [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
 
 export_args=(

@@ -121,6 +121,14 @@ const aggregatePair = {
   asset_b_label: "MIN",
   pair_label: "ADA/MIN",
 };
+const volumeRow = {
+  network: "mainnet",
+  dex: "MINSWAP_V2",
+  pair: "ada|29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6.4d494e",
+  pair_label: "ADA/MIN",
+  ada_volume: "123456",
+  trades: 42,
+};
 const coverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
@@ -131,6 +139,7 @@ function response(pathname) {
   if (pathname === "/v1/cnt/token") return [hosky];
   if (pathname === "/v1/dex/pools") return [pawChicoin];
   if (pathname === "/v1/dex/pairs") return [aggregatePair];
+  if (pathname === "/v1/dex/volume") return [volumeRow];
   if (pathname === "/v1/dex/coverage") return coverage;
   return { error: "not found" };
 }
@@ -167,8 +176,75 @@ EXPECTED_CNT_ROWS=1 \
 
 grep -F 'CNT export validated: rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
 test -f "$TMP/mirror/source.properties"
+grep -F "commit=" "$TMP/mirror/source.properties" >/dev/null
+grep -F "mapping_count=1" "$TMP/mirror/source.properties" >/dev/null
+grep -F "cip26_dir=$TMP/mirror/mappings" "$TMP/mirror/source.properties" >/dev/null
 test -f "$TMP/out-good/cnt_asset.jsonl"
 test ! -e "$TMP/out-good/dex_swap.jsonl"
+
+stale_mirror="$TMP/stale-mirror"
+mkdir -p "$stale_mirror/mappings"
+cp "$repo/mappings/abcd.json" "$stale_mirror/mappings/abcd.json"
+if BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$stale_mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-stale-mirror" \
+    --run-id=test_stale_mirror \
+    --export-only >"$TMP/stale-mirror.out" 2>"$TMP/stale-mirror.err"; then
+  echo "expected reused CIP-26 mirror without source metadata to fail" >&2
+  exit 1
+fi
+grep -F 'missing CIP-26 registry source metadata' "$TMP/stale-mirror.err" >/dev/null
+test ! -e "$TMP/out-stale-mirror/cnt_asset.jsonl"
+
+bad_source_mirror="$TMP/bad-source-mirror"
+mkdir -p "$bad_source_mirror/mappings"
+cp "$repo/mappings/abcd.json" "$bad_source_mirror/mappings/abcd.json"
+cat >"$bad_source_mirror/source.properties" <<EOF
+commit=abc123
+mapping_count=2
+cip26_dir=$bad_source_mirror/mappings
+EOF
+if BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$bad_source_mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-bad-source-mirror" \
+    --run-id=test_bad_source_mirror \
+    --export-only >"$TMP/bad-source-mirror.out" 2>"$TMP/bad-source-mirror.err"; then
+  echo "expected reused CIP-26 mirror with stale source mapping_count to fail" >&2
+  exit 1
+fi
+grep -F 'mapping_count mismatch: recorded=2 actual=1' "$TMP/bad-source-mirror.err" >/dev/null
+test ! -e "$TMP/out-bad-source-mirror/cnt_asset.jsonl"
+
+wrong_dir_mirror="$TMP/wrong-dir-mirror"
+mkdir -p "$wrong_dir_mirror/mappings"
+cp "$repo/mappings/abcd.json" "$wrong_dir_mirror/mappings/abcd.json"
+cat >"$wrong_dir_mirror/source.properties" <<EOF
+commit=abc123
+mapping_count=1
+cip26_dir=$TMP/other-mappings
+EOF
+if BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$wrong_dir_mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-wrong-dir-mirror" \
+    --run-id=test_wrong_dir_mirror \
+    --export-only >"$TMP/wrong-dir-mirror.out" 2>"$TMP/wrong-dir-mirror.err"; then
+  echo "expected reused CIP-26 mirror with mismatched cip26_dir to fail" >&2
+  exit 1
+fi
+grep -F 'cip26_dir mismatch' "$TMP/wrong-dir-mirror.err" >/dev/null
+test ! -e "$TMP/out-wrong-dir-mirror/cnt_asset.jsonl"
 
 node "$server_js" >"$TMP/port" &
 SERVER_PID=$!
