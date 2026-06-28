@@ -181,6 +181,20 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void fetchedBodyWithMismatchedAnnouncedTxIdDoesNotPostPendingOrder()
+      throws InterruptedException {
+    coordinatorBody = minswapV1OrderTransaction();
+    String announcedTxId = HEX.formatHex(filled(32, 0x7e));
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", announcedTxId, "raw/mainnet/tx/" + announcedTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
+      assertNoHubPost();
+    }
+  }
+
+  @Test
   void fetchedEncodedMinswapV1OrderPostsPendingOrderWithDecodedIntent()
       throws InterruptedException {
     coordinatorBody = minswapV1OrderTransaction();
@@ -221,6 +235,28 @@ final class PendingDexOrderPushSinkTest {
                     + HEX.formatHex(TOKEN_NAME)
                     + "\",\"amount\":\"1234\"}"),
         post.body());
+  }
+
+  @Test
+  void duplicateFetchedOrderBodyPostsPendingOrderOnlyOnce() throws InterruptedException {
+    coordinatorBody = minswapV1OrderTransaction();
+    String txId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+    String rawObjectKey = "raw/mainnet/tx/" + txId;
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", txId, rawObjectKey));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "first coordinator fetch happened");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "first pending-order push happened");
+
+      coordinatorHit = new CountDownLatch(1);
+      hubHit = new CountDownLatch(1);
+      sink.accept(txBodyEvent("mainnet", txId, rawObjectKey));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "second coordinator fetch happened");
+      assertHubPostCount(1);
+    }
   }
 
   @Test
@@ -308,9 +344,14 @@ final class PendingDexOrderPushSinkTest {
   }
 
   private void assertNoHubPost() throws InterruptedException {
+    assertHubPostCount(0);
+  }
+
+  private void assertHubPostCount(long expected) throws InterruptedException {
     Thread.sleep(250);
-    assertFalse(
-        requests.stream().anyMatch(r -> r.path().equals("/v1/stream/pending-order")),
+    assertEquals(
+        expected,
+        requests.stream().filter(r -> r.path().equals("/v1/stream/pending-order")).count(),
         requests.toString());
   }
 

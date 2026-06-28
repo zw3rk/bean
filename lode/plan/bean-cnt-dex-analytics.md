@@ -775,6 +775,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
   filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a
   filled post without intent and a missing filled stream frame.
+- [x] Harden pending-order sink false-positive coverage without claiming live mainnet proof:
+  `PendingDexOrderPushSinkTest` now rejects fetched bodies whose computed tx id disagrees with the
+  `TxBodySeen` announcement and proves duplicate sightings of the same decoded order produce only one
+  pending-order stream post.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair
