@@ -527,6 +527,11 @@ applicable.
   1.5 ADA companion, while the emitted fill row keeps `amount_out` as the requested native amount and
   fails closed for missing, underpaid, or extra ambiguous payout ADA. Public MuesliSwap order-book
   coverage remains gated on real matched/cancelled fixtures.
+- [x] Harden the synthetic MuesliSwap order-book fill context model:
+  `MuesliSwapOrderBookFillDecoderTest` now proves duplicate exact creator payouts fail closed as an
+  ambiguous context and `FullMatch` rows are rejected unless the two orders reciprocate assets and
+  amounts exactly. Public MuesliSwap order-book coverage remains gated on real matched/cancelled
+  fixtures.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1` now has one
   unregistered local pool-state decoder, but public coverage still needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
@@ -1515,6 +1520,12 @@ applicable.
   native asset is paired with the contract-required 1.5 ADA, keeps that ADA out of fill volume, and
   rejects missing, underpaid, or overpaid native payout ADA as fail-closed synthetic contexts.
   Verification: focused `MuesliSwapOrderBookFillDecoderTest`.
+- [x] 2026-06-28 MuesliSwap synthetic order-book context hardening:
+  `MuesliSwapOrderBookFillDecoderTest` now rejects duplicate exact creator payout outputs as
+  ambiguous and rejects `FullMatch` contexts unless both orders reciprocate the offered/requested
+  assets and amounts exactly. Verification: `nix develop --accept-flake-config -c gradle
+  :bean-index:test --tests com.zw3rk.bean.index.dex.MuesliSwapOrderBookFillDecoderTest
+  --rerun-tasks`.
 - [x] 2026-06-28 inert order-book fill storage/API contract:
   `sentry.dex_orderbook_fill`, `DexOrderBookFill`, the ClickHouse JSONEachRow renderer,
   loader/verification hooks, Worker SQL builder, and `/v1/dex/orderbook/fills` route were added as a

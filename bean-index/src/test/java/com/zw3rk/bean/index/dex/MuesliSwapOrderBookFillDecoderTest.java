@@ -185,6 +185,36 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   @Test
+  void duplicateExactCreatorPayoutFailsClosedAsAmbiguousContext() {
+    Scenario s = fullMatchScenario();
+    Transaction ambiguousPayoutTx =
+        new Transaction(
+            s.tx().txId(),
+            s.tx().inputs(),
+            List.of(s.tx().outputs().get(0), s.tx().outputs().get(1), s.tx().outputs().get(0)),
+            0L);
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), ambiguousPayoutTx, s.index()).isEmpty(),
+        "duplicate exact payouts make the creator payout ambiguous");
+  }
+
+  @Test
+  void nonReciprocalFullMatchOrdersFailClosed() {
+    Scenario s = fullMatchScenario();
+    byte[] nonReciprocalOrderBDatum =
+        orderDatum(CREATOR_B, Optional.of(MILK), MILK_AMOUNT.add(BigInteger.ONE));
+    FixedIndex index =
+        new FixedIndex(
+            s.index().matches(),
+            Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), nonReciprocalOrderBDatum));
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        "FullMatch rows must still prove both orders reciprocate exactly");
+  }
+
+  @Test
   void spentRedeemerIndexDoesNotNeedToMatchRawInputPosition() {
     Scenario s =
         fullMatchScenario(
