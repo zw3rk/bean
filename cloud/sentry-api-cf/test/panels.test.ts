@@ -35,6 +35,7 @@ import {
   sensorsSql,
   txValidationRejectsSql,
   txValidationSummarySql,
+  validateDex,
   validationSql,
 } from "../src/panels.ts";
 
@@ -314,6 +315,11 @@ test("dexPoolsSql scopes by network when given", () => {
   assert.match(dexPoolsSql("preview"), /WHERE network = 'preview'/);
 });
 
+test("dexPoolsSql can scope by a validated DEX", () => {
+  const sql = dexPoolsSql("mainnet", "WINGRIDERS_V2");
+  assert.match(sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+});
+
 test("dexVolumeSql sums 7-day ADA volume + trades per pair", () => {
   const sql = dexVolumeSql();
   assert.match(sql, /FROM sentry\.dex_volume_daily/);
@@ -323,11 +329,27 @@ test("dexVolumeSql sums 7-day ADA volume + trades per pair", () => {
   assert.match(sql, /ORDER BY volume_raw DESC/);
 });
 
+test("dexVolumeSql uses dex_swap when scoped by DEX because the daily MV is pair-only", () => {
+  const sql = dexVolumeSql("mainnet", "WINGRIDERS_V2");
+  assert.match(sql, /FROM sentry\.dex_swap/);
+  assert.match(sql, /toDate\(observed_at\) >= today\(\) - 7/);
+  assert.match(sql, /AND network = 'mainnet'/);
+  assert.match(sql, /AND dex = 'WINGRIDERS_V2'/);
+  assert.match(sql, /any\(dex\) AS dex/);
+  assert.match(sql, /GROUP BY network, pair/);
+});
+
 test("dexPairsSql aggregates latest pool states per pair", () => {
   const sql = dexPairsSql("preview");
   assert.match(sql, /FROM sentry\.dex_pool_state FINAL/);
   assert.match(sql, /GROUP BY network, asset_a, asset_b/);
   assert.match(sql, /AND network = 'preview'|WHERE network = 'preview'/);
+});
+
+test("dexPairsSql can scope by DEX and expose the filtered protocol", () => {
+  const sql = dexPairsSql("mainnet", "WINGRIDERS_V2");
+  assert.match(sql, /any\(dex\) AS dex/);
+  assert.match(sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
 });
 
 test("dexTradesSql returns recent swaps for a validated pair", () => {
@@ -346,6 +368,19 @@ test("dexTradesSql returns recent swaps for a validated pair", () => {
     assert.ok(sql.includes(col), `selects ${col}`);
   }
   assert.match(sql, /ORDER BY slot_no DESC, tx_id DESC LIMIT 25/);
+});
+
+test("dexTradesSql can scope by DEX", () => {
+  const sql = dexTradesSql("ada|cc.4d494e", 25, "mainnet", "WINGRIDERS_V2");
+  assert.match(sql, /WHERE pair = 'ada\|cc\.4d494e'/);
+  assert.match(sql, /AND network = 'mainnet'/);
+  assert.match(sql, /AND dex = 'WINGRIDERS_V2'/);
+});
+
+test("validateDex rejects SQL-bearing and lowercase DEX filters", () => {
+  assert.equal(validateDex("WINGRIDERS_V2"), "WINGRIDERS_V2");
+  assert.throws(() => validateDex("wingriders_v2"));
+  assert.throws(() => validateDex("WINGRIDERS_V2';DROP"));
 });
 
 test("dexOrderbookFillsSql reads future order-book fills separately from dex_swap", () => {

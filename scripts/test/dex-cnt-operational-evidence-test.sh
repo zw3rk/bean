@@ -123,6 +123,39 @@ const exactSundaeTrade = {
   order_payout: "299818735",
   order_fee_side: "symmetric",
 };
+const wingPool = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  pool_id: "wing",
+  asset_a: "lovelace",
+  asset_b: "af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  asset_a_label: "ADA",
+  asset_b_label: "WRT",
+  pair_label: "ADA/WRT",
+};
+const wingVolume = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  pair: "ada|af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  pair_label: "ADA/WRT",
+  ada_volume: "987654",
+  trades: 3,
+};
+const wingTrade = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  pool_id: "wing",
+  pair: "ada|af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  pair_label: "ADA/WRT",
+  asset_in: "lovelace",
+  asset_in_label: "ADA",
+  amount_in: "1000000",
+  asset_out: "af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  asset_out_label: "WRT",
+  amount_out: "42",
+  tx_id: "aa",
+  order_ref: "",
+};
 const volumeRow = {
   network: "mainnet",
   pair: "aa.4e49474854|bb.5553444d",
@@ -159,22 +192,36 @@ const defaultStatus = {
   build_id: null,
 };
 
-function response(pathname) {
+function response(url) {
+  const pathname = url.pathname;
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
+  const dex = url.searchParams.get("dex") ?? "";
   if (pathname === "/v1/cnt/tokens") return [hosky];
   if (pathname === "/v1/cnt/token") return [hosky];
-  if (pathname === "/v1/dex/pools") return mode === "empty-pools" ? [] : [pawChicoin];
-  if (pathname === "/v1/dex/pairs") return [aggregatePair];
-  if (pathname === "/v1/dex/volume") return [volumeRow];
-  if (pathname === "/v1/dex/coverage") return mode === "coverage-wing" ? coverageWithWing : coverage;
-  if (pathname === "/v1/dex/trades") return [exactSundaeTrade];
+  if (pathname === "/v1/dex/pools") {
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingPool];
+    return mode === "empty-pools" ? [] : [pawChicoin];
+  }
+  if (pathname === "/v1/dex/pairs") {
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingPool];
+    return [aggregatePair];
+  }
+  if (pathname === "/v1/dex/volume") {
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingVolume];
+    return [volumeRow];
+  }
+  if (pathname === "/v1/dex/coverage") return mode === "coverage-wing" || mode === "wing" ? coverageWithWing : coverage;
+  if (pathname === "/v1/dex/trades") {
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingTrade];
+    return [exactSundaeTrade];
+  }
   if (pathname === "/v1/status") return mode === "default-status" ? defaultStatus : status;
   return { error: "not found" };
 }
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const body = response(url.pathname);
+  const body = response(url);
   const notFound = !Array.isArray(body) && body && typeof body === "object" && "error" in body;
   res.writeHead(notFound ? 404 : 200, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
@@ -268,18 +315,52 @@ if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cn
 fi
 grep -F 'required DEX WINGRIDERS_V2 is missing from public /v1/dex/coverage' "$TMP/missing-required-dex-coverage.err" >/dev/null
 
+printf 'wing-no-coverage\n' >"$mode_file"
+if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-dex-wing" \
+  --run-id=required_dex_wing \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 >"$TMP/required-dex-wing.out" 2>"$TMP/required-dex-wing.err"; then
+  echo "expected operational evidence to fail while public coverage omits required WINGRIDERS_V2" >&2
+  exit 1
+fi
+grep -F 'required DEX WINGRIDERS_V2 is missing from public /v1/dex/coverage' "$TMP/required-dex-wing.err" >/dev/null
+
 printf 'coverage-wing\n' >"$mode_file"
 if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --out-dir="$TMP/missing-required-dex-sample" \
-  --run-id=missing_required_dex_sample \
+  --out-dir="$TMP/required-dex-wing-no-sample" \
+  --run-id=required_dex_wing_no_sample \
   --worker-version=test-worker-version \
-  --require-dex=WINGRIDERS_V2 >"$TMP/missing-required-dex-sample.out" 2>"$TMP/missing-required-dex-sample.err"; then
-  echo "expected operational evidence to fail when required DEX has no label-audit sample" >&2
+  --require-dex=WINGRIDERS_V2 >"$TMP/required-dex-wing-no-sample.out" 2>"$TMP/required-dex-wing-no-sample.err"; then
+  echo "expected operational evidence to fail when required DEX coverage exists without filtered samples" >&2
   exit 1
 fi
-grep -F 'required DEX sample missing' "$TMP/missing-required-dex-sample.err" >/dev/null
+grep -F 'required DEX sample missing' "$TMP/required-dex-wing-no-sample.err" >/dev/null
+
+printf 'wing\n' >"$mode_file"
+if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-dex-wing-good" \
+  --run-id=required_dex_wing_good \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 >"$TMP/required-dex-wing-good.out" 2>"$TMP/required-dex-wing-good.err"; then
+  :
+else
+  cat "$TMP/required-dex-wing-good.err" >&2
+  echo "expected operational evidence to pass with required WINGRIDERS_V2 coverage and filtered samples" >&2
+  exit 1
+fi
+grep -F 'required_dexes=WINGRIDERS_V2' "$TMP/required-dex-wing-good/evidence.properties" >/dev/null
+grep -F '"WINGRIDERS_V2"' "$TMP/required-dex-wing-good/dex-pair-label-audit.json" >/dev/null
+[ -s "$TMP/required-dex-wing-good/public-dex-pools-WINGRIDERS_V2.json" ]
+[ -s "$TMP/required-dex-wing-good/public-dex-pairs-WINGRIDERS_V2.json" ]
+[ -s "$TMP/required-dex-wing-good/public-dex-volume-WINGRIDERS_V2.json" ]
+
 printf 'good\n' >"$mode_file"
 
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \

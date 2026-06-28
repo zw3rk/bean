@@ -230,6 +230,20 @@ CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/status" -o "$OUT_DIR/public-worker-status.json"
 
+artifact_dex_name() {
+  printf '%s' "$1" | tr -c 'A-Za-z0-9_' '_'
+}
+
+for dex in "${REQUIRED_DEXES[@]}"; do
+  artifact_dex="$(artifact_dex_name "$dex")"
+  "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pools?network=${NETWORK}&dex=${dex}&limit=200" \
+    -o "$OUT_DIR/public-dex-pools-${artifact_dex}.json"
+  "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pairs?network=${NETWORK}&dex=${dex}&limit=200" \
+    -o "$OUT_DIR/public-dex-pairs-${artifact_dex}.json"
+  "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/volume?network=${NETWORK}&dex=${dex}&limit=200" \
+    -o "$OUT_DIR/public-dex-volume-${artifact_dex}.json"
+done
+
 EXPECTED_WORKER_VERSION="$WORKER_VERSION" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
 const fs = require("node:fs");
 const [poolsPath, coveragePath, cntPath, statusPath] = process.argv.slice(2);
@@ -416,6 +430,8 @@ Artifacts:
 - \`public-dex-coverage.json\`
 - \`public-cnt-tokens.json\`
 - \`public-worker-status.json\`
+- \`public-dex-pools-<required-dex>.json\`, \`public-dex-pairs-<required-dex>.json\`, and
+  \`public-dex-volume-<required-dex>.json\` when \`required_dexes\` is set
 - \`public-route-evidence.txt\`
 - \`dex-pair-label-audit.json\`
 - \`dex-pair-label-audit.txt\`

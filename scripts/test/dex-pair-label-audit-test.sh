@@ -14,6 +14,7 @@ import fs from "node:fs";
 import http from "node:http";
 
 const modeFile = process.env.FAKE_API_MODE_FILE;
+const requestLog = process.env.FAKE_API_REQUEST_LOG;
 
 const pawChicoin = {
   network: "mainnet",
@@ -69,12 +70,43 @@ const tradeRow = {
   asset_out_label: "USDM",
   pair_label: "NIGHT/USDM",
 };
+const wingPool = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  asset_a: "lovelace",
+  asset_b: "af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  asset_a_label: "ADA",
+  asset_b_label: "WRT",
+  pair_label: "ADA/WRT",
+};
+const wingVolume = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  pair: "ada|af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  ada_volume: "987654",
+  trades: 3,
+  pair_label: "ADA/WRT",
+};
+const wingTrade = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  pool_id: "wing",
+  pair: "ada|af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  asset_in: "lovelace",
+  asset_in_label: "ADA",
+  asset_out: "af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  asset_out_label: "WRT",
+  pair_label: "ADA/WRT",
+};
 
-function rows(pathname) {
+function rows(url) {
+  const pathname = url.pathname;
+  const dex = url.searchParams.get("dex") ?? "";
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
   if (mode === "empty") return [];
   if (mode === "object-response" && pathname === "/v1/dex/pools") return { rows: [pawChicoin] };
   if (pathname === "/v1/dex/pools") {
+    if (dex === "WINGRIDERS_V2") return [wingPool];
     if (mode === "raw-fragment") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
     }
@@ -101,12 +133,15 @@ function rows(pathname) {
     return [pawChicoin, shortenedFallback, nightUsdm];
   }
   if (pathname === "/v1/dex/pairs") {
+    if (dex === "WINGRIDERS_V2") return [wingPool];
     return [aggregatePair];
   }
   if (pathname === "/v1/dex/volume") {
+    if (dex === "WINGRIDERS_V2") return [wingVolume];
     return [volumeRow];
   }
   if (pathname === "/v1/dex/trades") {
+    if (dex === "WINGRIDERS_V2") return [wingTrade];
     return [tradeRow];
   }
   return { error: "not found" };
@@ -114,7 +149,8 @@ function rows(pathname) {
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const body = rows(url.pathname);
+  if (requestLog) fs.appendFileSync(requestLog, `${req.url}\n`);
+  const body = rows(url);
   const notFound = !Array.isArray(body) && body && typeof body === "object" && "error" in body;
   res.writeHead(notFound ? 404 : 200, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
@@ -125,7 +161,7 @@ server.listen(0, "127.0.0.1", () => {
 });
 EOF
 
-FAKE_API_MODE_FILE="$mode_file" node "$server_js" >"$TMP/port" &
+FAKE_API_MODE_FILE="$mode_file" FAKE_API_REQUEST_LOG="$TMP/requests.log" node "$server_js" >"$TMP/port" &
 SERVER_PID=$!
 for _ in $(seq 1 100); do
   [ -s "$TMP/port" ] && break
@@ -183,11 +219,29 @@ printf 'good\n' >"$mode_file"
   --api-base="$API_BASE" \
   --require-dex=SUNDAESWAP_V3 >"$TMP/require-dex.out"
 grep -F 'trades=' "$TMP/require-dex.out" >/dev/null
+
+: >"$TMP/requests.log"
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-dex=WINGRIDERS_V2 \
+  --out="$TMP/require-wing.json" >"$TMP/require-wing.out"
+grep -F 'trades=' "$TMP/require-wing.out" >/dev/null
+grep -F '/v1/dex/pools?network=mainnet&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/pairs?network=mainnet&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/volume?network=mainnet&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/trades?network=mainnet&pair=ada%7Caf2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
+node - "$TMP/require-wing.json" <<'NODE'
+const fs = require("node:fs");
+const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
+if (!summary.dex_samples.WINGRIDERS_V2) throw new Error("expected filtered WINGRIDERS_V2 sample");
+NODE
 if "$ROOT/scripts/dex-pair-label-audit.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --require-dex=WINGRIDERS >/dev/null 2>"$TMP/require-missing.err"; then
-  echo "expected DEX pair-label audit to fail without a required WINGRIDERS sample" >&2
+  --require-dex=VYFINANCE >/dev/null 2>"$TMP/require-missing.err"; then
+  echo "expected DEX pair-label audit to fail without a required VYFINANCE sample" >&2
   exit 1
 fi
 grep -F 'required DEX sample missing' "$TMP/require-missing.err" >/dev/null

@@ -25,6 +25,25 @@ function netClause(net: string | undefined, kw: "WHERE" | "AND"): string {
   return net ? ` ${kw} network = '${validateNetwork(net)}'` : "";
 }
 
+/** Validate a DEX tag before it is interpolated into SQL. DEX names are enum-like protocol ids. */
+export function validateDex(dex: string): string {
+  if (!/^[A-Z0-9_:-]{1,64}$/.test(dex)) {
+    throw new Error(`invalid dex: ${JSON.stringify(dex)}`);
+  }
+  return dex;
+}
+
+function dexClause(dex: string | undefined, kw: "WHERE" | "AND"): string {
+  return dex ? ` ${kw} dex = '${validateDex(dex)}'` : "";
+}
+
+function dexWhereClause(net?: string, dex?: string): string {
+  const clauses: string[] = [];
+  if (net) clauses.push(`network = '${validateNetwork(net)}'`);
+  if (dex) clauses.push(`dex = '${validateDex(dex)}'`);
+  return clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
+}
+
 // ── per-panel SQL builders ─────────────────────────────────────────────────────────────────────────
 
 /** Per-network event/sensor counts + the latest sighting — the GLOBAL overview (drives the selector). */
@@ -167,19 +186,28 @@ export function doubleSpendsSql(net?: string): string {
 // policy / name params are validated in worker.ts (hex + the pair separators) before they reach SQL.
 
 /** Latest state of every DEX pool (FINAL dedups the ReplacingMergeTree); the `/v1/dex/pools` panel. */
-export function dexPoolsSql(net?: string): string {
+export function dexPoolsSql(net?: string, dex?: string): string {
   return (
     `SELECT network, dex, pool_id, asset_a, toString(reserve_a) AS reserve_a,
             asset_b, toString(reserve_b) AS reserve_b, fee_numerator, fee_denominator,
             bid_fee_numerator, bid_fee_denominator, ask_fee_numerator, ask_fee_denominator,
             slot_no, block_no, tx_id
-     FROM sentry.dex_pool_state FINAL${netClause(net, "WHERE")}
+     FROM sentry.dex_pool_state FINAL${dexWhereClause(net, dex)}
      ORDER BY reserve_a DESC LIMIT 200`
   );
 }
 
 /** 7-day ADA volume + trade count per pair (the `/v1/dex/volume` panel). */
-export function dexVolumeSql(net?: string): string {
+export function dexVolumeSql(net?: string, dex?: string): string {
+  if (dex) {
+    return (
+      `SELECT network, pair, any(dex) AS dex, toString(sum(ada_volume)) AS ada_volume, count() AS trades
+       FROM sentry.dex_swap
+       WHERE toDate(observed_at) >= today() - 7${netClause(net, "AND")}${dexClause(dex, "AND")}
+       GROUP BY network, pair
+       ORDER BY sum(ada_volume) DESC LIMIT 100`
+    );
+  }
   return (
     `SELECT network, pair, toString(volume_raw) AS ada_volume, trades
      FROM (
@@ -191,17 +219,18 @@ export function dexVolumeSql(net?: string): string {
 }
 
 /** Latest DEX pairs aggregated from pool state (the `/v1/dex/pairs` endpoint). */
-export function dexPairsSql(net?: string): string {
+export function dexPairsSql(net?: string, dex?: string): string {
+  const dexSelect = dex ? ", any(dex) AS dex" : "";
   return (
     `SELECT network, asset_a, asset_b, count() AS pool_count,
-            toString(sum(reserve_a)) AS reserve_a, toString(sum(reserve_b)) AS reserve_b
-     FROM sentry.dex_pool_state FINAL${netClause(net, "WHERE")}
+            toString(sum(reserve_a)) AS reserve_a, toString(sum(reserve_b)) AS reserve_b${dexSelect}
+     FROM sentry.dex_pool_state FINAL${dexWhereClause(net, dex)}
      GROUP BY network, asset_a, asset_b ORDER BY pool_count DESC, reserve_a DESC LIMIT 200`
   );
 }
 
 /** Recent swaps for a pair (the `/v1/dex/trades` endpoint). */
-export function dexTradesSql(pair: string, limit: number, net?: string): string {
+export function dexTradesSql(pair: string, limit: number, net?: string, dex?: string): string {
   return (
     `SELECT network, dex, pool_id, pair, asset_in, toString(amount_in) AS amount_in,
             asset_out, toString(amount_out) AS amount_out, toString(ada_volume) AS ada_volume,
@@ -212,7 +241,7 @@ export function dexTradesSql(pair: string, limit: number, net?: string): string 
             toString(order_payout) AS order_payout,
             order_fee_side
      FROM sentry.dex_swap
-     WHERE pair = '${pair}'${netClause(net, "AND")}
+     WHERE pair = '${pair}'${netClause(net, "AND")}${dexClause(dex, "AND")}
      ORDER BY slot_no DESC, tx_id DESC LIMIT ${limit}`
   );
 }

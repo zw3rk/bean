@@ -110,7 +110,7 @@ if [ "${#REQUIRED_DEXES[@]}" -gt 0 ]; then
   required_dexes_csv="$(IFS=,; printf '%s' "${REQUIRED_DEXES[*]}")"
 fi
 
-node - "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$NETWORK" "$ALLOW_EMPTY" "$ALLOW_EMPTY_TRADES" "$OUT_FILE" "$API_BASE" "$TIMEOUT" "$TRADE_PAIR_LIMIT" "$TRADE_LIMIT" "$required_dexes_csv" <<'NODE'
+node - "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$NETWORK" "$LIMIT" "$ALLOW_EMPTY" "$ALLOW_EMPTY_TRADES" "$OUT_FILE" "$API_BASE" "$TIMEOUT" "$TRADE_PAIR_LIMIT" "$TRADE_LIMIT" "$required_dexes_csv" <<'NODE'
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -120,6 +120,7 @@ const [
   pairsPath,
   volumePath,
   network,
+  sampleLimitRaw,
   allowEmptyRaw,
   allowEmptyTradesRaw,
   outFile,
@@ -129,6 +130,7 @@ const [
   tradeLimitRaw,
   requiredDexesRaw,
 ] = process.argv.slice(2);
+const sampleLimit = Number(sampleLimitRaw);
 const allowEmpty = allowEmptyRaw === "1";
 const allowEmptyTrades = allowEmptyTradesRaw === "1";
 const tradePairLimit = Number(tradePairLimitRaw);
@@ -152,6 +154,35 @@ function readRows(file, label) {
     fail(`${label} route returned ${typeof parsed}, expected array`);
   }
   return parsed;
+}
+
+function routeUrl(pathname, params) {
+  const query = Object.entries(params)
+    .filter(([, value]) => value !== undefined && value !== "")
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+    .join("&");
+  return `${apiBase}${pathname}?${query}`;
+}
+
+function fetchRows(url, label, fileTag) {
+  const safeTag = fileTag.replace(/[^A-Za-z0-9_.-]/g, "_");
+  const out = `${process.env.TMPDIR || "/tmp"}/dex-pair-label-audit-${process.pid}-${safeTag}.json`;
+  const result = childProcess.spawnSync("curl", ["-fsS", "--max-time", timeout, url, "-o", out], {
+    stdio: "pipe",
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    fail(`${label} route failed: ${result.stderr || `curl exited ${result.status}`}`);
+  }
+  try {
+    return readRows(out, label);
+  } finally {
+    try {
+      fs.unlinkSync(out);
+    } catch {
+      // Best effort cleanup only.
+    }
+  }
 }
 
 function text(value) {
@@ -283,25 +314,10 @@ if (!allowEmpty && pools.length + pairs.length + volume.length === 0) {
   fail(`public DEX pool/pair/volume routes are empty for ${network}`);
 }
 
-function fetchTrades(pair, index) {
-  const url = `${apiBase}/v1/dex/trades?network=${encodeURIComponent(network)}&pair=${encodeURIComponent(pair)}&limit=${encodeURIComponent(String(tradeLimit))}`;
-  const out = `${process.env.TMPDIR || "/tmp"}/dex-pair-label-audit-trades-${process.pid}-${index}.json`;
-  const result = childProcess.spawnSync("curl", ["-fsS", "--max-time", timeout, url, "-o", out], {
-    stdio: "pipe",
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    fail(`DEX trades route failed for pair ${pair}: ${result.stderr || `curl exited ${result.status}`}`);
-  }
-  try {
-    return readRows(out, `DEX trades for pair ${pair}`);
-  } finally {
-    try {
-      fs.unlinkSync(out);
-    } catch {
-      // Best effort cleanup only.
-    }
-  }
+function fetchTrades(pair, index, dex = "") {
+  const url = routeUrl("/v1/dex/trades", { network, pair, dex, limit: tradeLimit });
+  const label = dex ? `DEX trades for ${dex} pair ${pair}` : `DEX trades for pair ${pair}`;
+  return fetchRows(url, label, `trades-${dex || "all"}-${index}`);
 }
 
 const stats = {
@@ -330,13 +346,50 @@ for (const row of [...pairs, ...pools, ...volume]) {
     candidatePairs.push(pair);
   }
 }
+let globalTradeRows = 0;
 for (const [index, pair] of candidatePairs.slice(0, tradePairLimit).entries()) {
   const rows = fetchTrades(pair, index);
   stats.trade_pairs_queried++;
   stats.trade_rows += rows.length;
+  globalTradeRows += rows.length;
   auditRows(rows, "dex_trades", stats.errors, stats);
 }
-if (!allowEmptyTrades && candidatePairs.length > 0 && stats.trade_rows === 0) {
+
+for (const dex of requiredDexes) {
+  const filteredPools = fetchRows(
+    routeUrl("/v1/dex/pools", { network, dex, limit: sampleLimit }),
+    `DEX pools for ${dex}`,
+    `pools-${dex}`,
+  );
+  const filteredPairs = fetchRows(
+    routeUrl("/v1/dex/pairs", { network, dex, limit: sampleLimit }),
+    `DEX pairs for ${dex}`,
+    `pairs-${dex}`,
+  );
+  const filteredVolume = fetchRows(
+    routeUrl("/v1/dex/volume", { network, dex, limit: sampleLimit }),
+    `DEX volume for ${dex}`,
+    `volume-${dex}`,
+  );
+  auditRows(filteredPools, `dex_pools:${dex}`, stats.errors, stats);
+  auditRows(filteredPairs, `dex_pairs:${dex}`, stats.errors, stats);
+  auditRows(filteredVolume, `dex_volume:${dex}`, stats.errors, stats);
+
+  const filteredCandidatePairs = [];
+  for (const row of [...filteredPairs, ...filteredPools, ...filteredVolume]) {
+    const pair = candidatePairKey(row);
+    if (pair && !filteredCandidatePairs.includes(pair)) {
+      filteredCandidatePairs.push(pair);
+    }
+  }
+  for (const [index, pair] of filteredCandidatePairs.slice(0, tradePairLimit).entries()) {
+    const rows = fetchTrades(pair, `${dex}-${index}`, dex);
+    stats.trade_pairs_queried++;
+    stats.trade_rows += rows.length;
+    auditRows(rows, `dex_trades:${dex}`, stats.errors, stats);
+  }
+}
+if (!allowEmptyTrades && candidatePairs.length > 0 && globalTradeRows === 0) {
   stats.errors.push({
     source: "dex_trades",
     row: -1,

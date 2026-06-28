@@ -50,6 +50,7 @@ import {
   sensorsSql,
   txValidationRejectsSql,
   txValidationSummarySql,
+  validateDex,
   validationSql,
 } from "./panels.ts";
 
@@ -71,6 +72,11 @@ const DEX_COVERAGE = Object.freeze({
 const CNT_TOKEN_QUERY_TIMEOUT_MS = 28000;
 const SERVICE_NAME = "bean-sentry-api";
 const APP_VERSION = "0.1.0";
+
+function dexFilter(url: URL): string | undefined {
+  const raw = url.searchParams.get("dex");
+  return raw == null || raw === "" ? undefined : validateDex(raw);
+}
 
 export interface Env {
   CLICKHOUSE_URL: string;
@@ -357,15 +363,29 @@ async function handle(req: Request, env: Env): Promise<Response> {
 
       // DEX / CNT analytics (ADR-0028). Params validated here before they reach SQL.
       if (p === "/v1/dex/coverage") return json({ network: net ?? "all", ...DEX_COVERAGE });
-      if (p === "/v1/dex/pools") return json(enrichDexRows(await query(env, dexPoolsSql(net))));
-      if (p === "/v1/dex/pairs") return json(enrichDexRows(await query(env, dexPairsSql(net))));
-      if (p === "/v1/dex/volume") return json(enrichDexRows(await query(env, dexVolumeSql(net))));
+      if (p === "/v1/dex/pools" || p === "/v1/dex/pairs" || p === "/v1/dex/volume") {
+        let dex: string | undefined;
+        try {
+          dex = dexFilter(url);
+        } catch {
+          return json({ error: "bad dex" }, 400);
+        }
+        if (p === "/v1/dex/pools") return json(enrichDexRows(await query(env, dexPoolsSql(net, dex))));
+        if (p === "/v1/dex/pairs") return json(enrichDexRows(await query(env, dexPairsSql(net, dex))));
+        return json(enrichDexRows(await query(env, dexVolumeSql(net, dex))));
+      }
       if (p === "/v1/dex/trades") {
+        let dex: string | undefined;
+        try {
+          dex = dexFilter(url);
+        } catch {
+          return json({ error: "bad dex" }, 400);
+        }
         const pair = (url.searchParams.get("pair") ?? "").toLowerCase();
         if (!/^[0-9a-f.|]+$/.test(pair)) return json({ error: "bad pair" }, 400);
         const raw = parseInt(url.searchParams.get("limit") ?? "100", 10);
         const limit = Math.max(1, Math.min(500, Number.isFinite(raw) ? raw : 100));
-        return json(enrichDexRows(await query(env, dexTradesSql(pair, limit, net))));
+        return json(enrichDexRows(await query(env, dexTradesSql(pair, limit, net, dex))));
       }
       if (p === "/v1/dex/orderbook/fills") {
         const rawPair = url.searchParams.get("pair");

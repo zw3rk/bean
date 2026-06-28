@@ -460,10 +460,10 @@ schemas.
   future protocol claims must run `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`,
   proving ClickHouse rows, `/v1/dex/coverage`, and public label-audit samples for that DEX before the
   UI can treat it as deployed.
-- [ ] Deterministic per-protocol DEX route filtering remains open in the analytics todo path:
-  `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` need optional `dex=<DEX>`
-  filters so future low-volume protocols can produce public evidence without relying on top-N route
-  ordering.
+- [x] Deterministic per-protocol DEX route filtering is complete in the analytics todo path:
+  `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` accept optional
+  `dex=<DEX>` filters, and required-DEX evidence now uses filtered samples so future low-volume
+  protocols can produce public evidence without relying on top-N route ordering.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

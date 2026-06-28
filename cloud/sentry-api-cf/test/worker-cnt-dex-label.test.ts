@@ -48,6 +48,33 @@ async function routeJson(path: string, rows: unknown[]): Promise<unknown> {
   }
 }
 
+async function routeSql(path: string): Promise<{ status: number; body: unknown; sql: string; queries: number }> {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  let sql = "";
+  let queries = 0;
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async (_url, init) => {
+    queries++;
+    sql = String(init?.body ?? "");
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const resp = await worker.fetch(new Request(`https://sentry.example${path}`), fakeEnv() as any, ctx as any);
+    return { status: resp.status, body: await resp.json(), sql, queries };
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+}
+
 test("GET /v1/dex/pools enriches exact PAW/CHICOIN row while preserving raw asset ids", async () => {
   const rows = await routeJson("/v1/dex/pools?network=mainnet", [
     {
@@ -155,6 +182,37 @@ test("GET /v1/dex/trades preserves additive Sundae order-detail fields", async (
       pair_label: "NIGHT/USDM",
     },
   ]);
+});
+
+test("DEX routes accept a dex filter and pass it into ClickHouse SQL", async () => {
+  const pools = await routeSql("/v1/dex/pools?network=mainnet&dex=WINGRIDERS_V2");
+  assert.equal(pools.status, 200);
+  assert.match(pools.sql, /FROM sentry\.dex_pool_state FINAL/);
+  assert.match(pools.sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+
+  const pairs = await routeSql("/v1/dex/pairs?network=mainnet&dex=WINGRIDERS_V2");
+  assert.equal(pairs.status, 200);
+  assert.match(pairs.sql, /any\(dex\) AS dex/);
+  assert.match(pairs.sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
+
+  const volume = await routeSql("/v1/dex/volume?network=mainnet&dex=WINGRIDERS_V2");
+  assert.equal(volume.status, 200);
+  assert.match(volume.sql, /FROM sentry\.dex_swap/);
+  assert.match(volume.sql, /AND network = 'mainnet'/);
+  assert.match(volume.sql, /AND dex = 'WINGRIDERS_V2'/);
+
+  const trades = await routeSql("/v1/dex/trades?network=mainnet&pair=aa.4e49474854|bb.5553444d&dex=WINGRIDERS_V2");
+  assert.equal(trades.status, 200);
+  assert.match(trades.sql, /WHERE pair = 'aa\.4e49474854\|bb\.5553444d'/);
+  assert.match(trades.sql, /AND network = 'mainnet'/);
+  assert.match(trades.sql, /AND dex = 'WINGRIDERS_V2'/);
+});
+
+test("DEX routes reject malformed dex filters before querying ClickHouse", async () => {
+  const result = await routeSql("/v1/dex/pools?network=mainnet&dex=wingriders;drop");
+  assert.equal(result.status, 400);
+  assert.deepEqual(result.body, { error: "bad dex" });
+  assert.equal(result.queries, 0);
 });
 
 test("GET /v1/dex/orderbook/fills labels assets while preserving order-book evidence", async () => {

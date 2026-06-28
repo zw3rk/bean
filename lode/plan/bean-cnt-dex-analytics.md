@@ -420,10 +420,10 @@ applicable.
   protocol backfill can be accepted. This is a closure condition for future WingRiders/MuesliSwap/
   GeniusYield/Splash/Spectrum/VyFinance deploys; it does not claim any of those protocols are public
   coverage yet.
-- [ ] Deterministic per-protocol public route filtering remains missing. Add optional `dex=<DEX>`
-  filters to `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades`, then teach
-  the public evidence scripts to use those filters so low-volume protocols are not dependent on
-  top-N route ordering for closure evidence.
+- [x] Deterministic per-protocol public route filtering is implemented:
+  `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` accept optional
+  `dex=<DEX>` filters, and the required-DEX evidence path fetches filtered pools/pairs/volume/trades
+  so low-volume protocols are not dependent on top-N route ordering for closure evidence.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
@@ -1905,6 +1905,17 @@ applicable.
   missing coverage rows, and missing public label-audit samples. Verification:
   `bash scripts/test/dex-cnt-operational-evidence-test.sh` and
   `bash scripts/test/dex-pair-label-audit-test.sh`.
+- [x] 2026-06-28 deterministic per-protocol DEX route filters:
+  The public Worker now accepts validated `dex=<DEX>` filters on `/v1/dex/pools`, `/v1/dex/pairs`,
+  `/v1/dex/volume`, and `/v1/dex/trades`. Filtered pools/pairs/trades add a `dex` predicate to the
+  existing source tables; filtered volume uses `sentry.dex_swap` because `dex_volume_daily` is
+  pair-only. `scripts/dex-pair-label-audit.sh` keeps the unfiltered global audit and additionally
+  fetches filtered required-DEX samples, and `scripts/dex-cnt-operational-evidence.sh` archives
+  `public-dex-pools-<DEX>.json`, `public-dex-pairs-<DEX>.json`, and
+  `public-dex-volume-<DEX>.json` for every required DEX. Verification:
+  `nix develop --accept-flake-config .#coordinator-cf -c make sentry-api-cf-test`,
+  `bash scripts/test/dex-pair-label-audit-test.sh`, and
+  `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
 - [x] 2026-06-28 generic CNT label audit:
   `scripts/cnt-label-audit.sh` now gives future CNT reloads a reusable public label-quality gate for
   `/v1/cnt/tokens` and sampled `/v1/cnt/token` detail rows. It accepts registry labels, printable
