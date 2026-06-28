@@ -469,6 +469,12 @@ applicable.
 - [x] Harden WingRiders non-positive minimum request coverage: compact swap action `0` requests with
   zero or negative `minWantedTokens` stay visible as known request-address outputs with their inline
   datum, but do not decode a pending swap intent.
+- [x] Add real WingRiders request-address variant coverage without claiming public coverage: use the
+  pinned bech32 enterprise/base request fixture addresses in `PendingOrderDetector` tests, prove swap
+  intents decode, add/withdraw requests stay visible with empty intent, and the stableswap request
+  address remains unregistered for constant-product pending orders. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
 - [x] Add WingRiders synthetic treasury/reward no-trade coverage: gross balances and treasury fields
   can move together while treasury-adjusted reserves stay unchanged, and that must not emit
   `dex_swap` rows.

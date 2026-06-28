@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -320,6 +321,73 @@ final class WingRidersV2OrderDecoderTest {
             + " orders");
   }
 
+  @Test
+  void pendingOrderDetectorAcceptsRealRequestAddressesAndRejectsStableswapAddress() {
+    assertEquals(29, WRT_TO_ADA.addressBytes().length, "swap fixture uses enterprise address");
+    assertEquals(29, ADD_LIQUIDITY.addressBytes().length, "add-liquidity uses enterprise address");
+    assertEquals(57, WITHDRAW_LIQUIDITY.addressBytes().length, "withdraw uses base address");
+    assertEquals(29, STABLESWAP.addressBytes().length, "stableswap fixture uses enterprise address");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x6C,
+            List.of(),
+            List.of(
+                datumOut(
+                    WRT_TO_ADA.addressBytes(),
+                    WRT_TO_ADA.coin(),
+                    WRT_TO_ADA.value(),
+                    new Transaction.Output.OutputDatum(null, WRT_TO_ADA.inlineDatum())),
+                datumOut(
+                    ADA_TO_WRT.addressBytes(),
+                    ADA_TO_WRT.coin(),
+                    ADA_TO_WRT.value(),
+                    new Transaction.Output.OutputDatum(null, ADA_TO_WRT.inlineDatum())),
+                datumOut(
+                    ADD_LIQUIDITY.addressBytes(),
+                    ADD_LIQUIDITY.coin(),
+                    ADD_LIQUIDITY.value(),
+                    new Transaction.Output.OutputDatum(null, ADD_LIQUIDITY.inlineDatum())),
+                datumOut(
+                    WITHDRAW_LIQUIDITY.addressBytes(),
+                    WITHDRAW_LIQUIDITY.coin(),
+                    WITHDRAW_LIQUIDITY.value(),
+                    new Transaction.Output.OutputDatum(null, WITHDRAW_LIQUIDITY.inlineDatum())),
+                datumOut(
+                    STABLESWAP.addressBytes(),
+                    STABLESWAP.coin(),
+                    STABLESWAP.value(),
+                    new Transaction.Output.OutputDatum(null, STABLESWAP.inlineDatum()))));
+
+    List<PendingDexOrder> orders =
+        new PendingOrderDetector().detect(tx, "tx-wingriders-real-addresses");
+
+    assertEquals(4, orders.size(), "stableswap request address is not constant-product coverage");
+    assertEquals(List.of(0, 1, 2, 3), orders.stream().map(PendingDexOrder::outputIndex).toList());
+    assertEquals(
+        List.of(Dex.WINGRIDERS_V2, Dex.WINGRIDERS_V2, Dex.WINGRIDERS_V2, Dex.WINGRIDERS_V2),
+        orders.stream().map(PendingDexOrder::dex).toList());
+
+    DexOrderIntent wrtToAda = orders.get(0).intent().orElseThrow();
+    assertArrayEquals(WRT_TO_ADA.inlineDatum(), orders.get(0).datum().orElseThrow());
+    assertEquals(WRT_TO_ADA.offerAsset().orElseThrow(), wrtToAda.offer().asset().orElseThrow());
+    assertEquals(WRT_TO_ADA.offerQuantity(), wrtToAda.offer().amount());
+    assertTrue(wrtToAda.minimumReceive().isAda());
+
+    DexOrderIntent adaToWrt = orders.get(1).intent().orElseThrow();
+    assertArrayEquals(ADA_TO_WRT.inlineDatum(), orders.get(1).datum().orElseThrow());
+    assertTrue(adaToWrt.offer().isAda());
+    assertEquals(ADA_TO_WRT.offerQuantity(), adaToWrt.offer().amount());
+    assertEquals(
+        ADA_TO_WRT.minimumReceiveAsset().orElseThrow(),
+        adaToWrt.minimumReceive().asset().orElseThrow());
+
+    assertArrayEquals(ADD_LIQUIDITY.inlineDatum(), orders.get(2).datum().orElseThrow());
+    assertTrue(orders.get(2).intent().isEmpty(), "add-liquidity is visible but not a swap intent");
+    assertArrayEquals(WITHDRAW_LIQUIDITY.inlineDatum(), orders.get(3).datum().orElseThrow());
+    assertTrue(orders.get(3).intent().isEmpty(), "withdraw is visible but not a swap intent");
+  }
+
   @ParameterizedTest
   @ValueSource(longs = {1, 2, 3, 4, 5, 6, 42})
   void unsupportedCompactRequestActionsStayVisibleButHaveNoSwapIntent(long actionAlternative) {
@@ -470,6 +538,7 @@ final class WingRidersV2OrderDecoderTest {
   private static RequestFixture loadRequest(String resource) {
     Properties p = load(resource);
     return new RequestFixture(
+        required(p, "address"),
         longValue(p, "coin"),
         hex(p, "inline_datum"),
         assetRef(p, "offer"),
@@ -481,6 +550,7 @@ final class WingRidersV2OrderDecoderTest {
   private static RawRequestFixture loadRawRequest(String resource) {
     Properties p = load(resource);
     return new RawRequestFixture(
+        required(p, "address"),
         hex(p, "payment_credential"),
         longValue(p, "coin"),
         hex(p, "inline_datum"),
@@ -609,12 +679,17 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   private record RequestFixture(
+      String address,
       long coin,
       byte[] inlineDatum,
       Optional<AssetId> offerAsset,
       BigInteger offerQuantity,
       Optional<AssetId> minimumReceiveAsset,
       BigInteger minimumReceiveQuantity) {
+    byte[] addressBytes() {
+      return Bech32.decode(address).data();
+    }
+
     MultiAsset value() {
       return offerAsset
           .map(asset -> new MultiAsset(Map.of(asset, offerQuantity)))
@@ -623,11 +698,16 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   private record RawRequestFixture(
+      String address,
       byte[] paymentCredential,
       long coin,
       byte[] inlineDatum,
       Optional<AssetId> asset,
       Optional<BigInteger> quantity) {
+    byte[] addressBytes() {
+      return Bech32.decode(address).data();
+    }
+
     MultiAsset value() {
       if (asset.isEmpty() || quantity.isEmpty()) {
         return MultiAsset.EMPTY;
