@@ -478,6 +478,10 @@ applicable.
   unregistered local pool-state decoder, but public coverage still needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence.
+- [x] Splash current CFMM local datum parser is implemented without public coverage:
+  `SplashCfmmDatumDecoder` parses pinned `cfmm:v5` and `cfmm:v6` pool datum fields into typed asset,
+  fee, treasury, royalty, staking credential, and tail-byte records; it rejects legacy `cfmm:v1`,
+  weighted `v2`, malformed datums, and keeps `DexRegistry.mainnet()`/public coverage silent.
 - [x] Splash/Spectrum source-mapped `cfmm:v1` pool fixture seed is complete without public coverage:
   `SplashSpectrumFixtureSeedTest` persists Koios/Splash API evidence for sample
   `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0`, proves datum/value/API
@@ -1289,7 +1293,8 @@ applicable.
   and an external oracle row. Source-mapped Spectrum legacy `cfmm:v1`, Splash/Spectrum `cfmm:v5`,
   Splash/Spectrum `cfmm:v6`, and Splash/Spectrum `weighted:v2` pool seeds are now pinned and tested;
   Spectrum legacy `cfmm:v1` has one unregistered local pool-state decoder for the pinned ADA/native
-  pool. Unresolved live families, old/new swap pairs, non-swap spends, pending orders, and oracle
+  pool, and Splash current `cfmm:v5`/`cfmm:v6` datum parsing is pinned locally without registry
+  coverage. Unresolved live families, old/new swap pairs, non-swap spends, pending orders, and oracle
   comparison rows remain missing.
 - [ ] Implement, test, and register public Splash/Spectrum decoder(s), then backfill ClickHouse and
   verify public rows plus `/v1/dex/coverage`. The current Spectrum legacy `cfmm:v1` decoder remains
@@ -1311,6 +1316,13 @@ applicable.
 
 ## Active verification log
 
+- [x] 2026-06-28 Splash current CFMM datum parser slice:
+  `SplashCfmmDatumDecoder` parses pinned `cfmm:v5` and `cfmm:v6` datum fields into typed asset,
+  fee, treasury, royalty, staking credential, and tail-byte records while rejecting legacy `cfmm:v1`,
+  weighted `v2`, malformed datums, and any mainnet registry/public coverage implication.
+  Verification: focused `SplashCfmmDatumDecoderTest`, `SplashSpectrumFixtureSeedTest`, and
+  `SpectrumLegacyCfmmPoolDecoderTest`, `make docs-check`, `make verify-rules`, and full
+  `:bean-index:test`.
 - [x] 2026-06-28 MuesliSwap order-book audit slice:
   `MuesliSwapOrderBookAudit` scans the source-pinned V1/V1.1 order credentials in existing indexes,
   counts order version, spend status, datum availability, native-asset value shape, and redeemer
