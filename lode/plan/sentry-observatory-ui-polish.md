@@ -520,6 +520,9 @@ schemas.
 - [x] Recurring public deploy/status evidence now checks that the order-book fill route remains
   available: `scripts/dex-cnt-operational-evidence.sh` archives `public-dex-orderbook-fills.json`
   and rejects non-array responses, so the placeholder route cannot silently regress to a `502` again.
+- [x] Recurring DEX label audits now include `/v1/dex/orderbook/fills`: future MuesliSwap/GeniusYield
+  fill rows must have decoded or explicitly shortened `asset_in_label`, `asset_out_label`, and
+  `pair_label` values before public order-book coverage is accepted.
 - [x] Recurring public deploy/status evidence now also archives `/v1/dex/volume`,
   representative `/v1/dex/trades`, and the deployed observatory HTML. The evidence gate records
   sample counts, the sampled trade pair, HTML byte count/SHA-256, and fails if the dashboard no

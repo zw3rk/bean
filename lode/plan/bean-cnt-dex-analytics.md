@@ -542,6 +542,11 @@ applicable.
   `public_dex_orderbook_fills_sample_rows`, and fails closed if the public route stops returning a
   JSON array. `scripts/test/dex-cnt-operational-evidence-test.sh` covers the positive empty-array
   placeholder and an object-response negative.
+- [x] Recurring DEX label audits now cover order-book fill labels before future public order-book
+  coverage can be accepted: `scripts/dex-pair-label-audit.sh` samples `/v1/dex/orderbook/fills`,
+  records `orderbook_fill_rows`, rejects raw `asset_in_label`, `asset_out_label`, and `pair_label`
+  fragments, and still accepts the current empty placeholder route. Verification:
+  `bash scripts/test/dex-pair-label-audit-test.sh`.
 - [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
   off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
   `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a

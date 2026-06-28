@@ -70,6 +70,21 @@ const tradeRow = {
   asset_out_label: "USDM",
   pair_label: "NIGHT/USDM",
 };
+const orderbookFill = {
+  network: "mainnet",
+  dex: "GENIUSYIELD",
+  tx_id: "ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f",
+  order_ref: "11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0",
+  fill_index: 0,
+  pair: "aa.4e49474854|bb.55534441",
+  asset_in: "aa.4e49474854",
+  asset_in_label: "NIGHT",
+  amount_in: "9660600159",
+  asset_out: "bb.55534441",
+  asset_out_label: "USDA",
+  amount_out: "299818735",
+  pair_label: "NIGHT/USDA",
+};
 const wingPool = {
   network: "mainnet",
   dex: "WINGRIDERS_V2",
@@ -145,6 +160,13 @@ function rows(url) {
     if (dex === "WINGRIDERS_V2") return [wingTrade];
     return [tradeRow];
   }
+  if (pathname === "/v1/dex/orderbook/fills") {
+    if (mode === "empty-orderbook-fills") return [];
+    if (mode === "orderbook-object-response") return { rows: [orderbookFill] };
+    if (mode === "orderbook-raw-label") return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
+    if (mode === "orderbook-raw-pair-label") return [{ ...orderbookFill, pair_label: "4e49474854/USDA" }];
+    return [orderbookFill];
+  }
   return { error: "not found" };
 }
 
@@ -176,21 +198,23 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
   --api-base="$API_BASE" \
   --out="$TMP/good.json" >"$TMP/good.out"
 
-grep -F '✓ DEX pair-label audit: network=mainnet pools=3 pairs=1 volume=1 trades=' "$TMP/good.out" >/dev/null
+grep -F '✓ DEX pair-label audit: network=mainnet pools=3 pairs=1 volume=1 orderbook_fills=1 trades=' "$TMP/good.out" >/dev/null
 node - "$TMP/good.json" <<'NODE'
 const fs = require("node:fs");
 const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
 if (summary.volume_rows !== 1) throw new Error(`expected one volume row, got ${summary.volume_rows}`);
+if (summary.orderbook_fill_rows !== 1) throw new Error(`expected one orderbook fill row, got ${summary.orderbook_fill_rows}`);
 if (summary.trade_rows === 0) throw new Error("expected at least one sampled trade row");
 if (summary.dex_samples.SUNDAESWAP_V3 === undefined) throw new Error("expected SUNDAESWAP_V3 sample count");
+if (summary.dex_samples.GENIUSYIELD === undefined) throw new Error("expected GENIUSYIELD orderbook fill sample count");
 if (summary.shortened_raw_fallbacks !== 2) {
   throw new Error(`expected two shortened fallback label observations, got ${summary.shortened_raw_fallbacks}`);
 }
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label volume-raw-fragment missing-pair-label malformed-pair-label object-response; do
+for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label volume-raw-fragment orderbook-raw-label orderbook-raw-pair-label missing-pair-label malformed-pair-label object-response orderbook-object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -199,7 +223,7 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
     echo "expected DEX pair-label audit to fail in mode $mode" >&2
     exit 1
   fi
-  if [ "$mode" != "object-response" ]; then
+  if [ "$mode" != "object-response" ] && [ "$mode" != "orderbook-object-response" ]; then
     grep -F '"status": "failed"' "$TMP/${mode}.json" >/dev/null
   fi
   case "$mode" in
@@ -209,11 +233,28 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
     raw-fingerprint) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     raw-side-label) grep -F 'asset_a_label bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
     volume-raw-fragment) grep -F 'dex_volume row 0 pair_label[1] bare raw hex fragment: "50414c4d0a"' "$TMP/${mode}.err" >/dev/null ;;
+    orderbook-raw-label) grep -F 'dex_orderbook_fills row 0 asset_in_label bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
+    orderbook-raw-pair-label) grep -F 'dex_orderbook_fills row 0 pair_label[0] bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
     missing-pair-label) grep -F 'missing pair_label' "$TMP/${mode}.err" >/dev/null ;;
     malformed-pair-label) grep -F 'pair_label must have two sides' "$TMP/${mode}.err" >/dev/null ;;
     object-response) grep -F 'DEX pools route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;
+    orderbook-object-response) grep -F 'DEX orderbook fills route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;
   esac
 done
+
+printf 'empty-orderbook-fills\n' >"$mode_file"
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out="$TMP/empty-orderbook-fills.json" >"$TMP/empty-orderbook-fills.out"
+grep -F 'orderbook_fills=0' "$TMP/empty-orderbook-fills.out" >/dev/null
+node - "$TMP/empty-orderbook-fills.json" <<'NODE'
+const fs = require("node:fs");
+const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
+if (summary.orderbook_fill_rows !== 0) throw new Error(`expected zero orderbook fill rows, got ${summary.orderbook_fill_rows}`);
+if (summary.trade_rows === 0) throw new Error("expected normal DEX trade sampling to continue");
+NODE
 
 printf 'good\n' >"$mode_file"
 "$ROOT/scripts/dex-pair-label-audit.sh" \
@@ -260,6 +301,6 @@ fi
   --api-base="$API_BASE" \
   --allow-empty \
   --allow-empty-trades >"$TMP/empty-allowed.out"
-grep -F 'pools=0 pairs=0 volume=0 trades=0' "$TMP/empty-allowed.out" >/dev/null
+grep -F 'pools=0 pairs=0 volume=0 orderbook_fills=0 trades=0' "$TMP/empty-allowed.out" >/dev/null
 
 echo "dex-pair-label-audit-test: ok"

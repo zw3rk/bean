@@ -9,7 +9,8 @@ usage: scripts/dex-pair-label-audit.sh [options]
 Options:
   --network=<net>              Network to audit (default: $NETWORK or mainnet)
   --api-base=<url>             Public API base (default: $PUBLIC_API_BASE or https://sentry-api.kalxas.com)
-  --limit=<n>                  Rows to sample from /v1/dex/pools and /v1/dex/pairs (default: 200)
+  --limit=<n>                  Rows to sample from /v1/dex/pools, /v1/dex/pairs, /v1/dex/volume,
+                               and /v1/dex/orderbook/fills (default: 200)
   --trade-pair-limit=<n>       Candidate pairs to query from /v1/dex/trades (default: 20)
   --trade-limit=<n>            Rows to fetch per candidate pair from /v1/dex/trades (default: 100)
   --timeout=<seconds>          curl timeout per route (default: 30)
@@ -20,9 +21,9 @@ Options:
   -h, --help                   Show this help
 
 The audit rejects naked hex fragments, full raw asset ids/fingerprints, and known pool-NFT/CIP-67
-prefixes as primary pair text across public pools, pairs, volume, and sampled trades. Explicit
-shortened raw fallbacks such as 000de14...7f05752b1 are accepted and counted so operators can
-distinguish nameless assets from missing metadata.
+prefixes as primary pair text across public pools, pairs, volume, order-book fills, and sampled
+trades. Explicit shortened raw fallbacks such as 000de14...7f05752b1 are accepted and counted so
+operators can distinguish nameless assets from missing metadata.
 EOF
 }
 
@@ -100,17 +101,19 @@ command -v node >/dev/null || fail "node is required for DEX pair-label audit"
 pools_url="${API_BASE}/v1/dex/pools?network=${NETWORK}&limit=${LIMIT}"
 pairs_url="${API_BASE}/v1/dex/pairs?network=${NETWORK}&limit=${LIMIT}"
 volume_url="${API_BASE}/v1/dex/volume?network=${NETWORK}&limit=${LIMIT}"
+orderbook_fills_url="${API_BASE}/v1/dex/orderbook/fills?network=${NETWORK}&limit=${LIMIT}"
 
 curl -fsS --max-time "$TIMEOUT" "$pools_url" -o "$TMP/dex-pools.json"
 curl -fsS --max-time "$TIMEOUT" "$pairs_url" -o "$TMP/dex-pairs.json"
 curl -fsS --max-time "$TIMEOUT" "$volume_url" -o "$TMP/dex-volume.json"
+curl -fsS --max-time "$TIMEOUT" "$orderbook_fills_url" -o "$TMP/dex-orderbook-fills.json"
 
 required_dexes_csv=""
 if [ "${#REQUIRED_DEXES[@]}" -gt 0 ]; then
   required_dexes_csv="$(IFS=,; printf '%s' "${REQUIRED_DEXES[*]}")"
 fi
 
-node - "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$NETWORK" "$LIMIT" "$ALLOW_EMPTY" "$ALLOW_EMPTY_TRADES" "$OUT_FILE" "$API_BASE" "$TIMEOUT" "$TRADE_PAIR_LIMIT" "$TRADE_LIMIT" "$required_dexes_csv" <<'NODE'
+node - "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$TMP/dex-orderbook-fills.json" "$NETWORK" "$LIMIT" "$ALLOW_EMPTY" "$ALLOW_EMPTY_TRADES" "$OUT_FILE" "$API_BASE" "$TIMEOUT" "$TRADE_PAIR_LIMIT" "$TRADE_LIMIT" "$required_dexes_csv" <<'NODE'
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -119,6 +122,7 @@ const [
   poolsPath,
   pairsPath,
   volumePath,
+  orderbookFillsPath,
   network,
   sampleLimitRaw,
   allowEmptyRaw,
@@ -310,8 +314,9 @@ function auditRows(rows, source, errors, stats) {
 const pools = readRows(poolsPath, "DEX pools");
 const pairs = readRows(pairsPath, "DEX pairs");
 const volume = readRows(volumePath, "DEX volume");
-if (!allowEmpty && pools.length + pairs.length + volume.length === 0) {
-  fail(`public DEX pool/pair/volume routes are empty for ${network}`);
+const orderbookFills = readRows(orderbookFillsPath, "DEX orderbook fills");
+if (!allowEmpty && pools.length + pairs.length + volume.length + orderbookFills.length === 0) {
+  fail(`public DEX pool/pair/volume/orderbook routes are empty for ${network}`);
 }
 
 function fetchTrades(pair, index, dex = "") {
@@ -325,6 +330,7 @@ const stats = {
   pools_rows: pools.length,
   pairs_rows: pairs.length,
   volume_rows: volume.length,
+  orderbook_fill_rows: orderbookFills.length,
   trade_pairs_queried: 0,
   trade_rows: 0,
   rows_checked: 0,
@@ -338,6 +344,7 @@ const stats = {
 auditRows(pools, "dex_pools", stats.errors, stats);
 auditRows(pairs, "dex_pairs", stats.errors, stats);
 auditRows(volume, "dex_volume", stats.errors, stats);
+auditRows(orderbookFills, "dex_orderbook_fills", stats.errors, stats);
 
 const candidatePairs = [];
 for (const row of [...pairs, ...pools, ...volume]) {
@@ -430,7 +437,8 @@ if (stats.errors.length > 0) {
 
 console.log(
   `✓ DEX pair-label audit: network=${network} pools=${stats.pools_rows} pairs=${stats.pairs_rows} ` +
-    `volume=${stats.volume_rows} trades=${stats.trade_rows} labels=${stats.checked_labels} ` +
+    `volume=${stats.volume_rows} orderbook_fills=${stats.orderbook_fill_rows} ` +
+    `trades=${stats.trade_rows} labels=${stats.checked_labels} ` +
     `shortened_raw_fallbacks=${stats.shortened_raw_fallbacks}`,
 );
 NODE
