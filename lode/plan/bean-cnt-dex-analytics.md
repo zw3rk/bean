@@ -247,6 +247,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   `DexPoolTracker`/`DexTradeTracker` through `DexApiTest`, proving local `/dex/pools`, single-pool,
   `/dex/pairs`, `/dex/volume`, and `/dex/trades` output contains WingRiders fees, reserves, and
   treasury-adjusted swap amounts.
+- [x] MuesliSwap legacy order-book modeling is documented before decoder code:
+  [muesliswap.md](../research/dex/muesliswap.md) now maps V1/V1.1 `FullMatch` inputs, datums,
+  redeemers, creator payouts, row fields, cancel behavior, fail-closed cases, and the no-volume-rollup
+  caveat onto `Dex.MUESLISWAP_ORDERBOOK`/`dex_orderbook_fill`.
 - [ ] Order-book decoder/export/backfill work remains missing: future MuesliSwap/GeniusYield decoders
   still need real fixtures, transaction-context decoding, protocol-specific fill decoder wiring,
   ClickHouse load evidence, Worker/static deploy evidence, and public UI evidence before they count
@@ -946,7 +950,7 @@ linked implementation, production load, public API evidence, and UI evidence are
   carries order version, redeemer action, contained fee, payout evidence, and canonical pair/ADA-volume
   fields, and remains absent from `DexRegistry.mainnet()` until real golden vectors and production
   evidence exist.
-- [ ] Model MuesliSwap order-book analytics against the new order-book fill contract before decoder
+- [x] Model MuesliSwap order-book analytics against the new order-book fill contract before decoder
   code: map consumed order datums, redeemers, payout outputs, maker/taker/creator semantics, fills,
   cancels, and partial matches explicitly instead of forcing rows through reserve-delta `dex_swap`.
 - [ ] Capture MuesliSwap order-book golden vectors after the schema decision: open order UTxOs, matched
@@ -1864,6 +1868,12 @@ linked implementation, production load, public API evidence, and UI evidence are
   WingRiders pool rows, pair aggregates, volume rows, and recent trades with treasury-adjusted values.
   Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.http.DexApiTest --rerun-tasks`.
+- [x] 2026-06-28 MuesliSwap order-book pre-decoder model:
+  [muesliswap.md](../research/dex/muesliswap.md) now defines the legacy V1/V1.1 order-book fill model
+  for `Dex.MUESLISWAP_ORDERBOOK` rows: candidate inputs, datum/redeemer/payout requirements,
+  per-field mapping to `DexOrderBookFill`, cancel/no-row behavior, fail-closed negatives, and the rule
+  that raw fill rows are not DEX volume/OHLC until matched-pair de-duplication exists. Verification:
+  `nix develop --accept-flake-config -c make docs-check`.
 
 ## Public Sentry API routes
 

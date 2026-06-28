@@ -138,12 +138,76 @@ AMM batch orders are not swaps by themselves. Treat `Deposit`, `Withdraw`, and `
 non-swap order intents until paired with a pool old/new state or a direct-swap fixture. Fail closed on
 them in the first decoder.
 
+## Legacy order-book fill model
+
+This is the pre-decoder contract for MuesliSwap's legacy order-book family. It intentionally maps to
+`Dex.MUESLISWAP_ORDERBOOK` and `sentry.dex_orderbook_fill`, not to `dex_pool_state`, reserve-delta
+`dex_swap`, DEX volume, or OHLC. Public `/v1/dex/coverage` must not name MuesliSwap until real
+fixtures, decoder tests, backfill/load, and route evidence exist.
+
+### Decoder input
+
+A future transaction-context decoder needs the full transaction plus a `QueryIndex` lookup for spent
+order outputs. Candidate inputs are only script inputs whose payment credential is the source-pinned V1
+or V1.1 order validator credential. The decoder must recover:
+
+- consumed order ref (`tx_id#index`);
+- order version from the validator credential (`v1` or `v1.1`);
+- consumed order datum (`OrderDatum { odOrder }`);
+- redeemer action (`CancelOrder` or `FullMatch`);
+- consumed output value, including ADA and exactly the offered asset quantity;
+- creator payout output and address from `oCreator`;
+- source transaction slot/block and tx id.
+
+Missing datum bytes, missing redeemer bytes, unsupported validator credentials, malformed datum,
+ambiguous multi-asset value, or missing consumed-output lookup are fail-closed conditions.
+
+### Row mapping
+
+For a proven `FullMatch`, emit order-book fill rows with:
+
+- `dex = MUESLISWAP_ORDERBOOK`;
+- `tx_id = spending transaction id`;
+- `order_ref = consumed order ref`;
+- `fill_index = stable decoder output order by input index`;
+- `order_version = v1` or `v1.1`;
+- `redeemer_action = FullMatch`;
+- `config_ref = ''` because the legacy fixed-price contracts have no separate config input;
+- `asset_in` / `amount_in = asset and amount consumed from the order UTxO as the maker offer`;
+- `asset_out` / `amount_out = oBuyCurrency/oBuyToken/oBuyAmount paid to the creator`;
+- `maker_fee = 0` and `taker_fee = 0` until a real fixture proves a protocol-side fee split;
+- `contained_fee = extra ADA/value retained outside the creator payout only when the transaction
+  proves it unambiguously; otherwise fail closed rather than guessing`;
+- `payout_address = oCreator`;
+- `payout_ref = output ref that pays the creator`;
+- `oracle_ref = ''` and `oracle_metadata = ''` for legacy fixed-price rows.
+
+The source validator requires a `FullMatch` to consume exactly two script inputs at the same validator
+address. The decoder should therefore verify the reciprocal order pair before emitting either row:
+each consumed order's requested asset/amount must be satisfied by the other order's offered value and
+each creator payout must include the requested value plus the contract-required ADA. Mixed V1/V1.1
+pairing, more or fewer than two order inputs, underpaid creator outputs, missing creator outputs, or
+leftover ambiguous value must fail closed.
+
+`CancelOrder` is not a fill. It should produce no `dex_orderbook_fill` row; later cancellation
+telemetry may get a separate row family if product needs it.
+
+### Aggregation rule
+
+The order-book fill route is raw fill evidence. Do not include MuesliSwap legacy rows in DEX
+`volume`, `pairs`, or OHLC rollups until a de-duplication rule is implemented. If the decoder emits
+one row per consumed reciprocal order, summing `ada_volume` directly can double-count a matched pair.
+Any future order-book market-volume query must group by the matched pair identity from the spending
+transaction, not blindly sum row-level ADA volume.
+
 ## Golden vectors needed
 
 - Open order UTxOs at V1 and V1.1 validators.
 - Matched two-order transaction.
 - Cancel transaction.
 - Malformed datum and wrong-address negative fixtures.
+- Mixed V1/V1.1, more/fewer-than-two order inputs, underpaid creator payout, and ambiguous extra-value
+  negative fixtures.
 - AMM pool-state UTxO.
 - Old/new AMM swap or direct-swap transaction.
 - Deposit, withdraw, and one-side-deposit non-swap transactions.
@@ -154,5 +218,6 @@ them in the first decoder.
 - Split implementation into order-book and AMM modules or clearly versioned `DexDef` classes.
 - AMM pools may use `DexDef.decodePool`; order-book trades need `DexTradeTracker`/`DexCntEnricher`
   to understand consumed orders and payouts directly.
-- `DexTrade` may need order refs/trader/source fields or a separate order-book trade row shape.
+- Use `DexTransactionContextOrderBookFillDecoder` and `DexOrderBookFill` for legacy order-book fills;
+  do not extend `DexTrade` or use reserve-delta swap rows for this family.
 - Do not register public coverage until both implemented scope and omitted scope are explicit.
