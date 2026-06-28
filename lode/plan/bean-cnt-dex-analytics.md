@@ -623,7 +623,9 @@ applicable.
   transaction has exactly one decoded config reference, exactly one mint/reference context UTxO, a V2
   order-spend input, fixed-price order datum, fill redeemer, exact offer value, and an unambiguous
   creator payout. It fails closed for cancel redeemers, malformed or missing datums, unsupported
-  oracle pricing, wrong credentials, missing config/reference context, and ambiguous payouts; the
+  oracle pricing, wrong credentials, missing config/reference context, duplicate config/reference
+  context, ambiguous payouts, incorrect ADA payouts, and ADA-offer native-asset clutter. Synthetic
+  coverage now includes native/native, ADA/native, native/ADA, and two-order fixed-price fills; the
   default decoder factory and `DexRegistry.mainnet()` still do not enable `GENIUSYIELD`.
 - [x] MuesliSwap order-book local recognizer is implemented without public coverage:
   `MuesliSwapOrderBook` recognizes the source-pinned V1/V1.1 order credentials in local registries,
@@ -822,9 +824,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [x] Complete the next local-only GeniusYield slice without claiming public coverage:
   `GeniusYieldOrderBookFillDecoder` is package-private and wired only through the explicit opt-in
   `DexTransactionContextOrderBookFillDecoders.geniusYieldOrderBook()` factory. Tests cover positive
-  synthetic V2 fixed-price fills plus fail-closed cancel, malformed/missing datum, unsupported oracle
-  pricing, wrong credential, ambiguous payout, and missing config/reference context. `none()` and
-  `DexRegistry.mainnet()` stay silent until real golden vectors and production evidence exist.
+  synthetic V2 fixed-price fills, including ADA-side and multi-order transaction contexts, plus
+  fail-closed cancel, malformed/missing datum, unsupported oracle pricing, wrong credential,
+  ambiguous payout, duplicate or missing config/reference context, ADA payout mismatch, and ADA-offer
+  native clutter. `none()` and `DexRegistry.mainnet()` stay silent until real golden vectors and
+  production evidence exist.
 - [x] Harden synthetic MuesliSwap/GeniusYield order-book fill value accounting without claiming public
   coverage: both package-local decoders now reject non-positive native-asset clutter on consumed
   order values and creator payouts before writing `dex_orderbook_fill` rows. Focused regression tests
@@ -1712,7 +1716,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] Implement and test GeniusYield order-book execution decoding now that the order-book row/table
   schema exists: transaction-context decoding must consume order datums, redeemers,
   config/reference inputs, payouts, maker/taker/contained fees, partial fills, complete fills,
-  cancels, and multi-order fills without emitting pool reserve deltas.
+  cancels, and multi-order fills without emitting pool reserve deltas. Local synthetic fixed-price
+  coverage now exercises native/native, ADA/native, native/ADA, multi-order fills, and duplicate
+  config/reference fail-closed behavior; this remains open for real order vectors, versioned pending
+  order parsing, partial/oracle-priced fills, and production evidence.
 - [ ] Register/backfill GeniusYield public coverage only after real golden vectors, implementation
   tests, ClickHouse/API order-book schema, export/backfill artifacts, staged ClickHouse load,
   Worker/static route copy, `/v1/dex/coverage`, and public route/UI evidence all pass.

@@ -555,9 +555,10 @@ schemas.
   production and evidence gates.
 - [x] Latest "make sure we track all of these missing items in the todo list" follow-up after the
   local GeniusYield fill-decoder slice is mirrored in the analytics plan: local-only decoder progress
-  is checked there, while public MuesliSwap/GeniusYield order-book coverage, DEX breadth, DEX labels,
-  CNT/CIP-26 reload health, mempool proof, deploy/status evidence, and linear-only integration stay
-  unchecked until production evidence exists.
+  is checked there, including ADA-side and multi-order synthetic fixed-price coverage, while public
+  MuesliSwap/GeniusYield order-book coverage, DEX breadth, DEX labels, CNT/CIP-26 reload health,
+  mempool proof, deploy/status evidence, and linear-only integration stay unchecked until production
+  evidence exists.
 - [x] Splash/Spectrum local hardening progress is mirrored in the analytics plan: weighted-v2
   negative-accounting and same-asset fail-closed tests are complete locally, while public
   Splash/Spectrum coverage and UI/status acceptance remain gated on production evidence.

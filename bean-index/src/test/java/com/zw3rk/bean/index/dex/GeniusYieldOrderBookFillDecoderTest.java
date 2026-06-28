@@ -54,12 +54,14 @@ final class GeniusYieldOrderBookFillDecoderTest {
   private static final AssetId NIGHT = Fixtures.asset(0xA1, "NIGHT");
   private static final AssetId USDA = Fixtures.asset(0xB2, "USDA");
   private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
+  private static final BigInteger ADA_AMOUNT = new BigInteger("6131300006");
   private static final BigInteger NIGHT_AMOUNT = new BigInteger("7219555968259");
   private static final BigInteger USDA_AMOUNT = new BigInteger("224013540182");
   private static final long MIN_DEPOSIT = 2_000_000L;
   private static final long MAKER_FLAT_FEE = 12L;
   private static final long TAKER_FEE = 34L;
   private static final byte[] CREATOR = Fixtures.baseAddress(0x31, 0x41);
+  private static final byte[] CREATOR_TWO = Fixtures.baseAddress(0x32, 0x42);
   private static final byte[] ORDER_DATUM =
       orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
   private static final byte[] ORDER_DATUM_HASH = Fixtures.hash32(0x44);
@@ -92,6 +94,112 @@ final class GeniusYieldOrderBookFillDecoderTest {
     assertEquals(s.slot(), fill.slot());
     assertEquals(s.blockNo(), fill.blockNo());
     assertFalse(DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.GENIUSYIELD));
+  }
+
+  @Test
+  void decodesSyntheticAdaOfferFixedPriceFillFromTransactionContext() {
+    Scenario s =
+        scenario(
+            orderDatum(CREATOR, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0),
+            ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).longValueExact(),
+            MultiAsset.EMPTY,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
+
+    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+
+    assertEquals(1, fills.size());
+    DexOrderBookFill fill = fills.getFirst();
+    assertTrue(fill.assetIn().isEmpty(), "ADA offer renders as empty asset_in");
+    assertEquals(ADA_AMOUNT, fill.amountIn());
+    assertEquals(Optional.of(USDA), fill.assetOut());
+    assertEquals(USDA_AMOUNT, fill.amountOut());
+    assertEquals(ADA_AMOUNT, fill.adaVolume().orElseThrow());
+  }
+
+  @Test
+  void decodesSyntheticAdaPayoutFixedPriceFillFromTransactionContext() {
+    Scenario s =
+        scenario(
+            orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.empty(), ADA_AMOUNT, 0),
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+            ADA_AMOUNT.longValueExact(),
+            MultiAsset.EMPTY);
+
+    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+
+    assertEquals(1, fills.size());
+    DexOrderBookFill fill = fills.getFirst();
+    assertEquals(Optional.of(NIGHT), fill.assetIn());
+    assertEquals(NIGHT_AMOUNT, fill.amountIn());
+    assertTrue(fill.assetOut().isEmpty(), "ADA payout renders as empty asset_out");
+    assertEquals(ADA_AMOUNT, fill.amountOut());
+    assertEquals(ADA_AMOUNT, fill.adaVolume().orElseThrow());
+  }
+
+  @Test
+  void decodesMultipleSyntheticV2FixedPriceFillsFromOneTransactionContext() {
+    OutputRef firstOrderRef = new OutputRef(Fixtures.txId(0xA1), 0);
+    OutputRef secondOrderRef = new OutputRef(Fixtures.txId(0xA2), 1);
+    OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
+    OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
+    byte[] secondDatum =
+        orderDatum(CREATOR_TWO, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
+    Transaction tx =
+        tx(
+            List.of(
+                new Transaction.Input(firstOrderRef.txId(), firstOrderRef.index()),
+                new Transaction.Input(secondOrderRef.txId(), secondOrderRef.index())),
+            List.of(
+                new Transaction.Input(configRef.txId(), configRef.index()),
+                new Transaction.Input(referenceRef.txId(), referenceRef.index())),
+            List.of(
+                new Transaction.Output(
+                    CREATOR,
+                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
+                new Transaction.Output(
+                    CREATOR_TWO,
+                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+    Map<OutputRef, Match> matches = new LinkedHashMap<>();
+    matches.put(
+        firstOrderRef,
+        spentOrder(
+            firstOrderRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            OrderDatumMode.INLINE,
+            0,
+            tx,
+            Redeemer.FILL,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT))));
+    matches.put(
+        secondOrderRef,
+        spentOrder(
+            secondOrderRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            OrderDatumMode.INLINE,
+            0,
+            tx,
+            Redeemer.FILL,
+            ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).longValueExact(),
+            MultiAsset.EMPTY,
+            secondDatum));
+    addConfigAndReference(matches, configRef, referenceRef);
+
+    List<DexOrderBookFill> fills =
+        DECODER.decode(13_598_080L, 11_223_344L, tx, new FixedIndex(matches, Map.of()));
+
+    assertEquals(2, fills.size());
+    assertEquals(0, fills.get(0).fillIndex());
+    assertEquals(firstOrderRef.txIdHex() + "#" + firstOrderRef.index(), fills.get(0).orderRef());
+    assertEquals(HEX.formatHex(tx.txId()) + "#0", fills.get(0).payoutRef());
+    assertEquals(Optional.of(NIGHT), fills.get(0).assetIn());
+    assertEquals(1, fills.get(1).fillIndex());
+    assertEquals(secondOrderRef.txIdHex() + "#" + secondOrderRef.index(), fills.get(1).orderRef());
+    assertEquals(HEX.formatHex(tx.txId()) + "#1", fills.get(1).payoutRef());
+    assertTrue(fills.get(1).assetIn().isEmpty());
+    assertEquals(ADA_AMOUNT, fills.get(1).adaVolume().orElseThrow());
   }
 
   @Test
@@ -182,6 +290,66 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void duplicateConfigOrReferenceContextFailsClosed() {
+    Scenario s = scenario();
+    OutputRef duplicateConfigRef = new OutputRef(Fixtures.txId(0xC3), 2);
+    Transaction duplicateConfigTx =
+        tx(
+            s.tx().inputs(),
+            List.of(
+                new Transaction.Input(s.configRef().txId(), s.configRef().index()),
+                new Transaction.Input(duplicateConfigRef.txId(), duplicateConfigRef.index()),
+                new Transaction.Input(s.referenceRef().txId(), s.referenceRef().index())),
+            s.tx().outputs());
+    Map<OutputRef, Match> configMatches = new LinkedHashMap<>(s.index().matches());
+    configMatches.put(
+        duplicateConfigRef,
+        unspent(
+            duplicateConfigRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX)),
+            Match.DatumRef.ofInline(Fixtures.hash32(0xC3), configDatum()),
+            MultiAsset.EMPTY,
+            0));
+
+    assertTrue(
+        DECODER
+            .decode(
+                s.slot(),
+                s.blockNo(),
+                duplicateConfigTx,
+                new FixedIndex(configMatches, s.index().datums()))
+            .isEmpty());
+
+    OutputRef duplicateReferenceRef = new OutputRef(Fixtures.txId(0xC4), 3);
+    Transaction duplicateReferenceTx =
+        tx(
+            s.tx().inputs(),
+            List.of(
+                new Transaction.Input(s.configRef().txId(), s.configRef().index()),
+                new Transaction.Input(s.referenceRef().txId(), s.referenceRef().index()),
+                new Transaction.Input(duplicateReferenceRef.txId(), duplicateReferenceRef.index())),
+            s.tx().outputs());
+    Map<OutputRef, Match> referenceMatches = new LinkedHashMap<>(s.index().matches());
+    referenceMatches.put(
+        duplicateReferenceRef,
+        unspent(
+            duplicateReferenceRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX)),
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY,
+            0));
+
+    assertTrue(
+        DECODER
+            .decode(
+                s.slot(),
+                s.blockNo(),
+                duplicateReferenceTx,
+                new FixedIndex(referenceMatches, s.index().datums()))
+            .isEmpty());
+  }
+
+  @Test
   void ambiguousPayoutFailsClosed() {
     Scenario s = scenario();
     Transaction ambiguous =
@@ -240,8 +408,100 @@ final class GeniusYieldOrderBookFillDecoderTest {
     }
   }
 
+  @Test
+  void adaOfferWithNativeAssetClutterFailsClosed() {
+    Scenario s =
+        scenario(
+            orderDatum(CREATOR, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0),
+            ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).longValueExact(),
+            new MultiAsset(Map.of(EXTRA, BigInteger.ONE)),
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void adaPayoutWithWrongCoinOrAssetClutterFailsClosed() {
+    for (long payoutCoin : List.of(ADA_AMOUNT.longValueExact() - 1, ADA_AMOUNT.longValueExact() + MIN_DEPOSIT)) {
+      Scenario s =
+          scenario(
+              orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.empty(), ADA_AMOUNT, 0),
+              MIN_DEPOSIT,
+              new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+              payoutCoin,
+              MultiAsset.EMPTY);
+
+      assertTrue(
+          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          "ADA payout must match the requested amount exactly: " + payoutCoin);
+    }
+
+    Scenario cluttered =
+        scenario(
+            orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.empty(), ADA_AMOUNT, 0),
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+            ADA_AMOUNT.longValueExact(),
+            new MultiAsset(Map.of(EXTRA, BigInteger.ONE)));
+
+    assertTrue(DECODER.decode(cluttered.slot(), cluttered.blockNo(), cluttered.tx(), cluttered.index()).isEmpty());
+  }
+
   private static Scenario scenario() {
     return scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, false);
+  }
+
+  private static Scenario scenario(
+      byte[] inlineDatum,
+      long orderCoin,
+      MultiAsset orderAssets,
+      long payoutCoin,
+      MultiAsset payoutAssets) {
+    OutputRef orderRef = new OutputRef(Fixtures.txId(0xA1), 0);
+    OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
+    OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
+    List<Transaction.Input> inputs = List.of(new Transaction.Input(orderRef.txId(), orderRef.index()));
+    List<Transaction.Input> referenceInputs =
+        List.of(
+            new Transaction.Input(configRef.txId(), configRef.index()),
+            new Transaction.Input(referenceRef.txId(), referenceRef.index()));
+    Transaction tx =
+        tx(
+            inputs,
+            referenceInputs,
+            List.of(new Transaction.Output(CREATOR, new Transaction.Value(payoutCoin, payoutAssets))));
+    Map<OutputRef, Match> matches = new LinkedHashMap<>();
+    matches.put(
+        orderRef,
+        spentOrder(
+            orderRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            OrderDatumMode.INLINE,
+            0,
+            tx,
+            Redeemer.FILL,
+            orderCoin,
+            orderAssets,
+            inlineDatum));
+    matches.put(
+        configRef,
+        unspent(
+            configRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
+            Match.DatumRef.ofInline(Fixtures.hash32(0xC1), configDatum()),
+            MultiAsset.EMPTY,
+            0));
+    matches.put(
+        referenceRef,
+        unspent(
+            referenceRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX)),
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY,
+            0));
+    return new Scenario(
+        13_598_080L, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, Map.of()));
   }
 
   private static Scenario scenario(
@@ -311,6 +571,26 @@ final class GeniusYieldOrderBookFillDecoderTest {
         13_598_080L, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, datums));
   }
 
+  private static void addConfigAndReference(
+      Map<OutputRef, Match> matches, OutputRef configRef, OutputRef referenceRef) {
+    matches.put(
+        configRef,
+        unspent(
+            configRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
+            Match.DatumRef.ofInline(Fixtures.hash32(0xC1), configDatum()),
+            MultiAsset.EMPTY,
+            0));
+    matches.put(
+        referenceRef,
+        unspent(
+            referenceRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX)),
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY,
+            0));
+  }
+
   private static Transaction tx(
       List<Transaction.Input> inputs, List<Transaction.Input> referenceInputs, List<Transaction.Output> outputs) {
     return new Transaction(
@@ -359,13 +639,43 @@ final class GeniusYieldOrderBookFillDecoderTest {
       Redeemer redeemer,
       long coin,
       MultiAsset assets) {
+    return spentOrder(
+        ref,
+        address,
+        datumMode,
+        priceAlternative,
+        spendingTx,
+        redeemer,
+        coin,
+        assets,
+        priceAlternative == 0
+            ? ORDER_DATUM
+            : orderDatum(
+                CREATOR,
+                Optional.of(NIGHT),
+                NIGHT_AMOUNT,
+                Optional.of(USDA),
+                USDA_AMOUNT,
+                priceAlternative));
+  }
+
+  private static Match spentOrder(
+      OutputRef ref,
+      byte[] address,
+      OrderDatumMode datumMode,
+      long priceAlternative,
+      Transaction spendingTx,
+      Redeemer redeemer,
+      long coin,
+      MultiAsset assets,
+      byte[] inlineDatum) {
     Match.DatumRef datum =
         switch (datumMode) {
           case INLINE ->
               Match.DatumRef.ofInline(
                   Fixtures.hash32(0x44),
                   priceAlternative == 0
-                      ? ORDER_DATUM
+                      ? inlineDatum
                       : orderDatum(
                           CREATOR,
                           Optional.of(NIGHT),
