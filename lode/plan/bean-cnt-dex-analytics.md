@@ -283,6 +283,11 @@ applicable.
   evidence-closed in this todo list: DEX coverage breadth beyond Minswap/Sundae, raw DEX pair-label
   fallbacks, top-CNT/CIP-26 registry freshness, deterministic mempool body capture, live
   pending/filled-order proof, deploy/status evidence, and linear-only branch integration.
+- [x] Latest "track all missing items" request was re-audited against this open ledger on
+  2026-06-28: the public URL, current Minswap/Sundae coverage, missing WingRiders/MuesliSwap/
+  GeniusYield/Splash-Spectrum/VyFinance coverage, DEX pair-label quality, top-CNT label quality,
+  CIP-26 registry-load health, deterministic mempool proof, deploy evidence, and linear-history
+  gates are all represented here as checked current-state facts or unchecked evidence gates.
 - [ ] The CIP-26 registry metadata-load question remains attached to the recurring CNT production
   gate, not treated as a one-time explanation. Current mainnet evidence shows registry-enriched CNT
   rows, but every future CNT refresh must prove mirror source, `--cip26-dir`, non-zero `cip26_rows`,

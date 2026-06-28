@@ -397,6 +397,11 @@ schemas.
   the CIP-26 registry metadata-load question and public DEX endpoint/deploy-evidence question are
   explicit unchecked gates, alongside DEX breadth, pair-label quality, top-CNT display quality,
   deterministic mempool proof, deployment status, and linear-only integration.
+- [x] Current "track all missing items" request was re-audited against the analytics ledger:
+  public route discovery, current protocol coverage, missing next-protocol backfills, pair-label
+  quality, top-CNT/CIP-26 health, deterministic mempool proof, deployment evidence, and linear-only
+  integration are all represented as checked facts or unchecked evidence gates in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit).
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
