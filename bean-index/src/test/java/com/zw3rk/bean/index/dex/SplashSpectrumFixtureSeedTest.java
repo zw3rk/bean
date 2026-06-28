@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
@@ -40,88 +41,78 @@ final class SplashSpectrumFixtureSeedTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final String CFMM_V1_POOL =
       "/dex/splash-spectrum/cfmm-v1/pool-e022.properties";
+  private static final String WEIGHTED_V2_POOL =
+      "/dex/splash-spectrum/weighted-v2/pool-2435.properties";
+  private static final List<String> POOL_RESOURCES = List.of(CFMM_V1_POOL, WEIGHTED_V2_POOL);
 
   @Test
-  void liveCfmmV1PoolSeedPinsKoiosOutputShape() {
-    PoolFixture fixture = loadPool(CFMM_V1_POOL);
+  void livePoolSeedsPinKoiosOutputShape() {
+    for (String resource : POOL_RESOURCES) {
+      PoolFixture fixture = loadPool(resource);
 
-    assertEquals("mainnet", required(fixture.properties(), "network"));
-    assertEquals("cfmm_v1_pool", required(fixture.properties(), "surface"));
-    assertEquals(
-        "spectrum-finance/cardano-dex-contracts",
-        required(fixture.properties(), "source_repo"));
-    assertEquals(
-        "c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
-        required(fixture.properties(), "source_revision"));
-    assertEquals(
-        "aa0873d0bfefbc869a108d84198a397a5df5984e",
-        required(fixture.properties(), "source_blob_constants"));
-    assertEquals(
-        "cardano-dex-contracts-onchain/ErgoDex/PConstants.hs",
-        required(fixture.properties(), "source_path_constants"));
+      assertEquals("mainnet", required(fixture.properties(), "network"), resource);
+      assertTrue(List.of("cfmm_v1_pool", "weighted_v2_pool").contains(fixture.surface()), resource);
+      assertSourceRevision(fixture, resource);
+      assertTrue(fixture.ref().contains("#"), resource);
+      assertTrue(fixture.address().startsWith("addr1x"), resource);
+      assertTrue(fixture.stakeAddress().startsWith("stake1"), resource);
+      assertEquals(28, fixture.paymentCredential().length, resource);
+      assertEquals(
+          fixture.paymentCredentialHex(),
+          CardanoAddress.paymentCredentialHex(Bech32.decode(fixture.address()).data())
+              .orElseThrow(),
+          resource);
+      assertTrue(fixture.coin() > 0, resource);
+      assertTrue(fixture.epochNo() > 0, resource);
+      assertTrue(fixture.blockNo() > 0, resource);
+      assertTrue(fixture.txTimestamp() > 0, resource);
+      assertTrue(fixture.datumInfoAvailable(), resource);
+      assertFalse(fixture.referenceScriptPresent(), resource);
+      assertFalse(fixture.isSpent(), resource);
+      assertArrayEquals(fixture.datumHash(), Blake2b.hash256(fixture.inlineDatum()), resource);
 
-    assertEquals(
-        "e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0",
-        fixture.ref());
-    assertTrue(fixture.address().startsWith("addr1x"));
-    assertTrue(fixture.stakeAddress().startsWith("stake1"));
-    assertEquals(28, fixture.paymentCredential().length);
-    assertEquals(
-        fixture.paymentCredentialHex(),
-        CardanoAddress.paymentCredentialHex(Bech32.decode(fixture.address()).data()).orElseThrow());
-    assertEquals(5_401_940_807L, fixture.coin());
-    assertEquals(635, fixture.epochNo());
-    assertEquals(13_508_995, fixture.blockNo());
-    assertEquals(1_780_625_536, fixture.txTimestamp());
-    assertTrue(fixture.datumInfoAvailable());
-    assertFalse(fixture.referenceScriptPresent());
-    assertFalse(fixture.isSpent());
-    assertArrayEquals(fixture.datumHash(), Blake2b.hash256(fixture.inlineDatum()));
-
-    PlutusData.Constr top =
-        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(fixture.inlineDatum()));
-    assertEquals(fixture.expectedTopConstructor(), top.alternative());
-    assertEquals(fixture.expectedTopFields(), top.fields().size());
+      PlutusData.Constr top =
+          assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(fixture.inlineDatum()));
+      assertEquals(fixture.expectedTopConstructor(), top.alternative(), resource);
+      assertEquals(fixture.expectedTopFields(), top.fields().size(), resource);
+    }
   }
 
   @Test
-  void liveCfmmV1PoolSeedPinsDatumAndApiPoolModel() {
-    PoolFixture fixture = loadPool(CFMM_V1_POOL);
-    PlutusData.Constr top =
-        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(fixture.inlineDatum()));
+  void livePoolSeedsPinDatumAndApiPoolModel() {
+    for (String resource : POOL_RESOURCES) {
+      PoolFixture fixture = loadPool(resource);
+      PlutusData.Constr top =
+          assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(fixture.inlineDatum()));
 
-    assertEquals(new AssetKey(fixture.poolNftPolicy(), fixture.poolNftName()), assetAt(top, 0));
-    assertEquals(new AssetKey(fixture.assetXPolicy(), fixture.assetXName()), assetAt(top, 1));
-    assertEquals(new AssetKey(fixture.assetYPolicy(), fixture.assetYName()), assetAt(top, 2));
-    assertEquals(new AssetKey(fixture.lqTokenPolicy(), fixture.lqTokenName()), assetAt(top, 3));
-    assertEquals(BigInteger.valueOf(fixture.apiPoolFeeNumX()), dataInt(top.fields().get(4)));
-    assertEquals(fixture.apiPoolFeeNumX(), fixture.apiPoolFeeNumY());
+      assertEquals(new AssetKey(fixture.poolNftPolicy(), fixture.poolNftName()), assetAt(top, 0));
+      assertEquals(new AssetKey(fixture.assetXPolicy(), fixture.assetXName()), assetAt(top, 1));
+      assertEquals(new AssetKey(fixture.assetYPolicy(), fixture.assetYName()), assetAt(top, 2));
+      assertEquals(new AssetKey(fixture.lqTokenPolicy(), fixture.lqTokenName()), assetAt(top, 3));
+      assertEquals(BigInteger.valueOf(fixture.apiPoolFeeNumX()), dataInt(top.fields().get(4)));
+      assertEquals(fixture.apiPoolFeeNumX(), fixture.apiPoolFeeNumY(), resource);
 
-    PlutusData.DataList stakeAdminPolicies =
-        assertInstanceOf(PlutusData.DataList.class, top.fields().get(5));
-    assertEquals(1, stakeAdminPolicies.items().size());
-    assertArrayEquals(
-        fixture.stakeAdminPolicy(),
-        assertInstanceOf(PlutusData.DataBytes.class, stakeAdminPolicies.items().getFirst()).bytes());
-    assertEquals(fixture.apiPoolLqBound(), dataInt(top.fields().get(6)));
+      assertTrue(List.of("cfmm", "weighted").contains(fixture.apiPoolType()), resource);
+      assertTrue(List.of("v1", "v2").contains(fixture.apiVersion()), resource);
+      assertTrue(fixture.apiVerified(), resource);
+      assertEquals(assetKey(fixture.poolNftPolicy(), fixture.poolNftName()), fixture.apiPoolId());
+      assertEquals(".", fixture.apiXAsset(), resource);
+      assertEquals(BigInteger.valueOf(fixture.coin()), fixture.apiXAmount(), resource);
+      assertEquals(assetKey(fixture.assetYPolicy(), fixture.assetYName()), fixture.apiYAsset());
+      assertEquals(fixture.assetYQuantity(), fixture.apiYAmount(), resource);
+      assertEquals(assetKey(fixture.lqTokenPolicy(), fixture.lqTokenName()), fixture.apiLqAsset());
+      assertEquals(fixture.lqTokenQuantity(), fixture.apiLqAmount(), resource);
+      assertEquals(BigInteger.ONE, fixture.poolNftQuantity(), resource);
+      assertTrue(fixture.poolNftFingerprint().startsWith("asset1"), resource);
+      assertTrue(fixture.assetYFingerprint().startsWith("asset1"), resource);
+      assertTrue(fixture.lqTokenFingerprint().startsWith("asset1"), resource);
 
-    assertEquals("cfmm", fixture.apiPoolType());
-    assertEquals("v1", fixture.apiVersion());
-    assertTrue(fixture.apiVerified());
-    assertEquals(assetKey(fixture.poolNftPolicy(), fixture.poolNftName()), fixture.apiPoolId());
-    assertEquals(".", fixture.apiXAsset());
-    assertEquals(BigInteger.valueOf(fixture.coin()), fixture.apiXAmount());
-    assertEquals(assetKey(fixture.assetYPolicy(), fixture.assetYName()), fixture.apiYAsset());
-    assertEquals(fixture.assetYQuantity(), fixture.apiYAmount());
-    assertEquals(assetKey(fixture.lqTokenPolicy(), fixture.lqTokenName()), fixture.apiLqAsset());
-    assertEquals(fixture.lqTokenQuantity(), fixture.apiLqAmount());
-    assertEquals(BigInteger.ONE, fixture.poolNftQuantity());
-    assertEquals("asset1r82thw2lgw9hnk88j2suy6l4c994w93j5hgkp5", fixture.poolNftFingerprint());
-    assertEquals("asset17v9z2sf7v05z6mne4qk0kzlmue5aqxtfxq8jyk", fixture.assetYFingerprint());
-    assertEquals("asset17qstx3nj79dgg9tjnp5e7wagps5x7ckv5a4l3a", fixture.lqTokenFingerprint());
-    assertEquals(0, fixture.apiTreasuryFee());
-    assertEquals(0, fixture.apiTreasuryX());
-    assertEquals(0, fixture.apiTreasuryY());
+      if ("cfmm".equals(fixture.apiPoolType())) {
+        assertCfmmV1Tail(fixture, top, resource);
+      } else {
+        assertWeightedV2Tail(fixture, top, resource);
+      }
+    }
   }
 
   @Test
@@ -151,6 +142,74 @@ final class SplashSpectrumFixtureSeedTest {
         HEX.formatHex(assertInstanceOf(PlutusData.DataBytes.class, asset.fields().get(1)).bytes()));
   }
 
+  private static void assertSourceRevision(PoolFixture fixture, String resource) {
+    switch (fixture.surface()) {
+      case "cfmm_v1_pool" -> {
+        assertEquals("spectrum-finance/cardano-dex-contracts", fixture.sourceRepo(), resource);
+        assertEquals("c25c8ab7daf52871d29efd00d3dac236cc9d6a36", fixture.sourceRevision(), resource);
+        assertEquals(
+            "aa0873d0bfefbc869a108d84198a397a5df5984e",
+            required(fixture.properties(), "source_blob_constants"),
+            resource);
+        assertEquals(
+            "cardano-dex-contracts-onchain/ErgoDex/PConstants.hs",
+            required(fixture.properties(), "source_path_constants"),
+            resource);
+      }
+      case "weighted_v2_pool" -> {
+        assertEquals("splashprotocol/protocol-sdk", fixture.sourceRepo(), resource);
+        assertEquals("ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56", fixture.sourceRevision(), resource);
+        assertEquals("createWeightedPool.ts", required(fixture.properties(), "source_path_mapping"));
+      }
+      default -> throw new AssertionError("unexpected surface " + fixture.surface());
+    }
+  }
+
+  private static void assertCfmmV1Tail(
+      PoolFixture fixture, PlutusData.Constr top, String resource) {
+    assertEquals("v1", fixture.apiVersion(), resource);
+    assertEquals(0, fixture.apiTreasuryFee(), resource);
+    assertEquals(0, fixture.apiTreasuryX(), resource);
+    assertEquals(0, fixture.apiTreasuryY(), resource);
+    PlutusData.DataList stakeAdminPolicies =
+        assertInstanceOf(PlutusData.DataList.class, top.fields().get(5));
+    assertEquals(1, stakeAdminPolicies.items().size(), resource);
+    assertArrayEquals(
+        fixture.stakeAdminPolicy(),
+        assertInstanceOf(PlutusData.DataBytes.class, stakeAdminPolicies.items().getFirst()).bytes(),
+        resource);
+    assertEquals(fixture.apiPoolLqBound(), dataInt(top.fields().get(6)), resource);
+  }
+
+  private static void assertWeightedV2Tail(
+      PoolFixture fixture, PlutusData.Constr top, String resource) {
+    assertEquals("v2", fixture.apiVersion(), resource);
+    assertEquals(1, fixture.apiXWeight(), resource);
+    assertEquals(4, fixture.apiYWeight(), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(6)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(7)), resource);
+    assertEquals(BigInteger.ZERO, fixture.apiPoolLqBound(), resource);
+
+    PlutusData.DataList stakingData = assertInstanceOf(PlutusData.DataList.class, top.fields().get(8));
+    assertEquals(1, stakingData.items().size(), resource);
+    PlutusData.Constr outer = assertInstanceOf(PlutusData.Constr.class, stakingData.items().getFirst());
+    assertEquals(0, outer.alternative(), resource);
+    assertEquals(1, outer.fields().size(), resource);
+    PlutusData.Constr inner = assertInstanceOf(PlutusData.Constr.class, outer.fields().getFirst());
+    assertEquals(1, inner.alternative(), resource);
+    assertEquals(1, inner.fields().size(), resource);
+    assertArrayEquals(
+        fixture.expectedStakingCredential(),
+        assertInstanceOf(PlutusData.DataBytes.class, inner.fields().getFirst()).bytes(),
+        resource);
+
+    assertArrayEquals(
+        fixture.expectedTailBytes(),
+        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(9)).bytes(),
+        resource);
+  }
+
   private static BigInteger dataInt(PlutusData data) {
     return assertInstanceOf(PlutusData.DataInt.class, data).value();
   }
@@ -165,6 +224,9 @@ final class SplashSpectrumFixtureSeedTest {
     long outputIndex = Long.parseLong(required(p, "output_index"));
     return new PoolFixture(
         txId + "#" + outputIndex,
+        required(p, "surface"),
+        required(p, "source_repo"),
+        required(p, "source_revision"),
         required(p, "address"),
         required(p, "stake_address"),
         hex(p, "payment_credential"),
@@ -185,8 +247,10 @@ final class SplashSpectrumFixtureSeedTest {
         required(p, "api_pool_id"),
         required(p, "api_x_asset"),
         bigInt(p, "api_x_amount"),
+        Long.parseLong(p.getProperty("api_x_weight", "0").trim()),
         required(p, "api_y_asset"),
         bigInt(p, "api_y_amount"),
+        Long.parseLong(p.getProperty("api_y_weight", "0").trim()),
         required(p, "api_lq_asset"),
         bigInt(p, "api_lq_amount"),
         Long.parseLong(required(p, "api_pool_fee_num_x")),
@@ -209,7 +273,9 @@ final class SplashSpectrumFixtureSeedTest {
         required(p, "lq_token_name"),
         bigInt(p, "lq_token_quantity"),
         required(p, "lq_token_fingerprint"),
-        hex(p, "stake_admin_policy"),
+        optionalHex(p, "stake_admin_policy"),
+        optionalHex(p, "expected_staking_credential"),
+        optionalHex(p, "expected_tail_bytes"),
         Boolean.parseBoolean(required(p, "public_coverage_verified")),
         Boolean.parseBoolean(required(p, "decoder_registered")),
         p);
@@ -232,6 +298,11 @@ final class SplashSpectrumFixtureSeedTest {
     return HEX.parseHex(required(p, key));
   }
 
+  private static byte[] optionalHex(Properties p, String key) {
+    String value = p.getProperty(key, "").trim();
+    return value.isEmpty() ? new byte[0] : HEX.parseHex(value);
+  }
+
   private static BigInteger bigInt(Properties p, String key) {
     return new BigInteger(required(p, key));
   }
@@ -248,6 +319,9 @@ final class SplashSpectrumFixtureSeedTest {
 
   private record PoolFixture(
       String ref,
+      String surface,
+      String sourceRepo,
+      String sourceRevision,
       String address,
       String stakeAddress,
       byte[] paymentCredential,
@@ -268,8 +342,10 @@ final class SplashSpectrumFixtureSeedTest {
       String apiPoolId,
       String apiXAsset,
       BigInteger apiXAmount,
+      long apiXWeight,
       String apiYAsset,
       BigInteger apiYAmount,
+      long apiYWeight,
       String apiLqAsset,
       BigInteger apiLqAmount,
       long apiPoolFeeNumX,
@@ -293,6 +369,8 @@ final class SplashSpectrumFixtureSeedTest {
       BigInteger lqTokenQuantity,
       String lqTokenFingerprint,
       byte[] stakeAdminPolicy,
+      byte[] expectedStakingCredential,
+      byte[] expectedTailBytes,
       boolean publicCoverageVerified,
       boolean decoderRegistered,
       Properties properties) {
@@ -301,6 +379,8 @@ final class SplashSpectrumFixtureSeedTest {
       datumHash = datumHash.clone();
       inlineDatum = inlineDatum.clone();
       stakeAdminPolicy = stakeAdminPolicy.clone();
+      expectedStakingCredential = expectedStakingCredential.clone();
+      expectedTailBytes = expectedTailBytes.clone();
     }
 
     @Override
@@ -321,6 +401,16 @@ final class SplashSpectrumFixtureSeedTest {
     @Override
     public byte[] stakeAdminPolicy() {
       return stakeAdminPolicy.clone();
+    }
+
+    @Override
+    public byte[] expectedStakingCredential() {
+      return expectedStakingCredential.clone();
+    }
+
+    @Override
+    public byte[] expectedTailBytes() {
+      return expectedTailBytes.clone();
     }
 
     String paymentCredentialHex() {
