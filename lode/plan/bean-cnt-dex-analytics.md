@@ -708,6 +708,71 @@ applicable.
 - [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward and do
   not create or accept a merge commit.
 
+### Latest complete missing-item todo sync (2026-06-28)
+
+This is the current short source of truth for the latest "track all missing items" request. Keep these
+unchecked until the named implementation, evidence, and deployment gates are actually complete.
+
+- [x] The latest follow-up was re-audited against the lode todo list on 2026-06-28. No current
+  user-facing missing item is intended to live only in chat; closed local slices stay checked above,
+  while the remaining gaps stay unchecked here.
+- [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
+  every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
+  ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
+  dashboard evidence.
+- [ ] WingRiders public coverage is still open. Local decoder/export/API readiness and several request
+  hardening tests exist, but real treasury/reward vectors, any remaining request/non-swap variants,
+  external comparison rows, guarded production backfill/load, and
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` evidence are still required.
+- [ ] MuesliSwap AMM public coverage is still open. The local pool/batch-order/reserve-delta/export/API
+  slices exist, but the real `OneSideDeposit` vector, external oracle/app comparison, production
+  backfill/load, `/v1/dex/coverage`, and dashboard evidence are still missing.
+- [ ] MuesliSwap AMM real-vector discovery remains blocked on a complete mainnet off-heap/LSM index or
+  equivalent authoritative chain source; rerun `:bean-index:muesliAmmOneSideDepositAudit` with
+  `--require-one-side-deposit` when that source is available and archive the JSON evidence.
+- [ ] MuesliSwap order-book public coverage is still open. Real fill/cancel transactions, redeemers,
+  resolved datums for hash-only orders, payout context, decoder/export/load work, route evidence, and UI
+  evidence are still required.
+- [ ] GeniusYield order-book public coverage is still open. Local config/reference/V2-hash fixtures and
+  `geniusYieldOrderBookAudit` exist, but real live order UTxOs, order NFTs, V2 deployment/config refs,
+  fill/cancel redeemers, payout/config context, decoder/export/load work, route evidence, and UI evidence
+  are still required.
+- [ ] GeniusYield public-data discovery is not closed by the current public Koios probe: the
+  source-pinned V2 order-spend credential
+  `b3d5336486b95c0111e21acb79b03363f33313c03b0cf82b9d0a71f4` returned no current UTxOs or historical
+  credential transactions in the bounded check, so a real indexed mainnet scan or another authoritative
+  source remains required.
+- [ ] Splash/Spectrum public coverage is still open. Spectrum legacy `cfmm:v1`, Splash current
+  `cfmm:v5`/`cfmm:v6`, and `weighted:v2` have local unregistered slices, but source-to-deployed-script
+  closure, broader golden vectors, registration, export/backfill, ClickHouse load, Worker/static deploy,
+  `/v1/dex/coverage`, label audits, and dashboard evidence remain missing.
+- [ ] VyFinance public coverage is still open and remains blocked on primary deployed-contract sources,
+  validator hashes or audit appendices, golden vectors, decoder implementation, backfill/load, public
+  route evidence, and UI evidence.
+- [ ] Local-only hardening remains useful but must not close public coverage by itself: additional
+  WingRiders request/no-trade tests, Splash/Spectrum negative/export/API tests, synthetic raw-label audit
+  fixtures, CNT/CIP-26 fail-closed tests, and synthetic pending-order evidence may advance readiness while
+  public coverage gates stay open.
+- [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
+  must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
+  --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair
+  fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed names classified and fixed or
+  explicitly shortened.
+- [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
+  registry mirror source, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion,
+  HOSKY/top-CNT display quality, public `/v1/cnt/*` responses, and dashboard rendering.
+- [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
+  captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
+  evidence.
+- [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
+  least one decoded pending order and one consumed-output filled/reconciled event with public stream and
+  UI evidence.
+- [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every deploy or reload
+  must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows, `/v1/status`, and
+  UI evidence before it is accepted as healthy.
+- [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward and do
+  not create or accept a merge commit.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public

@@ -519,6 +519,16 @@ schemas.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.
+- [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-28)
+  is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,
+  MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, local-only hardening separation,
+  per-protocol label audits, recurring CNT/CIP-26 health, deterministic mempool capture, live
+  pending/filled-order proof, deploy/status evidence, and linear-only integration.
+- [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
+  observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
+  live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence
+  are archived.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
