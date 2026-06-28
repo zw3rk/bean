@@ -406,6 +406,9 @@ applicable.
 - [x] Harden WingRiders native-offer pending request value validation: a native-token swap request must
   fail closed when the UTxO does not carry at least the required WingRiders ADA oil plus batcher fee,
   and malformed extra native-asset offers must not decode as pending swap intents.
+- [x] Harden WingRiders malformed swap-direction request coverage: unsupported direction
+  constructors keep the request UTxO visible to pending-order detection, but do not decode as a swap
+  intent or produce a false pending trade.
 - [x] WingRiders guarded backfill/load helper is implemented as production-enablement only:
   `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and

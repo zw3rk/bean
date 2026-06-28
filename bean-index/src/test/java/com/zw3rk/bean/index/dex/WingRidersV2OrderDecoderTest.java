@@ -337,6 +337,39 @@ final class WingRidersV2OrderDecoderTest {
     assertArrayEquals(inlineDatum, orders.getFirst().datum().orElseThrow());
   }
 
+  @ParameterizedTest
+  @ValueSource(longs = {2, 3, 42})
+  void unsupportedSwapDirectionsStayVisibleButHaveNoSwapIntent(long directionAlternative) {
+    byte[] inlineDatum =
+        requestDatum(
+            Optional.empty(),
+            WRT_TO_ADA.offerAsset(),
+            0,
+            BigInteger.ONE,
+            directionAlternative);
+
+    assertTrue(
+        DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), inlineDatum).isEmpty(),
+        "only swap direction alternatives 0 and 1 are supported");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x6A,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    WRT_TO_ADA.coin(),
+                    WRT_TO_ADA.value(),
+                    new Transaction.Output.OutputDatum(null, inlineDatum))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-direction");
+
+    assertEquals(1, orders.size(), "known request address is still detected");
+    assertTrue(orders.getFirst().intent().isEmpty(), "unsupported direction has no swap intent");
+    assertArrayEquals(inlineDatum, orders.getFirst().datum().orElseThrow());
+  }
+
   @Test
   void hashOnlyRequestOutputStaysVisibleButHasNoDecodedIntent() {
     Transaction tx =
@@ -414,6 +447,15 @@ final class WingRidersV2OrderDecoderTest {
 
   private static byte[] requestDatum(
       Optional<AssetId> assetA, Optional<AssetId> assetB, long actionAlternative, BigInteger min) {
+    return requestDatum(assetA, assetB, actionAlternative, min, 0);
+  }
+
+  private static byte[] requestDatum(
+      Optional<AssetId> assetA,
+      Optional<AssetId> assetB,
+      long actionAlternative,
+      BigInteger min,
+      long directionAlternative) {
     CborWriter w = new CborWriter();
     w.writeTag(121).writeArrayHeader(2);
     w.writeTag(121).writeArrayHeader(4);
@@ -423,7 +465,7 @@ final class WingRidersV2OrderDecoderTest {
     writeAssetPair(w, assetA, assetB);
     writeConstr(w, actionAlternative, actionAlternative == 0 ? 2 : 1);
     if (actionAlternative == 0) {
-      writeConstr(w, 0, 0);
+      writeConstr(w, directionAlternative, 0);
     }
     w.writeInteger(min);
     return w.toByteArray();
