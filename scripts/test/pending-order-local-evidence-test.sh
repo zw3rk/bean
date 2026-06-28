@@ -40,6 +40,8 @@ printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodie
 
 pending_post='{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
 filled_post='{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
+preview_pending_post="${pending_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
+preview_filled_post="${filled_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
 good_summary='coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n'
 
 write_posts_and_frames() {
@@ -81,6 +83,16 @@ case "${FAKE_GRADLE_MODE:-good}" in
       >"$out/tx-body-seen.jsonl"
     printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' \
       "$pending_tx_id" "$other_tx_id" \
+      >"$out/coordinator-fetches.tsv"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  tx_body_multi_network)
+    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"preview","tx_id":"%s","raw_object_key":"raw/preview/tx/%s"}\n' \
+      "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
+      >"$out/tx-body-seen.jsonl"
+    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/preview/tx/%s\t200\n' \
+      "$pending_tx_id" "$spending_tx_id" \
       >"$out/coordinator-fetches.tsv"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
@@ -187,10 +199,25 @@ case "${FAKE_GRADLE_MODE:-good}" in
       '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
+  mismatched_post_network)
+    write_posts_and_frames "$pending_post" "$preview_filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  post_network_not_in_tx_bodies)
+    write_posts_and_frames "$preview_pending_post" "$preview_filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
   mismatched_frame_order)
     printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
     printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
       "$pending_post" '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
+      >"$out/stream-frames.txt"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  mismatched_frame_network)
+    printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
+      "$pending_post" "$preview_filled_post" \
       >"$out/stream-frames.txt"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
@@ -286,6 +313,16 @@ if FAKE_GRADLE_MODE=mismatched_raw_object_key GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'raw_object_key fields do not match network/tx_id' \
   "$TMP/mismatched-raw-object-key.err" >/dev/null
+
+if FAKE_GRADLE_MODE=tx_body_multi_network GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=tx_body_multi_network \
+  --out-dir="$TMP/tx-body-multi-network" >/dev/null 2>"$TMP/tx-body-multi-network.err"; then
+  echo "expected mixed tx-body networks to fail" >&2
+  exit 1
+fi
+grep -F 'tx-body-seen.jsonl must contain exactly one network' \
+  "$TMP/tx-body-multi-network.err" >/dev/null
 
 if FAKE_GRADLE_MODE=malformed_tx_body_json GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
@@ -411,6 +448,26 @@ fi
 grep -F 'pending-order-posts.jsonl pending and filled events do not reference the same order' \
   "$TMP/mismatched-post-order.err" >/dev/null
 
+if FAKE_GRADLE_MODE=mismatched_post_network GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=mismatched_post_network \
+  --out-dir="$TMP/mismatched-post-network" >/dev/null 2>"$TMP/mismatched-post-network.err"; then
+  echo "expected mismatched post network to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl pending and filled events do not reference the same order' \
+  "$TMP/mismatched-post-network.err" >/dev/null
+
+if FAKE_GRADLE_MODE=post_network_not_in_tx_bodies GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=post_network_not_in_tx_bodies \
+  --out-dir="$TMP/post-network-not-in-tx-bodies" >/dev/null 2>"$TMP/post-network-not-in-tx-bodies.err"; then
+  echo "expected post network outside tx-body evidence to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl row 1 network "preview" does not match tx-body network "mainnet"' \
+  "$TMP/post-network-not-in-tx-bodies.err" >/dev/null
+
 if FAKE_GRADLE_MODE=mismatched_frame_order GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=mismatched_frame_order \
@@ -420,5 +477,15 @@ if FAKE_GRADLE_MODE=mismatched_frame_order GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'stream-frames.txt pending and filled frames do not reference the same order' \
   "$TMP/mismatched-frame-order.err" >/dev/null
+
+if FAKE_GRADLE_MODE=mismatched_frame_network GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=mismatched_frame_network \
+  --out-dir="$TMP/mismatched-frame-network" >/dev/null 2>"$TMP/mismatched-frame-network.err"; then
+  echo "expected mismatched frame network to fail" >&2
+  exit 1
+fi
+grep -F 'stream-frames.txt pending and filled frames do not reference the same order' \
+  "$TMP/mismatched-frame-network.err" >/dev/null
 
 echo "✓ pending-order-local-evidence wrapper tests passed"

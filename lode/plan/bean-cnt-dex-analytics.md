@@ -1017,6 +1017,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   choosing the per-network Durable Object and rejects `/v1/stream/pending-order?network=...` requests
   whose body `network` disagrees with the query. Regression coverage proves mismatches return `400`
   without routing to the fake DO; the DO keeps its own network check as defense-in-depth.
+- [x] Harden synthetic pending/filled evidence against cross-network correlation without claiming live
+  mainnet proof: `scripts/pending-order-local-evidence.sh` now includes `network` in pending/filled
+  identity checks, requires all pending-order posts and stream frames to match the single
+  `tx-body-seen.jsonl` network, and rejects mixed-network body evidence. Regression coverage covers
+  mismatched post networks, frame networks, and tx-body networks; `PendingDexOrderPushSinkTest` proves
+  a `preview` spending body does not fill a `mainnet` pending order.
 - [x] Harden pending-order sink false-positive coverage without claiming live mainnet proof:
   `PendingDexOrderPushSinkTest` now rejects fetched bodies whose computed tx id disagrees with the
   `TxBodySeen` announcement and proves duplicate sightings of the same decoded order produce only one
@@ -2171,10 +2177,15 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `scripts/pending-order-local-evidence.sh` fails closed on missing files, missing pending/filled
   status, missing decoded intent, malformed JSON, receiver-incompatible short tx ids, missing coin,
   invalid output indexes, bad intent shape, and mismatched pending/filled identity; its shell
-  regression also proves reordered JSON fields still pass. Verification:
+  regression also proves reordered JSON fields still pass. Follow-up hardening makes the wrapper
+  network-aware: pending/filled identity includes `network`, posts and stream frames must match the
+  single tx-body evidence network, mixed-network tx-body evidence fails closed, and the ingest sink is
+  regression-tested so a `preview` spending body cannot fill a `mainnet` pending order. Verification:
   `nix develop -c gradle :sentry-ingest:pendingOrderEvidence -PpendingOrderEvidenceOut=<tmp>`,
   `nix develop -c bash scripts/pending-order-local-evidence.sh --run-id=test_run --out-dir=<tmp>`,
   `nix develop -c bash scripts/test/pending-order-local-evidence-test.sh`,
+  `nix develop --accept-flake-config -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`,
   `nix develop -c make lint`, and `git diff --check`. The live mainnet
   controlled-node/body-capture/browser proof remains open.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:

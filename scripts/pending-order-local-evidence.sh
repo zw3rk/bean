@@ -161,13 +161,14 @@ require_pending_filled_correlation() {
         next
       }
       dex = string_field("dex")
+      network = string_field("network")
       tx = string_field("tx_id")
       output = numeric_field("output_index")
-      if (dex == "" || tx == "" || output == "") {
+      if (network == "" || dex == "" || tx == "" || output == "") {
         bad = 1
         next
       }
-      key = dex ":" tx "#" output
+      key = network ":" dex ":" tx "#" output
       if (status == "pending") {
         pending_count++
         pending_key = key
@@ -283,15 +284,19 @@ function requirePendingOrderEvent(row, label) {
     fail(`${label} has invalid coin`);
   }
   requireIntent(row.intent, label);
-  return `${dex}:${txId}#${row.output_index}`;
+  return `${row.network}:${dex}:${txId}#${row.output_index}`;
 }
 
-function eventsByStatus(rows, label) {
+function eventsByStatus(rows, label, expectedNetwork) {
   let pending = null;
   let filled = null;
   const events = {};
   rows.forEach((row, index) => {
-    const key = requirePendingOrderEvent(row, `${label} row ${index + 1}`);
+    const rowLabel = `${label} row ${index + 1}`;
+    const key = requirePendingOrderEvent(row, rowLabel);
+    if (row.network !== expectedNetwork) {
+      fail(`${rowLabel} network ${JSON.stringify(row.network)} does not match tx-body network ${JSON.stringify(expectedNetwork)}`);
+    }
     if (row.status === "pending") {
       if (pending !== null) fail(`${label} has more than one pending event`);
       pending = key;
@@ -330,9 +335,11 @@ function requireMatchingFramePayloads(posts, frames) {
 }
 
 const txRows = jsonLines(txPath, "tx-body-seen.jsonl");
+const txNetworks = new Set();
 txRows.forEach((row, index) => {
   const label = `tx-body-seen.jsonl row ${index + 1}`;
   const network = requireString(row, "network", label);
+  txNetworks.add(network);
   const txId = requireString(row, "tx_id", label);
   if (!/^[0-9a-f]{64}$/.test(txId)) {
     fail(`${label} has invalid tx_id`);
@@ -343,9 +350,13 @@ txRows.forEach((row, index) => {
     fail(`${label} raw_object_key does not match network/tx_id`);
   }
 });
+if (txNetworks.size !== 1) {
+  fail("tx-body-seen.jsonl must contain exactly one network");
+}
+const [expectedNetwork] = txNetworks;
 
 const postRows = jsonLines(postsPath, "pending-order-posts.jsonl");
-const postEvents = eventsByStatus(postRows, "pending-order-posts.jsonl");
+const postEvents = eventsByStatus(postRows, "pending-order-posts.jsonl", expectedNetwork);
 
 const frameRows = [];
 const blocks = fs
@@ -370,7 +381,7 @@ for (const block of blocks) {
     )
   );
 }
-const frameEvents = eventsByStatus(frameRows, "stream-frames.txt");
+const frameEvents = eventsByStatus(frameRows, "stream-frames.txt", expectedNetwork);
 requireMatchingFramePayloads(postEvents, frameEvents);
 NODE
 }

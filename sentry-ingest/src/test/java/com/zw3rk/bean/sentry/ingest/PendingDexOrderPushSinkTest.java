@@ -301,6 +301,43 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void spendingBodyOnDifferentNetworkDoesNotFillPendingOrder() throws InterruptedException {
+    byte[] pendingTx = minswapV1OrderTransaction();
+    String pendingTxId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(pendingTx).rawBody()));
+    coordinatorBody = pendingTx;
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for pending tx");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
+
+      coordinatorHit = new CountDownLatch(1);
+      hubHit = new CountDownLatch(1);
+      coordinatorBody = spendingTransaction(pendingTxId, 0);
+      String spendingTxId =
+          HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+
+      sink.accept(txBodyEvent("preview", spendingTxId, "raw/preview/tx/" + spendingTxId));
+
+      assertTrue(
+          coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for preview spending tx");
+      assertFalse(
+          hubHit.await(250, TimeUnit.MILLISECONDS), "cross-network spending tx must not fill");
+    }
+
+    List<Recorded> posts =
+        requests.stream().filter(r -> r.path().equals("/v1/stream/pending-order")).toList();
+    assertEquals(1, posts.size(), posts.toString());
+    Recorded pending = posts.getFirst();
+    assertEquals("network=mainnet", pending.rawQuery());
+    assertTrue(pending.body().contains("\"network\":\"mainnet\""), pending.body());
+    assertTrue(pending.body().contains("\"status\":\"pending\""), pending.body());
+    assertTrue(pending.body().contains("\"tx_id\":\"" + pendingTxId + "\""), pending.body());
+  }
+
+  @Test
   void spendingBodyBeforeOrderBodyStillPostsFilledOrder() throws InterruptedException {
     byte[] pendingTx = minswapV1OrderTransaction();
     String pendingTxId =
