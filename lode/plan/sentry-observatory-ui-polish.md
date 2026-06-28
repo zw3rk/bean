@@ -485,16 +485,14 @@ schemas.
   coverage, per-protocol label quality, recurring CNT/CIP-26 reload health, deterministic mempool
   bodies, live pending/filled order proof, deploy/status evidence, and linear-only integration remain
   unchecked evidence gates.
-- [ ] Current public DEX volume label quality remains open in the analytics todo ledger: public
-  `/v1/dex/volume` currently exposes `pair_label="ADA/50414c4d0a"` for a PALM asset-name byte string
-  with a trailing control byte. Close only when the Worker/dashboard label paths are fixed, the
+- [x] Current public DEX volume label quality regression is closed in the analytics todo ledger:
+  `/v1/dex/volume` now renders the previously raw `50414c4d0a` pair side as `PALM`, the
   Worker/static bundle is deployed, `scripts/dex-pair-label-audit.sh` passes publicly, and evidence is
-  archived in
-  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live).
+  archived in [2026-06-28-dex-palm-label-deploy.md](../reports/2026-06-28-dex-palm-label-deploy.md).
 - [x] The local Worker/dashboard side of that DEX volume label fix is mirrored in the analytics todo
   ledger: `50414c4d0a` now decodes as `PALM`, embedded controls still fail closed to fallback labels,
-  and local Worker, panel-format, and audit-script regressions pass. The public deploy/evidence gate
-  remains unchecked until production routes show the fixed label.
+  and local Worker, panel-format, and audit-script regressions pass. Public production routes now
+  show the fixed label.
 - [ ] Current mainnet-index-dependent Muesli/GeniusYield evidence work remains open in the analytics
   todo ledger: this checkout has no usable mainnet off-heap/LSM index, so Muesli AMM
   `OneSideDeposit`, Muesli order-book fill/cancel, and GeniusYield order execution evidence stay

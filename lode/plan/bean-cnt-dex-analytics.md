@@ -622,20 +622,22 @@ applicable.
   :bean-index:test --tests com.zw3rk.bean.index.dex.SplashWeightedDatumDecoderTest --tests
   com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --tests
   com.zw3rk.bean.index.dex.SplashCfmmDatumDecoderTest --rerun-tasks`.
-- [ ] Current public DEX volume raw-label regression remains open. The latest
+- [x] Current public DEX volume raw-label regression is closed. The earlier
   `scripts/dex-pair-label-audit.sh --network=mainnet --limit=50 --trade-pair-limit=10 --trade-limit=25`
-  run fails on `/v1/dex/volume` row 72 with `pair_label="ADA/50414c4d0a"` for
-  `ada|b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50414c4d0a`; close only after
-  local regressions cover trimmed printable asset names like `50414c4d0a` (`PALM` plus trailing
-  control byte) and embedded-control fallback, the Worker and dashboard label paths are fixed, the
-  Worker/static bundle is deployed, the public label audit passes, and evidence is archived.
+  run failed on `/v1/dex/volume` row 72 with `pair_label="ADA/50414c4d0a"` for
+  `ada|b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50414c4d0a`. The Worker and
+  dashboard paths now decode that side as `PALM`, embedded-control negatives remain on the fallback
+  path, Worker/static deploy `519aae11-63d8-4f71-b0c3-4fb2505f4646` is public, the exact route now
+  returns `pair_label="ADA/PALM"`, and the public DEX pair-label audit passes. Evidence:
+  [2026-06-28-dex-palm-label-deploy.md](../reports/2026-06-28-dex-palm-label-deploy.md).
 - [x] Local Worker/dashboard fix for the public `ADA/50414c4d0a` DEX volume label regression is
   implemented without claiming public closure: `assetNameFromHex` in the Worker and panel formatter
   now trims only edge control/whitespace bytes for display, decodes `50414c4d0a` as `PALM`, keeps
   embedded controls on the fallback path, and avoids returning short bare raw hex fragments as labels.
   Regressions cover the helper, `/v1/dex/volume`, dashboard formatter, and a synthetic
   `dex-pair-label-audit.sh` volume failure. Verification: `make sentry-api-cf-test`,
-  `bash scripts/test/dex-pair-label-audit-test.sh`, and `git diff --check`.
+  `bash scripts/test/dex-pair-label-audit-test.sh`, `git diff --check`, `make docs-check`, and
+  `make verify-rules`.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
