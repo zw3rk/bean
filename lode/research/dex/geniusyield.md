@@ -66,6 +66,10 @@ maker/taker fee fields, minimum deposit, and the guard that config seeds alone d
 `GENIUSYIELD` in public mainnet coverage. The four source-listed V1/V1.1 mint/validator reference
 UTxOs are also persisted under `bean-index/src/test/resources/dex/geniusyield/references/` and tested
 for address credential, coin, block metadata, and Koios-reported no-datum/no-reference-script shape.
+The V2 `plutus.json` script hashes are persisted under
+`bean-index/src/test/resources/dex/geniusyield/v2/` with their duplicate manifest titles and explicit
+flags showing that mainnet V2 deployment refs, config refs, and ref NFTs are not verified by that
+source-only seed.
 
 ## Datum and model notes
 
@@ -102,6 +106,9 @@ This does not fit the current pool-state-first analytics model:
 - Live V1 and V1.1 config datums and source-listed mint/validator reference UTxO shapes are pinned as
   durable fixture seeds. Koios reports no reference script bytes on those refs, so script bytes still
   need a second source if decoder work requires them. V2 deployment/config refs remain unresolved.
+- V2 source script hashes are pinned from `dex-v2-contracts/plutus.json`, but that manifest still
+  does not provide a complete mainnet deployment record with config address, reference inputs, or ref
+  NFT.
 - Live V1, V1.1, and V2 order UTxOs with value, inline datum, order NFT, and config/reference input.
   Order UTxOs still need chain capture.
 - Partial fill, complete fill, cancel, multi-order fill, fee payout, and oracle-priced order txs.

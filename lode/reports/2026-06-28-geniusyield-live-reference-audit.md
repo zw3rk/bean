@@ -43,6 +43,12 @@ V2 script hashes from `dex-v2-contracts/plutus.json` at the pinned revision:
 `plutus.json` provides V2 script hashes and schema, but not a complete mainnet deployment record with
 config address, reference inputs, or ref NFT.
 
+Follow-up fixture work persists these four unique V2 hashes under
+`bean-index/src/test/resources/dex/geniusyield/v2/plutus-script-hashes.properties`, including the 10
+manifest title entries that map onto them. The fixture deliberately records
+`mainnet_deployment_refs_verified=false`, `mainnet_config_ref_verified=false`, and
+`mainnet_ref_nft_verified=false`.
+
 ## Live mainnet queries
 
 Reference input query shape:

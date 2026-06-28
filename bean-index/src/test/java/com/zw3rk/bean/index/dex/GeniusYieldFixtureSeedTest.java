@@ -35,7 +35,7 @@ import java.util.List;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
-/** Durable GeniusYield V1/V1.1 live config datum seeds for the future order-book decoder cycle. */
+/** Durable GeniusYield config/reference seeds for the future order-book decoder cycle. */
 final class GeniusYieldFixtureSeedTest {
 
   private static final HexFormat HEX = HexFormat.of();
@@ -228,6 +228,57 @@ final class GeniusYieldFixtureSeedTest {
   }
 
   @Test
+  void v2PlutusManifestSeedPinsScriptHashesWithoutDeploymentClaim() {
+    V2ManifestFixture fixture =
+        loadV2Manifest("/dex/geniusyield/v2/plutus-script-hashes.properties");
+
+    assertEquals("mainnet", required(fixture.properties(), "network"));
+    assertEquals(
+        "421b673bab0d0b3970aa1f30d475384416b87b74",
+        required(fixture.properties(), "source_revision"));
+    assertEquals(
+        "51d236189d9f66f3d0f7ca09a2b944cd47ff8122",
+        required(fixture.properties(), "source_blob"));
+    assertEquals("dex-v2-contracts/plutus.json", required(fixture.properties(), "manifest_path"));
+    assertEquals(10, fixture.validatorEntryCount());
+    assertEquals(4, fixture.uniqueScriptHashCount());
+
+    List<String> hashes =
+        List.of(
+            fixture.orderMintHash(),
+            fixture.orderSpendHash(),
+            fixture.stakeCancelHash(),
+            fixture.stakeFillHash());
+    assertEquals(fixture.uniqueScriptHashCount(), hashes.stream().distinct().count());
+    for (String hash : hashes) {
+      assertEquals(28, HEX.parseHex(hash).length);
+    }
+
+    assertEquals(
+        List.of("order.order_validator_mint.mint", "order.order_validator_mint.else"),
+        fixture.orderMintTitles());
+    assertEquals(
+        List.of("order.order_validator_spend.spend", "order.order_validator_spend.else"),
+        fixture.orderSpendTitles());
+    assertEquals(
+        List.of(
+            "order.order_validator_stake_cancel.withdraw",
+            "order.order_validator_stake_cancel.publish",
+            "order.order_validator_stake_cancel.else"),
+        fixture.stakeCancelTitles());
+    assertEquals(
+        List.of(
+            "order.order_validator_stake_fill.withdraw",
+            "order.order_validator_stake_fill.publish",
+            "order.order_validator_stake_fill.else"),
+        fixture.stakeFillTitles());
+
+    assertFalse(fixture.mainnetDeploymentRefsVerified());
+    assertFalse(fixture.mainnetConfigRefVerified());
+    assertFalse(fixture.mainnetRefNftVerified());
+  }
+
+  @Test
   void configSeedsDoNotImplyPublicGeniusYieldCoverage() {
     assertFalse(
         DexRegistry.mainnet().defs().stream().anyMatch(def -> def.dex() == Dex.GENIUSYIELD),
@@ -275,6 +326,25 @@ final class GeniusYieldFixtureSeedTest {
         p);
   }
 
+  private static V2ManifestFixture loadV2Manifest(String resource) {
+    Properties p = loadProperties(resource);
+    return new V2ManifestFixture(
+        Integer.parseInt(required(p, "validator_entry_count")),
+        Integer.parseInt(required(p, "unique_script_hash_count")),
+        required(p, "order_mint_hash"),
+        csv(p, "order_mint_titles"),
+        required(p, "order_spend_hash"),
+        csv(p, "order_spend_titles"),
+        required(p, "stake_cancel_hash"),
+        csv(p, "stake_cancel_titles"),
+        required(p, "stake_fill_hash"),
+        csv(p, "stake_fill_titles"),
+        Boolean.parseBoolean(required(p, "mainnet_deployment_refs_verified")),
+        Boolean.parseBoolean(required(p, "mainnet_config_ref_verified")),
+        Boolean.parseBoolean(required(p, "mainnet_ref_nft_verified")),
+        p);
+  }
+
   private static ReferenceFixture loadReference(String resource) {
     Properties p = loadProperties(resource);
     String txId = required(p, "tx_id");
@@ -319,6 +389,10 @@ final class GeniusYieldFixtureSeedTest {
       throw new IllegalStateException("missing " + key);
     }
     return value.trim();
+  }
+
+  private static List<String> csv(Properties p, String key) {
+    return List.of(required(p, key).split(","));
   }
 
   private record ConfigFixture(
@@ -372,4 +446,20 @@ final class GeniusYieldFixtureSeedTest {
       return HEX.formatHex(paymentCredential);
     }
   }
+
+  private record V2ManifestFixture(
+      int validatorEntryCount,
+      int uniqueScriptHashCount,
+      String orderMintHash,
+      List<String> orderMintTitles,
+      String orderSpendHash,
+      List<String> orderSpendTitles,
+      String stakeCancelHash,
+      List<String> stakeCancelTitles,
+      String stakeFillHash,
+      List<String> stakeFillTitles,
+      boolean mainnetDeploymentRefsVerified,
+      boolean mainnetConfigRefVerified,
+      boolean mainnetRefNftVerified,
+      Properties properties) {}
 }
