@@ -98,7 +98,12 @@ final class MuesliSwapOrderBookAuditTest {
     MuesliSwapOrderBookAudit.Summary summary =
         MuesliSwapOrderBookAudit.scan(
             List.of(
-                v1, v11Hash, v11InlineSpent, unknownRedeemer, malformedRedeemer, noRedeemer,
+                v1,
+                v11Hash,
+                v11InlineSpent,
+                unknownRedeemer,
+                malformedRedeemer,
+                noRedeemer,
                 wrongAddress));
 
     assertEquals(7, summary.credentialMatches());
@@ -129,6 +134,35 @@ final class MuesliSwapOrderBookAuditTest {
     assertTrue(json.contains("\"full_match\":1"), json);
     assertTrue(json.contains("\"unknown\":1"), json);
     assertTrue(json.contains("\"malformed\":1"), json);
+    assertTrue(json.contains("\"examples\":{"), json);
+    assertTrue(json.contains("\"orders\":[{\"ref\":\"" + v1.ref() + "\""), json);
+    assertTrue(json.contains("\"cancel_redeemers\":[{\"ref\":\"" + v1.ref() + "\""), json);
+    assertTrue(
+        json.contains("\"full_match_redeemers\":[{\"ref\":\"" + v11InlineSpent.ref() + "\""), json);
+    assertTrue(
+        json.contains("\"spent_without_redeemer\":[{\"ref\":\"" + noRedeemer.ref() + "\""), json);
+    assertTrue(json.contains("\"wrong_addresses\":[{\"ref\":\"" + wrongAddress.ref() + "\""), json);
+    assertTrue(json.contains("\"redeemer_action\":\"full_match\""), json);
+  }
+
+  @Test
+  void boundsCandidateExamplesInJson() {
+    Match first = orderMatch(0, "v1.1", Match.DatumRef.NONE, MultiAsset.EMPTY);
+    Match second = orderMatch(1, "v1.1", Match.DatumRef.NONE, MultiAsset.EMPTY);
+    Match third = orderMatch(2, "v1.1", Match.DatumRef.NONE, MultiAsset.EMPTY);
+    Match fourth = orderMatch(3, "v1.1", Match.DatumRef.NONE, MultiAsset.EMPTY);
+    Match fifth = orderMatch(4, "v1.1", Match.DatumRef.NONE, MultiAsset.EMPTY);
+    Match sixth = orderMatch(5, "v1.1", Match.DatumRef.NONE, MultiAsset.EMPTY);
+
+    MuesliSwapOrderBookAudit.Summary summary =
+        MuesliSwapOrderBookAudit.scan(List.of(first, second, third, fourth, fifth, sixth));
+
+    assertEquals(6, summary.orderCandidates());
+    String json = summary.toJson();
+    assertEquals(5, countOccurrences(json, "\"ref\":\""));
+    assertTrue(json.contains(first.ref().toString()), json);
+    assertTrue(json.contains(fifth.ref().toString()), json);
+    assertTrue(!json.contains(sixth.ref().toString()), json);
   }
 
   @Test
@@ -171,7 +205,9 @@ final class MuesliSwapOrderBookAuditTest {
             () ->
                 MuesliSwapOrderBookAuditMain.main(
                     new String[] {
-                      "--off-heap-index=" + indexDir, "--out=" + out, "--require-full-match-redeemer"
+                      "--off-heap-index=" + indexDir,
+                      "--out=" + out,
+                      "--require-full-match-redeemer"
                     }));
 
     assertTrue(stdout.contains("\"full_match\":1"), stdout);
@@ -188,7 +224,8 @@ final class MuesliSwapOrderBookAuditTest {
                               "--require-cancel-redeemer"
                             })));
 
-    assertTrue(ex.getMessage().contains("no MuesliSwap order-book cancel redeemer"), ex.getMessage());
+    assertTrue(
+        ex.getMessage().contains("no MuesliSwap order-book cancel redeemer"), ex.getMessage());
     String artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertTrue(artifact.contains("\"full_match\":1"), artifact);
     assertTrue(artifact.contains("\"cancel\":0"), artifact);
@@ -218,6 +255,7 @@ final class MuesliSwapOrderBookAuditTest {
     String artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertTrue(artifact.contains("\"spent\":0"), artifact);
     assertTrue(artifact.contains("\"unspent\":3"), artifact);
+    assertTrue(artifact.contains("\"spent_orders\":[]"), artifact);
   }
 
   @Test
@@ -250,10 +288,7 @@ final class MuesliSwapOrderBookAuditTest {
       if (includeSpend) {
         Transaction tx2 =
             new Transaction(
-                txId(0x20),
-                List.of(new Transaction.Input(tx1.txId(), 1)),
-                List.of(),
-                0L);
+                txId(0x20), List.of(new Transaction.Input(tx1.txId(), 1)), List.of(), 0L);
         index.apply(
             new IngestBlock(
                 Fixtures.point(101, 0x20),
@@ -291,8 +326,7 @@ final class MuesliSwapOrderBookAuditTest {
         orderAddress(version), new Transaction.Value(4_000_000L, assets), 0, 0, null, datum);
   }
 
-  private static Match orderMatch(
-      int n, String version, Match.DatumRef datum, MultiAsset assets) {
+  private static Match orderMatch(int n, String version, Match.DatumRef datum, MultiAsset assets) {
     return Match.created(
         new OutputRef(txId(n), 0),
         0,
@@ -307,7 +341,8 @@ final class MuesliSwapOrderBookAuditTest {
   private static byte[] orderAddress(String version) {
     return switch (version) {
       case "v1" -> orderAddressForCredential(HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_CRED_HEX));
-      case "v1.1" -> orderAddressForCredential(HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_1_CRED_HEX));
+      case "v1.1" ->
+          orderAddressForCredential(HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_1_CRED_HEX));
       default -> throw new IllegalArgumentException("unknown version " + version);
     };
   }
@@ -333,6 +368,19 @@ final class MuesliSwapOrderBookAuditTest {
       System.setOut(old);
     }
     return buf.toString(StandardCharsets.UTF_8);
+  }
+
+  private static int countOccurrences(String haystack, String needle) {
+    int count = 0;
+    int offset = 0;
+    while (true) {
+      int next = haystack.indexOf(needle, offset);
+      if (next < 0) {
+        return count;
+      }
+      count++;
+      offset = next + needle.length();
+    }
   }
 
   @FunctionalInterface

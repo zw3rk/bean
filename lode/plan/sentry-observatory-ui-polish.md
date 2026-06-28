@@ -680,6 +680,10 @@ schemas.
 - [x] Local GeniusYield order-NFT boundary hardening is mirrored in the analytics plan: synthetic V2
   fills now require an exact singleton under the pinned order-mint policy, while public GeniusYield
   coverage remains gated on real vectors and production evidence.
+- [x] Local MuesliSwap/GeniusYield order-book audit locator hardening is mirrored in the analytics
+  plan: future mainnet audit JSON artifacts now include bounded candidate refs, spend refs,
+  config/reference surfaces, datum shape, and redeemer/outcome examples, while public order-book
+  coverage remains gated on real vectors, export/load, route, and UI evidence.
 - [x] Synthetic pending-order evidence body-fetch correlation is mirrored in the analytics plan:
   local evidence now proves each announced tx body has the matching successful coordinator body fetch,
   while deterministic mainnet mempool and live pending/filled-order proof remain unchecked.

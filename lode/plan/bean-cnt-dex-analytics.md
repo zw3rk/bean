@@ -616,6 +616,11 @@ applicable.
   shape plus missing ClickHouse, missing coverage, missing public fills, invalid DEX names, and raw
   fill-label failures. Public MuesliSwap/GeniusYield order-book coverage remains unchecked below
   until real mainnet rows and route/UI evidence exist.
+- [x] Local MuesliSwap/GeniusYield order-book audit artifacts now carry bounded candidate locators:
+  each JSON report includes first-five example refs for candidate orders, spent orders, redeemer
+  buckets, config/reference surfaces, and malformed/wrong-shape outcomes where applicable. This
+  improves the next mainnet index scan and keeps the public coverage gates below open until real
+  decoder/export/load/route/UI evidence exists.
 - [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
   off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
   `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a
@@ -2137,6 +2142,16 @@ integration gate is actually complete.
   malformed buckets, and `MuesliSwapOrderBookAuditMain` adds targeted
   `--require-full-match-redeemer`/`--require-cancel-redeemer` gates for future full-index fixture
   discovery runs. Verification: focused `MuesliSwapOrderBookAuditTest`.
+- [x] 2026-06-29 MuesliSwap/GeniusYield order-book audit locator hardening:
+  `MuesliSwapOrderBookAudit` and `GeniusYieldOrderBookAudit` now write bounded `examples` arrays in
+  their JSON artifacts, including output refs, tx ids, output indexes, slots, datum shape, spend tx,
+  native-asset flags, and redeemer/outcome buckets. Focused tests pin positive locators, empty
+  missing-order arrays, and the five-example bound so future mainnet scans are actionable without
+  unbounded artifacts. Public MuesliSwap/GeniusYield order-book coverage remains gated on real
+  fills/cancels, decoders, export/load, public routes, and UI evidence. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapOrderBookAuditTest --tests
+  com.zw3rk.bean.index.dex.GeniusYieldOrderBookAuditTest --rerun-tasks`.
 - [x] 2026-06-28 GeniusYield config decoder slice:
   `GeniusYieldConfigDecoder` parses the pinned V1/V1.1 config datum fields, validates exact config
   ref-NFT presence when requested, rejects malformed signer/NFT/fee/ratio/deposit shapes, and keeps

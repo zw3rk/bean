@@ -74,9 +74,14 @@ final class GeniusYieldOrderBookAuditTest {
             Match.DatumRef.ofHash(Fixtures.hash32(0x13)),
             oneAsset(refNft(CONFIG_V1_1), BigInteger.ONE));
     Match referenceUnspent =
-        candidate(3, GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX, Match.DatumRef.NONE, MultiAsset.EMPTY);
+        candidate(
+            3, GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX, Match.DatumRef.NONE, MultiAsset.EMPTY);
     Match referenceSpent =
-        candidate(4, GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX, Match.DatumRef.NONE, MultiAsset.EMPTY)
+        candidate(
+                4,
+                GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX,
+                Match.DatumRef.NONE,
+                MultiAsset.EMPTY)
             .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, redeemer(0)));
     Match orderUnspent =
         candidate(
@@ -119,7 +124,8 @@ final class GeniusYieldOrderBookAuditTest {
                 Match.DatumRef.ofInline(Fixtures.hash32(0x18), new byte[] {0x04}),
                 MultiAsset.EMPTY)
             .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, null));
-    Match wrongAddress = candidate(11, Fixtures.hash28(0x33), Match.DatumRef.NONE, MultiAsset.EMPTY);
+    Match wrongAddress =
+        candidate(11, Fixtures.hash28(0x33), Match.DatumRef.NONE, MultiAsset.EMPTY);
 
     GeniusYieldOrderBookAudit.Summary summary =
         GeniusYieldOrderBookAudit.scan(
@@ -176,6 +182,67 @@ final class GeniusYieldOrderBookAuditTest {
     assertTrue(json.contains("\"v2_order_spend\":6"), json);
     assertTrue(json.contains("\"fill\":1"), json);
     assertTrue(json.contains("\"cancel\":1"), json);
+    assertTrue(json.contains("\"examples\":{"), json);
+    assertTrue(json.contains("\"configs\":[{\"ref\":\"" + configV1.ref() + "\""), json);
+    assertTrue(json.contains("\"decoded_configs\":[{\"ref\":\"" + configV1.ref() + "\""), json);
+    assertTrue(
+        json.contains("\"wrong_ref_nft_configs\":[{\"ref\":\"" + configV11WrongRef.ref() + "\""),
+        json);
+    assertTrue(json.contains("\"references\":[{\"ref\":\"" + referenceUnspent.ref() + "\""), json);
+    assertTrue(json.contains("\"orders\":[{\"ref\":\"" + orderUnspent.ref() + "\""), json);
+    assertTrue(json.contains("\"fill_redeemers\":[{\"ref\":\"" + orderFill.ref() + "\""), json);
+    assertTrue(json.contains("\"cancel_redeemers\":[{\"ref\":\"" + orderCancel.ref() + "\""), json);
+    assertTrue(json.contains("\"redeemer_action\":\"fill\""), json);
+  }
+
+  @Test
+  void boundsCandidateExamplesInJson() {
+    Match first =
+        candidate(
+            0,
+            GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX,
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY);
+    Match second =
+        candidate(
+            1,
+            GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX,
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY);
+    Match third =
+        candidate(
+            2,
+            GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX,
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY);
+    Match fourth =
+        candidate(
+            3,
+            GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX,
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY);
+    Match fifth =
+        candidate(
+            4,
+            GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX,
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY);
+    Match sixth =
+        candidate(
+            5,
+            GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX,
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY);
+
+    GeniusYieldOrderBookAudit.Summary summary =
+        GeniusYieldOrderBookAudit.scan(List.of(first, second, third, fourth, fifth, sixth));
+
+    assertEquals(6, summary.orderCandidates());
+    String json = summary.toJson();
+    assertEquals(5, countOccurrences(json, "\"ref\":\""));
+    assertTrue(json.contains(first.ref().toString()), json);
+    assertTrue(json.contains(fifth.ref().toString()), json);
+    assertTrue(!json.contains(sixth.ref().toString()), json);
   }
 
   @Test
@@ -201,7 +268,8 @@ final class GeniusYieldOrderBookAuditTest {
     assertEquals(stdout, artifact, "the archive file is the exact emitted JSON line");
     assertTrue(artifact.contains("\"credential_matches\":3"), artifact);
     assertTrue(artifact.contains("\"decoded\":1"), artifact);
-    assertTrue(artifact.contains("\"references\":{\"candidates\":1,\"unspent\":1,\"spent\":0}"), artifact);
+    assertTrue(
+        artifact.contains("\"references\":{\"candidates\":1,\"unspent\":1,\"spent\":0}"), artifact);
     assertTrue(artifact.contains("\"orders\":{\"candidates\":1"), artifact);
     assertTrue(artifact.contains("\"spent\":1"), artifact);
     assertTrue(artifact.contains("\"fill\":1"), artifact);
@@ -226,10 +294,12 @@ final class GeniusYieldOrderBookAuditTest {
                               "--require-order-candidate"
                             })));
 
-    assertTrue(orderEx.getMessage().contains("no GeniusYield order candidate"), orderEx.getMessage());
+    assertTrue(
+        orderEx.getMessage().contains("no GeniusYield order candidate"), orderEx.getMessage());
     String artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertTrue(artifact.contains("\"decoded\":1"), artifact);
     assertTrue(artifact.contains("\"orders\":{\"candidates\":0"), artifact);
+    assertTrue(artifact.contains("\"orders\":[]"), artifact);
 
     writeAuditFixtureIndex(indexDir, true);
     IllegalStateException cancelEx =
@@ -245,7 +315,8 @@ final class GeniusYieldOrderBookAuditTest {
                               "--require-cancel-redeemer"
                             })));
 
-    assertTrue(cancelEx.getMessage().contains("no GeniusYield cancel redeemer"), cancelEx.getMessage());
+    assertTrue(
+        cancelEx.getMessage().contains("no GeniusYield cancel redeemer"), cancelEx.getMessage());
     artifact = Files.readString(out, StandardCharsets.UTF_8);
     assertTrue(artifact.contains("\"fill\":1"), artifact);
     assertTrue(artifact.contains("\"cancel\":0"), artifact);
@@ -272,10 +343,7 @@ final class GeniusYieldOrderBookAuditTest {
       if (includeOrder) {
         Transaction tx2 =
             new Transaction(
-                txId(0x20),
-                List.of(new Transaction.Input(tx1.txId(), 2)),
-                List.of(),
-                0L);
+                txId(0x20), List.of(new Transaction.Input(tx1.txId(), 2)), List.of(), 0L);
         index.apply(
             new IngestBlock(
                 Fixtures.point(101, 0x20),
@@ -333,7 +401,8 @@ final class GeniusYieldOrderBookAuditTest {
     return candidate(n, HEX.parseHex(credentialHex), datum, assets);
   }
 
-  private static Match candidate(int n, byte[] credential, Match.DatumRef datum, MultiAsset assets) {
+  private static Match candidate(
+      int n, byte[] credential, Match.DatumRef datum, MultiAsset assets) {
     return Match.created(
         new OutputRef(txId(n), 0),
         0,
@@ -358,7 +427,8 @@ final class GeniusYieldOrderBookAuditTest {
 
   private static AssetId refNft(String resource) {
     Properties p = loadProperties(resource);
-    return new AssetId(HEX.parseHex(required(p, "ref_nft_policy")), HEX.parseHex(required(p, "ref_nft_name")));
+    return new AssetId(
+        HEX.parseHex(required(p, "ref_nft_policy")), HEX.parseHex(required(p, "ref_nft_name")));
   }
 
   private static MultiAsset oneAsset(AssetId asset, BigInteger quantity) {
@@ -414,6 +484,19 @@ final class GeniusYieldOrderBookAuditTest {
       System.setOut(old);
     }
     return buf.toString(StandardCharsets.UTF_8);
+  }
+
+  private static int countOccurrences(String haystack, String needle) {
+    int count = 0;
+    int offset = 0;
+    while (true) {
+      int next = haystack.indexOf(needle, offset);
+      if (next < 0) {
+        return count;
+      }
+      count++;
+      offset = next + needle.length();
+    }
   }
 
   @FunctionalInterface

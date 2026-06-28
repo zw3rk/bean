@@ -22,12 +22,15 @@ import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.Credential;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 
 /** Local audit for finding real MuesliSwap order-book fill/cancel candidates. */
 public final class MuesliSwapOrderBookAudit {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final int MAX_EXAMPLES = 5;
   private static final MuesliSwapOrderBook DEF = new MuesliSwapOrderBook();
   private static final Credential ORDER_V1_CREDENTIAL =
       Credential.scriptHash(HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_CRED_HEX));
@@ -75,6 +78,14 @@ public final class MuesliSwapOrderBookAudit {
     private long fullMatchRedeemers;
     private long unknownRedeemers;
     private long malformedRedeemers;
+    private final List<CandidateExample> orderExamples = new ArrayList<>();
+    private final List<CandidateExample> spentOrderExamples = new ArrayList<>();
+    private final List<CandidateExample> spentWithoutRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> cancelRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> fullMatchRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> unknownRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> malformedRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> wrongAddressExamples = new ArrayList<>();
 
     private void accept(Match match) {
       credentialMatches++;
@@ -82,6 +93,7 @@ public final class MuesliSwapOrderBookAudit {
           .ifPresentOrElse(
               version -> {
                 orderCandidates++;
+                capture(orderExamples, CandidateExample.of(match, version, null));
                 if ("v1".equals(version)) {
                   v1Orders++;
                 } else if ("v1.1".equals(version)) {
@@ -91,17 +103,37 @@ public final class MuesliSwapOrderBookAudit {
                   unspentOrders++;
                 } else {
                   spentOrders++;
+                  capture(spentOrderExamples, CandidateExample.of(match, version, null));
                   byte[] redeemer = match.spentAt().redeemer();
                   if (redeemer != null) {
                     spentWithRedeemer++;
-                    switch (redeemerAction(redeemer)) {
-                      case CANCEL -> cancelRedeemers++;
-                      case FULL_MATCH -> fullMatchRedeemers++;
-                      case UNKNOWN -> unknownRedeemers++;
-                      case MALFORMED -> malformedRedeemers++;
+                    RedeemerAction action = redeemerAction(redeemer);
+                    switch (action) {
+                      case CANCEL -> {
+                        cancelRedeemers++;
+                        capture(
+                            cancelRedeemerExamples, CandidateExample.of(match, version, action));
+                      }
+                      case FULL_MATCH -> {
+                        fullMatchRedeemers++;
+                        capture(
+                            fullMatchRedeemerExamples, CandidateExample.of(match, version, action));
+                      }
+                      case UNKNOWN -> {
+                        unknownRedeemers++;
+                        capture(
+                            unknownRedeemerExamples, CandidateExample.of(match, version, action));
+                      }
+                      case MALFORMED -> {
+                        malformedRedeemers++;
+                        capture(
+                            malformedRedeemerExamples, CandidateExample.of(match, version, action));
+                      }
                     }
                   } else {
                     spentWithoutRedeemer++;
+                    capture(
+                        spentWithoutRedeemerExamples, CandidateExample.of(match, version, null));
                   }
                 }
                 switch (match.datum().kind()) {
@@ -113,7 +145,10 @@ public final class MuesliSwapOrderBookAudit {
                   nativeAssetOrders++;
                 }
               },
-              () -> wrongAddress++);
+              () -> {
+                wrongAddress++;
+                capture(wrongAddressExamples, CandidateExample.of(match, "unknown", null));
+              });
     }
 
     private Summary summary() {
@@ -134,7 +169,15 @@ public final class MuesliSwapOrderBookAudit {
           cancelRedeemers,
           fullMatchRedeemers,
           unknownRedeemers,
-          malformedRedeemers);
+          malformedRedeemers,
+          orderExamples,
+          spentOrderExamples,
+          spentWithoutRedeemerExamples,
+          cancelRedeemerExamples,
+          fullMatchRedeemerExamples,
+          unknownRedeemerExamples,
+          malformedRedeemerExamples,
+          wrongAddressExamples);
     }
   }
 
@@ -163,6 +206,91 @@ public final class MuesliSwapOrderBookAudit {
     }
   }
 
+  private static void capture(List<CandidateExample> examples, CandidateExample example) {
+    if (examples.size() < MAX_EXAMPLES) {
+      examples.add(example);
+    }
+  }
+
+  private record CandidateExample(
+      String ref,
+      String txId,
+      long outputIndex,
+      long createdSlot,
+      String version,
+      String datum,
+      boolean spent,
+      String spendingTxId,
+      Long spendSlot,
+      Long spendInputIndex,
+      boolean nativeAssets,
+      String redeemerAction) {
+
+    private static CandidateExample of(Match match, String version, RedeemerAction action) {
+      Match.Spend spend = match.spentAt();
+      return new CandidateExample(
+          match.ref().toString(),
+          match.ref().txIdHex(),
+          match.ref().index(),
+          match.createdAt().slot(),
+          version,
+          datumKind(match),
+          spend != null,
+          spend == null ? null : HEX.formatHex(spend.spendingTxId()),
+          spend == null ? null : spend.point().slot(),
+          spend == null ? null : spend.inputIndex(),
+          !match.assets().isEmpty(),
+          action == null ? null : redeemerActionName(action));
+    }
+
+    private String toJson() {
+      Json.Obj obj =
+          Json.obj()
+              .str("ref", ref)
+              .str("tx_id", txId)
+              .num("output_index", outputIndex)
+              .num("created_slot", createdSlot)
+              .str("version", version)
+              .str("datum", datum)
+              .bool("spent", spent)
+              .bool("native_assets", nativeAssets);
+      if (spendingTxId != null) {
+        obj.str("spending_tx_id", spendingTxId)
+            .num("spend_slot", spendSlot)
+            .num("spend_input_index", spendInputIndex);
+      }
+      if (redeemerAction != null) {
+        obj.str("redeemer_action", redeemerAction);
+      }
+      return obj.build();
+    }
+  }
+
+  private static String examplesJson(List<CandidateExample> examples) {
+    Json.Arr arr = Json.arr();
+    for (CandidateExample example : examples) {
+      arr.raw(example.toJson());
+    }
+    return arr.build();
+  }
+
+  private static String datumKind(Match match) {
+    return switch (match.datum().kind()) {
+      case NONE -> "none";
+      case HASH -> "hash";
+      case INLINE -> "inline";
+    };
+  }
+
+  private static String redeemerActionName(RedeemerAction action) {
+    return switch (action) {
+      case CANCEL -> "cancel";
+      case FULL_MATCH -> "full_match";
+      case UNKNOWN -> "unknown";
+      case MALFORMED -> "malformed";
+    };
+  }
+
   public record Summary(
       long credentialMatches,
       long wrongAddress,
@@ -180,7 +308,26 @@ public final class MuesliSwapOrderBookAudit {
       long cancelRedeemers,
       long fullMatchRedeemers,
       long unknownRedeemers,
-      long malformedRedeemers) {
+      long malformedRedeemers,
+      List<CandidateExample> orderExamples,
+      List<CandidateExample> spentOrderExamples,
+      List<CandidateExample> spentWithoutRedeemerExamples,
+      List<CandidateExample> cancelRedeemerExamples,
+      List<CandidateExample> fullMatchRedeemerExamples,
+      List<CandidateExample> unknownRedeemerExamples,
+      List<CandidateExample> malformedRedeemerExamples,
+      List<CandidateExample> wrongAddressExamples) {
+
+    public Summary {
+      orderExamples = List.copyOf(orderExamples);
+      spentOrderExamples = List.copyOf(spentOrderExamples);
+      spentWithoutRedeemerExamples = List.copyOf(spentWithoutRedeemerExamples);
+      cancelRedeemerExamples = List.copyOf(cancelRedeemerExamples);
+      fullMatchRedeemerExamples = List.copyOf(fullMatchRedeemerExamples);
+      unknownRedeemerExamples = List.copyOf(unknownRedeemerExamples);
+      malformedRedeemerExamples = List.copyOf(malformedRedeemerExamples);
+      wrongAddressExamples = List.copyOf(wrongAddressExamples);
+    }
 
     public String toJson() {
       return Json.obj()
@@ -190,9 +337,7 @@ public final class MuesliSwapOrderBookAudit {
           .num("credential_matches", credentialMatches)
           .num("wrong_address", wrongAddress)
           .num("order_candidates", orderCandidates)
-          .raw(
-              "versions",
-              Json.obj().num("v1", v1Orders).num("v1_1", v11Orders).build())
+          .raw("versions", Json.obj().num("v1", v1Orders).num("v1_1", v11Orders).build())
           .raw(
               "spend_status",
               Json.obj()
@@ -211,8 +356,24 @@ public final class MuesliSwapOrderBookAudit {
                   .build())
           .raw(
               "datum",
-              Json.obj().num("none", datumNone).num("hash", datumHash).num("inline", datumInline).build())
+              Json.obj()
+                  .num("none", datumNone)
+                  .num("hash", datumHash)
+                  .num("inline", datumInline)
+                  .build())
           .num("native_asset_orders", nativeAssetOrders)
+          .raw(
+              "examples",
+              Json.obj()
+                  .raw("orders", examplesJson(orderExamples))
+                  .raw("spent_orders", examplesJson(spentOrderExamples))
+                  .raw("spent_without_redeemer", examplesJson(spentWithoutRedeemerExamples))
+                  .raw("cancel_redeemers", examplesJson(cancelRedeemerExamples))
+                  .raw("full_match_redeemers", examplesJson(fullMatchRedeemerExamples))
+                  .raw("unknown_redeemers", examplesJson(unknownRedeemerExamples))
+                  .raw("malformed_redeemers", examplesJson(malformedRedeemerExamples))
+                  .raw("wrong_addresses", examplesJson(wrongAddressExamples))
+                  .build())
           .build();
     }
   }

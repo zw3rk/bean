@@ -24,7 +24,7 @@ import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
-import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -32,6 +32,7 @@ import java.util.List;
 public final class GeniusYieldOrderBookAudit {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final int MAX_EXAMPLES = 5;
   static final String CONFIG_V1_CRED_HEX =
       "443796e89785a60a2df3a6673f95345fd1c034b1facfe367af1615fe";
   static final String CONFIG_V1_1_CRED_HEX =
@@ -54,11 +55,14 @@ public final class GeniusYieldOrderBookAudit {
       "682fd5d4b0d834a3aa219880fa193869b946ffb80dba5532abca0910c55ad5cd";
 
   private static final List<String> PAYMENT_CREDENTIALS =
-      List.of(CONFIG_V1_CRED_HEX, CONFIG_V1_1_CRED_HEX, REFERENCE_CRED_HEX, V2_ORDER_SPEND_CRED_HEX);
+      List.of(
+          CONFIG_V1_CRED_HEX, CONFIG_V1_1_CRED_HEX, REFERENCE_CRED_HEX, V2_ORDER_SPEND_CRED_HEX);
 
   private GeniusYieldOrderBookAudit() {}
 
-  /** Scan the index for source-pinned GeniusYield config/reference and V2 order-spend credentials. */
+  /**
+   * Scan the index for source-pinned GeniusYield config/reference and V2 order-spend credentials.
+   */
   public static Summary scan(QueryIndex index) {
     Accumulator acc = new Accumulator();
     if (index instanceof OffHeapIndex offHeap) {
@@ -113,6 +117,20 @@ public final class GeniusYieldOrderBookAudit {
     private long fillRedeemers;
     private long unknownRedeemers;
     private long malformedRedeemers;
+    private final List<CandidateExample> configExamples = new ArrayList<>();
+    private final List<CandidateExample> decodedConfigExamples = new ArrayList<>();
+    private final List<CandidateExample> missingInlineConfigExamples = new ArrayList<>();
+    private final List<CandidateExample> malformedConfigExamples = new ArrayList<>();
+    private final List<CandidateExample> wrongRefNftConfigExamples = new ArrayList<>();
+    private final List<CandidateExample> referenceExamples = new ArrayList<>();
+    private final List<CandidateExample> orderExamples = new ArrayList<>();
+    private final List<CandidateExample> spentOrderExamples = new ArrayList<>();
+    private final List<CandidateExample> spentWithoutRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> cancelRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> fillRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> unknownRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> malformedRedeemerExamples = new ArrayList<>();
+    private final List<CandidateExample> wrongAddressExamples = new ArrayList<>();
 
     private void accept(Match match) {
       credentialMatches++;
@@ -121,12 +139,16 @@ public final class GeniusYieldOrderBookAudit {
         case CONFIG_V1_1 -> acceptConfig(match, "v1.1", refNft(REF_NFT_V1_1_NAME));
         case REFERENCE -> acceptReference(match);
         case V2_ORDER_SPEND -> acceptOrder(match);
-        case UNKNOWN -> wrongAddress++;
+        case UNKNOWN -> {
+          wrongAddress++;
+          capture(wrongAddressExamples, CandidateExample.of(match, "unknown", null, null, null));
+        }
       }
     }
 
     private void acceptConfig(Match match, String version, AssetId expectedRefNft) {
       configCandidates++;
+      capture(configExamples, CandidateExample.of(match, "config", version, "candidate", null));
       if ("v1".equals(version)) {
         configV1++;
       } else {
@@ -134,20 +156,32 @@ public final class GeniusYieldOrderBookAudit {
       }
       if (match.datum().kind() != Match.DatumRef.Kind.INLINE) {
         configMissingInlineDatum++;
+        capture(
+            missingInlineConfigExamples,
+            CandidateExample.of(match, "config", version, "missing_inline_datum", null));
         return;
       }
       byte[] inline = match.datum().inline();
       if (configDecoder.decode(inline).isEmpty()) {
         configMalformedDatum++;
+        capture(
+            malformedConfigExamples,
+            CandidateExample.of(match, "config", version, "malformed_datum", null));
       } else if (configDecoder.decode(inline, match.assets(), expectedRefNft).isPresent()) {
         configDecoded++;
+        capture(
+            decodedConfigExamples, CandidateExample.of(match, "config", version, "decoded", null));
       } else {
         configWrongRefNft++;
+        capture(
+            wrongRefNftConfigExamples,
+            CandidateExample.of(match, "config", version, "wrong_ref_nft", null));
       }
     }
 
     private void acceptReference(Match match) {
       referenceCandidates++;
+      capture(referenceExamples, CandidateExample.of(match, "reference", null, null, null));
       if (match.isUnspent()) {
         referenceUnspent++;
       } else {
@@ -158,21 +192,47 @@ public final class GeniusYieldOrderBookAudit {
     private void acceptOrder(Match match) {
       orderCandidates++;
       v2OrderSpendCandidates++;
+      capture(orderExamples, CandidateExample.of(match, "v2_order_spend", "v2", null, null));
       if (match.isUnspent()) {
         unspentOrders++;
       } else {
         spentOrders++;
+        capture(spentOrderExamples, CandidateExample.of(match, "v2_order_spend", "v2", null, null));
         byte[] redeemer = match.spentAt().redeemer();
         if (redeemer != null) {
           spentWithRedeemer++;
-          switch (redeemerAction(redeemer)) {
-            case CANCEL -> cancelRedeemers++;
-            case FILL -> fillRedeemers++;
-            case UNKNOWN -> unknownRedeemers++;
-            case MALFORMED -> malformedRedeemers++;
+          RedeemerAction action = redeemerAction(redeemer);
+          switch (action) {
+            case CANCEL -> {
+              cancelRedeemers++;
+              capture(
+                  cancelRedeemerExamples,
+                  CandidateExample.of(match, "v2_order_spend", "v2", null, action));
+            }
+            case FILL -> {
+              fillRedeemers++;
+              capture(
+                  fillRedeemerExamples,
+                  CandidateExample.of(match, "v2_order_spend", "v2", null, action));
+            }
+            case UNKNOWN -> {
+              unknownRedeemers++;
+              capture(
+                  unknownRedeemerExamples,
+                  CandidateExample.of(match, "v2_order_spend", "v2", null, action));
+            }
+            case MALFORMED -> {
+              malformedRedeemers++;
+              capture(
+                  malformedRedeemerExamples,
+                  CandidateExample.of(match, "v2_order_spend", "v2", null, action));
+            }
           }
         } else {
           spentWithoutRedeemer++;
+          capture(
+              spentWithoutRedeemerExamples,
+              CandidateExample.of(match, "v2_order_spend", "v2", null, null));
         }
       }
       switch (match.datum().kind()) {
@@ -212,7 +272,21 @@ public final class GeniusYieldOrderBookAudit {
           cancelRedeemers,
           fillRedeemers,
           unknownRedeemers,
-          malformedRedeemers);
+          malformedRedeemers,
+          configExamples,
+          decodedConfigExamples,
+          missingInlineConfigExamples,
+          malformedConfigExamples,
+          wrongRefNftConfigExamples,
+          referenceExamples,
+          orderExamples,
+          spentOrderExamples,
+          spentWithoutRedeemerExamples,
+          cancelRedeemerExamples,
+          fillRedeemerExamples,
+          unknownRedeemerExamples,
+          malformedRedeemerExamples,
+          wrongAddressExamples);
     }
   }
 
@@ -267,6 +341,98 @@ public final class GeniusYieldOrderBookAudit {
     return new AssetId(HEX.parseHex(REF_NFT_POLICY), HEX.parseHex(assetNameHex));
   }
 
+  private static void capture(List<CandidateExample> examples, CandidateExample example) {
+    if (examples.size() < MAX_EXAMPLES) {
+      examples.add(example);
+    }
+  }
+
+  private record CandidateExample(
+      String ref,
+      String txId,
+      long outputIndex,
+      long createdSlot,
+      String surface,
+      String version,
+      String outcome,
+      String datum,
+      boolean spent,
+      String spendingTxId,
+      Long spendSlot,
+      Long spendInputIndex,
+      boolean nativeAssets,
+      String redeemerAction) {
+
+    private static CandidateExample of(
+        Match match, String surface, String version, String outcome, RedeemerAction action) {
+      Match.Spend spend = match.spentAt();
+      return new CandidateExample(
+          match.ref().toString(),
+          match.ref().txIdHex(),
+          match.ref().index(),
+          match.createdAt().slot(),
+          surface,
+          version,
+          outcome,
+          datumKind(match),
+          spend != null,
+          spend == null ? null : HEX.formatHex(spend.spendingTxId()),
+          spend == null ? null : spend.point().slot(),
+          spend == null ? null : spend.inputIndex(),
+          !match.assets().isEmpty(),
+          action == null ? null : redeemerActionName(action));
+    }
+
+    private String toJson() {
+      Json.Obj obj =
+          Json.obj()
+              .str("ref", ref)
+              .str("tx_id", txId)
+              .num("output_index", outputIndex)
+              .num("created_slot", createdSlot)
+              .str("surface", surface)
+              .str("version", version)
+              .str("outcome", outcome)
+              .str("datum", datum)
+              .bool("spent", spent)
+              .bool("native_assets", nativeAssets);
+      if (spendingTxId != null) {
+        obj.str("spending_tx_id", spendingTxId)
+            .num("spend_slot", spendSlot)
+            .num("spend_input_index", spendInputIndex);
+      }
+      if (redeemerAction != null) {
+        obj.str("redeemer_action", redeemerAction);
+      }
+      return obj.build();
+    }
+  }
+
+  private static String examplesJson(List<CandidateExample> examples) {
+    Json.Arr arr = Json.arr();
+    for (CandidateExample example : examples) {
+      arr.raw(example.toJson());
+    }
+    return arr.build();
+  }
+
+  private static String datumKind(Match match) {
+    return switch (match.datum().kind()) {
+      case NONE -> "none";
+      case HASH -> "hash";
+      case INLINE -> "inline";
+    };
+  }
+
+  private static String redeemerActionName(RedeemerAction action) {
+    return switch (action) {
+      case CANCEL -> "cancel";
+      case FILL -> "fill";
+      case UNKNOWN -> "unknown";
+      case MALFORMED -> "malformed";
+    };
+  }
+
   public record Summary(
       long credentialMatches,
       long wrongAddress,
@@ -293,7 +459,38 @@ public final class GeniusYieldOrderBookAudit {
       long cancelRedeemers,
       long fillRedeemers,
       long unknownRedeemers,
-      long malformedRedeemers) {
+      long malformedRedeemers,
+      List<CandidateExample> configExamples,
+      List<CandidateExample> decodedConfigExamples,
+      List<CandidateExample> missingInlineConfigExamples,
+      List<CandidateExample> malformedConfigExamples,
+      List<CandidateExample> wrongRefNftConfigExamples,
+      List<CandidateExample> referenceExamples,
+      List<CandidateExample> orderExamples,
+      List<CandidateExample> spentOrderExamples,
+      List<CandidateExample> spentWithoutRedeemerExamples,
+      List<CandidateExample> cancelRedeemerExamples,
+      List<CandidateExample> fillRedeemerExamples,
+      List<CandidateExample> unknownRedeemerExamples,
+      List<CandidateExample> malformedRedeemerExamples,
+      List<CandidateExample> wrongAddressExamples) {
+
+    public Summary {
+      configExamples = List.copyOf(configExamples);
+      decodedConfigExamples = List.copyOf(decodedConfigExamples);
+      missingInlineConfigExamples = List.copyOf(missingInlineConfigExamples);
+      malformedConfigExamples = List.copyOf(malformedConfigExamples);
+      wrongRefNftConfigExamples = List.copyOf(wrongRefNftConfigExamples);
+      referenceExamples = List.copyOf(referenceExamples);
+      orderExamples = List.copyOf(orderExamples);
+      spentOrderExamples = List.copyOf(spentOrderExamples);
+      spentWithoutRedeemerExamples = List.copyOf(spentWithoutRedeemerExamples);
+      cancelRedeemerExamples = List.copyOf(cancelRedeemerExamples);
+      fillRedeemerExamples = List.copyOf(fillRedeemerExamples);
+      unknownRedeemerExamples = List.copyOf(unknownRedeemerExamples);
+      malformedRedeemerExamples = List.copyOf(malformedRedeemerExamples);
+      wrongAddressExamples = List.copyOf(wrongAddressExamples);
+    }
 
     public String toJson() {
       return Json.obj()
@@ -337,7 +534,11 @@ public final class GeniusYieldOrderBookAudit {
                   .build())
           .raw(
               "order_datum",
-              Json.obj().num("none", datumNone).num("hash", datumHash).num("inline", datumInline).build())
+              Json.obj()
+                  .num("none", datumNone)
+                  .num("hash", datumHash)
+                  .num("inline", datumInline)
+                  .build())
           .raw(
               "order_redeemers",
               Json.obj()
@@ -347,6 +548,24 @@ public final class GeniusYieldOrderBookAudit {
                   .num("fill", fillRedeemers)
                   .num("unknown", unknownRedeemers)
                   .num("malformed", malformedRedeemers)
+                  .build())
+          .raw(
+              "examples",
+              Json.obj()
+                  .raw("configs", examplesJson(configExamples))
+                  .raw("decoded_configs", examplesJson(decodedConfigExamples))
+                  .raw("missing_inline_configs", examplesJson(missingInlineConfigExamples))
+                  .raw("malformed_configs", examplesJson(malformedConfigExamples))
+                  .raw("wrong_ref_nft_configs", examplesJson(wrongRefNftConfigExamples))
+                  .raw("references", examplesJson(referenceExamples))
+                  .raw("orders", examplesJson(orderExamples))
+                  .raw("spent_orders", examplesJson(spentOrderExamples))
+                  .raw("spent_without_redeemer", examplesJson(spentWithoutRedeemerExamples))
+                  .raw("cancel_redeemers", examplesJson(cancelRedeemerExamples))
+                  .raw("fill_redeemers", examplesJson(fillRedeemerExamples))
+                  .raw("unknown_redeemers", examplesJson(unknownRedeemerExamples))
+                  .raw("malformed_redeemers", examplesJson(malformedRedeemerExamples))
+                  .raw("wrong_addresses", examplesJson(wrongAddressExamples))
                   .build())
           .build();
     }
