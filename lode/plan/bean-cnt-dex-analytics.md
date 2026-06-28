@@ -534,10 +534,10 @@ applicable.
   separate cancel-redeemer pass, archive both outputs, update the Muesli research/report files, and
   keep public order-book coverage open until real fill/cancel decoders, export/load, public routes,
   and UI evidence are complete.
-- [ ] GeniusYield order-book execution evidence still needs scan tooling or another authoritative
-  mainnet source. No local `GeniusYield` order-book audit task exists yet; advancing this requires
-  live order UTxOs, redeemers, fills/cancels, payout/config context, new audit tooling or an indexed
-  chain source, then decoder/export/load/public-route evidence.
+- [ ] GeniusYield order-book execution evidence still needs a real indexed mainnet scan or another
+  authoritative mainnet source. Local audit tooling now exists, but advancing public coverage still
+  requires live order UTxOs, redeemers, fills/cancels, payout/config context, decoder/export/load
+  work, and public-route/UI evidence.
 - [x] Add a repeatable local MuesliSwap order-book audit command:
   `muesliOrderBookAudit` scans the source-pinned V1/V1.1 order credentials in an existing off-heap
   index, counts version, spent/unspent status, datum shape, native-asset-bearing orders, and redeemer
@@ -564,6 +564,17 @@ applicable.
   pinned config datums into signer, fee, ratio, minimum-deposit, and ref-NFT-checkable fields; add
   malformed datum/value negatives; prove no `GENIUSYIELD` mainnet registry or order-book decoder is
   enabled by config parsing alone.
+- [x] Add a local GeniusYield order-book audit command without public coverage:
+  `geniusYieldOrderBookAudit` scans source-pinned V1/V1.1 config credentials, source-listed
+  reference credentials, and the source-pinned V2 order-spend credential in an off-heap index; counts
+  decoded configs, config ref-NFT mismatches, reference UTxOs, order candidates, spent/unspent
+  status, datum kind, native-asset orders, and cancel/fill/unknown/malformed redeemers; writes a JSON
+  artifact; and fails closed on `--require-config`, `--require-order-candidate`,
+  `--require-spent-order`, `--require-fill-redeemer`, and `--require-cancel-redeemer`. This does not
+  register `GENIUSYIELD` or prove live fills. Verification: `nix develop --accept-flake-config -c
+  gradle :bean-index:test --tests com.zw3rk.bean.index.dex.GeniusYieldOrderBookAuditTest
+  --tests com.zw3rk.bean.index.dex.GeniusYieldConfigDecoderTest --tests
+  com.zw3rk.bean.index.dex.GeniusYieldFixtureSeedTest --rerun-tasks`.
 - [x] MuesliSwap order-book local recognizer is implemented without public coverage:
   `MuesliSwapOrderBook` recognizes the source-pinned V1/V1.1 order credentials in local registries,
   local pending-order tests keep the pinned open-order seeds visible but undecoded, wrong credentials

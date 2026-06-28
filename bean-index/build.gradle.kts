@@ -115,6 +115,17 @@ tasks.register<JavaExec>("muesliOrderBookAudit") {
     }
 }
 
+tasks.register<JavaExec>("geniusYieldOrderBookAudit") {
+    group = "application"
+    description = "Audit GeniusYield config/reference/order UTxOs for execution candidates in an off-heap index."
+    mainClass.set("com.zw3rk.bean.index.dex.GeniusYieldOrderBookAuditMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("geniusYieldOrderBookAuditArgs")) {
+        args((project.property("geniusYieldOrderBookAuditArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("indexSoak") {
     group = "verification"
     description = "Oracle cross-check: backfill --immutabledb + diff vs a node's --oracle-utxo dump."
