@@ -617,6 +617,9 @@ schemas.
   CNT/CIP-26 detail-drift, local DEX raw-label fixture, required-DEX raw-label wrapper propagation,
   and WingRiders synthetic treasury/reward no-trade slices are now checked locally while real
   mainnet/browser proof and production coverage gates remain open.
+- [x] WingRiders local export non-swap hardening is mirrored in the analytics plan: real add/withdraw
+  liquidity fixtures now prove pool-state export without false `dex_swap` or `dex_orderbook_fill`
+  files, while public WingRiders coverage remains gated on production evidence.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence

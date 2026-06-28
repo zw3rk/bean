@@ -808,6 +808,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `bash scripts/test/dex-pool-differential-test.sh` and
   `nix develop --accept-flake-config -c shellcheck scripts/dex-pool-differential.sh
   scripts/test/dex-pool-differential-test.sh`.
+- [x] Harden WingRiders local export non-swap coverage without claiming public coverage:
+  `CntDexExportMainTest` now drives the real add-liquidity and withdraw-liquidity fixtures through the
+  `--dex=WINGRIDERS_V2` export helper, proves pool-state rows are written, and proves same-sign
+  liquidity movements do not create `dex_swap.jsonl` or `dex_orderbook_fill.jsonl`.
 - [ ] MuesliSwap AMM public coverage is still open. The local pool/batch-order/reserve-delta/export/API
   slices exist, but the real `OneSideDeposit` vector, external oracle/app comparison, production
   backfill/load, `/v1/dex/coverage`, and dashboard evidence are still missing.

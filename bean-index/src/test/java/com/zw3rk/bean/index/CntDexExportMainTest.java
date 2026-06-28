@@ -429,6 +429,48 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void dexExportHelperKeepsWingRidersLiquidityMovementsOutOfSwapRows(@TempDir Path dir)
+      throws Exception {
+    WingRidersV2FixtureSupport.Case addLiquidity =
+        WingRidersV2FixtureSupport.adaWrtAddLiquidity();
+    WingRidersV2FixtureSupport.Case withdrawLiquidity =
+        WingRidersV2FixtureSupport.adaWrtWithdrawLiquidity();
+    Path outDir = dir.resolve("wingriders-non-swap-out");
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(
+                  addLiquidity.beforeBlock(),
+                  addLiquidity.afterBlock(),
+                  withdrawLiquidity.beforeBlock(),
+                  withdrawLiquidity.afterBlock()),
+              new InMemoryIndex(),
+              DexTransactionContextTradeDecoders.none(),
+              sink,
+              Optional.of(Dex.WINGRIDERS_V2));
+    }
+
+    assertEquals(4, applied);
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"WINGRIDERS_V2\""), pool);
+    assertTrue(
+        pool.contains("\"pool_id\":\"" + HEX.formatHex(addLiquidity.after().lpToken().assetName()) + "\""),
+        pool);
+    assertTrue(
+        pool.contains("\"pool_id\":\"" + HEX.formatHex(withdrawLiquidity.after().lpToken().assetName()) + "\""),
+        pool);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_swap.jsonl")),
+        "WingRiders add/withdraw liquidity movements must not export swap rows");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "WingRiders AMM liquidity movement export must not write order-book fills");
+  }
+
+  @Test
   void dexExportHelperWritesSpectrumLegacyCfmmRowsWithExplicitLocalRegistry(@TempDir Path dir)
       throws Exception {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture c =
