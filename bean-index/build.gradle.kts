@@ -104,6 +104,17 @@ tasks.register<JavaExec>("muesliAmmOneSideDepositAudit") {
     }
 }
 
+tasks.register<JavaExec>("muesliOrderBookAudit") {
+    group = "application"
+    description = "Audit MuesliSwap order-book order UTxOs for spent fill/cancel candidates in an off-heap index."
+    mainClass.set("com.zw3rk.bean.index.dex.MuesliSwapOrderBookAuditMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("muesliOrderBookAuditArgs")) {
+        args((project.property("muesliOrderBookAuditArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("indexSoak") {
     group = "verification"
     description = "Oracle cross-check: backfill --immutabledb + diff vs a node's --oracle-utxo dump."

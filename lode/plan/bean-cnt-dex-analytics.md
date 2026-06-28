@@ -439,6 +439,12 @@ applicable.
 - [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
   payout/fill fixtures, protocol decoders, `dex_orderbook_fill` export rows, ClickHouse load, Worker
   deploy, public routes, and UI evidence are still required before they count as public coverage.
+- [x] Add a repeatable local MuesliSwap order-book audit command:
+  `muesliOrderBookAudit` scans the source-pinned V1/V1.1 order credentials in an existing off-heap
+  index, counts version, spent/unspent status, datum shape, native-asset-bearing orders, and redeemer
+  presence, writes JSON evidence, and can fail closed when no spent order candidate is present. This
+  is fixture-discovery tooling only; public order-book coverage remains gated on real fill/cancel
+  fixtures and production evidence.
 - [x] GeniusYield V1/V1.1 config datum fixture seed is complete without public coverage:
   `GeniusYieldFixtureSeedTest` persists the live config datum bytes recorded by the source-pinned
   audit, verifies datum hashes, ref NFTs, exact signer/fee fields, block metadata, and top-level
@@ -1218,9 +1224,10 @@ applicable.
   code: map consumed order datums, redeemers, payout outputs, maker/taker/creator semantics, fills,
   cancels, and partial matches explicitly instead of forcing rows through reserve-delta `dex_swap`.
 - [ ] Capture MuesliSwap order-book golden vectors after the schema decision: V1 and V1.1 open order
-  UTxO seeds now have durable coverage; matched two-order transactions, cancellations, pending-order
-  candidates, datum bytes for hash-only orders, redeemers, payouts, malformed/wrong-address negatives,
-  and an external oracle/app/API comparison row remain missing.
+  UTxO seeds now have durable coverage, and a repeatable order-credential audit command exists for
+  full-index discovery; matched two-order transactions, cancellations, pending-order candidates, datum
+  bytes for hash-only orders, redeemers, payouts, malformed/wrong-address negatives, and an external
+  oracle/app/API comparison row remain missing.
 - [ ] Register/backfill MuesliSwap public coverage only after the AMM and/or order-book path has real
   golden vectors, implementation tests, export/backfill artifacts, staged ClickHouse load, updated
   Worker/static coverage copy, `/v1/dex/coverage`, and public route/UI evidence.
@@ -1304,6 +1311,12 @@ applicable.
 
 ## Active verification log
 
+- [x] 2026-06-28 MuesliSwap order-book audit slice:
+  `MuesliSwapOrderBookAudit` scans the source-pinned V1/V1.1 order credentials in existing indexes,
+  counts order version, spend status, datum availability, native-asset value shape, and redeemer
+  presence, writes JSON evidence through `muesliOrderBookAudit`, and keeps public coverage gated until
+  real fill/cancel fixtures are found. Verification: focused `MuesliSwapOrderBookAuditTest`,
+  `make docs-check`, `make verify-rules`, and full `:bean-index:test`.
 - [x] 2026-06-28 GeniusYield config decoder slice:
   `GeniusYieldConfigDecoder` parses the pinned V1/V1.1 config datum fields, validates exact config
   ref-NFT presence when requested, rejects malformed signer/NFT/fee/ratio/deposit shapes, and keeps
