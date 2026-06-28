@@ -898,6 +898,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `bash scripts/test/dex-pool-differential-test.sh` and
   `nix develop --accept-flake-config -c shellcheck scripts/dex-pool-differential.sh
   scripts/test/dex-pool-differential-test.sh`.
+- [x] Harden the provider-neutral pool differential harness against empty/malformed payloads:
+  `scripts/dex-pool-differential.sh` now requires both bean and oracle payloads to be non-empty
+  arrays of pool rows with `dex`, `pool_id`, assets, reserves, and fee fields before diffing.
+  Regression coverage rejects empty arrays, object payloads, empty rows, every missing required
+  field, and bean fetch failure, while preserving the WingRiders-shaped positive/mismatch cases.
 - [x] Harden WingRiders local export non-swap coverage without claiming public coverage:
   `CntDexExportMainTest` now drives the real add-liquidity and withdraw-liquidity fixtures through the
   `--dex=WINGRIDERS_V2` export helper, proves pool-state rows are written, and proves same-sign

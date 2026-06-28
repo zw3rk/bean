@@ -97,8 +97,47 @@ JSON
 
 "$ROOT/scripts/dex-pool-differential.sh" "file://$TMP/bean-match.json" "$TMP/oracle.json" >/dev/null
 
+expect_fail() {
+  local bean_json="$1"
+  local oracle_json="$2"
+  local message="$3"
+
+  if "$ROOT/scripts/dex-pool-differential.sh" "file://$bean_json" "$oracle_json" >/dev/null 2>&1; then
+    echo "$message" >&2
+    exit 1
+  fi
+}
+
 if "$ROOT/scripts/dex-pool-differential.sh" "file://$TMP/bean-mismatch.json" "$TMP/oracle.json" >/dev/null 2>&1; then
   echo "expected mismatch to fail" >&2
+  exit 1
+fi
+
+cat > "$TMP/empty.json" <<'JSON'
+[]
+JSON
+expect_fail "$TMP/empty.json" "$TMP/empty.json" "expected empty pool arrays to fail"
+
+cat > "$TMP/object-payload.json" <<'JSON'
+{"pools":[]}
+JSON
+expect_fail "$TMP/object-payload.json" "$TMP/object-payload.json" "expected object pool payload to fail"
+
+cat > "$TMP/empty-object-row.json" <<'JSON'
+[{}]
+JSON
+expect_fail "$TMP/empty-object-row.json" "$TMP/empty-object-row.json" "expected empty pool object row to fail"
+
+for field in dex pool_id asset_a reserve_a asset_b reserve_b fee_numerator fee_denominator; do
+  jq --arg field "$field" 'map(del(.[$field]))' "$TMP/oracle.json" > "$TMP/missing-$field.json"
+  expect_fail \
+    "$TMP/missing-$field.json" \
+    "$TMP/missing-$field.json" \
+    "expected missing required pool field $field to fail"
+done
+
+if "$ROOT/scripts/dex-pool-differential.sh" "file://$TMP/no-such-bean.json" "$TMP/oracle.json" >/dev/null 2>&1; then
+  echo "expected bean fetch failure to fail" >&2
   exit 1
 fi
 

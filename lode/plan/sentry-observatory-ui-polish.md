@@ -654,6 +654,9 @@ schemas.
 - [x] Local `cnt-dex-verify.sh` operator-gate hardening is mirrored in the analytics plan:
   fake-ClickHouse regressions now cover invalid environment, trimmed CIP-26 metadata, duplicate
   swap/fill groups, and row-count mismatch, while future public reload/deploy evidence remains open.
+- [x] Local DEX pool differential fail-closed hardening is mirrored in the analytics plan:
+  provider-neutral pool comparisons now reject empty arrays, object payloads, missing required pool
+  fields, and bean fetch failures before diffing, while external oracle/public coverage remains open.
 - [x] Splash current CFMM local hardening is mirrored in the analytics plan: same-asset `cfmm:v5` and
   `cfmm:v6` datum mutations now fail closed locally, while public Splash/Spectrum coverage and
   UI/status acceptance remain gated on production evidence.
