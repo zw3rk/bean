@@ -54,6 +54,11 @@ final class GeniusYieldOrderBookFillDecoderTest {
   private static final AssetId NIGHT = Fixtures.asset(0xA1, "NIGHT");
   private static final AssetId USDA = Fixtures.asset(0xB2, "USDA");
   private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
+  private static final byte[] ORDER_NFT_NAME = HEX.parseHex("4f52444552303031");
+  private static final byte[] ORDER_NFT_NAME_TWO = HEX.parseHex("4f52444552303032");
+  private static final byte[] WRONG_ORDER_NFT_NAME = HEX.parseHex("4f52444552303033");
+  private static final byte[] ORDER_NFT_POLICY =
+      HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_MINT_HASH);
   private static final BigInteger ADA_AMOUNT = new BigInteger("6131300006");
   private static final BigInteger NIGHT_AMOUNT = new BigInteger("7219555968259");
   private static final BigInteger USDA_AMOUNT = new BigInteger("224013540182");
@@ -145,7 +150,14 @@ final class GeniusYieldOrderBookFillDecoderTest {
     OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
     OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
     byte[] secondDatum =
-        orderDatum(CREATOR_TWO, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
+        orderDatum(
+            CREATOR_TWO,
+            ORDER_NFT_NAME_TWO,
+            Optional.empty(),
+            ADA_AMOUNT,
+            Optional.of(USDA),
+            USDA_AMOUNT,
+            0);
     Transaction tx =
         tx(
             List.of(
@@ -184,6 +196,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             Redeemer.FILL,
             ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).longValueExact(),
             MultiAsset.EMPTY,
+            ORDER_NFT_NAME_TWO,
             secondDatum));
     addConfigAndReference(matches, configRef, referenceRef);
 
@@ -211,7 +224,14 @@ final class GeniusYieldOrderBookFillDecoderTest {
     OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
     OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
     byte[] secondDatum =
-        orderDatum(CREATOR_TWO, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
+        orderDatum(
+            CREATOR_TWO,
+            ORDER_NFT_NAME_TWO,
+            Optional.empty(),
+            ADA_AMOUNT,
+            Optional.of(USDA),
+            USDA_AMOUNT,
+            0);
     Transaction tx =
         tx(
             List.of(
@@ -274,6 +294,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             Redeemer.FILL,
             ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).longValueExact(),
             MultiAsset.EMPTY,
+            ORDER_NFT_NAME_TWO,
             secondDatum));
     addConfigAndReference(matches, configRef, referenceRef);
 
@@ -362,6 +383,39 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, true);
 
     assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void orderNftBoundaryFailsClosed() {
+    Scenario s = scenario();
+    AssetId correctOrderNft = new AssetId(ORDER_NFT_POLICY, ORDER_NFT_NAME);
+    AssetId wrongPolicyOrderNft = new AssetId(Fixtures.hash28(0xE8), ORDER_NFT_NAME);
+    AssetId wrongNameOrderNft = new AssetId(ORDER_NFT_POLICY, WRONG_ORDER_NFT_NAME);
+
+    assertNoFillWithOrderValue(s, new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)), "missing order NFT");
+    assertNoFillWithOrderValue(
+        s,
+        new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT, wrongPolicyOrderNft, BigInteger.ONE)),
+        "wrong order NFT policy");
+    assertNoFillWithOrderValue(
+        s,
+        new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT, wrongNameOrderNft, BigInteger.ONE)),
+        "wrong order NFT name");
+
+    Map<AssetId, BigInteger> duplicatePolicy = new LinkedHashMap<>();
+    duplicatePolicy.put(NIGHT, NIGHT_AMOUNT);
+    duplicatePolicy.put(correctOrderNft, BigInteger.ONE);
+    duplicatePolicy.put(wrongNameOrderNft, BigInteger.ONE);
+    assertNoFillWithOrderValue(
+        s, new MultiAsset(duplicatePolicy), "extra order-mint-policy asset");
+
+    for (BigInteger quantity : List.of(BigInteger.ZERO, BigInteger.valueOf(-1))) {
+      Map<AssetId, BigInteger> nonPositive = new LinkedHashMap<>();
+      nonPositive.put(NIGHT, NIGHT_AMOUNT);
+      nonPositive.put(correctOrderNft, quantity);
+      assertNoFillWithOrderValue(
+          s, new MultiAsset(nonPositive), "non-positive order NFT quantity: " + quantity);
+    }
   }
 
   @Test
@@ -531,6 +585,28 @@ final class GeniusYieldOrderBookFillDecoderTest {
             new MultiAsset(Map.of(EXTRA, BigInteger.ONE)));
 
     assertTrue(DECODER.decode(cluttered.slot(), cluttered.blockNo(), cluttered.tx(), cluttered.index()).isEmpty());
+  }
+
+  private static void assertNoFillWithOrderValue(Scenario s, MultiAsset orderValue, String reason) {
+    Map<OutputRef, Match> matches = new LinkedHashMap<>(s.index().matches());
+    matches.put(
+        s.orderRef(),
+        spentOrderRawValue(
+            s.orderRef(),
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            OrderDatumMode.INLINE,
+            0,
+            s.tx(),
+            Redeemer.FILL,
+            MIN_DEPOSIT,
+            orderValue,
+            ORDER_DATUM));
+
+    assertTrue(
+        DECODER
+            .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+            .isEmpty(),
+        reason);
   }
 
   private static Scenario scenario() {
@@ -754,6 +830,52 @@ final class GeniusYieldOrderBookFillDecoderTest {
       long coin,
       MultiAsset assets,
       byte[] inlineDatum) {
+    return spentOrder(
+        ref,
+        address,
+        datumMode,
+        priceAlternative,
+        spendingTx,
+        redeemer,
+        coin,
+        assets,
+        ORDER_NFT_NAME,
+        inlineDatum);
+  }
+
+  private static Match spentOrder(
+      OutputRef ref,
+      byte[] address,
+      OrderDatumMode datumMode,
+      long priceAlternative,
+      Transaction spendingTx,
+      Redeemer redeemer,
+      long coin,
+      MultiAsset assets,
+      byte[] orderNftName,
+      byte[] inlineDatum) {
+    return spentOrderRawValue(
+        ref,
+        address,
+        datumMode,
+        priceAlternative,
+        spendingTx,
+        redeemer,
+        coin,
+        withOrderNft(assets, orderNftName),
+        inlineDatum);
+  }
+
+  private static Match spentOrderRawValue(
+      OutputRef ref,
+      byte[] address,
+      OrderDatumMode datumMode,
+      long priceAlternative,
+      Transaction spendingTx,
+      Redeemer redeemer,
+      long coin,
+      MultiAsset assets,
+      byte[] inlineDatum) {
     Match.DatumRef datum =
         switch (datumMode) {
           case INLINE ->
@@ -801,15 +923,40 @@ final class GeniusYieldOrderBookFillDecoderTest {
       Optional<AssetId> requestAsset,
       BigInteger requestAmount,
       long priceAlternative) {
+    return orderDatum(
+        creator,
+        ORDER_NFT_NAME,
+        offerAsset,
+        offerAmount,
+        requestAsset,
+        requestAmount,
+        priceAlternative);
+  }
+
+  private static byte[] orderDatum(
+      byte[] creator,
+      byte[] orderNftName,
+      Optional<AssetId> offerAsset,
+      BigInteger offerAmount,
+      Optional<AssetId> requestAsset,
+      BigInteger requestAmount,
+      long priceAlternative) {
     CborWriter w = new CborWriter();
-    writeConstr(w, 0, 6);
+    writeConstr(w, 0, 7);
     w.writeBytes(creator);
+    w.writeBytes(orderNftName);
     writeAsset(w, offerAsset);
     w.writeInteger(offerAmount);
     writeAsset(w, requestAsset);
     w.writeInteger(requestAmount);
     writeConstr(w, priceAlternative, 0);
     return w.toByteArray();
+  }
+
+  private static MultiAsset withOrderNft(MultiAsset assets, byte[] orderNftName) {
+    Map<AssetId, BigInteger> quantities = new LinkedHashMap<>(assets.quantities());
+    quantities.put(new AssetId(ORDER_NFT_POLICY, orderNftName), BigInteger.ONE);
+    return new MultiAsset(quantities);
   }
 
   private static byte[] configDatum() {

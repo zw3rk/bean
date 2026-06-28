@@ -843,6 +843,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   not the raw transaction input position, and regression coverage interleaves wrong-credential
   order-looking inputs with valid synthetic fills to prove skipped inputs do not create sparse or
   unstable row keys.
+- [x] Harden local GeniusYield V2 order-NFT boundaries without claiming public coverage:
+  synthetic fixed-price fills now require the order datum's NFT name to be matched by exactly one
+  singleton asset under the source-pinned V2 order-mint policy. Missing, wrong-policy, wrong-name,
+  duplicate same-policy, zero, and negative order-NFT quantities fail closed while the decoder remains
+  opt-in and absent from `DexRegistry.mainnet()`.
 - [x] Harden synthetic MuesliSwap/GeniusYield order-book fill value accounting without claiming public
   coverage: both package-local decoders now reject non-positive native-asset clutter on consumed
   order values and creator payouts before writing `dex_orderbook_fill` rows. Focused regression tests

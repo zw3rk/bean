@@ -43,6 +43,8 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   private static final HexFormat HEX = HexFormat.of();
   private static final String ORDER_VERSION = "v2-fixed";
   private static final String REDEEMER_FILL = "FillOrder";
+  private static final byte[] ORDER_MINT_POLICY =
+      HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_MINT_HASH);
 
   private final GeniusYieldConfigDecoder configDecoder;
 
@@ -177,18 +179,21 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       PlutusData data = PlutusData.decode(inline);
       if (!(data instanceof PlutusData.Constr c)
           || c.alternative() != 0
-          || c.fields().size() != 6
+          || c.fields().size() != 7
           || !(c.fields().get(0) instanceof PlutusData.DataBytes creator)
           || creator.bytes().length == 0
-          || !(c.fields().get(2) instanceof PlutusData.DataInt offerAmount)
+          || !(c.fields().get(1) instanceof PlutusData.DataBytes orderNftName)
+          || orderNftName.bytes().length == 0
+          || orderNftName.bytes().length > 32
+          || !(c.fields().get(3) instanceof PlutusData.DataInt offerAmount)
           || offerAmount.value().signum() <= 0
-          || !(c.fields().get(4) instanceof PlutusData.DataInt requestAmount)
+          || !(c.fields().get(5) instanceof PlutusData.DataInt requestAmount)
           || requestAmount.value().signum() <= 0
-          || !(c.fields().get(5) instanceof PlutusData.Constr price)) {
+          || !(c.fields().get(6) instanceof PlutusData.Constr price)) {
         return Optional.empty();
       }
-      Optional<AssetRef> offerAsset = assetRef(c.fields().get(1));
-      Optional<AssetRef> requestAsset = assetRef(c.fields().get(3));
+      Optional<AssetRef> offerAsset = assetRef(c.fields().get(2));
+      Optional<AssetRef> requestAsset = assetRef(c.fields().get(4));
       Optional<PriceKind> priceKind = priceKind(price);
       if (offerAsset.isEmpty() || requestAsset.isEmpty() || priceKind.isEmpty()) {
         return Optional.empty();
@@ -196,6 +201,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       return Optional.of(
           new OrderDatum(
               creator.bytes(),
+              orderNftName.bytes(),
               new AssetAmount(offerAsset.get().asset(), offerAmount.value()),
               new AssetAmount(requestAsset.get().asset(), requestAmount.value()),
               priceKind.get()));
@@ -249,17 +255,30 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
 
   private static boolean offerMatches(
       Match match, OrderDatum datum, GeniusYieldConfigDecoder.Config config) {
-    if (!allAssetQuantitiesPositive(match)) {
+    if (!allAssetQuantitiesPositive(match) || !orderNftMatches(match, datum)) {
       return false;
     }
+    List<AssetAmount> tradeAssets = positiveTradeAssets(match, datum);
     if (datum.offer().asset().isEmpty()) {
-      return positiveAssets(match).isEmpty()
+      return tradeAssets.isEmpty()
           && BigInteger.valueOf(match.coin()).equals(datum.offer().amount().add(config.minDeposit()));
     }
     return BigInteger.valueOf(match.coin()).equals(config.minDeposit())
-        && positiveAssets(match).size() == 1
-        && sameAsset(positiveAssets(match).getFirst().asset(), datum.offer().asset())
-        && positiveAssets(match).getFirst().amount().equals(datum.offer().amount());
+        && tradeAssets.size() == 1
+        && sameAsset(tradeAssets.getFirst().asset(), datum.offer().asset())
+        && tradeAssets.getFirst().amount().equals(datum.offer().amount());
+  }
+
+  private static boolean orderNftMatches(Match match, OrderDatum datum) {
+    List<AssetAmount> orderNfts =
+        match.assets().quantities().entrySet().stream()
+            .filter(e -> Arrays.equals(e.getKey().policyId(), ORDER_MINT_POLICY))
+            .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
+            .toList();
+    return orderNfts.size() == 1
+        && orderNfts.getFirst().amount().equals(BigInteger.ONE)
+        && orderNfts.getFirst().asset().isPresent()
+        && Arrays.equals(orderNfts.getFirst().asset().get().assetName(), datum.orderNftName());
   }
 
   private static Optional<Integer> exactPayoutIndex(
@@ -295,6 +314,17 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   private static List<AssetAmount> positiveAssets(Match match) {
     return match.assets().quantities().entrySet().stream()
         .filter(e -> e.getValue().signum() > 0)
+        .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
+        .toList();
+  }
+
+  private static List<AssetAmount> positiveTradeAssets(Match match, OrderDatum datum) {
+    return match.assets().quantities().entrySet().stream()
+        .filter(e -> e.getValue().signum() > 0)
+        .filter(
+            e ->
+                !Arrays.equals(e.getKey().policyId(), ORDER_MINT_POLICY)
+                    || !Arrays.equals(e.getKey().assetName(), datum.orderNftName()))
         .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
         .toList();
   }
@@ -357,14 +387,24 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   }
 
   private record OrderDatum(
-      byte[] creator, AssetAmount offer, AssetAmount request, PriceKind priceKind) {
+      byte[] creator,
+      byte[] orderNftName,
+      AssetAmount offer,
+      AssetAmount request,
+      PriceKind priceKind) {
     private OrderDatum {
       creator = creator.clone();
+      orderNftName = orderNftName.clone();
     }
 
     @Override
     public byte[] creator() {
       return creator.clone();
+    }
+
+    @Override
+    public byte[] orderNftName() {
+      return orderNftName.clone();
     }
   }
 }
