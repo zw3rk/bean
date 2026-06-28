@@ -92,9 +92,10 @@ Live identifier audit (2026-06-28, Koios mainnet `address_info`; details in
 | AMM pool without stake key | `muesliswap-cardano-pool-contracts` `dex/plutus/pool_without_stake_key.addr` | no row returned by the same Koios `address_info` batch, so no current live UTxO was confirmed in this pass |
 
 This proves that the official order-book V1/V1.1 addresses and the official AMM pool/batch-order
-addresses are deployed on mainnet and currently hold UTxOs. The follow-up fixture seed increment below
-adds datum bytes for the AMM pool and batch-order samples. It does not yet provide order-book datum
-bytes, redeemers, old/new pool pairs, matched-order transactions, or an external oracle comparison row.
+addresses are deployed on mainnet and currently hold UTxOs. The follow-up fixture increments below
+add AMM pool/batch-order datum bytes, old/new AMM pool pairs, and real `Withdraw`/`Deposit`
+non-swap spends. They do not yet provide matched/cancel order-book transactions, order-book
+redeemers, a real AMM `OneSideDeposit`, or an external oracle comparison row.
 
 Fixture seed increment (2026-06-28, Koios mainnet `utxo_info`, `address_info`, and `datum_info`):
 
@@ -199,7 +200,8 @@ identifiers and live fixtures are captured. `MuesliSwapAmm` now decodes the firs
 locally into a `PoolState`, using the pool NFT as pool id, the source-pinned pool payment credential,
 factory token, datum asset order, reserve values, and fee `30/10000`. It remains absent from
 `DexRegistry.mainnet()`, ClickHouse export coverage, Worker `/v1/dex/coverage`, and observatory copy
-until old/new swap vectors, non-swap negatives, backfill/load, and public route/UI evidence exist.
+until `OneSideDeposit`, remaining non-swap/negative vectors, external comparison, backfill/load, and
+public route/UI evidence exist.
 Current local tests also prove the default mainnet registry stays silent, a local registry can emit a
 pool-state row, batch-order outputs do not decode as pools, and missing/duplicate/non-one pool NFTs,
 missing factory/datum, wrong address, malformed datum, extra assets, and missing reserve all fail
@@ -289,9 +291,9 @@ transaction, not blindly sum row-level ADA volume.
 - Malformed datum and wrong-address negative fixtures.
 - Mixed V1/V1.1, more/fewer-than-two order inputs, underpaid creator payout, and ambiguous extra-value
   negative fixtures.
-- AMM pool-state UTxO. One pool datum seed is pinned; old/new swap-pair coverage remains open.
-- Old/new AMM swap or direct-swap transaction.
-- Deposit, withdraw, and one-side-deposit non-swap transactions.
+- AMM pool-state UTxO. One pool datum seed plus two old/new swap/direct-swap vectors are pinned.
+- Real `OneSideDeposit` non-swap transaction. Real `Withdraw` and `Deposit` vectors are pinned.
+- Malformed and wrong-address AMM negative fixtures beyond current local pool-decoder coverage.
 - External oracle row from Muesli docs/app/API or a reproducible on-chain capture.
 
 ## Code seams

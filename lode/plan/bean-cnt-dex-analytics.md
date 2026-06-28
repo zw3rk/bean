@@ -337,10 +337,10 @@ applicable.
 - [ ] Public deployment/status reporting remains incomplete until every DEX/CNT reload or Worker/static
   deploy archives route counts, decoded-label samples, `/v1/dex/coverage`, UI evidence, and a public
   Worker/version/status signal rather than only an operator-side deploy note.
-- [ ] Repo governance verification is currently blocked by the scheduled tech-debt ritual:
-  `make verify-rules` reaches `tech-debt-check` and reports 250 commits since
-  `.tech-debt-baseline=1896`, so the sweep in [tech-debt-ritual.md](../runbooks/tech-debt-ritual.md)
-  must run and update the baseline before the full todo set can be declared complete.
+- [x] Repo governance verification sweep is current again:
+  [Tech-debt sweep — baseline 2148](../reports/2026-06-28-tech-debt-sweep.md) records the scheduled
+  rule-7 sweep, updates `.tech-debt-baseline` from `1896` to `2148`, and keeps future large-file
+  extractions as focused follow-up backlog instead of risky opportunistic edits.
 - [ ] Linear branch integration remains open: rebase or fast-forward to `master` only, never create or
   accept a merge commit.
 
