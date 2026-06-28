@@ -383,6 +383,10 @@ schemas.
   the first pool-state decoder is implemented and tested against the pinned pool datum, but remains
   absent from mainnet registry/public coverage until remaining non-swap/negative/oracle vectors,
   backfill/load, and public evidence exist.
+- [x] Current MuesliSwap AMM local-coverage work is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
+  the next real `Deposit`/`OneSideDeposit` non-swap vector is explicitly tracked as in progress in
+  the compact open todo ledger and remains public-coverage-gated.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,

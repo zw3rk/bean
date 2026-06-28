@@ -305,6 +305,10 @@ applicable.
   non-swap vector are not enough by themselves; `Deposit`/`OneSideDeposit` vectors,
   malformed/wrong-address negatives, external comparison, backfill/load, coverage-route evidence, and
   dashboard evidence are still required.
+- [ ] IN PROGRESS: Capture and prove the next real MuesliSwap AMM non-swap batch-order variant,
+  preferring `Deposit` or `OneSideDeposit`, and keep it tied to both the compact missing-item ledger
+  and the detailed MuesliSwap golden-vector todo until focused tests, lode evidence, docs-check, and
+  the checkpoint commit are complete.
 - [x] Resolve the local hash-only pool-datum blocker for future MuesliSwap AMM
   backfills. DEX pool folding must resolve datum-hash outputs through `QueryIndex.datum(hash)` when
   an index is available, while preserving inline-only behavior and fail-closed behavior when the
@@ -1003,6 +1007,10 @@ applicable.
   `OneSideDeposit` evidence from Koios `tx_utxos`/`utxo_info`/`datum_info`; keep public coverage
   gated until the remaining non-swap variants, oracle comparison, and production backfill evidence
   exist.
+- [ ] IN PROGRESS: Capture the next real MuesliSwap AMM non-swap batch-order variant, preferring
+  `Deposit` or `OneSideDeposit`, and prove it is not exported as a reserve-delta swap. Keep the
+  broader AMM public-coverage gate open until all non-swap variants, malformed/wrong-address
+  negatives, oracle/app comparison, production backfill/load, and public route/UI evidence exist.
 - [x] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,
