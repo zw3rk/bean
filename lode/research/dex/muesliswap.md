@@ -160,7 +160,9 @@ until old/new swap vectors, non-swap negatives, backfill/load, and public route/
 Current local tests also prove the default mainnet registry stays silent, a local registry can emit a
 pool-state row, batch-order outputs do not decode as pools, and missing/duplicate/non-one pool NFTs,
 missing factory/datum, wrong address, malformed datum, extra assets, and missing reserve all fail
-closed.
+closed. Hash-only AMM pool outputs can now decode locally when DEX pool folding is given a
+`QueryIndex` that already contains the witness datum; the fold verifies the resolved bytes against the
+output datum hash, still emits no pool without a resolver, and keeps `DexRegistry.mainnet()` silent.
 
 Legacy order-book support is a separate analytics family. It must not be registered as DEX pool
 coverage and should not be forced through reserve-delta swap reconstruction, because `FullMatch`

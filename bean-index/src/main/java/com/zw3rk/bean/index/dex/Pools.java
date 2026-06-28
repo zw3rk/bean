@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -35,6 +38,15 @@ public final class Pools {
    * place a block's pool UTxOs are recognised + decoded, so the trackers stay in lock-step.
    */
   public static Map<String, PoolState> latestPerPool(IngestBlock block, DexRegistry registry) {
+    return latestPerPool(block, registry, null);
+  }
+
+  /**
+   * Like {@link #latestPerPool(IngestBlock, DexRegistry)}, but also resolves datum-hash pool outputs
+   * through {@code datumIndex} when the backend has already indexed the datum witness.
+   */
+  public static Map<String, PoolState> latestPerPool(
+      IngestBlock block, DexRegistry registry, QueryIndex datumIndex) {
     Map<String, PoolState> out = new LinkedHashMap<>();
     long slot = block.slot();
     long blockNo = block.blockNo();
@@ -45,14 +57,31 @@ public final class Pools {
       String txId = HexFormat.of().formatHex(btx.tx().txId());
       for (Transaction.Output o : btx.tx().outputs()) {
         MultiAsset value = o.value().multiAsset();
-        byte[] inline = o.datum() == null ? null : o.datum().inline();
+        byte[] datum = datumBytes(o, datumIndex);
         registry
             .poolDexOf(value)
             .flatMap(
-                d -> d.decodePool(value, o.value().coin(), inline, o.address(), slot, blockNo, txId))
+                d -> d.decodePool(value, o.value().coin(), datum, o.address(), slot, blockNo, txId))
             .ifPresent(ps -> out.put(ps.key(), ps));
       }
     }
     return out;
+  }
+
+  private static byte[] datumBytes(Transaction.Output output, QueryIndex datumIndex) {
+    Transaction.Output.OutputDatum datum = output.datum();
+    if (datum == null) {
+      return null;
+    }
+    if (datum.inline() != null) {
+      return datum.inline();
+    }
+    if (datumIndex == null || datum.hash() == null) {
+      return null;
+    }
+    return datumIndex
+        .datum(datum.hash())
+        .filter(bytes -> Arrays.equals(Blake2b.hash256(bytes), datum.hash()))
+        .orElse(null);
   }
 }

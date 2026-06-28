@@ -103,7 +103,7 @@ public final class DexCntEnricher {
 
   /** Fold one block into its pool-state + swap rows. */
   public BlockDexRows enrich(IngestBlock block) {
-    Map<String, PoolState> pools = Pools.latestPerPool(block, registry);
+    Map<String, PoolState> pools = Pools.latestPerPool(block, registry, contextIndex);
     List<PoolState> poolRows = new ArrayList<>(pools.values());
     List<DexTrade> swaps = new ArrayList<>();
     HashSet<String> swapKeys = new HashSet<>();

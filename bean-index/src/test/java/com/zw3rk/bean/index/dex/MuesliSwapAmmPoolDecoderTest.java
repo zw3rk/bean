@@ -20,11 +20,25 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.ScriptEntry;
+import com.zw3rk.bean.index.TxRecord;
+import com.zw3rk.bean.index.ingest.ChainEvent;
+import com.zw3rk.bean.index.ingest.ChainEventBus;
+import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -33,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
@@ -81,6 +96,91 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertTrue(
         DexCntEnricher.poolStateRow("mainnet", rows.pools().getFirst())
             .contains("\"dex\":\"MUESLISWAP_AMM\""));
+  }
+
+  @Test
+  void hashOnlyPoolDatumRequiresIndexResolution() {
+    IngestBlock block = blockWithHashOnlyPoolOutput();
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+
+    assertTrue(Pools.latestPerPool(block, localRegistry).isEmpty());
+    assertTrue(new DexCntEnricher(localRegistry).enrich(block).pools().isEmpty());
+
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(block);
+
+    Map<String, PoolState> pools = Pools.latestPerPool(block, localRegistry, index);
+    assertEquals(1, pools.size());
+    PoolState pool = pools.values().iterator().next();
+    assertEquals(Dex.MUESLISWAP_AMM, pool.dex());
+    assertEquals(POOL.poolNftNameHex(), pool.poolId());
+
+    DexCntEnricher.BlockDexRows rows =
+        new DexCntEnricher(localRegistry, index, DexTransactionContextTradeDecoders.none())
+            .enrich(block);
+    assertEquals(1, rows.pools().size());
+    assertEquals(POOL.poolNftNameHex(), rows.pools().getFirst().poolId());
+    assertTrue(new DexCntEnricher(DexRegistry.mainnet()).enrich(block).pools().isEmpty());
+  }
+
+  @Test
+  void hashOnlyPoolDatumResolverFailsClosedOnMismatchedBytes() {
+    IngestBlock block = blockWithHashOnlyPoolOutput();
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    byte[] datumHash = Blake2b.hash256(POOL.inlineDatum());
+    QueryIndex mismatchedDatumIndex =
+        new DatumOnlyIndex(Map.of(HEX.formatHex(datumHash), new byte[] {0x01, 0x02}));
+
+    assertTrue(Pools.latestPerPool(block, localRegistry, mismatchedDatumIndex).isEmpty());
+  }
+
+  @Test
+  void poolTrackerSeesHashOnlyDatumAfterIndexIngestPublishesLiveEvent() {
+    IngestBlock block = blockWithHashOnlyPoolOutput();
+    InMemoryIndex index = new InMemoryIndex();
+    ChainEventBus bus = new ChainEventBus();
+    DexPoolTracker tracker =
+        new DexPoolTracker(
+            new DexRegistry(List.of(DEF)), InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, index);
+    tracker.subscribe(bus);
+
+    new IndexIngestor(index, bus).ingest(new ChainEvent.RollForward(block));
+
+    assertEquals(1, tracker.poolCount());
+    assertEquals(Dex.MUESLISWAP_AMM, tracker.latest(POOL.poolNftNameHex()).orElseThrow().dex());
+  }
+
+  @Test
+  void tradeTrackerUsesIndexResolvedHashOnlyPoolDatumForReserveDelta() {
+    IngestBlock first = blockWithHashOnlyPoolOutput();
+    IngestBlock second =
+        blockWithHashOnlyPoolOutput(
+            POOL.coin() + 100,
+            POOL.poolTokenQuantity().subtract(BigInteger.TEN),
+            0x56,
+            11,
+            0x55,
+            POOL.blockNo() + 1);
+    InMemoryIndex index = new InMemoryIndex();
+    DexTradeTracker tracker =
+        new DexTradeTracker(
+            new DexRegistry(List.of(DEF)),
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            index,
+            DexTransactionContextTradeDecoders.none());
+
+    index.apply(first);
+    tracker.apply(first);
+    index.apply(second);
+    tracker.apply(second);
+
+    assertEquals(1, tracker.pairs().size());
+    DexTrade trade = tracker.recentTrades(tracker.pairs().iterator().next()).getFirst();
+    assertEquals(Dex.MUESLISWAP_AMM, trade.dex());
+    assertTrue(trade.assetIn().isEmpty(), "ADA reserve increased");
+    assertEquals(BigInteger.valueOf(100), trade.amountIn());
+    assertEquals(Optional.of(POOL.poolToken()), trade.assetOut());
+    assertEquals(BigInteger.TEN, trade.amountOut());
   }
 
   @Test
@@ -195,6 +295,42 @@ final class MuesliSwapAmmPoolDecoderTest {
         Fixtures.point(10, 0x54),
         POOL.blockNo(),
         List.of(Fixtures.btx(Fixtures.tx(0x55, List.of(), List.of(out)))));
+  }
+
+  private static IngestBlock blockWithHashOnlyPoolOutput() {
+    return blockWithHashOnlyPoolOutput(
+        POOL.coin(), POOL.poolTokenQuantity(), 0x55, 10, 0x54, POOL.blockNo());
+  }
+
+  private static IngestBlock blockWithHashOnlyPoolOutput(
+      long coin, BigInteger poolTokenQuantity, int txFill, long slot, int hashFill, long blockNo) {
+    Transaction.Output out =
+        new Transaction.Output(
+            poolAddress(),
+            new Transaction.Value(coin, valueWithPoolTokenQuantity(poolTokenQuantity)),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(Blake2b.hash256(POOL.inlineDatum()), null));
+    WitnessSet wits =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(POOL.inlineDatum()),
+            List.of());
+    return new IngestBlock(
+        Fixtures.point(slot, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(txFill, List.of(), List.of(out)), wits, null, true)));
+  }
+
+  private static MultiAsset valueWithPoolTokenQuantity(BigInteger poolTokenQuantity) {
+    Map<AssetId, BigInteger> quantities = new LinkedHashMap<>(POOL.value().quantities());
+    quantities.put(POOL.poolToken(), poolTokenQuantity);
+    return new MultiAsset(quantities);
   }
 
   private static PoolFixture loadPool(String resource) {
@@ -318,6 +454,104 @@ final class MuesliSwapAmmPoolDecoderTest {
       BigInteger lpTokenQuantity) {
     MultiAsset value() {
       return new MultiAsset(Map.of(lpToken, lpTokenQuantity));
+    }
+  }
+
+  private static final class DatumOnlyIndex implements QueryIndex {
+    private final Map<String, byte[]> datums;
+
+    DatumOnlyIndex(Map<String, byte[]> datums) {
+      this.datums = datums;
+    }
+
+    @Override
+    public Optional<IndexPoint> tip() {
+      return Optional.empty();
+    }
+
+    @Override
+    public int matchCount() {
+      return 0;
+    }
+
+    @Override
+    public Optional<Match> getMatch(OutputRef ref) {
+      return Optional.empty();
+    }
+
+    @Override
+    public List<Match> matchesByAddress(byte[] address) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByPaymentCredential(Credential cred) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByStakeCredential(Credential cred) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByAsset(AssetId asset) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByPolicy(byte[] policyId) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> createdBy(byte[] txId) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> spentBy(byte[] txId) {
+      return List.of();
+    }
+
+    @Override
+    public Optional<byte[]> datum(byte[] hash) {
+      return Optional.ofNullable(datums.get(HEX.formatHex(hash))).map(byte[]::clone);
+    }
+
+    @Override
+    public Optional<ScriptEntry> script(byte[] hash) {
+      return Optional.empty();
+    }
+
+    @Override
+    public List<MetadataEntry> metadata(long slot) {
+      return List.of();
+    }
+
+    @Override
+    public Optional<TxRecord> tx(byte[] txId) {
+      return Optional.empty();
+    }
+
+    @Override
+    public BigInteger assetSupply(AssetId asset) {
+      return BigInteger.ZERO;
+    }
+
+    @Override
+    public OptionalLong assetFirstMintSlot(AssetId asset) {
+      return OptionalLong.empty();
+    }
+
+    @Override
+    public List<AssetId> mintedAssets() {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> allMatches() {
+      return List.of();
     }
   }
 }

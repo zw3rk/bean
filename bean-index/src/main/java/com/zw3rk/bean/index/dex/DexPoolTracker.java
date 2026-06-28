@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -60,6 +61,7 @@ public final class DexPoolTracker {
   }
 
   private final DexRegistry registry;
+  private final QueryIndex datumIndex;
   private final int maxRollbackDepth;
   private final Map<String, PoolState> latest = new HashMap<>(); // DEX:poolId -> newest state
   private final Deque<Undo> undoLog = new ArrayDeque<>();
@@ -70,10 +72,15 @@ public final class DexPoolTracker {
   }
 
   public DexPoolTracker(DexRegistry registry, int maxRollbackDepth) {
+    this(registry, maxRollbackDepth, null);
+  }
+
+  public DexPoolTracker(DexRegistry registry, int maxRollbackDepth, QueryIndex datumIndex) {
     this.registry = Objects.requireNonNull(registry, "registry");
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
+    this.datumIndex = datumIndex;
     this.maxRollbackDepth = maxRollbackDepth;
   }
 
@@ -97,7 +104,7 @@ public final class DexPoolTracker {
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
     // The block-end state per pool (shared extraction; last pool output per pool wins).
-    Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry);
+    Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry, datumIndex);
 
     Undo undo = new Undo(tip);
     blockPools.forEach(

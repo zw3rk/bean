@@ -281,7 +281,7 @@ public final class BeanIndexMain {
 
     DexRegistry dexRegistry = DexRegistry.forNetwork(network);
     DexPoolTracker dexPools =
-        new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+        new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, index);
     List<DexTransactionContextTradeDecoder> contextTradeDecoders = contextTradeDecoders(opts);
     DexTradeTracker dexTrades =
         new DexTradeTracker(
@@ -323,7 +323,7 @@ public final class BeanIndexMain {
       HandleIndex handleIndex = new HandleIndex();
       DexRegistry dexRegistry = DexRegistry.forNetwork(network);
       DexPoolTracker dexPools =
-          new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+          new DexPoolTracker(dexRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, index);
       List<DexTransactionContextTradeDecoder> contextTradeDecoders = contextTradeDecoders(opts);
       DexTradeTracker dexTrades =
           new DexTradeTracker(

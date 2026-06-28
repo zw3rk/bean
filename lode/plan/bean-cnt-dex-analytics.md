@@ -291,6 +291,10 @@ applicable.
 - [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds plus the first
   unregistered pool-state decoder are not enough by themselves; direct-swap old/new pool vectors,
   backfill/load, coverage-route evidence, and dashboard evidence are still required.
+- [x] Resolve the local hash-only pool-datum blocker for future MuesliSwap AMM
+  backfills. DEX pool folding must resolve datum-hash outputs through `QueryIndex.datum(hash)` when
+  an index is available, while preserving inline-only behavior and fail-closed behavior when the
+  datum is missing.
 - [x] Pin and test the first MuesliSwap live fixture seeds from Koios evidence: V1
   hashless open order, V1.1 datum-hash-only open order, AMM pool datum bytes, and AMM batch-order
   datum bytes. This narrows the golden-vector gap but does not close AMM or order-book coverage.
@@ -1942,6 +1946,18 @@ applicable.
   com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest --tests
   com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --tests
   com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
+- [x] 2026-06-28 DEX pool hash-only datum resolution:
+  `Pools.latestPerPool` now has an index-backed overload that resolves hash-only pool datums through
+  `QueryIndex.datum(hash)`, verifies the resolved bytes hash back to the output datum hash, and keeps
+  the legacy inline-only overload fail-closed. `DexCntEnricher`, `DexPoolTracker`, and
+  `DexTradeTracker` use the index-backed path when a context/live index is available. The local
+  Muesli AMM regression covers no-resolver silence, hash-mismatched resolver silence, index-backed
+  pool-row emission, live `IndexIngestor` ordering, reserve-delta trade tracking, and default mainnet
+  registry silence. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
+  --tests com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.dex.DexPoolTrackerTest --tests
+  com.zw3rk.bean.index.dex.DexTradeTrackerTest --rerun-tasks`.
 
 ## Public Sentry API routes
 

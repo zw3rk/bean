@@ -118,6 +118,10 @@ schemas.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.
+- [x] The local MuesliSwap AMM hash-only pool-datum blocker is closed in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md): pool folding can resolve hash-only datum
+  outputs through `QueryIndex` when an index is available. Muesli public coverage still remains open
+  until old/new vectors, registration, backfill/load, `/v1/dex/coverage`, and public UI evidence land.
 - [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes,
   WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures,
   and the local constant-product decoder are complete, but remaining treasury/reward/negative

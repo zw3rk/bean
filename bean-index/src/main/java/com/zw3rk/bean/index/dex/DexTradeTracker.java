@@ -146,7 +146,7 @@ public final class DexTradeTracker {
       throw new IllegalArgumentException(
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
-    Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry);
+    Map<String, PoolState> blockPools = Pools.latestPerPool(block, registry, contextIndex);
 
     Undo undo = new Undo(tip);
     Set<String> recordedTrades = new HashSet<>();
