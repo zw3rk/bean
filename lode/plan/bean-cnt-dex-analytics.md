@@ -782,6 +782,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   now explicitly includes WingRiders source-shaped request/no-trade hardening, protocol backfill
   final-target reconciliation, synthetic pending/filled raw-object and stream correlation, and local
   label/CIP-26 drift fixtures, in addition to the recurring public coverage and production gates.
+- [x] Current post-Splash-boundary follow-up to track every missing item is mirrored here: the checked
+  local Splash/Spectrum boundary work stays separate from the unchecked production gates for future DEX
+  breadth, WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield order-book proof, Splash/Spectrum,
+  VyFinance, label quality, CNT/CIP-26 health, deterministic mempool capture, live pending/filled
+  orders, deploy/status evidence, and linear-only integration.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and

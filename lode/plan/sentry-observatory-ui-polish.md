@@ -603,6 +603,9 @@ schemas.
   source of truth for public DEX breadth, WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield
   order-book, Splash/Spectrum, VyFinance, labels, CNT/CIP-26 health, mempool proof, live
   pending/filled-order proof, deploy/status evidence, and linear-only integration.
+- [x] Current post-Splash-boundary "track all missing items" follow-up is mirrored in the analytics
+  plan's latest complete missing-item todo sync: no remaining public coverage, metadata, mempool,
+  deploy/status, or linear-history gate is intended to live only in chat.
 - [x] Latest open-item audit after order-book DEX filtering is mirrored in the analytics todo sync:
   WingRiders source-shaped no-trade hardening, protocol backfill final-target reconciliation,
   synthetic pending/filled raw-object and stream correlation, and local label/CIP-26 drift fixtures
