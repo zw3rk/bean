@@ -455,6 +455,15 @@ schemas.
   `version_source=env`, `worker_version=0.1.0+4b07179a0ad2`,
   `git_sha=4b07179a0ad26fa983ade6ef2782974b9ef691ae`, and build/deploy fields; evidence is archived
   in [2026-06-28-sentry-api-status-metadata-deploy.md](../reports/2026-06-28-sentry-api-status-metadata-deploy.md).
+- [x] Protocol-specific DEX evidence tracking is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  future protocol claims must run `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`,
+  proving ClickHouse rows, `/v1/dex/coverage`, and public label-audit samples for that DEX before the
+  UI can treat it as deployed.
+- [ ] Deterministic per-protocol DEX route filtering remains open in the analytics todo path:
+  `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` need optional `dex=<DEX>`
+  filters so future low-volume protocols can produce public evidence without relying on top-N route
+  ordering.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

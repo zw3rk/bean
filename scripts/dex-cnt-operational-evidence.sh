@@ -16,6 +16,8 @@ Options:
   --worker-version=<version>   Deployed Cloudflare Worker version recorded by the operator
                                (default: $WORKER_VERSION). The script also archives /v1/status.
   --timeout=<seconds>          curl timeout per public route (default: 30)
+  --require-dex=<DEX>          Require this DEX in ClickHouse, /v1/dex/coverage, and label samples;
+                               repeatable for protocol-specific backfill evidence
   --require-dex-order-detail   Require populated public /v1/dex/trades order-detail evidence
   --dry-run                    Print the planned operation and exit
   -h, --help                   Show this help
@@ -47,6 +49,7 @@ OUT_DIR="${OUT_DIR:-}"
 WORKER_VERSION="${WORKER_VERSION:-}"
 TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
 REQUIRE_DEX_ORDER_DETAIL=0
+REQUIRED_DEXES=()
 DRY_RUN=0
 CH_ARGS=()
 
@@ -58,6 +61,7 @@ while [ "$#" -gt 0 ]; do
     --run-id=*) RUN_ID="${1#--run-id=}" ;;
     --worker-version=*) WORKER_VERSION="${1#--worker-version=}" ;;
     --timeout=*) TIMEOUT="${1#--timeout=}" ;;
+    --require-dex=*) REQUIRED_DEXES+=("${1#--require-dex=}") ;;
     --require-dex-order-detail) REQUIRE_DEX_ORDER_DETAIL=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h|--help)
@@ -90,6 +94,11 @@ esac
 case "$WORKER_VERSION" in
   ""|*$'\n'*|*$'\r'*) fail "set --worker-version or WORKER_VERSION to the deployed Worker version" ;;
 esac
+for dex in "${REQUIRED_DEXES[@]}"; do
+  case "$dex" in
+    ""|*[!A-Z0-9_:-]*) fail "required DEX names must contain only uppercase letters, digits, underscores, colons, or hyphens" ;;
+  esac
+done
 
 API_BASE="${API_BASE%/}"
 if [ -z "$OUT_DIR" ]; then
@@ -109,7 +118,14 @@ if [ -n "${CLICKHOUSE_HTTP_URL:-}" ] && [ "${#CH_ARGS[@]}" -gt 0 ]; then
   fail "clickhouse-client args after -- are not supported with CLICKHOUSE_HTTP_URL"
 fi
 
+required_dexes_csv() {
+  local IFS=,
+  printf '%s' "${REQUIRED_DEXES[*]}"
+}
+
 print_plan() {
+  local required_dexes_csv
+  required_dexes_csv="$(required_dexes_csv)"
   cat <<EOF
 network=$NETWORK
 run_id=$RUN_ID
@@ -117,6 +133,7 @@ api_base=$API_BASE
 out_dir=$OUT_DIR
 worker_version=$WORKER_VERSION
 timeout=$TIMEOUT
+required_dexes=$required_dexes_csv
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
 clickhouse_client_bin=$CLICKHOUSE_CLIENT_BIN
 clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
@@ -305,6 +322,23 @@ WORKER_STATUS_DEPLOYED_AT="$(awk -F= '$1 == "worker_status_deployed_at" { print 
 WORKER_STATUS_BUILD_ID="$(awk -F= '$1 == "worker_status_build_id" { print $2 }' "$OUT_DIR/public-summary.properties")"
 CH_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" | paste -sd, -)"
 CAPTURED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+REQUIRED_DEXES_CSV="$(required_dexes_csv)"
+
+csv_contains() {
+  local csv="$1"
+  local needle="$2"
+  case ",$csv," in
+    *,"$needle",*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+for dex in "${REQUIRED_DEXES[@]}"; do
+  csv_contains "$CH_PROTOCOL_SET" "$dex" \
+    || fail "required DEX $dex is missing from ClickHouse protocol set: ${CH_PROTOCOL_SET:-<empty>}"
+  csv_contains "$IMPLEMENTED_DEXES" "$dex" \
+    || fail "required DEX $dex is missing from public /v1/dex/coverage: ${IMPLEMENTED_DEXES:-<empty>}"
+done
 
 PUBLIC_EVIDENCE_ARGS=(
   "--network=$NETWORK"
@@ -315,12 +349,18 @@ if [ "$REQUIRE_DEX_ORDER_DETAIL" = "1" ]; then
   PUBLIC_EVIDENCE_ARGS+=("--require-dex-order-detail")
 fi
 "$ROOT/scripts/cip26-public-evidence.sh" "${PUBLIC_EVIDENCE_ARGS[@]}" >"$OUT_DIR/public-route-evidence.txt"
+DEX_LABEL_AUDIT_ARGS=(
+  "--network=$NETWORK"
+  "--api-base=$API_BASE"
+  "--limit=200"
+  "--timeout=$TIMEOUT"
+  "--out=$OUT_DIR/dex-pair-label-audit.json"
+)
+for dex in "${REQUIRED_DEXES[@]}"; do
+  DEX_LABEL_AUDIT_ARGS+=("--require-dex=$dex")
+done
 "$ROOT/scripts/dex-pair-label-audit.sh" \
-  "--network=$NETWORK" \
-  "--api-base=$API_BASE" \
-  "--limit=200" \
-  "--timeout=$TIMEOUT" \
-  "--out=$OUT_DIR/dex-pair-label-audit.json" >"$OUT_DIR/dex-pair-label-audit.txt"
+  "${DEX_LABEL_AUDIT_ARGS[@]}" >"$OUT_DIR/dex-pair-label-audit.txt"
 "$ROOT/scripts/cnt-label-audit.sh" \
   "--network=$NETWORK" \
   "--api-base=$API_BASE" \
@@ -349,6 +389,7 @@ clickhouse_protocol_set=$CH_PROTOCOL_SET
 implemented_dexes=$IMPLEMENTED_DEXES
 public_dex_pools_sample_rows=$PUBLIC_DEX_POOLS_SAMPLE_ROWS
 public_cnt_tokens_sample_rows=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS
+required_dexes=$REQUIRED_DEXES_CSV
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
 EOF
 
@@ -364,6 +405,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
 - public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
+- required DEXes: \`${REQUIRED_DEXES_CSV:-<none>}\`
 
 Artifacts:
 
@@ -381,4 +423,4 @@ Artifacts:
 - \`cnt-label-audit.txt\`
 EOF
 
-echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION"
+echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES required_dexes=${REQUIRED_DEXES_CSV:-<none>} worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION"

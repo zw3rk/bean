@@ -414,13 +414,24 @@ applicable.
   `WORKER_BUILD_ID`; recurring evidence fails closed on default/null status metadata; and public
   `/v1/status` evidence is archived in
   [2026-06-28-sentry-api-status-metadata-deploy.md](../reports/2026-06-28-sentry-api-status-metadata-deploy.md).
+- [x] Protocol-specific DEX production evidence is now tracked by an enforceable guard:
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>` requires the named DEX in ClickHouse
+  protocol counts, public `/v1/dex/coverage`, and public label-audit samples before a future
+  protocol backfill can be accepted. This is a closure condition for future WingRiders/MuesliSwap/
+  GeniusYield/Splash/Spectrum/VyFinance deploys; it does not claim any of those protocols are public
+  coverage yet.
+- [ ] Deterministic per-protocol public route filtering remains missing. Add optional `dex=<DEX>`
+  filters to `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades`, then teach
+  the public evidence scripts to use those filters so low-volume protocols are not dependent on
+  top-N route ordering for closure evidence.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
 - [ ] WingRiders public DEX coverage remains missing. Local decoder/export/API readiness is present, but
   treasury/reward/non-swap negatives, pending request/order variants, external comparison rows,
   production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and
-  dashboard evidence are still required.
+  dashboard evidence are still required. The future production evidence run must include
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`.
 - [x] Harden WingRiders compact-pool negative coverage for wrong request-validator hashes and invalid
   datum asset pairs: `WingRidersV2PoolDecoderTest` now proves pool-looking values cannot decode when
   the compact datum points at the wrong request script, repeats ADA on both sides, or names a missing
@@ -1886,6 +1897,14 @@ applicable.
   `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh` and
   `nix develop -c bash -c 'shellcheck scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 protocol-specific DEX evidence guard:
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>` now writes `required_dexes` into the
+  evidence bundle and fails closed unless every required DEX appears in the ClickHouse protocol set,
+  public `/v1/dex/coverage`, and the archived `dex-pair-label-audit` samples. Regression coverage
+  proves a positive `MINSWAP_V1` run plus invalid DEX names, missing ClickHouse protocol rows,
+  missing coverage rows, and missing public label-audit samples. Verification:
+  `bash scripts/test/dex-cnt-operational-evidence-test.sh` and
+  `bash scripts/test/dex-pair-label-audit-test.sh`.
 - [x] 2026-06-28 generic CNT label audit:
   `scripts/cnt-label-audit.sh` now gives future CNT reloads a reusable public label-quality gate for
   `/v1/cnt/tokens` and sampled `/v1/cnt/token` detail rows. It accepts registry labels, printable

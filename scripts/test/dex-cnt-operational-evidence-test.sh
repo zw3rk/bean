@@ -47,6 +47,9 @@ if [[ "$query" == *"GROUP BY dex"* && "$query" == *"ORDER BY dex"* ]]; then
   printf 'MINSWAP_V1\t12\n'
   printf 'MINSWAP_V2\t8\n'
   printf 'SUNDAESWAP_V3\t5\n'
+  if [ "${FAKE_CH_MODE:-good}" = "with_wing" ]; then
+    printf 'WINGRIDERS_V2\t3\n'
+  fi
 elif [[ "$query" == *"FORMAT TSV"* && "$query" == *"dex_pool_state"* && "$query" == *"cnt_asset"* ]]; then
   printf 'dex_pool_state\t10\n'
   printf 'dex_swap\t20\n'
@@ -131,6 +134,10 @@ const coverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
 };
+const coverageWithWing = {
+  network: "mainnet",
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+};
 const status = {
   status: "ok",
   service: "bean-sentry-api",
@@ -159,7 +166,7 @@ function response(pathname) {
   if (pathname === "/v1/dex/pools") return mode === "empty-pools" ? [] : [pawChicoin];
   if (pathname === "/v1/dex/pairs") return [aggregatePair];
   if (pathname === "/v1/dex/volume") return [volumeRow];
-  if (pathname === "/v1/dex/coverage") return coverage;
+  if (pathname === "/v1/dex/coverage") return mode === "coverage-wing" ? coverageWithWing : coverage;
   if (pathname === "/v1/dex/trades") return [exactSundaeTrade];
   if (pathname === "/v1/status") return mode === "default-status" ? defaultStatus : status;
   return { error: "not found" };
@@ -193,9 +200,11 @@ CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh"
   --out-dir="$TMP/evidence" \
   --run-id=test_run \
   --worker-version=test-worker-version \
+  --require-dex=MINSWAP_V1 \
   --require-dex-order-detail >"$TMP/good.out"
 
 grep -F '✓ DEX/CNT operational evidence:' "$TMP/good.out" >/dev/null
+grep -F 'required_dexes=MINSWAP_V1' "$TMP/good.out" >/dev/null
 grep -F 'worker_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_app_version=0.1.0' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
@@ -209,17 +218,69 @@ grep -F 'cnt_asset_rows=30' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_cip26_rows=12' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-audit.txt" >/dev/null
 grep -F 'CNT label audit: network=mainnet' "$TMP/evidence/cnt-label-audit.txt" >/dev/null
+grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/public-dex-pools.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
 [ -s "$TMP/evidence/public-worker-status.json" ]
 [ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
 [ -s "$TMP/evidence/dex-pair-label-audit.json" ]
 [ -s "$TMP/evidence/cnt-label-audit.json" ]
+
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/invalid-dex-name" \
+  --run-id=invalid_dex_name \
+  --worker-version=test-worker-version \
+  --require-dex='wingriders;drop' >"$TMP/invalid-dex-name.out" 2>"$TMP/invalid-dex-name.err"; then
+  echo "expected operational evidence to fail with invalid required DEX name" >&2
+  exit 1
+fi
+grep -F 'required DEX names must contain only uppercase letters' "$TMP/invalid-dex-name.err" >/dev/null
+
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-required-dex-clickhouse" \
+  --run-id=missing_required_dex_clickhouse \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 >"$TMP/missing-required-dex-clickhouse.out" 2>"$TMP/missing-required-dex-clickhouse.err"; then
+  echo "expected operational evidence to fail when required DEX is missing from ClickHouse" >&2
+  exit 1
+fi
+grep -F 'required DEX WINGRIDERS_V2 is missing from ClickHouse protocol set' "$TMP/missing-required-dex-clickhouse.err" >/dev/null
+
+if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-required-dex-coverage" \
+  --run-id=missing_required_dex_coverage \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 >"$TMP/missing-required-dex-coverage.out" 2>"$TMP/missing-required-dex-coverage.err"; then
+  echo "expected operational evidence to fail when required DEX is missing from public coverage" >&2
+  exit 1
+fi
+grep -F 'required DEX WINGRIDERS_V2 is missing from public /v1/dex/coverage' "$TMP/missing-required-dex-coverage.err" >/dev/null
+
+printf 'coverage-wing\n' >"$mode_file"
+if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-required-dex-sample" \
+  --run-id=missing_required_dex_sample \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 >"$TMP/missing-required-dex-sample.out" 2>"$TMP/missing-required-dex-sample.err"; then
+  echo "expected operational evidence to fail when required DEX has no label-audit sample" >&2
+  exit 1
+fi
+grep -F 'required DEX sample missing' "$TMP/missing-required-dex-sample.err" >/dev/null
+printf 'good\n' >"$mode_file"
 
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
