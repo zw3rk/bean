@@ -540,6 +540,12 @@ schemas.
 - [x] Splash/Spectrum local hardening progress is mirrored in the analytics plan: weighted-v2
   negative-accounting and same-asset fail-closed tests are complete locally, while public
   Splash/Spectrum coverage and UI/status acceptance remain gated on production evidence.
+- [x] Public deploy/status evidence can now archive rendered dashboard screenshots:
+  `scripts/dex-cnt-operational-evidence.sh` accepts `--observatory-screenshot-cmd=<path>` plus
+  `--require-observatory-screenshot`, writes `public-observatory-screenshot.png`, records byte count
+  and SHA-256 in `evidence.properties`, and fails closed when a required screenshot command is
+  missing or writes an empty artifact. Future deploy evidence remains recurring until operators run
+  the screenshot capture for each Worker/static deploy.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.

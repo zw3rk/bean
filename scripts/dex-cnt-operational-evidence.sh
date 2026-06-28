@@ -19,6 +19,12 @@ Options:
   --require-dex=<DEX>          Require this DEX in ClickHouse, /v1/dex/coverage, and label samples;
                                repeatable for protocol-specific backfill evidence
   --require-dex-order-detail   Require populated public /v1/dex/trades order-detail evidence
+  --observatory-screenshot-cmd=<path>
+                               Capture a rendered dashboard screenshot by running:
+                               <path> <dashboard-url> <out-png>
+                               (default: $OBSERVATORY_SCREENSHOT_CMD, optional)
+  --require-observatory-screenshot
+                               Fail unless a screenshot command captures a non-empty PNG artifact
   --dry-run                    Print the planned operation and exit
   -h, --help                   Show this help
 
@@ -30,6 +36,7 @@ Environment:
   CURL_BIN                     Optional curl path (default: curl).
   PUBLIC_API_BASE              Default public API base.
   WORKER_VERSION               Default operator-observed Worker version recorded in evidence.properties.
+  OBSERVATORY_SCREENSHOT_CMD   Optional screenshot command path; receives URL and PNG output path.
 
 The command fails closed when ClickHouse DEX/CNT counts are empty, public DEX samples are empty, DEX
 coverage has no implemented protocol set, or the existing public evidence guard fails. Keep the
@@ -49,6 +56,8 @@ OUT_DIR="${OUT_DIR:-}"
 WORKER_VERSION="${WORKER_VERSION:-}"
 TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
 REQUIRE_DEX_ORDER_DETAIL=0
+REQUIRE_OBSERVATORY_SCREENSHOT=0
+OBSERVATORY_SCREENSHOT_CMD="${OBSERVATORY_SCREENSHOT_CMD:-}"
 REQUIRED_DEXES=()
 DRY_RUN=0
 CH_ARGS=()
@@ -63,6 +72,8 @@ while [ "$#" -gt 0 ]; do
     --timeout=*) TIMEOUT="${1#--timeout=}" ;;
     --require-dex=*) REQUIRED_DEXES+=("${1#--require-dex=}") ;;
     --require-dex-order-detail) REQUIRE_DEX_ORDER_DETAIL=1 ;;
+    --observatory-screenshot-cmd=*) OBSERVATORY_SCREENSHOT_CMD="${1#--observatory-screenshot-cmd=}" ;;
+    --require-observatory-screenshot) REQUIRE_OBSERVATORY_SCREENSHOT=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h|--help)
       usage
@@ -93,6 +104,9 @@ case "$TIMEOUT" in
 esac
 case "$WORKER_VERSION" in
   ""|*$'\n'*|*$'\r'*) fail "set --worker-version or WORKER_VERSION to the deployed Worker version" ;;
+esac
+case "$OBSERVATORY_SCREENSHOT_CMD" in
+  *$'\n'*|*$'\r'*) fail "observatory screenshot command path must not contain newlines" ;;
 esac
 for dex in "${REQUIRED_DEXES[@]}"; do
   case "$dex" in
@@ -135,6 +149,8 @@ worker_version=$WORKER_VERSION
 timeout=$TIMEOUT
 required_dexes=$required_dexes_csv
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
+require_observatory_screenshot=$REQUIRE_OBSERVATORY_SCREENSHOT
+observatory_screenshot_cmd=$OBSERVATORY_SCREENSHOT_CMD
 clickhouse_client_bin=$CLICKHOUSE_CLIENT_BIN
 clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
 clickhouse_args=${CH_ARGS[*]:-}
@@ -150,6 +166,12 @@ command -v node >/dev/null || fail "node is required for JSON evidence validatio
 command -v "$CURL_BIN" >/dev/null || fail "curl binary not found: $CURL_BIN"
 if [ -z "${CLICKHOUSE_HTTP_URL:-}" ]; then
   command -v "$CLICKHOUSE_CLIENT_BIN" >/dev/null || fail "clickhouse-client binary not found: $CLICKHOUSE_CLIENT_BIN"
+fi
+if [ -n "$OBSERVATORY_SCREENSHOT_CMD" ]; then
+  command -v "$OBSERVATORY_SCREENSHOT_CMD" >/dev/null \
+    || fail "observatory screenshot command not found: $OBSERVATORY_SCREENSHOT_CMD"
+elif [ "$REQUIRE_OBSERVATORY_SCREENSHOT" = "1" ]; then
+  fail "set --observatory-screenshot-cmd or OBSERVATORY_SCREENSHOT_CMD when --require-observatory-screenshot is used"
 fi
 
 mkdir -p "$OUT_DIR"
@@ -232,6 +254,28 @@ CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/status" -o "$OUT_DIR/public-worker-status.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/" -o "$OUT_DIR/public-observatory-index.html"
+
+PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED=0
+PUBLIC_OBSERVATORY_SCREENSHOT_BYTES=0
+PUBLIC_OBSERVATORY_SCREENSHOT_SHA256=""
+if [ -n "$OBSERVATORY_SCREENSHOT_CMD" ]; then
+  "$OBSERVATORY_SCREENSHOT_CMD" "${API_BASE}/" "$OUT_DIR/public-observatory-screenshot.png"
+  [ -s "$OUT_DIR/public-observatory-screenshot.png" ] \
+    || fail "observatory screenshot command did not create a non-empty public-observatory-screenshot.png"
+  PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED=1
+  PUBLIC_OBSERVATORY_SCREENSHOT_STATS="$(
+    node - "$OUT_DIR/public-observatory-screenshot.png" <<'NODE'
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const path = process.argv[2];
+const bytes = fs.statSync(path).size;
+const sha256 = crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex");
+console.log(`${bytes}\t${sha256}`);
+NODE
+  )"
+  PUBLIC_OBSERVATORY_SCREENSHOT_BYTES="${PUBLIC_OBSERVATORY_SCREENSHOT_STATS%%$'\t'*}"
+  PUBLIC_OBSERVATORY_SCREENSHOT_SHA256="${PUBLIC_OBSERVATORY_SCREENSHOT_STATS#*$'\t'}"
+fi
 
 PUBLIC_DEX_TRADES_PAIR="$(
   node - "$OUT_DIR/public-dex-volume.json" "$OUT_DIR/public-dex-pairs.json" <<'NODE'
@@ -560,9 +604,18 @@ public_dex_orderbook_fills_sample_rows=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS
 public_cnt_tokens_sample_rows=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS
 public_observatory_html_bytes=$PUBLIC_OBSERVATORY_HTML_BYTES
 public_observatory_html_sha256=$PUBLIC_OBSERVATORY_HTML_SHA256
+public_observatory_screenshot_captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED
+public_observatory_screenshot_bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES
+public_observatory_screenshot_sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256
 required_dexes=$REQUIRED_DEXES_CSV
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
+require_observatory_screenshot=$REQUIRE_OBSERVATORY_SCREENSHOT
 EOF
+
+SCREENSHOT_ARTIFACT_LINE=""
+if [ "$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED" = "1" ]; then
+  SCREENSHOT_ARTIFACT_LINE="- public-observatory-screenshot.png"
+fi
 
 cat >"$OUT_DIR/evidence.md" <<EOF
 # DEX/CNT operational evidence
@@ -577,6 +630,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
 - public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_pairs=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS\`, \`dex_volume=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS\`, \`dex_trades=$PUBLIC_DEX_TRADES_SAMPLE_ROWS\`, \`dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
 - public observatory HTML: \`bytes=$PUBLIC_OBSERVATORY_HTML_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_HTML_SHA256\`
+- public observatory screenshot: \`captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED\`, \`bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256\`
 - required DEXes: \`${REQUIRED_DEXES_CSV:-<none>}\`
 
 Artifacts:
@@ -592,6 +646,7 @@ Artifacts:
 - \`public-cnt-tokens.json\`
 - \`public-worker-status.json\`
 - \`public-observatory-index.html\`
+$SCREENSHOT_ARTIFACT_LINE
 - \`public-dex-pools-<required-dex>.json\`, \`public-dex-pairs-<required-dex>.json\`, and
   \`public-dex-volume-<required-dex>.json\` when \`required_dexes\` is set
 - \`public-route-evidence.txt\`
@@ -601,4 +656,4 @@ Artifacts:
 - \`cnt-label-audit.txt\`
 EOF
 
-echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES required_dexes=${REQUIRED_DEXES_CSV:-<none>} worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION"
+echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES required_dexes=${REQUIRED_DEXES_CSV:-<none>} worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION observatory_screenshot=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED"

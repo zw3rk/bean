@@ -801,6 +801,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   coverage: `SplashWeightedV2PoolDecoderTest` now rejects negative treasury accounting fields and
   same-asset weighted datum mutations, while the local registry/API tests still prove no reserve-delta
   trades are emitted for weighted-v2 pool rows.
+- [x] Add rendered observatory screenshot support to the recurring deploy evidence path:
+  `scripts/dex-cnt-operational-evidence.sh` can invoke an operator-supplied screenshot command,
+  archive `public-observatory-screenshot.png`, record byte count/SHA-256, and fail closed when
+  `--require-observatory-screenshot` is set without a non-empty artifact. This makes future
+  Worker/static deploy evidence screenshot-ready without claiming that any future deploy has already
+  been captured.
 - [x] Harden synthetic pending-order evidence without claiming live mainnet proof:
   `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
   filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a

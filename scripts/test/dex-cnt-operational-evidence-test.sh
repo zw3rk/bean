@@ -64,6 +64,35 @@ chmod +x "$fake_ch"
 
 mode_file="$TMP/mode"
 printf 'good\n' >"$mode_file"
+screenshot_mode_file="$TMP/screenshot-mode"
+printf 'good\n' >"$screenshot_mode_file"
+screenshot_log="$TMP/screenshot.log"
+fake_screenshot="$TMP/fake-observatory-screenshot"
+cat >"$fake_screenshot" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+url="$1"
+out="$2"
+mode="$(cat "$FAKE_SCREENSHOT_MODE_FILE")"
+printf '%s\t%s\n' "$url" "$out" >>"$FAKE_SCREENSHOT_LOG"
+case "$mode" in
+  good)
+    printf 'fake png screenshot for %s\n' "$url" >"$out"
+    ;;
+  empty)
+    : >"$out"
+    ;;
+  fail)
+    exit 7
+    ;;
+  *)
+    echo "unknown fake screenshot mode: $mode" >&2
+    exit 8
+    ;;
+esac
+EOF
+chmod +x "$fake_screenshot"
 server_js="$TMP/server.mjs"
 cat >"$server_js" <<'EOF'
 import fs from "node:fs";
@@ -269,17 +298,21 @@ done
 [ -s "$TMP/port" ] || { echo "fake API did not start" >&2; exit 1; }
 API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
 
-CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$screenshot_log" \
+  CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
   --out-dir="$TMP/evidence" \
   --run-id=test_run \
   --worker-version=test-worker-version \
   --require-dex=MINSWAP_V1 \
-  --require-dex-order-detail >"$TMP/good.out"
+  --require-dex-order-detail \
+  --observatory-screenshot-cmd="$fake_screenshot" \
+  --require-observatory-screenshot >"$TMP/good.out"
 
 grep -F '✓ DEX/CNT operational evidence:' "$TMP/good.out" >/dev/null
 grep -F 'required_dexes=MINSWAP_V1' "$TMP/good.out" >/dev/null
+grep -F 'observatory_screenshot=1' "$TMP/good.out" >/dev/null
 grep -F 'worker_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_app_version=0.1.0' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
@@ -303,6 +336,11 @@ grep -F 'public_dex_orderbook_fills_sample_rows=0' "$TMP/evidence/evidence.prope
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_html_bytes=[1-9][0-9]*$' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_html_sha256=[0-9a-f]{64}$' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_observatory_screenshot_captured=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -E '^public_observatory_screenshot_bytes=[1-9][0-9]*$' "$TMP/evidence/evidence.properties" >/dev/null
+grep -E '^public_observatory_screenshot_sha256=[0-9a-f]{64}$' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'require_observatory_screenshot=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F "public observatory screenshot: \`captured=1\`" "$TMP/evidence/evidence.md" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'public required DEX evidence: dex=MINSWAP_V1 pools=1 pairs=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-audit.txt" >/dev/null
@@ -316,9 +354,11 @@ grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
 [ -s "$TMP/evidence/public-worker-status.json" ]
 [ -s "$TMP/evidence/public-observatory-index.html" ]
+[ -s "$TMP/evidence/public-observatory-screenshot.png" ]
 [ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
 [ -s "$TMP/evidence/dex-pair-label-audit.json" ]
 [ -s "$TMP/evidence/cnt-label-audit.json" ]
+grep -F "$API_BASE/" "$screenshot_log" >/dev/null
 
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
@@ -456,6 +496,34 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   exit 1
 fi
 grep -F 'expected "env"' "$TMP/default-status.err" >/dev/null
+
+printf 'good\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-screenshot-missing-cmd" \
+  --run-id=required_screenshot_missing_cmd \
+  --worker-version=test-worker-version \
+  --require-observatory-screenshot >"$TMP/required-screenshot-missing-cmd.out" 2>"$TMP/required-screenshot-missing-cmd.err"; then
+  echo "expected operational evidence to fail when screenshot is required without a command" >&2
+  exit 1
+fi
+grep -F 'set --observatory-screenshot-cmd or OBSERVATORY_SCREENSHOT_CMD' "$TMP/required-screenshot-missing-cmd.err" >/dev/null
+
+printf 'empty\n' >"$screenshot_mode_file"
+if FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$screenshot_log" \
+  CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/empty-screenshot" \
+  --run-id=empty_screenshot \
+  --worker-version=test-worker-version \
+  --observatory-screenshot-cmd="$fake_screenshot" >"$TMP/empty-screenshot.out" 2>"$TMP/empty-screenshot.err"; then
+  echo "expected operational evidence to fail when screenshot command writes an empty artifact" >&2
+  exit 1
+fi
+grep -F 'observatory screenshot command did not create a non-empty public-observatory-screenshot.png' "$TMP/empty-screenshot.err" >/dev/null
+printf 'good\n' >"$screenshot_mode_file"
 
 printf 'bad-orderbook-route\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
