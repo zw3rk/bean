@@ -381,6 +381,38 @@ final class WingRidersV2OrderDecoderTest {
     assertArrayEquals(inlineDatum, orders.getFirst().datum().orElseThrow());
   }
 
+  @ParameterizedTest
+  @ValueSource(longs = {0, -1})
+  void swapRequestsWithNonPositiveMinimumStayVisibleButHaveNoIntent(long minimum) {
+    byte[] inlineDatum =
+        requestDatum(
+            Optional.empty(),
+            WRT_TO_ADA.offerAsset(),
+            0,
+            BigInteger.valueOf(minimum));
+
+    assertTrue(
+        DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), inlineDatum).isEmpty(),
+        "swap requests must have a positive minimum wanted amount");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x6B,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    WRT_TO_ADA.coin(),
+                    WRT_TO_ADA.value(),
+                    new Transaction.Output.OutputDatum(null, inlineDatum))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-minimum");
+
+    assertEquals(1, orders.size(), "known request address is still detected");
+    assertTrue(orders.getFirst().intent().isEmpty(), "non-positive minimum has no swap intent");
+    assertArrayEquals(inlineDatum, orders.getFirst().datum().orElseThrow());
+  }
+
   @Test
   void hashOnlyRequestOutputStaysVisibleButHasNoDecodedIntent() {
     Transaction tx =

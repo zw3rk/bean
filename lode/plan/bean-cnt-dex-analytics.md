@@ -461,6 +461,9 @@ applicable.
 - [x] Harden WingRiders malformed swap-direction request coverage: unsupported direction
   constructors keep the request UTxO visible to pending-order detection, but do not decode as a swap
   intent or produce a false pending trade.
+- [x] Harden WingRiders non-positive minimum request coverage: compact swap action `0` requests with
+  zero or negative `minWantedTokens` stay visible as known request-address outputs with their inline
+  datum, but do not decode a pending swap intent.
 - [x] Add WingRiders synthetic treasury/reward no-trade coverage: gross balances and treasury fields
   can move together while treasury-adjusted reserves stay unchanged, and that must not emit
   `dex_swap` rows.
@@ -2410,6 +2413,13 @@ applicable.
   treasury/reward path vectors, external comparison, and production public coverage open. Verification:
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --rerun-tasks`.
+- [x] 2026-06-28 WingRiders non-positive minimum request hardening:
+  `WingRidersV2OrderDecoderTest.swapRequestsWithNonPositiveMinimumStayVisibleButHaveNoIntent` proves
+  compact swap action `0` requests with zero or negative `minWantedTokens` remain visible through
+  `PendingOrderDetector` at the known request address with inline datum retained, while
+  `WingRidersV2.decodeOrderIntent` fails closed and exposes no pending swap intent. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 WingRiders guarded backfill/load helper:
   `scripts/wingriders-v2-backfill-load.sh` is the operator-safe path for future WingRiders-only
   production loads. It can run or filter a standard `--dex-only --dex=WINGRIDERS_V2` export, writes a
