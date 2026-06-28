@@ -172,6 +172,62 @@ final class GeniusYieldFixtureSeedTest {
   }
 
   @Test
+  void liveReferenceSeedsPinKoiosReportedShape() {
+    for (String resource :
+        List.of(
+            "/dex/geniusyield/references/mint-v1-19ea.properties",
+            "/dex/geniusyield/references/validator-v1-19ea.properties",
+            "/dex/geniusyield/references/mint-v1_1-ada7.properties",
+            "/dex/geniusyield/references/validator-v1_1-ada7.properties")) {
+      ReferenceFixture fixture = loadReference(resource);
+
+      assertEquals("mainnet", required(fixture.properties(), "network"), resource);
+      assertTrue(fixture.ref().contains("#"), resource);
+      assertTrue(fixture.address().startsWith("addr1w"), resource);
+      assertEquals(28, fixture.paymentCredential().length, resource);
+      assertEquals(
+          HEX.formatHex(fixture.paymentCredential()),
+          CardanoAddress.paymentCredentialHex(Bech32.decode(fixture.address()).data())
+              .orElseThrow(),
+          resource);
+      assertTrue(fixture.coin() > 0, resource);
+      assertTrue(fixture.blockNo() > 0, resource);
+      assertTrue(fixture.slot() > 0, resource);
+      assertTrue(fixture.txTimestamp() > 0, resource);
+      assertFalse(fixture.datumHashPresent(), resource);
+      assertFalse(fixture.inlineDatumPresent(), resource);
+      assertFalse(fixture.referenceScriptPresent(), resource);
+      assertEquals(0, fixture.assetCount(), resource);
+      assertTrue(List.of("mint", "validator").contains(fixture.referenceKind()), resource);
+    }
+  }
+
+  @Test
+  void liveReferenceSeedsMatchConfigFixtureRefs() {
+    ConfigFixture v1 = loadConfig("/dex/geniusyield/config/config-v1-1872.properties");
+    ConfigFixture v11 = loadConfig("/dex/geniusyield/config/config-v1_1-c8ad.properties");
+    ReferenceFixture v1Mint = loadReference("/dex/geniusyield/references/mint-v1-19ea.properties");
+    ReferenceFixture v1Validator =
+        loadReference("/dex/geniusyield/references/validator-v1-19ea.properties");
+    ReferenceFixture v11Mint =
+        loadReference("/dex/geniusyield/references/mint-v1_1-ada7.properties");
+    ReferenceFixture v11Validator =
+        loadReference("/dex/geniusyield/references/validator-v1_1-ada7.properties");
+
+    assertEquals(v1.mintRef(), v1Mint.ref());
+    assertEquals(v1.validatorRef(), v1Validator.ref());
+    assertEquals(v11.mintRef(), v11Mint.ref());
+    assertEquals(v11.validatorRef(), v11Validator.ref());
+    assertEquals("mint", v1Mint.referenceKind());
+    assertEquals("validator", v1Validator.referenceKind());
+    assertEquals("mint", v11Mint.referenceKind());
+    assertEquals("validator", v11Validator.referenceKind());
+    assertEquals(v1Mint.address(), v1Validator.address());
+    assertEquals(v1Mint.address(), v11Mint.address());
+    assertEquals(v1Mint.paymentCredentialHex(), v11Validator.paymentCredentialHex());
+  }
+
+  @Test
   void configSeedsDoNotImplyPublicGeniusYieldCoverage() {
     assertFalse(
         DexRegistry.mainnet().defs().stream().anyMatch(def -> def.dex() == Dex.GENIUSYIELD),
@@ -216,6 +272,27 @@ final class GeniusYieldFixtureSeedTest {
         Long.parseLong(required(p, "ref_nft_quantity")),
         required(p, "mint_ref"),
         required(p, "validator_ref"),
+        p);
+  }
+
+  private static ReferenceFixture loadReference(String resource) {
+    Properties p = loadProperties(resource);
+    String txId = required(p, "tx_id");
+    long outputIndex = Long.parseLong(required(p, "output_index"));
+    return new ReferenceFixture(
+        txId + "#" + outputIndex,
+        required(p, "surface"),
+        required(p, "reference_kind"),
+        required(p, "address"),
+        hex(p, "payment_credential"),
+        Long.parseLong(required(p, "coin")),
+        Long.parseLong(required(p, "block_no")),
+        Long.parseLong(required(p, "slot")),
+        Long.parseLong(required(p, "tx_timestamp")),
+        !p.getProperty("datum_hash", "").trim().isEmpty(),
+        Boolean.parseBoolean(required(p, "inline_datum_present")),
+        Boolean.parseBoolean(required(p, "reference_script_present")),
+        Integer.parseInt(required(p, "asset_count")),
         p);
   }
 
@@ -275,4 +352,24 @@ final class GeniusYieldFixtureSeedTest {
       String mintRef,
       String validatorRef,
       Properties properties) {}
+
+  private record ReferenceFixture(
+      String ref,
+      String surface,
+      String referenceKind,
+      String address,
+      byte[] paymentCredential,
+      long coin,
+      long blockNo,
+      long slot,
+      long txTimestamp,
+      boolean datumHashPresent,
+      boolean inlineDatumPresent,
+      boolean referenceScriptPresent,
+      int assetCount,
+      Properties properties) {
+    String paymentCredentialHex() {
+      return HEX.formatHex(paymentCredential);
+    }
+  }
 }

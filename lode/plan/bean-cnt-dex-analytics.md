@@ -408,6 +408,10 @@ applicable.
   `GeniusYieldFixtureSeedTest` persists the live config datum bytes recorded by the source-pinned
   audit, verifies datum hashes, ref NFTs, exact signer/fee fields, block metadata, and top-level
   Plutus shape, and proves `DexRegistry.mainnet()` still does not expose `GENIUSYIELD`.
+- [x] GeniusYield V1/V1.1 source-listed mint/validator reference UTxO fixture seed is complete:
+  `GeniusYieldFixtureSeedTest` now persists the four live reference UTxOs from the audit, tests
+  address credentials, coin, block metadata, no-datum/no-reference-script/no-asset shape, and keeps
+  script-byte/order/fill decoder gates open.
 - [x] MuesliSwap order-book local recognizer is implemented without public coverage:
   `MuesliSwapOrderBook` recognizes the source-pinned V1/V1.1 order credentials in local registries,
   local pending-order tests keep the pinned open-order seeds visible but undecoded, wrong credentials
@@ -1156,11 +1160,12 @@ applicable.
   fees, payout address/output evidence, order version, redeemer action, config/reference input, and
   oracle metadata when relevant.
 - [ ] Capture GeniusYield V1/V1.1/V2 golden vectors before decoder registration: V1/V1.1 config datum
-  bytes are now pinned and tested, but live order UTxOs with full datum bytes and order NFTs,
-  V2 deployment/config refs, partial-fill, complete-fill, cancel, multi-order fill, fee-payout,
-  oracle-priced fill transactions, pending-order candidates, redeemers, payout outputs,
-  malformed/wrong-ref/missing-config negatives, and an external GeniusYield app/API or oracle
-  comparison row remain missing.
+  bytes and source-listed mint/validator reference UTxO shapes are now pinned and tested, but live
+  order UTxOs with full datum bytes and order NFTs, V2 deployment/config refs, script bytes where
+  needed, partial-fill, complete-fill, cancel, multi-order fill, fee-payout, oracle-priced fill
+  transactions, pending-order candidates, redeemers, payout outputs, malformed/wrong-ref/
+  missing-config negatives, and an external GeniusYield app/API or oracle comparison row remain
+  missing.
 - [ ] Implement and test a GeniusYield pending-order decoder only after real order datum fixtures are
   pinned. Keep it out of `DexRegistry.mainnet()` and public coverage until positive, negative, and
   regression tests prove versioned V1/V1.1/V2 datum parsing, validity windows, order NFT checks,
@@ -1224,6 +1229,13 @@ applicable.
   config shape, version-specific ref NFTs/refs, and that `DexRegistry.mainnet()` still does not
   expose `GENIUSYIELD`. Verification: `nix develop --accept-flake-config -c gradle
   :bean-index:test --tests com.zw3rk.bean.index.dex.GeniusYieldFixtureSeedTest --rerun-tasks`.
+- [x] 2026-06-28 GeniusYield V1/V1.1 mint/validator reference seeds:
+  `bean-index/src/test/resources/dex/geniusyield/references/` now contains the four source-listed
+  V1/V1.1 mint and validator reference UTxOs. `GeniusYieldFixtureSeedTest` verifies the shared
+  reference script-address credential, block metadata, expected coin values, and Koios-reported
+  no-datum/no-reference-script/no-asset shape, while matching the refs back to the config fixtures.
+  Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.GeniusYieldFixtureSeedTest --rerun-tasks`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
   includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through

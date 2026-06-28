@@ -63,7 +63,9 @@ Fixture seed update (2026-06-28): the live V1/V1.1 config datum bytes are now pe
 `bean-index/src/test/resources/dex/geniusyield/config/` and verified by
 `GeniusYieldFixtureSeedTest`. The test pins datum hashes, ref NFTs, signer fields, fee address,
 maker/taker fee fields, minimum deposit, and the guard that config seeds alone do not register
-`GENIUSYIELD` in public mainnet coverage.
+`GENIUSYIELD` in public mainnet coverage. The four source-listed V1/V1.1 mint/validator reference
+UTxOs are also persisted under `bean-index/src/test/resources/dex/geniusyield/references/` and tested
+for address credential, coin, block metadata, and Koios-reported no-datum/no-reference-script shape.
 
 ## Datum and model notes
 
@@ -97,11 +99,11 @@ This does not fit the current pool-state-first analytics model:
 
 ## Golden vectors needed
 
-- Live V1 and V1.1 config datums are pinned as durable fixture seeds. V2 deployment/config refs remain
-  unresolved.
+- Live V1 and V1.1 config datums and source-listed mint/validator reference UTxO shapes are pinned as
+  durable fixture seeds. Koios reports no reference script bytes on those refs, so script bytes still
+  need a second source if decoder work requires them. V2 deployment/config refs remain unresolved.
 - Live V1, V1.1, and V2 order UTxOs with value, inline datum, order NFT, and config/reference input.
-  The source pins above identify V1/V1.1 reference inputs and hashes; order UTxOs still need chain
-  capture.
+  Order UTxOs still need chain capture.
 - Partial fill, complete fill, cancel, multi-order fill, fee payout, and oracle-priced order txs.
 - Malformed datum, wrong order NFT, missing config/reference, and unsupported price variant negatives.
 - External oracle row from GeniusYield API/app or a reproducible on-chain capture.

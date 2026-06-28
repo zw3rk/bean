@@ -92,6 +92,12 @@ the full datum bytes under `bean-index/src/test/resources/dex/geniusyield/config
 `GeniusYieldFixtureSeedTest`, including datum hashes, ref NFTs, signer fields, fee fields, and the
 guard that config seeds do not imply public `GENIUSYIELD` registry coverage.
 
+Follow-up fixture work also persists the four source-listed V1/V1.1 mint/validator reference UTxOs
+under `bean-index/src/test/resources/dex/geniusyield/references/` and verifies their shared address
+credential, coin values, block metadata, and Koios-reported no-datum/no-reference-script/no-asset
+shape. This records the live UTxO shape only; script bytes still require a second source if future
+decoder work needs them.
+
 ## Decision
 
 The GeniusYield V1/V1.1 mainnet config addresses, ref NFTs, mint refs, and validator refs are
