@@ -1005,6 +1005,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
   filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a
   filled post without intent and a missing filled stream frame.
+- [x] Harden pending-order Worker routing against body/query network drift without claiming live
+  mainnet proof: `cloud/sentry-api-cf/src/worker.ts` now parses pending-order POST bodies before
+  choosing the per-network Durable Object and rejects `/v1/stream/pending-order?network=...` requests
+  whose body `network` disagrees with the query. Regression coverage proves mismatches return `400`
+  without routing to the fake DO; the DO keeps its own network check as defense-in-depth.
 - [x] Harden pending-order sink false-positive coverage without claiming live mainnet proof:
   `PendingDexOrderPushSinkTest` now rejects fetched bodies whose computed tx id disagrees with the
   `TxBodySeen` announcement and proves duplicate sightings of the same decoded order produce only one

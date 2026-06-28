@@ -71,6 +71,32 @@ test("POST /v1/stream/pending-order rejects bad network before DO routing", asyn
   assert.equal(calls.length, 0);
 });
 
+test("POST /v1/stream/pending-order rejects body/query network mismatch before DO routing", async () => {
+  const { env, calls } = fakeEnv();
+  const resp = await worker.fetch(
+    new Request("https://sentry.example/v1/stream/pending-order?network=mainnet", {
+      method: "POST",
+      headers: { Authorization: "Bearer stream-token" },
+      body: JSON.stringify({
+        order: {
+          network: "preview",
+          status: "pending",
+          dex: "MINSWAP_V2",
+          tx_id: "ab".repeat(32),
+          output_index: 0,
+          coin: "2500000",
+        },
+      }),
+    }),
+    env as any,
+    ctx as any,
+  );
+
+  assert.equal(resp.status, 400);
+  assert.deepEqual(await resp.json(), { error: "wrong network" });
+  assert.equal(calls.length, 0);
+});
+
 test("POST /v1/stream/pending-order routes authorized pushes to the per-network DO", async () => {
   const { env, calls } = fakeEnv();
   const body = JSON.stringify({

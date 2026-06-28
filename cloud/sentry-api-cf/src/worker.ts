@@ -57,7 +57,7 @@ import {
 // The Durable Object class must be exported from the Worker entrypoint for its binding (ADR-0026 —
 // the per-network live-chain streaming hub).
 export { ChainHubDO } from "./chain-hub-do.ts";
-import { authMatches } from "./chain-hub-do.ts";
+import { authMatches, isPendingOrderEvent } from "./chain-hub-do.ts";
 import { decodeBlockContents, decodeTxDetail } from "./block-contents.ts";
 
 /** Where raw block/tx bodies live (R2-backed, public + immutable): GET /v1/bodies/<net>/block/<hash>. */
@@ -131,6 +131,17 @@ export default {
         network = validateNetwork(url.searchParams.get("network") ?? "preview");
       } catch {
         return json({ error: "bad network" }, 400);
+      }
+      if (url.pathname === "/v1/stream/pending-order") {
+        let candidate: unknown;
+        try {
+          const body = (await req.clone().json()) as { order?: unknown } | unknown;
+          candidate = (body as { order?: unknown }).order ?? body;
+        } catch {
+          return json({ error: "bad body" }, 400);
+        }
+        if (!isPendingOrderEvent(candidate)) return json({ error: "bad pending order" }, 400);
+        if (candidate.network !== network) return json({ error: "wrong network" }, 400);
       }
       const stub = env.CHAIN_HUB_DO.get(env.CHAIN_HUB_DO.idFromName(network));
       return stub.fetch(req);

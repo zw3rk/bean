@@ -650,6 +650,9 @@ schemas.
   local evidence now proves pending/filled `pending_order` stream frames carry the same canonical JSON
   payloads as `pending-order-posts.jsonl`, while deterministic mainnet mempool and live browser proof
   remain unchecked.
+- [x] Pending-order Worker network-boundary hardening is mirrored in the analytics plan:
+  pending-order POST bodies are now checked against the query network before the Worker chooses a
+  per-network Durable Object, while the live mainnet pending/filled-order proof remains unchecked.
 - [x] CNT-only CIP-26 reload side-effect hardening is mirrored in the analytics plan: metadata-only
   refreshes now fail closed if the operator wrapper sees unexpected `dex_orderbook_fill.jsonl(.tmp)`
   artifacts, preserving the recurring DEX/order-book evidence gates.
