@@ -586,6 +586,9 @@ schemas.
 - [x] Synthetic MuesliSwap/GeniusYield order-book value-accounting hardening is mirrored in the
   analytics plan: zero/negative native-asset clutter on consumed order values and creator payouts now
   fails closed locally, while public order-book coverage remains evidence-gated.
+- [x] Synthetic MuesliSwap native-offer contained-ADA hardening is mirrored in the analytics plan:
+  exact 1.9 ADA order containment is accepted locally but excluded from fill volume, while public
+  MuesliSwap order-book coverage remains gated on real vectors and production evidence.
 - [x] Local GeniusYield order-book row-key hardening is mirrored in the analytics plan:
   `fill_index` now follows emitted decoder-output order even when non-GeniusYield inputs are
   interleaved, while public GeniusYield coverage remains gated on real vectors and production

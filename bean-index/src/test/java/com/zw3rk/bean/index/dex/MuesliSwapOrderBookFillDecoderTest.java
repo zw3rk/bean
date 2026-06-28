@@ -53,6 +53,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
   private static final BigInteger MILK_AMOUNT = BigInteger.valueOf(50_000_000L);
   private static final BigInteger ADA_AMOUNT = BigInteger.valueOf(12_000_000L);
+  private static final long NATIVE_OFFER_MIN_ADA = 1_900_000L;
   private static final long NATIVE_PAYOUT_ADA = 1_500_000L;
   private static final byte[] CREATOR_A = Fixtures.baseAddress(0x31, 0x41);
   private static final byte[] CREATOR_B = Fixtures.baseAddress(0x32, 0x42);
@@ -80,6 +81,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertEquals(MILK_AMOUNT, nativeOffer.amountIn());
     assertTrue(nativeOffer.assetOut().isEmpty());
     assertEquals(ADA_AMOUNT, nativeOffer.amountOut());
+    assertEquals(ADA_AMOUNT, nativeOffer.adaVolume().orElseThrow());
     assertEquals(BigInteger.ZERO, nativeOffer.containedFee());
     assertEquals(HEX.formatHex(CREATOR_A), nativeOffer.payoutAddress());
     assertEquals(HEX.formatHex(s.tx().txId()) + "#0", nativeOffer.payoutRef());
@@ -97,6 +99,44 @@ final class MuesliSwapOrderBookFillDecoderTest {
 
     assertFalse(
         DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
+  }
+
+  @Test
+  void nativeOfferContainingMinAdaDecodesAsTokenOnly() {
+    Scenario s = fullMatchScenario();
+
+    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+
+    assertEquals(2, fills.size());
+    DexOrderBookFill nativeOffer = fills.getFirst();
+    assertEquals(Optional.of(MILK), nativeOffer.assetIn());
+    assertEquals(MILK_AMOUNT, nativeOffer.amountIn());
+    assertTrue(nativeOffer.assetOut().isEmpty());
+    assertEquals(ADA_AMOUNT, nativeOffer.amountOut());
+    assertEquals(ADA_AMOUNT, nativeOffer.adaVolume().orElseThrow());
+    assertEquals(BigInteger.ZERO, nativeOffer.containedFee());
+  }
+
+  @Test
+  void nativeOfferWithWrongContainedAdaFailsClosed() {
+    for (long coin : List.of(0L, NATIVE_OFFER_MIN_ADA - 1, NATIVE_OFFER_MIN_ADA + 1)) {
+      Scenario s =
+          fullMatchScenario(
+              Redeemer.FULL_MATCH,
+              Redeemer.FULL_MATCH,
+              "v1",
+              ADA_AMOUNT,
+              0,
+              1,
+              NATIVE_PAYOUT_ADA,
+              coin,
+              new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
+              new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
+
+      assertTrue(
+          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          "native order offer must carry exact contained ADA: " + coin);
+    }
   }
 
   @Test
@@ -235,6 +275,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
               0,
               1,
               NATIVE_PAYOUT_ADA,
+              NATIVE_OFFER_MIN_ADA,
               new MultiAsset(assets),
               new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
 
@@ -258,6 +299,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
               0,
               1,
               NATIVE_PAYOUT_ADA,
+              NATIVE_OFFER_MIN_ADA,
               new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
               new MultiAsset(assets));
 
@@ -405,6 +447,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
         orderASpendIndex,
         orderBSpendIndex,
         nativePayoutAda,
+        NATIVE_OFFER_MIN_ADA,
         new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
         new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
   }
@@ -417,6 +460,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
       long orderASpendIndex,
       long orderBSpendIndex,
       long nativePayoutAda,
+      long orderACoin,
       MultiAsset orderAAssets,
       MultiAsset nativePayoutAssets) {
     OutputRef orderA = new OutputRef(Fixtures.txId(0xA1), 0);
@@ -439,7 +483,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
         spentOrder(
             orderA,
             orderAddress("v1"),
-            0,
+            orderACoin,
             orderAAssets,
             ORDER_A_DATUM,
             tx,

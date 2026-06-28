@@ -853,6 +853,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   order values and creator payouts before writing `dex_orderbook_fill` rows. Focused regression tests
   cover zero and negative clutter for both protocols while public order-book coverage stays gated on
   real mainnet fill/cancel vectors, export/load, public route evidence, and UI evidence.
+- [x] Harden synthetic MuesliSwap native-offer contained-ADA accounting without claiming public
+  coverage: native-token order inputs may carry the exact pinned 1.9 ADA minimum, but that lovelace is
+  excluded from fill volume. Missing, underpaid, and overpaid contained ADA fail closed while public
+  MuesliSwap order-book coverage stays gated on real fill/cancel vectors.
 - [ ] Splash/Spectrum public coverage is still open. Spectrum legacy `cfmm:v1`, Splash current
   `cfmm:v5`/`cfmm:v6`, and `weighted:v2` have local unregistered slices, but source-to-deployed-script
   closure, broader golden vectors, registration, export/backfill, ClickHouse load, Worker/static deploy,
