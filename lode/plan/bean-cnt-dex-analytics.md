@@ -480,6 +480,12 @@ applicable.
   `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and dashboard evidence are still required. The
   future production evidence run must include
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`.
+- [ ] WingRiders local request/no-trade hardening still has a source-shaped follow-up: add any
+  remaining request, non-swap, treasury, and reward variants as fail-closed tests in
+  `WingRidersV2OrderDecoderTest`, `WingRidersV2PoolDecoderTest`, `DexTradeTrackerTest`, and
+  `DexCntEnricherTest`, proving request outputs stay visible, swap intent stays empty where
+  appropriate, and no false `dex_swap` row is emitted. This is local readiness only and does not
+  close public WingRiders coverage.
 - [x] Harden WingRiders compact-pool negative coverage for wrong request-validator hashes and invalid
   datum asset pairs: `WingRidersV2PoolDecoderTest` now proves pool-looking values cannot decode when
   the compact datum points at the wrong request script, repeats ADA on both sides, or names a missing
@@ -508,6 +514,10 @@ applicable.
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
   partial tmp exports, and stages ClickHouse inserts through guarded tables. Public WingRiders
   coverage remains open until a real production run and public evidence are archived.
+- [ ] Protocol backfill/load helpers still need final-target reconciliation before a production run can
+  be accepted: `scripts/wingriders-v2-backfill-load.sh` and `scripts/sundae-v3-backfill-load.sh`
+  should prove every staged pool/swap key exists in the canonical ClickHouse tables after insertion
+  and that idempotent reruns leave zero missing or duplicate target keys.
 - [ ] MuesliSwap AMM public DEX coverage remains missing. Local pool, batch-order, reserve-delta,
   deposit/withdraw non-swap, negative, exporter, and API readiness tests exist, but real
   `OneSideDeposit`, oracle/app comparison, production backfill/load, coverage-route evidence, and
@@ -757,6 +767,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   remaining user-facing gap is only tracked in chat, and the active unchecked todo set below still
   covers public protocol breadth, per-protocol labels, recurring CNT/CIP-26 health, deterministic
   mempool evidence, live pending/filled orders, deploy/status evidence, and linear-only integration.
+- [x] Current "make sure we track all of these missing items in the todo list" follow-up after the
+  order-book DEX-filter evidence and open-item audit is mirrored here: the active unchecked todo set
+  now explicitly includes WingRiders source-shaped request/no-trade hardening, protocol backfill
+  final-target reconciliation, synthetic pending/filled raw-object and stream correlation, and local
+  label/CIP-26 drift fixtures, in addition to the recurring public coverage and production gates.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
@@ -870,11 +885,20 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `scripts/pending-order-local-evidence.sh` now proves every `tx-body-seen.jsonl` transaction id has
   a matching successful `/v1/bodies/<network>/tx/<tx_id>` coordinator fetch. Regression coverage
   rejects a two-fetch artifact whose second fetch points at the wrong tx id.
+- [ ] Synthetic pending/filled evidence correlation still needs a stricter local artifact matrix:
+  `scripts/pending-order-local-evidence.sh` should reject missing or mismatched `raw_object_key`
+  values in `tx-body-seen.jsonl`, prove filled events correlate to the original consumed output and
+  rendered overlay state, and reject mismatched pending/filled stream frames. This remains local
+  evidence only; deterministic mainnet mempool proof stays open.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair
   fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed names classified and fixed or
   explicitly shortened.
+- [ ] Local label/CIP-26 evidence-script hardening remains open: expand fake-route fixtures for future
+  protocols and CNT detail drift so raw side labels across pools, pairs, volume, trades, and
+  order-book fills fail closed, accepted shortened raw fallbacks stay explicit, and
+  `/v1/cnt/tokens` versus `/v1/cnt/token` supply, decimals, and metadata mismatches are rejected.
 - [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
   registry mirror source, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion,
   HOSKY/top-CNT display quality, public `/v1/cnt/*` responses, and dashboard rendering.

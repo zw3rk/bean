@@ -596,6 +596,10 @@ schemas.
   source of truth for public DEX breadth, WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield
   order-book, Splash/Spectrum, VyFinance, labels, CNT/CIP-26 health, mempool proof, live
   pending/filled-order proof, deploy/status evidence, and linear-only integration.
+- [x] Latest open-item audit after order-book DEX filtering is mirrored in the analytics todo sync:
+  WingRiders source-shaped no-trade hardening, protocol backfill final-target reconciliation,
+  synthetic pending/filled raw-object and stream correlation, and local label/CIP-26 drift fixtures
+  are now explicit unchecked tasks there.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence
