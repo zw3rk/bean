@@ -247,7 +247,7 @@ export function dexTradesSql(pair: string, limit: number, net?: string, dex?: st
 }
 
 /** Recent order-book fills, separate from AMM reserve-delta swaps. */
-export function dexOrderbookFillsSql(limit: number, net?: string, pair?: string): string {
+export function dexOrderbookFillsSql(limit: number, net?: string, pair?: string, dex?: string): string {
   const pairClause = pair ? ` AND pair = '${pair}'` : "";
   return (
     `SELECT network, dex, tx_id, order_ref, fill_index, order_version, redeemer_action,
@@ -257,7 +257,7 @@ export function dexOrderbookFillsSql(limit: number, net?: string, pair?: string)
             toString(contained_fee) AS contained_fee, payout_address, payout_ref, oracle_ref,
             oracle_metadata, slot_no, block_no
      FROM sentry.dex_orderbook_fill
-     WHERE 1${netClause(net, "AND")}${pairClause}
+     WHERE 1${netClause(net, "AND")}${pairClause}${dexClause(dex, "AND")}
      ORDER BY slot_no DESC, tx_id DESC, fill_index ASC LIMIT ${limit}`
   );
 }

@@ -527,6 +527,10 @@ schemas.
 - [x] Recurring DEX label audits now include `/v1/dex/orderbook/fills`: future MuesliSwap/GeniusYield
   fill rows must have decoded or explicitly shortened `asset_in_label`, `asset_out_label`, and
   `pair_label` values before public order-book coverage is accepted.
+- [x] Order-book fill evidence now supports protocol-specific route filtering:
+  `/v1/dex/orderbook/fills?dex=<DEX>` uses the same validated DEX filter as the AMM routes, and the
+  recurring label audit samples it for `--require-dex=<DEX>` so future order-book protocols cannot
+  depend on top-N route ordering.
 - [x] Recurring public deploy/status evidence now also archives `/v1/dex/volume`,
   representative `/v1/dex/trades`, and the deployed observatory HTML. The evidence gate records
   sample counts, the sampled trade pair, HTML byte count/SHA-256, and fails if the dashboard no

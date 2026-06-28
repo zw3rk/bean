@@ -393,9 +393,15 @@ async function handle(req: Request, env: Env): Promise<Response> {
         if (pair !== undefined && !/^[0-9a-f.|]+$/.test(pair)) {
           return json({ error: "bad pair" }, 400);
         }
+        let dex: string | undefined;
+        try {
+          dex = dexFilter(url);
+        } catch {
+          return json({ error: "bad dex" }, 400);
+        }
         const raw = parseInt(url.searchParams.get("limit") ?? "100", 10);
         const limit = Math.max(1, Math.min(500, Number.isFinite(raw) ? raw : 100));
-        return json(enrichDexRows(await queryOrderbookFills(env, dexOrderbookFillsSql(limit, net, pair))));
+        return json(enrichDexRows(await queryOrderbookFills(env, dexOrderbookFillsSql(limit, net, pair, dex))));
       }
       if (p === "/v1/dex/ohlc") {
         const pair = (url.searchParams.get("pair") ?? "").toLowerCase();

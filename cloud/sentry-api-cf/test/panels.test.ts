@@ -406,6 +406,14 @@ test("dexOrderbookFillsSql reads future order-book fills separately from dex_swa
   assert.doesNotMatch(sql, /dex_swap/);
 });
 
+test("dexOrderbookFillsSql can scope by DEX", () => {
+  const sql = dexOrderbookFillsSql(50, "mainnet", "aa.4d494e|bb.55534441", "GENIUSYIELD");
+  assert.match(sql, /FROM sentry\.dex_orderbook_fill/);
+  assert.match(sql, /AND network = 'mainnet'/);
+  assert.match(sql, /AND pair = 'aa\.4d494e\|bb\.55534441'/);
+  assert.match(sql, /AND dex = 'GENIUSYIELD'/);
+});
+
 test("dexOhlcSql buckets dex_swap into OHLC candles with a float price", () => {
   const sql = dexOhlcSql("ada|cc.4d494e", 3600, "preview");
   assert.match(sql, /intDiv\(slot_no, 3600\) \* 3600 AS bucket/);

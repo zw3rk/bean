@@ -547,6 +547,12 @@ applicable.
   records `orderbook_fill_rows`, rejects raw `asset_in_label`, `asset_out_label`, and `pair_label`
   fragments, and still accepts the current empty placeholder route. Verification:
   `bash scripts/test/dex-pair-label-audit-test.sh`.
+- [x] Future order-book protocol evidence can now be DEX-filtered:
+  `/v1/dex/orderbook/fills` accepts the same validated `dex=<DEX>` filter as the AMM DEX routes, and
+  `scripts/dex-pair-label-audit.sh --require-dex=<DEX>` samples the filtered order-book fill route.
+  This lets a future MuesliSwap/GeniusYield public proof avoid top-N ordering accidents without
+  claiming either protocol is public today. Verification: `make sentry-api-cf-test` and
+  `bash scripts/test/dex-pair-label-audit-test.sh`.
 - [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
   off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
   `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a

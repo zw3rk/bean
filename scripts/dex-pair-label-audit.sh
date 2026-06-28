@@ -378,9 +378,15 @@ for (const dex of requiredDexes) {
     `DEX volume for ${dex}`,
     `volume-${dex}`,
   );
+  const filteredOrderbookFills = fetchRows(
+    routeUrl("/v1/dex/orderbook/fills", { network, dex, limit: sampleLimit }),
+    `DEX orderbook fills for ${dex}`,
+    `orderbook-fills-${dex}`,
+  );
   auditRows(filteredPools, `dex_pools:${dex}`, stats.errors, stats);
   auditRows(filteredPairs, `dex_pairs:${dex}`, stats.errors, stats);
   auditRows(filteredVolume, `dex_volume:${dex}`, stats.errors, stats);
+  auditRows(filteredOrderbookFills, `dex_orderbook_fills:${dex}`, stats.errors, stats);
 
   const filteredCandidatePairs = [];
   for (const row of [...filteredPairs, ...filteredPools, ...filteredVolume]) {

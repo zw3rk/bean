@@ -161,6 +161,7 @@ function rows(url) {
     return [tradeRow];
   }
   if (pathname === "/v1/dex/orderbook/fills") {
+    if (dex && dex !== "GENIUSYIELD") return [];
     if (mode === "empty-orderbook-fills") return [];
     if (mode === "orderbook-object-response") return { rows: [orderbookFill] };
     if (mode === "orderbook-raw-label") return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
@@ -273,12 +274,31 @@ grep -F 'trades=' "$TMP/require-wing.out" >/dev/null
 grep -F '/v1/dex/pools?network=mainnet&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/pairs?network=mainnet&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/volume?network=mainnet&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/orderbook/fills?network=mainnet&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/trades?network=mainnet&pair=ada%7Caf2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254&dex=WINGRIDERS_V2' "$TMP/requests.log" >/dev/null
 node - "$TMP/require-wing.json" <<'NODE'
 const fs = require("node:fs");
 const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
 if (!summary.dex_samples.WINGRIDERS_V2) throw new Error("expected filtered WINGRIDERS_V2 sample");
+NODE
+
+: >"$TMP/requests.log"
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-dex=GENIUSYIELD \
+  --allow-empty-trades \
+  --out="$TMP/require-geniusyield.json" >"$TMP/require-geniusyield.out"
+grep -F '/v1/dex/orderbook/fills?network=mainnet&dex=GENIUSYIELD' "$TMP/requests.log" >/dev/null
+node - "$TMP/require-geniusyield.json" <<'NODE'
+const fs = require("node:fs");
+const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
+if (!summary.dex_samples.GENIUSYIELD) throw new Error("expected filtered GENIUSYIELD orderbook sample");
+if (summary.dex_samples.GENIUSYIELD < 2) {
+  throw new Error(`expected global plus filtered GENIUSYIELD samples, got ${summary.dex_samples.GENIUSYIELD}`);
+}
 NODE
 if "$ROOT/scripts/dex-pair-label-audit.sh" \
   --network=mainnet \

@@ -227,6 +227,15 @@ test("DEX routes accept a dex filter and pass it into ClickHouse SQL", async () 
   assert.match(trades.sql, /WHERE pair = 'aa\.4e49474854\|bb\.5553444d'/);
   assert.match(trades.sql, /AND network = 'mainnet'/);
   assert.match(trades.sql, /AND dex = 'WINGRIDERS_V2'/);
+
+  const orderbookFills = await routeSql(
+    "/v1/dex/orderbook/fills?network=mainnet&pair=aa.4e49474854|bb.55534441&dex=GENIUSYIELD",
+  );
+  assert.equal(orderbookFills.status, 200);
+  assert.match(orderbookFills.sql, /FROM sentry\.dex_orderbook_fill/);
+  assert.match(orderbookFills.sql, /AND pair = 'aa\.4e49474854\|bb\.55534441'/);
+  assert.match(orderbookFills.sql, /AND network = 'mainnet'/);
+  assert.match(orderbookFills.sql, /AND dex = 'GENIUSYIELD'/);
 });
 
 test("DEX routes reject malformed dex filters before querying ClickHouse", async () => {
@@ -234,6 +243,11 @@ test("DEX routes reject malformed dex filters before querying ClickHouse", async
   assert.equal(result.status, 400);
   assert.deepEqual(result.body, { error: "bad dex" });
   assert.equal(result.queries, 0);
+
+  const orderbookFills = await routeSql("/v1/dex/orderbook/fills?network=mainnet&dex=geniusyield;drop");
+  assert.equal(orderbookFills.status, 400);
+  assert.deepEqual(orderbookFills.body, { error: "bad dex" });
+  assert.equal(orderbookFills.queries, 0);
 });
 
 test("GET /v1/dex/orderbook/fills labels assets while preserving order-book evidence", async () => {
