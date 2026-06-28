@@ -229,6 +229,14 @@ linked implementation, production load, public API evidence, and UI evidence are
   transaction-context fill decoders feed `DexCntEnricher.BlockDexRows.orderBookFills`, and
   `CntDexExportMain.exportDexRows` writes `dex_orderbook_fill.jsonl` while preserving fail-closed
   decoder behavior and `--dex` filtering.
+- [x] Follow-up todo reconciliation is explicit: the current user-facing missing items are represented
+  here as checked current-state facts or unchecked gates, so future DEX breadth, WingRiders public
+  coverage, pair-label quality, CIP-26 health, deterministic mempool proof, deployment evidence, and
+  linear-history integration cannot be closed by explanation alone.
+- [x] WingRiders local exporter JSONL gate is complete: `CntDexExportMainTest` now drives the real
+  WingRiders ADA/WRT before/after fixture through `exportDexRows`, proves `dex_pool_state.jsonl` and
+  `dex_swap.jsonl` carry `WINGRIDERS_V2`, and proves a Minswap-only filter excludes those rows. This
+  does not close the production backfill/public-coverage todo.
 - [ ] Order-book decoder/export/backfill work remains missing: future MuesliSwap/GeniusYield decoders
   still need real fixtures, transaction-context decoding, protocol-specific fill decoder wiring,
   ClickHouse load evidence, Worker/static deploy evidence, and public UI evidence before they count
@@ -1814,6 +1822,15 @@ linked implementation, production load, public API evidence, and UI evidence are
   [wingriders.md](../research/dex/wingriders.md). Initial implementation scope is constant-product
   pools only; stableswap, multi-fee public schema, and unproven treasury/agent-fee accounting remain
   fail-closed until live fixtures and model changes prove them.
+- [x] 2026-06-28 WingRiders exporter JSONL local gate:
+  `CntDexExportMainTest.dexExportHelperWritesWingRidersRowsWithDexFilter` exports the real ADA/WRT
+  before/after fixture with `--dex=WINGRIDERS_V2` semantics, validates pool reserves, fee numerator,
+  swap amounts, and empty aggregate `order_ref`, and verifies a `MINSWAP_V1` filter does not emit
+  WingRiders pool or swap files. Production coverage remains open until a backfill/load/deploy proves
+  public WingRiders rows. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
+  --tests com.zw3rk.bean.index.CntDexExportMainTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --rerun-tasks`.
 
 ## Public Sentry API routes
 

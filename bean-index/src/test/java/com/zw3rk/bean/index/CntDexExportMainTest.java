@@ -31,6 +31,7 @@ import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
+import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -337,6 +338,58 @@ final class CntDexExportMainTest {
     assertTrue(swap.contains("\"order_min_output\":" + c.order().minimumReceiveAmount()), swap);
     assertTrue(swap.contains("\"order_payout\":" + c.scoop().expectedDeltaB().negate()), swap);
     assertTrue(swap.contains("\"order_fee_side\":\"symmetric\""), swap);
+  }
+
+  @Test
+  void dexExportHelperWritesWingRidersRowsWithDexFilter(@TempDir Path dir) throws Exception {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrt();
+    Path outDir = dir.resolve("wingriders-out");
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(c.beforeBlock(), c.afterBlock()),
+              new InMemoryIndex(),
+              DexTransactionContextTradeDecoders.none(),
+              sink,
+              Optional.of(Dex.WINGRIDERS_V2));
+    }
+
+    assertEquals(2, applied);
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"WINGRIDERS_V2\""), pool);
+    assertTrue(pool.contains("\"reserve_a\":" + c.after().expectedReserveA()), pool);
+    assertTrue(pool.contains("\"reserve_b\":" + c.after().expectedReserveB()), pool);
+    assertTrue(pool.contains("\"fee_numerator\":35"), pool);
+    assertFalse(pool.contains("\"dex\":\"MINSWAP_V1\""), pool);
+
+    String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(swap.contains("\"dex\":\"WINGRIDERS_V2\""), swap);
+    assertTrue(swap.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveB()), swap);
+    assertTrue(swap.contains("\"amount_out\":" + c.scoop().expectedDeltaReserveA().negate()), swap);
+    assertTrue(swap.contains("\"order_ref\":\"\""), swap);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "AMM reserve-delta export must not write order-book fills");
+
+    Path filteredOut = dir.resolve("wingriders-filtered-out");
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(filteredOut)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          List.of(c.beforeBlock(), c.afterBlock()),
+          new InMemoryIndex(),
+          DexTransactionContextTradeDecoders.none(),
+          sink,
+          Optional.of(Dex.MINSWAP_V1));
+    }
+    assertFalse(
+        Files.exists(filteredOut.resolve("dex_pool_state.jsonl")),
+        "Minswap-only export filter must exclude WingRiders pool rows");
+    assertFalse(
+        Files.exists(filteredOut.resolve("dex_swap.jsonl")),
+        "Minswap-only export filter must exclude WingRiders swap rows");
   }
 
   @Test

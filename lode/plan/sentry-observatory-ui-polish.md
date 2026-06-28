@@ -351,6 +351,10 @@ schemas.
   WingRiders public coverage, remaining DEX protocols, pair-label quality, recurring CIP-26 health,
   top-CNT display quality, deterministic mempool proof, deployment evidence, and linear-only
   integration remain explicit unchecked todos there.
+- [x] Latest "track all missing items" follow-up was re-audited against
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
+  the ledger now also records the local WingRiders exporter JSONL gate separately from the still-open
+  WingRiders production backfill/public-coverage gate.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,

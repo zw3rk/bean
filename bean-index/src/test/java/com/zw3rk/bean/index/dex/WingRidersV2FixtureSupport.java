@@ -31,13 +31,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 
-final class WingRidersV2FixtureSupport {
+public final class WingRidersV2FixtureSupport {
 
   private static final HexFormat HEX = HexFormat.of();
 
   private WingRidersV2FixtureSupport() {}
 
-  static Case adaWrt() {
+  public static Case adaWrt() {
     PoolFixture before =
         loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties");
     PoolFixture after =
@@ -46,7 +46,7 @@ final class WingRidersV2FixtureSupport {
     return new Case(before, after, scoop);
   }
 
-  static Case adaWrtAdaToWrt() {
+  public static Case adaWrtAdaToWrt() {
     PoolFixture before =
         loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-9ab50.properties");
     PoolFixture after =
@@ -55,16 +55,17 @@ final class WingRidersV2FixtureSupport {
     return new Case(before, after, scoop);
   }
 
-  static Case adaWrtAddLiquidity() {
+  public static Case adaWrtAddLiquidity() {
     PoolFixture before =
         loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-61d6.properties");
     PoolFixture after =
         loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-61d6.properties");
-    ScoopFixture scoop = loadScoop("/dex/wingriders-v2/scoops/add-liquidity-ada-wrt-61d6.properties");
+    ScoopFixture scoop =
+        loadScoop("/dex/wingriders-v2/scoops/add-liquidity-ada-wrt-61d6.properties");
     return new Case(before, after, scoop);
   }
 
-  static Case adaWrtWithdrawLiquidity() {
+  public static Case adaWrtWithdrawLiquidity() {
     PoolFixture before =
         loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-61d6.properties");
     PoolFixture after =
@@ -100,7 +101,8 @@ final class WingRidersV2FixtureSupport {
         bigInt(p, "expected_delta_reserve_b"));
   }
 
-  private static IngestBlock block(PoolFixture pool, long slot, int hashFill, long blockNo, int txidFill) {
+  private static IngestBlock block(
+      PoolFixture pool, long slot, int hashFill, long blockNo, int txidFill) {
     Transaction.Output out =
         new Transaction.Output(
             poolAddress(),
@@ -176,17 +178,17 @@ final class WingRidersV2FixtureSupport {
     return value.trim();
   }
 
-  record Case(PoolFixture before, PoolFixture after, ScoopFixture scoop) {
-    IngestBlock beforeBlock() {
+  public record Case(PoolFixture before, PoolFixture after, ScoopFixture scoop) {
+    public IngestBlock beforeBlock() {
       return block(before, scoop.slot() - 1, 0x71, scoop.blockNo() - 1, 0x71);
     }
 
-    IngestBlock afterBlock() {
+    public IngestBlock afterBlock() {
       return block(after, scoop.slot(), 0x72, scoop.blockNo(), 0x72);
     }
   }
 
-  record PoolFixture(
+  public record PoolFixture(
       String txId,
       long coin,
       byte[] inlineDatum,
@@ -210,7 +212,7 @@ final class WingRidersV2FixtureSupport {
     }
   }
 
-  record ScoopFixture(
+  public record ScoopFixture(
       String txId,
       long slot,
       long blockNo,
