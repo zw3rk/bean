@@ -121,7 +121,8 @@ schemas.
 - [x] The local MuesliSwap AMM hash-only pool-datum blocker is closed in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md): pool folding can resolve hash-only datum
   outputs through `QueryIndex` when an index is available. Muesli public coverage still remains open
-  until old/new vectors, registration, backfill/load, `/v1/dex/coverage`, and public UI evidence land.
+  until remaining non-swap/negative/oracle vectors, registration, backfill/load, `/v1/dex/coverage`,
+  and public UI evidence land.
 - [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes,
   WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures,
   and the local constant-product decoder are complete, but remaining treasury/reward/negative
@@ -373,14 +374,14 @@ schemas.
   while golden vectors, decoder implementation, and public coverage remain open.
 - [x] MuesliSwap live fixture seed progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
-  V1/V1.1 open order seeds and AMM pool/batch-order datum seeds are now pinned and tested, while
-  matched/cancel order-book transactions, old/new AMM swaps, redeemers, additional negative fixtures,
-  and public coverage remain open.
+  V1/V1.1 open order seeds, AMM pool/batch-order datum seeds, and two AMM old/new reserve-delta
+  vectors are now pinned and tested, while matched/cancel order-book transactions, non-swap AMM
+  vectors, additional negative fixtures, oracle comparison, and public coverage remain open.
 - [x] MuesliSwap AMM local decoder progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   the first pool-state decoder is implemented and tested against the pinned pool datum, but remains
-  absent from mainnet registry/public coverage until old/new swap vectors, backfill/load, and public
-  evidence exist.
+  absent from mainnet registry/public coverage until remaining non-swap/negative/oracle vectors,
+  backfill/load, and public evidence exist.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,

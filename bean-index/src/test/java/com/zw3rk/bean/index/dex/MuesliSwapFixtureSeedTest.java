@@ -42,7 +42,10 @@ final class MuesliSwapFixtureSeedTest {
   void ammPoolAndBatchOrderDatumSeedsDecodeAndHashToRecordedDatumHash() {
     for (String resource :
         List.of(
+            "/dex/muesliswap/amm/pool-muesliswaptestpool-before-6cba.properties",
             "/dex/muesliswap/amm/pool-muesliswaptestpool-6cba.properties",
+            "/dex/muesliswap/amm/pool-worldmobile-before-2812.properties",
+            "/dex/muesliswap/amm/pool-worldmobile-after-2812.properties",
             "/dex/muesliswap/amm/batch-order-a6cf.properties")) {
       DatumFixture fixture = loadDatumFixture(resource);
 
@@ -78,6 +81,47 @@ final class MuesliSwapFixtureSeedTest {
     assertEquals("1", required(pool.properties(), "factory_quantity"));
     assertEquals("MuesliSwapTestPool", required(pool.properties(), "pool_token_label"));
     assertEquals("MuesliSwap_AMM", required(pool.properties(), "factory_label"));
+  }
+
+  @Test
+  void ammSwapSeedPinsOldNewPoolReserveDelta() {
+    assertSwapVector(
+        "/dex/muesliswap/amm/pool-muesliswaptestpool-before-6cba.properties",
+        "/dex/muesliswap/amm/pool-muesliswaptestpool-6cba.properties",
+        "/dex/muesliswap/amm/swap-muesliswaptestpool-6cba.properties");
+    assertSwapVector(
+        "/dex/muesliswap/amm/pool-worldmobile-before-2812.properties",
+        "/dex/muesliswap/amm/pool-worldmobile-after-2812.properties",
+        "/dex/muesliswap/amm/swap-worldmobile-2812.properties");
+  }
+
+  private static void assertSwapVector(String beforeResource, String afterResource, String swapResource) {
+    DatumFixture before = loadDatumFixture(beforeResource);
+    DatumFixture after = loadDatumFixture(afterResource);
+    Properties swap = loadProperties(swapResource);
+
+    assertEquals(required(swap, "before_pool_ref"), before.ref());
+    assertEquals(required(swap, "after_pool_ref"), after.ref());
+    assertEquals(required(before.properties(), "spent_by_tx_id"), required(swap, "tx_id"));
+    assertEquals(before.datumHashHex(), after.datumHashHex());
+    assertEquals(before.inlineDatumHex(), after.inlineDatumHex());
+    assertEquals(
+        new BigInteger(required(swap, "expected_delta_reserve_a")),
+        BigInteger.valueOf(after.coin()).subtract(BigInteger.valueOf(before.coin())));
+    assertEquals(
+        new BigInteger(required(swap, "expected_delta_reserve_b")),
+        new BigInteger(required(after.properties(), "pool_token_quantity"))
+            .subtract(new BigInteger(required(before.properties(), "pool_token_quantity"))));
+    assertEquals(required(swap, "asset_out_label"), required(after.properties(), "pool_token_label"));
+    assertEquals(required(swap, "asset_out_policy"), required(after.properties(), "pool_token_policy"));
+    assertEquals(required(swap, "asset_out_name"), required(after.properties(), "pool_token_name"));
+    if (swap.containsKey("payout_asset_quantity")) {
+      assertEquals(required(swap, "payout_asset_quantity"), required(swap, "expected_amount_out"));
+    }
+    if (swap.containsKey("pool_script_redeemer_action")) {
+      assertEquals("DirectSwap", required(swap, "pool_script_redeemer_action"));
+      assertEquals("1", required(swap, "pool_script_redeemer_constructor"));
+    }
   }
 
   @Test
@@ -192,7 +236,15 @@ final class MuesliSwapFixtureSeedTest {
       int expectedTopConstructor,
       int expectedTopFields,
       byte[] inlineDatum,
-      Properties properties) {}
+      Properties properties) {
+    String datumHashHex() {
+      return HEX.formatHex(datumHash);
+    }
+
+    String inlineDatumHex() {
+      return HEX.formatHex(inlineDatum);
+    }
+  }
 
   private record OrderFixture(
       String surface,

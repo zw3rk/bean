@@ -56,8 +56,18 @@ final class MuesliSwapAmmPoolDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final MuesliSwapAmm DEF = new MuesliSwapAmm();
+  private static final PoolFixture POOL_BEFORE =
+      loadPool("/dex/muesliswap/amm/pool-muesliswaptestpool-before-6cba.properties");
   private static final PoolFixture POOL =
       loadPool("/dex/muesliswap/amm/pool-muesliswaptestpool-6cba.properties");
+  private static final SwapFixture POOL_SWAP =
+      loadSwap("/dex/muesliswap/amm/swap-muesliswaptestpool-6cba.properties");
+  private static final PoolFixture WORLD_MOBILE_BEFORE =
+      loadPool("/dex/muesliswap/amm/pool-worldmobile-before-2812.properties");
+  private static final PoolFixture WORLD_MOBILE_AFTER =
+      loadPool("/dex/muesliswap/amm/pool-worldmobile-after-2812.properties");
+  private static final SwapFixture WORLD_MOBILE_SWAP =
+      loadSwap("/dex/muesliswap/amm/swap-worldmobile-2812.properties");
   private static final BatchOrderFixture BATCH_ORDER =
       loadBatchOrder("/dex/muesliswap/amm/batch-order-a6cf.properties");
 
@@ -96,6 +106,77 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertTrue(
         DexCntEnricher.poolStateRow("mainnet", rows.pools().getFirst())
             .contains("\"dex\":\"MUESLISWAP_AMM\""));
+  }
+
+  @Test
+  void liveOldNewPoolVectorsProduceReserveDeltaSwaps() {
+    assertReserveDeltaSwap(POOL_BEFORE, POOL, POOL_SWAP);
+    assertReserveDeltaSwap(WORLD_MOBILE_BEFORE, WORLD_MOBILE_AFTER, WORLD_MOBILE_SWAP);
+  }
+
+  @Test
+  void localTrackerAndEnricherEmitOldNewSwapVectors() {
+    assertTrackerAndEnricherSwap(POOL_BEFORE, POOL, POOL_SWAP);
+    assertTrackerAndEnricherSwap(WORLD_MOBILE_BEFORE, WORLD_MOBILE_AFTER, WORLD_MOBILE_SWAP);
+  }
+
+  private static void assertReserveDeltaSwap(
+      PoolFixture beforeFixture, PoolFixture afterFixture, SwapFixture swap) {
+    PoolState before = decode(beforeFixture, swap.slot() - 1);
+    PoolState after = decode(afterFixture, swap.slot());
+
+    assertEquals(swap.poolId(), before.poolId());
+    assertEquals(before.poolId(), after.poolId());
+    assertEquals(Optional.empty(), before.assetA());
+    assertEquals(Optional.of(swap.assetOut()), before.assetB());
+    assertEquals(swap.expectedDeltaReserveA(), after.reserveA().subtract(before.reserveA()));
+    assertEquals(swap.expectedDeltaReserveB(), after.reserveB().subtract(before.reserveB()));
+
+    DexTrade trade = Swaps.fromDelta(before, after).orElseThrow();
+    assertEquals(Dex.MUESLISWAP_AMM, trade.dex());
+    assertEquals(swap.poolId(), trade.poolId());
+    assertTrue(trade.assetIn().isEmpty(), "ADA reserve increased");
+    assertEquals(swap.expectedAmountIn(), trade.amountIn());
+    assertEquals(Optional.of(swap.assetOut()), trade.assetOut());
+    assertEquals(swap.expectedAmountOut(), trade.amountOut());
+    assertEquals(swap.slot(), trade.slot());
+    assertEquals(swap.blockNo(), trade.blockNo());
+    assertEquals(swap.txId(), trade.txId());
+  }
+
+  private static void assertTrackerAndEnricherSwap(
+      PoolFixture beforeFixture, PoolFixture afterFixture, SwapFixture swap) {
+    IngestBlock beforeBlock = blockWithPoolOutput(beforeFixture, swap.slot() - 1);
+    IngestBlock afterBlock = blockWithPoolOutput(afterFixture, swap.slot());
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    DexTradeTracker tracker =
+        new DexTradeTracker(
+            localRegistry,
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            null,
+            DexTransactionContextTradeDecoders.none());
+
+    tracker.apply(beforeBlock);
+    assertTrue(tracker.pairs().isEmpty(), "first Muesli pool sighting is not a trade");
+    tracker.apply(afterBlock);
+
+    assertEquals(1, tracker.pairs().size());
+    DexTrade tracked = tracker.recentTrades(tracker.pairs().iterator().next()).getFirst();
+    assertEquals(swap.expectedAmountIn(), tracked.amountIn());
+    assertEquals(swap.expectedAmountOut(), tracked.amountOut());
+    assertEquals(swap.txId(), tracked.txId());
+
+    DexCntEnricher enricher = new DexCntEnricher(localRegistry);
+    DexCntEnricher.BlockDexRows seedRows = enricher.enrich(beforeBlock);
+    assertEquals(1, seedRows.pools().size());
+    assertTrue(seedRows.swaps().isEmpty());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(afterBlock);
+    assertEquals(1, rows.pools().size());
+    assertEquals(1, rows.swaps().size());
+    assertEquals(swap.expectedAmountIn(), rows.swaps().getFirst().amountIn());
+    assertEquals(swap.expectedAmountOut(), rows.swaps().getFirst().amountOut());
+    assertTrue(new DexCntEnricher(DexRegistry.mainnet()).enrich(afterBlock).pools().isEmpty());
   }
 
   @Test
@@ -271,12 +352,16 @@ final class MuesliSwapAmmPoolDecoderTest {
   }
 
   private static PoolState decode(PoolFixture fixture) {
+    return decode(fixture, 1);
+  }
+
+  private static PoolState decode(PoolFixture fixture, long slot) {
     return DEF.decodePool(
             fixture.value(),
             fixture.coin(),
             fixture.inlineDatum(),
             poolAddress(),
-            1,
+            slot,
             fixture.blockNo(),
             fixture.txId())
         .orElseThrow();
@@ -295,6 +380,20 @@ final class MuesliSwapAmmPoolDecoderTest {
         Fixtures.point(10, 0x54),
         POOL.blockNo(),
         List.of(Fixtures.btx(Fixtures.tx(0x55, List.of(), List.of(out)))));
+  }
+
+  private static IngestBlock blockWithPoolOutput(PoolFixture fixture, long slot) {
+    Transaction.Output out =
+        new Transaction.Output(
+            poolAddress(),
+            new Transaction.Value(fixture.coin(), fixture.value()),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, fixture.inlineDatum()));
+    Transaction tx = new Transaction(HEX.parseHex(fixture.txId()), List.of(), List.of(out), 0L);
+    return new IngestBlock(
+        Fixtures.point(slot, (int) (slot & 0xff)), fixture.blockNo(), List.of(Fixtures.btx(tx)));
   }
 
   private static IngestBlock blockWithHashOnlyPoolOutput() {
@@ -355,6 +454,20 @@ final class MuesliSwapAmmPoolDecoderTest {
         longValue(p, "block_no"),
         asset(p, "lp_token"),
         bigInt(p, "lp_token_quantity"));
+  }
+
+  private static SwapFixture loadSwap(String resource) {
+    Properties p = load(resource);
+    return new SwapFixture(
+        required(p, "tx_id"),
+        longValue(p, "slot"),
+        longValue(p, "block_no"),
+        required(p, "pool_nft_name"),
+        asset(p, "asset_out"),
+        bigInt(p, "expected_delta_reserve_a"),
+        bigInt(p, "expected_delta_reserve_b"),
+        bigInt(p, "expected_amount_in"),
+        bigInt(p, "expected_amount_out"));
   }
 
   private static Map<AssetId, BigInteger> withExtra(MultiAsset value, AssetId extra) {
@@ -456,6 +569,17 @@ final class MuesliSwapAmmPoolDecoderTest {
       return new MultiAsset(Map.of(lpToken, lpTokenQuantity));
     }
   }
+
+  private record SwapFixture(
+      String txId,
+      long slot,
+      long blockNo,
+      String poolId,
+      AssetId assetOut,
+      BigInteger expectedDeltaReserveA,
+      BigInteger expectedDeltaReserveB,
+      BigInteger expectedAmountIn,
+      BigInteger expectedAmountOut) {}
 
   private static final class DatumOnlyIndex implements QueryIndex {
     private final Map<String, byte[]> datums;

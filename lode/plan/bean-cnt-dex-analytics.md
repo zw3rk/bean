@@ -288,9 +288,10 @@ applicable.
   cancelled, redeemer, payout, and fill fixtures are captured, protocol decoders emit
   `dex_orderbook_fill` rows, ClickHouse loads them, Worker/static deploy exposes the rows, and public
   route/UI evidence proves the fills without counting them as AMM reserve-delta swaps.
-- [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds plus the first
-  unregistered pool-state decoder are not enough by themselves; direct-swap old/new pool vectors,
-  backfill/load, coverage-route evidence, and dashboard evidence are still required.
+- [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds, the first
+  unregistered pool-state decoder, and two old/new reserve-delta vectors are not enough by
+  themselves; non-swap AMM batch-order vectors, malformed/wrong-address negatives, external
+  comparison, backfill/load, coverage-route evidence, and dashboard evidence are still required.
 - [x] Resolve the local hash-only pool-datum blocker for future MuesliSwap AMM
   backfills. DEX pool folding must resolve datum-hash outputs through `QueryIndex.datum(hash)` when
   an index is available, while preserving inline-only behavior and fail-closed behavior when the
@@ -980,9 +981,10 @@ applicable.
   generator. This does not close the deployed mainnet identifier and live-fixture blocker above.
 - [ ] Capture MuesliSwap AMM golden vectors before any public registration: deployed pool address,
   pool NFT/LP/factory identifiers, full pool inline datum bytes, pool UTxO value, and AMM batch-order
-  datum bytes now have durable seed coverage; a direct-swap or old/new pool-state transaction,
-  non-swap AMM batch-order spends (`Deposit`, `Withdraw`, `OneSideDeposit`), malformed/wrong-address
-  negatives, and an external oracle/app/API comparison row remain missing.
+  datum bytes now have durable seed coverage, and two old/new pool-state vectors are pinned, including
+  a source-shaped `DirectSwap` redeemer. Non-swap AMM batch-order spends (`Deposit`, `Withdraw`,
+  `OneSideDeposit`), malformed/wrong-address negatives, and an external oracle/app/API comparison row
+  remain missing.
 - [x] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,
@@ -1958,6 +1960,16 @@ applicable.
   com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
   com.zw3rk.bean.index.dex.DexPoolTrackerTest --tests
   com.zw3rk.bean.index.dex.DexTradeTrackerTest --rerun-tasks`.
+- [x] 2026-06-28 MuesliSwap AMM old/new pool-state vectors:
+  [MuesliSwap AMM old/new pool vectors](../reports/2026-06-28-muesliswap-amm-swap-vector.md)
+  records Koios `tx_utxos`/`utxo_info`/`datum_info` evidence for the existing
+  `MuesliSwapTestPool` fixture's previous state and a second worldmobiletoken reserve-delta pair.
+  The fixture tests pin unchanged pool datums, reserve deltas `+18122/-3487` and
+  `+617137331/-3308809402`, the `DirectSwap` redeemer shape for the first pair, local
+  tracker/enricher swap rows, and default mainnet-registry silence. Verification: `nix develop
+  --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest --rerun-tasks`.
 
 ## Public Sentry API routes
 

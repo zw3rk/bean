@@ -120,6 +120,22 @@ Fixture seed increment (2026-06-28, Koios mainnet `utxo_info`, `address_info`, a
 Plutus constructor shape, checks the AMM pool liquidity/fee fields, and preserves the order-book
 datum-availability distinction before decoder work starts.
 
+AMM old/new vector increment (2026-06-28, Koios mainnet `tx_utxos`, `utxo_info`, `datum_info`, and
+`tx_info`; details in
+[MuesliSwap AMM old/new pool vectors](../../reports/2026-06-28-muesliswap-amm-swap-vector.md)):
+
+- `pool-muesliswaptestpool-before-6cba.properties` plus the existing
+  `pool-muesliswaptestpool-6cba.properties` pin a `DirectSwap` redeemer update from
+  `227c332d9235ea73f95c9649dc4efabe37dfb5cc56324f417345074381b095f9#2` to
+  `6cba5eb7f7c9e31345b613d7175a8e621bb24465e027c1813d9a8dbe39cedaa2#2`, with reserve delta
+  `+18_122` lovelace and `-3_487` `MuesliSwapTestPool`.
+- `pool-worldmobile-before-2812.properties`, `pool-worldmobile-after-2812.properties`, and
+  `swap-worldmobile-2812.properties` pin a second old/new reserve-delta pair for
+  `worldmobiletoken`, with reserve delta `+617_137_331` lovelace and `-3_308_809_402` token units.
+
+These close the first old/new AMM pool-state vector gap. Non-swap AMM batch-order spends, external
+oracle/app comparison, production backfill/load, and public coverage remain open.
+
 ## Datum and model notes
 
 Pinned source read on 2026-06-27:
