@@ -360,9 +360,9 @@ applicable.
   deploy archives route counts, decoded-label samples, `/v1/dex/coverage`, UI evidence, and a public
   Worker/version/status signal rather than only an operator-side deploy note.
 - [x] Repo governance verification sweep is current again:
-  [Tech-debt sweep — baseline 2148](../reports/2026-06-28-tech-debt-sweep.md) records the scheduled
-  rule-7 sweep, updates `.tech-debt-baseline` from `1896` to `2148`, and keeps future large-file
-  extractions as focused follow-up backlog instead of risky opportunistic edits.
+  [Tech-debt sweep — baseline 2198](../reports/2026-06-28-tech-debt-sweep-2198.md) records the
+  scheduled rule-7 sweep, updates `.tech-debt-baseline` from `2148` to `2198`, and keeps future
+  large-file extractions as focused follow-up backlog instead of risky opportunistic edits.
 - [ ] Linear branch integration remains open: rebase or fast-forward to `master` only, never create or
   accept a merge commit.
 
