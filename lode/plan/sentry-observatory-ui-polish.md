@@ -474,6 +474,10 @@ schemas.
   Spectrum legacy, Splash current CFMM, and Splash weighted fixtures now prove the default mainnet
   registry emits no pool, swap, or order-book fill export artifacts. This does not close
   Splash/Spectrum public coverage or production backfill evidence.
+- [x] Current deploy-evidence screenshot hardening is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  screenshot artifacts must now be structurally complete PNGs with positive dimensions before future
+  evidence records bytes/SHA-256/width/height. This does not claim a new Worker/static deploy.
 - [x] Post-GeniusYield V2 fixture follow-up tracking is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   closed local fixture seeds are explicitly separated from the still-open public coverage, label,

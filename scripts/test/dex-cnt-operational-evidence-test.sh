@@ -78,13 +78,25 @@ mode="$(cat "$FAKE_SCREENSHOT_MODE_FILE")"
 printf '%s\t%s\n' "$url" "$out" >>"$FAKE_SCREENSHOT_LOG"
 case "$mode" in
   good)
-    printf '\211PNG\r\n\032\nfake png screenshot for %s\n' "$url" >"$out"
+    node - "$out" <<'NODE'
+const fs = require("node:fs");
+fs.writeFileSync(
+  process.argv[2],
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  ),
+);
+NODE
     ;;
   empty)
     : >"$out"
     ;;
   text)
     printf 'fake png screenshot for %s\n' "$url" >"$out"
+    ;;
+  signature-only)
+    printf '\211PNG\r\n\032\nfake png screenshot for %s\n' "$url" >"$out"
     ;;
   fail)
     exit 7
@@ -353,9 +365,12 @@ grep -E '^public_observatory_html_sha256=[0-9a-f]{64}$' "$TMP/evidence/evidence.
 grep -F 'public_observatory_screenshot_captured=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_screenshot_bytes=[1-9][0-9]*$' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_screenshot_sha256=[0-9a-f]{64}$' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_observatory_screenshot_width=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_observatory_screenshot_height=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'require_observatory_screenshot=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_token_detail=1' "$TMP/evidence/evidence.md" >/dev/null
 grep -F "public observatory screenshot: \`captured=1\`" "$TMP/evidence/evidence.md" >/dev/null
+grep -F "\`width=1\`, \`height=1\`" "$TMP/evidence/evidence.md" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'public required DEX evidence: dex=MINSWAP_V1 pools=1 pairs=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-audit.txt" >/dev/null
@@ -625,6 +640,20 @@ if FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$scree
   exit 1
 fi
 grep -F 'observatory screenshot artifact is not a PNG file' "$TMP/text-screenshot.err" >/dev/null
+
+printf 'signature-only\n' >"$screenshot_mode_file"
+if FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$screenshot_log" \
+  CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/signature-only-screenshot" \
+  --run-id=signature_only_screenshot \
+  --worker-version=test-worker-version \
+  --observatory-screenshot-cmd="$fake_screenshot" >"$TMP/signature-only-screenshot.out" 2>"$TMP/signature-only-screenshot.err"; then
+  echo "expected operational evidence to fail when screenshot command writes only a PNG signature" >&2
+  exit 1
+fi
+grep -F 'observatory screenshot artifact is missing the PNG IHDR chunk' "$TMP/signature-only-screenshot.err" >/dev/null
 
 printf 'good\n' >"$screenshot_mode_file"
 

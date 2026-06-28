@@ -972,6 +972,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `scripts/dex-cnt-operational-evidence.sh` now validates the `public-observatory-screenshot.png`
   PNG signature before recording bytes/SHA-256, and regression coverage rejects a text file with a
   `.png` name. Verification: `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
+- [x] Harden observatory screenshot evidence to reject signature-only PNG fakes:
+  `scripts/dex-cnt-operational-evidence.sh` now requires a complete PNG structure with an initial
+  `IHDR`, positive dimensions, and an `IEND` chunk before recording screenshot bytes, SHA-256, width,
+  and height. Regression coverage keeps the valid screenshot path positive and rejects a PNG-signature
+  artifact with no `IHDR`. This strengthens future deploy evidence only; it does not claim a new
+  public deploy.
 - [x] Harden synthetic pending-order evidence without claiming live mainnet proof:
   `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
   filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a

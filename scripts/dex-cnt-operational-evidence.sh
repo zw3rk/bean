@@ -290,6 +290,8 @@ NODE
 PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED=0
 PUBLIC_OBSERVATORY_SCREENSHOT_BYTES=0
 PUBLIC_OBSERVATORY_SCREENSHOT_SHA256=""
+PUBLIC_OBSERVATORY_SCREENSHOT_WIDTH=0
+PUBLIC_OBSERVATORY_SCREENSHOT_HEIGHT=0
 if [ -n "$OBSERVATORY_SCREENSHOT_CMD" ]; then
   "$OBSERVATORY_SCREENSHOT_CMD" "${API_BASE}/" "$OUT_DIR/public-observatory-screenshot.png"
   [ -s "$OUT_DIR/public-observatory-screenshot.png" ] \
@@ -306,13 +308,64 @@ if (data.length < pngSignature.length || !data.subarray(0, pngSignature.length).
   console.error("error: observatory screenshot artifact is not a PNG file");
   process.exit(1);
 }
+let offset = pngSignature.length;
+let width = 0;
+let height = 0;
+let sawIhdr = false;
+let sawIend = false;
+while (offset + 8 <= data.length) {
+  const length = data.readUInt32BE(offset);
+  const type = data.subarray(offset + 4, offset + 8).toString("ascii");
+  const dataStart = offset + 8;
+  const dataEnd = dataStart + length;
+  const crcEnd = dataEnd + 4;
+  if (!sawIhdr) {
+    if (type !== "IHDR") {
+      console.error("error: observatory screenshot artifact is missing the PNG IHDR chunk");
+      process.exit(1);
+    }
+  }
+  if (crcEnd > data.length) {
+    console.error("error: observatory screenshot artifact has an invalid PNG chunk length");
+    process.exit(1);
+  }
+  if (!sawIhdr) {
+    if (length !== 13) {
+      console.error("error: observatory screenshot artifact has an invalid PNG IHDR chunk");
+      process.exit(1);
+    }
+    width = data.readUInt32BE(dataStart);
+    height = data.readUInt32BE(dataStart + 4);
+    if (width < 1 || height < 1) {
+      console.error("error: observatory screenshot artifact has invalid PNG dimensions");
+      process.exit(1);
+    }
+    sawIhdr = true;
+  }
+  if (type === "IEND") {
+    if (length !== 0) {
+      console.error("error: observatory screenshot artifact has an invalid PNG IEND chunk");
+      process.exit(1);
+    }
+    sawIend = true;
+    break;
+  }
+  offset = crcEnd;
+}
+if (!sawIhdr || !sawIend) {
+  console.error("error: observatory screenshot artifact is not a complete PNG file");
+  process.exit(1);
+}
 const bytes = fs.statSync(path).size;
 const sha256 = crypto.createHash("sha256").update(data).digest("hex");
-console.log(`${bytes}\t${sha256}`);
+console.log(`${bytes}\t${sha256}\t${width}\t${height}`);
 NODE
   )"
-  PUBLIC_OBSERVATORY_SCREENSHOT_BYTES="${PUBLIC_OBSERVATORY_SCREENSHOT_STATS%%$'\t'*}"
-  PUBLIC_OBSERVATORY_SCREENSHOT_SHA256="${PUBLIC_OBSERVATORY_SCREENSHOT_STATS#*$'\t'}"
+  IFS=$'\t' read -r \
+    PUBLIC_OBSERVATORY_SCREENSHOT_BYTES \
+    PUBLIC_OBSERVATORY_SCREENSHOT_SHA256 \
+    PUBLIC_OBSERVATORY_SCREENSHOT_WIDTH \
+    PUBLIC_OBSERVATORY_SCREENSHOT_HEIGHT <<<"$PUBLIC_OBSERVATORY_SCREENSHOT_STATS"
 fi
 
 PUBLIC_DEX_TRADES_PAIR="$(
@@ -689,6 +742,8 @@ public_observatory_html_sha256=$PUBLIC_OBSERVATORY_HTML_SHA256
 public_observatory_screenshot_captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED
 public_observatory_screenshot_bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES
 public_observatory_screenshot_sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256
+public_observatory_screenshot_width=$PUBLIC_OBSERVATORY_SCREENSHOT_WIDTH
+public_observatory_screenshot_height=$PUBLIC_OBSERVATORY_SCREENSHOT_HEIGHT
 required_dexes=$REQUIRED_DEXES_CSV
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
 require_observatory_screenshot=$REQUIRE_OBSERVATORY_SCREENSHOT
@@ -712,7 +767,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
 - public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_pairs=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS\`, \`dex_volume=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS\`, \`dex_trades=$PUBLIC_DEX_TRADES_SAMPLE_ROWS\`, \`dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`, \`cnt_token_detail=$PUBLIC_CNT_TOKEN_DETAIL_SAMPLE_ROWS\`, \`cnt_token_detail_fingerprint=$PUBLIC_CNT_TOKEN_DETAIL_FINGERPRINT\`
 - public observatory HTML: \`bytes=$PUBLIC_OBSERVATORY_HTML_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_HTML_SHA256\`
-- public observatory screenshot: \`captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED\`, \`bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256\`
+- public observatory screenshot: \`captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED\`, \`bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256\`, \`width=$PUBLIC_OBSERVATORY_SCREENSHOT_WIDTH\`, \`height=$PUBLIC_OBSERVATORY_SCREENSHOT_HEIGHT\`
 - required DEXes: \`${REQUIRED_DEXES_CSV:-<none>}\`
 
 Artifacts:
