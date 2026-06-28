@@ -213,10 +213,12 @@ and reference-script status.
 
 ## Scope decision
 
-Treat **Spectrum legacy CFMM** and **current Splash** as separate version families. The initial
-implementation candidate is Spectrum legacy CFMM only, after deployed pool/order identifiers and live
-fixtures are captured, because it may fit the current two-reserve `PoolState` and reserve-delta
-`dex_swap` model.
+Treat **Spectrum legacy CFMM** and **current Splash** as separate version families. The first local
+implementation slice is an unregistered Spectrum legacy `cfmm:v1` pool-state decoder for the pinned
+ADA/native fixture `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0`. It proves
+the two-reserve `PoolState` shape can represent that legacy pool, but it does not register
+Splash/Spectrum in `DexRegistry.mainnet()`, does not emit public coverage, and does not prove swaps,
+non-swap spends, pending orders, or current Splash pool families.
 
 Current Splash support remains out of initial decoder scope until live contract-family boundaries are
 confirmed. Stable, weighted/balance, multi-asset, royalty/fee-switch, grid/auction, and other

@@ -24,7 +24,8 @@ public enum Dex {
   WINGRIDERS_V2("WingRiders V2"),
   MUESLISWAP_AMM("MuesliSwap AMM"),
   MUESLISWAP_ORDERBOOK("MuesliSwap order-book"),
-  GENIUSYIELD("GeniusYield");
+  GENIUSYIELD("GeniusYield"),
+  SPECTRUM_LEGACY_CFMM("Spectrum legacy CFMM");
 
   private final String displayName;
 

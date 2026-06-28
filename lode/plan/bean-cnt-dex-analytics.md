@@ -373,7 +373,7 @@ implementation, production load, public-route evidence, UI evidence, and lode ve
 applicable.
 
 - [x] Latest follow-up request to track every missing item was rechecked against this open-only ledger
-  on 2026-06-28. The still-open items below cover deploy/status evidence, WingRiders public coverage,
+  again on 2026-06-28. The still-open items below cover deploy/status evidence, WingRiders public coverage,
   MuesliSwap AMM public coverage, MuesliSwap/GeniusYield order-book coverage, Splash/Spectrum and
   VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 health, deterministic mainnet
   mempool body capture, live pending/filled order proof, and linear-only branch integration.
@@ -436,7 +436,8 @@ applicable.
   `MuesliSwapOrderBookTest` mutates the pinned V1/V1.1 order credentials and proves order-looking
   outputs stay invisible to `PendingOrderDetector` and `DexCntEnricher`, while the default mainnet
   registry remains silent.
-- [ ] Splash/Spectrum and VyFinance coverage remains missing. Each needs source-to-deployed-script
+- [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1` now has one
+  unregistered local pool-state decoder, but public coverage still needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence.
 - [x] Splash/Spectrum source-mapped `cfmm:v1` pool fixture seed is complete without public coverage:
@@ -453,6 +454,10 @@ applicable.
   `a8662f38a372eb34462335903022d828cb4c8f07f73a9536f6f851909b9b0162#0` and
   `89bbd06b030e72b4f0f3453e929c845a60c3b7217893dda7453bea7bd4cd9e27#1`, prove datum/value/API
   consistency, and keep broader Splash/Spectrum decoder/backfill/public coverage open.
+- [x] Implement an unregistered Spectrum legacy `cfmm:v1` local pool-state decoder against the pinned
+  source-mapped fixture: decode the two-reserve ADA/native pool into `PoolState`, add wrong-address,
+  malformed-datum, missing-reserve, extra-asset, and registry-silence regressions, and keep it out of
+  public `/v1/dex/coverage` until broader Splash/Spectrum boundaries and production evidence are ready.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
@@ -1235,11 +1240,13 @@ applicable.
   new pool/trade model or an explicit scoped initial exclusion.
 - [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
   and an external oracle row. Source-mapped Spectrum legacy `cfmm:v1`, Splash/Spectrum `cfmm:v5`,
-  Splash/Spectrum `cfmm:v6`, and Splash/Spectrum `weighted:v2` pool seeds are now pinned and tested,
-  but unresolved live families, swaps, non-swap spends, pending orders, and oracle comparison rows
-  remain missing.
-- [ ] Implement, test, and register Splash/Spectrum decoder(s), then backfill ClickHouse and verify
-  public rows plus `/v1/dex/coverage`.
+  Splash/Spectrum `cfmm:v6`, and Splash/Spectrum `weighted:v2` pool seeds are now pinned and tested;
+  Spectrum legacy `cfmm:v1` has one unregistered local pool-state decoder for the pinned ADA/native
+  pool. Unresolved live families, old/new swap pairs, non-swap spends, pending orders, and oracle
+  comparison rows remain missing.
+- [ ] Implement, test, and register public Splash/Spectrum decoder(s), then backfill ClickHouse and
+  verify public rows plus `/v1/dex/coverage`. The current Spectrum legacy `cfmm:v1` decoder remains
+  local-only and absent from `DexRegistry.mainnet()`.
 - [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
   result under [`vyfinance.md`](../research/dex/vyfinance.md). The
   [VyFinance official-source pass](../reports/2026-06-28-vyfinance-official-source-pass.md) found the
@@ -1292,6 +1299,15 @@ applicable.
   datum asset fields, CFMM/weighted-specific datum tails including v5 treasury fields and v6 royalty
   fields, API/value consistency, and absent public registry coverage. Verification: `nix develop
   --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
+- [x] 2026-06-28 Spectrum legacy CFMM local pool decoder:
+  `SpectrumLegacyCfmm` decodes the pinned source-mapped `cfmm:v1`
+  `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0` ADA/native pool into a
+  `PoolState`, converts the legacy keep numerator `997` into fee `3/1000`, rejects wrong addresses,
+  malformed datums, missing reserves, extra assets, missing LQ tokens, and invalid pool-NFT quantities,
+  and remains absent from `DexRegistry.mainnet()`/public coverage. Verification: `nix develop
+  --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --tests
   com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,

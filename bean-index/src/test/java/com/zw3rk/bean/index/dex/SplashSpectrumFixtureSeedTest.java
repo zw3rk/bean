@@ -29,7 +29,6 @@ import com.zw3rk.bean.index.cnt.PlutusData;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
-import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Properties;
@@ -132,10 +131,6 @@ final class SplashSpectrumFixtureSeedTest {
 
       assertFalse(fixture.decoderRegistered(), resource);
       assertFalse(fixture.publicCoverageVerified(), resource);
-      assertFalse(
-          Arrays.stream(Dex.values())
-              .anyMatch(d -> d.name().contains("SPLASH") || d.name().contains("SPECTRUM")),
-          resource);
       assertFalse(
           DexRegistry.mainnet().defs().stream()
               .anyMatch(
