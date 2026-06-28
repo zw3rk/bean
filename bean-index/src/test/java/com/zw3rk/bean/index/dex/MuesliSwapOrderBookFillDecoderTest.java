@@ -235,6 +235,42 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   @Test
+  void singleOrderInputFailsClosed() {
+    Scenario s = fullMatchScenario();
+    Transaction oneOrderTx =
+        new Transaction(
+            s.tx().txId(),
+            List.of(new Transaction.Input(s.orderA().txId(), s.orderA().index())),
+            s.tx().outputs(),
+            0L);
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), oneOrderTx, s.index()).isEmpty(),
+        "strict synthetic FullMatch decoding requires exactly two order inputs");
+  }
+
+  @Test
+  void missingHashDatumFailsClosed() {
+    Scenario s = fullMatchScenario();
+    FixedIndex index = new FixedIndex(s.index().matches(), Map.of());
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        "hash-only orders must have the resolved datum in the context index");
+  }
+
+  @Test
+  void malformedHashDatumFailsClosed() {
+    Scenario s = fullMatchScenario();
+    FixedIndex index =
+        new FixedIndex(s.index().matches(), Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), new byte[] {1}));
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        "malformed resolved order datums must not produce fill rows");
+  }
+
+  @Test
   void spentRedeemerIndexDoesNotNeedToMatchRawInputPosition() {
     Scenario s =
         fullMatchScenario(

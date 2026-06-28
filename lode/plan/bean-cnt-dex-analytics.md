@@ -539,6 +539,9 @@ applicable.
   `DexTransactionContextOrderBookFillDecoders.muesliSwapOrderBook()` exposes the package-local
   synthetic decoder for tests and future guarded runs, while `none()` and `DexRegistry.mainnet()`
   remain silent so this does not imply public coverage.
+- [x] Harden additional synthetic MuesliSwap order-book missing-context cases:
+  `MuesliSwapOrderBookFillDecoderTest` now rejects single-order inputs, hash-only orders with missing
+  resolved datum bytes, and malformed resolved datum bytes before any fill row can be emitted.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1` now has one
   unregistered local pool-state decoder, but public coverage still needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
@@ -1542,6 +1545,11 @@ applicable.
   com.zw3rk.bean.index.dex.MuesliSwapOrderBookFillDecoderTest --tests
   com.zw3rk.bean.index.dex.MuesliSwapOrderBookTest --tests
   com.zw3rk.bean.index.dex.DexOrderBookFillTest --rerun-tasks`.
+- [x] 2026-06-28 MuesliSwap synthetic order-book missing-context hardening:
+  `MuesliSwapOrderBookFillDecoderTest` now fails closed for single-order inputs, missing resolved
+  hash-only order datums, and malformed resolved hash datums. Verification: `nix develop
+  --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapOrderBookFillDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 inert order-book fill storage/API contract:
   `sentry.dex_orderbook_fill`, `DexOrderBookFill`, the ClickHouse JSONEachRow renderer,
   loader/verification hooks, Worker SQL builder, and `/v1/dex/orderbook/fills` route were added as a
