@@ -349,6 +349,10 @@ final class MuesliSwapAmmPoolDecoderTest {
   void missingDuplicateNonOnePoolNftFactoryOrDatumRejects() {
     Map<AssetId, BigInteger> noPoolNft = new LinkedHashMap<>(POOL.value().quantities());
     noPoolNft.remove(POOL.poolNft());
+    Map<AssetId, BigInteger> zeroPoolNft = new LinkedHashMap<>(POOL.value().quantities());
+    zeroPoolNft.put(POOL.poolNft(), BigInteger.ZERO);
+    Map<AssetId, BigInteger> negativePoolNft = new LinkedHashMap<>(POOL.value().quantities());
+    negativePoolNft.put(POOL.poolNft(), BigInteger.valueOf(-1));
     Map<AssetId, BigInteger> nonOnePoolNft = new LinkedHashMap<>(POOL.value().quantities());
     nonOnePoolNft.put(POOL.poolNft(), BigInteger.TWO);
     Map<AssetId, BigInteger> duplicatePoolNft = new LinkedHashMap<>(POOL.value().quantities());
@@ -356,13 +360,27 @@ final class MuesliSwapAmmPoolDecoderTest {
         asset("909133088303c49f3a30f1cc8ed553a73857a29779f6c6561cd8093f", "aa"), BigInteger.ONE);
     Map<AssetId, BigInteger> noFactory = new LinkedHashMap<>(POOL.value().quantities());
     noFactory.remove(POOL.factory());
+    Map<AssetId, BigInteger> nonOneFactory = new LinkedHashMap<>(POOL.value().quantities());
+    nonOneFactory.put(POOL.factory(), BigInteger.TWO);
 
     assertTrue(DEF.poolIdOf(new MultiAsset(noPoolNft)).isEmpty());
+    assertTrue(DEF.poolIdOf(new MultiAsset(zeroPoolNft)).isEmpty());
+    assertTrue(DEF.poolIdOf(new MultiAsset(negativePoolNft)).isEmpty());
     assertTrue(DEF.poolIdOf(new MultiAsset(nonOnePoolNft)).isEmpty());
     assertTrue(DEF.poolIdOf(new MultiAsset(duplicatePoolNft)).isEmpty());
     assertTrue(
         DEF.decodePool(
                 new MultiAsset(noFactory),
+                POOL.coin(),
+                POOL.inlineDatum(),
+                poolAddress(),
+                1,
+                POOL.blockNo(),
+                POOL.txId())
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                new MultiAsset(nonOneFactory),
                 POOL.coin(),
                 POOL.inlineDatum(),
                 poolAddress(),
@@ -454,6 +472,38 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertTrue(DEF.poolIdOf(POOL.value()).isPresent(), "fixture value must look like a pool");
     assertBlockFoldingFindsNoMuesliPool(localRegistry, wrongAddress);
     assertBlockFoldingFindsNoMuesliPool(localRegistry, malformedDatum);
+  }
+
+  @Test
+  void spoofedBatchOrderAddressOrDatumDoesNotDecodeAsPool() {
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    IngestBlock poolValueAtBatchOrderAddress =
+        blockWithPoolOutput(POOL, batchOrderAddress(), POOL.inlineDatum(), 22);
+    IngestBlock batchOrderDatumAtPoolAddress =
+        blockWithPoolOutput(POOL, poolAddress(), BATCH_ORDER.inlineDatum(), 23);
+
+    assertTrue(
+        DEF.decodePool(
+                POOL.value(),
+                POOL.coin(),
+                POOL.inlineDatum(),
+                batchOrderAddress(),
+                1,
+                POOL.blockNo(),
+                POOL.txId())
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                POOL.value(),
+                POOL.coin(),
+                BATCH_ORDER.inlineDatum(),
+                poolAddress(),
+                1,
+                POOL.blockNo(),
+                POOL.txId())
+            .isEmpty());
+    assertBlockFoldingFindsNoMuesliPool(localRegistry, poolValueAtBatchOrderAddress);
+    assertBlockFoldingFindsNoMuesliPool(localRegistry, batchOrderDatumAtPoolAddress);
   }
 
   @Test

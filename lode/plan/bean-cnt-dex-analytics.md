@@ -314,6 +314,10 @@ applicable.
   for pool-looking values at the wrong script address and for malformed pool datum bytes. It also
   covers structured malformed datum variants and pins `MuesliSwapAmm.feeOf` fail-closed behavior for
   an oversized fee.
+- [x] Harden remaining local MuesliSwap AMM spoof/system-asset negatives:
+  `MuesliSwapAmmPoolDecoderTest` now proves zero/negative pool NFT quantities, non-one factory token
+  quantities, pool-looking values at the batch-order script, and batch-order datums at the pool script
+  all fail closed without producing pool rows.
 - [x] Capture and prove the next real MuesliSwap AMM non-swap batch-order variant after `Withdraw`:
   the SUNDAE `Deposit` vector is tied to both the compact missing-item ledger and the detailed
   MuesliSwap golden-vector todo, and focused fixture/pool-decoder tests prove it is a positive
@@ -2041,6 +2045,12 @@ applicable.
   --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest --tests
   com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest`.
+- [x] 2026-06-28 MuesliSwap AMM spoof/system-asset negative hardening:
+  `MuesliSwapAmmPoolDecoderTest` now pins fail-closed behavior for zero and negative pool NFT
+  quantities, non-one factory token quantities, pool-looking values spoofed at the batch-order script,
+  and real batch-order datums placed at the pool script. Verification: `nix develop
+  --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest`.
 
 ## Public Sentry API routes
 

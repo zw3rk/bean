@@ -385,9 +385,9 @@ schemas.
   backfill/load, and public evidence exist.
 - [x] Current MuesliSwap AMM local-coverage work is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
-  the real `Deposit` non-swap vector and malformed/wrong-address negative hardening are closed
-  locally, and the remaining real `OneSideDeposit` vector is explicitly tracked as an open
-  public-coverage gate.
+  the real `Deposit` non-swap vector, malformed/wrong-address negative hardening, and
+  spoof/system-asset negative hardening are closed locally; the remaining real `OneSideDeposit`
+  vector is explicitly tracked as an open public-coverage gate.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,
