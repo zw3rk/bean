@@ -419,6 +419,12 @@ schemas.
   registry health, deterministic mempool body capture, live pending/filled order proof, deploy
   evidence, and linear-only integration are represented as checked current-state facts or unchecked
   evidence gates.
+- [x] Latest "make sure we track all of these missing items in the todo list" request is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  the analytics open-only ledger remains the source of truth for unchecked WingRiders,
+  MuesliSwap AMM, MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, DEX-label,
+  CNT/CIP-26, deterministic mempool, live pending/filled-order, deploy-evidence, and linear-history
+  gates.
 - [x] Post-GeniusYield V2 fixture follow-up tracking is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   closed local fixture seeds are explicitly separated from the still-open public coverage, label,

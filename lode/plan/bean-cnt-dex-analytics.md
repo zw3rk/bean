@@ -401,6 +401,13 @@ applicable.
   open below as recurring production gates: future DEX protocol coverage, per-protocol label quality,
   CNT/CIP-26 reload health, deterministic mempool bodies, live pending/filled order proof,
   deploy/status evidence, and linear-only branch integration.
+- [x] Current "make sure we track all of these missing items in the todo list" request was rechecked
+  on 2026-06-28 after the CIP-26 follow-up: every known missing user-facing item is represented below
+  as an unchecked gate unless it has implementation, production-load, public-route, UI, and lode
+  evidence. This keeps WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield order-book,
+  Splash/Spectrum, VyFinance, recurring DEX label quality, recurring CNT/CIP-26 health,
+  deterministic mempool proof, live pending/filled-order proof, deployment evidence, and linear
+  integration visible in one todo list.
 - [x] Local public-status route support is implemented for the deploy evidence gate:
   `/v1/status` exposes service, app version, Worker version/source, optional git/deploy/build metadata,
   implemented DEX coverage, Worker tests, the local Wrangler smoke, and
@@ -550,6 +557,11 @@ applicable.
   an explicit local registry should emit the pinned pool through `DexCntEnricher` and `DexApi`, the
   default mainnet registry should stay silent, and current Splash/Spectrum `cfmm:v5`, `cfmm:v6`, and
   `weighted:v2` fixture families must not decode through the legacy CFMM decoder.
+- [x] Prove unregistered Spectrum legacy `cfmm:v1` exporter JSONL readiness without public coverage:
+  `CntDexExportMainTest` now drives the pinned pool through `exportDexRows` with an explicit local
+  registry, asserts `dex_pool_state.jsonl` carries `SPECTRUM_LEGACY_CFMM` reserves and fees, proves
+  no swap/order-book-fill files are written for a single pool sighting, and keeps the default mainnet
+  registry silent.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
@@ -1481,6 +1493,14 @@ applicable.
   com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --tests
   com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
   com.zw3rk.bean.index.http.DexApiTest --rerun-tasks`.
+- [x] 2026-06-28 Spectrum legacy CFMM local exporter JSONL readiness:
+  `CntDexExportMainTest` now covers the explicit-local-registry export boundary for the pinned
+  `cfmm:v1` pool, including `dex_pool_state.jsonl` fields, no swap/order-book-fill files for the
+  single pool sighting, and default mainnet registry silence. Verification: `nix develop
+  --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.CntDexExportMainTest --rerun-tasks`, `nix develop
+  --accept-flake-config -c make docs-check`, and `nix develop --accept-flake-config -c make
+  verify-rules`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
   includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through

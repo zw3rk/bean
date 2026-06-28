@@ -32,6 +32,7 @@ import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.dex.MuesliSwapAmm;
 import com.zw3rk.bean.index.dex.MuesliSwapAmmFixtureSupport;
+import com.zw3rk.bean.index.dex.SpectrumLegacyCfmmFixtureSupport;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
 import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
@@ -425,6 +426,68 @@ final class CntDexExportMainTest {
     assertFalse(
         Files.exists(filteredOut.resolve("dex_swap.jsonl")),
         "Minswap-only export filter must exclude WingRiders swap rows");
+  }
+
+  @Test
+  void dexExportHelperWritesSpectrumLegacyCfmmRowsWithExplicitLocalRegistry(@TempDir Path dir)
+      throws Exception {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture c =
+        SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1();
+    IngestBlock block = c.block(0x76, 0x76);
+    Path outDir = dir.resolve("spectrum-out");
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(block),
+              new InMemoryIndex(),
+              SpectrumLegacyCfmmFixtureSupport.localRegistry(),
+              DexTransactionContextTradeDecoders.none(),
+              List.of(),
+              sink,
+              Optional.of(Dex.SPECTRUM_LEGACY_CFMM));
+    }
+
+    assertEquals(1, applied);
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"SPECTRUM_LEGACY_CFMM\""), pool);
+    assertTrue(pool.contains("\"pool_id\":\"" + c.poolId() + "\""), pool);
+    assertTrue(pool.contains("\"asset_a\":\"lovelace\""), pool);
+    assertTrue(pool.contains("\"reserve_a\":" + c.coin()), pool);
+    assertTrue(pool.contains("\"reserve_b\":" + c.assetYQuantity()), pool);
+    assertTrue(pool.contains("\"fee_numerator\":3"), pool);
+    assertTrue(pool.contains("\"fee_denominator\":1000"), pool);
+    assertTrue(
+        pool.contains(
+            "\"tx_id\":\"" + HEX.formatHex(block.transactions().getFirst().tx().txId()) + "\""),
+        pool);
+    assertTrue(pool.contains("\"block_no\":" + c.blockNo()), pool);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_swap.jsonl")),
+        "one Spectrum legacy pool sighting must not export swap rows");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "AMM pool export must not write order-book fills");
+
+    Path defaultRegistryOut = dir.resolve("spectrum-default-registry-out");
+    try (JsonEachRowSinks.DirectorySink sink =
+        new JsonEachRowSinks.DirectorySink(defaultRegistryOut)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          List.of(c.block(0x77, 0x77)),
+          new InMemoryIndex(),
+          DexTransactionContextTradeDecoders.none(),
+          sink,
+          Optional.of(Dex.SPECTRUM_LEGACY_CFMM));
+    }
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_pool_state.jsonl")),
+        "default mainnet registry must not export Spectrum legacy pools");
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_swap.jsonl")),
+        "default mainnet registry must not export Spectrum legacy swaps");
   }
 
   @Test
