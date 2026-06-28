@@ -771,6 +771,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   WingRiders request/no-trade tests, Splash/Spectrum negative/export/API tests, synthetic raw-label audit
   fixtures, CNT/CIP-26 fail-closed tests, and synthetic pending-order evidence may advance readiness while
   public coverage gates stay open.
+- [x] Harden synthetic pending-order evidence without claiming live mainnet proof:
+  `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
+  filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a
+  filled post without intent and a missing filled stream frame.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair

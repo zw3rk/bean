@@ -31,16 +31,34 @@ printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\
   >"$out/tx-body-seen.jsonl"
 printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\n' \
   >"$out/coordinator-fetches.tsv"
-printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
-  >"$out/pending-order-posts.jsonl"
-printf 'event: pending_order\ndata: {"status":"pending"}\n\nevent: pending_order\ndata: {"status":"filled"}\n\n' \
-  >"$out/stream-frames.txt"
 
 case "${FAKE_GRADLE_MODE:-good}" in
   bad_summary)
+    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+      >"$out/stream-frames.txt"
     printf 'pending_seen=true\nfilled_seen=false\ndecoded_intents=1\n' >"$out/summary.properties"
     ;;
+  filled_no_intent)
+    printf '{"status":"pending","intent":{}}\n{"status":"filled"}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled"}\n\n' \
+      >"$out/stream-frames.txt"
+    printf 'pending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    ;;
+  missing_filled_frame)
+    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\n' \
+      >"$out/stream-frames.txt"
+    printf 'pending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    ;;
   *)
+    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+      >"$out/stream-frames.txt"
     printf 'pending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
     ;;
 esac
@@ -75,6 +93,22 @@ if FAKE_GRADLE_MODE=bad_summary GRADLE_BIN="$fake_gradle" \
   --run-id=bad_summary \
   --out-dir="$TMP/bad-summary" >/dev/null 2>&1; then
   echo "expected missing filled proof to fail" >&2
+  exit 1
+fi
+
+if FAKE_GRADLE_MODE=filled_no_intent GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=filled_no_intent \
+  --out-dir="$TMP/filled-no-intent" >/dev/null 2>&1; then
+  echo "expected filled post without intent to fail" >&2
+  exit 1
+fi
+
+if FAKE_GRADLE_MODE=missing_filled_frame GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_filled_frame \
+  --out-dir="$TMP/missing-filled-frame" >/dev/null 2>&1; then
+  echo "expected missing filled stream frame to fail" >&2
   exit 1
 fi
 

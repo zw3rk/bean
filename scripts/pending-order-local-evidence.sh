@@ -27,6 +27,28 @@ fail() {
   exit 1
 }
 
+require_line_pair() {
+  local file="$1"
+  local first="$2"
+  local second="$3"
+  local message="$4"
+  awk -v first="$first" -v second="$second" \
+    'index($0, first) && index($0, second) { found = 1; exit } END { exit found ? 0 : 1 }' \
+    "$file" || fail "$message"
+}
+
+require_line_triple() {
+  local file="$1"
+  local first="$2"
+  local second="$3"
+  local third="$4"
+  local message="$5"
+  awk -v first="$first" -v second="$second" -v third="$third" \
+    'index($0, first) && index($0, second) && index($0, third) { found = 1; exit }
+     END { exit found ? 0 : 1 }' \
+    "$file" || fail "$message"
+}
+
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 OUT_DIR="${OUT_DIR:-}"
 DRY_RUN=0
@@ -94,7 +116,15 @@ grep -F '"status":"filled"' "$OUT_DIR/pending-order-posts.jsonl" >/dev/null \
   || fail "pending-order-posts.jsonl lacks a filled event"
 grep -F '"intent":' "$OUT_DIR/pending-order-posts.jsonl" >/dev/null \
   || fail "pending-order-posts.jsonl lacks decoded intent"
+require_line_pair "$OUT_DIR/pending-order-posts.jsonl" '"status":"pending"' '"intent":' \
+  "pending-order-posts.jsonl lacks decoded pending intent"
+require_line_pair "$OUT_DIR/pending-order-posts.jsonl" '"status":"filled"' '"intent":' \
+  "pending-order-posts.jsonl lacks decoded filled intent"
 grep -F 'event: pending_order' "$OUT_DIR/stream-frames.txt" >/dev/null \
   || fail "stream-frames.txt lacks pending_order frames"
+require_line_triple "$OUT_DIR/stream-frames.txt" 'data: ' '"status":"pending"' '"intent":' \
+  "stream-frames.txt lacks decoded pending_order pending frame"
+require_line_triple "$OUT_DIR/stream-frames.txt" 'data: ' '"status":"filled"' '"intent":' \
+  "stream-frames.txt lacks decoded pending_order filled frame"
 
 echo "✓ pending-order local evidence: $OUT_DIR"
