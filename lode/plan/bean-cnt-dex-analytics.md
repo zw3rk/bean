@@ -421,6 +421,11 @@ applicable.
 - [x] Latest "track all of these missing items" follow-up was rechecked after the status-route deploy
   evidence: the unchecked items in this open-only section remain the active todo list, and closed
   public facts are separated from recurring evidence gates.
+- [x] Current todo-list audit after the CIP-26 metadata-load follow-up is recorded here: no missing
+  item from the latest user reports is only described in chat. The remaining work is still tracked as
+  unchecked gates for future protocol coverage, per-protocol label quality, CNT/CIP-26 reload health,
+  deterministic mempool bodies, live pending/filled-order proof, deploy/status evidence, and
+  linear-only integration.
 - [x] Public status metadata enrichment is complete for the current deploy: `make sentry-api-cf-deploy`
   now injects deploy-time `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and
   `WORKER_BUILD_ID`; recurring evidence fails closed on default/null status metadata; and public
