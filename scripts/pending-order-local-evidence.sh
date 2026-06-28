@@ -63,6 +63,42 @@ require_count() {
   [ "$actual" = "$expected" ] || fail "$message: expected $expected, got $actual"
 }
 
+require_announced_body_fetches() {
+  local tx_file="$1"
+  local fetch_file="$2"
+  local expected_paths
+  expected_paths="$(
+    awk -F '"' '
+      {
+        network = ""
+        tx = ""
+        for (i = 1; i <= NF; i++) {
+          if ($i == "network") {
+            network = $(i + 2)
+          }
+          if ($i == "tx_id") {
+            tx = $(i + 2)
+          }
+        }
+        if (network == "" || tx == "") {
+          bad = 1
+          next
+        }
+        print "/v1/bodies/" network "/tx/" tx
+      }
+      END { exit bad ? 1 : 0 }
+    ' "$tx_file"
+  )" || fail "tx-body-seen.jsonl lacks parseable network/tx_id fields"
+
+  while IFS= read -r expected_path; do
+    [ -n "$expected_path" ] || continue
+    awk -F '\t' -v expected="$expected_path" \
+      'NR > 1 && $1 == "GET" && $2 == expected && $3 == "200" { found = 1; exit }
+       END { exit found ? 0 : 1 }' \
+      "$fetch_file" || fail "coordinator-fetches.tsv lacks successful fetch for announced tx body: $expected_path"
+  done <<<"$expected_paths"
+}
+
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 OUT_DIR="${OUT_DIR:-}"
 DRY_RUN=0
@@ -133,6 +169,7 @@ require_count \
                   END { print count + 0 }' "$OUT_DIR/coordinator-fetches.tsv")" \
   "2" \
   "coordinator-fetches.tsv successful body-fetch count mismatch"
+require_announced_body_fetches "$OUT_DIR/tx-body-seen.jsonl" "$OUT_DIR/coordinator-fetches.tsv"
 require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/pending-order-posts.jsonl")" "2" \
   "pending-order-posts.jsonl row count mismatch"
 grep -F '"status":"pending"' "$OUT_DIR/pending-order-posts.jsonl" >/dev/null \

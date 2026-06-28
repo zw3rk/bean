@@ -561,6 +561,9 @@ schemas.
 - [x] Synthetic MuesliSwap/GeniusYield order-book value-accounting hardening is mirrored in the
   analytics plan: zero/negative native-asset clutter on consumed order values and creator payouts now
   fails closed locally, while public order-book coverage remains evidence-gated.
+- [x] Synthetic pending-order evidence body-fetch correlation is mirrored in the analytics plan:
+  local evidence now proves each announced tx body has the matching successful coordinator body fetch,
+  while deterministic mainnet mempool and live pending/filled-order proof remain unchecked.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.

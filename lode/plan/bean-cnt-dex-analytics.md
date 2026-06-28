@@ -851,6 +851,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   successful coordinator body fetches, summary `coordinator_fetches=2`/`pending_order_posts=2`,
   exactly two JSONL posts, and exactly two `pending_order` SSE frames. Regression coverage rejects
   stale fetch counts, duplicated posts, and duplicated frames.
+- [x] Harden synthetic pending-order body-fetch correlation without claiming live mainnet proof:
+  `scripts/pending-order-local-evidence.sh` now proves every `tx-body-seen.jsonl` transaction id has
+  a matching successful `/v1/bodies/<network>/tx/<tx_id>` coordinator fetch. Regression coverage
+  rejects a two-fetch artifact whose second fetch points at the wrong tx id.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair

@@ -49,6 +49,15 @@ case "${FAKE_GRADLE_MODE:-good}" in
       >"$out/stream-frames.txt"
     printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
     ;;
+  mismatched_fetch_path)
+    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/cc\t200\n' \
+      >"$out/coordinator-fetches.tsv"
+    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+      >"$out/stream-frames.txt"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    ;;
   filled_no_intent)
     printf '{"status":"pending","intent":{}}\n{"status":"filled"}\n' \
       >"$out/pending-order-posts.jsonl"
@@ -136,6 +145,16 @@ if FAKE_GRADLE_MODE=bad_fetch_count GRADLE_BIN="$fake_gradle" \
   echo "expected bad successful fetch count to fail" >&2
   exit 1
 fi
+
+if FAKE_GRADLE_MODE=mismatched_fetch_path GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=mismatched_fetch_path \
+  --out-dir="$TMP/mismatched-fetch-path" >/dev/null 2>"$TMP/mismatched-fetch-path.err"; then
+  echo "expected mismatched body fetch path to fail" >&2
+  exit 1
+fi
+grep -F 'lacks successful fetch for announced tx body: /v1/bodies/mainnet/tx/bb' \
+  "$TMP/mismatched-fetch-path.err" >/dev/null
 
 if FAKE_GRADLE_MODE=missing_filled_frame GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
