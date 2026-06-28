@@ -80,6 +80,11 @@ function rowsFor(mode) {
     { ...hosky, network: "preview" },
     { ...printable },
   ];
+  if (mode === "duplicate-token") return [
+    { ...hosky },
+    { ...hosky },
+    { ...printable },
+  ];
   return [hosky, printable, shortened];
 }
 
@@ -96,6 +101,9 @@ function detailRows(mode, url) {
   }
   if (mode === "detail-wrong-network" && row.fingerprint === hosky.fingerprint) {
     return [{ ...row, network: "preview" }];
+  }
+  if (mode === "duplicate-detail" && row.fingerprint === hosky.fingerprint) {
+    return [{ ...row }, { ...row }];
   }
   return [row];
 }
@@ -161,7 +169,7 @@ if (hosky.adjusted_supply !== "1,000,000,000.000001") {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network detail-raw-label detail-mismatch detail-wrong-network no-registry object-response; do
+for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network duplicate-token detail-raw-label detail-mismatch detail-wrong-network duplicate-detail no-registry object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/cnt-label-audit.sh" \
     --network=mainnet \
@@ -178,9 +186,11 @@ for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network detail-raw
     full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
     raw-hex-label) grep -F 'bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
     wrong-network) grep -F 'cnt_tokens row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
+    duplicate-token) grep -F 'cnt_tokens row 1 fingerprint duplicate token identity in route sample' "$TMP/${mode}.err" >/dev/null ;;
     detail-raw-label) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     detail-mismatch) grep -F 'detail route differs from leaderboard row' "$TMP/${mode}.err" >/dev/null ;;
     detail-wrong-network) grep -F 'cnt_token row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
+    duplicate-detail) grep -F 'cnt_token row 0 rows detail route returned multiple rows for leaderboard asset' "$TMP/${mode}.err" >/dev/null ;;
     no-registry) grep -F 'public CNT routes have no registry-enriched rows' "$TMP/${mode}.err" >/dev/null ;;
     object-response) grep -F 'CNT tokens route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;
   esac

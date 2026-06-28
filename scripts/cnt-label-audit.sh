@@ -399,6 +399,35 @@ function validPolicyAndName(row) {
   return /^[0-9a-f]{56}$/.test(lower(row?.policy_id)) && /^[0-9a-f]*$/.test(lower(row?.asset_name));
 }
 
+function tokenIdentity(row) {
+  const fingerprint = lower(row?.fingerprint);
+  if (fingerprint) return fingerprint;
+  const policy = lower(row?.policy_id);
+  const assetName = lower(row?.asset_name);
+  if (policy) return `${policy}.${assetName}`;
+  return "";
+}
+
+function auditDuplicateTokenIdentities(rows, source, errors) {
+  const seen = new Map();
+  rows.forEach((row, index) => {
+    const identity = tokenIdentity(row);
+    if (!identity) return;
+    if (seen.has(identity)) {
+      errors.push({
+        source,
+        row: index,
+        field: "fingerprint",
+        reason: "duplicate token identity in route sample",
+        label: identity,
+        expected: `first seen at row ${seen.get(identity)}`,
+      });
+      return;
+    }
+    seen.set(identity, index);
+  });
+}
+
 function fetchDetail(row, index) {
   const policy = lower(row?.policy_id);
   const name = lower(row?.asset_name);
@@ -471,6 +500,7 @@ if (!allowEmpty && tokens.length === 0) {
 }
 
 tokens.forEach((row, index) => auditRow(row, "cnt_tokens", index, stats.errors, stats));
+auditDuplicateTokenIdentities(tokens, "cnt_tokens", stats.errors);
 
 const detailCandidates = tokens.filter(validPolicyAndName).slice(0, detailLimit);
 for (const [index, row] of detailCandidates.entries()) {
@@ -487,6 +517,16 @@ for (const [index, row] of detailCandidates.entries()) {
     });
     continue;
   }
+  if (detailRows.length > 1) {
+    stats.errors.push({
+      source: "cnt_token",
+      row: index,
+      field: "rows",
+      reason: "detail route returned multiple rows for leaderboard asset",
+      label: text(row?.fingerprint),
+    });
+  }
+  auditDuplicateTokenIdentities(detailRows, "cnt_token", stats.errors);
   compareDetailRow(row, detailRows[0], index, stats.errors);
   detailRows.forEach((detailRow, detailIndex) => {
     auditRow(detailRow, "cnt_token", detailIndex, stats.errors, stats);

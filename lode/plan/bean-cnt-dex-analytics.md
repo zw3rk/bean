@@ -1114,6 +1114,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   row count and fingerprint in `evidence.properties`, and fails closed if the detail route is not an
   array, is empty, or diverges from the sampled `/v1/cnt/tokens` row. Verification:
   `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
+- [x] Harden CNT/CIP-26 label audit duplicate-row detection without claiming a new production reload:
+  `scripts/cnt-label-audit.sh` now fails closed when the sampled `/v1/cnt/tokens` route contains a
+  duplicate token identity or when a sampled `/v1/cnt/token` detail route returns multiple rows for a
+  leaderboard asset. Regression coverage rejects duplicate leaderboard and duplicate detail fixtures,
+  while the current public mainnet audit remains green.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.
