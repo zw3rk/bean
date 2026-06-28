@@ -181,9 +181,9 @@ evidence tasks remain below; this section is the quick audit surface.
   complete.
 - [ ] WingRiders public coverage remains missing: identifiers, fixture seeds, WRT-to-ADA and
   ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures, and the local
-  constant-product decoder are captured, but remaining treasury/reward/negative vectors, production
-  backfill, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and public evidence are not
-  complete.
+  constant-product decoder are captured, but real treasury/reward extraction evidence, any still-missing
+  non-swap/request variants, external comparison rows, production backfill, ClickHouse load,
+  Worker/static deploy, `/v1/dex/coverage`, and public evidence are not complete.
 - [ ] MuesliSwap, GeniusYield, Splash/Spectrum, and VyFinance public rows remain missing until each
   protocol has source-pinned identifiers, golden vectors, decoder/schema decisions, implementation,
   production backfill/load, `/v1/dex/coverage`, and public route/UI evidence.
@@ -213,8 +213,9 @@ This is the current short ledger for the latest user-facing gaps. Keep these unc
 linked implementation, production load, public API evidence, and UI evidence are all present.
 
 - [ ] WingRiders public coverage is still missing even though the local constant-product decoder
-  exists. Close only after remaining vectors cover treasury/reward extraction, other non-swap pool
-  spends, pending request/order variants, negative cases, and external comparison rows, then the
+  exists. Close only after remaining vectors cover treasury/reward extraction, any still-missing
+  non-swap/request variants beyond the checked local fixtures, negative cases, and external comparison
+  rows, then the
   production backfill/load updates ClickHouse and public `/v1/dex/coverage`, `/v1/dex/pools`,
   `/v1/dex/pairs`, and `/v1/dex/trades` prove WingRiders rows.
 - [ ] Additional non-Minswap/non-Sundae protocols remain missing: MuesliSwap, GeniusYield,
@@ -451,9 +452,10 @@ applicable.
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
 - [ ] WingRiders public DEX coverage remains missing. Local decoder/export/API readiness is present, but
-  treasury/reward/non-swap negatives, pending request/order variants, external comparison rows,
-  production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and
-  dashboard evidence are still required. The future production evidence run must include
+  real treasury/reward extraction vectors, any still-missing non-swap/request variants beyond the
+  checked local fixtures, external comparison rows, production backfill/load, `/v1/dex/coverage`,
+  `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and dashboard evidence are still required. The
+  future production evidence run must include
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`.
 - [x] Harden WingRiders compact-pool negative coverage for wrong request-validator hashes and invalid
   datum asset pairs: `WingRidersV2PoolDecoderTest` now proves pool-looking values cannot decode when
@@ -1218,13 +1220,15 @@ applicable.
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
 - [x] Capture initial WingRiders fixture seeds: live constant-product and stableswap pool/request datum
   bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
-- [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, other non-swap pool
-  spends, additional pending request/order variants, negative fixtures beyond unsupported stableswap,
-  and an external adapter/app/API comparison row. Synthetic compact request action negatives now cover
+- [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, any still-missing
+  non-swap pool spends or request variants beyond the checked local fixtures, negative fixtures beyond
+  unsupported stableswap, and an external adapter/app/API comparison row. Synthetic compact request
+  action negatives now cover
   alternatives `1..6` plus a generic high alternative through pending-order detection, and hash-only
   request/pool outputs now fail closed without losing order-address visibility. ADA-side and native
-  asset-side treasury overflow negatives are covered locally; remaining gaps are real treasury/reward
-  vectors, additional real non-swap/request variants, and external comparison evidence.
+  asset-side treasury overflow negatives are covered locally; real enterprise/base request-address
+  variants are covered locally; remaining gaps are real treasury/reward vectors, additional real
+  non-swap/request variants if found, and external comparison evidence.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.

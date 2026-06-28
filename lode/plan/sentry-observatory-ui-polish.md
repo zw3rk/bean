@@ -132,8 +132,9 @@ schemas.
   and public UI evidence land.
 - [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes,
   WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures,
-  and the local constant-product decoder are complete, but remaining treasury/reward/negative
-  vectors, production backfill/load, `/v1/dex/coverage`, and public evidence remain open in
+  real request-address detection, and the local constant-product decoder are complete, but real
+  treasury/reward evidence, any still-missing variant vectors, production backfill/load,
+  `/v1/dex/coverage`, and public evidence remain open in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 - [x] The "only Minswap rows are visible" report is closed for SundaeSwap V3: public non-Minswap rows
   are deployed, `/v1/dex/coverage` names the protocol set, and the observatory copy no longer implies
