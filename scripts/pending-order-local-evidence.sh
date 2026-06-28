@@ -49,6 +49,20 @@ require_line_triple() {
     "$file" || fail "$message"
 }
 
+require_summary_value() {
+  local key="$1"
+  local expected="$2"
+  grep -Fx "$key=$expected" "$OUT_DIR/summary.properties" >/dev/null \
+    || fail "summary.properties does not record $key=$expected"
+}
+
+require_count() {
+  local actual="$1"
+  local expected="$2"
+  local message="$3"
+  [ "$actual" = "$expected" ] || fail "$message: expected $expected, got $actual"
+}
+
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 OUT_DIR="${OUT_DIR:-}"
 DRY_RUN=0
@@ -110,6 +124,17 @@ grep -F 'filled_seen=true' "$OUT_DIR/summary.properties" >/dev/null \
   || fail "summary.properties does not prove a filled event"
 grep -F 'decoded_intents=2' "$OUT_DIR/summary.properties" >/dev/null \
   || fail "summary.properties does not prove decoded pending/filled intents"
+require_summary_value "coordinator_fetches" "2"
+require_summary_value "pending_order_posts" "2"
+require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/tx-body-seen.jsonl")" "2" \
+  "tx-body-seen.jsonl row count mismatch"
+require_count \
+  "$(awk -F '\t' 'NR > 1 && $1 == "GET" && $2 ~ /^\/v1\/bodies\// && $3 == "200" { count++ }
+                  END { print count + 0 }' "$OUT_DIR/coordinator-fetches.tsv")" \
+  "2" \
+  "coordinator-fetches.tsv successful body-fetch count mismatch"
+require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/pending-order-posts.jsonl")" "2" \
+  "pending-order-posts.jsonl row count mismatch"
 grep -F '"status":"pending"' "$OUT_DIR/pending-order-posts.jsonl" >/dev/null \
   || fail "pending-order-posts.jsonl lacks a pending event"
 grep -F '"status":"filled"' "$OUT_DIR/pending-order-posts.jsonl" >/dev/null \
@@ -122,6 +147,11 @@ require_line_pair "$OUT_DIR/pending-order-posts.jsonl" '"status":"filled"' '"int
   "pending-order-posts.jsonl lacks decoded filled intent"
 grep -F 'event: pending_order' "$OUT_DIR/stream-frames.txt" >/dev/null \
   || fail "stream-frames.txt lacks pending_order frames"
+require_count \
+  "$(awk '$0 == "event: pending_order" { count++ } END { print count + 0 }' \
+    "$OUT_DIR/stream-frames.txt")" \
+  "2" \
+  "stream-frames.txt pending_order frame count mismatch"
 require_line_triple "$OUT_DIR/stream-frames.txt" 'data: ' '"status":"pending"' '"intent":' \
   "stream-frames.txt lacks decoded pending_order pending frame"
 require_line_triple "$OUT_DIR/stream-frames.txt" 'data: ' '"status":"filled"' '"intent":' \

@@ -27,9 +27,9 @@ done
 }
 
 mkdir -p "$out"
-printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\n' \
+printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\n{"network":"mainnet","tx_id":"bb","raw_object_key":"raw/mainnet/tx/bb"}\n' \
   >"$out/tx-body-seen.jsonl"
-printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\n' \
+printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/bb\t200\n' \
   >"$out/coordinator-fetches.tsv"
 
 case "${FAKE_GRADLE_MODE:-good}" in
@@ -38,28 +38,51 @@ case "${FAKE_GRADLE_MODE:-good}" in
       >"$out/pending-order-posts.jsonl"
     printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
       >"$out/stream-frames.txt"
-    printf 'pending_seen=true\nfilled_seen=false\ndecoded_intents=1\n' >"$out/summary.properties"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=false\ndecoded_intents=1\n' >"$out/summary.properties"
+    ;;
+  bad_fetch_count)
+    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\n' \
+      >"$out/coordinator-fetches.tsv"
+    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+      >"$out/stream-frames.txt"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
     ;;
   filled_no_intent)
     printf '{"status":"pending","intent":{}}\n{"status":"filled"}\n' \
       >"$out/pending-order-posts.jsonl"
     printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled"}\n\n' \
       >"$out/stream-frames.txt"
-    printf 'pending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
     ;;
   missing_filled_frame)
     printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
       >"$out/pending-order-posts.jsonl"
     printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\n' \
       >"$out/stream-frames.txt"
-    printf 'pending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    ;;
+  extra_post)
+    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n{"status":"pending","intent":{}}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+      >"$out/stream-frames.txt"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    ;;
+  extra_frame)
+    printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
+      >"$out/stream-frames.txt"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
     ;;
   *)
     printf '{"status":"pending","intent":{}}\n{"status":"filled","intent":{}}\n' \
       >"$out/pending-order-posts.jsonl"
     printf 'event: pending_order\ndata: {"status":"pending","intent":{}}\n\nevent: pending_order\ndata: {"status":"filled","intent":{}}\n\n' \
       >"$out/stream-frames.txt"
-    printf 'pending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
+    printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n' >"$out/summary.properties"
     ;;
 esac
 EOF
@@ -73,6 +96,8 @@ grep -F '✓ pending-order local evidence:' "$TMP/good.out" >/dev/null
 grep -F 'pending_seen=true' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'filled_seen=true' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'decoded_intents=2' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'coordinator_fetches=2' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'pending_order_posts=2' "$TMP/evidence/summary.properties" >/dev/null
 
 GRADLE_BIN="$fake_gradle" "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=dry_run \
@@ -104,11 +129,35 @@ if FAKE_GRADLE_MODE=filled_no_intent GRADLE_BIN="$fake_gradle" \
   exit 1
 fi
 
+if FAKE_GRADLE_MODE=bad_fetch_count GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=bad_fetch_count \
+  --out-dir="$TMP/bad-fetch-count" >/dev/null 2>&1; then
+  echo "expected bad successful fetch count to fail" >&2
+  exit 1
+fi
+
 if FAKE_GRADLE_MODE=missing_filled_frame GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=missing_filled_frame \
   --out-dir="$TMP/missing-filled-frame" >/dev/null 2>&1; then
   echo "expected missing filled stream frame to fail" >&2
+  exit 1
+fi
+
+if FAKE_GRADLE_MODE=extra_post GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=extra_post \
+  --out-dir="$TMP/extra-post" >/dev/null 2>&1; then
+  echo "expected extra pending-order post to fail" >&2
+  exit 1
+fi
+
+if FAKE_GRADLE_MODE=extra_frame GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=extra_frame \
+  --out-dir="$TMP/extra-frame" >/dev/null 2>&1; then
+  echo "expected extra stream frame to fail" >&2
   exit 1
 fi
 

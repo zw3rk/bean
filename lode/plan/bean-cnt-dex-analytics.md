@@ -783,6 +783,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `PendingDexOrderPushSink` now keeps a bounded consumed-input memory, so if a spending tx body is
   fetched before the order body, the later decoded order emits both pending and filled stream posts
   instead of staying falsely open.
+- [x] Harden synthetic pending-order evidence artifact accounting without claiming live mainnet proof:
+  `scripts/pending-order-local-evidence.sh` now requires exactly two tx-body events, exactly two
+  successful coordinator body fetches, summary `coordinator_fetches=2`/`pending_order_posts=2`,
+  exactly two JSONL posts, and exactly two `pending_order` SSE frames. Regression coverage rejects
+  stale fetch counts, duplicated posts, and duplicated frames.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair
