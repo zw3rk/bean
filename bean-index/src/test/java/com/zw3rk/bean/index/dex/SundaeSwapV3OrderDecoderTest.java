@@ -191,9 +191,13 @@ final class SundaeSwapV3OrderDecoderTest {
   @Test
   void pendingOrderDetectorAcceptsRealBaseAndEnterpriseOrderAddresses() {
     byte[] baseAddress = addressBytes(REAL_DEPOSIT_ORDER.address());
+    byte[] withdrawalBaseAddress = addressBytes(REAL_WITHDRAWAL_ORDER.address());
+    byte[] strategyBaseAddress = addressBytes(REAL_STRATEGY_ORDER.address());
     byte[] enterpriseAddress = addressBytes(REAL_DONATION_ORDER.address());
 
     assertEquals(57, baseAddress.length, "fixture covers a base address with stake credential");
+    assertEquals(57, withdrawalBaseAddress.length, "fixture covers another base order address");
+    assertEquals(57, strategyBaseAddress.length, "fixture covers a strategy base order address");
     assertEquals(29, enterpriseAddress.length, "fixture covers an enterprise script address");
 
     Transaction tx =
@@ -203,23 +207,33 @@ final class SundaeSwapV3OrderDecoderTest {
             List.of(
                 orderOutput(REAL_NIGHT_USDM_ORDER),
                 orderOutput(REAL_DEPOSIT_ORDER),
+                orderOutput(REAL_WITHDRAWAL_ORDER),
+                orderOutput(REAL_STRATEGY_ORDER),
                 orderOutput(REAL_DONATION_ORDER)));
 
     List<PendingDexOrder> orders =
         new PendingOrderDetector().detect(tx, "tx-sundae-real-addresses");
 
-    assertEquals(3, orders.size());
+    assertEquals(5, orders.size());
     assertEquals(Dex.SUNDAESWAP_V3, orders.get(0).dex());
     assertEquals(0, orders.get(0).outputIndex());
     assertEquals(
         REAL_NIGHT_USDM_ORDER.offerAmount(), orders.get(0).intent().orElseThrow().offer().amount());
     assertArrayEquals(REAL_NIGHT_USDM_ORDER.inlineDatum(), orders.get(0).datum().orElseThrow());
-    assertEquals(1, orders.get(1).outputIndex());
-    assertTrue(orders.get(1).intent().isEmpty(), "Deposit is detected but not a swap intent");
-    assertArrayEquals(REAL_DEPOSIT_ORDER.inlineDatum(), orders.get(1).datum().orElseThrow());
-    assertEquals(2, orders.get(2).outputIndex());
-    assertTrue(orders.get(2).intent().isEmpty(), "Donation is detected but not a swap intent");
-    assertArrayEquals(REAL_DONATION_ORDER.inlineDatum(), orders.get(2).datum().orElseThrow());
+
+    List<NonSwapOrderFixture> nonSwapFixtures =
+        List.of(
+            REAL_DEPOSIT_ORDER, REAL_WITHDRAWAL_ORDER, REAL_STRATEGY_ORDER, REAL_DONATION_ORDER);
+    for (int i = 0; i < nonSwapFixtures.size(); i++) {
+      NonSwapOrderFixture fixture = nonSwapFixtures.get(i);
+      PendingDexOrder order = orders.get(i + 1);
+      assertEquals(i + 1, order.outputIndex());
+      assertTrue(
+          order.intent().isEmpty(), fixture.expectedKind() + " is detected but not a swap intent");
+      assertArrayEquals(fixture.inlineDatum(), order.datum().orElseThrow());
+      assertEquals(
+          Optional.of(fixture.expectedKind()), DEF.classifyOrder(order.datum().orElseThrow()));
+    }
   }
 
   @Test

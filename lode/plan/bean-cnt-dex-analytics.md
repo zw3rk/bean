@@ -695,15 +695,15 @@ linked implementation, production load, public API evidence, and UI evidence are
   `lode/research/dex/sundaeswap.md`.
 - [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
   are pinned below, and real `Deposit`/`Withdrawal`/`Donation`/`Strategy` non-swap order datum
-  fixtures are now pinned, and real base/enterprise order-address variants are covered through
-  `PendingOrderDetector`; real non-swap pool spends, `Record` order datums, and an external oracle row
-  for differential checking remain missing.
+  fixtures are now pinned, and every pinned real non-swap order plus real base/enterprise
+  order-address variants are covered through `PendingOrderDetector`; real non-swap pool spends,
+  `Record` order datums, and an external oracle row for differential checking remain missing.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
   tests: real `Deposit`/`Withdrawal`/`Donation`/`Strategy` order datums are present and base versus
-  enterprise order addresses are regression-tested; remaining gaps are non-swap pool spends, `Record`
-  order datums, and oracle comparison metadata. Real asymmetric pool-state and asymmetric trade
-  fee-side fixtures are now present.
+  enterprise order addresses are regression-tested for every pinned real non-swap kind; remaining gaps
+  are non-swap pool spends, `Record` order datums, and oracle comparison metadata. Real asymmetric
+  pool-state and asymmetric trade fee-side fixtures are now present.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -750,10 +750,10 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain non-swap order datum fixtures for
   `Deposit`, `Withdrawal`, `Donation`, `Record`, `Strategy`, and stake-address variants. Real `Swap`,
   `Deposit`, `Withdrawal`, `Donation`, and `Strategy` order fixtures are already pinned below;
-  base-address and enterprise-address detection is now regression-tested through the real fixture
-  addresses. `Record` evidence remains open. Public Koios current-UTxO plus bounded historical scans
-  found no `Record` datum, so finish that item from Box B indexed chain data or a local db-sync/Koios
-  mirror rather than public offset pagination.
+  base-address and enterprise-address detection is now regression-tested through every pinned real
+  non-swap fixture address. `Record` evidence remains open. Public Koios current-UTxO plus bounded
+  historical scans found no `Record` datum, so finish that item from Box B indexed chain data or a
+  local db-sync/Koios mirror rather than public offset pagination.
 - [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
   datums so readiness tests distinguish recognized non-swap variants from malformed data:
   `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail
@@ -957,6 +957,14 @@ linked implementation, production load, public API evidence, and UI evidence are
   retained inline datum or decoded intent. Verification: `nix develop -c gradle :bean-index:test
   --tests com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
   com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
+- [x] 2026-06-28 SundaeSwap V3 real non-swap pending-order coverage:
+  `SundaeSwapV3OrderDecoderTest` now sends every pinned real `Deposit`, `Withdrawal`, `Strategy`, and
+  `Donation` order fixture through `PendingOrderDetector` at its real bech32 address. Base addresses
+  with stake credentials and the enterprise script address are detected as `SUNDAESWAP_V3`, retain the
+  inline datum, classify as the expected non-swap kind, and intentionally expose no swap intent.
+  Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.PendingOrderDetectorTest --rerun-tasks`.
 - [x] 2026-06-28 SundaeSwap V3 real order-address variants:
   `SundaeSwapV3OrderDecoderTest` now builds pending-order detector transactions from the real
   bech32 order addresses in the pinned fixtures, proving a base address with stake credential and an
