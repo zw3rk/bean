@@ -533,7 +533,7 @@ applicable.
   the compact datum points at the wrong request script, repeats ADA on both sides, or names a missing
   reserve asset.
 - [x] Harden WingRiders native-offer pending request value validation: a native-token swap request must
-  fail closed when the UTxO does not carry at least the required WingRiders ADA oil plus batcher fee,
+  fail closed when the UTxO does not carry exactly the required WingRiders ADA oil plus batcher fee,
   when the selected native offer asset is missing or zero, and when malformed extra native-asset
   offers are present.
 - [x] Harden WingRiders malformed swap-direction request coverage: unsupported direction
@@ -913,6 +913,15 @@ unchecked until the named implementation, evidence, and deployment gates are act
   that WingRiders V2 still requires explicit per-DEX evidence before rollout is accepted. The
   WingRiders production gate below remains open until ClickHouse load, route evidence, label audits,
   and dashboard evidence pass.
+- [x] Harden WingRiders native-offer companion-ADA accounting without claiming public coverage:
+  native-token swap requests now fail closed unless the UTxO coin is exactly the pinned
+  `REQUEST_OIL_ADA + REQUEST_BATCHER_FEE_ADA` companion amount. The real WRT-to-ADA fixture remains
+  the positive path, while underpaid, overpaid, missing/zero native offer, and extra native-asset
+  cases stay negative. Focused verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2FixtureSeedTest --rerun-tasks`.
 - [ ] MuesliSwap AMM public coverage is still open. The local pool/batch-order/reserve-delta/export/API
   slices exist, but the real `OneSideDeposit` vector, external oracle/app comparison, production
   backfill/load, `/v1/dex/coverage`, and dashboard evidence are still missing.
@@ -1213,6 +1222,9 @@ integration gate is actually complete.
 - [ ] WingRiders public coverage remains open despite local decoder/export/API readiness. Close only
   after real treasury/reward/non-swap/request vectors, external comparison rows, guarded production
   backfill/load, required-DEX public evidence, and dashboard evidence are archived.
+- [x] WingRiders local native-offer companion-ADA hardening is complete without closing public coverage:
+  native-token swap requests require exactly the pinned oil plus batcher-fee coin amount, while
+  underpaid, overpaid, missing/zero native offer, and extra-native-value cases fail closed.
 - [ ] MuesliSwap AMM public coverage remains open until the real `OneSideDeposit` vector, external
   oracle/app comparison, production backfill/load, `/v1/dex/coverage`, and dashboard evidence pass.
 - [ ] MuesliSwap and GeniusYield order-book public coverage remains open until real fill/cancel/payout/

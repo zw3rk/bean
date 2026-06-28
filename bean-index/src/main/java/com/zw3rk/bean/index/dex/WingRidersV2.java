@@ -280,7 +280,7 @@ public final class WingRidersV2 implements DexDef {
       }
       return Optional.of(DexOrderIntent.AssetAmount.ada(offer));
     }
-    if (coin < REQUEST_OIL_ADA + REQUEST_BATCHER_FEE_ADA) {
+    if (coin != REQUEST_OIL_ADA + REQUEST_BATCHER_FEE_ADA) {
       return Optional.empty();
     }
     BigInteger offer = value.quantities().get(offerAsset.asset().orElseThrow());

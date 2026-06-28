@@ -148,6 +148,9 @@ Implemented local decoder scope:
   fee buckets.
 - Treat `agentFeeAda` as an order/batcher fee parameter, not a reserve quantity. Do not subtract it
   from pool reserves unless a live pool fixture proves it is held as a pool-side balance.
+- For compact pending swap requests, ADA-offer intents subtract the pinned oil plus batcher fee from
+  coin; native-token offer intents fail closed unless coin is exactly that pinned companion amount.
+  The current live WRT-to-ADA fixture carries exactly `4,000,000` lovelace.
 - For tradable reserves, the local decoder reads gross reserves from the UTxO value and subtracts
   same-side `treasuryA`/`treasuryB` from the compact pool datum before publishing reserves.
 - If the UTxO has positive non-system assets outside datum asset A/B, if treasury subtraction would
