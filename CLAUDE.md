@@ -108,6 +108,27 @@ and pinned a live σ residual to the reward half **without** a cardano-node — 
 Koios/oracle comparison only gave an ambiguous aggregate delta. Prefer this; cite the oracle
 only when the synthetic ground truth genuinely cannot capture the behaviour.
 
+## "No upstream source" is usually a search-depth artifact — exhaust history first
+
+When you conclude a value can't be sourced authoritatively — and you're tempted to keep
+hand-rolled or third-party data (a koios dump, a captured fixture) — that conclusion is
+almost always **premature**. Before settling, exhaust three avenues: (1) **git HISTORY**
+of the source repos — the deployed value lived in the config/data files at a *past*
+commit/tag even after master moved on (plutus re-measures coefficients in-repo; the
+testnets keep the *deployed* ones); (2) **alternative authoritative repos**, not just the
+obvious one — cardano-playground config + its `docs/resources/` **update-proposal**
+fixtures, cardano-ledger/plutus **per-variant** cost-model data, cardano-node's in-repo
+**db-sync dumps** (`bench/cardano-profile/data/db-sync/`); (3) the **primary-vs-downstream
+chain** — "X-only" often means "I didn't check what X is derived from" (koios re-serves
+db-sync, which serves the node; "koios-only" meant db-sync/the node went unchecked).
+Example: the 7 "irreducible koios" pre-vanRossem V1/V2 cost-model vectors a first pass
+(#128) declared unavailable were **all** byte-exact in cardano-playground's SECP
+update-proposals + plutus `builtinCostModelB` history + cardano-node's db-sync dump (#129) —
+the residue went **7→0**. The "no current upstream source" claim was a search-depth artifact
+(only plutus *master* was checked, with a wrong-param-order flatten). Prefer authoritative
+IOG sources over koios; do not declare data unavailable until history + alternative repos +
+the provenance chain are exhausted. See `lode/research/plutus/historical-costmodel-sources.md`.
+
 ## Crypto policy (rule 10) — LOCKED
 
 We **never** implement a cryptographic primitive. Allowed sources only:
