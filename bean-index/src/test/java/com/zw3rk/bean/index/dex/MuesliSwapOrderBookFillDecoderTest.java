@@ -105,7 +105,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             DexRegistry.empty(),
             s.index(),
             DexTransactionContextTradeDecoders.none(),
-            List.of(DECODER));
+            DexTransactionContextOrderBookFillDecoders.muesliSwapOrderBook());
 
     DexCntEnricher.BlockDexRows rows = enricher.enrich(s.block());
 
@@ -117,6 +117,26 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertTrue(row.contains("\"redeemer_action\":\"FullMatch\""), row);
     assertTrue(row.contains("\"amount_in\":50000000"), row);
     assertFalse(row.contains("\"pool_id\""), row);
+  }
+
+  @Test
+  void defaultFactoryDoesNotEnableMuesliOrderBookFills() {
+    Scenario s = fullMatchScenario();
+    DexCntEnricher enricher =
+        new DexCntEnricher(
+            DexRegistry.empty(),
+            s.index(),
+            DexTransactionContextTradeDecoders.none(),
+            DexTransactionContextOrderBookFillDecoders.none());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(s.block());
+
+    assertTrue(DexTransactionContextOrderBookFillDecoders.none().isEmpty());
+    assertTrue(rows.pools().isEmpty());
+    assertTrue(rows.swaps().isEmpty());
+    assertTrue(rows.orderBookFills().isEmpty());
+    assertFalse(
+        DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
   }
 
   @Test

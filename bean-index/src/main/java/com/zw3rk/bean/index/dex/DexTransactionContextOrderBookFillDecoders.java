@@ -26,4 +26,8 @@ public final class DexTransactionContextOrderBookFillDecoders {
   public static List<DexTransactionContextOrderBookFillDecoder> none() {
     return List.of();
   }
+
+  public static List<DexTransactionContextOrderBookFillDecoder> muesliSwapOrderBook() {
+    return List.of(new MuesliSwapOrderBookFillDecoder());
+  }
 }
