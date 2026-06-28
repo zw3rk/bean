@@ -237,6 +237,12 @@ linked implementation, production load, public API evidence, and UI evidence are
   WingRiders ADA/WRT before/after fixture through `exportDexRows`, proves `dex_pool_state.jsonl` and
   `dex_swap.jsonl` carry `WINGRIDERS_V2`, and proves a Minswap-only filter excludes those rows. This
   does not close the production backfill/public-coverage todo.
+- [x] WingRiders asset-side treasury failure is covered locally: the pool decoder now has a regression
+  that rejects a native-asset reserve whose quantity is exhausted by same-side treasury, complementing
+  the existing ADA-side treasury overflow negative.
+- [x] MuesliSwap order-book has an inert row-family key for future decoders:
+  `Dex.MUESLISWAP_ORDERBOOK` can render `dex_orderbook_fill` rows and is explicitly absent from
+  `DexRegistry.mainnet()`, so the modeling work advances without implying public coverage.
 - [ ] Order-book decoder/export/backfill work remains missing: future MuesliSwap/GeniusYield decoders
   still need real fixtures, transaction-context decoding, protocol-specific fill decoder wiring,
   ClickHouse load evidence, Worker/static deploy evidence, and public UI evidence before they count
@@ -873,9 +879,9 @@ linked implementation, production load, public API evidence, and UI evidence are
   spends, additional pending request/order variants, negative fixtures beyond unsupported stableswap,
   and an external adapter/app/API comparison row. Synthetic compact request action negatives now cover
   alternatives `1..6` plus a generic high alternative through pending-order detection, and hash-only
-  request/pool outputs now fail closed without losing order-address visibility; remaining gaps are
-  real treasury/reward vectors, additional real non-swap/request variants, and external comparison
-  evidence.
+  request/pool outputs now fail closed without losing order-address visibility. ADA-side and native
+  asset-side treasury overflow negatives are covered locally; remaining gaps are real treasury/reward
+  vectors, additional real non-swap/request variants, and external comparison evidence.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -927,6 +933,11 @@ linked implementation, production load, public API evidence, and UI evidence are
   `DexTransactionContextOrderBookFillDecoder` plus `CntDexExportMain.exportDexRows` can now write
   `dex_orderbook_fill.jsonl` without adding any MuesliSwap/GeniusYield protocol decoder or public
   coverage.
+- [x] Add an inert MuesliSwap order-book row-family enum before decoder work:
+  `Dex.MUESLISWAP_ORDERBOOK` renders through `DexOrderBookFill`/`DexCntEnricher.orderBookFillRow`,
+  carries order version, redeemer action, contained fee, payout evidence, and canonical pair/ADA-volume
+  fields, and remains absent from `DexRegistry.mainnet()` until real golden vectors and production
+  evidence exist.
 - [ ] Model MuesliSwap order-book analytics against the new order-book fill contract before decoder
   code: map consumed order datums, redeemers, payout outputs, maker/taker/creator semantics, fills,
   cancels, and partial matches explicitly instead of forcing rows through reserve-delta `dex_swap`.
@@ -1831,6 +1842,14 @@ linked implementation, production load, public API evidence, and UI evidence are
   --tests com.zw3rk.bean.index.CntDexExportMainTest --tests
   com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
   com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --rerun-tasks`.
+- [x] 2026-06-28 next-protocol local gate hardening:
+  WingRiders pool decoding now rejects native-asset treasury overflow in
+  `WingRidersV2PoolDecoderTest`, and MuesliSwap order-book modeling now has an inert
+  `MUESLISWAP_ORDERBOOK` row-family enum plus `DexOrderBookFillTest` coverage proving row rendering,
+  ADA-volume calculation, contained-fee evidence, no AMM reserve fields, and no mainnet registry
+  registration. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexOrderBookFillTest --rerun-tasks`.
 
 ## Public Sentry API routes
 

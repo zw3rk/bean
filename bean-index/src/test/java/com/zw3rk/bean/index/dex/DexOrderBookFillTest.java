@@ -123,6 +123,44 @@ final class DexOrderBookFillTest {
   }
 
   @Test
+  void rendersMuesliSwapOrderBookFillAsSeparateRowFamily() {
+    DexOrderBookFill fill =
+        new DexOrderBookFill(
+            Dex.MUESLISWAP_ORDERBOOK,
+            "ee".repeat(32),
+            "ab".repeat(32) + "#1",
+            1,
+            "order-v1.1",
+            "match",
+            "",
+            Optional.of(new AssetId(POLICY_A, "MILK".getBytes(UTF_8))),
+            BigInteger.valueOf(50_000_000L),
+            Optional.empty(),
+            BigInteger.valueOf(12_000_000L),
+            BigInteger.ZERO,
+            BigInteger.ZERO,
+            BigInteger.valueOf(2_000_000L),
+            "addr1muesli",
+            "cd".repeat(32) + "#0",
+            "",
+            "",
+            13_598_081L,
+            11_223_345L);
+
+    String row = DexCntEnricher.orderBookFillRow("mainnet", fill);
+
+    assertTrue(row.contains("\"dex\":\"MUESLISWAP_ORDERBOOK\""), row);
+    assertTrue(row.contains("\"order_version\":\"order-v1.1\""), row);
+    assertTrue(row.contains("\"redeemer_action\":\"match\""), row);
+    assertTrue(row.contains("\"pair\":\"" + policyAHex() + ".4d494c4b|ada\""), row);
+    assertTrue(row.contains("\"asset_out\":\"lovelace\""), row);
+    assertTrue(row.contains("\"ada_volume\":12000000"), row);
+    assertTrue(row.contains("\"contained_fee\":2000000"), row);
+    assertFalse(row.contains("\"pool_id\""), row);
+    assertFalse(row.contains("\"reserve_a\""), row);
+  }
+
+  @Test
   void rejectsNegativeAmounts() {
     assertThrows(
         IllegalArgumentException.class,
@@ -151,8 +189,10 @@ final class DexOrderBookFillTest {
   }
 
   @Test
-  void geniusYieldEnumDoesNotRegisterMainnetCoverageByItself() {
+  void orderBookEnumsDoNotRegisterMainnetCoverageByThemselves() {
     assertFalse(DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.GENIUSYIELD));
+    assertFalse(
+        DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
   }
 
   private static String policyAHex() {

@@ -175,6 +175,9 @@ final class WingRidersV2PoolDecoderTest {
             withExtra(
                 AFTER.value(),
                 asset("11111111111111111111111111111111111111111111111111111111", "58")));
+    Map<AssetId, BigInteger> assetBTreasuryOverflow =
+        new LinkedHashMap<>(AFTER.value().quantities());
+    assetBTreasuryOverflow.put(AFTER.assetB(), AFTER.treasuryB());
 
     assertTrue(
         DEF.decodePool(
@@ -197,6 +200,17 @@ final class WingRidersV2PoolDecoderTest {
         DEF.decodePool(AFTER.value(), 1_000_000L, AFTER.inlineDatum(), poolAddress(), 1, 1, "tx")
             .isEmpty(),
         "treasury A above coin reserve rejects");
+    assertTrue(
+        DEF.decodePool(
+                new MultiAsset(assetBTreasuryOverflow),
+                AFTER.coin(),
+                AFTER.inlineDatum(),
+                poolAddress(),
+                1,
+                1,
+                "tx")
+            .isEmpty(),
+        "treasury B equal to native asset reserve rejects");
   }
 
   @Test
