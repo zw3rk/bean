@@ -891,10 +891,23 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [x] Pin MuesliSwap primary source revisions and key blobs for legacy order-book and AMM source:
   order validator addresses/plutus/source, AMM pool/batch-order types, on-chain modules, and script
   generator. This does not close the deployed mainnet identifier and live-fixture blocker above.
-- [ ] Capture MuesliSwap golden vectors for pool/order-book states, swaps, non-swap spends, pending
-  orders, and an external oracle row.
-- [ ] Implement, test, and register MuesliSwap decoder(s), then backfill ClickHouse and verify public
-  rows plus `/v1/dex/coverage`.
+- [ ] Capture MuesliSwap AMM golden vectors before any public registration: deployed pool address,
+  pool NFT/LP/factory identifiers, full pool inline datum bytes, pool UTxO value, a direct-swap or
+  old/new pool-state transaction, non-swap AMM batch-order spends (`Deposit`, `Withdraw`,
+  `OneSideDeposit`), and an external oracle/app/API comparison row.
+- [ ] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
+  fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
+  Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,
+  backfill/load, and public evidence all pass.
+- [ ] Model MuesliSwap order-book analytics separately from AMM pools before code: decide the schema/API
+  shape for consumed order datums, redeemers, payout outputs, maker/taker/creator semantics, fills,
+  cancels, and partial matches instead of forcing order-book rows through reserve-delta `dex_swap`.
+- [ ] Capture MuesliSwap order-book golden vectors after the schema decision: open order UTxOs, matched
+  two-order transactions, cancellations, pending-order candidates, redeemers, payouts, and an external
+  oracle/app/API comparison row.
+- [ ] Register/backfill MuesliSwap public coverage only after the AMM and/or order-book path has real
+  golden vectors, implementation tests, export/backfill artifacts, staged ClickHouse load, updated
+  Worker/static coverage copy, `/v1/dex/coverage`, and public route/UI evidence.
 - [x] Research GeniusYield identifiers, order-book/liquidity shapes, fees, and script credentials;
   record the result under [`geniusyield.md`](../research/dex/geniusyield.md). Source revisions,
   V1/V1.1 reference inputs, V2 script hashes, datum/redeemer fields, and model gaps are recorded.
@@ -944,6 +957,12 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 MuesliSwap AMM/order-book todo split:
+  The MuesliSwap workstream is now split into AMM pool-state vectors/decoder work, order-book schema
+  modeling, order-book golden vectors, and a separate public registration/backfill gate. The plan
+  explicitly keeps any AMM decoder unregistered from `DexRegistry.mainnet()`, ClickHouse export
+  coverage, Worker `/v1/dex/coverage`, and observatory copy until real fixtures and public evidence
+  are available. Verification: `nix develop -c make docs-check` and `git diff --check`.
 - [x] 2026-06-28 WingRiders compact request action negatives:
   `WingRidersV2OrderDecoderTest` now parameterizes unsupported compact request action alternatives
   `1..6` plus a generic high constructor, proving only action alternative `0` decodes as a swap
