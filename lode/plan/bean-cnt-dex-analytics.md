@@ -685,6 +685,11 @@ applicable.
   the transaction being decoded, so stale index spend metadata cannot emit `dex_orderbook_fill` rows.
   Public MuesliSwap/GeniusYield coverage remains gated on real fill/cancel vectors and production
   evidence.
+- [x] Harden local MuesliSwap order-book row-key stability without claiming public coverage:
+  `MuesliSwapOrderBookFillDecoderTest` now interleaves missing and wrong-credential inputs around
+  the two valid synthetic `FullMatch` orders and proves emitted rows keep dense `fill_index` values
+  `0` and `1` with the valid `order_ref` values. Public MuesliSwap order-book coverage remains gated
+  on real fill/cancel vectors and production evidence.
 - [x] Harden order-book export filters for future protocol-specific evidence without claiming public
   coverage: `CntDexExportMainTest` now proves a `GENIUSYIELD` filter writes only synthetic
   `GENIUSYIELD` fill rows, a `MUESLISWAP_ORDERBOOK` filter writes only synthetic

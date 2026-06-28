@@ -370,6 +370,45 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   @Test
+  void fillIndexUsesEmittedOrderOrdinalWhenSkippedInputsAreInterleaved() {
+    Scenario base = fullMatchScenario();
+    OutputRef missingRef = new OutputRef(Fixtures.txId(0xC1), 0);
+    OutputRef wrongCredentialRef = new OutputRef(Fixtures.txId(0xC2), 0);
+    Transaction tx =
+        new Transaction(
+            base.tx().txId(),
+            List.of(
+                new Transaction.Input(missingRef.txId(), missingRef.index()),
+                new Transaction.Input(base.orderA().txId(), base.orderA().index()),
+                new Transaction.Input(wrongCredentialRef.txId(), wrongCredentialRef.index()),
+                new Transaction.Input(base.orderB().txId(), base.orderB().index())),
+            base.tx().outputs(),
+            0L);
+    Map<OutputRef, Match> matches = new LinkedHashMap<>(base.index().matches());
+    matches.put(
+        wrongCredentialRef,
+        spentOrder(
+            wrongCredentialRef,
+            Fixtures.baseAddress(0x44, 0x45),
+            NATIVE_OFFER_MIN_ADA,
+            new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
+            ORDER_A_DATUM,
+            tx,
+            2,
+            Redeemer.FULL_MATCH));
+
+    List<DexOrderBookFill> fills =
+        DECODER.decode(
+            base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()));
+
+    assertEquals(2, fills.size());
+    assertEquals(base.orderA().txIdHex() + "#" + base.orderA().index(), fills.get(0).orderRef());
+    assertEquals(0, fills.get(0).fillIndex());
+    assertEquals(base.orderB().txIdHex() + "#" + base.orderB().index(), fills.get(1).orderRef());
+    assertEquals(1, fills.get(1).fillIndex());
+  }
+
+  @Test
   void foreignSpendMetadataFailsClosed() {
     Scenario s = fullMatchScenario();
     Transaction foreignSpendTx =
