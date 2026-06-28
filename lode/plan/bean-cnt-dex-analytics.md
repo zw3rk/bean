@@ -670,6 +670,10 @@ applicable.
   com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --tests
   com.zw3rk.bean.index.http.DexApiTest --tests
   com.zw3rk.bean.index.CntDexExportMainTest --rerun-tasks`.
+- [x] Harden local Splash/Spectrum fee/accounting boundaries without public coverage:
+  `SplashCurrentCfmmPoolDecoderTest` and `SplashWeightedV2PoolDecoderTest` now use synthetic datums to
+  prove keep numerators `0`, `>100000`, and integer-overflow values fail closed. Current CFMM also
+  proves negative treasury, royalty, and LQ-bound accounting cannot emit pool rows.
 - [x] Current public DEX volume raw-label regression is closed. The earlier
   `scripts/dex-pair-label-audit.sh --network=mainnet --limit=50 --trade-pair-limit=10 --trade-limit=25`
   run failed on `/v1/dex/volume` row 72 with `pair_label="ADA/50414c4d0a"` for

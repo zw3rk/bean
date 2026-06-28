@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.http.DexApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Test;
 final class SplashCurrentCfmmPoolDecoderTest {
 
   private static final SplashCurrentCfmm DEF = new SplashCurrentCfmm();
+  private static final BigInteger NEGATIVE = BigInteger.valueOf(-1);
 
   @Test
   void liveCfmmV5AndV6PoolsDecodeGrossReservesAndFees() {
@@ -152,6 +154,53 @@ final class SplashCurrentCfmmPoolDecoderTest {
   }
 
   @Test
+  void invalidFeeKeepNumeratorsReject() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.cfmmV5();
+    SplashCfmmDatumDecoder.SplashCfmmDatum datum =
+        new SplashCfmmDatumDecoder().decode(fixture.inlineDatum()).orElseThrow();
+
+    for (BigInteger keep :
+        List.of(
+            BigInteger.ZERO,
+            BigInteger.valueOf(100_001L),
+            BigInteger.valueOf(Integer.MAX_VALUE).add(BigInteger.ONE))) {
+      assertTrue(
+          DEF.decodePool(
+                  fixture.value(),
+                  fixture.coin(),
+                  cfmmDatum(datum, keep),
+                  fixture.addressBytes(),
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          "keep numerator " + keep + " must fail closed");
+    }
+  }
+
+  @Test
+  void negativeTreasuryRoyaltyAndLqBoundAccountingReject() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture v5 = SpectrumLegacyCfmmFixtureSupport.cfmmV5();
+    SplashCfmmDatumDecoder.SplashCfmmDatum v5Datum =
+        new SplashCfmmDatumDecoder().decode(v5.inlineDatum()).orElseThrow();
+
+    assertRejects(v5, cfmmDatum(v5Datum, null, NEGATIVE, null, null, null, null, null, null, null));
+    assertRejects(v5, cfmmDatum(v5Datum, null, null, NEGATIVE, null, null, null, null, null, null));
+    assertRejects(v5, cfmmDatum(v5Datum, null, null, null, NEGATIVE, null, null, null, null, null));
+    assertRejects(v5, cfmmDatum(v5Datum, null, null, null, null, null, null, null, null, NEGATIVE));
+
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture v6 = SpectrumLegacyCfmmFixtureSupport.cfmmV6();
+    SplashCfmmDatumDecoder.SplashCfmmDatum v6Datum =
+        new SplashCfmmDatumDecoder().decode(v6.inlineDatum()).orElseThrow();
+
+    assertRejects(v6, cfmmDatum(v6Datum, null, null, null, null, NEGATIVE, null, null, null, null));
+    assertRejects(v6, cfmmDatum(v6Datum, null, null, null, null, null, NEGATIVE, null, null, null));
+    assertRejects(v6, cfmmDatum(v6Datum, null, null, null, null, null, null, NEGATIVE, null, null));
+    assertRejects(v6, cfmmDatum(v6Datum, null, null, null, null, null, null, null, NEGATIVE, null));
+  }
+
+  @Test
   void localRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled() {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture v5 = SpectrumLegacyCfmmFixtureSupport.cfmmV5();
     DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry();
@@ -195,6 +244,86 @@ final class SplashCurrentCfmmPoolDecoderTest {
             fixture.blockNo(),
             fixture.txId())
         .orElseThrow();
+  }
+
+  private static void assertRejects(
+      SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture, byte[] inlineDatum) {
+    assertTrue(
+        DEF.decodePool(
+                fixture.value(),
+                fixture.coin(),
+                inlineDatum,
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty());
+  }
+
+  private static byte[] cfmmDatum(
+      SplashCfmmDatumDecoder.SplashCfmmDatum datum, BigInteger poolFeeNumerator) {
+    return cfmmDatum(datum, poolFeeNumerator, null, null, null, null, null, null, null, null);
+  }
+
+  private static byte[] cfmmDatum(
+      SplashCfmmDatumDecoder.SplashCfmmDatum datum,
+      BigInteger poolFeeNumerator,
+      BigInteger treasuryFee,
+      BigInteger treasuryX,
+      BigInteger treasuryY,
+      BigInteger royaltyFee,
+      BigInteger royaltyX,
+      BigInteger royaltyY,
+      BigInteger royaltyNonce,
+      BigInteger poolLqBound) {
+    CborWriter w = new CborWriter();
+    boolean v6 = "v6".equals(datum.version());
+    writeConstr(w, 0, v6 ? 15 : 11);
+    writeAssetRef(w, datum.poolNft());
+    writeAssetRef(w, datum.assetX());
+    writeAssetRef(w, datum.assetY());
+    writeAssetRef(w, datum.lqToken());
+    w.writeInteger(poolFeeNumerator == null ? datum.poolFeeNumerator() : poolFeeNumerator);
+    w.writeInteger(treasuryFee == null ? datum.treasuryFee() : treasuryFee);
+    if (v6) {
+      w.writeInteger(royaltyFee == null ? datum.royaltyFee() : royaltyFee);
+    }
+    w.writeInteger(treasuryX == null ? datum.treasuryX() : treasuryX);
+    w.writeInteger(treasuryY == null ? datum.treasuryY() : treasuryY);
+    if (v6) {
+      w.writeInteger(royaltyX == null ? datum.royaltyX() : royaltyX);
+      w.writeInteger(royaltyY == null ? datum.royaltyY() : royaltyY);
+      writeStakingCredential(w, datum.stakingCredential());
+      w.writeBytes(datum.tailBytes());
+      w.writeBytes(datum.royaltyPk());
+      w.writeInteger(royaltyNonce == null ? datum.royaltyNonce() : royaltyNonce);
+    } else {
+      writeStakingCredential(w, datum.stakingCredential());
+      w.writeInteger(poolLqBound == null ? datum.poolLqBound() : poolLqBound);
+      w.writeBytes(datum.tailBytes());
+    }
+    return w.toByteArray();
+  }
+
+  private static void writeAssetRef(CborWriter w, SplashCfmmDatumDecoder.AssetRef asset) {
+    writeConstr(w, 0, 2);
+    if (asset.isAda()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      AssetId id = asset.asset().orElseThrow();
+      w.writeBytes(id.policyId()).writeBytes(id.assetName());
+    }
+  }
+
+  private static void writeStakingCredential(CborWriter w, byte[] credential) {
+    w.writeArrayHeader(1);
+    writeConstr(w, 0, 1);
+    writeConstr(w, 1, 1);
+    w.writeBytes(credential);
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    w.writeTag(121 + alternative).writeArrayHeader(fields);
   }
 
   private static AssetId extraAsset() {

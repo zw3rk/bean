@@ -20,12 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.http.DexApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -147,6 +149,32 @@ final class SplashWeightedV2PoolDecoderTest {
   }
 
   @Test
+  void invalidFeeKeepNumeratorsReject() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    SplashWeightedDatumDecoder.SplashWeightedDatum datum =
+        new SplashWeightedDatumDecoder().decode(fixture.inlineDatum()).orElseThrow();
+
+    for (BigInteger keep :
+        List.of(
+            BigInteger.ZERO,
+            BigInteger.valueOf(100_001L),
+            BigInteger.valueOf(Integer.MAX_VALUE).add(BigInteger.ONE))) {
+      assertTrue(
+          DEF.decodePool(
+                  fixture.value(),
+                  fixture.coin(),
+                  weightedDatum(datum, keep),
+                  fixture.addressBytes(),
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          "keep numerator " + keep + " must fail closed");
+    }
+  }
+
+  @Test
   void localRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled() {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture weighted =
         SpectrumLegacyCfmmFixtureSupport.weightedV2();
@@ -192,6 +220,44 @@ final class SplashWeightedV2PoolDecoderTest {
             fixture.blockNo(),
             fixture.txId())
         .orElseThrow();
+  }
+
+  private static byte[] weightedDatum(
+      SplashWeightedDatumDecoder.SplashWeightedDatum datum, BigInteger poolFeeNumerator) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 10);
+    writeAssetRef(w, datum.poolNft());
+    writeAssetRef(w, datum.assetX());
+    writeAssetRef(w, datum.assetY());
+    writeAssetRef(w, datum.lqToken());
+    w.writeInteger(poolFeeNumerator);
+    w.writeInteger(datum.treasuryFee());
+    w.writeInteger(datum.treasuryX());
+    w.writeInteger(datum.treasuryY());
+    writeStakingCredential(w, datum.stakingCredential());
+    w.writeBytes(datum.tailBytes());
+    return w.toByteArray();
+  }
+
+  private static void writeAssetRef(CborWriter w, SplashWeightedDatumDecoder.AssetRef asset) {
+    writeConstr(w, 0, 2);
+    if (asset.isAda()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      AssetId id = asset.asset().orElseThrow();
+      w.writeBytes(id.policyId()).writeBytes(id.assetName());
+    }
+  }
+
+  private static void writeStakingCredential(CborWriter w, byte[] credential) {
+    w.writeArrayHeader(1);
+    writeConstr(w, 0, 1);
+    writeConstr(w, 1, 1);
+    w.writeBytes(credential);
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    w.writeTag(121 + alternative).writeArrayHeader(fields);
   }
 
   private static AssetId extraAsset() {
