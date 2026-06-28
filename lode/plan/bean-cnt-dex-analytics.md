@@ -915,13 +915,29 @@ linked implementation, production load, public API evidence, and UI evidence are
   [GeniusYield live reference audit](../reports/2026-06-28-geniusyield-live-reference-audit.md);
   V2 deployment refs/config, golden vectors, schema/API modeling, and implementation/backfill remain
   open below.
-- [ ] For GeniusYield, model partial-order/order-book execution separately from AMM pool analytics:
-  capture consumed order datums, redeemers, payouts, maker/taker fees, config/reference inputs, and
-  decide the schema/API shape before adding registry coverage.
-- [ ] Capture GeniusYield golden vectors for state UTxOs, trades, non-trade spends, pending orders, and
-  an external oracle row.
-- [ ] Implement, test, and register GeniusYield decoder(s), then backfill ClickHouse and verify public
-  rows plus `/v1/dex/coverage`.
+- [x] Decide the GeniusYield schema/API boundary before implementation: GeniusYield is not an AMM
+  pool-state decoder and must not emit `dex_pool_state` rows or reserve-delta `dex_swap` rows. Future
+  execution rows need a separate order-book shape keyed by `network`, `dex`, `tx_id`, consumed
+  `order_ref`, and fill index, with offered/asked assets, filled input/output, maker/taker/contained
+  fees, payout address/output evidence, order version, redeemer action, config/reference input, and
+  oracle metadata when relevant.
+- [ ] Capture GeniusYield V1/V1.1/V2 golden vectors before decoder registration: state/config UTxOs,
+  live order UTxOs with full datum bytes and order NFTs, partial-fill, complete-fill, cancel,
+  multi-order fill, fee-payout, oracle-priced fill transactions, pending-order candidates, redeemers,
+  payout outputs, malformed/wrong-ref/missing-config negatives, and an external GeniusYield app/API
+  or oracle comparison row.
+- [ ] Implement and test a GeniusYield pending-order decoder only after real order datum fixtures are
+  pinned. Keep it out of `DexRegistry.mainnet()` and public coverage until positive, negative, and
+  regression tests prove versioned V1/V1.1/V2 datum parsing, validity windows, order NFT checks,
+  config/reference checks, unsupported oracle-price fail-closed behavior, and malformed datum
+  rejection.
+- [ ] Implement and test GeniusYield order-book execution decoding only after the order-book row/table
+  schema is added: transaction-context decoding must consume order datums, redeemers, config/reference
+  inputs, payouts, maker/taker/contained fees, partial fills, complete fills, cancels, and multi-order
+  fills without emitting pool reserve deltas.
+- [ ] Register/backfill GeniusYield public coverage only after real golden vectors, implementation
+  tests, ClickHouse/API order-book schema, export/backfill artifacts, staged ClickHouse load,
+  Worker/static route copy, `/v1/dex/coverage`, and public route/UI evidence all pass.
 - [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
   record the result under [`splash-spectrum.md`](../research/dex/splash-spectrum.md). Initial source
   revisions, key Spectrum/Splash/SDK blob hashes, pool/order model facts, and source caveats are
@@ -957,6 +973,14 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 GeniusYield order-book schema boundary:
+  The GeniusYield workstream now explicitly rejects AMM-style `dex_pool_state` and reserve-delta
+  `dex_swap` output. The plan defines the future order-book execution row boundary around consumed
+  `order_ref`, fill index, filled assets/amounts, maker/taker/contained fees, payout evidence, order
+  version, redeemer action, config/reference input, and oracle metadata, then keeps pending-order
+  decoding, execution decoding, and public registration gated on real V1/V1.1/V2 fixtures plus a
+  ClickHouse/API schema extension. Verification: `nix develop -c make docs-check` and
+  `git diff --check`.
 - [x] 2026-06-28 MuesliSwap AMM/order-book todo split:
   The MuesliSwap workstream is now split into AMM pool-state vectors/decoder work, order-book schema
   modeling, order-book golden vectors, and a separate public registration/backfill gate. The plan
