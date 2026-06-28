@@ -449,7 +449,8 @@ applicable.
   reserve asset.
 - [x] Harden WingRiders native-offer pending request value validation: a native-token swap request must
   fail closed when the UTxO does not carry at least the required WingRiders ADA oil plus batcher fee,
-  and malformed extra native-asset offers must not decode as pending swap intents.
+  when the selected native offer asset is missing or zero, and when malformed extra native-asset
+  offers are present.
 - [x] Harden WingRiders malformed swap-direction request coverage: unsupported direction
   constructors keep the request UTxO visible to pending-order detection, but do not decode as a swap
   intent or produce a false pending trade.
@@ -1535,10 +1536,11 @@ applicable.
   com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 WingRiders native-offer value negatives:
   `WingRidersV2OrderDecoderTest` now proves native-token swap requests fail closed when the UTxO lacks
-  the required ADA oil plus batcher fee, and when the value carries an extra positive native asset
-  beyond the datum-selected offer asset. The real WRT-to-ADA, ADA-to-WRT, and ADA-to-DJED request
-  fixtures still decode. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
-  --tests com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
+  the required ADA oil plus batcher fee, when the selected native offer asset is missing or zero, and
+  when the value carries an extra positive native asset beyond the datum-selected offer asset. The
+  real WRT-to-ADA, ADA-to-WRT, and ADA-to-DJED request fixtures still decode. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 SundaeSwap V3 real non-swap pending-order coverage:
   `SundaeSwapV3OrderDecoderTest` now sends every pinned real `Deposit`, `Withdrawal`, `Strategy`, and
   `Donation` order fixture through `PendingOrderDetector` at its real bech32 address. Base addresses

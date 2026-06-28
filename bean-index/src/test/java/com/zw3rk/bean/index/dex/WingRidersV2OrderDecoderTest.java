@@ -211,6 +211,8 @@ final class WingRidersV2OrderDecoderTest {
 
   @Test
   void nativeOfferRequiresOilBatcherFeeAndNoExtraNativeAssets() {
+    AssetId offeredAsset = WRT_TO_ADA.offerAsset().orElseThrow();
+    Map<AssetId, BigInteger> zeroNative = Map.of(offeredAsset, BigInteger.ZERO);
     Map<AssetId, BigInteger> extraNative = new LinkedHashMap<>(WRT_TO_ADA.value().quantities());
     extraNative.put(
         new AssetId(
@@ -225,6 +227,15 @@ final class WingRidersV2OrderDecoderTest {
                 WRT_TO_ADA.inlineDatum())
             .isEmpty(),
         "native-asset requests still need ADA oil plus batcher fee");
+    assertTrue(
+        DEF.decodeOrderIntent(MultiAsset.EMPTY, WRT_TO_ADA.coin(), WRT_TO_ADA.inlineDatum())
+            .isEmpty(),
+        "native-asset requests must carry the datum-selected native asset");
+    assertTrue(
+        DEF.decodeOrderIntent(
+                new MultiAsset(zeroNative), WRT_TO_ADA.coin(), WRT_TO_ADA.inlineDatum())
+            .isEmpty(),
+        "native-asset requests must carry a positive quantity of the datum-selected native asset");
     assertTrue(
         DEF.decodeOrderIntent(new MultiAsset(extraNative), WRT_TO_ADA.coin(), WRT_TO_ADA.inlineDatum())
             .isEmpty(),
