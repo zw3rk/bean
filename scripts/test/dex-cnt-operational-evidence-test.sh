@@ -242,7 +242,7 @@ const volumeRow = {
 };
 const coverage = {
   network: "mainnet",
-  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const coverageWithWing = {
   network: "mainnet",
@@ -261,7 +261,7 @@ const status = {
   git_sha: "test-sha",
   deployed_at: "2026-06-28T12:00:00Z",
   build_id: "test-build",
-  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const statusWithWing = {
   ...status,
@@ -280,7 +280,7 @@ const defaultStatus = {
   git_sha: null,
   deployed_at: null,
   build_id: null,
-  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const observatoryHtml = `<!doctype html>
 <html><body>
@@ -330,6 +330,9 @@ function response(url) {
     return [volumeRow];
   }
   if (pathname === "/v1/dex/coverage") {
+    if (mode === "wing-no-coverage") {
+      return { ...coverage, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"] };
+    }
     if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label") return coverageWithWing;
     if (mode === "coverage-orderbook" || mode === "orderbook" || mode === "orderbook-raw-label") return coverageWithOrderBook;
     return coverage;
@@ -354,6 +357,9 @@ function response(url) {
     }
     if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label") {
       return statusWithWing;
+    }
+    if (mode === "wing-no-coverage") {
+      return { ...status, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"] };
     }
     if (mode === "status-coverage-mismatch") {
       return { ...status, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"] };
@@ -419,8 +425,8 @@ grep -F 'cnt_asset_rows=30' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_cip26_rows=12' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_orderbook_protocol_set=' "$TMP/evidence/evidence.properties" >/dev/null
-grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
-grep -F 'worker_status_implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_orderbook_dexes=' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
@@ -534,6 +540,7 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
 fi
 grep -F 'required DEX WINGRIDERS_V2 is missing from ClickHouse protocol set' "$TMP/missing-required-dex-clickhouse.err" >/dev/null
 
+printf 'wing-no-coverage\n' >"$mode_file"
 if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
@@ -545,19 +552,6 @@ if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cn
   exit 1
 fi
 grep -F 'required DEX WINGRIDERS_V2 is missing from public /v1/dex/coverage' "$TMP/missing-required-dex-coverage.err" >/dev/null
-
-printf 'wing-no-coverage\n' >"$mode_file"
-if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
-  --network=mainnet \
-  --api-base="$API_BASE" \
-  --out-dir="$TMP/required-dex-wing" \
-  --run-id=required_dex_wing \
-  --worker-version=test-worker-version \
-  --require-dex=WINGRIDERS_V2 >"$TMP/required-dex-wing.out" 2>"$TMP/required-dex-wing.err"; then
-  echo "expected operational evidence to fail while public coverage omits required WINGRIDERS_V2" >&2
-  exit 1
-fi
-grep -F 'required DEX WINGRIDERS_V2 is missing from public /v1/dex/coverage' "$TMP/required-dex-wing.err" >/dev/null
 
 printf 'coverage-wing\n' >"$mode_file"
 if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \

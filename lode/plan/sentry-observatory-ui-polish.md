@@ -493,6 +493,10 @@ schemas.
   synthetic treasury-extraction and reward-accrual movements now write pool rows but no
   swap/order-book export rows, and the exact mainnet registry set is guarded. This does not close
   WingRiders public coverage or production backfill evidence.
+- [x] Current Worker coverage/status metadata is aligned with backend WingRiders V2 registration in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29):
+  `/v1/dex/coverage` and `/v1/status` include `WINGRIDERS_V2`, but the per-DEX production
+  backfill/load, label audit, route evidence, and dashboard evidence gate remains open.
 - [x] Current Splash/Spectrum local export-silence hardening is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   Spectrum legacy, Splash current CFMM, and Splash weighted fixtures now prove the default mainnet

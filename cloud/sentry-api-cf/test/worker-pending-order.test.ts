@@ -220,10 +220,10 @@ test("GET /v1/dex/coverage documents current decoded DEX support without ClickHo
     assert.equal(fetched, false);
     assert.deepEqual(await resp.json(), {
       network: "mainnet",
-      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
       current_production_rows:
-        "Production DEX rows currently come from Minswap V1/V2 and SundaeSwap V3 decoders. Other Cardano DEXs need protocol-specific DexDef implementation, tests, export, and ClickHouse backfill before their rows appear.",
-      next_decoders: ["WINGRIDERS", "MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
+        "Production DEX rows currently come from implemented decoders after their operator-run export and ClickHouse backfill evidence passes. Minswap V1/V2 and SundaeSwap V3 are public today; WingRiders V2 requires explicit per-DEX evidence before public rollout is accepted.",
+      next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
     });
   } finally {
     globalThis.fetch = origFetch;
@@ -268,7 +268,7 @@ test("GET /v1/status exposes public deploy metadata without ClickHouse", async (
       git_sha: "188ae5b37",
       deployed_at: "2026-06-28T12:00:00Z",
       build_id: "wrangler-build-7",
-      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
     });
   } finally {
     globalThis.fetch = origFetch;
@@ -300,7 +300,7 @@ test("GET /v1/status falls back to app version when deploy metadata is unset", a
       git_sha: null,
       deployed_at: null,
       build_id: null,
-      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
     });
   } finally {
     (globalThis as any).caches = origCaches;

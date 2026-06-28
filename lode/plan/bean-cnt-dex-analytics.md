@@ -900,6 +900,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, and `WINGRIDERS_V2`, so adding MuesliSwap,
   GeniusYield, Splash/Spectrum, or any future protocol to `DexRegistry.mainnet()` requires updating
   the test and the production/public evidence gates deliberately.
+- [x] Align Worker coverage/status metadata with the backend mainnet registry without claiming
+  WingRiders public backfill evidence: `/v1/dex/coverage` and `/v1/status` now include
+  `WINGRIDERS_V2`, `next_decoders` no longer lists stale `WINGRIDERS`, and the public copy states
+  that WingRiders V2 still requires explicit per-DEX evidence before rollout is accepted. The
+  WingRiders production gate below remains open until ClickHouse load, route evidence, label audits,
+  and dashboard evidence pass.
 - [ ] MuesliSwap AMM public coverage is still open. The local pool/batch-order/reserve-delta/export/API
   slices exist, but the real `OneSideDeposit` vector, external oracle/app comparison, production
   backfill/load, `/v1/dex/coverage`, and dashboard evidence are still missing.

@@ -55,9 +55,10 @@ const pawChicoin = {
 };
 const dexCoverage = {
   network: "mainnet",
-  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
-  current_production_rows: "Production DEX rows currently come from Minswap V1/V2 and SundaeSwap V3 decoders.",
-  next_decoders: ["WINGRIDERS"],
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  current_production_rows:
+    "Production DEX rows currently come from implemented decoders after their operator-run export and ClickHouse backfill evidence passes.",
+  next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
 };
 const dexCoverageWithWing = {
   ...dexCoverage,
@@ -259,6 +260,9 @@ function responseRows(url) {
     return [volumeRow];
   }
   if (pathname === "/v1/dex/coverage") {
+    if (mode === "wing-no-coverage") {
+      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"] };
+    }
     if (mode === "wing" || mode === "coverage-wing" || mode.startsWith("wing-")) {
       return dexCoverageWithWing;
     }
@@ -335,7 +339,7 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
   --require-mainnet-samples >"$TMP/good.out"
 
 grep -F 'public CNT evidence: network=mainnet rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
-grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/good.out" >/dev/null
+grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY detail evidence: label=HOSKY ticker=HOSKY' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
@@ -397,7 +401,7 @@ for mode in wing-raw-pair-label wing-raw-side-label; do
   esac
 done
 
-printf 'good\n' >"$mode_file"
+printf 'wing-no-coverage\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
