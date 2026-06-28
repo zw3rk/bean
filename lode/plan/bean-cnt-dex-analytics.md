@@ -1597,6 +1597,12 @@ integration gate is actually complete.
   mirror, run CNT-only export with `--cip26-dir`, validate non-zero registry rows before promotion,
   staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence so top-CNT labels do not regress to
   fingerprints or raw asset IDs.
+- [x] Harden CIP-26 mirror provenance before future recurring reloads:
+  `cip26-registry-refresh.sh` now writes a deterministic `mappings_sha256` over sorted registry
+  mapping paths and bytes, and `cip26-cnt-reload.sh` validates that digest before export/promotion
+  when reusing a mirror. Shell regressions cover fresh mirrors, missing digest metadata, and digest
+  mismatch. This strengthens the recurring production gate above without closing any future reload
+  evidence requirement.
 - [ ] If a public CNT row appears to lack CIP-26 metadata, first verify the active registry mirror
   commit, export command includes `--cip26-dir`, staged table has `cip26_rows > 0`, and
   `scripts/cip26-public-evidence.sh` passes before treating it as an unknown/unregistered asset

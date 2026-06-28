@@ -297,6 +297,10 @@ schemas.
 - [ ] CIP-26 label quality is complete for the current mainnet load, but remains a recurring
   production todo: every CNT refresh must use the Box B mirror plus `--cip26-dir`, fail closed on
   zero registry rows, staged-swap ClickHouse, and capture public `/v1/cnt/*` evidence.
+- [x] CIP-26 mirror provenance hardening is mirrored in the analytics plan:
+  future registry refreshes write a deterministic `mappings_sha256`, reused mirrors validate it
+  before CNT export/promotion, and shell regressions cover fresh, missing, and mismatched digest
+  metadata. Recurring production reload/public evidence remains open.
 - [x] Keep the exact top-CNT raw-label report covered as a recurring UI/API guard:
   `scripts/cnt-label-audit.sh` now requires the
   `asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9` row to render `HOSKY` on mainnet, records raw and

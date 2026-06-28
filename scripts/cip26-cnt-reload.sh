@@ -149,13 +149,65 @@ source_property() {
   ' "$file"
 }
 
+compute_cip26_mappings_sha256() {
+  local mappings_dir="$1"
+  node - "$mappings_dir" <<'NODE'
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const path = require("node:path");
+
+const root = process.argv[2];
+
+function fail(message) {
+  console.error(message);
+  process.exit(1);
+}
+
+function relativeName(file) {
+  return path.relative(root, file).split(path.sep).join("/");
+}
+
+function mappingFiles(dir) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...mappingFiles(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith(".json")) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+const files = mappingFiles(root);
+if (files.length === 0) {
+  fail(`registry mappings directory is empty: ${root}`);
+}
+
+const digest = crypto.createHash("sha256");
+for (const file of files) {
+  const rel = relativeName(file);
+  const bytes = fs.readFileSync(file);
+  digest.update(rel, "utf8");
+  digest.update("\0");
+  digest.update(bytes);
+  digest.update("\0");
+}
+console.log(digest.digest("hex"));
+NODE
+}
+
 validate_cip26_mirror_source() {
   local source_file="$REGISTRY_MIRROR/source.properties"
   [ -f "$source_file" ] || fail "missing CIP-26 registry source metadata: $source_file"
 
-  local commit mapping_count recorded_cip26_dir actual_count
+  local commit mapping_count mappings_sha256 recorded_cip26_dir actual_count actual_sha256
   commit="$(source_property "$source_file" commit || true)"
   mapping_count="$(source_property "$source_file" mapping_count || true)"
+  mappings_sha256="$(source_property "$source_file" mappings_sha256 || true)"
   recorded_cip26_dir="$(source_property "$source_file" cip26_dir || true)"
 
   [ -n "$commit" ] || fail "CIP-26 registry source metadata has no commit: $source_file"
@@ -167,12 +219,20 @@ validate_cip26_mirror_source() {
     ""|*[!0-9]*) fail "CIP-26 registry source metadata has invalid mapping_count: ${mapping_count:-<empty>}" ;;
     0) fail "CIP-26 registry source metadata has zero mapping_count: $source_file" ;;
   esac
+  case "$mappings_sha256" in
+    ""|*[!0-9a-f]*) fail "CIP-26 registry source metadata has invalid mappings_sha256: ${mappings_sha256:-<empty>}" ;;
+  esac
+  [ "${#mappings_sha256}" -eq 64 ] \
+    || fail "CIP-26 registry source metadata has invalid mappings_sha256: $mappings_sha256"
   [ "$recorded_cip26_dir" = "$CIP26_MAPPINGS_DIR" ] \
     || fail "CIP-26 registry source metadata cip26_dir mismatch: recorded=${recorded_cip26_dir:-<empty>} expected=$CIP26_MAPPINGS_DIR"
 
   actual_count="$(find "$CIP26_MAPPINGS_DIR" -type f -name '*.json' | wc -l | tr -d ' ')"
   [ "$actual_count" = "$mapping_count" ] \
     || fail "CIP-26 registry source metadata mapping_count mismatch: recorded=$mapping_count actual=$actual_count"
+  actual_sha256="$(compute_cip26_mappings_sha256 "$CIP26_MAPPINGS_DIR")"
+  [ "$actual_sha256" = "$mappings_sha256" ] \
+    || fail "CIP-26 registry source metadata mappings_sha256 mismatch: recorded=$mappings_sha256 actual=$actual_sha256"
 }
 
 if [ "$DRY_RUN" = "1" ]; then
@@ -188,6 +248,7 @@ if [ "$SKIP_REGISTRY_REFRESH" = "0" ]; then
 fi
 
 [ -d "$CIP26_MAPPINGS_DIR" ] || fail "missing CIP-26 mappings dir: $CIP26_MAPPINGS_DIR"
+command -v node >/dev/null || fail "node is required for CIP-26 mirror validation"
 validate_cip26_mirror_source
 [ -d "$OFF_HEAP_INDEX" ] || fail "missing off-heap index dir: $OFF_HEAP_INDEX"
 

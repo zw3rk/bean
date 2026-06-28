@@ -185,9 +185,11 @@ grep -F 'CNT export validated: rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
 test -f "$TMP/mirror/source.properties"
 grep -F "commit=" "$TMP/mirror/source.properties" >/dev/null
 grep -F "mapping_count=1" "$TMP/mirror/source.properties" >/dev/null
+grep -E '^mappings_sha256=[0-9a-f]{64}$' "$TMP/mirror/source.properties" >/dev/null
 grep -F "cip26_dir=$TMP/mirror/mappings" "$TMP/mirror/source.properties" >/dev/null
 test -f "$TMP/out-good/cnt_asset.jsonl"
 test ! -e "$TMP/out-good/dex_swap.jsonl"
+valid_digest="$(awk -F= '$1 == "mappings_sha256" { print $2 }' "$TMP/mirror/source.properties")"
 
 stale_mirror="$TMP/stale-mirror"
 mkdir -p "$stale_mirror/mappings"
@@ -215,6 +217,7 @@ cp "$repo/mappings/abcd.json" "$invalid_commit_mirror/mappings/abcd.json"
 cat >"$invalid_commit_mirror/source.properties" <<EOF
 commit=abc123
 mapping_count=1
+mappings_sha256=$valid_digest
 cip26_dir=$invalid_commit_mirror/mappings
 EOF
 if BEAN_INDEX_BIN="$fake_bin" \
@@ -232,12 +235,36 @@ fi
 grep -F 'invalid commit: abc123' "$TMP/invalid-commit-mirror.err" >/dev/null
 test ! -e "$TMP/out-invalid-commit-mirror/cnt_asset.jsonl"
 
+missing_digest_mirror="$TMP/missing-digest-mirror"
+mkdir -p "$missing_digest_mirror/mappings"
+cp "$repo/mappings/abcd.json" "$missing_digest_mirror/mappings/abcd.json"
+cat >"$missing_digest_mirror/source.properties" <<EOF
+commit=$valid_commit
+mapping_count=1
+cip26_dir=$missing_digest_mirror/mappings
+EOF
+if BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$missing_digest_mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-missing-digest-mirror" \
+    --run-id=test_missing_digest_mirror \
+    --export-only >"$TMP/missing-digest-mirror.out" 2>"$TMP/missing-digest-mirror.err"; then
+  echo "expected reused CIP-26 mirror without mappings digest to fail" >&2
+  exit 1
+fi
+grep -F 'invalid mappings_sha256: <empty>' "$TMP/missing-digest-mirror.err" >/dev/null
+test ! -e "$TMP/out-missing-digest-mirror/cnt_asset.jsonl"
+
 bad_source_mirror="$TMP/bad-source-mirror"
 mkdir -p "$bad_source_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$bad_source_mirror/mappings/abcd.json"
 cat >"$bad_source_mirror/source.properties" <<EOF
 commit=$valid_commit
 mapping_count=2
+mappings_sha256=$valid_digest
 cip26_dir=$bad_source_mirror/mappings
 EOF
 if BEAN_INDEX_BIN="$fake_bin" \
@@ -255,12 +282,37 @@ fi
 grep -F 'mapping_count mismatch: recorded=2 actual=1' "$TMP/bad-source-mirror.err" >/dev/null
 test ! -e "$TMP/out-bad-source-mirror/cnt_asset.jsonl"
 
+digest_mismatch_mirror="$TMP/digest-mismatch-mirror"
+mkdir -p "$digest_mismatch_mirror/mappings"
+cp "$repo/mappings/abcd.json" "$digest_mismatch_mirror/mappings/abcd.json"
+cat >"$digest_mismatch_mirror/source.properties" <<EOF
+commit=$valid_commit
+mapping_count=1
+mappings_sha256=0000000000000000000000000000000000000000000000000000000000000000
+cip26_dir=$digest_mismatch_mirror/mappings
+EOF
+if BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$digest_mismatch_mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-digest-mismatch-mirror" \
+    --run-id=test_digest_mismatch_mirror \
+    --export-only >"$TMP/digest-mismatch-mirror.out" 2>"$TMP/digest-mismatch-mirror.err"; then
+  echo "expected reused CIP-26 mirror with mismatched mappings digest to fail" >&2
+  exit 1
+fi
+grep -F 'mappings_sha256 mismatch' "$TMP/digest-mismatch-mirror.err" >/dev/null
+test ! -e "$TMP/out-digest-mismatch-mirror/cnt_asset.jsonl"
+
 wrong_dir_mirror="$TMP/wrong-dir-mirror"
 mkdir -p "$wrong_dir_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$wrong_dir_mirror/mappings/abcd.json"
 cat >"$wrong_dir_mirror/source.properties" <<EOF
 commit=$valid_commit
 mapping_count=1
+mappings_sha256=$valid_digest
 cip26_dir=$TMP/other-mappings
 EOF
 if BEAN_INDEX_BIN="$fake_bin" \

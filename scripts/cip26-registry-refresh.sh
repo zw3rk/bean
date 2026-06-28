@@ -68,8 +68,10 @@ if [ "$json_count" = "0" ]; then
   exit 1
 fi
 
+mappings_sha256="$(
 node - "$clone/mappings" <<'NODE'
 const fs = require("node:fs");
+const crypto = require("node:crypto");
 const path = require("node:path");
 
 const root = process.argv[2];
@@ -103,11 +105,13 @@ if (files.length === 0) {
   fail(`registry mappings directory is empty: ${root}`);
 }
 
+const digest = crypto.createHash("sha256");
 for (const file of files) {
   const rel = relativeName(file);
+  const bytes = fs.readFileSync(file);
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    parsed = JSON.parse(bytes.toString("utf8"));
   } catch (error) {
     fail(`invalid CIP-26 mapping JSON in ${rel}: ${error.message}`);
   }
@@ -117,8 +121,14 @@ for (const file of files) {
   if (typeof parsed.subject !== "string" || parsed.subject.trim() === "") {
     fail(`CIP-26 mapping lacks non-empty subject: ${rel}`);
   }
+  digest.update(rel, "utf8");
+  digest.update("\0");
+  digest.update(bytes);
+  digest.update("\0");
 }
+console.log(digest.digest("hex"));
 NODE
+)"
 
 mkdir -p "$next"
 cp -R "$clone/mappings" "$next/mappings"
@@ -130,6 +140,7 @@ timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'commit=%s\n' "$commit"
   printf 'refreshed_at=%s\n' "$timestamp"
   printf 'mapping_count=%s\n' "$json_count"
+  printf 'mappings_sha256=%s\n' "$mappings_sha256"
   printf 'cip26_dir=%s\n' "$ROOT/mappings"
 } >"$next/source.properties"
 
@@ -146,3 +157,4 @@ echo "  root: $ROOT"
 echo "  cip26-dir: $ROOT/mappings"
 echo "  commit: $commit"
 echo "  mappings: $json_count"
+echo "  mappings-sha256: $mappings_sha256"

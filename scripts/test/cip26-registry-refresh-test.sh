@@ -29,7 +29,9 @@ grep -F 'ticker' "$mirror/mappings/abcd.json" >/dev/null
 grep -F "repo=$repo_url" "$mirror/source.properties" >/dev/null
 grep -F 'ref=HEAD' "$mirror/source.properties" >/dev/null
 grep -F 'mapping_count=1' "$mirror/source.properties" >/dev/null
+grep -E '^mappings_sha256=[0-9a-f]{64}$' "$mirror/source.properties" >/dev/null
 grep -F "cip26_dir=$mirror/mappings" "$mirror/source.properties" >/dev/null
+grep -E '^  mappings-sha256: [0-9a-f]{64}$' "$TMP/cip26-refresh.out" >/dev/null
 
 bad="$TMP/bad-registry"
 mkdir -p "$bad/not-mappings"
