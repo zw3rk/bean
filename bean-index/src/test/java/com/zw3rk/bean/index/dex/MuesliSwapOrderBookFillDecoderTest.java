@@ -36,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,6 +50,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   private static final MuesliSwapOrderBookFillDecoder DECODER =
       new MuesliSwapOrderBookFillDecoder();
   private static final AssetId MILK = Fixtures.asset(0xA1, "MILK");
+  private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
   private static final BigInteger MILK_AMOUNT = BigInteger.valueOf(50_000_000L);
   private static final BigInteger ADA_AMOUNT = BigInteger.valueOf(12_000_000L);
   private static final long NATIVE_PAYOUT_ADA = 1_500_000L;
@@ -220,6 +222,52 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   @Test
+  void nonPositiveOfferAssetClutterFailsClosed() {
+    for (BigInteger clutter : List.of(BigInteger.ZERO, BigInteger.valueOf(-1))) {
+      Map<AssetId, BigInteger> assets = new LinkedHashMap<>(Map.of(MILK, MILK_AMOUNT));
+      assets.put(EXTRA, clutter);
+      Scenario s =
+          fullMatchScenario(
+              Redeemer.FULL_MATCH,
+              Redeemer.FULL_MATCH,
+              "v1",
+              ADA_AMOUNT,
+              0,
+              1,
+              NATIVE_PAYOUT_ADA,
+              new MultiAsset(assets),
+              new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
+
+      assertTrue(
+          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          "non-positive asset clutter on the order value must fail closed: " + clutter);
+    }
+  }
+
+  @Test
+  void nonPositivePayoutAssetClutterFailsClosed() {
+    for (BigInteger clutter : List.of(BigInteger.ZERO, BigInteger.valueOf(-1))) {
+      Map<AssetId, BigInteger> assets = new LinkedHashMap<>(Map.of(MILK, MILK_AMOUNT));
+      assets.put(EXTRA, clutter);
+      Scenario s =
+          fullMatchScenario(
+              Redeemer.FULL_MATCH,
+              Redeemer.FULL_MATCH,
+              "v1",
+              ADA_AMOUNT,
+              0,
+              1,
+              NATIVE_PAYOUT_ADA,
+              new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
+              new MultiAsset(assets));
+
+      assertTrue(
+          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          "non-positive asset clutter on the creator payout must fail closed: " + clutter);
+    }
+  }
+
+  @Test
   void nonReciprocalFullMatchOrdersFailClosed() {
     Scenario s = fullMatchScenario();
     byte[] nonReciprocalOrderBDatum =
@@ -349,6 +397,28 @@ final class MuesliSwapOrderBookFillDecoderTest {
       long orderASpendIndex,
       long orderBSpendIndex,
       long nativePayoutAda) {
+    return fullMatchScenario(
+        orderARedeemer,
+        orderBRedeemer,
+        orderBVersion,
+        adaPayout,
+        orderASpendIndex,
+        orderBSpendIndex,
+        nativePayoutAda,
+        new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
+        new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
+  }
+
+  private static Scenario fullMatchScenario(
+      Redeemer orderARedeemer,
+      Redeemer orderBRedeemer,
+      String orderBVersion,
+      BigInteger adaPayout,
+      long orderASpendIndex,
+      long orderBSpendIndex,
+      long nativePayoutAda,
+      MultiAsset orderAAssets,
+      MultiAsset nativePayoutAssets) {
     OutputRef orderA = new OutputRef(Fixtures.txId(0xA1), 0);
     OutputRef orderB = new OutputRef(Fixtures.txId(0xB1), 1);
     Transaction tx =
@@ -363,14 +433,14 @@ final class MuesliSwapOrderBookFillDecoderTest {
                 new Transaction.Output(
                     CREATOR_B,
                     new Transaction.Value(
-                        nativePayoutAda, new MultiAsset(Map.of(MILK, MILK_AMOUNT))))),
+                        nativePayoutAda, nativePayoutAssets))),
             0L);
     Match orderAMatch =
         spentOrder(
             orderA,
             orderAddress("v1"),
             0,
-            new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
+            orderAAssets,
             ORDER_A_DATUM,
             tx,
             orderASpendIndex,

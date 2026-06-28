@@ -243,6 +243,9 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
 
   private static boolean offerMatches(
       Match match, OrderDatum datum, GeniusYieldConfigDecoder.Config config) {
+    if (!allAssetQuantitiesPositive(match)) {
+      return false;
+    }
     if (datum.offer().asset().isEmpty()) {
       return positiveAssets(match).isEmpty()
           && BigInteger.valueOf(match.coin()).equals(datum.offer().amount().add(config.minDeposit()));
@@ -270,6 +273,9 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       Transaction.Value value,
       AssetAmount expected,
       GeniusYieldConfigDecoder.Config config) {
+    if (!allAssetQuantitiesPositive(value)) {
+      return false;
+    }
     if (expected.asset().isEmpty()) {
       return positiveAssets(value).isEmpty()
           && BigInteger.valueOf(value.coin()).equals(expected.amount());
@@ -292,6 +298,14 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
         .filter(e -> e.getValue().signum() > 0)
         .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
         .toList();
+  }
+
+  private static boolean allAssetQuantitiesPositive(Match match) {
+    return match.assets().quantities().values().stream().allMatch(v -> v.signum() > 0);
+  }
+
+  private static boolean allAssetQuantitiesPositive(Transaction.Value value) {
+    return value.multiAsset().quantities().values().stream().allMatch(v -> v.signum() > 0);
   }
 
   private static boolean isV2OrderSpend(Match match) {

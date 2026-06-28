@@ -558,6 +558,9 @@ schemas.
 - [x] Splash current CFMM `cfmm:v6` local API/export parity is mirrored in the analytics plan:
   v5 and v6 local rows now reach the same enrichment, API, and export boundaries without adding
   public Splash/Spectrum coverage.
+- [x] Synthetic MuesliSwap/GeniusYield order-book value-accounting hardening is mirrored in the
+  analytics plan: zero/negative native-asset clutter on consumed order values and creator payouts now
+  fails closed locally, while public order-book coverage remains evidence-gated.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.

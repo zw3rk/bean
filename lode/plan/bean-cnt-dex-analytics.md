@@ -791,6 +791,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   synthetic V2 fixed-price fills plus fail-closed cancel, malformed/missing datum, unsupported oracle
   pricing, wrong credential, ambiguous payout, and missing config/reference context. `none()` and
   `DexRegistry.mainnet()` stay silent until real golden vectors and production evidence exist.
+- [x] Harden synthetic MuesliSwap/GeniusYield order-book fill value accounting without claiming public
+  coverage: both package-local decoders now reject non-positive native-asset clutter on consumed
+  order values and creator payouts before writing `dex_orderbook_fill` rows. Focused regression tests
+  cover zero and negative clutter for both protocols while public order-book coverage stays gated on
+  real mainnet fill/cancel vectors, export/load, public route evidence, and UI evidence.
 - [ ] Splash/Spectrum public coverage is still open. Spectrum legacy `cfmm:v1`, Splash current
   `cfmm:v5`/`cfmm:v6`, and `weighted:v2` have local unregistered slices, but source-to-deployed-script
   closure, broader golden vectors, registration, export/backfill, ClickHouse load, Worker/static deploy,

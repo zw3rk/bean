@@ -137,6 +137,9 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
   }
 
   private Optional<AssetAmount> offer(Match match) {
+    if (!allAssetQuantitiesPositive(match)) {
+      return Optional.empty();
+    }
     List<AssetAmount> nativeOffers =
         match.assets().quantities().entrySet().stream()
             .filter(e -> e.getValue().signum() > 0)
@@ -221,6 +224,9 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
   }
 
   private static boolean exactValue(Transaction.Value value, AssetAmount expected) {
+    if (!allAssetQuantitiesPositive(value)) {
+      return false;
+    }
     if (expected.asset().isEmpty()) {
       return BigInteger.valueOf(value.coin()).equals(expected.amount())
           && positiveAssets(value).isEmpty();
@@ -239,6 +245,14 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
         .filter(e -> e.getValue().signum() > 0)
         .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
         .toList();
+  }
+
+  private static boolean allAssetQuantitiesPositive(Match match) {
+    return match.assets().quantities().values().stream().allMatch(v -> v.signum() > 0);
+  }
+
+  private static boolean allAssetQuantitiesPositive(Transaction.Value value) {
+    return value.multiAsset().quantities().values().stream().allMatch(v -> v.signum() > 0);
   }
 
   private DexOrderBookFill row(

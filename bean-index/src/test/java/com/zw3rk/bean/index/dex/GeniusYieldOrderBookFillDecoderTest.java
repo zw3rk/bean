@@ -53,6 +53,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
       new GeniusYieldOrderBookFillDecoder();
   private static final AssetId NIGHT = Fixtures.asset(0xA1, "NIGHT");
   private static final AssetId USDA = Fixtures.asset(0xB2, "USDA");
+  private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
   private static final BigInteger NIGHT_AMOUNT = new BigInteger("7219555968259");
   private static final BigInteger USDA_AMOUNT = new BigInteger("224013540182");
   private static final long MIN_DEPOSIT = 2_000_000L;
@@ -192,6 +193,53 @@ final class GeniusYieldOrderBookFillDecoderTest {
     assertTrue(DECODER.decode(s.slot(), s.blockNo(), ambiguous, s.index()).isEmpty());
   }
 
+  @Test
+  void nonPositiveOfferAssetClutterFailsClosed() {
+    for (BigInteger clutter : List.of(BigInteger.ZERO, BigInteger.valueOf(-1))) {
+      Scenario s = scenario();
+      Map<AssetId, BigInteger> assets = new LinkedHashMap<>(Map.of(NIGHT, NIGHT_AMOUNT));
+      assets.put(EXTRA, clutter);
+      Map<OutputRef, Match> matches = new LinkedHashMap<>(s.index().matches());
+      matches.put(
+          s.orderRef(),
+          spentOrder(
+              s.orderRef(),
+              scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+              OrderDatumMode.INLINE,
+              0,
+              s.tx(),
+              Redeemer.FILL,
+              MIN_DEPOSIT,
+              new MultiAsset(assets)));
+
+      assertTrue(
+          DECODER
+              .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+              .isEmpty(),
+          "non-positive asset clutter on the order value must fail closed: " + clutter);
+    }
+  }
+
+  @Test
+  void nonPositivePayoutAssetClutterFailsClosed() {
+    for (BigInteger clutter : List.of(BigInteger.ZERO, BigInteger.valueOf(-1))) {
+      Scenario s = scenario();
+      Map<AssetId, BigInteger> assets = new LinkedHashMap<>(Map.of(USDA, USDA_AMOUNT));
+      assets.put(EXTRA, clutter);
+      Transaction pollutedPayout =
+          tx(
+              s.tx().inputs(),
+              s.tx().referenceInputs(),
+              List.of(
+                  new Transaction.Output(
+                      CREATOR, new Transaction.Value(MIN_DEPOSIT, new MultiAsset(assets)))));
+
+      assertTrue(
+          DECODER.decode(s.slot(), s.blockNo(), pollutedPayout, s.index()).isEmpty(),
+          "non-positive asset clutter on the creator payout must fail closed: " + clutter);
+    }
+  }
+
   private static Scenario scenario() {
     return scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, false);
   }
@@ -291,6 +339,26 @@ final class GeniusYieldOrderBookFillDecoderTest {
       long priceAlternative,
       Transaction spendingTx,
       Redeemer redeemer) {
+    return spentOrder(
+        ref,
+        address,
+        datumMode,
+        priceAlternative,
+        spendingTx,
+        redeemer,
+        MIN_DEPOSIT,
+        new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)));
+  }
+
+  private static Match spentOrder(
+      OutputRef ref,
+      byte[] address,
+      OrderDatumMode datumMode,
+      long priceAlternative,
+      Transaction spendingTx,
+      Redeemer redeemer,
+      long coin,
+      MultiAsset assets) {
     Match.DatumRef datum =
         switch (datumMode) {
           case INLINE ->
@@ -313,8 +381,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
             ref,
             0,
             address,
-            MIN_DEPOSIT,
-            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+            coin,
+            assets,
             datum,
             null,
             Fixtures.point(100 + ref.index(), 0xA0 + (int) ref.index()))
