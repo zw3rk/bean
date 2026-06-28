@@ -695,14 +695,15 @@ linked implementation, production load, public API evidence, and UI evidence are
   `lode/research/dex/sundaeswap.md`.
 - [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
   are pinned below, and real `Deposit`/`Withdrawal`/`Donation`/`Strategy` non-swap order datum
-  fixtures are now pinned, but real non-swap pool spends, `Record` order datums, broader
-  stake-address variants, and an external oracle row for differential checking remain missing.
+  fixtures are now pinned, and real base/enterprise order-address variants are covered through
+  `PendingOrderDetector`; real non-swap pool spends, `Record` order datums, and an external oracle row
+  for differential checking remain missing.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
-  tests: real `Deposit`/`Withdrawal`/`Donation`/`Strategy` order datums are present; remaining gaps
-  are non-swap pool spends, `Record` order datums, broader stake-address variants, and oracle
-  comparison metadata. Real asymmetric pool-state and asymmetric trade fee-side fixtures are now
-  present.
+  tests: real `Deposit`/`Withdrawal`/`Donation`/`Strategy` order datums are present and base versus
+  enterprise order addresses are regression-tested; remaining gaps are non-swap pool spends, `Record`
+  order datums, and oracle comparison metadata. Real asymmetric pool-state and asymmetric trade
+  fee-side fixtures are now present.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -749,9 +750,10 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain non-swap order datum fixtures for
   `Deposit`, `Withdrawal`, `Donation`, `Record`, `Strategy`, and stake-address variants. Real `Swap`,
   `Deposit`, `Withdrawal`, `Donation`, and `Strategy` order fixtures are already pinned below;
-  `Record` and broader stake-address variant evidence remain open. Public Koios current-UTxO plus
-  bounded historical scans found no `Record` datum, so finish that item from Box B indexed chain data
-  or a local db-sync/Koios mirror rather than public offset pagination.
+  base-address and enterprise-address detection is now regression-tested through the real fixture
+  addresses. `Record` evidence remains open. Public Koios current-UTxO plus bounded historical scans
+  found no `Record` datum, so finish that item from Box B indexed chain data or a local db-sync/Koios
+  mirror rather than public offset pagination.
 - [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
   datums so readiness tests distinguish recognized non-swap variants from malformed data:
   `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail
@@ -938,6 +940,14 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 SundaeSwap V3 real order-address variants:
+  `SundaeSwapV3OrderDecoderTest` now builds pending-order detector transactions from the real
+  bech32 order addresses in the pinned fixtures, proving a base address with stake credential and an
+  enterprise script address both map to `SUNDAESWAP_V3`. The real swap fixture still decodes a
+  `swap_exact_in` intent, while real `Deposit` and `Donation` fixtures are detected as known order
+  outputs but remain non-swap intents. Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.PendingOrderDetectorTest --rerun-tasks`.
 - [x] 2026-06-28 local pending-order evidence harness:
   `:sentry-ingest:pendingOrderEvidence` now writes deterministic local evidence for the
   coordinator-body-fetch -> decoded pending intent -> consumed-output reconciliation -> filled-order

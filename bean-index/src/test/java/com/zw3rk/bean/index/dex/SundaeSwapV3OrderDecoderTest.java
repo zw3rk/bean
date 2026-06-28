@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
@@ -188,6 +189,40 @@ final class SundaeSwapV3OrderDecoderTest {
   }
 
   @Test
+  void pendingOrderDetectorAcceptsRealBaseAndEnterpriseOrderAddresses() {
+    byte[] baseAddress = addressBytes(REAL_DEPOSIT_ORDER.address());
+    byte[] enterpriseAddress = addressBytes(REAL_DONATION_ORDER.address());
+
+    assertEquals(57, baseAddress.length, "fixture covers a base address with stake credential");
+    assertEquals(29, enterpriseAddress.length, "fixture covers an enterprise script address");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x57,
+            List.of(),
+            List.of(
+                orderOutput(REAL_NIGHT_USDM_ORDER),
+                orderOutput(REAL_DEPOSIT_ORDER),
+                orderOutput(REAL_DONATION_ORDER)));
+
+    List<PendingDexOrder> orders =
+        new PendingOrderDetector().detect(tx, "tx-sundae-real-addresses");
+
+    assertEquals(3, orders.size());
+    assertEquals(Dex.SUNDAESWAP_V3, orders.get(0).dex());
+    assertEquals(0, orders.get(0).outputIndex());
+    assertEquals(
+        REAL_NIGHT_USDM_ORDER.offerAmount(), orders.get(0).intent().orElseThrow().offer().amount());
+    assertArrayEquals(REAL_NIGHT_USDM_ORDER.inlineDatum(), orders.get(0).datum().orElseThrow());
+    assertEquals(1, orders.get(1).outputIndex());
+    assertTrue(orders.get(1).intent().isEmpty(), "Deposit is detected but not a swap intent");
+    assertArrayEquals(REAL_DEPOSIT_ORDER.inlineDatum(), orders.get(1).datum().orElseThrow());
+    assertEquals(2, orders.get(2).outputIndex());
+    assertTrue(orders.get(2).intent().isEmpty(), "Donation is detected but not a swap intent");
+    assertArrayEquals(REAL_DONATION_ORDER.inlineDatum(), orders.get(2).datum().orElseThrow());
+  }
+
+  @Test
   void wrongOrderCredentialIsNotDetected() {
     byte[] wrong = HEX.parseHex(SundaeSwapV3.ORDER_CRED_HEX);
     wrong[0] ^= 1;
@@ -298,6 +333,8 @@ final class SundaeSwapV3OrderDecoderTest {
   private static SwapOrderFixture loadSwapOrderFixture(String resource) {
     Properties p = load(resource);
     return new SwapOrderFixture(
+        required(p, "address"),
+        Long.parseLong(required(p, "coin")),
         required(p, "pool_id"),
         hex(p, "inline_datum"),
         assetRef(p, "offer"),
@@ -318,6 +355,24 @@ final class SundaeSwapV3OrderDecoderTest {
         Integer.parseInt(required(p, "detail_constructor")),
         SundaeSwapV3.OrderKind.valueOf(required(p, "expected_kind")),
         hex(p, "inline_datum"));
+  }
+
+  private static Transaction.Output orderOutput(SwapOrderFixture fixture) {
+    return Fixtures.datumOut(
+        addressBytes(fixture.address()),
+        fixture.coin(),
+        new Transaction.Output.OutputDatum(null, fixture.inlineDatum()));
+  }
+
+  private static Transaction.Output orderOutput(NonSwapOrderFixture fixture) {
+    return Fixtures.datumOut(
+        addressBytes(fixture.address()),
+        fixture.coin(),
+        new Transaction.Output.OutputDatum(null, fixture.inlineDatum()));
+  }
+
+  private static byte[] addressBytes(String address) {
+    return Bech32.decode(address).data();
   }
 
   private static Properties load(String resource) {
@@ -370,6 +425,8 @@ final class SundaeSwapV3OrderDecoderTest {
   }
 
   private record SwapOrderFixture(
+      String address,
+      long coin,
       String poolId,
       byte[] inlineDatum,
       Optional<AssetId> offerAsset,
