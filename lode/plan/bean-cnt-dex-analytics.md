@@ -279,6 +279,18 @@ This is the compact open-only todo list for the latest user reports. Keep each i
 implementation, production load, public-route evidence, UI evidence, and lode verification exist where
 applicable.
 
+- [ ] Latest user follow-up tracking stays open until all currently reported missing items are
+  evidence-closed in this todo list: DEX coverage breadth beyond Minswap/Sundae, raw DEX pair-label
+  fallbacks, top-CNT/CIP-26 registry freshness, deterministic mempool body capture, live
+  pending/filled-order proof, deploy/status evidence, and linear-only branch integration.
+- [ ] The CIP-26 registry metadata-load question remains attached to the recurring CNT production
+  gate, not treated as a one-time explanation. Current mainnet evidence shows registry-enriched CNT
+  rows, but every future CNT refresh must prove mirror source, `--cip26-dir`, non-zero `cip26_rows`,
+  staged ClickHouse promotion, public `/v1/cnt/*` responses, and UI rendering before it is accepted.
+- [ ] The public DEX endpoint/coverage question remains attached to deploy evidence: after every new
+  protocol decoder/backfill, record `https://sentry-api.kalxas.com/v1/dex/*` route counts, decoded
+  labels, `/v1/dex/coverage`, Worker/static version, and dashboard evidence before answering that the
+  new rows are deployed.
 - [ ] WingRiders is not public DEX coverage yet. The local constant-product decoder, exporter gate,
   and local API read model exist, but close this only after the remaining treasury/reward/non-swap,
   pending request/order, negative, and external-comparison vectors are complete and production
@@ -985,6 +997,11 @@ applicable.
   a source-shaped `DirectSwap` redeemer. Non-swap AMM batch-order spends (`Deposit`, `Withdraw`,
   `OneSideDeposit`), malformed/wrong-address negatives, and an external oracle/app/API comparison row
   remain missing.
+- [ ] IN PROGRESS: Capture at least one real MuesliSwap AMM non-swap batch-order spend vector and
+  prove it does not produce a reserve-delta swap row. Prefer `Deposit`, `Withdraw`, or
+  `OneSideDeposit` evidence from Koios `tx_utxos`/`utxo_info`/`datum_info`; keep public coverage
+  gated until the remaining non-swap variants, oracle comparison, and production backfill evidence
+  exist.
 - [x] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,

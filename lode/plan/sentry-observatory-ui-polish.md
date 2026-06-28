@@ -387,6 +387,11 @@ schemas.
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,
   Splash/Spectrum, VyFinance, DEX label quality, recurring CIP-26 health, deterministic mempool proof,
   public deployment/status evidence, and linear-only integration remain explicit unchecked todos there.
+- [x] Latest follow-up missing-item tracking is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
+  the CIP-26 registry metadata-load question and public DEX endpoint/deploy-evidence question are
+  explicit unchecked gates, alongside DEX breadth, pair-label quality, top-CNT display quality,
+  deterministic mempool proof, deployment status, and linear-only integration.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
