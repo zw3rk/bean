@@ -201,6 +201,21 @@ final class SplashCurrentCfmmPoolDecoderTest {
   }
 
   @Test
+  void sameAssetDatumRejectsForCurrentCfmmVersions() {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
+        List.of(
+            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+      SplashCfmmDatumDecoder.SplashCfmmDatum datum =
+          new SplashCfmmDatumDecoder().decode(fixture.inlineDatum()).orElseThrow();
+
+      assertRejects(
+          fixture,
+          cfmmDatum(datum, null, null, null, null, null, null, null, null, null, datum.assetX()));
+    }
+  }
+
+  @Test
   void localRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled() {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture v5 = SpectrumLegacyCfmmFixtureSupport.cfmmV5();
     DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry();
@@ -276,12 +291,38 @@ final class SplashCurrentCfmmPoolDecoderTest {
       BigInteger royaltyY,
       BigInteger royaltyNonce,
       BigInteger poolLqBound) {
+    return cfmmDatum(
+        datum,
+        poolFeeNumerator,
+        treasuryFee,
+        treasuryX,
+        treasuryY,
+        royaltyFee,
+        royaltyX,
+        royaltyY,
+        royaltyNonce,
+        poolLqBound,
+        null);
+  }
+
+  private static byte[] cfmmDatum(
+      SplashCfmmDatumDecoder.SplashCfmmDatum datum,
+      BigInteger poolFeeNumerator,
+      BigInteger treasuryFee,
+      BigInteger treasuryX,
+      BigInteger treasuryY,
+      BigInteger royaltyFee,
+      BigInteger royaltyX,
+      BigInteger royaltyY,
+      BigInteger royaltyNonce,
+      BigInteger poolLqBound,
+      SplashCfmmDatumDecoder.AssetRef assetY) {
     CborWriter w = new CborWriter();
     boolean v6 = "v6".equals(datum.version());
     writeConstr(w, 0, v6 ? 15 : 11);
     writeAssetRef(w, datum.poolNft());
     writeAssetRef(w, datum.assetX());
-    writeAssetRef(w, datum.assetY());
+    writeAssetRef(w, assetY == null ? datum.assetY() : assetY);
     writeAssetRef(w, datum.lqToken());
     w.writeInteger(poolFeeNumerator == null ? datum.poolFeeNumerator() : poolFeeNumerator);
     w.writeInteger(treasuryFee == null ? datum.treasuryFee() : treasuryFee);

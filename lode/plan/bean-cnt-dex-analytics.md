@@ -801,6 +801,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   coverage: `SplashWeightedV2PoolDecoderTest` now rejects negative treasury accounting fields and
   same-asset weighted datum mutations, while the local registry/API tests still prove no reserve-delta
   trades are emitted for weighted-v2 pool rows.
+- [x] Harden Splash current CFMM same-asset local pool coverage without claiming public coverage:
+  `SplashCurrentCfmmPoolDecoderTest` now mutates both pinned `cfmm:v5` and `cfmm:v6` datums so
+  `assetY == assetX` and proves they fail closed before emitting local pool rows. Public
+  Splash/Spectrum coverage still requires broader golden vectors, registration, backfill/load, public
+  route evidence, label audits, and dashboard evidence.
 - [x] Add rendered observatory screenshot support to the recurring deploy evidence path:
   `scripts/dex-cnt-operational-evidence.sh` can invoke an operator-supplied screenshot command,
   archive `public-observatory-screenshot.png`, record byte count/SHA-256, and fail closed when

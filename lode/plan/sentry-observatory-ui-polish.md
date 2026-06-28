@@ -546,6 +546,9 @@ schemas.
   and SHA-256 in `evidence.properties`, and fails closed when a required screenshot command is
   missing or writes an empty artifact. Future deploy evidence remains recurring until operators run
   the screenshot capture for each Worker/static deploy.
+- [x] Splash current CFMM local hardening is mirrored in the analytics plan: same-asset `cfmm:v5` and
+  `cfmm:v6` datum mutations now fail closed locally, while public Splash/Spectrum coverage and
+  UI/status acceptance remain gated on production evidence.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.
