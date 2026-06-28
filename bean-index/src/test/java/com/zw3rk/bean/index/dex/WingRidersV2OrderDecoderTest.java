@@ -315,6 +315,26 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   @Test
+  void hashOnlyRequestOutputStaysVisibleButHasNoDecodedIntent() {
+    Transaction tx =
+        Fixtures.tx(
+            0x69,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    WRT_TO_ADA.coin(),
+                    WRT_TO_ADA.value(),
+                    new Transaction.Output.OutputDatum(new byte[32], null))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-hash-only");
+
+    assertEquals(1, orders.size(), "known request address is still detected");
+    assertTrue(orders.getFirst().datum().isEmpty(), "hash-only datum is not an inline datum");
+    assertTrue(orders.getFirst().intent().isEmpty(), "hash-only request cannot decode intent");
+  }
+
+  @Test
   void unsupportedActionsMalformedDatumAndWrongCredentialFailClosed() {
     assertTrue(
         DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), new byte[] {0x01}).isEmpty());

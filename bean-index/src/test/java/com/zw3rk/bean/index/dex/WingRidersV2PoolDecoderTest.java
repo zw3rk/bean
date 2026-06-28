@@ -157,7 +157,8 @@ final class WingRidersV2PoolDecoderTest {
     noValidity.remove(AFTER.validityToken());
     Map<AssetId, BigInteger> noLp = new LinkedHashMap<>(AFTER.value().quantities());
     noLp.remove(AFTER.lpToken());
-    Map<AssetId, BigInteger> invalidValidityQuantity = new LinkedHashMap<>(AFTER.value().quantities());
+    Map<AssetId, BigInteger> invalidValidityQuantity =
+        new LinkedHashMap<>(AFTER.value().quantities());
     invalidValidityQuantity.put(AFTER.validityToken(), BigInteger.TWO);
 
     assertTrue(DEF.poolIdOf(new MultiAsset(noValidity)).isEmpty());
@@ -171,7 +172,9 @@ final class WingRidersV2PoolDecoderTest {
     wrongPoolCredential[0] ^= 1;
     MultiAsset extra =
         new MultiAsset(
-            withExtra(AFTER.value(), asset("11111111111111111111111111111111111111111111111111111111", "58")));
+            withExtra(
+                AFTER.value(),
+                asset("11111111111111111111111111111111111111111111111111111111", "58")));
 
     assertTrue(
         DEF.decodePool(
@@ -184,22 +187,29 @@ final class WingRidersV2PoolDecoderTest {
                 "tx")
             .isEmpty());
     assertTrue(
-        DEF.decodePool(AFTER.value(), AFTER.coin(), new byte[] {0x01, 0x02}, poolAddress(), 1, 1, "tx")
-            .isEmpty());
-    assertTrue(DEF.decodePool(extra, AFTER.coin(), AFTER.inlineDatum(), poolAddress(), 1, 1, "tx").isEmpty());
-    assertTrue(
         DEF.decodePool(
-                AFTER.value(), 1_000_000L, AFTER.inlineDatum(), poolAddress(), 1, 1, "tx")
+                AFTER.value(), AFTER.coin(), new byte[] {0x01, 0x02}, poolAddress(), 1, 1, "tx")
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(extra, AFTER.coin(), AFTER.inlineDatum(), poolAddress(), 1, 1, "tx")
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(AFTER.value(), 1_000_000L, AFTER.inlineDatum(), poolAddress(), 1, 1, "tx")
             .isEmpty(),
         "treasury A above coin reserve rejects");
   }
 
   @Test
+  void validPoolIdentityWithoutInlineDatumFailsClosed() {
+    assertTrue(
+        DEF.decodePool(AFTER.value(), AFTER.coin(), null, poolAddress(), 1, 1, "tx").isEmpty(),
+        "WingRiders pool rows need inline datum to decode reserves");
+  }
+
+  @Test
   void stableswapPolicyIsNotRegisteredAsWingRidersConstantProduct() {
     AssetId stableValidity =
-        asset(
-            "980e8c567670d34d4ec13a0c3b6de6199f260ae5dc9dc9e867bc5c93",
-            "4c");
+        asset("980e8c567670d34d4ec13a0c3b6de6199f260ae5dc9dc9e867bc5c93", "4c");
     AssetId stableLp =
         asset(
             "980e8c567670d34d4ec13a0c3b6de6199f260ae5dc9dc9e867bc5c93",
@@ -207,7 +217,8 @@ final class WingRidersV2PoolDecoderTest {
 
     assertTrue(
         DexRegistry.mainnet()
-            .poolDexOf(new MultiAsset(Map.of(stableValidity, BigInteger.ONE, stableLp, BigInteger.ONE)))
+            .poolDexOf(
+                new MultiAsset(Map.of(stableValidity, BigInteger.ONE, stableLp, BigInteger.ONE)))
             .isEmpty());
   }
 
@@ -399,13 +410,7 @@ final class WingRidersV2PoolDecoderTest {
 
     MultiAsset value() {
       return new MultiAsset(
-          Map.of(
-              validityToken,
-              BigInteger.ONE,
-              assetA,
-              BigInteger.ONE,
-              assetB,
-              BigInteger.ONE));
+          Map.of(validityToken, BigInteger.ONE, assetA, BigInteger.ONE, assetB, BigInteger.ONE));
     }
   }
 }

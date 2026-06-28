@@ -852,8 +852,9 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, other non-swap pool
   spends, additional pending request/order variants, negative fixtures beyond unsupported stableswap,
   and an external adapter/app/API comparison row. Synthetic compact request action negatives now cover
-  alternatives `1..6` plus a generic high alternative through pending-order detection; remaining gaps
-  are real treasury/reward vectors, additional real non-swap/request variants, and external comparison
+  alternatives `1..6` plus a generic high alternative through pending-order detection, and hash-only
+  request/pool outputs now fail closed without losing order-address visibility; remaining gaps are
+  real treasury/reward vectors, additional real non-swap/request variants, and external comparison
   evidence.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
@@ -948,6 +949,13 @@ linked implementation, production load, public API evidence, and UI evidence are
   `1..6` plus a generic high constructor, proving only action alternative `0` decodes as a swap
   intent while known request-address outputs remain visible to `PendingOrderDetector` with an empty
   intent and retained inline datum. Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
+- [x] 2026-06-28 WingRiders hash-only/no-inline negatives:
+  `WingRidersV2PoolDecoderTest` now proves a valid constant-product pool identity fails closed when
+  the inline datum is absent, and `WingRidersV2OrderDecoderTest` proves a request output at the known
+  WingRiders credential with only a datum hash remains visible to `PendingOrderDetector` but has no
+  retained inline datum or decoded intent. Verification: `nix develop -c gradle :bean-index:test
+  --tests com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
   com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 SundaeSwap V3 real order-address variants:
   `SundaeSwapV3OrderDecoderTest` now builds pending-order detector transactions from the real
