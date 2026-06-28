@@ -657,6 +657,9 @@ schemas.
 - [x] Local DEX pool differential fail-closed hardening is mirrored in the analytics plan:
   provider-neutral pool comparisons now reject empty arrays, object payloads, missing required pool
   fields, and bean fetch failures before diffing, while external oracle/public coverage remains open.
+- [x] Local DEX order-detail payout/min-output evidence hardening is mirrored in the analytics plan:
+  the public evidence script now rejects contradictory `order_payout < order_min_output` rows before a
+  future DEX reload/deploy can satisfy populated order-detail evidence.
 - [x] Splash current CFMM local hardening is mirrored in the analytics plan: same-asset `cfmm:v5` and
   `cfmm:v6` datum mutations now fail closed locally, while public Splash/Spectrum coverage and
   UI/status acceptance remain gated on production evidence.
@@ -758,6 +761,9 @@ schemas.
   Splash/Spectrum, VyFinance, label/CIP-26 health, deterministic mempool bodies, live pending/filled
   proof, deploy/status/browser evidence, and linear-only integration remain unchecked there until
   public evidence exists.
+- [x] Latest Worker-route audit follow-up is mirrored in the analytics todo list: pending-order
+  malformed-body tests and `/v1/mempool` bad-network no-ClickHouse coverage remain unchecked there
+  until the Worker regression suite is extended.
 - [x] Synthetic order-book fill transaction-correlation hardening is mirrored in the analytics plan:
   MuesliSwap and GeniusYield local fill tests now reject foreign spend metadata, while public
   order-book UI/status acceptance remains gated on real mainnet fill/cancel vectors, route evidence,

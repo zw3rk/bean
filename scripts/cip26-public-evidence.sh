@@ -470,6 +470,12 @@ function dexOrderDetailEvidence(rows) {
         throw new Error(`DEX trades order-detail row ${index} has invalid ${field}: ${JSON.stringify(row)}`);
       }
     });
+    if (BigInt(String(row.order_payout)) < BigInt(String(row.order_min_output))) {
+      return {
+        rows: 0,
+        error: `DEX trades order-detail row ${index} order_payout is below order_min_output: ${JSON.stringify(row)}`,
+      };
+    }
     const feeSide = String(row?.order_fee_side ?? "").trim();
     if (!feeSide) {
       return { rows: 0, error: `DEX trades order-detail row ${index} is missing order_fee_side: ${JSON.stringify(row)}` };

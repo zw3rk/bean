@@ -1273,6 +1273,10 @@ integration gate is actually complete.
 - [x] Local pending-order timestamp provenance is complete without closing the mainnet gate:
   synthetic evidence requires UTC `observed_at` and `fetched_at` timestamps for announced and fetched
   bodies, so future controlled-node evidence cannot satisfy the wrapper with timestamp-free artifacts.
+- [ ] Worker pending-order/mempool boundary regression coverage remains open until the Worker test suite
+  explicitly covers malformed pending-order JSON, structurally invalid pending-order payloads, and
+  `/v1/mempool?network=MAINNET` bad-network rejection without hitting ClickHouse. The current source
+  behavior is already expected to reject these; the missing item is durable test coverage.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.
@@ -1571,6 +1575,10 @@ integration gate is actually complete.
   `/v1/dex/pairs`/`/v1/dex/pools` before querying pair-scoped `/v1/dex/trades`, matching the Worker
   route contract. The production evidence todo above is closed by the SundaeSwap V3 public
   backfill/load.
+- [x] Harden the order-detail public evidence guard so payout evidence cannot contradict the minimum
+  receive field: rows with `order_payout < order_min_output` now fail closed, and the shell regression
+  suite covers an `order-payout-below-min` route fixture. This is local evidence hardening only; future
+  public DEX reload/deploy evidence remains recurring.
 - [ ] After every DEX protocol backfill, audit public pair labels for raw fragment displays such as
   `7ccb5f1c63/be18c25cdb`; fix the row via CIP-26, CIP-67/CIP-68, printable asset-name decoding,
   curated protocol metadata, or an explicit shortened raw fallback, and keep the exact sample in

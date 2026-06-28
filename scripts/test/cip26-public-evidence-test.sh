@@ -284,6 +284,9 @@ function responseRows(url) {
     if (mode === "bad-order-detail-amount") {
       return [{ ...exactSundaeTrade, order_min_output: "0" }];
     }
+    if (mode === "order-payout-below-min") {
+      return [{ ...exactSundaeTrade, order_payout: "298999999" }];
+    }
     if (mode === "missing-order-detail-fee") {
       return [{ ...exactSundaeTrade, order_fee_side: "" }];
     }
@@ -699,6 +702,18 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   echo "expected public evidence to fail with invalid order-detail amount" >&2
   exit 1
 fi
+
+printf 'order-payout-below-min\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >"$TMP/order-payout-below-min.out" 2>"$TMP/order-payout-below-min.err"; then
+  echo "expected public evidence to fail with order payout below minimum output" >&2
+  exit 1
+fi
+grep -F 'DEX trades order-detail row 0 order_payout is below order_min_output' \
+  "$TMP/order-payout-below-min.err" >/dev/null
 
 printf 'missing-order-detail-fee\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
