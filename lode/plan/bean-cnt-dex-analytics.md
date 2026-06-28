@@ -451,6 +451,10 @@ applicable.
   evidence, future protocol public coverage, recurring label/CIP-26 health, deterministic mempool
   proof, live pending/filled proof, deploy/status evidence, and linear-only integration stay
   unchecked until evidence exists.
+- [x] Current continuation audit after the order-book context-correlation hardening is recorded here:
+  MuesliSwap/GeniusYield public order-book coverage remains unchecked, while local synthetic fill
+  decoders now explicitly reject stale/foreign spend metadata whose redeemer belongs to a different
+  spending transaction than the transaction currently being enriched.
 - [x] Post local Splash weighted-v2 and GeniusYield audit-tooling implementation audit: the remaining
   unchecked gates are still external-data or production gates, not missing lode entries. They require
   mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
@@ -656,6 +660,12 @@ applicable.
   ambiguous context and `FullMatch` rows are rejected unless the two orders reciprocate assets and
   amounts exactly. Public MuesliSwap order-book coverage remains gated on real matched/cancelled
   fixtures.
+- [x] Harden synthetic order-book fill transaction correlation without claiming public coverage:
+  `MuesliSwapOrderBookFillDecoderTest` and `GeniusYieldOrderBookFillDecoderTest` now prove order
+  inputs with otherwise-valid spend metadata fail closed when the recorded spend tx id differs from
+  the transaction being decoded, so stale index spend metadata cannot emit `dex_orderbook_fill` rows.
+  Public MuesliSwap/GeniusYield coverage remains gated on real fill/cancel vectors and production
+  evidence.
 - [x] Add explicit opt-in MuesliSwap order-book fill decoder wiring:
   `DexTransactionContextOrderBookFillDecoders.muesliSwapOrderBook()` exposes the package-local
   synthetic decoder for tests and future guarded runs, while `none()` and `DexRegistry.mainnet()`

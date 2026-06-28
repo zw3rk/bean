@@ -370,6 +370,31 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   @Test
+  void foreignSpendMetadataFailsClosed() {
+    Scenario s = fullMatchScenario();
+    Transaction foreignSpendTx =
+        new Transaction(Fixtures.txId(0xE1), s.tx().inputs(), s.tx().outputs(), 0L);
+    Map<OutputRef, Match> matches = new LinkedHashMap<>(s.index().matches());
+    matches.put(
+        s.orderB(),
+        spentOrderHashOnly(
+            s.orderB(),
+            orderAddress("v1"),
+            ADA_AMOUNT.longValueExact(),
+            MultiAsset.EMPTY,
+            ORDER_B_DATUM_HASH,
+            foreignSpendTx,
+            1,
+            Redeemer.FULL_MATCH));
+
+    assertTrue(
+        DECODER
+            .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+            .isEmpty(),
+        "redeemers from a different spending transaction must not produce fill rows");
+  }
+
+  @Test
   void moreThanTwoOrderInputsFailClosed() {
     Scenario base = fullMatchScenario();
     OutputRef extraRef = new OutputRef(Fixtures.txId(0xC3), 0);

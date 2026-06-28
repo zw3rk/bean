@@ -386,6 +386,31 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void foreignSpendMetadataFailsClosed() {
+    Scenario s = scenario();
+    Transaction foreignSpendTx =
+        tx(Fixtures.txId(0xE1), s.tx().inputs(), s.tx().referenceInputs(), s.tx().outputs());
+    Map<OutputRef, Match> matches = new LinkedHashMap<>(s.index().matches());
+    matches.put(
+        s.orderRef(),
+        spentOrder(
+            s.orderRef(),
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            OrderDatumMode.INLINE,
+            0,
+            foreignSpendTx,
+            Redeemer.FILL,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT))));
+
+    assertTrue(
+        DECODER
+            .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+            .isEmpty(),
+        "redeemers from a different spending transaction must not produce fill rows");
+  }
+
+  @Test
   void orderNftBoundaryFailsClosed() {
     Scenario s = scenario();
     AssetId correctOrderNft = new AssetId(ORDER_NFT_POLICY, ORDER_NFT_NAME);
@@ -754,8 +779,16 @@ final class GeniusYieldOrderBookFillDecoderTest {
 
   private static Transaction tx(
       List<Transaction.Input> inputs, List<Transaction.Input> referenceInputs, List<Transaction.Output> outputs) {
+    return tx(Fixtures.txId(0xD1), inputs, referenceInputs, outputs);
+  }
+
+  private static Transaction tx(
+      byte[] txId,
+      List<Transaction.Input> inputs,
+      List<Transaction.Input> referenceInputs,
+      List<Transaction.Output> outputs) {
     return new Transaction(
-        Fixtures.txId(0xD1),
+        txId,
         inputs,
         outputs,
         0L,

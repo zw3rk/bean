@@ -634,6 +634,10 @@ schemas.
   in the analytics plan after the Sundae fixture audit and screenshot-label evidence guard: the UI
   plan points at the analytics open todo ledger for remaining DEX breadth, label/CIP-26, mempool,
   deploy/status, and linear-history gates instead of keeping any missing item only in chat.
+- [x] Synthetic order-book fill transaction-correlation hardening is mirrored in the analytics plan:
+  MuesliSwap and GeniusYield local fill tests now reject foreign spend metadata, while public
+  order-book UI/status acceptance remains gated on real mainnet fill/cancel vectors, route evidence,
+  label checks, `/v1/status`, and browser evidence.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence
