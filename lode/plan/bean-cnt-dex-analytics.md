@@ -377,6 +377,13 @@ applicable.
   MuesliSwap AMM public coverage, MuesliSwap/GeniusYield order-book coverage, Splash/Spectrum and
   VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 health, deterministic mainnet
   mempool body capture, live pending/filled order proof, and linear-only branch integration.
+- [x] Current "track all of these missing items" follow-up was re-audited on 2026-06-28 after the
+  public DEX-label, top-CNT, and CIP-26 metadata questions. The unchecked entries in this section are
+  the active todo list for what is still missing: public Worker/status evidence, WingRiders production
+  coverage, MuesliSwap AMM and order-book coverage, GeniusYield order-book coverage,
+  Splash/Spectrum coverage, VyFinance coverage, recurring DEX pair-label quality, recurring
+  top-CNT/CIP-26 registry health, deterministic mainnet mempool body capture, live pending/filled
+  order proof, deployment evidence, and linear-only branch integration.
 - [x] Post-GeniusYield V2 fixture follow-up was rechecked on 2026-06-28: the newest request to track
   all missing items is represented by this open-only todo list, with closed local fixture seeds kept
   separate from still-open public coverage, DEX-label, CNT/CIP-26, mempool, deploy-evidence, and

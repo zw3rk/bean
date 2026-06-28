@@ -413,6 +413,12 @@ schemas.
   the open-only audit now lists the remaining Worker/status signal, WingRiders, MuesliSwap AMM,
   MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, DEX-label, CNT/CIP-26, deterministic
   mempool, live pending/filled order, deploy-evidence, and linear-history gates.
+- [x] Current "track all of these missing items" follow-up was re-audited against
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  public DEX URL/status evidence, future protocol coverage, raw-pair label quality, top-CNT/CIP-26
+  registry health, deterministic mempool body capture, live pending/filled order proof, deploy
+  evidence, and linear-only integration are represented as checked current-state facts or unchecked
+  evidence gates.
 - [x] Post-GeniusYield V2 fixture follow-up tracking is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   closed local fixture seeds are explicitly separated from the still-open public coverage, label,
