@@ -514,10 +514,12 @@ applicable.
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
   partial tmp exports, and stages ClickHouse inserts through guarded tables. Public WingRiders
   coverage remains open until a real production run and public evidence are archived.
-- [ ] Protocol backfill/load helpers still need final-target reconciliation before a production run can
-  be accepted: `scripts/wingriders-v2-backfill-load.sh` and `scripts/sundae-v3-backfill-load.sh`
-  should prove every staged pool/swap key exists in the canonical ClickHouse tables after insertion
-  and that idempotent reruns leave zero missing or duplicate target keys.
+- [x] Harden protocol backfill/load helpers with final-target reconciliation before a production run
+  can be accepted: `scripts/wingriders-v2-backfill-load.sh` and
+  `scripts/sundae-v3-backfill-load.sh` now prove every staged pool/swap key exists in the canonical
+  ClickHouse tables after insertion and fail closed when the target has missing or duplicate staged
+  keys. Regression coverage exercises positive, missing-target, and duplicate-target ClickHouse
+  responses for both helpers.
 - [ ] MuesliSwap AMM public DEX coverage remains missing. Local pool, batch-order, reserve-delta,
   deposit/withdraw non-swap, negative, exporter, and API readiness tests exist, but real
   `OneSideDeposit`, oracle/app comparison, production backfill/load, coverage-route evidence, and

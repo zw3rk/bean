@@ -167,6 +167,13 @@ else
   printf '%s' "$data_arg" >"$body"
 fi
 if grep -Fq "SELECT" "$body" \
+  && grep -Fq "LEFT JOIN sentry.dex_pool_state AS c" "$body"; then
+  case "${FAKE_CURL_RECONCILE:-ok}" in
+    missing_swap) printf '0\t1\t0\t0\n' ;;
+    duplicate_pool) printf '0\t0\t1\t0\n' ;;
+    *) printf '0\t0\t0\t0\n' ;;
+  esac
+elif grep -Fq "SELECT" "$body" \
   && grep -Fq "(SELECT count() FROM sentry.dex_pool_state_sundae_v3_test_http)" "$body"; then
   printf '1\t1\t0\t0\n'
 fi
@@ -184,6 +191,7 @@ CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
   --apply-schema >"$TMP/http-load.out"
 grep -F 'OK staged Sundae load complete:' "$TMP/http-load.out" >/dev/null
 grep -F 'pools=1 swaps=1' "$TMP/http-load.out" >/dev/null
+grep -F 'target_missing=0 target_duplicates=0' "$TMP/http-load.out" >/dev/null
 if grep -F 'multiquery=1' "$fake_curl_dir/urls" >/dev/null; then
   echo "HTTP mode must split multi-statements instead of using unsupported multiquery=1" >&2
   exit 1
@@ -193,6 +201,40 @@ grep -R -F 'CREATE TABLE sentry.dex_pool_state_sundae_v3_test_http' "$fake_curl_
 grep -R -F 'INSERT INTO sentry.dex_pool_state' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INSERT INTO sentry.dex_swap' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F "WHERE c.tx_id = '' OR c.tx_id IS NULL" "$fake_curl_dir"/body-* >/dev/null
+grep -R -F 'LEFT JOIN sentry.dex_pool_state AS c' "$fake_curl_dir"/body-* >/dev/null
+grep -R -F 'INNER JOIN sentry.dex_swap AS c' "$fake_curl_dir"/body-* >/dev/null
+
+if FAKE_CURL_DIR="$fake_curl_dir" \
+  FAKE_CURL_RECONCILE=missing_swap \
+  PATH="$fake_curl_dir:$PATH" \
+  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+  "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$TMP/http-missing-swap-filtered" \
+  --run-id=test_http \
+  >/dev/null 2>"$TMP/http-missing-swap.err"; then
+  echo "expected missing canonical Sundae swap key to fail" >&2
+  exit 1
+fi
+grep -F 'canonical dex_swap missing staged Sundae keys: 1' \
+  "$TMP/http-missing-swap.err" >/dev/null
+
+if FAKE_CURL_DIR="$fake_curl_dir" \
+  FAKE_CURL_RECONCILE=duplicate_pool \
+  PATH="$fake_curl_dir:$PATH" \
+  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+  "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$TMP/http-duplicate-pool-filtered" \
+  --run-id=test_http \
+  >/dev/null 2>"$TMP/http-duplicate-pool.err"; then
+  echo "expected duplicate canonical Sundae pool key to fail" >&2
+  exit 1
+fi
+grep -F 'canonical dex_pool_state has duplicate staged Sundae keys: 1' \
+  "$TMP/http-duplicate-pool.err" >/dev/null
 
 raw_no_sundae="$TMP/raw-no-sundae"
 mkdir -p "$raw_no_sundae"

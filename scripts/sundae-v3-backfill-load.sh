@@ -357,6 +357,7 @@ load_clickhouse() {
   local pool_stage="sentry.dex_pool_state_sundae_v3_${RUN_ID}"
   local swap_stage="sentry.dex_swap_sundae_v3_${RUN_ID}"
   local pool_rows swap_rows leak_rows duplicate_swaps
+  local target_missing_pools target_missing_swaps target_duplicate_pools target_duplicate_swaps
 
   if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
     [ "${#CH_ARGS[@]}" = "0" ] || fail "clickhouse-client args after -- are not supported with CLICKHOUSE_HTTP_URL"
@@ -444,7 +445,56 @@ ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
 WHERE c.tx_id = '' OR c.tx_id IS NULL
 "
 
-  echo "OK staged Sundae load complete: pool_stage=$pool_stage swap_stage=$swap_stage pools=$pool_rows swaps=$swap_rows"
+  read -r target_missing_pools target_missing_swaps target_duplicate_pools target_duplicate_swaps < <(
+    ch_query "
+SELECT
+  (SELECT count()
+   FROM ${pool_stage} AS s
+   LEFT JOIN sentry.dex_pool_state AS c
+   ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+      AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
+   WHERE c.tx_id = '' OR c.tx_id IS NULL),
+  (SELECT count()
+   FROM ${swap_stage} AS s
+   LEFT JOIN sentry.dex_swap AS c
+   ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+      AND s.tx_id = c.tx_id AND s.slot_no = c.slot_no AND s.order_ref = c.order_ref
+   WHERE c.tx_id = '' OR c.tx_id IS NULL),
+  (SELECT count()
+   FROM
+   (
+     SELECT s.network, s.dex, s.pool_id, s.slot_no, s.tx_id
+     FROM ${pool_stage} AS s
+     INNER JOIN sentry.dex_pool_state AS c
+     ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+        AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
+     GROUP BY s.network, s.dex, s.pool_id, s.slot_no, s.tx_id
+     HAVING count() > 1
+   )),
+  (SELECT count()
+   FROM
+   (
+     SELECT s.network, s.dex, s.pool_id, s.tx_id, s.slot_no, s.order_ref
+     FROM ${swap_stage} AS s
+     INNER JOIN sentry.dex_swap AS c
+     ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+        AND s.tx_id = c.tx_id AND s.slot_no = c.slot_no AND s.order_ref = c.order_ref
+     GROUP BY s.network, s.dex, s.pool_id, s.tx_id, s.slot_no, s.order_ref
+     HAVING count() > 1
+   ))
+FORMAT TSV"
+  )
+
+  [ "$target_missing_pools" = "0" ] \
+    || fail "canonical dex_pool_state missing staged Sundae keys: $target_missing_pools"
+  [ "$target_missing_swaps" = "0" ] \
+    || fail "canonical dex_swap missing staged Sundae keys: $target_missing_swaps"
+  [ "$target_duplicate_pools" = "0" ] \
+    || fail "canonical dex_pool_state has duplicate staged Sundae keys: $target_duplicate_pools"
+  [ "$target_duplicate_swaps" = "0" ] \
+    || fail "canonical dex_swap has duplicate staged Sundae keys: $target_duplicate_swaps"
+
+  echo "OK staged Sundae load complete: pool_stage=$pool_stage swap_stage=$swap_stage pools=$pool_rows swaps=$swap_rows target_missing=0 target_duplicates=0"
 }
 
 http_url_with_setting() {
