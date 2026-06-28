@@ -871,6 +871,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   API also serves `/v1/dex/volume` so public evidence stays route-complete. Verification:
   `bash scripts/test/cip26-registry-refresh-test.sh` and
   `bash scripts/test/cip26-cnt-reload-test.sh`.
+- [x] Harden CNT-only CIP-26 reload side-effect checks for the order-book table: the operator wrapper
+  now rejects unexpected `dex_orderbook_fill.jsonl(.tmp)` artifacts alongside pool/swap artifacts, so
+  a metadata-only refresh cannot silently rewrite future order-book fill exports. Regression coverage
+  adds a fake exporter mode that writes `dex_orderbook_fill.jsonl` and must fail closed.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.
@@ -1243,7 +1247,8 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `cnt_asset.jsonl` exists, row count matches the previous mainnet key count, registry-enriched rows
   are non-zero, and no partial `.tmp`-only output is accepted.
 - [x] Add a regression test/fix for `--cnt-only`: the exporter must not emit or rewrite
-  `dex_pool_state.jsonl(.tmp)` or `dex_swap.jsonl(.tmp)` and must skip the DEX backfill path.
+  `dex_pool_state.jsonl(.tmp)`, `dex_swap.jsonl(.tmp)`, or `dex_orderbook_fill.jsonl(.tmp)` and must
+  skip the DEX backfill path.
 - [x] Reload/replace ClickHouse `sentry.cnt_asset` from the CIP-26-enriched export without duplicating old
   rows or regressing holder/supply counts.
 - [x] Verify public `/v1/cnt/tokens?network=mainnet` and `/v1/cnt/token` expose non-empty

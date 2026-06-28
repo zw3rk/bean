@@ -43,6 +43,10 @@ case "$mode" in
     printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"ABCD","decimals":0,"name":"ABCD Token"}\n' >"$out/cnt_asset.jsonl"
     printf 'bad\n' >"$out/dex_swap.jsonl"
     ;;
+  orderbook_file)
+    printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"ABCD","decimals":0,"name":"ABCD Token"}\n' >"$out/cnt_asset.jsonl"
+    printf 'bad\n' >"$out/dex_orderbook_fill.jsonl"
+    ;;
   *) echo "bad fake mode: $mode" >&2; exit 2 ;;
 esac
 EOF
@@ -322,6 +326,21 @@ if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=dex_file \
   echo "expected cnt-only export with dex file to fail" >&2
   exit 1
 fi
+
+if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=orderbook_file \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$TMP/mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-orderbook-file" \
+    --run-id=test_orderbook_file \
+    --export-only >"$TMP/orderbook-file.out" 2>"$TMP/orderbook-file.err"; then
+  echo "expected cnt-only export with order-book fill file to fail" >&2
+  exit 1
+fi
+grep -F -- '--cnt-only export unexpectedly wrote' "$TMP/orderbook-file.err" >/dev/null
+grep -F 'dex_orderbook_fill.jsonl' "$TMP/orderbook-file.err" >/dev/null
 
 if "$ROOT/scripts/cip26-cnt-reload.sh" --network='mainnet;drop' --dry-run >/dev/null 2>&1; then
   echo "expected bad network to fail" >&2

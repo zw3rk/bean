@@ -219,7 +219,13 @@ cnt_file="$OUT_DIR/cnt_asset.jsonl"
 
 tmp_left="$(find "$OUT_DIR" -type f -name '*.tmp' -print -quit)"
 [ -z "$tmp_left" ] || fail "partial tmp export left behind: $tmp_left"
-for dex_file in dex_pool_state.jsonl dex_swap.jsonl dex_pool_state.jsonl.tmp dex_swap.jsonl.tmp; do
+for dex_file in \
+  dex_pool_state.jsonl \
+  dex_swap.jsonl \
+  dex_orderbook_fill.jsonl \
+  dex_pool_state.jsonl.tmp \
+  dex_swap.jsonl.tmp \
+  dex_orderbook_fill.jsonl.tmp; do
   [ ! -e "$OUT_DIR/$dex_file" ] || fail "--cnt-only export unexpectedly wrote $OUT_DIR/$dex_file"
 done
 

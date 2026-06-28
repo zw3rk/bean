@@ -564,6 +564,9 @@ schemas.
 - [x] Synthetic pending-order evidence body-fetch correlation is mirrored in the analytics plan:
   local evidence now proves each announced tx body has the matching successful coordinator body fetch,
   while deterministic mainnet mempool and live pending/filled-order proof remain unchecked.
+- [x] CNT-only CIP-26 reload side-effect hardening is mirrored in the analytics plan: metadata-only
+  refreshes now fail closed if the operator wrapper sees unexpected `dex_orderbook_fill.jsonl(.tmp)`
+  artifacts, preserving the recurring DEX/order-book evidence gates.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.
