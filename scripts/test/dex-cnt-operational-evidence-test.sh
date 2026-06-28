@@ -269,6 +269,7 @@ grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/nu
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
+grep -F 'public required DEX evidence: dex=MINSWAP_V1 pools=1 pairs=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-audit.txt" >/dev/null
 grep -F 'CNT label audit: network=mainnet' "$TMP/evidence/cnt-label-audit.txt" >/dev/null
 grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
@@ -339,7 +340,7 @@ if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cn
   echo "expected operational evidence to fail when required DEX coverage exists without filtered samples" >&2
   exit 1
 fi
-grep -F 'required DEX sample missing' "$TMP/required-dex-wing-no-sample.err" >/dev/null
+grep -F 'required DEX WINGRIDERS_V2 filtered pools/pairs routes returned no matching dex rows' "$TMP/required-dex-wing-no-sample.err" >/dev/null
 
 printf 'wing\n' >"$mode_file"
 if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
@@ -356,6 +357,7 @@ else
   exit 1
 fi
 grep -F 'required_dexes=WINGRIDERS_V2' "$TMP/required-dex-wing-good/evidence.properties" >/dev/null
+grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/required-dex-wing-good/public-route-evidence.txt" >/dev/null
 grep -F '"WINGRIDERS_V2"' "$TMP/required-dex-wing-good/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/required-dex-wing-good/public-dex-pools-WINGRIDERS_V2.json" ]
 [ -s "$TMP/required-dex-wing-good/public-dex-pairs-WINGRIDERS_V2.json" ]

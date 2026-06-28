@@ -464,6 +464,11 @@ schemas.
   `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` accept optional
   `dex=<DEX>` filters, and required-DEX evidence now uses filtered samples so future low-volume
   protocols can produce public evidence without relying on top-N route ordering.
+- [x] Standalone public required-DEX evidence is mirrored in the analytics todo path:
+  `scripts/cip26-public-evidence.sh --require-dex=<DEX>` now checks public coverage plus filtered
+  pools/pairs rows with matching `dex` fields and clean labels, and can scope order-detail proof to
+  the requested DEX when `--require-dex-order-detail` is set. This remains a future-coverage guard,
+  not a claim that any additional protocol is deployed.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

@@ -424,6 +424,12 @@ applicable.
   `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` accept optional
   `dex=<DEX>` filters, and the required-DEX evidence path fetches filtered pools/pairs/volume/trades
   so low-volume protocols are not dependent on top-N route ordering for closure evidence.
+- [x] Standalone public evidence now supports protocol-specific checks:
+  `scripts/cip26-public-evidence.sh --require-dex=<DEX>` fails closed unless the requested DEX is in
+  public `/v1/dex/coverage` and has filtered public pools/pairs rows with matching `dex` fields and
+  clean labels. When combined with `--require-dex-order-detail`, the order-detail trade proof is
+  filtered to each requested DEX. This is tooling for future protocol backfills, not new public
+  coverage.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
@@ -1916,6 +1922,22 @@ applicable.
   `nix develop --accept-flake-config .#coordinator-cf -c make sentry-api-cf-test`,
   `bash scripts/test/dex-pair-label-audit-test.sh`, and
   `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
+- [x] 2026-06-28 standalone public required-DEX evidence:
+  `scripts/cip26-public-evidence.sh` now accepts repeatable `--require-dex=<DEX>` and checks the
+  requested DEX against public `/v1/dex/coverage`, filtered `/v1/dex/pools`, filtered
+  `/v1/dex/pairs`, matching `dex` row fields, and raw-label leak rules. If
+  `--require-dex-order-detail` is also set, the `/v1/dex/trades` order-detail proof is filtered by
+  that DEX. `scripts/dex-cnt-operational-evidence.sh` passes its required DEXes through to this
+  standalone public evidence check. Regression coverage proves positive Sundae/WingRiders-shaped
+  filtered samples, DEX-filtered order-detail trades, missing coverage, missing matching route rows,
+  and invalid DEX names. Verification:
+  `bash scripts/test/cip26-public-evidence-test.sh`,
+  `bash scripts/test/dex-cnt-operational-evidence-test.sh`,
+  `bash scripts/test/dex-pair-label-audit-test.sh`, and
+  `nix develop --accept-flake-config -c bash -c 'shellcheck scripts/cip26-public-evidence.sh
+  scripts/test/cip26-public-evidence-test.sh scripts/dex-cnt-operational-evidence.sh
+  scripts/test/dex-cnt-operational-evidence-test.sh scripts/dex-pair-label-audit.sh
+  scripts/test/dex-pair-label-audit-test.sh'`.
 - [x] 2026-06-28 generic CNT label audit:
   `scripts/cnt-label-audit.sh` now gives future CNT reloads a reusable public label-quality gate for
   `/v1/cnt/tokens` and sampled `/v1/cnt/token` detail rows. It accepts registry labels, printable

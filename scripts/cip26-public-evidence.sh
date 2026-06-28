@@ -12,6 +12,8 @@ Options:
   --timeout=<seconds>          curl timeout per route (default: 30)
   --require-mainnet-samples    Require the known mainnet HOSKY and PAW/CHICOIN samples
   --no-mainnet-samples         Do not require the known mainnet samples
+  --require-dex=<DEX>          Require public filtered /v1/dex/pools and /v1/dex/pairs evidence
+                               for this DEX; repeatable for protocol-specific deployment proof
   --require-dex-order-detail   Require at least one /v1/dex/trades row with populated order detail
   -h, --help                   Show this help
 
@@ -23,7 +25,8 @@ raw-label leaks but is not required to contain that exact single-pool sample.
 
 When --require-dex-order-detail is set, the check also proves the public trades route has at least
 one exact order-context row with non-empty order_ref, gross input/output, minimum output, payout,
-fee side, and decoded asset labels. Leave it unset for the current Minswap-only production load.
+fee side, and decoded asset labels. When paired with --require-dex, the order-detail proof is filtered
+to each required DEX. Leave it unset for aggregate-only protocols.
 EOF
 }
 
@@ -37,6 +40,7 @@ API_BASE="${PUBLIC_API_BASE:-https://sentry-api.kalxas.com}"
 TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
 REQUIRE_MAINNET_SAMPLES="auto"
 REQUIRE_DEX_ORDER_DETAIL=0
+REQUIRED_DEXES=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -45,6 +49,7 @@ while [ "$#" -gt 0 ]; do
     --timeout=*) TIMEOUT="${1#--timeout=}" ;;
     --require-mainnet-samples) REQUIRE_MAINNET_SAMPLES=1 ;;
     --no-mainnet-samples) REQUIRE_MAINNET_SAMPLES=0 ;;
+    --require-dex=*) REQUIRED_DEXES+=("${1#--require-dex=}") ;;
     --require-dex-order-detail) REQUIRE_DEX_ORDER_DETAIL=1 ;;
     -h|--help)
       usage
@@ -65,6 +70,11 @@ case "$TIMEOUT" in
   ""|*[!0-9]*) fail "timeout must be a positive integer" ;;
   0) fail "timeout must be positive" ;;
 esac
+for dex in "${REQUIRED_DEXES[@]}"; do
+  case "$dex" in
+    ""|*[!A-Z0-9_:-]*) fail "required DEX names must contain only uppercase letters, digits, underscores, colons, or hyphens" ;;
+  esac
+done
 
 if [ "$REQUIRE_MAINNET_SAMPLES" = "auto" ]; then
   if [ "$NETWORK" = "mainnet" ]; then
@@ -91,9 +101,15 @@ curl -fsS --max-time "$TIMEOUT" "$dex_pairs_url" -o "$TMP/dex-pairs.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_coverage_url" -o "$TMP/dex-coverage.json"
 printf '[]\n' >"$TMP/dex-trades.json"
 
+required_dexes_csv=""
+if [ "${#REQUIRED_DEXES[@]}" -gt 0 ]; then
+  required_dexes_csv="$(IFS=,; printf '%s' "${REQUIRED_DEXES[*]}")"
+fi
+
 export API_BASE TMP TIMEOUT
-node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" <<'NODE'
+node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" "$required_dexes_csv" <<'NODE'
 const fs = require("node:fs");
+const childProcess = require("node:child_process");
 
 const [
   cntPath,
@@ -104,13 +120,15 @@ const [
   network,
   requireMainnetSamplesRaw,
   requireDexOrderDetailRaw,
+  requiredDexesRaw,
 ] = process.argv.slice(2);
 const requireMainnetSamples = requireMainnetSamplesRaw === "1";
 const requireDexOrderDetail = requireDexOrderDetailRaw === "1";
+const requiredEvidenceDexes = requiredDexesRaw ? requiredDexesRaw.split(",").filter(Boolean) : [];
 const hoskyFingerprint = "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9";
 const pawAsset = "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157";
 const chicoinAsset = "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e";
-const requiredDexes = ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"];
+const requiredProductionDexes = ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"];
 const forbiddenPairLabelPrefixes = ["000de140", "0014df10"];
 const reportedRawPairLabelParts = ["7ccb5f1c63", "be18c25cdb"];
 
@@ -143,6 +161,27 @@ function readObject(path, label) {
     fail(`${label} route returned ${Array.isArray(parsed) ? "array" : typeof parsed}, expected object`);
   }
   return parsed;
+}
+
+function routeUrl(pathname, params) {
+  const query = Object.entries(params)
+    .filter(([, value]) => value !== undefined && value !== "")
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+    .join("&");
+  return `${process.env.API_BASE}${pathname}?${query}`;
+}
+
+function fetchRows(url, label, fileTag) {
+  const safeTag = fileTag.replace(/[^A-Za-z0-9_.-]/g, "_");
+  const out = `${process.env.TMP}/${safeTag}.json`;
+  const result = childProcess.spawnSync("curl", ["-fsS", "--max-time", process.env.TIMEOUT, url, "-o", out], {
+    stdio: "pipe",
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    fail(`${label} route failed: ${result.stderr || `curl exited ${result.status}`}`);
+  }
+  return readRows(out, label);
 }
 
 function hasRegistryMetadata(row) {
@@ -179,7 +218,7 @@ function assertCoverage(coverage) {
     fail(`DEX coverage route is missing implemented_dexes array: ${JSON.stringify(coverage)}`);
   }
   const implemented = new Set(coverage.implemented_dexes.map((dex) => String(dex)));
-  const missing = requiredDexes.filter((dex) => !implemented.has(dex));
+  const missing = [...requiredProductionDexes, ...requiredEvidenceDexes].filter((dex) => !implemented.has(dex));
   if (missing.length > 0) {
     fail(`DEX coverage route is missing required production protocol(s): ${missing.join(", ")}`);
   }
@@ -266,6 +305,53 @@ function dexOrderDetailEvidence(rows) {
   return { rows: detailRows.length, error: "" };
 }
 
+function filteredDexEvidence(dex) {
+  const poolRows = fetchRows(
+    routeUrl("/v1/dex/pools", { network, dex, limit: 200 }),
+    `DEX pools for ${dex}`,
+    `dex-pools-${dex}`,
+  );
+  const pairRows = fetchRows(
+    routeUrl("/v1/dex/pairs", { network, dex, limit: 200 }),
+    `DEX pairs for ${dex}`,
+    `dex-pairs-${dex}`,
+  );
+  if (poolRows.length + pairRows.length === 0) {
+    fail(`required DEX ${dex} filtered pools/pairs routes are empty`);
+  }
+  if (![...poolRows, ...pairRows].some((row) => String(row?.dex ?? "") === dex)) {
+    fail(`required DEX ${dex} filtered pools/pairs routes returned no matching dex rows`);
+  }
+  assertNoLeakedPrimaryPairLabels(poolRows, `DEX pools for ${dex}`);
+  assertNoLeakedPrimaryPairLabels(pairRows, `DEX pairs for ${dex}`);
+  return { dex, poolRows, pairRows };
+}
+
+function requireOrderDetailForRows(dex, pairRows, poolRows) {
+  const candidatePairs = orderDetailCandidatePairs(pairRows, poolRows);
+  if (candidatePairs.length === 0) {
+    fail(`DEX ${dex} filtered pairs/pools routes expose no valid pair keys for order-detail evidence`);
+  }
+  let lastError = "not checked";
+  for (const pair of candidatePairs) {
+    const rows = fetchRows(
+      routeUrl("/v1/dex/trades", { network, pair, dex, limit: 100 }),
+      `DEX trades for ${dex} pair ${pair}`,
+      `dex-trades-${dex}-${candidatePairs.indexOf(pair)}`,
+    );
+    try {
+      const evidence = dexOrderDetailEvidence(rows);
+      if (evidence.rows > 0) {
+        return evidence.rows;
+      }
+      lastError = evidence.error;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  fail(`no ${dex} pair produced populated DEX order-detail evidence; last error: ${lastError}`);
+}
+
 function findPawChicoin(rows) {
   return rows.find((row) => row.asset_a === pawAsset && row.asset_b === chicoinAsset);
 }
@@ -286,6 +372,8 @@ assertCoverage(dexCoverage);
 assertNoLeakedPrimaryPairLabels(dexPoolRows, "DEX pools");
 assertNoLeakedPrimaryPairLabels(dexPairRows, "DEX pairs");
 
+const requiredDexEvidence = requiredEvidenceDexes.map(filteredDexEvidence);
+
 if (requireMainnetSamples) {
   const hosky = cntRows.find((row) => row.fingerprint === hoskyFingerprint);
   if (!hosky) {
@@ -303,7 +391,12 @@ if (requireMainnetSamples) {
 
 let orderDetailRows = 0;
 if (requireDexOrderDetail) {
-  const candidatePairs = orderDetailCandidatePairs(dexPairRows, dexPoolRows);
+  if (requiredDexEvidence.length > 0) {
+    for (const evidence of requiredDexEvidence) {
+      orderDetailRows += requireOrderDetailForRows(evidence.dex, evidence.pairRows, evidence.poolRows);
+    }
+  } else {
+    const candidatePairs = orderDetailCandidatePairs(dexPairRows, dexPoolRows);
   if (candidatePairs.length === 0) {
     fail("DEX pairs/pools routes expose no valid pair keys for order-detail evidence");
   }
@@ -337,10 +430,14 @@ if (requireDexOrderDetail) {
   if (orderDetailRows === 0) {
     fail(`no pair produced populated DEX order-detail evidence; last error: ${lastError}`);
   }
+  }
 }
 
 console.log(`✓ public CNT evidence: network=${network} rows=${cntRows.length} cip26_rows=${cip26Rows.length}`);
 console.log(`✓ public DEX coverage: implemented_dexes=${dexCoverage.implemented_dexes.join(",")}`);
+for (const evidence of requiredDexEvidence) {
+  console.log(`✓ public required DEX evidence: dex=${evidence.dex} pools=${evidence.poolRows.length} pairs=${evidence.pairRows.length}`);
+}
 if (requireDexOrderDetail) {
   console.log(`✓ public DEX order-detail evidence: rows=${orderDetailRows}`);
 }

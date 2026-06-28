@@ -14,6 +14,7 @@ import fs from "node:fs";
 import http from "node:http";
 
 const modeFile = process.env.FAKE_API_MODE_FILE;
+const requestLog = process.env.FAKE_API_REQUEST_LOG;
 const hosky = {
   network: "mainnet",
   policy_id: "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
@@ -43,6 +44,10 @@ const dexCoverage = {
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
   current_production_rows: "Production DEX rows currently come from Minswap V1/V2 and SundaeSwap V3 decoders.",
   next_decoders: ["WINGRIDERS"],
+};
+const dexCoverageWithWing = {
+  ...dexCoverage,
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const leakedCip67Pair = {
   network: "mainnet",
@@ -86,9 +91,31 @@ const exactSundaeTrade = {
   order_payout: "299818735",
   order_fee_side: "symmetric",
 };
+const sundaePool = {
+  network: "mainnet",
+  dex: "SUNDAESWAP_V3",
+  pool_id: "sun",
+  asset_a: "aa.4e49474854",
+  asset_b: "bb.5553444d",
+  asset_a_label: "NIGHT",
+  asset_b_label: "USDM",
+  pair_label: "NIGHT/USDM",
+};
+const wingPool = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  pool_id: "wing",
+  asset_a: "lovelace",
+  asset_b: "af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  asset_a_label: "ADA",
+  asset_b_label: "WRT",
+  pair_label: "ADA/WRT",
+};
 
-function responseRows(pathname) {
+function responseRows(url) {
+  const pathname = url.pathname;
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
+  const dex = url.searchParams.get("dex") ?? "";
   if (pathname === "/v1/cnt/tokens") {
     if (mode === "no-metadata") {
       return [{ ...hosky, ticker: "", name: "", label: "HOSKY" }];
@@ -99,6 +126,12 @@ function responseRows(pathname) {
     return [hosky];
   }
   if (pathname === "/v1/dex/pools") {
+    if (dex === "SUNDAESWAP_V3") {
+      return [sundaePool];
+    }
+    if (dex === "WINGRIDERS_V2" && mode === "wing") {
+      return [wingPool];
+    }
     if (mode === "missing-paw-pools") {
       return [];
     }
@@ -111,6 +144,12 @@ function responseRows(pathname) {
     return [pawChicoin];
   }
   if (pathname === "/v1/dex/pairs") {
+    if (dex === "SUNDAESWAP_V3") {
+      return [sundaePool];
+    }
+    if (dex === "WINGRIDERS_V2" && mode === "wing") {
+      return [wingPool];
+    }
     if (mode === "raw-dex-pairs") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
     }
@@ -120,6 +159,9 @@ function responseRows(pathname) {
     return [topAggregatePair];
   }
   if (pathname === "/v1/dex/coverage") {
+    if (mode === "wing" || mode === "coverage-wing") {
+      return dexCoverageWithWing;
+    }
     if (mode === "missing-minswap-v2") {
       return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "SUNDAESWAP_V3"] };
     }
@@ -148,7 +190,8 @@ function responseRows(pathname) {
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const body = responseRows(url.pathname);
+  if (requestLog) fs.appendFileSync(requestLog, `${req.url}\n`);
+  const body = responseRows(url);
   const notFound = !Array.isArray(body) && body && typeof body === "object" && "error" in body;
   res.writeHead(notFound ? 404 : 200, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
@@ -159,7 +202,7 @@ server.listen(0, "127.0.0.1", () => {
 });
 EOF
 
-FAKE_API_MODE_FILE="$mode_file" node "$server_js" >"$TMP/port" &
+FAKE_API_MODE_FILE="$mode_file" FAKE_API_REQUEST_LOG="$TMP/requests.log" node "$server_js" >"$TMP/port" &
 SERVER_PID=$!
 for _ in $(seq 1 100); do
   [ -s "$TMP/port" ] && break
@@ -186,6 +229,60 @@ grep -F 'public mainnet DEX pairs evidence: checked 1 aggregate row(s) for raw-l
   --require-dex-order-detail >"$TMP/order-detail.out"
 
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/order-detail.out" >/dev/null
+
+: >"$TMP/requests.log"
+"$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex=SUNDAESWAP_V3 \
+  --require-dex-order-detail >"$TMP/sundae-required.out"
+
+grep -F 'public required DEX evidence: dex=SUNDAESWAP_V3 pools=1 pairs=1' "$TMP/sundae-required.out" >/dev/null
+grep -F 'public DEX order-detail evidence: rows=1' "$TMP/sundae-required.out" >/dev/null
+grep -F '/v1/dex/pools?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/pairs?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/trades?network=mainnet&pair=aa.4e49474854%7Cbb.5553444d&dex=SUNDAESWAP_V3&limit=100' "$TMP/requests.log" >/dev/null
+
+printf 'wing\n' >"$mode_file"
+"$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex=WINGRIDERS_V2 >"$TMP/wing-required.out"
+
+grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/wing-required.out" >/dev/null
+
+printf 'good\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex=WINGRIDERS_V2 >"$TMP/missing-wing-coverage.out" 2>"$TMP/missing-wing-coverage.err"; then
+  echo "expected public evidence to fail without required WINGRIDERS_V2 coverage" >&2
+  exit 1
+fi
+grep -F 'missing required production protocol(s): WINGRIDERS_V2' "$TMP/missing-wing-coverage.err" >/dev/null
+
+printf 'coverage-wing\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex=WINGRIDERS_V2 >"$TMP/missing-wing-rows.out" 2>"$TMP/missing-wing-rows.err"; then
+  echo "expected public evidence to fail without filtered WINGRIDERS_V2 route rows" >&2
+  exit 1
+fi
+grep -F 'required DEX WINGRIDERS_V2 filtered pools/pairs routes returned no matching dex rows' "$TMP/missing-wing-rows.err" >/dev/null
+
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-dex='wingriders;drop' >"$TMP/bad-required-dex.out" 2>"$TMP/bad-required-dex.err"; then
+  echo "expected public evidence to fail with invalid required DEX name" >&2
+  exit 1
+fi
+grep -F 'required DEX names must contain only uppercase letters' "$TMP/bad-required-dex.err" >/dev/null
 
 printf 'no-metadata\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

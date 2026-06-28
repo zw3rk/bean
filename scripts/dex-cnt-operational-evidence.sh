@@ -362,6 +362,9 @@ PUBLIC_EVIDENCE_ARGS=(
 if [ "$REQUIRE_DEX_ORDER_DETAIL" = "1" ]; then
   PUBLIC_EVIDENCE_ARGS+=("--require-dex-order-detail")
 fi
+for dex in "${REQUIRED_DEXES[@]}"; do
+  PUBLIC_EVIDENCE_ARGS+=("--require-dex=$dex")
+done
 "$ROOT/scripts/cip26-public-evidence.sh" "${PUBLIC_EVIDENCE_ARGS[@]}" >"$OUT_DIR/public-route-evidence.txt"
 DEX_LABEL_AUDIT_ARGS=(
   "--network=$NETWORK"
