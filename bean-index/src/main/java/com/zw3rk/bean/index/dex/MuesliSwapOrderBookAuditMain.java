@@ -34,7 +34,8 @@ public final class MuesliSwapOrderBookAuditMain {
     Path out = optionalPath(opts.get("--out"));
     if (indexDir == null) {
       throw new IllegalArgumentException(
-          "usage: --off-heap-index=<dir> [--out=<file>] [--require-spent-order]");
+          "usage: --off-heap-index=<dir> [--out=<file>] [--require-spent-order]"
+              + " [--require-full-match-redeemer] [--require-cancel-redeemer]");
     }
     try (OffHeapIndex index = OffHeapIndex.openExisting(indexDir)) {
       MuesliSwapOrderBookAudit.Summary summary = MuesliSwapOrderBookAudit.scan(index);
@@ -51,6 +52,14 @@ public final class MuesliSwapOrderBookAuditMain {
           && !MuesliSwapOrderBookAudit.hasSpentOrder(summary)) {
         throw new IllegalStateException("no MuesliSwap order-book spent-order candidate found");
       }
+      if (opts.containsKey("--require-full-match-redeemer")
+          && !MuesliSwapOrderBookAudit.hasFullMatchRedeemer(summary)) {
+        throw new IllegalStateException("no MuesliSwap order-book FullMatch redeemer found");
+      }
+      if (opts.containsKey("--require-cancel-redeemer")
+          && !MuesliSwapOrderBookAudit.hasCancelRedeemer(summary)) {
+        throw new IllegalStateException("no MuesliSwap order-book cancel redeemer found");
+      }
     }
   }
 
@@ -60,7 +69,9 @@ public final class MuesliSwapOrderBookAuditMain {
       if ((arg.startsWith("--off-heap-index=") || arg.startsWith("--out=")) && arg.contains("=")) {
         int eq = arg.indexOf('=');
         out.put(arg.substring(0, eq), arg.substring(eq + 1));
-      } else if ("--require-spent-order".equals(arg)) {
+      } else if ("--require-spent-order".equals(arg)
+          || "--require-full-match-redeemer".equals(arg)
+          || "--require-cancel-redeemer".equals(arg)) {
         out.put(arg, "");
       } else {
         throw new IllegalArgumentException("unknown argument: " + arg);

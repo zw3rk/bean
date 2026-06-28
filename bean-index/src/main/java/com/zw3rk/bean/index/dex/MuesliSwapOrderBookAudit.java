@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.util.HexFormat;
@@ -70,6 +71,10 @@ public final class MuesliSwapOrderBookAudit {
     private long nativeAssetOrders;
     private long spentWithRedeemer;
     private long spentWithoutRedeemer;
+    private long cancelRedeemers;
+    private long fullMatchRedeemers;
+    private long unknownRedeemers;
+    private long malformedRedeemers;
 
     private void accept(Match match) {
       credentialMatches++;
@@ -86,8 +91,15 @@ public final class MuesliSwapOrderBookAudit {
                   unspentOrders++;
                 } else {
                   spentOrders++;
-                  if (match.spentAt().hasRedeemer()) {
+                  byte[] redeemer = match.spentAt().redeemer();
+                  if (redeemer != null) {
                     spentWithRedeemer++;
+                    switch (redeemerAction(redeemer)) {
+                      case CANCEL -> cancelRedeemers++;
+                      case FULL_MATCH -> fullMatchRedeemers++;
+                      case UNKNOWN -> unknownRedeemers++;
+                      case MALFORMED -> malformedRedeemers++;
+                    }
                   } else {
                     spentWithoutRedeemer++;
                   }
@@ -118,7 +130,36 @@ public final class MuesliSwapOrderBookAudit {
           datumInline,
           nativeAssetOrders,
           spentWithRedeemer,
-          spentWithoutRedeemer);
+          spentWithoutRedeemer,
+          cancelRedeemers,
+          fullMatchRedeemers,
+          unknownRedeemers,
+          malformedRedeemers);
+    }
+  }
+
+  private enum RedeemerAction {
+    CANCEL,
+    FULL_MATCH,
+    UNKNOWN,
+    MALFORMED
+  }
+
+  private static RedeemerAction redeemerAction(byte[] raw) {
+    try {
+      PlutusData data = PlutusData.decode(raw);
+      if (!(data instanceof PlutusData.Constr c) || !c.fields().isEmpty()) {
+        return RedeemerAction.MALFORMED;
+      }
+      if (c.alternative() == 0) {
+        return RedeemerAction.CANCEL;
+      }
+      if (c.alternative() == 1) {
+        return RedeemerAction.FULL_MATCH;
+      }
+      return RedeemerAction.UNKNOWN;
+    } catch (RuntimeException e) {
+      return RedeemerAction.MALFORMED;
     }
   }
 
@@ -135,7 +176,11 @@ public final class MuesliSwapOrderBookAudit {
       long datumInline,
       long nativeAssetOrders,
       long spentWithRedeemer,
-      long spentWithoutRedeemer) {
+      long spentWithoutRedeemer,
+      long cancelRedeemers,
+      long fullMatchRedeemers,
+      long unknownRedeemers,
+      long malformedRedeemers) {
 
     public String toJson() {
       return Json.obj()
@@ -157,6 +202,14 @@ public final class MuesliSwapOrderBookAudit {
                   .num("spent_without_redeemer", spentWithoutRedeemer)
                   .build())
           .raw(
+              "redeemers",
+              Json.obj()
+                  .num("cancel", cancelRedeemers)
+                  .num("full_match", fullMatchRedeemers)
+                  .num("unknown", unknownRedeemers)
+                  .num("malformed", malformedRedeemers)
+                  .build())
+          .raw(
               "datum",
               Json.obj().num("none", datumNone).num("hash", datumHash).num("inline", datumInline).build())
           .num("native_asset_orders", nativeAssetOrders)
@@ -166,5 +219,13 @@ public final class MuesliSwapOrderBookAudit {
 
   public static boolean hasSpentOrder(Summary summary) {
     return summary.spentOrders() > 0;
+  }
+
+  public static boolean hasFullMatchRedeemer(Summary summary) {
+    return summary.fullMatchRedeemers() > 0;
+  }
+
+  public static boolean hasCancelRedeemer(Summary summary) {
+    return summary.cancelRedeemers() > 0;
   }
 }

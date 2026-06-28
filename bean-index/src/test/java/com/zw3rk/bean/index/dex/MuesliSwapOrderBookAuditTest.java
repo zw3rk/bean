@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
@@ -27,6 +28,8 @@ import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.WitnessSet.Redeemer;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -44,7 +47,9 @@ final class MuesliSwapOrderBookAuditTest {
 
   @Test
   void countsOrdersByVersionDatumSpendStatusAndValueShape() {
-    Match v1 = orderMatch(0, "v1", Match.DatumRef.NONE, MultiAsset.EMPTY);
+    Match v1 =
+        orderMatch(0, "v1", Match.DatumRef.NONE, MultiAsset.EMPTY)
+            .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, redeemer(0)));
     Match v11Hash =
         orderMatch(
             1,
@@ -57,39 +62,73 @@ final class MuesliSwapOrderBookAuditTest {
                 "v1.1",
                 Match.DatumRef.ofInline(Fixtures.hash32(2), new byte[] {0x01, 0x02}),
                 Fixtures.oneAsset(Fixtures.asset(0xA2, "MILK"), 11))
+            .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, redeemer(1)));
+    Match unknownRedeemer =
+        orderMatch(
+                3,
+                "v1.1",
+                Match.DatumRef.ofInline(Fixtures.hash32(3), new byte[] {0x03, 0x04}),
+                MultiAsset.EMPTY)
+            .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, redeemer(4)));
+    Match malformedRedeemer =
+        orderMatch(
+                4,
+                "v1.1",
+                Match.DatumRef.ofInline(Fixtures.hash32(4), new byte[] {0x05, 0x06}),
+                MultiAsset.EMPTY)
             .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, new byte[] {0x01}));
+    Match noRedeemer =
+        orderMatch(
+                5,
+                "v1.1",
+                Match.DatumRef.ofInline(Fixtures.hash32(5), new byte[] {0x07, 0x08}),
+                MultiAsset.EMPTY)
+            .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, null));
     Match wrongAddress =
         Match.created(
-            new OutputRef(txId(3), 0),
+            new OutputRef(txId(6), 0),
             0,
             orderAddressForCredential(Fixtures.hash28(0x33)),
             4_000_000L,
             MultiAsset.EMPTY,
-            Match.DatumRef.ofHash(Fixtures.hash32(3)),
+            Match.DatumRef.ofHash(Fixtures.hash32(6)),
             null,
-            Fixtures.point(3, 3));
+            Fixtures.point(6, 6));
 
     MuesliSwapOrderBookAudit.Summary summary =
-        MuesliSwapOrderBookAudit.scan(List.of(v1, v11Hash, v11InlineSpent, wrongAddress));
+        MuesliSwapOrderBookAudit.scan(
+            List.of(
+                v1, v11Hash, v11InlineSpent, unknownRedeemer, malformedRedeemer, noRedeemer,
+                wrongAddress));
 
-    assertEquals(4, summary.credentialMatches());
+    assertEquals(7, summary.credentialMatches());
     assertEquals(1, summary.wrongAddress());
-    assertEquals(3, summary.orderCandidates());
+    assertEquals(6, summary.orderCandidates());
     assertEquals(1, summary.v1Orders());
-    assertEquals(2, summary.v11Orders());
-    assertEquals(2, summary.unspentOrders());
-    assertEquals(1, summary.spentOrders());
+    assertEquals(5, summary.v11Orders());
+    assertEquals(1, summary.unspentOrders());
+    assertEquals(5, summary.spentOrders());
     assertEquals(1, summary.datumNone());
     assertEquals(1, summary.datumHash());
-    assertEquals(1, summary.datumInline());
+    assertEquals(4, summary.datumInline());
     assertEquals(2, summary.nativeAssetOrders());
-    assertEquals(1, summary.spentWithRedeemer());
-    assertEquals(0, summary.spentWithoutRedeemer());
+    assertEquals(4, summary.spentWithRedeemer());
+    assertEquals(1, summary.spentWithoutRedeemer());
+    assertEquals(1, summary.cancelRedeemers());
+    assertEquals(1, summary.fullMatchRedeemers());
+    assertEquals(1, summary.unknownRedeemers());
+    assertEquals(1, summary.malformedRedeemers());
+    assertTrue(MuesliSwapOrderBookAudit.hasCancelRedeemer(summary));
+    assertTrue(MuesliSwapOrderBookAudit.hasFullMatchRedeemer(summary));
 
     String json = summary.toJson();
     assertTrue(json.contains("\"dex\":\"MUESLISWAP_ORDERBOOK\""), json);
-    assertTrue(json.contains("\"v1_1\":2"), json);
-    assertTrue(json.contains("\"spent_with_redeemer\":1"), json);
+    assertTrue(json.contains("\"v1_1\":5"), json);
+    assertTrue(json.contains("\"spent_with_redeemer\":4"), json);
+    assertTrue(json.contains("\"cancel\":1"), json);
+    assertTrue(json.contains("\"full_match\":1"), json);
+    assertTrue(json.contains("\"unknown\":1"), json);
+    assertTrue(json.contains("\"malformed\":1"), json);
   }
 
   @Test
@@ -112,10 +151,47 @@ final class MuesliSwapOrderBookAuditTest {
     assertTrue(artifact.contains("\"v1_1\":2"), artifact);
     assertTrue(artifact.contains("\"unspent\":2"), artifact);
     assertTrue(artifact.contains("\"spent\":1"), artifact);
-    assertTrue(artifact.contains("\"spent_without_redeemer\":1"), artifact);
+    assertTrue(artifact.contains("\"spent_with_redeemer\":1"), artifact);
+    assertTrue(artifact.contains("\"spent_without_redeemer\":0"), artifact);
+    assertTrue(artifact.contains("\"full_match\":1"), artifact);
     assertTrue(artifact.contains("\"hash\":1"), artifact);
     assertTrue(artifact.contains("\"inline\":1"), artifact);
     assertTrue(artifact.contains("\"native_asset_orders\":2"), artifact);
+  }
+
+  @Test
+  void cliRequireRedeemerActionsFailAfterWritingEvidenceWhenAbsent(@TempDir Path dir)
+      throws Exception {
+    Path indexDir = dir.resolve("index");
+    writeAuditFixtureIndex(indexDir, true);
+    Path out = dir.resolve("reports").resolve("muesli-orderbook-redeemers.json");
+
+    String stdout =
+        captureOut(
+            () ->
+                MuesliSwapOrderBookAuditMain.main(
+                    new String[] {
+                      "--off-heap-index=" + indexDir, "--out=" + out, "--require-full-match-redeemer"
+                    }));
+
+    assertTrue(stdout.contains("\"full_match\":1"), stdout);
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                captureOut(
+                    () ->
+                        MuesliSwapOrderBookAuditMain.main(
+                            new String[] {
+                              "--off-heap-index=" + indexDir,
+                              "--out=" + out,
+                              "--require-cancel-redeemer"
+                            })));
+
+    assertTrue(ex.getMessage().contains("no MuesliSwap order-book cancel redeemer"), ex.getMessage());
+    String artifact = Files.readString(out, StandardCharsets.UTF_8);
+    assertTrue(artifact.contains("\"full_match\":1"), artifact);
+    assertTrue(artifact.contains("\"cancel\":0"), artifact);
   }
 
   @Test
@@ -178,10 +254,35 @@ final class MuesliSwapOrderBookAuditTest {
                 List.of(new Transaction.Input(tx1.txId(), 1)),
                 List.of(),
                 0L);
-        index.apply(new IngestBlock(Fixtures.point(101, 0x20), 2, List.of(Fixtures.btx(tx2))));
+        index.apply(
+            new IngestBlock(
+                Fixtures.point(101, 0x20),
+                2,
+                List.of(Fixtures.btx(tx2, withSpendRedeemer(0, redeemer(1)), null, true))));
       }
       index.compact();
     }
+  }
+
+  private static WitnessSet withSpendRedeemer(int index, byte[] redeemer) {
+    return new WitnessSet(
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(new Redeemer(Redeemer.Tag.SPEND, index, new byte[0], redeemer, 0L, 0L)));
+  }
+
+  private static byte[] redeemer(long alternative) {
+    CborWriter w = new CborWriter();
+    if (alternative >= 0 && alternative <= 6) {
+      w.writeTag(121 + alternative).writeArrayHeader(0);
+    } else {
+      w.writeTag(102).writeArrayHeader(2).writeUInt(alternative).writeArrayHeader(0);
+    }
+    return w.toByteArray();
   }
 
   private static Transaction.Output orderOutput(

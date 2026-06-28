@@ -481,6 +481,10 @@ applicable.
   presence, writes JSON evidence, and can fail closed when no spent order candidate is present. This
   is fixture-discovery tooling only; public order-book coverage remains gated on real fill/cancel
   fixtures and production evidence.
+- [x] Harden the local MuesliSwap order-book audit for real fill/cancel discovery:
+  `muesliOrderBookAudit` now classifies spent-order redeemers into `cancel`, `full_match`, `unknown`,
+  and `malformed`, and can fail closed unless a `FullMatch` or cancel redeemer is found. This improves
+  the real-vector search without registering MuesliSwap order-book public coverage.
 - [x] GeniusYield V1/V1.1 config datum fixture seed is complete without public coverage:
   `GeniusYieldFixtureSeedTest` persists the live config datum bytes recorded by the source-pinned
   audit, verifies datum hashes, ref NFTs, exact signer/fee fields, block metadata, and top-level
@@ -1268,6 +1272,10 @@ applicable.
   full-index discovery; matched two-order transactions, cancellations, pending-order candidates, datum
   bytes for hash-only orders, redeemers, payouts, malformed/wrong-address negatives, and an external
   oracle/app/API comparison row remain missing.
+- [x] Extend the repeatable MuesliSwap order-book audit to classify redeemer actions before the next
+  full-index run: spent order candidates now report `cancel`, `full_match`, `unknown`, and malformed
+  redeemer counts, with optional `--require-full-match-redeemer` and `--require-cancel-redeemer`
+  guards for targeted fixture discovery evidence.
 - [ ] Register/backfill MuesliSwap public coverage only after the AMM and/or order-book path has real
   golden vectors, implementation tests, export/backfill artifacts, staged ClickHouse load, updated
   Worker/static coverage copy, `/v1/dex/coverage`, and public route/UI evidence.
@@ -1389,6 +1397,11 @@ applicable.
   presence, writes JSON evidence through `muesliOrderBookAudit`, and keeps public coverage gated until
   real fill/cancel fixtures are found. Verification: focused `MuesliSwapOrderBookAuditTest`,
   `make docs-check`, `make verify-rules`, and full `:bean-index:test`.
+- [x] 2026-06-28 MuesliSwap order-book redeemer audit hardening:
+  `MuesliSwapOrderBookAudit` now classifies spent-order redeemers into cancel, FullMatch, unknown, and
+  malformed buckets, and `MuesliSwapOrderBookAuditMain` adds targeted
+  `--require-full-match-redeemer`/`--require-cancel-redeemer` gates for future full-index fixture
+  discovery runs. Verification: focused `MuesliSwapOrderBookAuditTest`.
 - [x] 2026-06-28 GeniusYield config decoder slice:
   `GeniusYieldConfigDecoder` parses the pinned V1/V1.1 config datum fields, validates exact config
   ref-NFT presence when requested, rejects malformed signer/NFT/fee/ratio/deposit shapes, and keeps
