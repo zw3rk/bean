@@ -432,6 +432,10 @@ applicable.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Each needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence.
+- [x] Splash/Spectrum source-mapped `cfmm:v1` pool fixture seed is complete without public coverage:
+  `SplashSpectrumFixtureSeedTest` persists Koios/Splash API evidence for sample
+  `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0`, proves datum/value/API
+  consistency, and keeps broader Splash/Spectrum decoder/backfill/public coverage open.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
@@ -1213,7 +1217,9 @@ applicable.
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
 - [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
-  and an external oracle row.
+  and an external oracle row. A source-mapped Spectrum legacy `cfmm:v1` pool seed is now pinned and
+  tested, but the other live families, swaps, non-swap spends, pending orders, and oracle comparison
+  rows remain missing.
 - [ ] Implement, test, and register Splash/Spectrum decoder(s), then backfill ClickHouse and verify
   public rows plus `/v1/dex/coverage`.
 - [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
@@ -1255,6 +1261,15 @@ applicable.
   and explicit false deployment/config/ref-NFT verification flags so this does not imply public V2
   coverage. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.GeniusYieldFixtureSeedTest --rerun-tasks`.
+- [x] 2026-06-28 Splash/Spectrum `cfmm:v1` pool fixture seed:
+  `bean-index/src/test/resources/dex/splash-spectrum/cfmm-v1/pool-e022.properties` now pins the
+  source-mapped Spectrum legacy pool sample
+  `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0` with Koios output fields,
+  inline datum bytes, Splash API pool fields, source revision/blob, and explicit false
+  decoder/public-coverage flags. `SplashSpectrumFixtureSeedTest` verifies the datum hash, payment
+  credential, constructor shape, datum asset fields, API/value consistency, and absent public
+  registry coverage. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
+  --tests com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
   includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through

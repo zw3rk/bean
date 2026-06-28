@@ -160,6 +160,11 @@ Observed 2026-06-28 facts:
   `cfmm:v1=18`, `cfmm:v2=76`, `cfmm:v4=56`, `cfmm:v5=782`, `cfmm:v6=224`,
   `stable:v1=1`, `weighted:v1=35`, and `weighted:v2=25`.
 - Koios resolved all 1,217 Splash API output refs. All had inline datum bytes and datum hashes.
+- The source-mapped Spectrum legacy `cfmm:v1` sample
+  `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0` is now persisted under
+  `bean-index/src/test/resources/dex/splash-spectrum/cfmm-v1/` and tested by
+  `SplashSpectrumFixtureSeedTest`. The seed pins Koios output fields, inline datum bytes, Splash API
+  pool fields, source revision/blob, and explicit false decoder/public-coverage flags.
 - One `cfmm:v5` API row resolved as already spent despite `duplicated=false`; exclude or explain this
   stale-row anomaly before using the API as a fixture oracle.
 - `spectrum.fi/settings.json` exposed 20 operation scripts. Most configured reference-script refs
