@@ -205,8 +205,12 @@ function fetchRows(url, label, fileTag) {
   return readRows(out, label);
 }
 
+function text(value) {
+  return String(value ?? "").trim();
+}
+
 function hasRegistryMetadata(row) {
-  return Boolean(row && (row.ticker || row.name || Number(row.decimals ?? 0) !== 0));
+  return Boolean(row && (text(row.ticker) || text(row.name) || Number(row.decimals ?? 0) !== 0));
 }
 
 function pairLabel(row) {

@@ -166,6 +166,9 @@ function responseRows(url) {
     if (mode === "no-metadata") {
       return [{ ...hosky, ticker: "", name: "", label: "HOSKY" }];
     }
+    if (mode === "whitespace-metadata") {
+      return [{ ...registryToken, ticker: "   ", name: "   ", decimals: 0, label: "RAW" }];
+    }
     if (mode === "raw-hosky") {
       return [{ ...hosky, ticker: "", name: "", label: hosky.fingerprint }];
     }
@@ -484,6 +487,16 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   echo "expected public evidence to fail without registry metadata" >&2
   exit 1
 fi
+
+printf 'whitespace-metadata\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/whitespace-metadata.out" 2>"$TMP/whitespace-metadata.err"; then
+  echo "expected public evidence to fail with whitespace-only registry metadata" >&2
+  exit 1
+fi
+grep -F 'public CNT route has no registry-enriched rows for preview' "$TMP/whitespace-metadata.err" >/dev/null
 
 printf 'raw-hosky\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

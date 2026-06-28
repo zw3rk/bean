@@ -39,6 +39,9 @@ case "$mode" in
   no_metadata)
     printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"","decimals":0,"name":""}\n' >"$out/cnt_asset.jsonl"
     ;;
+  whitespace_metadata)
+    printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"   ","decimals":0,"name":"   "}\n' >"$out/cnt_asset.jsonl"
+    ;;
   dex_file)
     printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"ABCD","decimals":0,"name":"ABCD Token"}\n' >"$out/cnt_asset.jsonl"
     printf 'bad\n' >"$out/dex_swap.jsonl"
@@ -79,7 +82,7 @@ elif [[ "$query" == *"INNER JOIN"* && "$query" == *"holder_count"* ]]; then
   printf '0\n'
 elif [[ "$query" == *"SELECT count() FROM sentry.cnt_asset WHERE network"* ]]; then
   printf '1\n'
-elif [[ "$query" == *"ticker != '' OR name != '' OR decimals != 0"* && "$query" == *"SELECT count()"* ]]; then
+elif [[ "$query" == *"trim(ticker) != '' OR trim(name) != '' OR decimals != 0"* && "$query" == *"SELECT count()"* ]]; then
   printf '1\n'
 elif [[ "$query" == *"HAVING count() > 1"* ]]; then
   printf '0\n'
@@ -313,6 +316,20 @@ if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=no_metadata \
   echo "expected no-metadata export to fail" >&2
   exit 1
 fi
+
+if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=whitespace_metadata \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$TMP/mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-whitespace-metadata" \
+    --run-id=test_whitespace_metadata \
+    --export-only >"$TMP/whitespace-metadata.out" 2>"$TMP/whitespace-metadata.err"; then
+  echo "expected whitespace-only metadata export to fail" >&2
+  exit 1
+fi
+grep -F 'CNT export has no CIP-26 metadata rows' "$TMP/whitespace-metadata.err" >/dev/null
 
 if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=dex_file \
   "$ROOT/scripts/cip26-cnt-reload.sh" \

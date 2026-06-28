@@ -1137,6 +1137,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   duplicate token identity or when a sampled `/v1/cnt/token` detail route returns multiple rows for a
   leaderboard asset. Regression coverage rejects duplicate leaderboard and duplicate detail fixtures,
   while the current public mainnet audit remains green.
+- [x] Harden CNT/CIP-26 registry-health checks against whitespace-only metadata without claiming a new
+  production reload: `scripts/cip26-cnt-reload.sh` now parses `cnt_asset.jsonl` as JSON and trims
+  `ticker`/`name` before counting registry rows, the staged ClickHouse guard uses trimmed
+  `ticker`/`name`, and `scripts/cip26-public-evidence.sh` applies the same trim-aware metadata
+  predicate. Regression coverage rejects whitespace-only export rows and whitespace-only public route
+  rows while preserving the existing positive reload/evidence paths.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.

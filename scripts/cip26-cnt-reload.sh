@@ -229,12 +229,30 @@ for dex_file in \
   [ ! -e "$OUT_DIR/$dex_file" ] || fail "--cnt-only export unexpectedly wrote $OUT_DIR/$dex_file"
 done
 
+command -v node >/dev/null || fail "node is required for CNT export JSON validation"
 read -r file_rows metadata_rows < <(
-  awk '
-    /"ticker":"[^"]+"/ || /"name":"[^"]+"/ || /"decimals":[1-9][0-9]*/ { metadata++ }
-    { rows++ }
-    END { printf "%d %d\n", rows, metadata }
-  ' "$cnt_file"
+  node - "$cnt_file" <<'NODE'
+const fs = require("node:fs");
+const file = process.argv[2];
+let rows = 0;
+let metadata = 0;
+for (const [index, line] of fs.readFileSync(file, "utf8").split(/\r?\n/).entries()) {
+  if (line.trim().length === 0) continue;
+  let row;
+  try {
+    row = JSON.parse(line);
+  } catch (error) {
+    console.error(`error: invalid CNT export JSON at line ${index + 1}: ${error.message}`);
+    process.exit(1);
+  }
+  rows += 1;
+  const ticker = String(row?.ticker ?? "").trim();
+  const name = String(row?.name ?? "").trim();
+  const decimals = Number(row?.decimals ?? 0);
+  if (ticker || name || decimals !== 0) metadata += 1;
+}
+console.log(`${rows} ${metadata}`);
+NODE
 )
 
 [ "$file_rows" != "0" ] || fail "CNT export has zero rows: $cnt_file"
@@ -276,7 +294,7 @@ read -r stage_rows stage_keys stage_cip26_rows < <(
   "${CH[@]}" --query "
 SELECT count() AS rows,
        uniqExact(tuple(network, policy_id, asset_name)) AS keys,
-       countIf(ticker != '' OR name != '' OR decimals != 0) AS cip26_rows
+       countIf(trim(ticker) != '' OR trim(name) != '' OR decimals != 0) AS cip26_rows
 FROM ${STAGE} FINAL WHERE network='${NETWORK}'
 FORMAT TSV"
 )
