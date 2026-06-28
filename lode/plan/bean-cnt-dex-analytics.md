@@ -845,6 +845,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   breadth, WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield order-book proof, Splash/Spectrum,
   VyFinance, label quality, CNT/CIP-26 health, deterministic mempool capture, live pending/filled
   orders, deploy/status evidence, and linear-only integration.
+- [x] Current post-status/coverage and pending-order boundary hardening audit is mirrored here:
+  no latest user-facing missing item is chat-only. The new checked hardening slices are recorded
+  above, while the unchecked todo set below still covers public DEX breadth, WingRiders production
+  coverage, MuesliSwap AMM and MuesliSwap/GeniusYield order-book evidence, Splash/Spectrum and
+  VyFinance research/coverage, recurring DEX labels, recurring CNT/CIP-26 health, deterministic
+  mempool bodies, live pending/filled-order proof, future deploy/status evidence, and linear-only
+  branch integration.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and

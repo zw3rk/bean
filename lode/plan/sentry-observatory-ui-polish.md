@@ -131,6 +131,10 @@ schemas.
   no current missing item from chat is untracked; the open gates remain future DEX breadth,
   MuesliSwap/GeniusYield public order-book proof, recurring label and CIP-26 health, deterministic
   mempool bodies, live pending/filled order proof, deploy evidence, and linear-only integration.
+- [x] Post status/coverage and pending-order network-boundary hardening todo audit is mirrored in the
+  analytics ledger: the checked hardening slices are recorded there, and all remaining public
+  coverage, metadata, mempool, deploy/status, and linear-history gates stay unchecked in the open
+  todo set rather than living only in chat.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
