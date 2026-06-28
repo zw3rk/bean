@@ -400,9 +400,15 @@ applicable.
   `/v1/status` exposes service, app version, Worker version/source, optional git/deploy/build metadata,
   implemented DEX coverage, Worker tests, the local Wrangler smoke, and
   `scripts/dex-cnt-operational-evidence.sh` status-payload archiving.
-- [ ] Public Worker/version/status deploy evidence is still missing until the next Worker/static deploy
-  archives the live `/v1/status` response, route counts, decoded labels, `/v1/dex/coverage`, and UI
-  evidence with the DEX/CNT reload record.
+- [x] Public Worker/version/status deploy evidence for the status-route rollout is archived:
+  Worker `bean-sentry-api` version `7f09c79a-8bb1-4b69-9256-d2ce031638a4` serves `/v1/status`,
+  public `/v1/dex/coverage` remains `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`,
+  `scripts/cip26-public-evidence.sh --require-dex-order-detail` passes, and
+  [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md)
+  records the evidence.
+- [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
+  reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
+  `/v1/status`, and UI evidence before it is accepted as healthy.
 - [ ] WingRiders public DEX coverage remains missing. Local decoder/export/API readiness is present, but
   treasury/reward/non-swap negatives, pending request/order variants, external comparison rows,
   production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and
@@ -1316,6 +1322,12 @@ applicable.
 
 ## Active verification log
 
+- [x] 2026-06-28 public Worker status-route deploy:
+  Worker `bean-sentry-api` deployed as version `7f09c79a-8bb1-4b69-9256-d2ce031638a4`; public
+  `/v1/status` returns service/app/version/coverage metadata; public `/v1/dex/coverage` still reports
+  Minswap V1/V2 plus SundaeSwap V3; `scripts/cip26-public-evidence.sh --require-dex-order-detail`
+  passed; and local `make sentry-api-cf-smoke` passed. Evidence:
+  [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md).
 - [x] 2026-06-28 Splash current CFMM datum parser slice:
   `SplashCfmmDatumDecoder` parses pinned `cfmm:v5` and `cfmm:v6` datum fields into typed asset,
   fee, treasury, royalty, staking credential, and tail-byte records while rejecting legacy `cfmm:v1`,

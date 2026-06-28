@@ -444,9 +444,13 @@ schemas.
 - [x] MuesliSwap AMM batch-order local step recognizer is complete in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   this is local batch-order classification only and must not be treated as public AMM coverage.
-- [ ] Public deploy/status UI evidence remains open until every Worker/static deploy and DEX/CNT reload
-  archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT registry rows, the
-  public Worker/version/status response, and dashboard screenshots/evidence.
+- [x] Current public deploy/status route evidence is archived for the status-route Worker deploy:
+  [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md)
+  records Worker version `7f09c79a-8bb1-4b69-9256-d2ce031638a4`, live `/v1/status`,
+  `/v1/dex/coverage`, CIP-26/top-CNT/DEX label/order-detail evidence, and local stream smoke.
+- [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
+  DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
+  registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
@@ -573,3 +577,8 @@ reload was completed on 2026-06-26T15:55Z; keep future reloads on the scripted s
 - [x] Public DEX pairs evidence guard corrected after deploy: `/v1/dex/pairs` is a top-200 aggregate
   view and no longer has to contain the PAW/CHICOIN single-pool sample. The script still requires
   PAW/CHICOIN on `/v1/dex/pools` and scans the returned aggregate pairs for raw pair-label leaks.
+- [x] Public status-route deploy: Worker `bean-sentry-api` version
+  `7f09c79a-8bb1-4b69-9256-d2ce031638a4` serves `/v1/status` with service/app/version/coverage
+  metadata; public `/v1/dex/coverage`, CIP-26/top-CNT/DEX label/order-detail evidence, and local stream
+  smoke are archived in
+  [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md).
