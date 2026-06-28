@@ -460,7 +460,11 @@ applicable.
   `dex_orderbook_fill` rows with `--dex`, while unmatched filters still suppress fill rows. Public
   order-book coverage remains unchecked until real mainnet fill/cancel vectors and route/UI evidence
   exist.
-- [x] Post local Splash weighted-v2 and GeniusYield audit-tooling implementation audit: the remaining
+- [x] Current Splash current-CFMM API-readiness hardening is recorded here: `DexApiTest` now proves
+  the explicit local Splash current registry serves both pinned `cfmm:v5` and `cfmm:v6` fixtures
+  through pools, single-pool, and pairs responses with no volume rows, while the default mainnet
+  registry remains silent. Public Splash/Spectrum coverage remains unchecked.
+- [x] Post local Splash/Spectrum and GeniusYield audit-tooling implementation audit: the remaining
   unchecked gates are still external-data or production gates, not missing lode entries. They require
   mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
   recurring public label/CIP-26 checks, deterministic mempool evidence, and linear-only branch
@@ -903,6 +907,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `assetY == assetX` and proves they fail closed before emitting local pool rows. Public
   Splash/Spectrum coverage still requires broader golden vectors, registration, backfill/load, public
   route evidence, label audits, and dashboard evidence.
+- [x] Harden Splash current CFMM local public-API shape without claiming public coverage:
+  `DexApiTest` now applies both pinned `cfmm:v5` and `cfmm:v6` fixtures through the explicit local
+  registry, verifies `/dex/pools`, single-pool, and `/dex/pairs` JSON carry
+  `SPLASH_CURRENT_CFMM`, reserves, and 100000-denominator fees, verifies no local volume is emitted,
+  and proves the default mainnet registry stays silent for the same blocks.
 - [x] Harden Splash/Spectrum cross-family local registry silence without claiming public coverage:
   local current-CFMM registries now reject legacy `cfmm:v1` and weighted-v2 fixtures, while local
   weighted-v2 registries reject legacy/current CFMM fixtures. This pins the family split at the

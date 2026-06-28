@@ -642,6 +642,10 @@ schemas.
   can require protocol-specific `GENIUSYIELD` or `MUESLISWAP_ORDERBOOK` fill exports without leaking
   pool/swap rows or relying only on an unmatched-filter negative. Public UI/status acceptance remains
   gated on real mainnet fill/cancel data and browser evidence.
+- [x] Splash current CFMM local API-readiness hardening is mirrored in the analytics plan:
+  `DexApiTest` now covers pinned `cfmm:v5` and `cfmm:v6` pools through local pools/single-pool/pairs
+  responses with default-mainnet silence. Public Splash/Spectrum UI/status acceptance still requires
+  registration, backfill/load, `/v1/dex/coverage`, label checks, `/v1/status`, and browser evidence.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence

@@ -302,6 +302,54 @@ final class DexApiTest {
   }
 
   @Test
+  void splashCurrentFixturesReachLocalPoolsAndPairsWithoutPublicRegistration() {
+    List<SpectrumLegacyCfmmFixtureSupport.PoolFixture> fixtures =
+        List.of(
+            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV6());
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry();
+    DexPoolTracker poolTracker =
+        new DexPoolTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    DexTradeTracker tradeTracker =
+        new DexTradeTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    for (int i = 0; i < fixtures.size(); i++) {
+      IngestBlock block = fixtures.get(i).block(0x78 + i, 0x78 + i);
+      poolTracker.apply(block);
+      tradeTracker.apply(block);
+    }
+
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+    String pools = api.pools();
+    String pairs = api.pairs();
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture c : fixtures) {
+      assertTrue(pools.contains("\"dex\":\"SPLASH_CURRENT_CFMM\""), pools);
+      assertTrue(pools.contains("\"pool_id\":\"" + c.poolId() + "\""), pools);
+      assertTrue(pools.contains("\"reserve_a\":" + c.coin()), pools);
+      assertTrue(pools.contains("\"reserve_b\":" + c.assetYQuantity()), pools);
+      assertTrue(pools.contains("\"fee_numerator\":" + (100_000 - c.apiPoolFeeNumX())), pools);
+      assertTrue(pools.contains("\"fee_denominator\":100000"), pools);
+
+      String one = api.pool(c.poolId()).orElseThrow();
+      assertTrue(one.contains("\"dex\":\"SPLASH_CURRENT_CFMM\""), one);
+      assertTrue(one.contains("\"bid_fee_numerator\":" + (100_000 - c.apiPoolFeeNumX())), one);
+      assertTrue(one.contains("\"ask_fee_numerator\":" + (100_000 - c.apiPoolFeeNumX())), one);
+
+      assertTrue(pairs.contains("\"reserve_a\":" + c.coin()), pairs);
+      assertTrue(pairs.contains("\"reserve_b\":" + c.assetYQuantity()), pairs);
+    }
+    assertTrue(api.volumes().equals("[]"), "local current CFMM pool sightings emit no trade volume");
+
+    DexPoolTracker defaultPools = new DexPoolTracker();
+    for (int i = 0; i < fixtures.size(); i++) {
+      defaultPools.apply(fixtures.get(i).block(0x7A + i, 0x7A + i));
+    }
+    assertTrue(
+        new DexApi(defaultPools).pools().equals("[]"),
+        "mainnet registry stays silent for current CFMM");
+  }
+
+  @Test
   void splashWeightedFixtureReachesLocalPoolsAndPairsWithoutPublicRegistration() {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture c =
         SpectrumLegacyCfmmFixtureSupport.weightedV2();
