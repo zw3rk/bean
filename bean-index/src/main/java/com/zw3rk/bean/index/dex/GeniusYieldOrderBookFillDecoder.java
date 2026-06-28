@@ -1,0 +1,350 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.cnt.PlutusData;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * Local GeniusYield V2 fixed-price order-book fill decoder for synthetic context tests.
+ *
+ * <p>This is deliberately package-private and not part of public mainnet registry coverage. It
+ * proves the order-book row path and fail-closed context boundaries until real GY fill vectors are
+ * captured.
+ */
+final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrderBookFillDecoder {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final String ORDER_VERSION = "v2-fixed";
+  private static final String REDEEMER_FILL = "FillOrder";
+
+  private final GeniusYieldConfigDecoder configDecoder;
+
+  GeniusYieldOrderBookFillDecoder() {
+    this(new GeniusYieldConfigDecoder());
+  }
+
+  GeniusYieldOrderBookFillDecoder(GeniusYieldConfigDecoder configDecoder) {
+    this.configDecoder = Objects.requireNonNull(configDecoder, "configDecoder");
+  }
+
+  @Override
+  public List<DexOrderBookFill> decode(long slot, long blockNo, Transaction tx, QueryIndex index) {
+    Objects.requireNonNull(tx, "tx");
+    Objects.requireNonNull(index, "index");
+    try {
+      Optional<ConfigContext> config = configContext(tx, index);
+      Optional<OutputRef> reference = singleReferenceContext(tx, index);
+      if (config.isEmpty() || reference.isEmpty()) {
+        return List.of();
+      }
+      List<DexOrderBookFill> out = new ArrayList<>();
+      for (int i = 0; i < tx.inputs().size(); i++) {
+        OutputRef ref = OutputRef.of(tx.inputs().get(i));
+        Optional<Match> match = index.getMatch(ref);
+        if (match.isEmpty() || !isV2OrderSpend(match.get())) {
+          continue;
+        }
+        decodeOrder(slot, blockNo, tx, i, ref, match.get(), config.get()).ifPresent(out::add);
+      }
+      return out;
+    } catch (RuntimeException e) {
+      return List.of();
+    }
+  }
+
+  private Optional<DexOrderBookFill> decodeOrder(
+      long slot,
+      long blockNo,
+      Transaction tx,
+      int fillIndex,
+      OutputRef ref,
+      Match match,
+      ConfigContext config) {
+    Optional<OrderDatum> datum = datum(match, config.index());
+    if (datum.isEmpty()
+        || datum.get().priceKind() != PriceKind.FIXED
+        || !fillRedeemer(match, tx)
+        || !offerMatches(match, datum.get(), config.config())) {
+      return Optional.empty();
+    }
+    Optional<Integer> payoutIndex = exactPayoutIndex(tx, datum.get(), config.config());
+    if (payoutIndex.isEmpty()) {
+      return Optional.empty();
+    }
+    String txId = HEX.formatHex(tx.txId());
+    BigInteger makerFee = config.config().makerFlatFee();
+    BigInteger takerFee = config.config().takerFee();
+    return Optional.of(
+        new DexOrderBookFill(
+            Dex.GENIUSYIELD,
+            txId,
+            ref.txIdHex() + "#" + ref.index(),
+            fillIndex,
+            ORDER_VERSION,
+            REDEEMER_FILL,
+            config.ref().txIdHex() + "#" + config.ref().index(),
+            datum.get().offer().asset(),
+            datum.get().offer().amount(),
+            datum.get().request().asset(),
+            datum.get().request().amount(),
+            makerFee,
+            takerFee,
+            makerFee.add(takerFee),
+            HEX.formatHex(datum.get().creator()),
+            txId + "#" + payoutIndex.get(),
+            "",
+            "",
+            slot,
+            blockNo));
+  }
+
+  private Optional<ConfigContext> configContext(Transaction tx, QueryIndex index) {
+    List<ConfigContext> found = new ArrayList<>();
+    for (Transaction.Input input : tx.referenceInputs()) {
+      OutputRef ref = OutputRef.of(input);
+      Optional<Match> match = index.getMatch(ref);
+      if (match.isEmpty() || !isConfig(match.get())) {
+        continue;
+      }
+      byte[] inline = match.get().datum().inline();
+      if (inline == null) {
+        return Optional.empty();
+      }
+      Optional<GeniusYieldConfigDecoder.Config> config = configDecoder.decode(inline);
+      if (config.isPresent()) {
+        found.add(new ConfigContext(ref, config.get(), index));
+      } else {
+        return Optional.empty();
+      }
+    }
+    return found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty();
+  }
+
+  private Optional<OutputRef> singleReferenceContext(Transaction tx, QueryIndex index) {
+    List<OutputRef> found = new ArrayList<>();
+    for (Transaction.Input input : tx.referenceInputs()) {
+      OutputRef ref = OutputRef.of(input);
+      Optional<Match> match = index.getMatch(ref);
+      if (match.isPresent() && isReference(match.get())) {
+        found.add(ref);
+      }
+    }
+    return found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty();
+  }
+
+  private Optional<OrderDatum> datum(Match match, QueryIndex index) {
+    byte[] inline = match.datum().inline();
+    if (inline == null && match.datum().hash() != null) {
+      inline = index.datum(match.datum().hash()).orElse(null);
+    }
+    if (inline == null) {
+      return Optional.empty();
+    }
+    try {
+      PlutusData data = PlutusData.decode(inline);
+      if (!(data instanceof PlutusData.Constr c)
+          || c.alternative() != 0
+          || c.fields().size() != 6
+          || !(c.fields().get(0) instanceof PlutusData.DataBytes creator)
+          || creator.bytes().length == 0
+          || !(c.fields().get(2) instanceof PlutusData.DataInt offerAmount)
+          || offerAmount.value().signum() <= 0
+          || !(c.fields().get(4) instanceof PlutusData.DataInt requestAmount)
+          || requestAmount.value().signum() <= 0
+          || !(c.fields().get(5) instanceof PlutusData.Constr price)) {
+        return Optional.empty();
+      }
+      Optional<AssetRef> offerAsset = assetRef(c.fields().get(1));
+      Optional<AssetRef> requestAsset = assetRef(c.fields().get(3));
+      Optional<PriceKind> priceKind = priceKind(price);
+      if (offerAsset.isEmpty() || requestAsset.isEmpty() || priceKind.isEmpty()) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          new OrderDatum(
+              creator.bytes(),
+              new AssetAmount(offerAsset.get().asset(), offerAmount.value()),
+              new AssetAmount(requestAsset.get().asset(), requestAmount.value()),
+              priceKind.get()));
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<PriceKind> priceKind(PlutusData.Constr price) {
+    if (!price.fields().isEmpty()) {
+      return Optional.empty();
+    }
+    return switch ((int) price.alternative()) {
+      case 0 -> Optional.of(PriceKind.FIXED);
+      case 1 -> Optional.of(PriceKind.DELTA_ORACLE);
+      default -> Optional.empty();
+    };
+  }
+
+  private static Optional<AssetRef> assetRef(PlutusData data) {
+    if (!(data instanceof PlutusData.Constr c)
+        || c.alternative() != 0
+        || c.fields().size() != 2
+        || !(c.fields().get(0) instanceof PlutusData.DataBytes policy)
+        || !(c.fields().get(1) instanceof PlutusData.DataBytes name)) {
+      return Optional.empty();
+    }
+    if (policy.bytes().length == 0 && name.bytes().length == 0) {
+      return Optional.of(new AssetRef(Optional.empty()));
+    }
+    if (policy.bytes().length != 28 || name.bytes().length > 32) {
+      return Optional.empty();
+    }
+    return Optional.of(new AssetRef(Optional.of(new AssetId(policy.bytes(), name.bytes()))));
+  }
+
+  private static boolean fillRedeemer(Match match, Transaction tx) {
+    Optional<Match.Spend> spent = match.spent();
+    if (spent.isEmpty()
+        || !Arrays.equals(spent.get().spendingTxId(), tx.txId())
+        || spent.get().redeemer() == null) {
+      return false;
+    }
+    try {
+      PlutusData data = PlutusData.decode(spent.get().redeemer());
+      return data instanceof PlutusData.Constr c && c.alternative() == 1 && c.fields().isEmpty();
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  private static boolean offerMatches(
+      Match match, OrderDatum datum, GeniusYieldConfigDecoder.Config config) {
+    if (datum.offer().asset().isEmpty()) {
+      return positiveAssets(match).isEmpty()
+          && BigInteger.valueOf(match.coin()).equals(datum.offer().amount().add(config.minDeposit()));
+    }
+    return BigInteger.valueOf(match.coin()).equals(config.minDeposit())
+        && positiveAssets(match).size() == 1
+        && sameAsset(positiveAssets(match).getFirst().asset(), datum.offer().asset())
+        && positiveAssets(match).getFirst().amount().equals(datum.offer().amount());
+  }
+
+  private static Optional<Integer> exactPayoutIndex(
+      Transaction tx, OrderDatum datum, GeniusYieldConfigDecoder.Config config) {
+    List<Integer> matches = new ArrayList<>();
+    for (int i = 0; i < tx.outputs().size(); i++) {
+      Transaction.Output out = tx.outputs().get(i);
+      if (Arrays.equals(out.address(), datum.creator())
+          && exactValue(out.value(), datum.request(), config)) {
+        matches.add(i);
+      }
+    }
+    return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
+  }
+
+  private static boolean exactValue(
+      Transaction.Value value,
+      AssetAmount expected,
+      GeniusYieldConfigDecoder.Config config) {
+    if (expected.asset().isEmpty()) {
+      return positiveAssets(value).isEmpty()
+          && BigInteger.valueOf(value.coin()).equals(expected.amount());
+    }
+    return BigInteger.valueOf(value.coin()).equals(config.minDeposit())
+        && positiveAssets(value).size() == 1
+        && sameAsset(positiveAssets(value).getFirst().asset(), expected.asset())
+        && positiveAssets(value).getFirst().amount().equals(expected.amount());
+  }
+
+  private static List<AssetAmount> positiveAssets(Match match) {
+    return match.assets().quantities().entrySet().stream()
+        .filter(e -> e.getValue().signum() > 0)
+        .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
+        .toList();
+  }
+
+  private static List<AssetAmount> positiveAssets(Transaction.Value value) {
+    return value.multiAsset().quantities().entrySet().stream()
+        .filter(e -> e.getValue().signum() > 0)
+        .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
+        .toList();
+  }
+
+  private static boolean isV2OrderSpend(Match match) {
+    return hasCredential(match, GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX);
+  }
+
+  private static boolean isReference(Match match) {
+    return hasCredential(match, GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX);
+  }
+
+  private static boolean isConfig(Match match) {
+    return hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)
+        || hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX);
+  }
+
+  private static boolean hasCredential(Match match, String credential) {
+    return CardanoAddress.paymentCredentialHex(match.address()).map(credential::equals).orElse(false);
+  }
+
+  private static boolean sameAsset(Optional<AssetId> a, Optional<AssetId> b) {
+    return Objects.equals(a, b);
+  }
+
+  private enum PriceKind {
+    FIXED,
+    DELTA_ORACLE
+  }
+
+  private record ConfigContext(
+      OutputRef ref, GeniusYieldConfigDecoder.Config config, QueryIndex index) {}
+
+  private record AssetRef(Optional<AssetId> asset) {
+    private AssetRef {
+      asset = asset == null ? Optional.empty() : asset;
+    }
+  }
+
+  private record AssetAmount(Optional<AssetId> asset, BigInteger amount) {
+    private AssetAmount {
+      asset = asset == null ? Optional.empty() : asset;
+      Objects.requireNonNull(amount, "amount");
+    }
+  }
+
+  private record OrderDatum(
+      byte[] creator, AssetAmount offer, AssetAmount request, PriceKind priceKind) {
+    private OrderDatum {
+      creator = creator.clone();
+    }
+
+    @Override
+    public byte[] creator() {
+      return creator.clone();
+    }
+  }
+}

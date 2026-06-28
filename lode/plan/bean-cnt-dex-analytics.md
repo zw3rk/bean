@@ -438,6 +438,13 @@ applicable.
   Splash/Spectrum and VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 registry
   health, deterministic mempool body capture, live pending/filled order proof, and linear-only branch
   integration.
+- [x] Latest "make sure we track all of these missing items in the todo list" follow-up was rechecked
+  again after the local GeniusYield fill-decoder slice on 2026-06-28: no still-missing public item is
+  tracked only in chat. The unchecked gates below remain the active todo list for future Worker/static
+  deploy evidence, WingRiders public coverage, MuesliSwap AMM production coverage,
+  MuesliSwap/GeniusYield real order-book fill proof, Splash/Spectrum and VyFinance coverage,
+  recurring DEX label quality, recurring CNT/CIP-26 registry health, deterministic mempool body
+  capture, live pending/filled order proof, and linear-only branch integration.
 - [x] Post local Splash weighted-v2 and GeniusYield audit-tooling implementation audit: the remaining
   unchecked gates are still external-data or production gates, not missing lode entries. They require
   mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
@@ -520,8 +527,10 @@ applicable.
   source-shaped constructor `2` datums classify as `OneSideDeposit`, while wrong-arity constructor
   `2` datums fail closed and are not treated as valid batch-order steps.
 - [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
-  payout/fill fixtures, protocol decoders, `dex_orderbook_fill` export rows, ClickHouse load, Worker
-  deploy, public routes, and UI evidence are still required before they count as public coverage.
+  payout/fill fixtures, production-safe protocol decoders, `dex_orderbook_fill` export rows,
+  ClickHouse load, Worker deploy, public routes, and UI evidence are still required before they count
+  as public coverage. Local synthetic MuesliSwap and GeniusYield decoder slices do not close this
+  public gate.
 - [x] Public `/v1/dex/orderbook/fills` placeholder route availability is fixed without claiming
   order-book coverage: the Worker returns `[]` when the optional `sentry.dex_orderbook_fill`
   ClickHouse table is absent, still returns enriched rows when the table exists, and still preserves
@@ -580,6 +589,13 @@ applicable.
   gradle :bean-index:test --tests com.zw3rk.bean.index.dex.GeniusYieldOrderBookAuditTest
   --tests com.zw3rk.bean.index.dex.GeniusYieldConfigDecoderTest --tests
   com.zw3rk.bean.index.dex.GeniusYieldFixtureSeedTest --rerun-tasks`.
+- [x] Add a package-local synthetic GeniusYield V2 fixed-price order-book fill decoder slice:
+  `GeniusYieldOrderBookFillDecoder` emits local-only `dex_orderbook_fill` rows when a synthetic
+  transaction has exactly one decoded config reference, exactly one mint/reference context UTxO, a V2
+  order-spend input, fixed-price order datum, fill redeemer, exact offer value, and an unambiguous
+  creator payout. It fails closed for cancel redeemers, malformed or missing datums, unsupported
+  oracle pricing, wrong credentials, missing config/reference context, and ambiguous payouts; the
+  default decoder factory and `DexRegistry.mainnet()` still do not enable `GENIUSYIELD`.
 - [x] MuesliSwap order-book local recognizer is implemented without public coverage:
   `MuesliSwapOrderBook` recognizes the source-pinned V1/V1.1 order credentials in local registries,
   local pending-order tests keep the pinned open-order seeds visible but undecoded, wrong credentials

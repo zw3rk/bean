@@ -1,0 +1,518 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.Match;
+import com.zw3rk.bean.index.OutputRef;
+import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.ScriptEntry;
+import com.zw3rk.bean.index.TxRecord;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
+import org.junit.jupiter.api.Test;
+
+/** Local synthetic GeniusYield V2 fixed-price order-book fill coverage. */
+final class GeniusYieldOrderBookFillDecoderTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final GeniusYieldOrderBookFillDecoder DECODER =
+      new GeniusYieldOrderBookFillDecoder();
+  private static final AssetId NIGHT = Fixtures.asset(0xA1, "NIGHT");
+  private static final AssetId USDA = Fixtures.asset(0xB2, "USDA");
+  private static final BigInteger NIGHT_AMOUNT = new BigInteger("7219555968259");
+  private static final BigInteger USDA_AMOUNT = new BigInteger("224013540182");
+  private static final long MIN_DEPOSIT = 2_000_000L;
+  private static final long MAKER_FLAT_FEE = 12L;
+  private static final long TAKER_FEE = 34L;
+  private static final byte[] CREATOR = Fixtures.baseAddress(0x31, 0x41);
+  private static final byte[] ORDER_DATUM =
+      orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
+  private static final byte[] ORDER_DATUM_HASH = Fixtures.hash32(0x44);
+
+  @Test
+  void decodesSyntheticV2FixedPriceFillFromTransactionContext() {
+    Scenario s = scenario();
+
+    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+
+    assertEquals(1, fills.size());
+    DexOrderBookFill fill = fills.getFirst();
+    assertEquals(Dex.GENIUSYIELD, fill.dex());
+    assertEquals(HEX.formatHex(s.tx().txId()), fill.txId());
+    assertEquals(s.orderRef().txIdHex() + "#" + s.orderRef().index(), fill.orderRef());
+    assertEquals(0, fill.fillIndex());
+    assertEquals("v2-fixed", fill.orderVersion());
+    assertEquals("FillOrder", fill.redeemerAction());
+    assertEquals(s.configRef().txIdHex() + "#" + s.configRef().index(), fill.configRef());
+    assertEquals(Optional.of(NIGHT), fill.assetIn());
+    assertEquals(NIGHT_AMOUNT, fill.amountIn());
+    assertEquals(Optional.of(USDA), fill.assetOut());
+    assertEquals(USDA_AMOUNT, fill.amountOut());
+    assertEquals(BigInteger.valueOf(MAKER_FLAT_FEE), fill.makerFee());
+    assertEquals(BigInteger.valueOf(TAKER_FEE), fill.takerFee());
+    assertEquals(BigInteger.valueOf(MAKER_FLAT_FEE + TAKER_FEE), fill.containedFee());
+    assertEquals(HEX.formatHex(CREATOR), fill.payoutAddress());
+    assertEquals(HEX.formatHex(s.tx().txId()) + "#0", fill.payoutRef());
+    assertTrue(fill.oracleRef().isEmpty());
+    assertEquals(s.slot(), fill.slot());
+    assertEquals(s.blockNo(), fill.blockNo());
+    assertFalse(DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.GENIUSYIELD));
+  }
+
+  @Test
+  void dexCntEnricherCanEmitLocalGeniusYieldRowsWithoutPoolsOrSwaps() {
+    Scenario s = scenario();
+    DexCntEnricher enricher =
+        new DexCntEnricher(
+            DexRegistry.empty(),
+            s.index(),
+            DexTransactionContextTradeDecoders.none(),
+            DexTransactionContextOrderBookFillDecoders.geniusYieldOrderBook());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(s.block());
+
+    assertTrue(rows.pools().isEmpty());
+    assertTrue(rows.swaps().isEmpty());
+    assertEquals(1, rows.orderBookFills().size());
+    String row = DexCntEnricher.orderBookFillRow("mainnet", rows.orderBookFills().getFirst());
+    assertTrue(row.contains("\"dex\":\"GENIUSYIELD\""), row);
+    assertTrue(row.contains("\"order_version\":\"v2-fixed\""), row);
+    assertTrue(row.contains("\"amount_in\":7219555968259"), row);
+    assertFalse(row.contains("\"pool_id\""), row);
+  }
+
+  @Test
+  void defaultFactoryDoesNotEnableGeniusYieldFills() {
+    Scenario s = scenario();
+    DexCntEnricher enricher =
+        new DexCntEnricher(
+            DexRegistry.empty(),
+            s.index(),
+            DexTransactionContextTradeDecoders.none(),
+            DexTransactionContextOrderBookFillDecoders.none());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(s.block());
+
+    assertTrue(DexTransactionContextOrderBookFillDecoders.none().isEmpty());
+    assertTrue(rows.pools().isEmpty());
+    assertTrue(rows.swaps().isEmpty());
+    assertTrue(rows.orderBookFills().isEmpty());
+  }
+
+  @Test
+  void resolvesHashOnlyOrderDatumFromContextIndex() {
+    Scenario s = scenario(OrderDatumMode.HASH, Redeemer.FILL, 0, true, true, false);
+
+    assertEquals(1, DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).size());
+  }
+
+  @Test
+  void cancelRedeemerFailsClosed() {
+    Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.CANCEL, 0, true, true, false);
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void malformedOrMissingDatumFailsClosed() {
+    Scenario malformed = scenario(OrderDatumMode.MALFORMED, Redeemer.FILL, 0, true, true, false);
+    Scenario missing = scenario(OrderDatumMode.NONE, Redeemer.FILL, 0, true, true, false);
+
+    assertTrue(DECODER.decode(malformed.slot(), malformed.blockNo(), malformed.tx(), malformed.index()).isEmpty());
+    assertTrue(DECODER.decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
+  }
+
+  @Test
+  void unsupportedOraclePricingFailsClosed() {
+    Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 1, true, true, false);
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void wrongOrderCredentialFailsClosed() {
+    Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, true);
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void missingConfigOrReferenceContextFailsClosed() {
+    Scenario noConfig = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, false, true, false);
+    Scenario noReference = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, false, false);
+
+    assertTrue(DECODER.decode(noConfig.slot(), noConfig.blockNo(), noConfig.tx(), noConfig.index()).isEmpty());
+    assertTrue(
+        DECODER.decode(noReference.slot(), noReference.blockNo(), noReference.tx(), noReference.index()).isEmpty());
+  }
+
+  @Test
+  void ambiguousPayoutFailsClosed() {
+    Scenario s = scenario();
+    Transaction ambiguous =
+        tx(
+            s.tx().inputs(),
+            s.tx().referenceInputs(),
+            List.of(s.tx().outputs().getFirst(), s.tx().outputs().getFirst()));
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), ambiguous, s.index()).isEmpty());
+  }
+
+  private static Scenario scenario() {
+    return scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, false);
+  }
+
+  private static Scenario scenario(
+      OrderDatumMode datumMode,
+      Redeemer redeemer,
+      long priceAlternative,
+      boolean includeConfig,
+      boolean includeReference,
+      boolean wrongOrderCredential) {
+    OutputRef orderRef = new OutputRef(Fixtures.txId(0xA1), 0);
+    OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
+    OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
+    List<Transaction.Input> inputs = List.of(new Transaction.Input(orderRef.txId(), orderRef.index()));
+    List<Transaction.Input> referenceInputs = new ArrayList<>();
+    if (includeConfig) {
+      referenceInputs.add(new Transaction.Input(configRef.txId(), configRef.index()));
+    }
+    if (includeReference) {
+      referenceInputs.add(new Transaction.Input(referenceRef.txId(), referenceRef.index()));
+    }
+    Transaction tx =
+        tx(
+            inputs,
+            referenceInputs,
+            List.of(
+                new Transaction.Output(
+                    CREATOR,
+                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+    Match order =
+        spentOrder(
+            orderRef,
+            scriptAddress(
+                wrongOrderCredential
+                    ? Fixtures.hash28(0x7E)
+                    : HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            datumMode,
+            priceAlternative,
+            tx,
+            redeemer);
+    Map<OutputRef, Match> matches = new LinkedHashMap<>();
+    matches.put(orderRef, order);
+    if (includeConfig) {
+      matches.put(
+          configRef,
+          unspent(
+              configRef,
+              scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
+              Match.DatumRef.ofInline(Fixtures.hash32(0xC1), configDatum()),
+              MultiAsset.EMPTY,
+              0));
+    }
+    if (includeReference) {
+      matches.put(
+          referenceRef,
+          unspent(
+              referenceRef,
+              scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.REFERENCE_CRED_HEX)),
+              Match.DatumRef.NONE,
+              MultiAsset.EMPTY,
+              0));
+    }
+    Map<String, byte[]> datums =
+        datumMode == OrderDatumMode.HASH
+            ? Map.of(HEX.formatHex(ORDER_DATUM_HASH), ORDER_DATUM)
+            : Map.of();
+    return new Scenario(
+        13_598_080L, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, datums));
+  }
+
+  private static Transaction tx(
+      List<Transaction.Input> inputs, List<Transaction.Input> referenceInputs, List<Transaction.Output> outputs) {
+    return new Transaction(
+        Fixtures.txId(0xD1),
+        inputs,
+        outputs,
+        0L,
+        0L,
+        0L,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        referenceInputs,
+        -1,
+        -1,
+        List.of(),
+        List.of());
+  }
+
+  private static Match spentOrder(
+      OutputRef ref,
+      byte[] address,
+      OrderDatumMode datumMode,
+      long priceAlternative,
+      Transaction spendingTx,
+      Redeemer redeemer) {
+    Match.DatumRef datum =
+        switch (datumMode) {
+          case INLINE ->
+              Match.DatumRef.ofInline(
+                  Fixtures.hash32(0x44),
+                  priceAlternative == 0
+                      ? ORDER_DATUM
+                      : orderDatum(
+                          CREATOR,
+                          Optional.of(NIGHT),
+                          NIGHT_AMOUNT,
+                          Optional.of(USDA),
+                          USDA_AMOUNT,
+                          priceAlternative));
+          case HASH -> Match.DatumRef.ofHash(ORDER_DATUM_HASH);
+          case MALFORMED -> Match.DatumRef.ofInline(Fixtures.hash32(0x45), new byte[] {1, 2});
+          case NONE -> Match.DatumRef.NONE;
+        };
+    return Match.created(
+            ref,
+            0,
+            address,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+            datum,
+            null,
+            Fixtures.point(100 + ref.index(), 0xA0 + (int) ref.index()))
+        .withSpend(
+            new Match.Spend(
+                Fixtures.point(13_598_080L, 0xD1),
+                spendingTx.txId(),
+                0,
+                redeemerDatum(redeemer)));
+  }
+
+  private static Match unspent(
+      OutputRef ref, byte[] address, Match.DatumRef datum, MultiAsset value, long coin) {
+    return Match.created(ref, 0, address, coin, value, datum, null, Fixtures.point(50, 0x50));
+  }
+
+  private static byte[] orderDatum(
+      byte[] creator,
+      Optional<AssetId> offerAsset,
+      BigInteger offerAmount,
+      Optional<AssetId> requestAsset,
+      BigInteger requestAmount,
+      long priceAlternative) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 6);
+    w.writeBytes(creator);
+    writeAsset(w, offerAsset);
+    w.writeInteger(offerAmount);
+    writeAsset(w, requestAsset);
+    w.writeInteger(requestAmount);
+    writeConstr(w, priceAlternative, 0);
+    return w.toByteArray();
+  }
+
+  private static byte[] configDatum() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 8);
+    w.writeArrayHeader(1).writeBytes(Fixtures.hash28(0x51));
+    w.writeInt(1);
+    w.writeBytes(Fixtures.hash28(0x52));
+    writeConstr(w, 0, 2);
+    writeConstr(w, 0, 1);
+    w.writeBytes(Fixtures.hash28(0x53));
+    writeConstr(w, 0, 0);
+    w.writeInt(MAKER_FLAT_FEE);
+    writeConstr(w, 0, 2);
+    w.writeInt(0);
+    w.writeInt(1);
+    w.writeInt(TAKER_FEE);
+    w.writeInt(MIN_DEPOSIT);
+    return w.toByteArray();
+  }
+
+  private static byte[] redeemerDatum(Redeemer redeemer) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, redeemer == Redeemer.CANCEL ? 0 : 1, 0);
+    return w.toByteArray();
+  }
+
+  private static void writeAsset(CborWriter w, Optional<AssetId> asset) {
+    writeConstr(w, 0, 2);
+    if (asset.isEmpty()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      w.writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+    }
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    if (alternative >= 0 && alternative <= 6) {
+      w.writeTag(121 + alternative).writeArrayHeader(fields);
+    } else {
+      w.writeTag(102).writeArrayHeader(2).writeUInt(alternative).writeArrayHeader(fields);
+    }
+  }
+
+  private static byte[] scriptAddress(byte[] paymentCredential) {
+    byte[] address = new byte[29];
+    address[0] = 0x71;
+    System.arraycopy(paymentCredential, 0, address, 1, paymentCredential.length);
+    return address;
+  }
+
+  private enum OrderDatumMode {
+    INLINE,
+    HASH,
+    MALFORMED,
+    NONE
+  }
+
+  private enum Redeemer {
+    CANCEL,
+    FILL
+  }
+
+  private record Scenario(
+      long slot,
+      long blockNo,
+      OutputRef orderRef,
+      OutputRef configRef,
+      OutputRef referenceRef,
+      Transaction tx,
+      FixedIndex index) {
+    IngestBlock block() {
+      return new IngestBlock(Fixtures.point(slot, 0xD1), blockNo, List.of(Fixtures.btx(tx)));
+    }
+  }
+
+  private record FixedIndex(Map<OutputRef, Match> matches, Map<String, byte[]> datums)
+      implements QueryIndex {
+    @Override
+    public Optional<IndexPoint> tip() {
+      return Optional.empty();
+    }
+
+    @Override
+    public int matchCount() {
+      return matches.size();
+    }
+
+    @Override
+    public Optional<Match> getMatch(OutputRef ref) {
+      return Optional.ofNullable(matches.get(ref));
+    }
+
+    @Override
+    public List<Match> matchesByAddress(byte[] address) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByPaymentCredential(Credential cred) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByStakeCredential(Credential cred) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByAsset(AssetId asset) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> matchesByPolicy(byte[] policyId) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> createdBy(byte[] txId) {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> spentBy(byte[] txId) {
+      return List.of();
+    }
+
+    @Override
+    public Optional<byte[]> datum(byte[] hash) {
+      return Optional.ofNullable(datums.get(HEX.formatHex(hash))).map(byte[]::clone);
+    }
+
+    @Override
+    public Optional<ScriptEntry> script(byte[] hash) {
+      return Optional.empty();
+    }
+
+    @Override
+    public List<MetadataEntry> metadata(long slot) {
+      return List.of();
+    }
+
+    @Override
+    public Optional<TxRecord> tx(byte[] txId) {
+      return Optional.empty();
+    }
+
+    @Override
+    public BigInteger assetSupply(AssetId asset) {
+      return BigInteger.ZERO;
+    }
+
+    @Override
+    public OptionalLong assetFirstMintSlot(AssetId asset) {
+      return OptionalLong.empty();
+    }
+
+    @Override
+    public List<AssetId> mintedAssets() {
+      return List.of();
+    }
+
+    @Override
+    public List<Match> allMatches() {
+      return List.copyOf(matches.values());
+    }
+  }
+}

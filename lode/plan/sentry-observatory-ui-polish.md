@@ -532,6 +532,11 @@ schemas.
 - [x] Latest "track all of these missing items in the todo list" follow-up is explicitly mirrored in
   that same analytics sync section; this UI plan points there rather than duplicating the unchecked
   production and evidence gates.
+- [x] Latest "make sure we track all of these missing items in the todo list" follow-up after the
+  local GeniusYield fill-decoder slice is mirrored in the analytics plan: local-only decoder progress
+  is checked there, while public MuesliSwap/GeniusYield order-book coverage, DEX breadth, DEX labels,
+  CNT/CIP-26 reload health, mempool proof, deploy/status evidence, and linear-only integration stay
+  unchecked until production evidence exists.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.

@@ -30,4 +30,8 @@ public final class DexTransactionContextOrderBookFillDecoders {
   public static List<DexTransactionContextOrderBookFillDecoder> muesliSwapOrderBook() {
     return List.of(new MuesliSwapOrderBookFillDecoder());
   }
+
+  public static List<DexTransactionContextOrderBookFillDecoder> geniusYieldOrderBook() {
+    return List.of(new GeniusYieldOrderBookFillDecoder());
+  }
 }
