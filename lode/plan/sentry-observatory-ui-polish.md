@@ -374,6 +374,9 @@ schemas.
   `label` or `asset_name_label` still looks like a raw fingerprint, full raw asset id, raw hex, or
   shortened raw fallback. This keeps the CIP-26 metadata-load question attached to an enforceable
   public-route guard without closing the recurring production reload todo.
+- [x] Current operational CIP-26 evidence hardening is mirrored in the analytics ledger:
+  `scripts/dex-cnt-operational-evidence.sh` now counts ClickHouse `cnt_cip26_rows` with trimmed
+  `ticker`/`name`, so whitespace-only metadata cannot satisfy future DEX/CNT reload evidence.
 - [ ] Keep the "why don't we have a CIP-26 registry metadata load?" report attached to the recurring
   CNT reload todo: every production CNT refresh must prove the Box B mirror, exporter `--cip26-dir`,
   non-zero registry rows, staged ClickHouse swap, and public evidence before the UI is accepted.

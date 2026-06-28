@@ -229,7 +229,7 @@ WHERE network = '${NETWORK}'
 UNION ALL
 SELECT 'cnt_cip26', count()
 FROM sentry.cnt_asset FINAL
-WHERE network = '${NETWORK}' AND (ticker != '' OR name != '' OR decimals != 0)
+WHERE network = '${NETWORK}' AND (trim(ticker) != '' OR trim(name) != '' OR decimals != 0)
 FORMAT TSV"
 
 protocol_query="

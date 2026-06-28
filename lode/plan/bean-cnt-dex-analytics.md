@@ -1149,6 +1149,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `ticker`/`name`, and `scripts/cip26-public-evidence.sh` applies the same trim-aware metadata
   predicate. Regression coverage rejects whitespace-only export rows and whitespace-only public route
   rows while preserving the existing positive reload/evidence paths.
+- [x] Harden the broader DEX/CNT operational evidence bundle against whitespace-only CIP-26 metadata
+  without claiming a new production reload: `scripts/dex-cnt-operational-evidence.sh` now counts
+  `cnt_cip26_rows` with trimmed `ticker`/`name`, and the fake ClickHouse regression requires the
+  generated query to include that trim-aware predicate. The recurring production reload gate remains
+  open until each real CNT refresh proves mirror source, `--cip26-dir`, staged promotion, public routes,
+  and dashboard rendering.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.

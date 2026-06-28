@@ -43,6 +43,13 @@ case "${FAKE_CH_MODE:-good}" in
     ;;
 esac
 
+if [ "${FAKE_CH_REQUIRE_TRIM_CIP26:-0}" = "1" ] \
+  && [[ "$query" == *"FORMAT TSV"* && "$query" == *"dex_pool_state"* && "$query" == *"cnt_asset"* ]] \
+  && [[ "$query" != *"trim(ticker) != '' OR trim(name) != '' OR decimals != 0"* ]]; then
+  echo "CIP-26 evidence query must trim ticker/name before counting registry rows" >&2
+  exit 2
+fi
+
 if [[ "$query" == *"FROM sentry.dex_orderbook_fill"* && "$query" == *"GROUP BY dex"* && "$query" == *"ORDER BY dex"* ]]; then
   if [ "${FAKE_CH_MODE:-good}" = "with_orderbook" ]; then
     printf 'GENIUSYIELD\t4\n'
@@ -456,6 +463,14 @@ grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/dex-pair-label-audit.json" ]
 [ -s "$TMP/evidence/cnt-label-audit.json" ]
 grep -F "$API_BASE/" "$screenshot_log" >/dev/null
+
+FAKE_CH_REQUIRE_TRIM_CIP26=1 CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/trim-cip26" \
+  --run-id=trim_cip26 \
+  --worker-version=test-worker-version >"$TMP/trim-cip26.out"
+grep -F 'cnt_cip26_rows=12' "$TMP/trim-cip26/evidence.properties" >/dev/null
 
 printf 'bad-cnt-token-route\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
