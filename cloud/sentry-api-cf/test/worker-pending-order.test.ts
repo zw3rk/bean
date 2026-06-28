@@ -204,3 +204,79 @@ test("GET /v1/dex/coverage documents current decoded DEX support without ClickHo
     (globalThis as any).caches = origCaches;
   }
 });
+
+test("GET /v1/status exposes public deploy metadata without ClickHouse", async () => {
+  const { env } = fakeEnv();
+  Object.assign(env, {
+    WORKER_VERSION: "cf-version-123",
+    WORKER_GIT_SHA: "188ae5b37",
+    WORKER_DEPLOYED_AT: "2026-06-28T12:00:00Z",
+    WORKER_BUILD_ID: "wrangler-build-7",
+  });
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  let fetched = false;
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async () => {
+    fetched = true;
+    throw new Error("status route must not query ClickHouse");
+  };
+  try {
+    const resp = await worker.fetch(new Request("https://sentry.example/v1/status"), env as any, ctx as any);
+
+    assert.equal(resp.status, 200);
+    assert.equal(fetched, false);
+    assert.deepEqual(await resp.json(), {
+      status: "ok",
+      service: "bean-sentry-api",
+      app_version: "0.1.0",
+      worker_version: "cf-version-123",
+      version_source: "env",
+      git_sha: "188ae5b37",
+      deployed_at: "2026-06-28T12:00:00Z",
+      build_id: "wrangler-build-7",
+      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+});
+
+test("GET /v1/status falls back to app version when deploy metadata is unset", async () => {
+  const { env } = fakeEnv();
+  const origCaches = (globalThis as any).caches;
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  try {
+    const resp = await worker.fetch(new Request("https://sentry.example/v1/status"), env as any, ctx as any);
+
+    assert.equal(resp.status, 200);
+    assert.deepEqual(await resp.json(), {
+      status: "ok",
+      service: "bean-sentry-api",
+      app_version: "0.1.0",
+      worker_version: "0.1.0",
+      version_source: "default",
+      git_sha: null,
+      deployed_at: null,
+      build_id: null,
+      implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+    });
+  } finally {
+    (globalThis as any).caches = origCaches;
+  }
+});

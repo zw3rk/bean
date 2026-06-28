@@ -13,7 +13,8 @@ Options:
   --api-base=<url>             Public API base (default: $PUBLIC_API_BASE or https://sentry-api.kalxas.com)
   --out-dir=<dir>              Evidence directory (default: lode/reports/dex-cnt-operational-<network>-<run-id>)
   --run-id=<id>                Evidence run id (default: UTC timestamp)
-  --worker-version=<version>   Deployed Cloudflare Worker version (default: $WORKER_VERSION)
+  --worker-version=<version>   Deployed Cloudflare Worker version recorded by the operator
+                               (default: $WORKER_VERSION). The script also archives /v1/status.
   --timeout=<seconds>          curl timeout per public route (default: 30)
   --require-dex-order-detail   Require populated public /v1/dex/trades order-detail evidence
   --dry-run                    Print the planned operation and exit
@@ -26,7 +27,7 @@ Environment:
   CLICKHOUSE_HTTP_TIMEOUT      HTTP query timeout seconds (default: 120).
   CURL_BIN                     Optional curl path (default: curl).
   PUBLIC_API_BASE              Default public API base.
-  WORKER_VERSION               Default Worker version recorded in evidence.properties.
+  WORKER_VERSION               Default operator-observed Worker version recorded in evidence.properties.
 
 The command fails closed when ClickHouse DEX/CNT counts are empty, public DEX samples are empty, DEX
 coverage has no implemented protocol set, or the existing public evidence guard fails. Keep the
@@ -210,10 +211,11 @@ CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pairs?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pairs.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/coverage?network=${NETWORK}" -o "$OUT_DIR/public-dex-coverage.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/status" -o "$OUT_DIR/public-worker-status.json"
 
-node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
+node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
 const fs = require("node:fs");
-const [poolsPath, coveragePath, cntPath] = process.argv.slice(2);
+const [poolsPath, coveragePath, cntPath, statusPath] = process.argv.slice(2);
 
 function fail(message) {
   console.error(`error: ${message}`);
@@ -253,14 +255,43 @@ if (!Array.isArray(coverage.implemented_dexes) || coverage.implemented_dexes.len
 }
 
 const implementedDexes = coverage.implemented_dexes.map((dex) => String(dex)).join(",");
+const status = readJson(statusPath, "Worker status");
+if (typeof status !== "object" || status === null || Array.isArray(status)) {
+  fail("Worker status evidence is not an object");
+}
+if (status.status !== "ok") {
+  fail(`Worker status is ${JSON.stringify(status.status)}, expected "ok"`);
+}
+if (status.service !== "bean-sentry-api") {
+  fail(`Worker service is ${JSON.stringify(status.service)}, expected "bean-sentry-api"`);
+}
+if (typeof status.worker_version !== "string" || status.worker_version.length === 0) {
+  fail("Worker status has no worker_version");
+}
+if (typeof status.app_version !== "string" || status.app_version.length === 0) {
+  fail("Worker status has no app_version");
+}
 console.log(`public_dex_pools_sample_rows=${pools.length}`);
 console.log(`public_cnt_tokens_sample_rows=${cnt.length}`);
 console.log(`implemented_dexes=${implementedDexes}`);
+console.log(`worker_status_service=${status.service}`);
+console.log(`worker_status_app_version=${status.app_version}`);
+console.log(`worker_status_version=${status.worker_version}`);
+console.log(`worker_status_version_source=${status.version_source ?? ""}`);
+console.log(`worker_status_git_sha=${status.git_sha ?? ""}`);
+console.log(`worker_status_deployed_at=${status.deployed_at ?? ""}`);
+console.log(`worker_status_build_id=${status.build_id ?? ""}`);
 NODE
 
 PUBLIC_DEX_POOLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_pools_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_CNT_TOKENS_SAMPLE_ROWS="$(awk -F= '$1 == "public_cnt_tokens_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
 IMPLEMENTED_DEXES="$(awk -F= '$1 == "implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_APP_VERSION="$(awk -F= '$1 == "worker_status_app_version" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_VERSION="$(awk -F= '$1 == "worker_status_version" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_VERSION_SOURCE="$(awk -F= '$1 == "worker_status_version_source" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_GIT_SHA="$(awk -F= '$1 == "worker_status_git_sha" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_DEPLOYED_AT="$(awk -F= '$1 == "worker_status_deployed_at" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_BUILD_ID="$(awk -F= '$1 == "worker_status_build_id" { print $2 }' "$OUT_DIR/public-summary.properties")"
 CH_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" | paste -sd, -)"
 CAPTURED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -293,6 +324,12 @@ run_id=$RUN_ID
 captured_at=$CAPTURED_AT
 api_base=$API_BASE
 worker_version=$WORKER_VERSION
+worker_status_app_version=$WORKER_STATUS_APP_VERSION
+worker_status_version=$WORKER_STATUS_VERSION
+worker_status_version_source=$WORKER_STATUS_VERSION_SOURCE
+worker_status_git_sha=$WORKER_STATUS_GIT_SHA
+worker_status_deployed_at=$WORKER_STATUS_DEPLOYED_AT
+worker_status_build_id=$WORKER_STATUS_BUILD_ID
 dex_pool_state_rows=$DEX_POOL_STATE_ROWS
 dex_swap_rows=$DEX_SWAP_ROWS
 cnt_asset_rows=$CNT_ASSET_ROWS
@@ -311,6 +348,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - run id: \`$RUN_ID\`
 - captured at: \`$CAPTURED_AT\`
 - worker version: \`$WORKER_VERSION\`
+- public worker status: \`app_version=$WORKER_STATUS_APP_VERSION\`, \`worker_version=$WORKER_STATUS_VERSION\`, \`version_source=$WORKER_STATUS_VERSION_SOURCE\`, \`git_sha=$WORKER_STATUS_GIT_SHA\`, \`deployed_at=$WORKER_STATUS_DEPLOYED_AT\`, \`build_id=$WORKER_STATUS_BUILD_ID\`
 - ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
@@ -324,6 +362,7 @@ Artifacts:
 - \`public-dex-pairs.json\`
 - \`public-dex-coverage.json\`
 - \`public-cnt-tokens.json\`
+- \`public-worker-status.json\`
 - \`public-route-evidence.txt\`
 - \`dex-pair-label-audit.json\`
 - \`dex-pair-label-audit.txt\`
@@ -331,4 +370,4 @@ Artifacts:
 - \`cnt-label-audit.txt\`
 EOF
 
-echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION"
+echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION"

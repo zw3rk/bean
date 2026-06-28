@@ -9,6 +9,7 @@
 // public GET /v1/bodies serves those, content-addressed + edge-cached.
 //
 //   GET /v1/health                 → liveness
+//   GET /v1/status                 → liveness + public deploy metadata
 //   GET /v1/networks               → per-network event/sensor counts + latest
 //   GET /v1/sensors                → per-sensor activity (the capture fleet)
 //   GET /v1/forks                  → recent fork events (competing tips / rollbacks / resolutions)
@@ -68,6 +69,8 @@ const DEX_COVERAGE = Object.freeze({
 });
 
 const CNT_TOKEN_QUERY_TIMEOUT_MS = 28000;
+const SERVICE_NAME = "bean-sentry-api";
+const APP_VERSION = "0.1.0";
 
 export interface Env {
   CLICKHOUSE_URL: string;
@@ -88,6 +91,12 @@ export interface Env {
   // `POST /v1/stream/ingest`. UNSET ⇒ the push endpoint is closed (every push → 401). A secret, set
   // via `wrangler secret put STREAM_INGEST_TOKEN` — never a [vars] entry.
   STREAM_INGEST_TOKEN?: string;
+  // Public deploy evidence metadata. These are optional so local/dev workers still start; production
+  // deploys should set at least WORKER_VERSION and preferably WORKER_GIT_SHA/WORKER_DEPLOYED_AT.
+  WORKER_VERSION?: string;
+  WORKER_GIT_SHA?: string;
+  WORKER_DEPLOYED_AT?: string;
+  WORKER_BUILD_ID?: string;
 }
 
 const CORS: Record<string, string> = {
@@ -271,6 +280,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
   }
   try {
       if (p === "/v1/health") return json({ status: "ok" });
+      if (p === "/v1/status") return json(statusPayload(env));
 
       // The aggregate observatory panels are now backed by the pure builders in panels.ts (the single
       // source of truth shared with the streaming hub's `panels` event); these routes stay
@@ -488,6 +498,26 @@ async function handle(req: Request, env: Env): Promise<Response> {
   } catch (e) {
     return json({ error: String((e as Error).message ?? e) }, 502);
   }
+}
+
+function envText(value: string | undefined): string | null {
+  const text = (value ?? "").trim();
+  return text.length === 0 ? null : text;
+}
+
+function statusPayload(env: Env): Record<string, unknown> {
+  const workerVersion = envText(env.WORKER_VERSION) ?? APP_VERSION;
+  return {
+    status: "ok",
+    service: SERVICE_NAME,
+    app_version: APP_VERSION,
+    worker_version: workerVersion,
+    version_source: envText(env.WORKER_VERSION) ? "env" : "default",
+    git_sha: envText(env.WORKER_GIT_SHA),
+    deployed_at: envText(env.WORKER_DEPLOYED_AT),
+    build_id: envText(env.WORKER_BUILD_ID),
+    implemented_dexes: DEX_COVERAGE.implemented_dexes,
+  };
 }
 
 function json(o: unknown, status = 200): Response {

@@ -7,6 +7,7 @@
 # Worker + Durable Object in the local workers runtime (wrangler dev / miniflare) and asserts the
 # transport plumbing end-to-end:
 #   1. GET  /v1/health                         → ok
+#   1b. GET /v1/status                         → public deploy metadata
 #   2. GET  /v1/stream?network=preview (SSE)   → emits `event: init`
 #   3. POST /v1/stream/ingest (bearer) + block → the open SSE stream emits `event: update` (push fold)
 #   3b. POST with a wrong bearer               → 401 (the push endpoint is gated)
@@ -36,7 +37,18 @@ done
 curl -sf "http://localhost:$PORT/v1/health" >/dev/null || {
   echo "✗ worker never became ready"; tail -25 /tmp/sentry-api-wr.log; exit 1;
 }
-echo "✓ 1/5 health"
+curl -sf "http://localhost:$PORT/v1/status" >/tmp/sentry-status.json || {
+  echo "✗ status route failed"; tail -25 /tmp/sentry-api-wr.log; exit 1;
+}
+node -e '
+const fs = require("node:fs");
+const status = JSON.parse(fs.readFileSync("/tmp/sentry-status.json", "utf8"));
+if (status.status !== "ok" || status.service !== "bean-sentry-api" || typeof status.worker_version !== "string" || status.worker_version.length === 0) {
+  console.error("bad status payload", status);
+  process.exit(1);
+}
+'
+echo "✓ 1/5 health + status"
 
 # 2. SSE init — open the stream briefly; it must announce `event: init`.
 timeout 4 curl -Ns "http://localhost:$PORT/v1/stream?network=preview" >/tmp/sentry-sse1.out 2>/dev/null || true
@@ -60,7 +72,7 @@ echo "✓ 3/5 push → update"
 # authMatches unit test); the local workers runtime occasionally answers a transient 503 under a rapid
 # request sequence, so retry on 503 — but a 200 (a real auth bypass) fails immediately.
 authok=
-for attempt in 1 2 3; do
+for _ in 1 2 3; do
   code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer wrong" \
     -d "$BLOCK" "http://localhost:$PORT/v1/stream/ingest?network=preview")
   case "$code" in

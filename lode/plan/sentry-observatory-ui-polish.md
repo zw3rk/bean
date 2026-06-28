@@ -409,6 +409,9 @@ schemas.
   the open-only audit now lists the remaining Worker/status signal, WingRiders, MuesliSwap AMM,
   MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, DEX-label, CNT/CIP-26, deterministic
   mempool, live pending/filled order, deploy-evidence, and linear-history gates.
+- [x] Local deploy-status support is now implemented: `/v1/status` returns public Worker metadata, the
+  Worker tests and local smoke cover it, and the DEX/CNT operational evidence script archives the route
+  payload.
 - [ ] Public deploy/status UI evidence remains open until every Worker/static deploy and DEX/CNT reload
   archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT registry rows, the
   public Worker/version/status response, and dashboard screenshots/evidence.

@@ -372,9 +372,13 @@ This is the latest operator-facing todo list for the currently missing work. Kee
 implementation, production load, public-route evidence, UI evidence, and lode verification exist where
 applicable.
 
-- [ ] Public Worker/version/status signal is still missing from the deploy evidence gate. Implement or
-  verify a public status route, cover it in Worker tests/smoke scripts, and archive the returned version
-  with every DEX/CNT reload or Worker/static deploy before answering that a change is deployed.
+- [x] Local public-status route support is implemented for the deploy evidence gate:
+  `/v1/status` exposes service, app version, Worker version/source, optional git/deploy/build metadata,
+  implemented DEX coverage, Worker tests, the local Wrangler smoke, and
+  `scripts/dex-cnt-operational-evidence.sh` status-payload archiving.
+- [ ] Public Worker/version/status deploy evidence is still missing until the next Worker/static deploy
+  archives the live `/v1/status` response, route counts, decoded labels, `/v1/dex/coverage`, and UI
+  evidence with the DEX/CNT reload record.
 - [ ] WingRiders public DEX coverage remains missing. Local decoder/export/API readiness is present, but
   treasury/reward/non-swap negatives, pending request/order variants, external comparison rows,
   production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and

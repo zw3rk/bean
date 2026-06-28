@@ -131,6 +131,16 @@ const coverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
 };
+const status = {
+  status: "ok",
+  service: "bean-sentry-api",
+  app_version: "0.1.0",
+  worker_version: "test-worker-version",
+  version_source: "env",
+  git_sha: "test-sha",
+  deployed_at: "2026-06-28T12:00:00Z",
+  build_id: "test-build",
+};
 
 function response(pathname) {
   const mode = modeFile ? fs.readFileSync(modeFile, "utf8").trim() : "good";
@@ -141,6 +151,7 @@ function response(pathname) {
   if (pathname === "/v1/dex/volume") return [volumeRow];
   if (pathname === "/v1/dex/coverage") return coverage;
   if (pathname === "/v1/dex/trades") return [exactSundaeTrade];
+  if (pathname === "/v1/status") return status;
   return { error: "not found" };
 }
 
@@ -176,6 +187,12 @@ CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh"
 
 grep -F '✓ DEX/CNT operational evidence:' "$TMP/good.out" >/dev/null
 grep -F 'worker_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_app_version=0.1.0' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_version_source=env' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_git_sha=test-sha' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_deployed_at=2026-06-28T12:00:00Z' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_build_id=test-build' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'dex_pool_state_rows=10' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'dex_swap_rows=20' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_asset_rows=30' "$TMP/evidence/evidence.properties" >/dev/null
@@ -189,6 +206,7 @@ grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-au
 grep -F 'CNT label audit: network=mainnet' "$TMP/evidence/cnt-label-audit.txt" >/dev/null
 [ -s "$TMP/evidence/public-dex-pools.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
+[ -s "$TMP/evidence/public-worker-status.json" ]
 [ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
 [ -s "$TMP/evidence/dex-pair-label-audit.json" ]
 [ -s "$TMP/evidence/cnt-label-audit.json" ]
