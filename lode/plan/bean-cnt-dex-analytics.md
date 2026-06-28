@@ -1205,6 +1205,10 @@ applicable.
   `DexApiTest` applies the real ADA/WRT before/after fixture through pool and trade trackers and
   verifies `/dex/pools`, single-pool lookup, `/dex/pairs`, `/dex/volume`, and `/dex/trades` expose
   `WINGRIDERS_V2`, `35/10000` fees, final treasury-adjusted reserves, and WRT-to-ADA trade amounts.
+- [x] Prove the WingRiders ADA-to-WRT fixture reaches the local API/export boundary before production
+  backfill: `DexApiTest` now verifies `/dex/volume` and `/dex/trades` expose the ADA-input/WRT-output
+  direction, and `CntDexExportMainTest` verifies the same direction is written to `dex_swap.jsonl`
+  with ADA volume and no order-book fill rows.
 - [ ] Run the WingRiders production backfill/load/deploy gate: export decoded pool/trade rows,
   promote through ClickHouse staging, update Worker/static coverage copy, and verify public
   `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` evidence before
@@ -1618,6 +1622,13 @@ applicable.
   `nix develop -c gradle :bean-index:test --tests 'com.zw3rk.bean.index.dex.*' --tests
   com.zw3rk.bean.index.CntDexExportMainTest`, `nix develop -c make docs-check`, and
   `git diff --check`.
+- [x] 2026-06-28 WingRiders ADA-to-WRT API/export boundary coverage:
+  `DexApiTest.wingRidersAdaToWrtFixtureReachesVolumesAndTrades` proves the opposite-direction real
+  fixture reaches `/dex/volume` and `/dex/trades` with ADA input, WRT output, and ADA volume.
+  `CntDexExportMainTest.dexExportHelperWritesWingRidersRowsWithDexFilter` now also writes the
+  ADA-to-WRT fixture through filtered `dex_swap.jsonl`, proving `asset_in="lovelace"`,
+  `amount_in`, `amount_out`, `ada_volume`, empty `order_ref`, and no `dex_orderbook_fill` rows.
+  Public WingRiders coverage still requires the production backfill/load/deploy gate.
 - [x] 2026-06-28 WingRiders ADA-to-WRT opposite-direction fixture:
   `bean-index/src/test/resources/dex/wingriders-v2/` now pins tx
   `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181`, old pool

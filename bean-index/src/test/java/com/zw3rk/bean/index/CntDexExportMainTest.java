@@ -377,6 +377,38 @@ final class CntDexExportMainTest {
         Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
         "AMM reserve-delta export must not write order-book fills");
 
+    WingRidersV2FixtureSupport.Case adaToWrt = WingRidersV2FixtureSupport.adaWrtAdaToWrt();
+    Path adaToWrtOut = dir.resolve("wingriders-ada-to-wrt-out");
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(adaToWrtOut)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(adaToWrt.beforeBlock(), adaToWrt.afterBlock()),
+              new InMemoryIndex(),
+              DexTransactionContextTradeDecoders.none(),
+              sink,
+              Optional.of(Dex.WINGRIDERS_V2));
+    }
+    assertEquals(2, applied);
+    String adaToWrtSwap =
+        Files.readString(adaToWrtOut.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(adaToWrtSwap.contains("\"dex\":\"WINGRIDERS_V2\""), adaToWrtSwap);
+    assertTrue(adaToWrtSwap.contains("\"asset_in\":\"lovelace\""), adaToWrtSwap);
+    assertTrue(
+        adaToWrtSwap.contains("\"amount_in\":" + adaToWrt.scoop().expectedDeltaReserveA()),
+        adaToWrtSwap);
+    assertTrue(
+        adaToWrtSwap.contains(
+            "\"amount_out\":" + adaToWrt.scoop().expectedDeltaReserveB().negate()),
+        adaToWrtSwap);
+    assertTrue(
+        adaToWrtSwap.contains("\"ada_volume\":" + adaToWrt.scoop().expectedDeltaReserveA()),
+        adaToWrtSwap);
+    assertTrue(adaToWrtSwap.contains("\"order_ref\":\"\""), adaToWrtSwap);
+    assertFalse(
+        Files.exists(adaToWrtOut.resolve("dex_orderbook_fill.jsonl")),
+        "AMM reserve-delta export must not write order-book fills");
+
     Path filteredOut = dir.resolve("wingriders-filtered-out");
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(filteredOut)) {
       CntDexExportMain.exportDexRows(

@@ -179,6 +179,37 @@ final class DexApiTest {
   }
 
   @Test
+  void wingRidersAdaToWrtFixtureReachesVolumesAndTrades() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtAdaToWrt();
+    DexPoolTracker poolTracker = new DexPoolTracker();
+    DexTradeTracker tradeTracker = new DexTradeTracker();
+    for (IngestBlock b : List.of(c.beforeBlock(), c.afterBlock())) {
+      poolTracker.apply(b);
+      tradeTracker.apply(b);
+    }
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+
+    String pools = api.pools();
+    assertTrue(pools.contains("\"dex\":\"WINGRIDERS_V2\""), pools);
+    assertTrue(pools.contains("\"reserve_a\":" + c.after().expectedReserveA()), pools);
+    assertTrue(pools.contains("\"reserve_b\":" + c.after().expectedReserveB()), pools);
+
+    String volumes = api.volumes();
+    BigInteger expectedAdaVolume = c.scoop().expectedDeltaReserveA();
+    assertTrue(volumes.contains("\"trade_count\":1"), volumes);
+    assertTrue(volumes.contains("\"ada_volume\":" + expectedAdaVolume), volumes);
+
+    String pairKey = tradeTracker.pairs().iterator().next();
+    String trades = api.pairTrades(pairKey);
+    assertTrue(trades.contains("\"dex\":\"WINGRIDERS_V2\""), trades);
+    assertTrue(trades.contains("\"asset_in\":{\"ada\":true}"), trades);
+    assertTrue(trades.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveA()), trades);
+    assertTrue(
+        trades.contains("\"amount_out\":" + c.scoop().expectedDeltaReserveB().negate()), trades);
+    assertTrue(trades.contains("\"ada_volume\":" + expectedAdaVolume), trades);
+  }
+
+  @Test
   void muesliAmmFixturesReachLocalPoolsPairsVolumesAndTradesWithoutMainnetRegistration() {
     MuesliSwapAmmFixtureSupport.Case c = MuesliSwapAmmFixtureSupport.testPoolSwap();
     DexRegistry localRegistry = new DexRegistry(List.of(new MuesliSwapAmm()));
