@@ -510,6 +510,12 @@ applicable.
 - [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
   payout/fill fixtures, protocol decoders, `dex_orderbook_fill` export rows, ClickHouse load, Worker
   deploy, public routes, and UI evidence are still required before they count as public coverage.
+- [x] Public `/v1/dex/orderbook/fills` placeholder route availability is fixed without claiming
+  order-book coverage: the Worker returns `[]` when the optional `sentry.dex_orderbook_fill`
+  ClickHouse table is absent, still returns enriched rows when the table exists, and still preserves
+  non-missing ClickHouse failures as `502`. Worker/static deploy
+  `86ad3b91-d562-45b5-9dcf-d9bc472c5fd0` is public and the route now returns HTTP `200` with `[]`.
+  Evidence: [2026-06-28-orderbook-fills-route-deploy.md](../reports/2026-06-28-orderbook-fills-route-deploy.md).
 - [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
   off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
   `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a

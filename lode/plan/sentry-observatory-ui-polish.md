@@ -500,6 +500,11 @@ schemas.
   todo ledger: this checkout has no usable mainnet off-heap/LSM index, so Muesli AMM
   `OneSideDeposit`, Muesli order-book fill/cancel, and GeniusYield order execution evidence stay
   blocked until a real indexed-chain source or new audit tooling is supplied.
+- [x] Public `/v1/dex/orderbook/fills` route availability is fixed in the analytics todo ledger:
+  while the future `dex_orderbook_fill` ClickHouse table is absent, the deployed Worker now returns
+  HTTP `200` with `[]` instead of a missing-table `502`. This does not close MuesliSwap/GeniusYield
+  order-book coverage, which still needs real fixtures, decoders, export/load, public data, and UI
+  evidence.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.
