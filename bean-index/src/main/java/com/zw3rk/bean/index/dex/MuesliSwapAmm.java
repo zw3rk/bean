@@ -75,9 +75,15 @@ public final class MuesliSwapAmm implements DexDef {
 
   @Override
   public Fee feeOf(byte[] inlineDatum) {
-    return parsePoolDatum(inlineDatum)
-        .map(d -> new Fee(d.swapFee().intValueExact(), FEE_DENOMINATOR))
-        .orElse(new Fee(0, FEE_DENOMINATOR));
+    Optional<PoolDatum> datum = parsePoolDatum(inlineDatum);
+    if (datum.isEmpty()) {
+      return new Fee(0, FEE_DENOMINATOR);
+    }
+    try {
+      return new Fee(datum.orElseThrow().swapFee().intValueExact(), FEE_DENOMINATOR);
+    } catch (ArithmeticException e) {
+      return new Fee(0, FEE_DENOMINATOR);
+    }
   }
 
   @Override

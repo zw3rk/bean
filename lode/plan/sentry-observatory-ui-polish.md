@@ -121,7 +121,7 @@ schemas.
 - [x] The local MuesliSwap AMM hash-only pool-datum blocker is closed in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md): pool folding can resolve hash-only datum
   outputs through `QueryIndex` when an index is available. Muesli public coverage still remains open
-  until remaining non-swap/negative/oracle vectors, registration, backfill/load, `/v1/dex/coverage`,
+  until remaining `OneSideDeposit`/oracle evidence, registration, backfill/load, `/v1/dex/coverage`,
   and public UI evidence land.
 - [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes,
   WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures,
@@ -377,16 +377,17 @@ schemas.
   V1/V1.1 open order seeds, AMM pool/batch-order datum seeds, and two AMM old/new reserve-delta
   vectors are now pinned and tested; real AMM `Withdraw` and `Deposit` non-swap vectors are also
   pinned and tested. Matched/cancel order-book transactions, remaining AMM `OneSideDeposit` vectors,
-  additional negative fixtures, oracle comparison, and public coverage remain open.
+  oracle comparison, and public coverage remain open.
 - [x] MuesliSwap AMM local decoder progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   the first pool-state decoder is implemented and tested against the pinned pool datum, but remains
-  absent from mainnet registry/public coverage until remaining non-swap/negative/oracle vectors,
+  absent from mainnet registry/public coverage until remaining `OneSideDeposit`/oracle evidence,
   backfill/load, and public evidence exist.
 - [x] Current MuesliSwap AMM local-coverage work is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
-  the real `Deposit` non-swap vector is closed locally, and the remaining real `OneSideDeposit`
-  vector is explicitly tracked as an open public-coverage gate.
+  the real `Deposit` non-swap vector and malformed/wrong-address negative hardening are closed
+  locally, and the remaining real `OneSideDeposit` vector is explicitly tracked as an open
+  public-coverage gate.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,

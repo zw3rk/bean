@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
@@ -440,6 +441,153 @@ final class MuesliSwapAmmPoolDecoderTest {
             .isEmpty());
   }
 
+  @Test
+  void blockFoldingRejectsWrongAddressAndMalformedPoolDatumLookalikes() {
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    byte[] wrongPoolCredential = HEX.parseHex(MuesliSwapAmm.POOL_CRED_HEX);
+    wrongPoolCredential[0] ^= 1;
+    IngestBlock wrongAddress =
+        blockWithPoolOutput(POOL, scriptAddress(wrongPoolCredential), POOL.inlineDatum(), 20);
+    IngestBlock malformedDatum =
+        blockWithPoolOutput(POOL, poolAddress(), new byte[] {0x01, 0x02}, 21);
+
+    assertTrue(DEF.poolIdOf(POOL.value()).isPresent(), "fixture value must look like a pool");
+    assertBlockFoldingFindsNoMuesliPool(localRegistry, wrongAddress);
+    assertBlockFoldingFindsNoMuesliPool(localRegistry, malformedDatum);
+  }
+
+  @Test
+  void structuredMalformedPoolDatumsRejectAndFeeFallbackDoesNotThrow() {
+    assertRejectsDatum(muesliPoolDatumWithTopAlternative(1));
+    assertRejectsDatum(muesliPoolDatumWithFieldCount(3));
+    assertRejectsDatum(muesliPoolDatumWithNonConstrAssetRef());
+    assertRejectsDatum(
+        muesliPoolDatumWithRawAssetRef(
+            new byte[27], new byte[] {0x58}, Optional.of(POOL.poolToken())));
+    assertRejectsDatum(
+        muesliPoolDatumWithRawAssetRef(new byte[28], new byte[33], Optional.of(POOL.poolToken())));
+    assertRejectsDatum(
+        muesliPoolDatum(
+            Optional.empty(), Optional.empty(), BigInteger.ONE, BigInteger.valueOf(30)));
+    assertRejectsDatum(
+        muesliPoolDatum(
+            Optional.empty(),
+            Optional.of(POOL.poolToken()),
+            BigInteger.ZERO,
+            BigInteger.valueOf(30)));
+    assertRejectsDatum(
+        muesliPoolDatum(
+            Optional.empty(),
+            Optional.of(POOL.poolToken()),
+            BigInteger.ONE,
+            BigInteger.valueOf(-1)));
+
+    byte[] oversizedFee =
+        muesliPoolDatum(
+            Optional.empty(),
+            Optional.of(POOL.poolToken()),
+            BigInteger.ONE,
+            BigInteger.valueOf(Integer.MAX_VALUE).add(BigInteger.ONE));
+    assertRejectsDatum(oversizedFee);
+    assertEquals(new DexDef.Fee(0, 10_000), DEF.feeOf(oversizedFee));
+  }
+
+  private static void assertBlockFoldingFindsNoMuesliPool(
+      DexRegistry localRegistry, IngestBlock block) {
+    assertTrue(Pools.latestPerPool(block, localRegistry).isEmpty());
+    assertTrue(new DexCntEnricher(localRegistry).enrich(block).pools().isEmpty());
+
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(block);
+
+    assertTrue(Pools.latestPerPool(block, localRegistry, index).isEmpty());
+    assertTrue(
+        new DexCntEnricher(localRegistry, index, DexTransactionContextTradeDecoders.none())
+            .enrich(block)
+            .pools()
+            .isEmpty());
+  }
+
+  private static void assertRejectsDatum(byte[] datum) {
+    assertTrue(
+        DEF.decodePool(POOL.value(), POOL.coin(), datum, poolAddress(), 1, POOL.blockNo(), POOL.txId())
+            .isEmpty());
+  }
+
+  private static byte[] muesliPoolDatum(
+      Optional<AssetId> assetA, Optional<AssetId> assetB, BigInteger totalLiquidity, BigInteger fee) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 4);
+    writeMuesliAssetRef(w, assetA);
+    writeMuesliAssetRef(w, assetB);
+    w.writeInteger(totalLiquidity);
+    w.writeInteger(fee);
+    return w.toByteArray();
+  }
+
+  private static byte[] muesliPoolDatumWithTopAlternative(long alternative) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, alternative, 4);
+    writeMuesliAssetRef(w, Optional.empty());
+    writeMuesliAssetRef(w, Optional.of(POOL.poolToken()));
+    w.writeInteger(BigInteger.ONE);
+    w.writeInteger(BigInteger.valueOf(30));
+    return w.toByteArray();
+  }
+
+  private static byte[] muesliPoolDatumWithFieldCount(long fields) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, fields);
+    writeMuesliAssetRef(w, Optional.empty());
+    writeMuesliAssetRef(w, Optional.of(POOL.poolToken()));
+    w.writeInteger(BigInteger.ONE);
+    return w.toByteArray();
+  }
+
+  private static byte[] muesliPoolDatumWithNonConstrAssetRef() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 4);
+    w.writeBytes(new byte[0]);
+    writeMuesliAssetRef(w, Optional.of(POOL.poolToken()));
+    w.writeInteger(BigInteger.ONE);
+    w.writeInteger(BigInteger.valueOf(30));
+    return w.toByteArray();
+  }
+
+  private static byte[] muesliPoolDatumWithRawAssetRef(
+      byte[] policyA, byte[] nameA, Optional<AssetId> assetB) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 4);
+    writeRawMuesliAssetRef(w, policyA, nameA);
+    writeMuesliAssetRef(w, assetB);
+    w.writeInteger(BigInteger.ONE);
+    w.writeInteger(BigInteger.valueOf(30));
+    return w.toByteArray();
+  }
+
+  private static void writeMuesliAssetRef(CborWriter w, Optional<AssetId> asset) {
+    if (asset.isEmpty()) {
+      writeRawMuesliAssetRef(w, new byte[0], new byte[0]);
+      return;
+    }
+    AssetId id = asset.orElseThrow();
+    writeRawMuesliAssetRef(w, id.policyId(), id.assetName());
+  }
+
+  private static void writeRawMuesliAssetRef(CborWriter w, byte[] policy, byte[] name) {
+    writeConstr(w, 0, 2);
+    w.writeBytes(policy);
+    w.writeBytes(name);
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    if (alternative >= 0 && alternative <= 6) {
+      w.writeTag(121 + alternative).writeArrayHeader(fields);
+    } else {
+      w.writeTag(102).writeArrayHeader(2).writeUInt(alternative).writeArrayHeader(fields);
+    }
+  }
+
   private static PoolState decode(PoolFixture fixture) {
     return decode(fixture, 1);
   }
@@ -472,14 +620,19 @@ final class MuesliSwapAmmPoolDecoderTest {
   }
 
   private static IngestBlock blockWithPoolOutput(PoolFixture fixture, long slot) {
+    return blockWithPoolOutput(fixture, poolAddress(), fixture.inlineDatum(), slot);
+  }
+
+  private static IngestBlock blockWithPoolOutput(
+      PoolFixture fixture, byte[] address, byte[] inlineDatum, long slot) {
     Transaction.Output out =
         new Transaction.Output(
-            poolAddress(),
+            address,
             new Transaction.Value(fixture.coin(), fixture.value()),
             0,
             0,
             null,
-            new Transaction.Output.OutputDatum(null, fixture.inlineDatum()));
+            new Transaction.Output.OutputDatum(null, inlineDatum));
     Transaction tx = new Transaction(HEX.parseHex(fixture.txId()), List.of(), List.of(out), 0L);
     return new IngestBlock(
         Fixtures.point(slot, (int) (slot & 0xff)), fixture.blockNo(), List.of(Fixtures.btx(tx)));
