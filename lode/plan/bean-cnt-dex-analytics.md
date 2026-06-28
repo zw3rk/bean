@@ -814,6 +814,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   coverage: current CFMM and weighted-v2 local pool tests now reject zero ADA reserves, zero/negative
   traded-asset reserves, zero/negative liquidity-token quantities, and zero/negative pool-NFT
   quantities before any local pool row can be emitted.
+- [x] Add Splash current CFMM `cfmm:v6` local API/export parity without claiming public coverage:
+  the same local registry/export path now proves both `cfmm:v5` and `cfmm:v6` pool rows reach
+  `DexCntEnricher`, `DexApi`, and `CntDexExportMain.exportDexRows`, while reserve-delta swaps,
+  order-book rows, and default-mainnet registry export remain silent.
 - [x] Add rendered observatory screenshot support to the recurring deploy evidence path:
   `scripts/dex-cnt-operational-evidence.sh` can invoke an operator-supplied screenshot command,
   archive `public-observatory-screenshot.png`, record byte count/SHA-256, and fail closed when

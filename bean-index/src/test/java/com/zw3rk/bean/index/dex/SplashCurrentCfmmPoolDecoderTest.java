@@ -258,11 +258,22 @@ final class SplashCurrentCfmmPoolDecoderTest {
 
   @Test
   void localRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled() {
-    SpectrumLegacyCfmmFixtureSupport.PoolFixture v5 = SpectrumLegacyCfmmFixtureSupport.cfmmV5();
+    assertLocalRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled(
+        SpectrumLegacyCfmmFixtureSupport.cfmmV5(), 0x70);
+  }
+
+  @Test
+  void cfmmV6LocalRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled() {
+    assertLocalRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled(
+        SpectrumLegacyCfmmFixtureSupport.cfmmV6(), 0x76);
+  }
+
+  private static void assertLocalRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled(
+      SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture, int hashBase) {
     DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry();
     DexCntEnricher enricher = new DexCntEnricher(localRegistry);
 
-    DexCntEnricher.BlockDexRows rows = enricher.enrich(v5.block(0x70, 0x70));
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(fixture.block(hashBase, hashBase));
 
     assertEquals(1, rows.pools().size());
     assertEquals(Dex.SPLASH_CURRENT_CFMM, rows.pools().getFirst().dex());
@@ -273,19 +284,22 @@ final class SplashCurrentCfmmPoolDecoderTest {
         new DexPoolTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
     DexTradeTracker tradeTracker =
         new DexTradeTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
-    poolTracker.apply(v5.block(0x71, 0x71));
-    tradeTracker.apply(v5.block(0x71, 0x71));
+    poolTracker.apply(fixture.block(hashBase + 1, hashBase + 1));
+    tradeTracker.apply(fixture.block(hashBase + 1, hashBase + 1));
 
     DexApi api = new DexApi(poolTracker, tradeTracker);
     String pools = api.pools();
     assertTrue(pools.contains("\"dex\":\"SPLASH_CURRENT_CFMM\""), pools);
-    assertTrue(pools.contains("\"pool_id\":\"" + v5.poolId() + "\""), pools);
-    assertTrue(pools.contains("\"fee_numerator\":" + (100_000 - v5.apiPoolFeeNumX())), pools);
+    assertTrue(pools.contains("\"pool_id\":\"" + fixture.poolId() + "\""), pools);
+    assertTrue(
+        pools.contains("\"fee_numerator\":" + (100_000 - fixture.apiPoolFeeNumX())), pools);
     assertEquals("[]", api.volumes(), "current Splash CFMM local rows do not imply swap rows");
 
     SpectrumLegacyCfmmFixtureSupport.PoolFixture changed =
-        v5.withBalances(v5.coin() + 10_000_000L, v5.assetYQuantity().subtract(BigInteger.TEN));
-    DexCntEnricher.BlockDexRows secondRows = enricher.enrich(changed.block(0x72, 0x72));
+        fixture.withBalances(
+            fixture.coin() + 10_000_000L, fixture.assetYQuantity().subtract(BigInteger.TEN));
+    DexCntEnricher.BlockDexRows secondRows =
+        enricher.enrich(changed.block(hashBase + 2, hashBase + 2));
     assertEquals(1, secondRows.pools().size());
     assertTrue(secondRows.swaps().isEmpty(), "reserve-delta trades are disabled for Splash current");
   }
