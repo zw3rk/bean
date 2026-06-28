@@ -21,6 +21,16 @@ cat > "$TMP/oracle.json" <<'JSON'
     "bid_fee_denominator": 10000,
     "ask_fee_numerator": 40,
     "ask_fee_denominator": 10000
+  },
+  {
+    "dex": "WINGRIDERS_V2",
+    "pool_id": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f",
+    "asset_a": "lovelace",
+    "reserve_a": "42875771403",
+    "asset_b": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073.57696e67526964657273",
+    "reserve_b": "1974403497013",
+    "fee_numerator": 35,
+    "fee_denominator": 10000
   }
 ]
 JSON
@@ -41,6 +51,17 @@ cat > "$TMP/bean-match.json" <<'JSON'
     "ask_fee_numerator": 40,
     "ask_fee_denominator": 10000,
     "slot_no": 1
+  },
+  {
+    "dex": "WINGRIDERS_V2",
+    "pool_id": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f",
+    "asset_a": "lovelace",
+    "reserve_a": 42875771403,
+    "asset_b": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073.57696e67526964657273",
+    "reserve_b": "1974403497013",
+    "fee_numerator": 35,
+    "fee_denominator": 10000,
+    "slot_no": 13596505
   }
 ]
 JSON
@@ -58,8 +79,18 @@ cat > "$TMP/bean-mismatch.json" <<'JSON'
     "fee_denominator": 10000,
     "bid_fee_numerator": 30,
     "bid_fee_denominator": 10000,
-    "ask_fee_numerator": 41,
+    "ask_fee_numerator": 40,
     "ask_fee_denominator": 10000
+  },
+  {
+    "dex": "WINGRIDERS_V2",
+    "pool_id": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f",
+    "asset_a": "lovelace",
+    "reserve_a": 42875771403,
+    "asset_b": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073.57696e67526964657273",
+    "reserve_b": "1974403497014",
+    "fee_numerator": 35,
+    "fee_denominator": 10000
   }
 ]
 JSON

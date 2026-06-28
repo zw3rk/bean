@@ -730,6 +730,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
   com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --rerun-tasks`.
+- [x] Add WingRiders-shaped coverage to the provider-neutral pool differential harness without claiming
+  an external oracle row yet: `scripts/test/dex-pool-differential-test.sh` now includes the live
+  ADA/WRT pool id, reserves, assets, and `35/10000` fee shape, proves the normal bid/ask fallback
+  matches, and fails when the WingRiders reserve diverges. Verification:
+  `bash scripts/test/dex-pool-differential-test.sh` and
+  `nix develop --accept-flake-config -c shellcheck scripts/dex-pool-differential.sh
+  scripts/test/dex-pool-differential-test.sh`.
 - [ ] MuesliSwap AMM public coverage is still open. The local pool/batch-order/reserve-delta/export/API
   slices exist, but the real `OneSideDeposit` vector, external oracle/app comparison, production
   backfill/load, `/v1/dex/coverage`, and dashboard evidence are still missing.
