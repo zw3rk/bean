@@ -359,6 +359,10 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
   WingRiders now has native-asset treasury overflow fail-closed coverage, and MuesliSwap order-book has
   an inert row-family enum/test without public coverage.
+- [x] WingRiders local route-readiness progress is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
+  the local rich DEX API read model now has fixture coverage for WingRiders pools, pairs, volumes, and
+  trades, while the public backfill/deploy evidence gate remains open.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,

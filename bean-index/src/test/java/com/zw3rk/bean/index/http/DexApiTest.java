@@ -23,6 +23,8 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.dex.WingRidersV2;
+import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -126,5 +128,48 @@ final class DexApiTest {
     String ohlc = api.ohlc(pairKey, 1000);
     assertTrue(ohlc.contains("\"trades\":1"), "one candle, one trade");
     assertTrue(ohlc.contains("\"open\":"), "OHLC prices present");
+  }
+
+  @Test
+  void wingRidersFixturesReachPoolsPairsVolumesAndTrades() {
+    WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrt();
+    DexPoolTracker poolTracker = new DexPoolTracker();
+    DexTradeTracker tradeTracker = new DexTradeTracker();
+    for (IngestBlock b : List.of(c.beforeBlock(), c.afterBlock())) {
+      poolTracker.apply(b);
+      tradeTracker.apply(b);
+    }
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+    String poolId = HexFormat.of().formatHex(c.after().lpToken().assetName());
+
+    String pools = api.pools();
+    assertTrue(pools.contains("\"dex\":\"WINGRIDERS_V2\""), pools);
+    assertTrue(pools.contains("\"pool_id\":\"" + poolId + "\""), pools);
+    assertTrue(pools.contains("\"reserve_a\":" + c.after().expectedReserveA()), pools);
+    assertTrue(pools.contains("\"reserve_b\":" + c.after().expectedReserveB()), pools);
+    assertTrue(pools.contains("\"fee_numerator\":" + WingRidersV2.SWAP_FEE_NUMERATOR), pools);
+    assertTrue(pools.contains("\"fee_denominator\":" + WingRidersV2.FEE_DENOMINATOR), pools);
+
+    String one = api.pool(poolId).orElseThrow();
+    assertTrue(one.contains("\"dex\":\"WINGRIDERS_V2\""), one);
+    assertTrue(one.contains("\"bid_fee_numerator\":" + WingRidersV2.SWAP_FEE_NUMERATOR), one);
+    assertTrue(one.contains("\"ask_fee_numerator\":" + WingRidersV2.SWAP_FEE_NUMERATOR), one);
+
+    String pairs = api.pairs();
+    assertTrue(pairs.contains("\"pool_count\":1"), pairs);
+    assertTrue(pairs.contains("\"reserve_a\":" + c.after().expectedReserveA()), pairs);
+    assertTrue(pairs.contains("\"reserve_b\":" + c.after().expectedReserveB()), pairs);
+
+    String volumes = api.volumes();
+    BigInteger expectedAdaVolume = c.scoop().expectedDeltaReserveA().negate();
+    assertTrue(volumes.contains("\"trade_count\":1"), volumes);
+    assertTrue(volumes.contains("\"ada_volume\":" + expectedAdaVolume), volumes);
+
+    String pairKey = tradeTracker.pairs().iterator().next();
+    String trades = api.pairTrades(pairKey);
+    assertTrue(trades.contains("\"dex\":\"WINGRIDERS_V2\""), trades);
+    assertTrue(trades.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveB()), trades);
+    assertTrue(trades.contains("\"amount_out\":" + expectedAdaVolume), trades);
+    assertTrue(trades.contains("\"ada_volume\":" + expectedAdaVolume), trades);
   }
 }

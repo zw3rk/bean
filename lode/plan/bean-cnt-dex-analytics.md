@@ -243,6 +243,10 @@ linked implementation, production load, public API evidence, and UI evidence are
 - [x] MuesliSwap order-book has an inert row-family key for future decoders:
   `Dex.MUESLISWAP_ORDERBOOK` can render `dex_orderbook_fill` rows and is explicitly absent from
   `DexRegistry.mainnet()`, so the modeling work advances without implying public coverage.
+- [x] WingRiders local Dex API route-readiness is covered: existing live fixtures now drive
+  `DexPoolTracker`/`DexTradeTracker` through `DexApiTest`, proving local `/dex/pools`, single-pool,
+  `/dex/pairs`, `/dex/volume`, and `/dex/trades` output contains WingRiders fees, reserves, and
+  treasury-adjusted swap amounts.
 - [ ] Order-book decoder/export/backfill work remains missing: future MuesliSwap/GeniusYield decoders
   still need real fixtures, transaction-context decoding, protocol-specific fill decoder wiring,
   ClickHouse load evidence, Worker/static deploy evidence, and public UI evidence before they count
@@ -901,6 +905,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   follows the compact serializer V1 shape found in live fixtures, pool reserves subtract same-side
   treasury balances, stableswap remains fail-closed, and pending WRT-to-ADA, ADA-to-WRT, and
   ADA-to-DJED order intents decode from the compact request datum.
+- [x] Prove WingRiders rows reach the local rich DEX API read model before production backfill:
+  `DexApiTest` applies the real ADA/WRT before/after fixture through pool and trade trackers and
+  verifies `/dex/pools`, single-pool lookup, `/dex/pairs`, `/dex/volume`, and `/dex/trades` expose
+  `WINGRIDERS_V2`, `35/10000` fees, final treasury-adjusted reserves, and WRT-to-ADA trade amounts.
 - [ ] Run the WingRiders production backfill/load/deploy gate: export decoded pool/trade rows,
   promote through ClickHouse staging, update Worker/static coverage copy, and verify public
   `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades` evidence before
@@ -1850,6 +1858,12 @@ linked implementation, production load, public API evidence, and UI evidence are
   registration. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --tests
   com.zw3rk.bean.index.dex.DexOrderBookFillTest --rerun-tasks`.
+- [x] 2026-06-28 WingRiders local Dex API route-readiness gate:
+  `DexApiTest.wingRidersFixturesReachPoolsPairsVolumesAndTrades` drives the real ADA/WRT fixture
+  through `DexPoolTracker`, `DexTradeTracker`, and `DexApi`, proving local read-model output has
+  WingRiders pool rows, pair aggregates, volume rows, and recent trades with treasury-adjusted values.
+  Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.http.DexApiTest --rerun-tasks`.
 
 ## Public Sentry API routes
 
