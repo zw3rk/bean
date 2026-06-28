@@ -495,6 +495,10 @@ schemas.
   Spectrum legacy, Splash current CFMM, and Splash weighted fixtures now prove the default mainnet
   registry emits no pool, swap, or order-book fill export artifacts. This does not close
   Splash/Spectrum public coverage or production backfill evidence.
+- [x] Current Splash/Spectrum shared golden-vector hardening is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29):
+  source-mapped `cfmm:v1`, `cfmm:v5`, `cfmm:v6`, and `weighted:v2` pool fixtures now run through the
+  shared local DEX golden-vector harness while default mainnet registry coverage stays silent.
 - [x] Current deploy-evidence screenshot hardening is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   screenshot artifacts must now be structurally complete PNGs with positive dimensions before future

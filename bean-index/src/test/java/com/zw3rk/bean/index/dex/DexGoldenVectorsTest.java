@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -70,6 +71,13 @@ final class DexGoldenVectorsTest {
       BigInteger expectedReserveA,
       BigInteger expectedReserveB,
       int expectedFeeNumerator,
+      int expectedFeeDenominator) {}
+
+  private record LocalPoolVector(
+      String name,
+      DexRegistry registry,
+      SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture,
+      Dex expectedDex,
       int expectedFeeDenominator) {}
 
   private static AssetId asset(byte[] policy, String name) {
@@ -156,6 +164,19 @@ final class DexGoldenVectorsTest {
                     () -> assertSundaePoolVector(registry, c)));
   }
 
+  @TestFactory
+  Stream<DynamicTest> splashSpectrumLocalPoolVectors() {
+    return splashSpectrumLocalPoolCases()
+        .map(
+            v ->
+                DynamicTest.dynamicTest(
+                    v.name(),
+                    () -> {
+                      assertSplashSpectrumLocalPoolVector(v);
+                      assertSplashSpectrumMainnetRegistryStaysSilent(v);
+                    }));
+  }
+
   @Test
   void wingRidersV2LiveAdaWrtPoolVector() {
     Properties p = loadProperties("/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties");
@@ -211,6 +232,73 @@ final class DexGoldenVectorsTest {
     assertEquals(c.pool().bidFee(), c.pool().askFee(), "fixture stays inside symmetric-fee gate");
     assertEquals(c.pool().bidFee(), p.feeNumerator(), "fee numerator");
     assertEquals(10_000, p.feeDenominator(), "fee denominator");
+  }
+
+  private static Stream<LocalPoolVector> splashSpectrumLocalPoolCases() {
+    return Stream.of(
+        new LocalPoolVector(
+            "splash-spectrum-legacy-cfmm-v1",
+            SpectrumLegacyCfmmFixtureSupport.localRegistry(),
+            SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1(),
+            Dex.SPECTRUM_LEGACY_CFMM,
+            1000),
+        new LocalPoolVector(
+            "splash-spectrum-current-cfmm-v5",
+            SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
+            Dex.SPLASH_CURRENT_CFMM,
+            100_000),
+        new LocalPoolVector(
+            "splash-spectrum-current-cfmm-v6",
+            SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV6(),
+            Dex.SPLASH_CURRENT_CFMM,
+            100_000),
+        new LocalPoolVector(
+            "splash-spectrum-weighted-v2",
+            SpectrumLegacyCfmmFixtureSupport.splashWeightedLocalRegistry(),
+            SpectrumLegacyCfmmFixtureSupport.weightedV2(),
+            Dex.SPLASH_WEIGHTED_V2,
+            100_000));
+  }
+
+  private static void assertSplashSpectrumLocalPoolVector(LocalPoolVector v) {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture = v.fixture();
+    DexDef def = v.registry().poolDexOf(fixture.value()).orElseThrow();
+    PoolState p =
+        def.decodePool(
+                fixture.value(),
+                fixture.coin(),
+                fixture.inlineDatum(),
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .orElseThrow();
+
+    assertEquals(v.expectedDex(), def.dex(), "identified DEX");
+    assertEquals(v.expectedDex(), p.dex(), "decoded DEX");
+    assertEquals(fixture.poolId(), p.poolId(), "pool id");
+    assertEquals(Optional.empty(), p.assetA(), "ADA is side A for " + fixture.surface());
+    assertEquals(BigInteger.valueOf(fixture.coin()), p.reserveA(), "reserve A");
+    assertEquals(fixture.assetY(), p.assetB().orElseThrow(), "asset B");
+    assertEquals(fixture.assetYQuantity(), p.reserveB(), "reserve B");
+    assertEquals(
+        v.expectedFeeDenominator() - (int) fixture.apiPoolFeeNumX(),
+        p.feeNumerator(),
+        "fee numerator");
+    assertEquals(v.expectedFeeDenominator(), p.feeDenominator(), "fee denominator");
+    assertEquals(fixture.blockNo(), p.blockNo(), "block number");
+    assertEquals(fixture.txId(), p.txId(), "transaction id");
+  }
+
+  private static void assertSplashSpectrumMainnetRegistryStaysSilent(LocalPoolVector v) {
+    assertTrue(
+        DexRegistry.mainnet().poolDexOf(v.fixture().value()).isEmpty(),
+        v.name() + " must not claim public coverage through the default registry");
+    assertTrue(
+        DexRegistry.mainnet().defs().stream().noneMatch(d -> d.dex() == v.expectedDex()),
+        v.expectedDex() + " must stay absent from the default mainnet registry");
   }
 
   private static Properties loadProperties(String resource) {

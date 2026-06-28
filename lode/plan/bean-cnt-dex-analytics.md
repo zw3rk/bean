@@ -1014,6 +1014,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   run through the default mainnet registry. Public Splash/Spectrum coverage remains gated on source
   closure, broader golden vectors, registration, backfill/load, public route evidence, label audits,
   and dashboard evidence.
+- [x] Add Splash/Spectrum local pool fixtures to the shared DEX golden-vector harness without claiming
+  public coverage: `DexGoldenVectorsTest` now covers source-mapped `cfmm:v1`, `cfmm:v5`, `cfmm:v6`, and
+  `weighted:v2` pool fixtures through explicit local registries and also proves the default mainnet
+  registry stays silent for every fixture. This advances local readiness while public Splash/Spectrum
+  coverage remains gated on source closure, swap/non-swap/pending-order vectors, registration,
+  backfill/load, public route evidence, label audits, and dashboard evidence.
 - [x] Add rendered observatory screenshot support to the recurring deploy evidence path:
   `scripts/dex-cnt-operational-evidence.sh` can invoke an operator-supplied screenshot command,
   archive `public-observatory-screenshot.png`, record byte count/SHA-256, and fail closed when
