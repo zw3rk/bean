@@ -395,6 +395,12 @@ schemas.
   the local pending-order evidence shape gap is now a checked item there, while deterministic mainnet
   mempool body capture, live pending/filled browser proof, future DEX coverage, recurring label and
   CIP-26 health, deploy evidence, and linear-only integration remain unchecked gates.
+- [x] Latest 2026-06-29 "track all of these missing items" follow-up is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29):
+  the completed UI/present-public-route items stay checked, while public DEX protocol breadth,
+  WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance,
+  future pair-label quality, recurring CNT/CIP-26 registry health, deterministic mempool body capture,
+  live pending/filled order proof, deploy/status evidence, and linear-only integration remain unchecked.
 - [ ] Preserve linear history when landing this branch: rebase or fast-forward only, no merge commit.
 
 ## Latest User-Report Todo Sync
@@ -406,7 +412,7 @@ schemas.
   SundaeSwap V3 visibility, route evidence, top-CNT `HOSKY` label evidence, and the current CIP-26
   registry load.
 - [ ] Keep data/ops misses in
-  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#explicit-user-report-todo-sync-2026-06-28):
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29):
   future DEX protocol decoders/backfills, recurring pair-label audits, recurring CIP-26 reload health,
   deterministic mempool body capture, post-deploy evidence, and linear-only integration.
 - [x] Latest follow-up missing-item sync is mirrored in

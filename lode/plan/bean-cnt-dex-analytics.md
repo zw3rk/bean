@@ -1166,6 +1166,54 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward and do
   not create or accept a merge commit.
 
+### Current open-only missing-item todo sync (2026-06-29)
+
+This is the current user-facing missing-item ledger after the latest "track all of these missing items"
+follow-up. Keep unchecked entries open until the named public implementation, evidence, deployment, or
+integration gate is actually complete.
+
+- [x] The original UI polish reports are closed and should not be reopened without a new regression:
+  wider `ON THE SPINE` block detail panel, multi-line output values with shortened long asset labels,
+  known-mempool relative timestamp/body-availability copy, quarantined-validator description/alignment,
+  deep-validator wording, public `/v1/dex/*` URL notes, current SundaeSwap V3 visibility, and current
+  top-CNT `HOSKY`/CIP-26 evidence.
+- [ ] Public DEX protocol breadth beyond the current production set remains open. Rows beyond
+  `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` require source-pinned identifiers, golden vectors,
+  decoder/export support, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence,
+  decoded-label evidence, and dashboard evidence before users should expect them publicly.
+- [ ] WingRiders public coverage remains open despite local decoder/export/API readiness. Close only
+  after real treasury/reward/non-swap/request vectors, external comparison rows, guarded production
+  backfill/load, required-DEX public evidence, and dashboard evidence are archived.
+- [ ] MuesliSwap AMM public coverage remains open until the real `OneSideDeposit` vector, external
+  oracle/app comparison, production backfill/load, `/v1/dex/coverage`, and dashboard evidence pass.
+- [ ] MuesliSwap and GeniusYield order-book public coverage remains open until real fill/cancel/payout/
+  redeemer vectors, pending-order candidates, export/load, order-book routes, label evidence, and UI
+  evidence pass for each claimed protocol.
+- [ ] Splash/Spectrum public coverage remains open until source-to-deployed-script closure, broader pool
+  and swap/non-swap/pending-order golden vectors, registration, backfill/load, label audits,
+  `/v1/dex/coverage`, and dashboard evidence are complete.
+- [ ] VyFinance public coverage remains open until primary deployed-contract sources, validator hashes,
+  audit appendix/hash list, golden vectors, decoder implementation, backfill/load, route evidence, and UI
+  evidence are available.
+- [ ] Future DEX pair-label quality remains a release gate for every new protocol load. Raw pair
+  fragments such as `7ccb5f1c63/be18c25cdb`, pool-NFT labels, CIP-67/CIP-68 prefixes, nameless policies,
+  and stale decoded pair labels must be classified and fixed or explicitly shortened before the protocol
+  is marked public.
+- [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
+  Box B registry mirror/source commit, exporter `--cip26-dir`, non-zero trimmed `cip26_rows`, staged
+  ClickHouse promotion, public `/v1/cnt/*` evidence, top-CNT label quality, and dashboard rendering.
+- [ ] Deterministic mainnet mempool body capture remains open until the controlled-node path archives
+  real captured body bytes/digests, body timestamps, decoded DEX intents, consumed-output reconciliation,
+  stream frames, and browser evidence.
+- [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
+  least one decoded pending order and one consumed-output filled/reconciled event with public stream and
+  UI evidence.
+- [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring. Every deploy or reload
+  must archive `/v1/status`, route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows, and
+  UI evidence before it is accepted as healthy.
+- [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward; do not
+  create or accept a merge commit.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public
