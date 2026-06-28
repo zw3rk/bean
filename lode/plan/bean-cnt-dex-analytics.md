@@ -1052,6 +1052,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `pending_order` frames, so a frame cannot drift in coin, intent, or any other event field while
   keeping the same order key. Regression coverage rejects pending frame payload drift and filled
   intent drift.
+- [x] Harden future DEX label evidence against decoded-label drift without claiming new public
+  protocol coverage: `scripts/dex-pair-label-audit.sh` and `scripts/cip26-public-evidence.sh` now
+  fail closed when a row exposes decoded `asset_a_label`/`asset_b_label` values but `pair_label`
+  contains a different decoded side. Regression fixtures reject stale `PAW/MIN` and `ADA/WRT`
+  pair labels while the current public mainnet evidence still passes.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair

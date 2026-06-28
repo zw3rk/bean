@@ -306,6 +306,28 @@ function auditPairLabel(row, source, rowIndex, errors, stats) {
   });
 }
 
+function auditPairSideConsistency(row, source, rowIndex, errors) {
+  if (!("asset_a_label" in row) || !("asset_b_label" in row)) return;
+  const pair = text(row.pair_label);
+  const sideA = text(row.asset_a_label);
+  const sideB = text(row.asset_b_label);
+  if (!pair || !sideA || !sideB) return;
+  const parts = splitPair(pair);
+  if (parts.length !== 2) return;
+  const pairSides = parts.map((part) => part.toLowerCase()).sort();
+  const decodedSides = [sideA.toLowerCase(), sideB.toLowerCase()].sort();
+  if (pairSides[0] !== decodedSides[0] || pairSides[1] !== decodedSides[1]) {
+    errors.push({
+      source,
+      row: rowIndex,
+      field: "pair_label",
+      reason: "pair_label sides differ from decoded side labels",
+      label: pair,
+      expected: `${sideA}/${sideB}`,
+    });
+  }
+}
+
 function auditRows(rows, source, errors, stats) {
   rows.forEach((row, index) => {
     stats.rows_checked++;
@@ -321,6 +343,7 @@ function auditRows(rows, source, errors, stats) {
     }
     recordDexSample(row, stats);
     auditPairLabel(row, source, index, errors, stats);
+    auditPairSideConsistency(row, source, index, errors);
     if ("asset_a_label" in row) auditSideLabel(row, source, index, "asset_a_label", errors, stats);
     if ("asset_b_label" in row) auditSideLabel(row, source, index, "asset_b_label", errors, stats);
     if ("asset_in_label" in row) auditSideLabel(row, source, index, "asset_in_label", errors, stats);

@@ -222,6 +222,9 @@ function responseRows(url) {
     if (mode === "raw-dex-pairs") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
     }
+    if (mode === "dex-pairs-side-mismatch") {
+      return [{ ...topAggregatePair, asset_a_label: "ADA", asset_b_label: "MIN", pair_label: "ADA/WRT" }];
+    }
     if (mode === "cip67-pairs") {
       return [pawChicoin, leakedCip67Pair];
     }
@@ -518,6 +521,17 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   exit 1
 fi
 grep -F 'DEX pairs row 0 leaked the reported raw PAW/CHICOIN label class' "$TMP/raw-dex-pairs.err" >/dev/null
+
+printf 'dex-pairs-side-mismatch\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/dex-pairs-side-mismatch.out" 2>"$TMP/dex-pairs-side-mismatch.err"; then
+  echo "expected public evidence to fail with inconsistent DEX pair side labels" >&2
+  exit 1
+fi
+grep -F 'DEX pairs row 0 pair_label sides differ from decoded side labels' \
+  "$TMP/dex-pairs-side-mismatch.err" >/dev/null
 
 printf 'raw-dex-volume\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

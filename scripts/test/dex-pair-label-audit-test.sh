@@ -149,6 +149,9 @@ function rows(url) {
     if (mode === "raw-side-label") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "CHICOIN", pair_label: "PAW/CHICOIN" }];
     }
+    if (mode === "pair-side-mismatch") {
+      return [{ ...pawChicoin, asset_a_label: "PAW", asset_b_label: "CHICOIN", pair_label: "PAW/MIN" }];
+    }
     if (mode === "wrong-network-pool") {
       return [{ ...pawChicoin, network: "preview" }];
     }
@@ -279,7 +282,7 @@ if (summary.shortened_raw_fallbacks !== 4) {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label wrong-network-pool pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label trades-raw-label trades-raw-pair-label wrong-network-trade orderbook-raw-label orderbook-raw-pair-label wrong-network-orderbook shortened-too-short shortened-too-long missing-pair-label malformed-pair-label object-response orderbook-object-response; do
+for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pair-side-mismatch wrong-network-pool pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label trades-raw-label trades-raw-pair-label wrong-network-trade orderbook-raw-label orderbook-raw-pair-label wrong-network-orderbook shortened-too-short shortened-too-long missing-pair-label malformed-pair-label object-response orderbook-object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -297,6 +300,7 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
     full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
     raw-fingerprint) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     raw-side-label) grep -F 'asset_a_label bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    pair-side-mismatch) grep -F 'dex_pools row 0 pair_label pair_label sides differ from decoded side labels: "PAW/MIN" expected "PAW/CHICOIN"' "$TMP/${mode}.err" >/dev/null ;;
     wrong-network-pool) grep -F 'dex_pools row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
     pairs-raw-side-label) grep -F 'dex_pairs row 0 asset_b_label bare raw hex fragment: "4d494e"' "$TMP/${mode}.err" >/dev/null ;;
     volume-raw-fragment) grep -F 'dex_volume row 0 pair_label[1] bare raw hex fragment: "50414c4d0a"' "$TMP/${mode}.err" >/dev/null ;;

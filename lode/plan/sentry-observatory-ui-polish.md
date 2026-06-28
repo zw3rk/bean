@@ -347,6 +347,10 @@ schemas.
   or an explicit shortened raw fallback. The recurring release gate must include the strengthened
   local checks for malformed shortened fallbacks, required-DEX filtered side labels, order-book fill
   labels, and order-detail trade labels before any new protocol is marked public.
+- [x] Latest DEX label-evidence hardening is mirrored in the analytics ledger: public evidence now
+  rejects decoded `pair_label` values that drift away from decoded `asset_a_label`/`asset_b_label`
+  sides. This is a local guard for future protocol loads and does not close the recurring DEX
+  label-quality gate above.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
   `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.
