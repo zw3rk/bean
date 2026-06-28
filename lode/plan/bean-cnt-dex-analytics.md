@@ -638,6 +638,12 @@ applicable.
   `dex-pair-label-audit.sh` volume failure. Verification: `make sentry-api-cf-test`,
   `bash scripts/test/dex-pair-label-audit-test.sh`, `git diff --check`, `make docs-check`, and
   `make verify-rules`.
+- [x] Recurring public CIP-26/DEX evidence now guards this class before future deploy acceptance:
+  `scripts/cip26-public-evidence.sh` fetches `/v1/dex/volume`, rejects generic bare raw hex pair
+  sides, full raw asset ids, raw fingerprints, and naked CIP-67/pool-NFT prefixes across pools,
+  pairs, volume, and order-detail pair labels. `scripts/test/cip26-public-evidence-test.sh` includes
+  a negative `/v1/dex/volume` `ADA/50414c4d0a` fixture, and the current public mainnet evidence pass
+  remains green.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw

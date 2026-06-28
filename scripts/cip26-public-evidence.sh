@@ -20,8 +20,8 @@ Options:
 The check fails when the public CNT route has no registry-enriched rows. It also verifies the public
 DEX coverage claim. On mainnet it proves that the previously reported HOSKY fingerprint is not the
 primary label and that the PAW/CHICOIN DEX pair is decoded on the DEX pool route rather than
-rendered as short hex fragments. The DEX pairs route is an aggregate top-N view, so it is checked for
-raw-label leaks but is not required to contain that exact single-pool sample.
+rendered as short hex fragments. The DEX pairs and volume routes are aggregate top-N views, so they
+are checked for raw-label leaks but are not required to contain that exact single-pool sample.
 
 When --require-dex-order-detail is set, the check also proves the public trades route has at least
 one exact order-context row with non-empty order_ref, gross input/output, minimum output, payout,
@@ -93,11 +93,13 @@ command -v node >/dev/null || fail "node is required for public JSON evidence va
 cnt_url="${API_BASE}/v1/cnt/tokens?network=${NETWORK}"
 dex_pools_url="${API_BASE}/v1/dex/pools?network=${NETWORK}"
 dex_pairs_url="${API_BASE}/v1/dex/pairs?network=${NETWORK}"
+dex_volume_url="${API_BASE}/v1/dex/volume?network=${NETWORK}&limit=100"
 dex_coverage_url="${API_BASE}/v1/dex/coverage?network=${NETWORK}"
 
 curl -fsS --max-time "$TIMEOUT" "$cnt_url" -o "$TMP/cnt.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pools_url" -o "$TMP/dex-pools.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pairs_url" -o "$TMP/dex-pairs.json"
+curl -fsS --max-time "$TIMEOUT" "$dex_volume_url" -o "$TMP/dex-volume.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_coverage_url" -o "$TMP/dex-coverage.json"
 printf '[]\n' >"$TMP/dex-trades.json"
 
@@ -107,7 +109,7 @@ if [ "${#REQUIRED_DEXES[@]}" -gt 0 ]; then
 fi
 
 export API_BASE TMP TIMEOUT
-node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" "$required_dexes_csv" <<'NODE'
+node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" "$required_dexes_csv" <<'NODE'
 const fs = require("node:fs");
 const childProcess = require("node:child_process");
 
@@ -115,6 +117,7 @@ const [
   cntPath,
   dexPoolsPath,
   dexPairsPath,
+  dexVolumePath,
   dexCoveragePath,
   dexTradesPath,
   network,
@@ -192,23 +195,55 @@ function pairLabel(row) {
   return String(row?.pair_label ?? "").trim();
 }
 
+function splitPair(label) {
+  return String(label ?? "")
+    .trim()
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function isShortenedRawFallback(label) {
+  const value = String(label ?? "").trim().toLowerCase();
+  return (
+    /^[0-9a-f]{6,12}\.\.\.[0-9a-f]{6,12}$/.test(value) ||
+    /^[0-9a-f]{6,12}…[0-9a-f]{6,12}$/.test(value) ||
+    /^asset1[0-9a-z]{4,}\.\.\.[0-9a-z]{4,}$/.test(value) ||
+    /^asset1[0-9a-z]{4,}…[0-9a-z]{4,}$/.test(value)
+  );
+}
+
+function rawPairLabelReason(label) {
+  const value = String(label ?? "").trim().toLowerCase();
+  if (!value || isShortenedRawFallback(value)) return "";
+  const leakedPrefix = forbiddenPairLabelPrefixes.find((prefix) => value.startsWith(prefix));
+  if (leakedPrefix) return `naked pool-NFT/CIP-67 prefix ${leakedPrefix}`;
+  if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
+  if (/^[0-9a-f]{40,}\.[0-9a-f]*$/.test(value)) return "full raw asset id";
+  if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
+  if (/^[0-9a-f]{6,16}$/.test(value)) return "bare raw hex fragment";
+  return "";
+}
+
 function assertNoLeakedPrimaryPairLabels(rows, label) {
   rows.forEach((row, index) => {
     const primary = pairLabel(row);
     if (!primary) return;
-    const parts = primary.split("/").map((part) => part.toLowerCase());
+    const parts = splitPair(primary);
+    if (parts.length !== 2) {
+      fail(`${label} row ${index} has malformed pair_label: ${JSON.stringify(row)}`);
+    }
     if (
-      parts.length === 2 &&
-      parts[0].startsWith(reportedRawPairLabelParts[0]) &&
-      parts[1].startsWith(reportedRawPairLabelParts[1])
+      parts[0].toLowerCase().startsWith(reportedRawPairLabelParts[0]) &&
+      parts[1].toLowerCase().startsWith(reportedRawPairLabelParts[1])
     ) {
       fail(`${label} row ${index} leaked the reported raw PAW/CHICOIN label class: ${JSON.stringify(row)}`);
     }
-    const leakedPrefix = parts.find((part) =>
-      forbiddenPairLabelPrefixes.some((prefix) => part.startsWith(prefix)),
-    );
-    if (leakedPrefix) {
-      fail(`${label} row ${index} leaked a pool-NFT/CIP-67 prefix in pair_label: ${JSON.stringify(row)}`);
+    for (const [partIndex, part] of parts.entries()) {
+      const reason = rawPairLabelReason(part);
+      if (reason) {
+        fail(`${label} row ${index} pair_label[${partIndex}] ${reason}: ${JSON.stringify(row)}`);
+      }
     }
   });
 }
@@ -301,6 +336,15 @@ function dexOrderDetailEvidence(rows) {
     if (!pair || !pair.includes("/")) {
       return { rows: 0, error: `DEX trades order-detail row ${index} is missing decoded pair_label: ${JSON.stringify(row)}` };
     }
+    for (const [partIndex, part] of splitPair(pair).entries()) {
+      const reason = rawPairLabelReason(part);
+      if (reason) {
+        return {
+          rows: 0,
+          error: `DEX trades order-detail row ${index} pair_label[${partIndex}] ${reason}: ${JSON.stringify(row)}`,
+        };
+      }
+    }
   }
   return { rows: detailRows.length, error: "" };
 }
@@ -359,6 +403,7 @@ function findPawChicoin(rows) {
 const cntRows = readRows(cntPath, "CNT");
 const dexPoolRows = readRows(dexPoolsPath, "DEX pools");
 const dexPairRows = readRows(dexPairsPath, "DEX pairs");
+const dexVolumeRows = readRows(dexVolumePath, "DEX volume");
 const dexCoverage = readObject(dexCoveragePath, "DEX coverage");
 let dexTradeRows = readRows(dexTradesPath, "DEX trades");
 if (cntRows.length === 0) {
@@ -371,6 +416,7 @@ if (cip26Rows.length === 0) {
 assertCoverage(dexCoverage);
 assertNoLeakedPrimaryPairLabels(dexPoolRows, "DEX pools");
 assertNoLeakedPrimaryPairLabels(dexPairRows, "DEX pairs");
+assertNoLeakedPrimaryPairLabels(dexVolumeRows, "DEX volume");
 
 const requiredDexEvidence = requiredEvidenceDexes.map(filteredDexEvidence);
 

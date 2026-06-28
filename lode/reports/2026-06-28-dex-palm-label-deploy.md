@@ -1,3 +1,8 @@
+---
+type: Report
+title: "DEX PALM label fix deploy - 2026-06-28"
+---
+
 # DEX PALM Label Fix Deploy - 2026-06-28
 
 ## Scope

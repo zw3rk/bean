@@ -493,6 +493,9 @@ schemas.
   ledger: `50414c4d0a` now decodes as `PALM`, embedded controls still fail closed to fallback labels,
   and local Worker, panel-format, and audit-script regressions pass. Public production routes now
   show the fixed label.
+- [x] The recurring public CIP-26/DEX evidence path now includes `/v1/dex/volume` and rejects generic
+  raw pair-label sides like `50414c4d0a`, full raw asset ids, raw fingerprints, and naked
+  CIP-67/pool-NFT prefixes before future Worker/static deploys or reloads are accepted.
 - [ ] Current mainnet-index-dependent Muesli/GeniusYield evidence work remains open in the analytics
   todo ledger: this checkout has no usable mainnet off-heap/LSM index, so Muesli AMM
   `OneSideDeposit`, Muesli order-book fill/cancel, and GeniusYield order execution evidence stay

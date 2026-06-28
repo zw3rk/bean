@@ -68,6 +68,13 @@ const topAggregatePair = {
   reserve_a: "4101270290161",
   reserve_b: "211151890809440",
 };
+const volumeRow = {
+  network: "mainnet",
+  pair: "aa.4e49474854|bb.5553444d",
+  ada_volume: "123456",
+  trades: 42,
+  pair_label: "NIGHT/USDM",
+};
 const exactSundaeTrade = {
   network: "mainnet",
   dex: "SUNDAESWAP_V3",
@@ -157,6 +164,12 @@ function responseRows(url) {
       return [pawChicoin, leakedCip67Pair];
     }
     return [topAggregatePair];
+  }
+  if (pathname === "/v1/dex/volume") {
+    if (mode === "raw-dex-volume") {
+      return [{ ...volumeRow, pair_label: "ADA/50414c4d0a" }];
+    }
+    return [volumeRow];
   }
   if (pathname === "/v1/dex/coverage") {
     if (mode === "wing" || mode === "coverage-wing") {
@@ -328,6 +341,16 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   echo "expected public evidence to fail with raw DEX pairs pair label" >&2
   exit 1
 fi
+
+printf 'raw-dex-volume\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/raw-dex-volume.out" 2>"$TMP/raw-dex-volume.err"; then
+  echo "expected public evidence to fail with raw DEX volume pair label" >&2
+  exit 1
+fi
+grep -F 'DEX volume row 0 pair_label[1] bare raw hex fragment' "$TMP/raw-dex-volume.err" >/dev/null
 
 printf 'cip67-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
