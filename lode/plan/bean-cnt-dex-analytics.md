@@ -858,6 +858,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   local current-CFMM registries now reject legacy `cfmm:v1` and weighted-v2 fixtures, while local
   weighted-v2 registries reject legacy/current CFMM fixtures. This pins the family split at the
   `DexCntEnricher` boundary even though `poolIdOf` can see broad value-only pool identifiers.
+- [x] Harden Splash/Spectrum broad pool-id boundary without claiming public coverage:
+  `SplashCurrentCfmmPoolDecoderTest` and `SplashWeightedV2PoolDecoderTest` now prove single-NFT
+  candidate values can be visible to local `poolIdOf`, but `DexCntEnricher` emits no pool, swap, or
+  order-book rows unless the datum, address, liquidity token, reserve assets, and allowed value set
+  all satisfy the full local decoder boundary. `DexRegistry.mainnet()` remains silent for the same
+  synthetic candidates.
 - [x] Harden Splash/Spectrum non-positive reserve and system-asset quantities without claiming public
   coverage: current CFMM and weighted-v2 local pool tests now reject zero ADA reserves, zero/negative
   traded-asset reserves, zero/negative liquidity-token quantities, and zero/negative pool-NFT

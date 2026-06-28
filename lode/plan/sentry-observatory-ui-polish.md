@@ -560,8 +560,8 @@ schemas.
   mempool proof, deploy/status evidence, and linear-only integration stay unchecked until production
   evidence exists.
 - [x] Splash/Spectrum local hardening progress is mirrored in the analytics plan: weighted-v2
-  negative-accounting and same-asset fail-closed tests are complete locally, while public
-  Splash/Spectrum coverage and UI/status acceptance remain gated on production evidence.
+  negative-accounting, same-asset fail-closed, and broad pool-id boundary tests are complete locally,
+  while public Splash/Spectrum coverage and UI/status acceptance remain gated on production evidence.
 - [x] Public deploy/status evidence can now archive rendered dashboard screenshots:
   `scripts/dex-cnt-operational-evidence.sh` accepts `--observatory-screenshot-cmd=<path>` plus
   `--require-observatory-screenshot`, writes `public-observatory-screenshot.png`, records byte count

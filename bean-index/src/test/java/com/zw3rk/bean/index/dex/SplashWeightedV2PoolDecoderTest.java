@@ -21,10 +21,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.http.DexApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,6 +70,46 @@ final class SplashWeightedV2PoolDecoderTest {
     assertTrue(
         DexRegistry.mainnet().defs().stream()
             .noneMatch(d -> d.dex() == Dex.SPLASH_WEIGHTED_V2));
+  }
+
+  @Test
+  void broadPoolIdCandidateStillNeedsFullDecodeBoundaryToEmitRows() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashWeightedLocalRegistry();
+    MultiAsset candidateOnly = new MultiAsset(Map.of(extraAsset(), BigInteger.ONE));
+
+    assertTrue(DEF.poolIdOf(candidateOnly).isPresent());
+    assertTrue(localRegistry.poolDexOf(candidateOnly).isPresent());
+    assertTrue(DexRegistry.mainnet().poolDexOf(candidateOnly).isEmpty());
+
+    DexCntEnricher noDatum = new DexCntEnricher(localRegistry);
+    assertNoDexRows(
+        noDatum.enrich(
+            block(
+                fixture.addressBytes(),
+                fixture.coin(),
+                candidateOnly,
+                null,
+                0x61,
+                fixture.blockNo())));
+
+    DexCntEnricher missingBoundary = new DexCntEnricher(localRegistry);
+    assertNoDexRows(
+        missingBoundary.enrich(
+            block(
+                fixture.addressBytes(),
+                fixture.coin(),
+                candidateOnly,
+                fixture.inlineDatum(),
+                0x62,
+                fixture.blockNo())));
+
+    DexCntEnricher completeBoundary = new DexCntEnricher(localRegistry);
+    DexCntEnricher.BlockDexRows rows = completeBoundary.enrich(fixture.block(0x63, 0x63));
+    assertEquals(1, rows.pools().size());
+    assertTrue(rows.swaps().isEmpty());
+    assertTrue(rows.orderBookFills().isEmpty());
   }
 
   @Test
@@ -298,6 +341,28 @@ final class SplashWeightedV2PoolDecoderTest {
             fixture.blockNo(),
             fixture.txId())
         .orElseThrow();
+  }
+
+  private static void assertNoDexRows(DexCntEnricher.BlockDexRows rows) {
+    assertTrue(rows.pools().isEmpty());
+    assertTrue(rows.swaps().isEmpty());
+    assertTrue(rows.orderBookFills().isEmpty());
+  }
+
+  private static IngestBlock block(
+      byte[] address, long coin, MultiAsset value, byte[] inlineDatum, int hashFill, long blockNo) {
+    Transaction.Output out =
+        new Transaction.Output(
+            address,
+            new Transaction.Value(coin, value),
+            0,
+            0,
+            null,
+            new Transaction.Output.OutputDatum(null, inlineDatum));
+    return new IngestBlock(
+        Fixtures.point(blockNo, hashFill),
+        blockNo,
+        List.of(Fixtures.btx(Fixtures.tx(hashFill, List.of(), List.of(out)))));
   }
 
   private static void assertRejects(
