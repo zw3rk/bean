@@ -431,6 +431,13 @@ applicable.
   public DEX/CNT audit scripts on 2026-06-28: current public route facts, the present mainnet
   CIP-26 load, and every still-missing item remain represented below, including the newly observed
   `/v1/dex/volume` raw-label regression.
+- [x] Latest "track all of these missing items in the todo list" follow-up was rechecked after the
+  order-book route evidence work on 2026-06-28: no open item is tracked only in chat. The unchecked
+  gates below remain the authoritative todo list for future Worker/static deploy evidence, WingRiders
+  public coverage, MuesliSwap AMM production coverage, MuesliSwap/GeniusYield order-book fill proof,
+  Splash/Spectrum and VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 registry
+  health, deterministic mempool body capture, live pending/filled order proof, and linear-only branch
+  integration.
 - [x] Public status metadata enrichment is complete for the current deploy: `make sentry-api-cf-deploy`
   now injects deploy-time `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and
   `WORKER_BUILD_ID`; recurring evidence fails closed on default/null status metadata; and public

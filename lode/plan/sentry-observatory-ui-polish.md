@@ -119,6 +119,11 @@ schemas.
 - [x] Current "track all missing items in the todo list" follow-up is mirrored in the same analytics
   open-only ledger after the CIP-26 metadata-load question; no current user-facing missing item is
   only tracked in conversation.
+- [x] Latest "track all of these missing items in the todo list" follow-up is mirrored in the
+  analytics open-only ledger after the order-book route evidence work; the remaining unchecked gates
+  cover future DEX breadth, MuesliSwap/GeniusYield order-book proof, recurring label and CIP-26
+  health, deterministic mempool bodies, live pending/filled order proof, deploy evidence, and
+  linear-only integration.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
