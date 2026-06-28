@@ -875,6 +875,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   now rejects unexpected `dex_orderbook_fill.jsonl(.tmp)` artifacts alongside pool/swap artifacts, so
   a metadata-only refresh cannot silently rewrite future order-book fill exports. Regression coverage
   adds a fake exporter mode that writes `dex_orderbook_fill.jsonl` and must fail closed.
+- [x] Harden public CIP-26 route evidence for `/v1/cnt/token`: `scripts/cip26-public-evidence.sh`
+  now proves the mainnet HOSKY sample is registry-labelled on both `/v1/cnt/tokens` and the
+  corresponding token-detail route, and fails closed if the detail row is missing or diverges from
+  the leaderboard label/metadata.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.

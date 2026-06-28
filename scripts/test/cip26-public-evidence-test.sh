@@ -132,6 +132,14 @@ function responseRows(url) {
     }
     return [hosky];
   }
+  if (pathname === "/v1/cnt/token") {
+    const policy = url.searchParams.get("policy") ?? "";
+    const name = url.searchParams.get("name") ?? "";
+    if (policy !== hosky.policy_id || name !== hosky.asset_name) return [];
+    if (mode === "missing-hosky-detail") return [];
+    if (mode === "raw-hosky-detail") return [{ ...hosky, ticker: "", name: "", label: hosky.fingerprint }];
+    return [hosky];
+  }
   if (pathname === "/v1/dex/pools") {
     if (dex === "SUNDAESWAP_V3") {
       return [sundaePool];
@@ -232,6 +240,7 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
 grep -F 'public CNT evidence: network=mainnet rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
 grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
+grep -F 'public mainnet HOSKY detail evidence: label=HOSKY ticker=HOSKY' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pairs evidence: checked 1 aggregate row(s) for raw-label leaks' "$TMP/good.out" >/dev/null
 
@@ -314,6 +323,26 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   echo "expected public evidence to fail with raw HOSKY label" >&2
   exit 1
 fi
+
+printf 'missing-hosky-detail\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/missing-hosky-detail.out" 2>"$TMP/missing-hosky-detail.err"; then
+  echo "expected public evidence to fail without HOSKY token detail row" >&2
+  exit 1
+fi
+grep -F 'CNT token detail route is missing HOSKY' "$TMP/missing-hosky-detail.err" >/dev/null
+
+printf 'raw-hosky-detail\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/raw-hosky-detail.out" 2>"$TMP/raw-hosky-detail.err"; then
+  echo "expected public evidence to fail with raw HOSKY token detail label" >&2
+  exit 1
+fi
+grep -F 'CNT token detail HOSKY field ticker differs from token list' "$TMP/raw-hosky-detail.err" >/dev/null
 
 printf 'raw-dex-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

@@ -19,9 +19,10 @@ Options:
 
 The check fails when the public CNT route has no registry-enriched rows. It also verifies the public
 DEX coverage claim. On mainnet it proves that the previously reported HOSKY fingerprint is not the
-primary label and that the PAW/CHICOIN DEX pair is decoded on the DEX pool route rather than
-rendered as short hex fragments. The DEX pairs and volume routes are aggregate top-N views, so they
-are checked for raw-label leaks but are not required to contain that exact single-pool sample.
+primary label on both the token list and token-detail routes, and that the PAW/CHICOIN DEX pair is
+decoded on the DEX pool route rather than rendered as short hex fragments. The DEX pairs and volume
+routes are aggregate top-N views, so they are checked for raw-label leaks but are not required to
+contain that exact single-pool sample.
 
 When --require-dex-order-detail is set, the check also proves the public trades route has at least
 one exact order-context row with non-empty order_ref, gross input/output, minimum output, payout,
@@ -272,6 +273,38 @@ function assertPawChicoinDecoded(row, label) {
   }
 }
 
+function assertCntTokenDetail(summaryRow, label) {
+  const policy = String(summaryRow?.policy_id ?? "").trim();
+  const name = String(summaryRow?.asset_name ?? "").trim();
+  if (!policy) {
+    fail(`public mainnet ${label} row has no policy_id: ${JSON.stringify(summaryRow)}`);
+  }
+  const detailRows = fetchRows(
+    routeUrl("/v1/cnt/token", { network, policy, name }),
+    `CNT token detail for ${label}`,
+    `cnt-token-${label}`,
+  );
+  const detail = detailRows.find((row) => String(row?.fingerprint ?? "") === String(summaryRow?.fingerprint ?? ""));
+  if (!detail) {
+    fail(`public mainnet CNT token detail route is missing ${label}: ${JSON.stringify(detailRows)}`);
+  }
+  for (const field of ["policy_id", "asset_name", "fingerprint", "ticker", "name", "label"]) {
+    if (String(detail?.[field] ?? "") !== String(summaryRow?.[field] ?? "")) {
+      fail(
+        `public mainnet CNT token detail ${label} field ${field} differs from token list: `
+          + JSON.stringify({ summary: summaryRow, detail }),
+      );
+    }
+  }
+  if (Number(detail?.decimals ?? 0) !== Number(summaryRow?.decimals ?? 0)) {
+    fail(
+      `public mainnet CNT token detail ${label} decimals differ from token list: `
+        + JSON.stringify({ summary: summaryRow, detail }),
+    );
+  }
+  return detail;
+}
+
 function pairKeyFromAssets(row) {
   const side = (value) => {
     const text = String(value ?? "").trim().toLowerCase();
@@ -431,6 +464,7 @@ if (requireMainnetSamples) {
   if (!/^\d+$/.test(String(hosky.supply)) || !/^\d+$/.test(String(hosky.holder_count))) {
     fail(`HOSKY supply/holder evidence is not numeric: ${JSON.stringify(hosky)}`);
   }
+  assertCntTokenDetail(hosky, "HOSKY");
 
   assertPawChicoinDecoded(findPawChicoin(dexPoolRows), "DEX pools");
 }
@@ -490,6 +524,7 @@ if (requireDexOrderDetail) {
 if (requireMainnetSamples) {
   const hosky = cntRows.find((row) => row.fingerprint === hoskyFingerprint);
   console.log(`✓ public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=${hosky.supply} holders=${hosky.holder_count}`);
+  console.log("✓ public mainnet HOSKY detail evidence: label=HOSKY ticker=HOSKY");
   console.log("✓ public mainnet DEX pools evidence: pair_label=PAW/CHICOIN");
   console.log(`✓ public mainnet DEX pairs evidence: checked ${dexPairRows.length} aggregate row(s) for raw-label leaks`);
 }

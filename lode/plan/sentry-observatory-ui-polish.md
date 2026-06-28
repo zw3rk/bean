@@ -567,6 +567,9 @@ schemas.
 - [x] CNT-only CIP-26 reload side-effect hardening is mirrored in the analytics plan: metadata-only
   refreshes now fail closed if the operator wrapper sees unexpected `dex_orderbook_fill.jsonl(.tmp)`
   artifacts, preserving the recurring DEX/order-book evidence gates.
+- [x] Public CIP-26 token-detail route hardening is mirrored in the analytics plan:
+  `scripts/cip26-public-evidence.sh` now verifies the HOSKY `/v1/cnt/token` detail row as well as
+  `/v1/cnt/tokens`, while recurring CNT/CIP-26 production health remains unchecked.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.
