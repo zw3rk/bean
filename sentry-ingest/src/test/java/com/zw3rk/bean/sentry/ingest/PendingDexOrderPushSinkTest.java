@@ -301,6 +301,46 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void spendingBodyBeforeOrderBodyStillPostsFilledOrder() throws InterruptedException {
+    byte[] pendingTx = minswapV1OrderTransaction();
+    String pendingTxId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(pendingTx).rawBody()));
+    byte[] spendingTx = spendingTransaction(pendingTxId, 0);
+    String spendingTxId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(spendingTx).rawBody()));
+    coordinatorBody = spendingTx;
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", spendingTxId, "raw/mainnet/tx/" + spendingTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for spending tx");
+      assertNoHubPost();
+
+      coordinatorHit = new CountDownLatch(1);
+      hubHit = new CountDownLatch(2);
+      coordinatorBody = pendingTx;
+      sink.accept(txBodyEvent("mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for pending tx");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending and filled pushes happened");
+    }
+
+    List<Recorded> posts =
+        requests.stream().filter(r -> r.path().equals("/v1/stream/pending-order")).toList();
+    assertEquals(2, posts.size(), posts.toString());
+    assertEquals(
+        1, posts.stream().filter(p -> p.body().contains("\"status\":\"pending\"")).count());
+    assertEquals(
+        1, posts.stream().filter(p -> p.body().contains("\"status\":\"filled\"")).count());
+    for (Recorded post : posts) {
+      assertEquals("network=mainnet", post.rawQuery());
+      assertTrue(post.body().contains("\"tx_id\":\"" + pendingTxId + "\""), post.body());
+      assertTrue(post.body().contains("\"output_index\":0"), post.body());
+      assertTrue(post.body().contains("\"intent\":{"), post.body());
+    }
+  }
+
+  @Test
   void defaultMainnetRegistryPostsSundaePendingAndFilledOrdersFromRealDatumFixture()
       throws InterruptedException {
     byte[] pendingTx = sundaeOrderTransaction(SUNDAE_NIGHT_USDM);

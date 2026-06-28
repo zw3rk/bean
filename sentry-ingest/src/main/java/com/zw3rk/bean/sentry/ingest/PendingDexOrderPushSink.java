@@ -62,6 +62,13 @@ public final class PendingDexOrderPushSink implements MetadataSink {
           return size() > DEDUPE_MAX;
         }
       };
+  private final Map<String, Boolean> consumed =
+      new LinkedHashMap<>(1024, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+          return size() > DEDUPE_MAX;
+        }
+      };
 
   public PendingDexOrderPushSink(String coordinatorUrl, String chainhubUrl, String bearer) {
     this(coordinatorUrl, chainhubUrl, bearer, DexRegistry::forNetwork);
@@ -112,10 +119,17 @@ public final class PendingDexOrderPushSink implements MetadataSink {
             continue;
           }
         }
+        boolean alreadyConsumed;
         synchronized (pending) {
-          pending.put(key, order);
+          alreadyConsumed = consumed.containsKey(key);
+          if (!alreadyConsumed) {
+            pending.put(key, order);
+          }
         }
         post(network, PendingOrders.eventJson(network, order));
+        if (alreadyConsumed) {
+          post(network, PendingOrders.eventJson(network, order, "filled"));
+        }
       }
     } catch (RuntimeException ignored) {
       // Best-effort latency path: malformed txs and detector failures stay in the durable event
@@ -128,6 +142,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       String key = network + ":" + PendingOrders.key(input);
       PendingDexOrder filled;
       synchronized (pending) {
+        consumed.put(key, Boolean.TRUE);
         filled = pending.remove(key);
       }
       if (filled != null) {

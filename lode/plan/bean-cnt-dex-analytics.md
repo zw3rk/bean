@@ -779,6 +779,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `PendingDexOrderPushSinkTest` now rejects fetched bodies whose computed tx id disagrees with the
   `TxBodySeen` announcement and proves duplicate sightings of the same decoded order produce only one
   pending-order stream post.
+- [x] Harden pending-order sink out-of-order fetch reconciliation without claiming live mainnet proof:
+  `PendingDexOrderPushSink` now keeps a bounded consumed-input memory, so if a spending tx body is
+  fetched before the order body, the later decoded order emits both pending and filled stream posts
+  instead of staying falsely open.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair
