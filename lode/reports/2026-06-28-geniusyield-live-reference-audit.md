@@ -87,8 +87,10 @@ Observed live config UTxOs:
 | V1 config | `addr1w9zr09hgj7z6vz3d7wnxw0u4x30arsp5k8avlcm84utptls8uqd0z` | true | 1 | `18722887e72afbb28dd4f24b401ea95af7c178148a3488d03adf582e0a0879ff#0` | 2133450 | `8aacd7703f99506ba57035dcc5f8eb7d62efce97f0cf34b2388d7ac286f6b123` | `fae686ea8f21d567841d703dea4d4221c2af071a6f2b433ff07c0af2.4aff78908ef2dce98bfe435fb3fd2529747b1c4564dff5adebedf4e46d0fc63d:1` |
 | V1.1 config | `addr1wxcqkdhe7qcfkqcnhlvepe7zmevdtsttv8vdfqlxrztaq2gge58rd` | true | 1 | `c8adf3262d769f5692847501791c0245068ed5b6746e7699d23152e94858ada7#0` | 2133450 | `eb5c57f92ac451f74921628c3300896391cb4457c60893485d382ac39ec432cc` | `fae686ea8f21d567841d703dea4d4221c2af071a6f2b433ff07c0af2.682fd5d4b0d834a3aa219880fa193869b946ffb80dba5532abca0910c55ad5cd:1` |
 
-Both config UTxOs have inline datum payloads in the Koios response. The table records the datum hashes
-and ref NFTs; future golden-vector work should persist the full datum bytes in fixtures.
+Both config UTxOs have inline datum payloads in the Koios response. Follow-up fixture work now persists
+the full datum bytes under `bean-index/src/test/resources/dex/geniusyield/config/` and verifies them in
+`GeniusYieldFixtureSeedTest`, including datum hashes, ref NFTs, signer fields, fee fields, and the
+guard that config seeds do not imply public `GENIUSYIELD` registry coverage.
 
 ## Decision
 
