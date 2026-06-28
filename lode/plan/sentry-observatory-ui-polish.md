@@ -448,6 +448,12 @@ schemas.
   [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md)
   records Worker version `7f09c79a-8bb1-4b69-9256-d2ce031638a4`, live `/v1/status`,
   `/v1/dex/coverage`, CIP-26/top-CNT/DEX label/order-detail evidence, and local stream smoke.
+- [x] Latest "track all of these missing items" follow-up is mirrored in the analytics open-only
+  ledger after the status-route deploy evidence, with current facts separated from recurring missing
+  gates.
+- [ ] Public status metadata enrichment remains missing: `/v1/status` is live, but the current response
+  still reports default version metadata and null git/deploy/build fields until the deploy pipeline
+  passes explicit Worker version, git SHA, deployed-at, and build id metadata.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

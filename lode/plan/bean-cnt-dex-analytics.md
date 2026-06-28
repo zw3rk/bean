@@ -406,6 +406,13 @@ applicable.
   `scripts/cip26-public-evidence.sh --require-dex-order-detail` passes, and
   [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md)
   records the evidence.
+- [x] Latest "track all of these missing items" follow-up was rechecked after the status-route deploy
+  evidence: the unchecked items in this open-only section remain the active todo list, and closed
+  public facts are separated from recurring evidence gates.
+- [ ] Public status metadata enrichment remains missing. The route is live, but the current public
+  response still uses default `app_version`/`worker_version` metadata and null git/deploy/build fields;
+  wire `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and `WORKER_BUILD_ID` or equivalent
+  deploy-time metadata into future Worker deploys and evidence bundles.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
