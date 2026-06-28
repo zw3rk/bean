@@ -851,7 +851,10 @@ linked implementation, production load, public API evidence, and UI evidence are
   bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
 - [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, other non-swap pool
   spends, additional pending request/order variants, negative fixtures beyond unsupported stableswap,
-  and an external adapter/app/API comparison row.
+  and an external adapter/app/API comparison row. Synthetic compact request action negatives now cover
+  alternatives `1..6` plus a generic high alternative through pending-order detection; remaining gaps
+  are real treasury/reward vectors, additional real non-swap/request variants, and external comparison
+  evidence.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -940,6 +943,12 @@ linked implementation, production load, public API evidence, and UI evidence are
 
 ## Active verification log
 
+- [x] 2026-06-28 WingRiders compact request action negatives:
+  `WingRidersV2OrderDecoderTest` now parameterizes unsupported compact request action alternatives
+  `1..6` plus a generic high constructor, proving only action alternative `0` decodes as a swap
+  intent while known request-address outputs remain visible to `PendingOrderDetector` with an empty
+  intent and retained inline datum. Verification: `nix develop -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 SundaeSwap V3 real order-address variants:
   `SundaeSwapV3OrderDecoderTest` now builds pending-order detector transactions from the real
   bech32 order addresses in the pinned fixtures, proving a base address with stake credential and an

@@ -35,6 +35,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** WingRiders V2 request datum decoding for pending-order detection. */
 final class WingRidersV2OrderDecoderTest {
@@ -174,8 +176,7 @@ final class WingRidersV2OrderDecoderTest {
   @Test
   void syntheticAdaToWrtRequestSubtractsOilAndBatcherFeeFromCoinOffer() {
     BigInteger adaOffer = BigInteger.valueOf(12_345_678L);
-    byte[] datum =
-        requestDatum(Optional.empty(), WRT_TO_ADA.offerAsset(), 0, BigInteger.ONE);
+    byte[] datum = requestDatum(Optional.empty(), WRT_TO_ADA.offerAsset(), 0, BigInteger.ONE);
     DexOrderIntent intent =
         DEF.decodeOrderIntent(
                 MultiAsset.EMPTY,
@@ -188,14 +189,14 @@ final class WingRidersV2OrderDecoderTest {
 
     assertTrue(intent.offer().isAda());
     assertEquals(adaOffer, intent.offer().amount());
-    assertEquals(WRT_TO_ADA.offerAsset().orElseThrow(), intent.minimumReceive().asset().orElseThrow());
+    assertEquals(
+        WRT_TO_ADA.offerAsset().orElseThrow(), intent.minimumReceive().asset().orElseThrow());
   }
 
   @Test
   void adaOfferWithNativeAssetsOrInsufficientCoinFailsClosed() {
     assertTrue(
-        DEF.decodeOrderIntent(
-                WRT_TO_ADA.value(), ADA_TO_WRT.coin(), ADA_TO_WRT.inlineDatum())
+        DEF.decodeOrderIntent(WRT_TO_ADA.value(), ADA_TO_WRT.coin(), ADA_TO_WRT.inlineDatum())
             .isEmpty(),
         "ADA-offer requests must not carry positive native assets");
     assertTrue(
@@ -281,12 +282,42 @@ final class WingRidersV2OrderDecoderTest {
 
     assertTrue(
         new PendingOrderDetector().detect(tx, "tx-wingriders-stableswap").isEmpty(),
-        "stableswap request credential is intentionally not registered for constant-product pending orders");
+        "stableswap request credential is intentionally not registered for constant-product pending"
+            + " orders");
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {1, 2, 3, 4, 5, 6, 42})
+  void unsupportedCompactRequestActionsStayVisibleButHaveNoSwapIntent(long actionAlternative) {
+    byte[] inlineDatum =
+        requestDatum(Optional.empty(), WRT_TO_ADA.offerAsset(), actionAlternative, BigInteger.ONE);
+
+    assertTrue(
+        DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), inlineDatum).isEmpty(),
+        "only action alternative 0 is a supported swap intent");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x68,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    WRT_TO_ADA.coin(),
+                    WRT_TO_ADA.value(),
+                    new Transaction.Output.OutputDatum(null, inlineDatum))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-action");
+
+    assertEquals(1, orders.size(), "known request address is still detected");
+    assertTrue(orders.getFirst().intent().isEmpty(), "unsupported action has no swap intent");
+    assertArrayEquals(inlineDatum, orders.getFirst().datum().orElseThrow());
   }
 
   @Test
   void unsupportedActionsMalformedDatumAndWrongCredentialFailClosed() {
-    assertTrue(DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), new byte[] {0x01}).isEmpty());
+    assertTrue(
+        DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), new byte[] {0x01}).isEmpty());
     assertTrue(
         DEF.decodeOrderIntent(
                 WRT_TO_ADA.value(),
@@ -367,7 +398,8 @@ final class WingRidersV2OrderDecoderTest {
     w.writeTag(122).writeArrayHeader(0);
   }
 
-  private static void writeAssetPair(CborWriter w, Optional<AssetId> assetA, Optional<AssetId> assetB) {
+  private static void writeAssetPair(
+      CborWriter w, Optional<AssetId> assetA, Optional<AssetId> assetB) {
     w.writeTag(121).writeArrayHeader(2);
     writeAsset(w, assetA);
     writeAsset(w, assetB);
