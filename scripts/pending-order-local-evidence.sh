@@ -184,6 +184,170 @@ require_pending_filled_correlation() {
   ' "$file" || fail "$message"
 }
 
+require_json_evidence_shapes() {
+  local tx_file="$1"
+  local posts_file="$2"
+  local frames_file="$3"
+  node - "$tx_file" "$posts_file" "$frames_file" <<'NODE'
+const fs = require("node:fs");
+
+const [txPath, postsPath, framesPath] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function parseJson(value, label) {
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      fail(`${label} is not a JSON object`);
+    }
+    return parsed;
+  } catch (error) {
+    fail(`${label} is not valid JSON: ${error.message}`);
+  }
+}
+
+function jsonLines(path, label) {
+  return fs
+    .readFileSync(path, "utf8")
+    .split(/\r?\n/)
+    .map((line, index) => ({ line, lineNo: index + 1 }))
+    .filter(({ line }) => line.trim().length > 0)
+    .map(({ line, lineNo }) => parseJson(line, `${label} line ${lineNo}`));
+}
+
+function requireString(row, field, label) {
+  if (typeof row[field] !== "string" || row[field].length === 0) {
+    fail(`${label} missing string ${field}`);
+  }
+  return row[field];
+}
+
+function isNonNegativeInteger(value) {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0;
+  }
+  return typeof value === "string" && /^[0-9]+$/.test(value);
+}
+
+function isAssetId(value) {
+  return typeof value === "string" && (value === "lovelace" || /^[0-9a-f]{56}\.[0-9a-f]{0,64}$/.test(value));
+}
+
+function requireIntentAmount(value, label) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    fail(`${label} is not an object`);
+  }
+  if (!isAssetId(value.asset)) {
+    fail(`${label} has invalid asset`);
+  }
+  if (!isNonNegativeInteger(value.amount)) {
+    fail(`${label} has invalid amount`);
+  }
+}
+
+function requireIntent(value, label) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    fail(`${label} missing decoded intent object`);
+  }
+  if (value.kind !== "swap_exact_in" && value.kind !== "swap_exact_out") {
+    fail(`${label} has invalid intent kind`);
+  }
+  if (value.pool_id !== undefined && (typeof value.pool_id !== "string" || !/^[0-9a-f]+$/.test(value.pool_id))) {
+    fail(`${label} has invalid intent pool_id`);
+  }
+  requireIntentAmount(value.offer, `${label} offer`);
+  requireIntentAmount(value.minimum_receive, `${label} minimum_receive`);
+  if (value.direction !== undefined && typeof value.direction !== "string") {
+    fail(`${label} has invalid intent direction`);
+  }
+}
+
+function requirePendingOrderEvent(row, label) {
+  requireString(row, "network", label);
+  if (row.status !== "pending" && row.status !== "filled") {
+    fail(`${label} has invalid status`);
+  }
+  const dex = requireString(row, "dex", label);
+  const txId = requireString(row, "tx_id", label);
+  if (!/^[0-9a-f]{64}$/.test(txId)) {
+    fail(`${label} has invalid tx_id`);
+  }
+  if (!Number.isSafeInteger(row.output_index) || row.output_index < 0) {
+    fail(`${label} has invalid output_index`);
+  }
+  if (!isNonNegativeInteger(row.coin)) {
+    fail(`${label} has invalid coin`);
+  }
+  requireIntent(row.intent, label);
+  return `${dex}:${txId}#${row.output_index}`;
+}
+
+function requirePendingFilledPair(rows, label) {
+  let pending = null;
+  let filled = null;
+  rows.forEach((row, index) => {
+    const key = requirePendingOrderEvent(row, `${label} row ${index + 1}`);
+    if (row.status === "pending") {
+      if (pending !== null) fail(`${label} has more than one pending event`);
+      pending = key;
+    } else if (row.status === "filled") {
+      if (filled !== null) fail(`${label} has more than one filled event`);
+      filled = key;
+    }
+  });
+  if (pending === null || filled === null || pending !== filled) {
+    fail(`${label} pending and filled events do not reference the same order`);
+  }
+}
+
+const txRows = jsonLines(txPath, "tx-body-seen.jsonl");
+txRows.forEach((row, index) => {
+  const label = `tx-body-seen.jsonl row ${index + 1}`;
+  const network = requireString(row, "network", label);
+  const txId = requireString(row, "tx_id", label);
+  if (!/^[0-9a-f]{64}$/.test(txId)) {
+    fail(`${label} has invalid tx_id`);
+  }
+  const rawObjectKey = requireString(row, "raw_object_key", label);
+  const expected = `raw/${network}/tx/${txId}`;
+  if (rawObjectKey !== expected) {
+    fail(`${label} raw_object_key does not match network/tx_id`);
+  }
+});
+
+requirePendingFilledPair(jsonLines(postsPath, "pending-order-posts.jsonl"), "pending-order-posts.jsonl");
+
+const frameRows = [];
+const blocks = fs
+  .readFileSync(framesPath, "utf8")
+  .split(/\r?\n\r?\n/)
+  .filter((block) => block.trim().length > 0);
+let pendingOrderFrameNo = 0;
+for (const block of blocks) {
+  const lines = block.split(/\r?\n/);
+  if (!lines.some((line) => line === "event: pending_order")) {
+    continue;
+  }
+  pendingOrderFrameNo += 1;
+  const dataLine = lines.find((line) => line.startsWith("data: "));
+  if (!dataLine) {
+    fail(`stream-frames.txt pending_order frame ${pendingOrderFrameNo} has no data line`);
+  }
+  frameRows.push(
+    parseJson(
+      dataLine.slice("data: ".length),
+      `stream-frames.txt pending_order frame ${pendingOrderFrameNo} data`
+    )
+  );
+}
+requirePendingFilledPair(frameRows, "stream-frames.txt");
+NODE
+}
+
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 OUT_DIR="${OUT_DIR:-}"
 DRY_RUN=0
@@ -226,6 +390,7 @@ EOF
 fi
 
 command -v "$GRADLE_BIN" >/dev/null || fail "Gradle binary not found: $GRADLE_BIN"
+command -v node >/dev/null || fail "node is required for JSON evidence validation"
 mkdir -p "$OUT_DIR"
 
 "$GRADLE_BIN" :sentry-ingest:pendingOrderEvidence -PpendingOrderEvidenceOut="$OUT_DIR"
@@ -283,5 +448,9 @@ require_line_triple "$OUT_DIR/stream-frames.txt" 'data: ' '"status":"filled"' '"
   "stream-frames.txt lacks decoded pending_order filled frame"
 require_pending_filled_correlation "$OUT_DIR/stream-frames.txt" \
   "stream-frames.txt pending and filled frames do not reference the same order"
+require_json_evidence_shapes \
+  "$OUT_DIR/tx-body-seen.jsonl" \
+  "$OUT_DIR/pending-order-posts.jsonl" \
+  "$OUT_DIR/stream-frames.txt"
 
 echo "✓ pending-order local evidence: $OUT_DIR"

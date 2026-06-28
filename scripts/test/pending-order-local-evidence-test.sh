@@ -27,13 +27,19 @@ done
 }
 
 mkdir -p "$out"
-printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\n{"network":"mainnet","tx_id":"bb","raw_object_key":"raw/mainnet/tx/bb"}\n' \
+pending_tx_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+spending_tx_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+other_tx_id=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n' \
+  "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
   >"$out/tx-body-seen.jsonl"
-printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/bb\t200\n' \
+printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' \
+  "$pending_tx_id" "$spending_tx_id" \
   >"$out/coordinator-fetches.tsv"
 
-pending_post='{"status":"pending","dex":"MINSWAP_V1","tx_id":"aa","output_index":0,"intent":{}}'
-filled_post='{"status":"filled","dex":"MINSWAP_V1","tx_id":"aa","output_index":0,"intent":{}}'
+pending_post='{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
+filled_post='{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
 good_summary='coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n'
 
 write_posts_and_frames() {
@@ -50,27 +56,31 @@ case "${FAKE_GRADLE_MODE:-good}" in
     printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=false\ndecoded_intents=1\n' >"$out/summary.properties"
     ;;
   bad_fetch_count)
-    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\n' \
+    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' "$pending_tx_id" \
       >"$out/coordinator-fetches.tsv"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   mismatched_fetch_path)
-    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/cc\t200\n' \
+    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' \
+      "$pending_tx_id" "$other_tx_id" \
       >"$out/coordinator-fetches.tsv"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   missing_raw_object_key)
-    printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\n{"network":"mainnet","tx_id":"bb"}\n' \
+    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s"}\n' \
+      "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" \
       >"$out/tx-body-seen.jsonl"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   mismatched_raw_object_key)
-    printf '{"network":"mainnet","tx_id":"aa","raw_object_key":"raw/mainnet/tx/aa"}\n{"network":"mainnet","tx_id":"bb","raw_object_key":"raw/mainnet/tx/cc"}\n' \
+    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n' \
+      "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$other_tx_id" \
       >"$out/tx-body-seen.jsonl"
-    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/aa\t200\nGET\t/v1/bodies/mainnet/tx/cc\t200\n' \
+    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' \
+      "$pending_tx_id" "$other_tx_id" \
       >"$out/coordinator-fetches.tsv"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
@@ -78,7 +88,61 @@ case "${FAKE_GRADLE_MODE:-good}" in
   filled_no_intent)
     write_posts_and_frames \
       "$pending_post" \
-      '{"status":"filled","dex":"MINSWAP_V1","tx_id":"aa","output_index":0}'
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  malformed_tx_body_json)
+    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"\n' \
+      "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
+      >"$out/tx-body-seen.jsonl"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  malformed_pending_post_json)
+    printf '%s\n%s\n' \
+      "$pending_post" \
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}' \
+      >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' "$pending_post" "$filled_post" \
+      >"$out/stream-frames.txt"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  malformed_frame_json)
+    printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
+      "$pending_post" \
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}' \
+      >"$out/stream-frames.txt"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  short_tx_id)
+    write_posts_and_frames \
+      '{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  missing_coin)
+    write_posts_and_frames \
+      "$pending_post" \
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  negative_output_index)
+    write_posts_and_frames \
+      '{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":-1,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":-1,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  bad_intent_shape)
+    write_posts_and_frames \
+      "$pending_post" \
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{}}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  reordered_fields_still_passes)
+    write_posts_and_frames \
+      '{"intent":{"minimum_receive":{"amount":"1234","asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e"},"offer":{"amount":"5000000","asset":"lovelace"},"kind":"swap_exact_in"},"coin":"9000000","output_index":0,"tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dex":"MINSWAP_V1","status":"pending","network":"mainnet"}' \
+      '{"intent":{"minimum_receive":{"amount":"1234","asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e"},"offer":{"amount":"5000000","asset":"lovelace"},"kind":"swap_exact_in"},"coin":"9000000","output_index":0,"tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dex":"MINSWAP_V1","status":"filled","network":"mainnet"}'
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   missing_filled_frame)
@@ -104,13 +168,13 @@ case "${FAKE_GRADLE_MODE:-good}" in
   mismatched_post_order)
     write_posts_and_frames \
       "$pending_post" \
-      '{"status":"filled","dex":"MINSWAP_V1","tx_id":"cc","output_index":0,"intent":{}}'
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   mismatched_frame_order)
     printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
     printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
-      "$pending_post" '{"status":"filled","dex":"MINSWAP_V1","tx_id":"cc","output_index":0,"intent":{}}' \
+      "$pending_post" '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
       >"$out/stream-frames.txt"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
@@ -139,6 +203,12 @@ GRADLE_BIN="$fake_gradle" "$ROOT/scripts/pending-order-local-evidence.sh" \
   --dry-run >"$TMP/dry.out"
 grep -F 'task=:sentry-ingest:pendingOrderEvidence' "$TMP/dry.out" >/dev/null
 [ ! -e "$TMP/dry/summary.properties" ]
+
+FAKE_GRADLE_MODE=reordered_fields_still_passes GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=reordered_fields_still_passes \
+  --out-dir="$TMP/reordered-fields" >"$TMP/reordered-fields.out"
+grep -F '✓ pending-order local evidence:' "$TMP/reordered-fields.out" >/dev/null
 
 if GRADLE_BIN="$fake_gradle" "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id='bad/run' \
@@ -178,7 +248,7 @@ if FAKE_GRADLE_MODE=mismatched_fetch_path GRADLE_BIN="$fake_gradle" \
   echo "expected mismatched body fetch path to fail" >&2
   exit 1
 fi
-grep -F 'lacks successful fetch for announced tx body: /v1/bodies/mainnet/tx/bb' \
+grep -F 'lacks successful fetch for announced tx body: /v1/bodies/mainnet/tx/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \
   "$TMP/mismatched-fetch-path.err" >/dev/null
 
 if FAKE_GRADLE_MODE=missing_raw_object_key GRADLE_BIN="$fake_gradle" \
@@ -200,6 +270,76 @@ if FAKE_GRADLE_MODE=mismatched_raw_object_key GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'raw_object_key fields do not match network/tx_id' \
   "$TMP/mismatched-raw-object-key.err" >/dev/null
+
+if FAKE_GRADLE_MODE=malformed_tx_body_json GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=malformed_tx_body_json \
+  --out-dir="$TMP/malformed-tx-body-json" >/dev/null 2>"$TMP/malformed-tx-body-json.err"; then
+  echo "expected malformed tx-body JSON to fail" >&2
+  exit 1
+fi
+grep -F 'tx-body-seen.jsonl line 2 is not valid JSON' \
+  "$TMP/malformed-tx-body-json.err" >/dev/null
+
+if FAKE_GRADLE_MODE=malformed_pending_post_json GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=malformed_pending_post_json \
+  --out-dir="$TMP/malformed-pending-post-json" >/dev/null 2>"$TMP/malformed-pending-post-json.err"; then
+  echo "expected malformed pending-order post JSON to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl line 2 is not valid JSON' \
+  "$TMP/malformed-pending-post-json.err" >/dev/null
+
+if FAKE_GRADLE_MODE=malformed_frame_json GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=malformed_frame_json \
+  --out-dir="$TMP/malformed-frame-json" >/dev/null 2>"$TMP/malformed-frame-json.err"; then
+  echo "expected malformed stream frame JSON to fail" >&2
+  exit 1
+fi
+grep -F 'stream-frames.txt pending_order frame 2 data is not valid JSON' \
+  "$TMP/malformed-frame-json.err" >/dev/null
+
+if FAKE_GRADLE_MODE=short_tx_id GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=short_tx_id \
+  --out-dir="$TMP/short-tx-id" >/dev/null 2>"$TMP/short-tx-id.err"; then
+  echo "expected short tx_id to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl row 1 has invalid tx_id' \
+  "$TMP/short-tx-id.err" >/dev/null
+
+if FAKE_GRADLE_MODE=missing_coin GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_coin \
+  --out-dir="$TMP/missing-coin" >/dev/null 2>"$TMP/missing-coin.err"; then
+  echo "expected missing coin to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl row 2 has invalid coin' \
+  "$TMP/missing-coin.err" >/dev/null
+
+if FAKE_GRADLE_MODE=negative_output_index GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=negative_output_index \
+  --out-dir="$TMP/negative-output-index" >/dev/null 2>"$TMP/negative-output-index.err"; then
+  echo "expected negative output_index to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl row 1 has invalid output_index' \
+  "$TMP/negative-output-index.err" >/dev/null
+
+if FAKE_GRADLE_MODE=bad_intent_shape GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=bad_intent_shape \
+  --out-dir="$TMP/bad-intent-shape" >/dev/null 2>"$TMP/bad-intent-shape.err"; then
+  echo "expected bad decoded intent shape to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl row 2 has invalid intent kind' \
+  "$TMP/bad-intent-shape.err" >/dev/null
 
 if FAKE_GRADLE_MODE=missing_filled_frame GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \

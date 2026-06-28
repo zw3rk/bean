@@ -366,7 +366,15 @@ schemas.
 - [x] Local pending-order evidence packaging exists for the non-live path:
   `scripts/pending-order-local-evidence.sh` runs the real ingest sink against local mocks and archives
   fetched body keys, pending/filled posts with decoded intents, stream-frame text, and summary
-  counters. This remains synthetic and does not close the live browser/mainnet proof above.
+  counters. The wrapper now also rejects malformed JSON, receiver-incompatible tx ids, missing coin,
+  invalid output indexes, bad intent shape, and mismatched pending/filled identity while accepting
+  reordered JSON fields. This remains synthetic and does not close the live browser/mainnet proof
+  above.
+- [x] Latest "track all of these missing items in the todo list" follow-up is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  the local pending-order evidence shape gap is now a checked item there, while deterministic mainnet
+  mempool body capture, live pending/filled browser proof, future DEX coverage, recurring label and
+  CIP-26 health, deploy evidence, and linear-only integration remain unchecked gates.
 - [ ] Preserve linear history when landing this branch: rebase or fast-forward only, no merge commit.
 
 ## Latest User-Report Todo Sync

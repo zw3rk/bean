@@ -464,6 +464,11 @@ applicable.
   the explicit local Splash current registry serves both pinned `cfmm:v5` and `cfmm:v6` fixtures
   through pools, single-pool, and pairs responses with no volume rows, while the default mainnet
   registry remains silent. Public Splash/Spectrum coverage remains unchecked.
+- [x] Current pending-order local-evidence structural hardening is recorded here: the wrapper now
+  validates `tx-body-seen.jsonl`, `pending-order-posts.jsonl`, and `stream-frames.txt` as parseable
+  receiver-shaped JSON with 64-hex tx ids, non-negative output indexes/coin, decoded swap intent
+  amounts, and matching pending/filled order identity. This closes only the synthetic local evidence
+  shape gap; deterministic mainnet body capture and live browser proof remain unchecked below.
 - [x] Post local Splash/Spectrum and GeniusYield audit-tooling implementation audit: the remaining
   unchecked gates are still external-data or production gates, not missing lode entries. They require
   mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
@@ -2075,8 +2080,9 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `summary.properties`; the summary requires `coordinator_fetches=2`, `pending_order_posts=2`,
   `decoded_intents=2`, `pending_seen=true`, and `filled_seen=true`. The wrapper
   `scripts/pending-order-local-evidence.sh` fails closed on missing files, missing pending/filled
-  status, or missing decoded intent, and its shell regression covers dry-run, invalid run id, positive
-  artifact validation, and missing filled proof. Verification:
+  status, missing decoded intent, malformed JSON, receiver-incompatible short tx ids, missing coin,
+  invalid output indexes, bad intent shape, and mismatched pending/filled identity; its shell
+  regression also proves reordered JSON fields still pass. Verification:
   `nix develop -c gradle :sentry-ingest:pendingOrderEvidence -PpendingOrderEvidenceOut=<tmp>`,
   `nix develop -c bash scripts/pending-order-local-evidence.sh --run-id=test_run --out-dir=<tmp>`,
   `nix develop -c bash scripts/test/pending-order-local-evidence-test.sh`,
