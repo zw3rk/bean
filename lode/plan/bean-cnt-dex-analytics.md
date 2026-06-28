@@ -852,6 +852,16 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `CntDexExportMainTest` now drives the real add-liquidity and withdraw-liquidity fixtures through the
   `--dex=WINGRIDERS_V2` export helper, proves pool-state rows are written, and proves same-sign
   liquidity movements do not create `dex_swap.jsonl` or `dex_orderbook_fill.jsonl`.
+- [x] Harden WingRiders local treasury/reward export coverage without claiming public coverage:
+  `CntDexExportMainTest` now drives the synthetic treasury-extraction and treasury-reward-accrual
+  cases through the `--dex=WINGRIDERS_V2` export helper, proves pool-state rows are written, and
+  proves treasury-only gross-balance movements do not create `dex_swap.jsonl` or
+  `dex_orderbook_fill.jsonl`.
+- [x] Guard accidental mainnet registry expansion for local-only protocols:
+  `DexRegistryTest` now asserts the exact current mainnet registry set
+  `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, and `WINGRIDERS_V2`, so adding MuesliSwap,
+  GeniusYield, Splash/Spectrum, or any future protocol to `DexRegistry.mainnet()` requires updating
+  the test and the production/public evidence gates deliberately.
 - [ ] MuesliSwap AMM public coverage is still open. The local pool/batch-order/reserve-delta/export/API
   slices exist, but the real `OneSideDeposit` vector, external oracle/app comparison, production
   backfill/load, `/v1/dex/coverage`, and dashboard evidence are still missing.

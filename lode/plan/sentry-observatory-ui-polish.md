@@ -464,6 +464,11 @@ schemas.
   MuesliSwap AMM, MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, DEX-label,
   CNT/CIP-26, deterministic mempool, live pending/filled-order, deploy-evidence, and linear-history
   gates.
+- [x] Current WingRiders local export-boundary hardening is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  synthetic treasury-extraction and reward-accrual movements now write pool rows but no
+  swap/order-book export rows, and the exact mainnet registry set is guarded. This does not close
+  WingRiders public coverage or production backfill evidence.
 - [x] Post-GeniusYield V2 fixture follow-up tracking is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   closed local fixture seeds are explicitly separated from the still-open public coverage, label,

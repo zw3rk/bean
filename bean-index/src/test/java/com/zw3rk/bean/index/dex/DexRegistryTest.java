@@ -17,7 +17,6 @@
 package com.zw3rk.bean.index.dex;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -26,6 +25,8 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 /** DEX registry identification: pools (by identity NFT) + orders (by script cred); rules 4/8. */
@@ -118,19 +119,12 @@ final class DexRegistryTest {
 
   @Test
   void mainnetHasKnownDexDefinitions() {
-    assertFalse(DexRegistry.forNetwork("mainnet").defs().isEmpty());
-    assertTrue(
-        DexRegistry.forNetwork("MAINNET").defs().stream().anyMatch(d -> d.dex() == Dex.MINSWAP_V2));
-    assertTrue(
-        DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
-    assertTrue(
-        DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.WINGRIDERS_V2));
-    assertTrue(
-        DexRegistry.forNetwork("mainnet").defs().stream()
-            .anyMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
-    assertTrue(
-        DexRegistry.forNetwork("mainnet").defs().stream()
-            .anyMatch(d -> d.dex() == Dex.WINGRIDERS_V2));
+    Set<Dex> expected =
+        Set.of(Dex.MINSWAP_V1, Dex.MINSWAP_V2, Dex.SUNDAESWAP_V3, Dex.WINGRIDERS_V2);
+
+    assertEquals(expected, registeredDexes(DexRegistry.mainnet()));
+    assertEquals(expected, registeredDexes(DexRegistry.forNetwork("mainnet")));
+    assertEquals(expected, registeredDexes(DexRegistry.forNetwork("MAINNET")));
   }
 
   @Test
@@ -168,5 +162,9 @@ final class DexRegistryTest {
   void testnetRegistriesStayEmptyUntilIdentifiersAreResearched() {
     assertEquals(0, DexRegistry.forNetwork("preview").defs().size());
     assertEquals(0, DexRegistry.forNetwork("preprod").defs().size());
+  }
+
+  private static Set<Dex> registeredDexes(DexRegistry registry) {
+    return registry.defs().stream().map(DexDef::dex).collect(Collectors.toSet());
   }
 }

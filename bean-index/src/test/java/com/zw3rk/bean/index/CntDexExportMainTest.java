@@ -471,6 +471,54 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void dexExportHelperKeepsWingRidersTreasuryMovementsOutOfSwapRows(@TempDir Path dir)
+      throws Exception {
+    for (WingRidersV2FixtureSupport.Case c :
+        List.of(
+            WingRidersV2FixtureSupport.adaWrtTreasuryExtraction(),
+            WingRidersV2FixtureSupport.adaWrtTreasuryRewardAccrual())) {
+      Path outDir = dir.resolve("wingriders-treasury-" + c.scoop().txId());
+      IngestBlock beforeBlock = c.beforeBlock();
+      IngestBlock afterBlock = c.afterBlock();
+      String beforeTxId = HEX.formatHex(beforeBlock.transactions().getFirst().tx().txId());
+      String afterTxId = HEX.formatHex(afterBlock.transactions().getFirst().tx().txId());
+
+      long applied;
+      try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+        applied =
+            CntDexExportMain.exportDexRows(
+                "mainnet",
+                List.of(beforeBlock, afterBlock),
+                new InMemoryIndex(),
+                DexTransactionContextTradeDecoders.none(),
+                sink,
+                Optional.of(Dex.WINGRIDERS_V2));
+      }
+
+      assertEquals(2, applied, c.scoop().txId());
+      String pool =
+          Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+      assertEquals(2, pool.lines().count(), pool);
+      assertTrue(pool.contains("\"dex\":\"WINGRIDERS_V2\""), pool);
+      assertTrue(
+          pool.contains("\"pool_id\":\"" + HEX.formatHex(c.after().lpToken().assetName()) + "\""),
+          pool);
+      assertTrue(pool.contains("\"tx_id\":\"" + beforeTxId + "\""), pool);
+      assertTrue(pool.contains("\"tx_id\":\"" + afterTxId + "\""), pool);
+      assertTrue(pool.contains("\"reserve_a\":" + c.before().expectedReserveA()), pool);
+      assertTrue(pool.contains("\"reserve_b\":" + c.before().expectedReserveB()), pool);
+      assertTrue(pool.contains("\"reserve_a\":" + c.after().expectedReserveA()), pool);
+      assertTrue(pool.contains("\"reserve_b\":" + c.after().expectedReserveB()), pool);
+      assertFalse(
+          Files.exists(outDir.resolve("dex_swap.jsonl")),
+          "WingRiders treasury-only movements must not export swap rows");
+      assertFalse(
+          Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+          "WingRiders AMM treasury movement export must not write order-book fills");
+    }
+  }
+
+  @Test
   void dexExportHelperWritesSpectrumLegacyCfmmRowsWithExplicitLocalRegistry(@TempDir Path dir)
       throws Exception {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture c =
