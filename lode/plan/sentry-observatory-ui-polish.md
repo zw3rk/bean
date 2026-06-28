@@ -586,6 +586,10 @@ schemas.
 - [x] Synthetic MuesliSwap/GeniusYield order-book value-accounting hardening is mirrored in the
   analytics plan: zero/negative native-asset clutter on consumed order values and creator payouts now
   fails closed locally, while public order-book coverage remains evidence-gated.
+- [x] Local GeniusYield order-book row-key hardening is mirrored in the analytics plan:
+  `fill_index` now follows emitted decoder-output order even when non-GeniusYield inputs are
+  interleaved, while public GeniusYield coverage remains gated on real vectors and production
+  evidence.
 - [x] Synthetic pending-order evidence body-fetch correlation is mirrored in the analytics plan:
   local evidence now proves each announced tx body has the matching successful coordinator body fetch,
   while deterministic mainnet mempool and live pending/filled-order proof remain unchecked.

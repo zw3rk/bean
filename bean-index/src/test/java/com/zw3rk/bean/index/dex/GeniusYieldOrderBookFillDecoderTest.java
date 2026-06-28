@@ -203,6 +203,91 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void fillIndexesAreStableDecoderOutputOrdinalsNotRawInputPositions() {
+    OutputRef firstNoiseRef = new OutputRef(Fixtures.txId(0x90), 0);
+    OutputRef firstOrderRef = new OutputRef(Fixtures.txId(0xA1), 0);
+    OutputRef secondNoiseRef = new OutputRef(Fixtures.txId(0x91), 1);
+    OutputRef secondOrderRef = new OutputRef(Fixtures.txId(0xA2), 1);
+    OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
+    OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
+    byte[] secondDatum =
+        orderDatum(CREATOR_TWO, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
+    Transaction tx =
+        tx(
+            List.of(
+                new Transaction.Input(firstNoiseRef.txId(), firstNoiseRef.index()),
+                new Transaction.Input(firstOrderRef.txId(), firstOrderRef.index()),
+                new Transaction.Input(secondNoiseRef.txId(), secondNoiseRef.index()),
+                new Transaction.Input(secondOrderRef.txId(), secondOrderRef.index())),
+            List.of(
+                new Transaction.Input(configRef.txId(), configRef.index()),
+                new Transaction.Input(referenceRef.txId(), referenceRef.index())),
+            List.of(
+                new Transaction.Output(
+                    CREATOR,
+                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
+                new Transaction.Output(
+                    CREATOR_TWO,
+                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+    Map<OutputRef, Match> matches = new LinkedHashMap<>();
+    matches.put(
+        firstNoiseRef,
+        spentOrder(
+            firstNoiseRef,
+            scriptAddress(Fixtures.hash28(0x70)),
+            OrderDatumMode.INLINE,
+            0,
+            tx,
+            Redeemer.FILL,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT))));
+    matches.put(
+        firstOrderRef,
+        spentOrder(
+            firstOrderRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            OrderDatumMode.INLINE,
+            0,
+            tx,
+            Redeemer.FILL,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT))));
+    matches.put(
+        secondNoiseRef,
+        spentOrder(
+            secondNoiseRef,
+            scriptAddress(Fixtures.hash28(0x71)),
+            OrderDatumMode.INLINE,
+            0,
+            tx,
+            Redeemer.FILL,
+            MIN_DEPOSIT,
+            new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT))));
+    matches.put(
+        secondOrderRef,
+        spentOrder(
+            secondOrderRef,
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.V2_ORDER_SPEND_CRED_HEX)),
+            OrderDatumMode.INLINE,
+            0,
+            tx,
+            Redeemer.FILL,
+            ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).longValueExact(),
+            MultiAsset.EMPTY,
+            secondDatum));
+    addConfigAndReference(matches, configRef, referenceRef);
+
+    List<DexOrderBookFill> fills =
+        DECODER.decode(13_598_080L, 11_223_344L, tx, new FixedIndex(matches, Map.of()));
+
+    assertEquals(2, fills.size());
+    assertEquals(0, fills.get(0).fillIndex());
+    assertEquals(firstOrderRef.txIdHex() + "#" + firstOrderRef.index(), fills.get(0).orderRef());
+    assertEquals(1, fills.get(1).fillIndex());
+    assertEquals(secondOrderRef.txIdHex() + "#" + secondOrderRef.index(), fills.get(1).orderRef());
+  }
+
+  @Test
   void dexCntEnricherCanEmitLocalGeniusYieldRowsWithoutPoolsOrSwaps() {
     Scenario s = scenario();
     DexCntEnricher enricher =

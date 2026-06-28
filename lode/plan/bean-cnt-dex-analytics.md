@@ -834,6 +834,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   ambiguous payout, duplicate or missing config/reference context, ADA payout mismatch, and ADA-offer
   native clutter. `none()` and `DexRegistry.mainnet()` stay silent until real golden vectors and
   production evidence exist.
+- [x] Harden local GeniusYield order-book `fill_index` stability without claiming public coverage:
+  `GeniusYieldOrderBookFillDecoder` now assigns `fill_index` as the emitted decoder-output ordinal,
+  not the raw transaction input position, and regression coverage interleaves wrong-credential
+  order-looking inputs with valid synthetic fills to prove skipped inputs do not create sparse or
+  unstable row keys.
 - [x] Harden synthetic MuesliSwap/GeniusYield order-book fill value accounting without claiming public
   coverage: both package-local decoders now reject non-positive native-asset clutter on consumed
   order values and creator payouts before writing `dex_orderbook_fill` rows. Focused regression tests

@@ -65,13 +65,19 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
         return List.of();
       }
       List<DexOrderBookFill> out = new ArrayList<>();
+      int fillIndex = 0;
       for (int i = 0; i < tx.inputs().size(); i++) {
         OutputRef ref = OutputRef.of(tx.inputs().get(i));
         Optional<Match> match = index.getMatch(ref);
         if (match.isEmpty() || !isV2OrderSpend(match.get())) {
           continue;
         }
-        decodeOrder(slot, blockNo, tx, i, ref, match.get(), config.get()).ifPresent(out::add);
+        Optional<DexOrderBookFill> row =
+            decodeOrder(slot, blockNo, tx, fillIndex, ref, match.get(), config.get());
+        if (row.isPresent()) {
+          out.add(row.get());
+          fillIndex++;
+        }
       }
       return out;
     } catch (RuntimeException e) {
