@@ -377,6 +377,10 @@ applicable.
   MuesliSwap AMM public coverage, MuesliSwap/GeniusYield order-book coverage, Splash/Spectrum and
   VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 health, deterministic mainnet
   mempool body capture, live pending/filled order proof, and linear-only branch integration.
+- [x] Post-GeniusYield V2 fixture follow-up was rechecked on 2026-06-28: the newest request to track
+  all missing items is represented by this open-only todo list, with closed local fixture seeds kept
+  separate from still-open public coverage, DEX-label, CNT/CIP-26, mempool, deploy-evidence, and
+  linear-history gates.
 - [x] Local public-status route support is implemented for the deploy evidence gate:
   `/v1/status` exposes service, app version, Worker version/source, optional git/deploy/build metadata,
   implemented DEX coverage, Worker tests, the local Wrangler smoke, and
