@@ -516,6 +516,11 @@ applicable.
   non-missing ClickHouse failures as `502`. Worker/static deploy
   `86ad3b91-d562-45b5-9dcf-d9bc472c5fd0` is public and the route now returns HTTP `200` with `[]`.
   Evidence: [2026-06-28-orderbook-fills-route-deploy.md](../reports/2026-06-28-orderbook-fills-route-deploy.md).
+- [x] Recurring DEX/CNT operational evidence now archives the order-book fill route availability:
+  `scripts/dex-cnt-operational-evidence.sh` writes `public-dex-orderbook-fills.json`, records
+  `public_dex_orderbook_fills_sample_rows`, and fails closed if the public route stops returning a
+  JSON array. `scripts/test/dex-cnt-operational-evidence-test.sh` covers the positive empty-array
+  placeholder and an object-response negative.
 - [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
   off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
   `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a

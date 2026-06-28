@@ -156,6 +156,7 @@ const wingTrade = {
   tx_id: "aa",
   order_ref: "",
 };
+const orderbookFillRows = [];
 const volumeRow = {
   network: "mainnet",
   pair: "aa.4e49474854|bb.5553444d",
@@ -215,6 +216,10 @@ function response(url) {
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingTrade];
     return [exactSundaeTrade];
   }
+  if (pathname === "/v1/dex/orderbook/fills") {
+    if (mode === "bad-orderbook-route") return { rows: orderbookFillRows };
+    return orderbookFillRows;
+  }
   if (pathname === "/v1/status") return mode === "default-status" ? defaultStatus : status;
   return { error: "not found" };
 }
@@ -267,6 +272,7 @@ grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evid
 grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_dex_orderbook_fills_sample_rows=0' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'public required DEX evidence: dex=MINSWAP_V1 pools=1 pairs=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
@@ -274,6 +280,7 @@ grep -F 'DEX pair-label audit: network=mainnet' "$TMP/evidence/dex-pair-label-au
 grep -F 'CNT label audit: network=mainnet' "$TMP/evidence/cnt-label-audit.txt" >/dev/null
 grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/public-dex-pools.json" ]
+[ -s "$TMP/evidence/public-dex-orderbook-fills.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
 [ -s "$TMP/evidence/public-worker-status.json" ]
 [ -s "$TMP/evidence/clickhouse-row-counts.tsv" ]
@@ -416,5 +423,17 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   exit 1
 fi
 grep -F 'expected "env"' "$TMP/default-status.err" >/dev/null
+
+printf 'bad-orderbook-route\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/bad-orderbook-route" \
+  --run-id=bad_orderbook_route \
+  --worker-version=test-worker-version >"$TMP/bad-orderbook-route.out" 2>"$TMP/bad-orderbook-route.err"; then
+  echo "expected operational evidence to fail when orderbook fills route is not an array" >&2
+  exit 1
+fi
+grep -F 'DEX orderbook fills evidence returned object, expected array' "$TMP/bad-orderbook-route.err" >/dev/null
 
 echo "dex-cnt-operational-evidence-test: ok"

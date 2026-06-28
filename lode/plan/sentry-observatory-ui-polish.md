@@ -505,6 +505,9 @@ schemas.
   HTTP `200` with `[]` instead of a missing-table `502`. This does not close MuesliSwap/GeniusYield
   order-book coverage, which still needs real fixtures, decoders, export/load, public data, and UI
   evidence.
+- [x] Recurring public deploy/status evidence now checks that the order-book fill route remains
+  available: `scripts/dex-cnt-operational-evidence.sh` archives `public-dex-orderbook-fills.json`
+  and rejects non-array responses, so the placeholder route cannot silently regress to a `502` again.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

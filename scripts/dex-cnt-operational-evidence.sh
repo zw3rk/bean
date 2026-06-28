@@ -226,6 +226,7 @@ CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pools?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pools.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/pairs?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-pairs.json"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/orderbook/fills?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-orderbook-fills.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/coverage?network=${NETWORK}" -o "$OUT_DIR/public-dex-coverage.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/status" -o "$OUT_DIR/public-worker-status.json"
@@ -244,9 +245,9 @@ for dex in "${REQUIRED_DEXES[@]}"; do
     -o "$OUT_DIR/public-dex-volume-${artifact_dex}.json"
 done
 
-EXPECTED_WORKER_VERSION="$WORKER_VERSION" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
+EXPECTED_WORKER_VERSION="$WORKER_VERSION" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-orderbook-fills.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" <<'NODE' >"$OUT_DIR/public-summary.properties"
 const fs = require("node:fs");
-const [poolsPath, coveragePath, cntPath, statusPath] = process.argv.slice(2);
+const [poolsPath, orderbookFillsPath, coveragePath, cntPath, statusPath] = process.argv.slice(2);
 
 function fail(message) {
   console.error(`error: ${message}`);
@@ -267,6 +268,11 @@ if (!Array.isArray(pools)) {
 }
 if (pools.length === 0) {
   fail("public /v1/dex/pools sample is empty");
+}
+
+const orderbookFills = readJson(orderbookFillsPath, "DEX orderbook fills");
+if (!Array.isArray(orderbookFills)) {
+  fail(`DEX orderbook fills evidence returned ${Array.isArray(orderbookFills) ? "array" : typeof orderbookFills}, expected array`);
 }
 
 const cnt = readJson(cntPath, "CNT tokens");
@@ -314,6 +320,7 @@ for (const field of ["git_sha", "deployed_at", "build_id"]) {
   }
 }
 console.log(`public_dex_pools_sample_rows=${pools.length}`);
+console.log(`public_dex_orderbook_fills_sample_rows=${orderbookFills.length}`);
 console.log(`public_cnt_tokens_sample_rows=${cnt.length}`);
 console.log(`implemented_dexes=${implementedDexes}`);
 console.log(`worker_status_service=${status.service}`);
@@ -326,6 +333,7 @@ console.log(`worker_status_build_id=${status.build_id ?? ""}`);
 NODE
 
 PUBLIC_DEX_POOLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_pools_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_orderbook_fills_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_CNT_TOKENS_SAMPLE_ROWS="$(awk -F= '$1 == "public_cnt_tokens_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
 IMPLEMENTED_DEXES="$(awk -F= '$1 == "implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_APP_VERSION="$(awk -F= '$1 == "worker_status_app_version" { print $2 }' "$OUT_DIR/public-summary.properties")"
@@ -405,6 +413,7 @@ cnt_cip26_rows=$CNT_CIP26_ROWS
 clickhouse_protocol_set=$CH_PROTOCOL_SET
 implemented_dexes=$IMPLEMENTED_DEXES
 public_dex_pools_sample_rows=$PUBLIC_DEX_POOLS_SAMPLE_ROWS
+public_dex_orderbook_fills_sample_rows=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS
 public_cnt_tokens_sample_rows=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS
 required_dexes=$REQUIRED_DEXES_CSV
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
@@ -421,7 +430,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
-- public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
+- public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
 - required DEXes: \`${REQUIRED_DEXES_CSV:-<none>}\`
 
 Artifacts:
@@ -430,6 +439,7 @@ Artifacts:
 - \`clickhouse-dex-protocol-counts.tsv\`
 - \`public-dex-pools.json\`
 - \`public-dex-pairs.json\`
+- \`public-dex-orderbook-fills.json\`
 - \`public-dex-coverage.json\`
 - \`public-cnt-tokens.json\`
 - \`public-worker-status.json\`
