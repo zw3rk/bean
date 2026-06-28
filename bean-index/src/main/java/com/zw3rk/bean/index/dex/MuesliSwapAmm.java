@@ -172,7 +172,10 @@ public final class MuesliSwapAmm implements DexDef {
             step.fields().size() == 1 ? Optional.of(BatchOrderStep.DEPOSIT) : Optional.empty();
         case 1 ->
             step.fields().size() == 2 ? Optional.of(BatchOrderStep.WITHDRAW) : Optional.empty();
-        case 2 -> Optional.of(BatchOrderStep.ONE_SIDE_DEPOSIT);
+        case 2 ->
+            step.fields().size() == 2
+                ? Optional.of(BatchOrderStep.ONE_SIDE_DEPOSIT)
+                : Optional.empty();
         default -> Optional.empty();
       };
     } catch (RuntimeException e) {

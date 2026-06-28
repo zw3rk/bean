@@ -409,6 +409,9 @@ applicable.
   `MuesliSwapAmm` recognizes the source-pinned batch-order address in local registries, classifies the
   pinned `Deposit` and `Withdraw` datums, reserves constructor `2` as `OneSideDeposit`, keeps pending
   intent empty, keeps the default mainnet registry silent, and does not close public AMM coverage.
+- [x] Harden MuesliSwap AMM `OneSideDeposit` local parser coverage against the pinned source arity:
+  source-shaped constructor `2` datums classify as `OneSideDeposit`, while wrong-arity constructor
+  `2` datums fail closed and are not treated as valid batch-order steps.
 - [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
   payout/fill fixtures, protocol decoders, `dex_orderbook_fill` export rows, ClickHouse load, Worker
   deploy, public routes, and UI evidence are still required before they count as public coverage.
@@ -2175,6 +2178,13 @@ applicable.
   visibility remains undecoded, and the default mainnet registry stays silent. Verification:
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest`.
+- [x] 2026-06-28 MuesliSwap AMM `OneSideDeposit` source-arity guard:
+  `MuesliSwapAmm.parseBatchOrderStep` now accepts constructor `2` only with the pinned source shape
+  of two fields: desired coin and minimum LP. `MuesliSwapAmmPoolDecoderTest` builds a source-shaped
+  synthetic `OneSideDeposit` datum and proves constructor `2` with zero, one, or three fields fails
+  closed. This does not close the real `OneSideDeposit` fixture, oracle comparison, or public coverage
+  gates. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 MuesliSwap live fixture seed increment:
   `MuesliSwapFixtureSeedTest` pins durable resources for the V1 hashless open order, V1.1 hash-only
   XRAY open order, AMM pool datum bytes, and AMM batch-order datum bytes. The test verifies recorded

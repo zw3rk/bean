@@ -442,12 +442,18 @@ final class MuesliSwapAmmPoolDecoderTest {
   void batchOrderStepRecognizerReservesOneSideDepositConstructorAndFailsClosed() {
     assertEquals(
         MuesliSwapAmm.BatchOrderStep.ONE_SIDE_DEPOSIT,
-        DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(2, 0)).orElseThrow());
+        DEF.batchOrderStepOf(
+                batchOrderAddress(),
+                batchOrderDatumWithOneSideDepositStep(Optional.empty(), BigInteger.ONE))
+            .orElseThrow());
 
     assertTrue(DEF.batchOrderStepOf(poolAddress(), SUNDAE_DEPOSIT_ORDER.inlineDatum()).isEmpty());
     assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), new byte[] {0x01, 0x02}).isEmpty());
     assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(0, 2)).isEmpty());
     assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(1, 1)).isEmpty());
+    assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(2, 0)).isEmpty());
+    assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(2, 1)).isEmpty());
+    assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(2, 3)).isEmpty());
     assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(3, 0)).isEmpty());
   }
 
@@ -729,6 +735,23 @@ final class MuesliSwapAmmPoolDecoderTest {
     for (int i = 0; i < stepFields; i++) {
       w.writeInteger(BigInteger.ONE);
     }
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    return w.toByteArray();
+  }
+
+  private static byte[] batchOrderDatumWithOneSideDepositStep(
+      Optional<AssetId> desiredCoin, BigInteger minimumLp) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 8);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    writeConstr(w, 2, 2);
+    writeMuesliAssetRef(w, desiredCoin);
+    w.writeInteger(minimumLp);
     w.writeInteger(BigInteger.ZERO);
     w.writeInteger(BigInteger.ZERO);
     w.writeInteger(BigInteger.ZERO);

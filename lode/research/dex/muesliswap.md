@@ -153,9 +153,8 @@ Non-swap AMM vector increment (2026-06-28, Koios mainnet `tx_utxos`, `utxo_info`
   `+10_000_000_324` SUNDAE units, and the pool datum total-liquidity field grows by `+618_890_993`.
 
 This closes the first negative and positive same-sign AMM liquidity movement evidence slices.
-Remaining AMM gaps are a real `OneSideDeposit` vector, malformed/wrong-address negatives beyond the
-current local pool decoder coverage, external oracle/app comparison, production backfill/load, and
-public coverage.
+Remaining AMM gaps are a real `OneSideDeposit` vector, external oracle/app comparison, production
+backfill/load, and public coverage.
 
 Bounded `OneSideDeposit` search (2026-06-28, details in
 [MuesliSwap AMM OneSideDeposit bounded search](../../reports/2026-06-28-muesliswap-oneside-search.md)):
@@ -209,9 +208,10 @@ closed. Hash-only AMM pool outputs can now decode locally when DEX pool folding 
 `QueryIndex` that already contains the witness datum; the fold verifies the resolved bytes against the
 output datum hash, still emits no pool without a resolver, and keeps `DexRegistry.mainnet()` silent.
 `MuesliSwapAmm` also recognizes the source-pinned AMM batch-order address in local registries and
-parses `odStep` as `Deposit`, `Withdraw`, or reserved constructor `2`/`OneSideDeposit`. This only
-surfaces undecoded local pending-order visibility; `decodeOrderIntent` remains empty for these
-non-swap liquidity steps and default mainnet coverage stays silent.
+parses `odStep` as `Deposit`, `Withdraw`, or source-shaped constructor `2`/`OneSideDeposit`. The
+`OneSideDeposit` guard now follows the pinned source arity of two fields: desired coin and minimum LP.
+This only surfaces undecoded local pending-order visibility; `decodeOrderIntent` remains empty for
+these non-swap liquidity steps and default mainnet coverage stays silent.
 
 Legacy order-book support is a separate analytics family. It must not be registered as DEX pool
 coverage and should not be forced through reserve-delta swap reconstruction, because `FullMatch`
