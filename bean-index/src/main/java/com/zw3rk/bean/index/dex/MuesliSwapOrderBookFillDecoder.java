@@ -42,6 +42,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
 
   private static final HexFormat HEX = HexFormat.of();
   private static final String REDEEMER_FULL_MATCH = "FullMatch";
+  private static final long CREATOR_NATIVE_PAYOUT_ADA = 1_500_000L;
   private final MuesliSwapOrderBook def;
 
   MuesliSwapOrderBookFillDecoder() {
@@ -224,7 +225,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       return BigInteger.valueOf(value.coin()).equals(expected.amount())
           && positiveAssets(value).isEmpty();
     }
-    if (value.coin() != 0) {
+    if (value.coin() != CREATOR_NATIVE_PAYOUT_ADA) {
       return false;
     }
     List<AssetAmount> assets = positiveAssets(value);

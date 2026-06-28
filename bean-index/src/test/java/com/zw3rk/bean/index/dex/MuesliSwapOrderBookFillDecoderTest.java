@@ -51,6 +51,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   private static final AssetId MILK = Fixtures.asset(0xA1, "MILK");
   private static final BigInteger MILK_AMOUNT = BigInteger.valueOf(50_000_000L);
   private static final BigInteger ADA_AMOUNT = BigInteger.valueOf(12_000_000L);
+  private static final long NATIVE_PAYOUT_ADA = 1_500_000L;
   private static final byte[] CREATOR_A = Fixtures.baseAddress(0x31, 0x41);
   private static final byte[] CREATOR_B = Fixtures.baseAddress(0x32, 0x42);
   private static final byte[] ORDER_A_DATUM = orderDatum(CREATOR_A, Optional.empty(), ADA_AMOUNT);
@@ -86,6 +87,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertEquals(ADA_AMOUNT, adaOffer.amountIn());
     assertEquals(Optional.of(MILK), adaOffer.assetOut());
     assertEquals(MILK_AMOUNT, adaOffer.amountOut());
+    assertEquals(BigInteger.ZERO, adaOffer.containedFee(), "required payout ADA is not fill volume");
     assertEquals(HEX.formatHex(CREATOR_B), adaOffer.payoutAddress());
     assertEquals(HEX.formatHex(s.tx().txId()) + "#1", adaOffer.payoutRef());
     assertEquals(s.slot(), adaOffer.slot());
@@ -139,6 +141,45 @@ final class MuesliSwapOrderBookFillDecoderTest {
             Redeemer.FULL_MATCH,
             "v1",
             ADA_AMOUNT.subtract(BigInteger.ONE));
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void nativeCreatorPayoutMissingRequiredAdaFailsClosed() {
+    Scenario s =
+        fullMatchScenario(
+            Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT, 0, 1, 0L);
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void nativeCreatorPayoutUnderpaidRequiredAdaFailsClosed() {
+    Scenario s =
+        fullMatchScenario(
+            Redeemer.FULL_MATCH,
+            Redeemer.FULL_MATCH,
+            "v1",
+            ADA_AMOUNT,
+            0,
+            1,
+            NATIVE_PAYOUT_ADA - 1);
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+  }
+
+  @Test
+  void nativeCreatorPayoutExtraAdaFailsClosedAsAmbiguousValue() {
+    Scenario s =
+        fullMatchScenario(
+            Redeemer.FULL_MATCH,
+            Redeemer.FULL_MATCH,
+            "v1",
+            ADA_AMOUNT,
+            0,
+            1,
+            NATIVE_PAYOUT_ADA + 1);
 
     assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
@@ -204,6 +245,24 @@ final class MuesliSwapOrderBookFillDecoderTest {
       BigInteger adaPayout,
       long orderASpendIndex,
       long orderBSpendIndex) {
+    return fullMatchScenario(
+        orderARedeemer,
+        orderBRedeemer,
+        orderBVersion,
+        adaPayout,
+        orderASpendIndex,
+        orderBSpendIndex,
+        NATIVE_PAYOUT_ADA);
+  }
+
+  private static Scenario fullMatchScenario(
+      Redeemer orderARedeemer,
+      Redeemer orderBRedeemer,
+      String orderBVersion,
+      BigInteger adaPayout,
+      long orderASpendIndex,
+      long orderBSpendIndex,
+      long nativePayoutAda) {
     OutputRef orderA = new OutputRef(Fixtures.txId(0xA1), 0);
     OutputRef orderB = new OutputRef(Fixtures.txId(0xB1), 1);
     Transaction tx =
@@ -217,7 +276,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
                     CREATOR_A, new Transaction.Value(adaPayout.longValueExact(), MultiAsset.EMPTY)),
                 new Transaction.Output(
                     CREATOR_B,
-                    new Transaction.Value(0, new MultiAsset(Map.of(MILK, MILK_AMOUNT))))),
+                    new Transaction.Value(
+                        nativePayoutAda, new MultiAsset(Map.of(MILK, MILK_AMOUNT))))),
             0L);
     Match orderAMatch =
         spentOrder(

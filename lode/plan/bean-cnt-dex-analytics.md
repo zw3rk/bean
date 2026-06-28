@@ -514,6 +514,11 @@ applicable.
   a local-only decoder should emit `dex_orderbook_fill` rows for a modeled two-order `FullMatch`,
   fail closed for cancels/malformed or ambiguous synthetic contexts, and remain out of
   `DexRegistry.mainnet()` and public coverage until real matched/cancelled fixtures exist.
+- [x] Harden the synthetic MuesliSwap order-book fill payout model:
+  native-asset creator payouts must include the requested native value plus the contract-required
+  1.5 ADA companion, while the emitted fill row keeps `amount_out` as the requested native amount and
+  fails closed for missing, underpaid, or extra ambiguous payout ADA. Public MuesliSwap order-book
+  coverage remains gated on real matched/cancelled fixtures.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1` now has one
   unregistered local pool-state decoder, but public coverage still needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
@@ -1480,6 +1485,11 @@ applicable.
   gradle :bean-index:test --tests com.zw3rk.bean.index.CntDexExportMainTest --tests
   com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
   com.zw3rk.bean.index.dex.DexOrderBookFillTest --rerun-tasks`.
+- [x] 2026-06-28 MuesliSwap synthetic order-book payout hardening:
+  `MuesliSwapOrderBookFillDecoder` now accepts native-asset creator payouts only when the requested
+  native asset is paired with the contract-required 1.5 ADA, keeps that ADA out of fill volume, and
+  rejects missing, underpaid, or overpaid native payout ADA as fail-closed synthetic contexts.
+  Verification: focused `MuesliSwapOrderBookFillDecoderTest`.
 - [x] 2026-06-28 inert order-book fill storage/API contract:
   `sentry.dex_orderbook_fill`, `DexOrderBookFill`, the ClickHouse JSONEachRow renderer,
   loader/verification hooks, Worker SQL builder, and `/v1/dex/orderbook/fills` route were added as a
