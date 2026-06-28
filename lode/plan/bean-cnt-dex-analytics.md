@@ -1043,6 +1043,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   optional volume side labels, sampled trades, and order-book fills, and proves both shortened raw
   hex and shortened raw fingerprint fallbacks remain explicitly accepted and counted. Public DEX
   label quality remains a release gate for every future protocol load.
+- [x] Harden public label-audit evidence against cross-network rows:
+  `scripts/cnt-label-audit.sh` and `scripts/dex-pair-label-audit.sh` now fail closed when any sampled
+  row carries a `network` field that differs from the requested network. Regression coverage rejects
+  wrong-network CNT leaderboard/detail rows plus wrong-network DEX pool, sampled trade, and
+  order-book-fill rows, so preview data cannot satisfy mainnet label evidence.
 - [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
   registry mirror source, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion,
   HOSKY/top-CNT display quality, public `/v1/cnt/*` responses, and dashboard rendering.

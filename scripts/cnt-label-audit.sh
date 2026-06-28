@@ -276,6 +276,16 @@ function rawLabelReason(row, label) {
 
 function auditRow(row, source, rowIndex, errors, stats) {
   stats.rows_checked++;
+  if ("network" in row && text(row?.network) !== network) {
+    errors.push({
+      source,
+      row: rowIndex,
+      field: "network",
+      reason: "row network differs from requested network",
+      label: text(row?.network),
+      expected: network,
+    });
+  }
   const policy = lower(row?.policy_id);
   const assetName = lower(row?.asset_name);
   const fingerprint = lower(row?.fingerprint);

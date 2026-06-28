@@ -674,6 +674,9 @@ schemas.
   CNT/CIP-26 detail-drift, local DEX raw-label fixture, required-DEX raw-label wrapper propagation,
   and WingRiders synthetic treasury/reward no-trade slices are now checked locally while real
   mainnet/browser proof and production coverage gates remain open.
+- [x] Cross-network public label-audit hardening is mirrored in the analytics plan:
+  CNT and DEX label audits now reject sampled rows whose `network` field differs from the requested
+  network, while recurring production label/CIP-26 evidence remains unchecked for future reloads.
 - [x] WingRiders local export non-swap hardening is mirrored in the analytics plan: real add/withdraw
   liquidity fixtures now prove pool-state export without false `dex_swap` or `dex_orderbook_fill`
   files, while public WingRiders coverage remains gated on production evidence.

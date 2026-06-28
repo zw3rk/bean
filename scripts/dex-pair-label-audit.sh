@@ -309,6 +309,16 @@ function auditPairLabel(row, source, rowIndex, errors, stats) {
 function auditRows(rows, source, errors, stats) {
   rows.forEach((row, index) => {
     stats.rows_checked++;
+    if ("network" in row && text(row.network) !== network) {
+      errors.push({
+        source,
+        row: index,
+        field: "network",
+        reason: "row network differs from requested network",
+        label: text(row.network),
+        expected: network,
+      });
+    }
     recordDexSample(row, stats);
     auditPairLabel(row, source, index, errors, stats);
     if ("asset_a_label" in row) auditSideLabel(row, source, index, "asset_a_label", errors, stats);
@@ -438,8 +448,9 @@ if (outFile) {
 
 if (stats.errors.length > 0) {
   for (const error of stats.errors.slice(0, 10)) {
+    const expected = error.expected ? ` expected ${JSON.stringify(error.expected)}` : "";
     console.error(
-      `error: ${error.source} row ${error.row} ${error.field} ${error.reason}: ${JSON.stringify(error.label)}`,
+      `error: ${error.source} row ${error.row} ${error.field} ${error.reason}: ${JSON.stringify(error.label)}${expected}`,
     );
   }
   if (stats.errors.length > 10) {

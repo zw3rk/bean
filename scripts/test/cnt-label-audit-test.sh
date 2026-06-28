@@ -76,6 +76,10 @@ function rowsFor(mode) {
     { ...hosky, label: "7ccb5f1c63" },
     { ...printable },
   ];
+  if (mode === "wrong-network") return [
+    { ...hosky, network: "preview" },
+    { ...printable },
+  ];
   return [hosky, printable, shortened];
 }
 
@@ -89,6 +93,9 @@ function detailRows(mode, url) {
   }
   if (mode === "detail-mismatch" && row.fingerprint === hosky.fingerprint) {
     return [{ ...row, supply: "999" }];
+  }
+  if (mode === "detail-wrong-network" && row.fingerprint === hosky.fingerprint) {
+    return [{ ...row, network: "preview" }];
   }
   return [row];
 }
@@ -154,7 +161,7 @@ if (hosky.adjusted_supply !== "1,000,000,000.000001") {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fingerprint full-asset-id raw-hex-label detail-raw-label detail-mismatch no-registry object-response; do
+for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network detail-raw-label detail-mismatch detail-wrong-network no-registry object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/cnt-label-audit.sh" \
     --network=mainnet \
@@ -170,8 +177,10 @@ for mode in raw-fingerprint full-asset-id raw-hex-label detail-raw-label detail-
     raw-fingerprint) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
     raw-hex-label) grep -F 'bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    wrong-network) grep -F 'cnt_tokens row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
     detail-raw-label) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     detail-mismatch) grep -F 'detail route differs from leaderboard row' "$TMP/${mode}.err" >/dev/null ;;
+    detail-wrong-network) grep -F 'cnt_token row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
     no-registry) grep -F 'public CNT routes have no registry-enriched rows' "$TMP/${mode}.err" >/dev/null ;;
     object-response) grep -F 'CNT tokens route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;
   esac
