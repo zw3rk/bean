@@ -1273,10 +1273,11 @@ integration gate is actually complete.
 - [x] Local pending-order timestamp provenance is complete without closing the mainnet gate:
   synthetic evidence requires UTC `observed_at` and `fetched_at` timestamps for announced and fetched
   bodies, so future controlled-node evidence cannot satisfy the wrapper with timestamp-free artifacts.
-- [ ] Worker pending-order/mempool boundary regression coverage remains open until the Worker test suite
-  explicitly covers malformed pending-order JSON, structurally invalid pending-order payloads, and
-  `/v1/mempool?network=MAINNET` bad-network rejection without hitting ClickHouse. The current source
-  behavior is already expected to reject these; the missing item is durable test coverage.
+- [x] Worker pending-order/mempool boundary regression coverage is now explicit:
+  `worker-pending-order.test.ts` covers malformed pending-order JSON, structurally invalid
+  pending-order payloads, and `/v1/mempool?network=MAINNET` bad-network rejection without hitting
+  ClickHouse. This closes the local Worker test gap only; deterministic mainnet mempool and live
+  pending/filled proof remain open below.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.

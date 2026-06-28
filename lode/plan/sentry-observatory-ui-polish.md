@@ -762,8 +762,8 @@ schemas.
   proof, deploy/status/browser evidence, and linear-only integration remain unchecked there until
   public evidence exists.
 - [x] Latest Worker-route audit follow-up is mirrored in the analytics todo list: pending-order
-  malformed-body tests and `/v1/mempool` bad-network no-ClickHouse coverage remain unchecked there
-  until the Worker regression suite is extended.
+  malformed-body tests and `/v1/mempool` bad-network no-ClickHouse coverage are now checked locally,
+  while live mainnet mempool and pending/filled proof remain unchecked there.
 - [x] Synthetic order-book fill transaction-correlation hardening is mirrored in the analytics plan:
   MuesliSwap and GeniusYield local fill tests now reject foreign spend metadata, while public
   order-book UI/status acceptance remains gated on real mainnet fill/cancel vectors, route evidence,

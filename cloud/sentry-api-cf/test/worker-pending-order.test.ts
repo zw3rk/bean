@@ -71,6 +71,49 @@ test("POST /v1/stream/pending-order rejects bad network before DO routing", asyn
   assert.equal(calls.length, 0);
 });
 
+test("POST /v1/stream/pending-order rejects malformed JSON before DO routing", async () => {
+  const { env, calls } = fakeEnv();
+  const resp = await worker.fetch(
+    new Request("https://sentry.example/v1/stream/pending-order?network=mainnet", {
+      method: "POST",
+      headers: { Authorization: "Bearer stream-token" },
+      body: "{",
+    }),
+    env as any,
+    ctx as any,
+  );
+
+  assert.equal(resp.status, 400);
+  assert.deepEqual(await resp.json(), { error: "bad body" });
+  assert.equal(calls.length, 0);
+});
+
+test("POST /v1/stream/pending-order rejects invalid payload before DO routing", async () => {
+  const { env, calls } = fakeEnv();
+  const resp = await worker.fetch(
+    new Request("https://sentry.example/v1/stream/pending-order?network=mainnet", {
+      method: "POST",
+      headers: { Authorization: "Bearer stream-token" },
+      body: JSON.stringify({
+        order: {
+          network: "mainnet",
+          status: "pending",
+          dex: "MINSWAP_V2",
+          tx_id: "not-hex",
+          output_index: 0,
+          coin: "2500000",
+        },
+      }),
+    }),
+    env as any,
+    ctx as any,
+  );
+
+  assert.equal(resp.status, 400);
+  assert.deepEqual(await resp.json(), { error: "bad pending order" });
+  assert.equal(calls.length, 0);
+});
+
 test("POST /v1/stream/pending-order rejects body/query network mismatch before DO routing", async () => {
   const { env, calls } = fakeEnv();
   const resp = await worker.fetch(
@@ -186,6 +229,39 @@ test("GET /v1/mempool exposes observed-unconfirmed rows for public verification"
         unconfirmed_filter_applied: 1,
       },
     ]);
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+});
+
+test("GET /v1/mempool rejects bad network before querying ClickHouse", async () => {
+  const { env } = fakeEnv();
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  let fetched = false;
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async () => {
+    fetched = true;
+    throw new Error("bad-network mempool route must not query ClickHouse");
+  };
+  try {
+    const resp = await worker.fetch(
+      new Request("https://sentry.example/v1/mempool?network=MAINNET"),
+      env as any,
+      ctx as any,
+    );
+
+    assert.equal(resp.status, 400);
+    assert.deepEqual(await resp.json(), { error: "bad network" });
+    assert.equal(fetched, false);
   } finally {
     globalThis.fetch = origFetch;
     (globalThis as any).caches = origCaches;
