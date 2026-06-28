@@ -802,6 +802,68 @@ final class CntDexExportMainTest {
     assertFalse(
         Files.exists(outDir.resolve("dex_swap.jsonl")),
         "same-sign Muesli liquidity movements must not export swap rows");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "AMM liquidity movements must not export order-book fills");
+  }
+
+  @Test
+  void dexExportHelperKeepsSyntheticMuesliAmmOneSideDepositOutOfSwapRows(@TempDir Path dir)
+      throws Exception {
+    MuesliSwapAmmFixtureSupport.Case base = MuesliSwapAmmFixtureSupport.testPoolSwap();
+    MuesliSwapAmmFixtureSupport.PoolFixture before = base.before();
+    MuesliSwapAmmFixtureSupport.PoolFixture after =
+        new MuesliSwapAmmFixtureSupport.PoolFixture(
+            "44".repeat(32),
+            Math.addExact(before.coin(), 1_000_000L),
+            before.inlineDatum(),
+            before.blockNo() + 1,
+            before.poolNft(),
+            before.poolToken(),
+            before.poolTokenQuantity(),
+            before.factory());
+    MuesliSwapAmmFixtureSupport.NonSwapFixture oneSideDeposit =
+        new MuesliSwapAmmFixtureSupport.NonSwapFixture(
+            after.txId(),
+            base.swap().slot(),
+            after.blockNo(),
+            before.poolId(),
+            before.poolToken(),
+            BigInteger.valueOf(1_000_000L),
+            BigInteger.ZERO);
+    MuesliSwapAmmFixtureSupport.NonSwapCase oneSideCase =
+        new MuesliSwapAmmFixtureSupport.NonSwapCase(before, after, oneSideDeposit);
+    DexRegistry localRegistry = new DexRegistry(List.of(new MuesliSwapAmm()));
+    Path outDir = dir.resolve("muesli-one-side-out");
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(oneSideCase.beforeBlock(), oneSideCase.afterBlock()),
+              new InMemoryIndex(),
+              localRegistry,
+              DexTransactionContextTradeDecoders.none(),
+              List.of(),
+              sink,
+              Optional.of(Dex.MUESLISWAP_AMM));
+    }
+
+    assertEquals(2, applied);
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertEquals(2, pool.lines().count(), pool);
+    assertTrue(pool.contains("\"dex\":\"MUESLISWAP_AMM\""), pool);
+    assertTrue(pool.contains("\"pool_id\":\"" + before.poolId() + "\""), pool);
+    assertTrue(pool.contains("\"reserve_a\":" + before.coin()), pool);
+    assertTrue(pool.contains("\"reserve_a\":" + after.coin()), pool);
+    assertTrue(pool.contains("\"reserve_b\":" + before.poolTokenQuantity()), pool);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_swap.jsonl")),
+        "synthetic Muesli one-side deposit must not export swap rows");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "AMM one-side deposit movement must not export order-book fills");
   }
 
   @Test

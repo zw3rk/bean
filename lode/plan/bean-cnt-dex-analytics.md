@@ -868,6 +868,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] MuesliSwap AMM real-vector discovery remains blocked on a complete mainnet off-heap/LSM index or
   equivalent authoritative chain source; rerun `:bean-index:muesliAmmOneSideDepositAudit` with
   `--require-one-side-deposit` when that source is available and archive the JSON evidence.
+- [x] Harden synthetic MuesliSwap AMM `OneSideDeposit` reserve-boundary behavior without claiming
+  public coverage: local tests now model a one-sided ADA reserve increase with the token reserve
+  unchanged, prove `Swaps.fromDelta`, `DexTradeTracker`, and `DexCntEnricher` emit no swap or
+  order-book rows, and prove `CntDexExportMain.exportDexRows` writes pool rows only. The real
+  mainnet `OneSideDeposit` vector, external comparison, backfill/load, and public evidence remain
+  open above.
 - [ ] MuesliSwap order-book public coverage is still open. Real fill/cancel transactions, redeemers,
   resolved datums for hash-only orders, payout context, decoder/export/load work, route evidence, and UI
   evidence are still required.

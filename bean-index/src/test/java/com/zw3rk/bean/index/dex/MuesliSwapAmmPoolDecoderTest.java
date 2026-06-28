@@ -153,6 +153,40 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertTrackerAndEnricherNoSwap(SUNDAE_DEPOSIT_BEFORE, SUNDAE_DEPOSIT_AFTER, SUNDAE_DEPOSIT);
   }
 
+  @Test
+  void syntheticOneSideDepositReserveMovementDoesNotProduceSwap() {
+    PoolFixture after =
+        oneSideAdaDepositAfter(POOL_BEFORE, "33".repeat(32), POOL_BEFORE.blockNo() + 1, 1_000_000L);
+    long slot = 1_000L;
+    IngestBlock beforeBlock = blockWithPoolOutput(POOL_BEFORE, slot - 1);
+    IngestBlock afterBlock = blockWithPoolOutput(after, slot);
+
+    PoolState before = decode(POOL_BEFORE, slot - 1);
+    PoolState current = decode(after, slot);
+    assertEquals(BigInteger.valueOf(1_000_000L), current.reserveA().subtract(before.reserveA()));
+    assertEquals(BigInteger.ZERO, current.reserveB().subtract(before.reserveB()));
+    assertTrue(Swaps.fromDelta(before, current).isEmpty());
+
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    DexTradeTracker tracker =
+        new DexTradeTracker(
+            localRegistry,
+            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+            null,
+            DexTransactionContextTradeDecoders.none());
+    tracker.apply(beforeBlock);
+    tracker.apply(afterBlock);
+    assertTrue(tracker.pairs().isEmpty(), "one-sided Muesli reserve movement is not a swap");
+
+    DexCntEnricher enricher = new DexCntEnricher(localRegistry);
+    assertEquals(1, enricher.enrich(beforeBlock).pools().size());
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(afterBlock);
+    assertEquals(1, rows.pools().size());
+    assertTrue(rows.swaps().isEmpty(), "one-sided Muesli movement must not export a swap row");
+    assertTrue(rows.orderBookFills().isEmpty(), "AMM movement must not export order-book fills");
+    assertTrue(new DexCntEnricher(DexRegistry.mainnet()).enrich(afterBlock).pools().isEmpty());
+  }
+
   private static void assertTrackerAndEnricherNoSwap(
       PoolFixture beforeFixture, PoolFixture afterFixture, NonSwapFixture nonSwap) {
     IngestBlock beforeBlock = blockWithPoolOutput(beforeFixture, nonSwap.slot() - 1);
@@ -179,6 +213,19 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertEquals(1, rows.pools().size());
     assertTrue(rows.swaps().isEmpty(), "non-swap deltas must not export a swap row");
     assertTrue(new DexCntEnricher(DexRegistry.mainnet()).enrich(afterBlock).pools().isEmpty());
+  }
+
+  private static PoolFixture oneSideAdaDepositAfter(
+      PoolFixture before, String txId, long blockNo, long adaDelta) {
+    return new PoolFixture(
+        txId,
+        Math.addExact(before.coin(), adaDelta),
+        before.inlineDatum(),
+        blockNo,
+        before.poolNft(),
+        before.poolToken(),
+        before.poolTokenQuantity(),
+        before.factory());
   }
 
   private static void assertReserveDeltaSwap(
