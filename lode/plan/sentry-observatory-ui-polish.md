@@ -552,6 +552,9 @@ schemas.
 - [x] Splash/Spectrum cross-family registry silence is mirrored in the analytics plan: local
   current-CFMM and weighted-v2 registries now reject the other Splash/Spectrum fixture families at the
   enrichment boundary, without adding public coverage.
+- [x] Splash/Spectrum non-positive reserve hardening is mirrored in the analytics plan: current CFMM
+  and weighted-v2 local tests now reject zero/negative reserves and system-asset quantities before
+  pool rows can be emitted.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.

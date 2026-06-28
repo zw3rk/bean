@@ -154,6 +154,47 @@ final class SplashCurrentCfmmPoolDecoderTest {
   }
 
   @Test
+  void nonPositiveReservesAndSystemAssetQuantitiesRejectForCurrentCfmm() {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
+        List.of(
+            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+      Map<AssetId, BigInteger> zeroReserve = new LinkedHashMap<>(fixture.value().quantities());
+      zeroReserve.put(fixture.assetY(), BigInteger.ZERO);
+      Map<AssetId, BigInteger> negativeReserve = new LinkedHashMap<>(fixture.value().quantities());
+      negativeReserve.put(fixture.assetY(), NEGATIVE);
+      Map<AssetId, BigInteger> zeroLq = new LinkedHashMap<>(fixture.value().quantities());
+      zeroLq.put(fixture.lqToken(), BigInteger.ZERO);
+      Map<AssetId, BigInteger> negativeLq = new LinkedHashMap<>(fixture.value().quantities());
+      negativeLq.put(fixture.lqToken(), NEGATIVE);
+      Map<AssetId, BigInteger> zeroPoolNft = new LinkedHashMap<>(fixture.value().quantities());
+      zeroPoolNft.put(fixture.poolNft(), BigInteger.ZERO);
+      Map<AssetId, BigInteger> negativePoolNft = new LinkedHashMap<>(fixture.value().quantities());
+      negativePoolNft.put(fixture.poolNft(), NEGATIVE);
+
+      assertTrue(
+          DEF.decodePool(
+                  fixture.value(),
+                  0,
+                  fixture.inlineDatum(),
+                  fixture.addressBytes(),
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          fixture.surface());
+      assertRejectsValue(fixture, new MultiAsset(zeroReserve));
+      assertRejectsValue(fixture, new MultiAsset(negativeReserve));
+      assertRejectsValue(fixture, new MultiAsset(zeroLq));
+      assertRejectsValue(fixture, new MultiAsset(negativeLq));
+      assertTrue(DEF.poolIdOf(new MultiAsset(zeroPoolNft)).isEmpty(), fixture.surface());
+      assertTrue(DEF.poolIdOf(new MultiAsset(negativePoolNft)).isEmpty(), fixture.surface());
+      assertRejectsValue(fixture, new MultiAsset(zeroPoolNft));
+      assertRejectsValue(fixture, new MultiAsset(negativePoolNft));
+    }
+  }
+
+  @Test
   void invalidFeeKeepNumeratorsReject() {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
         SpectrumLegacyCfmmFixtureSupport.cfmmV5();
@@ -290,6 +331,21 @@ final class SplashCurrentCfmmPoolDecoderTest {
                 fixture.blockNo(),
                 fixture.txId())
             .isEmpty());
+  }
+
+  private static void assertRejectsValue(
+      SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture, MultiAsset value) {
+    assertTrue(
+        DEF.decodePool(
+                value,
+                fixture.coin(),
+                fixture.inlineDatum(),
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty(),
+        fixture.surface());
   }
 
   private static byte[] cfmmDatum(

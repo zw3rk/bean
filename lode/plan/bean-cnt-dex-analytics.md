@@ -810,6 +810,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   local current-CFMM registries now reject legacy `cfmm:v1` and weighted-v2 fixtures, while local
   weighted-v2 registries reject legacy/current CFMM fixtures. This pins the family split at the
   `DexCntEnricher` boundary even though `poolIdOf` can see broad value-only pool identifiers.
+- [x] Harden Splash/Spectrum non-positive reserve and system-asset quantities without claiming public
+  coverage: current CFMM and weighted-v2 local pool tests now reject zero ADA reserves, zero/negative
+  traded-asset reserves, zero/negative liquidity-token quantities, and zero/negative pool-NFT
+  quantities before any local pool row can be emitted.
 - [x] Add rendered observatory screenshot support to the recurring deploy evidence path:
   `scripts/dex-cnt-operational-evidence.sh` can invoke an operator-supplied screenshot command,
   archive `public-observatory-screenshot.png`, record byte count/SHA-256, and fail closed when
