@@ -23,7 +23,7 @@ esac
 
 if [ -n "$CNTDEX" ]; then
   echo "▸ JSONL vs ClickHouse row counts for ${NETWORK}"
-  for table in dex_pool_state dex_swap cnt_asset; do
+  for table in dex_pool_state dex_swap dex_orderbook_fill cnt_asset; do
     file="$CNTDEX/$table.jsonl"
     if [ -f "$file" ]; then
       file_rows="$(wc -l < "$file" | tr -d ' ')"
@@ -45,12 +45,14 @@ q() {
 q "CNT/DEX row counts for ${NETWORK}" "
 SELECT 'dex_pool_state FINAL' AS table, count() AS rows FROM sentry.dex_pool_state FINAL WHERE network = '${NETWORK}'
 UNION ALL SELECT 'dex_swap', count() FROM sentry.dex_swap WHERE network = '${NETWORK}'
+UNION ALL SELECT 'dex_orderbook_fill', count() FROM sentry.dex_orderbook_fill WHERE network = '${NETWORK}'
 UNION ALL SELECT 'cnt_asset FINAL', count() FROM sentry.cnt_asset FINAL WHERE network = '${NETWORK}'
 FORMAT PrettyCompact"
 
 q "latest DEX pool/swap slots for ${NETWORK}" "
 SELECT 'dex_pool_state FINAL' AS table, max(slot_no) AS max_slot, max(block_no) AS max_block FROM sentry.dex_pool_state FINAL WHERE network = '${NETWORK}'
 UNION ALL SELECT 'dex_swap', max(slot_no), max(block_no) FROM sentry.dex_swap WHERE network = '${NETWORK}'
+UNION ALL SELECT 'dex_orderbook_fill', max(slot_no), max(block_no) FROM sentry.dex_orderbook_fill WHERE network = '${NETWORK}'
 FORMAT PrettyCompact"
 
 q "CNT asset freshness for ${NETWORK}" "
@@ -97,6 +99,31 @@ FROM
 )")"
 if [ "$duplicate_swaps" != "0" ]; then
   echo "duplicate dex_swap groups detected: $duplicate_swaps" >&2
+  exit 1
+fi
+
+q "duplicate dex_orderbook_fill rows that would inflate fills" "
+SELECT network, dex, tx_id, order_ref, fill_index, max(slot_no) AS max_slot, count() AS copies
+FROM sentry.dex_orderbook_fill
+WHERE network = '${NETWORK}'
+GROUP BY network, dex, tx_id, order_ref, fill_index
+HAVING copies > 1
+ORDER BY copies DESC, max_slot DESC
+LIMIT 20
+FORMAT PrettyCompact"
+
+duplicate_fills="$("${CH[@]}" --query "
+SELECT count()
+FROM
+(
+  SELECT network, dex, tx_id, order_ref, fill_index
+  FROM sentry.dex_orderbook_fill
+  WHERE network = '${NETWORK}'
+  GROUP BY network, dex, tx_id, order_ref, fill_index
+  HAVING count() > 1
+)")"
+if [ "$duplicate_fills" != "0" ]; then
+  echo "duplicate dex_orderbook_fill groups detected: $duplicate_fills" >&2
   exit 1
 fi
 

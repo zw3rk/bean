@@ -217,6 +217,22 @@ export function dexTradesSql(pair: string, limit: number, net?: string): string 
   );
 }
 
+/** Recent order-book fills, separate from AMM reserve-delta swaps. */
+export function dexOrderbookFillsSql(limit: number, net?: string, pair?: string): string {
+  const pairClause = pair ? ` AND pair = '${pair}'` : "";
+  return (
+    `SELECT network, dex, tx_id, order_ref, fill_index, order_version, redeemer_action,
+            config_ref, pair, asset_in, toString(amount_in) AS amount_in,
+            asset_out, toString(amount_out) AS amount_out, toString(ada_volume) AS ada_volume,
+            toString(maker_fee) AS maker_fee, toString(taker_fee) AS taker_fee,
+            toString(contained_fee) AS contained_fee, payout_address, payout_ref, oracle_ref,
+            oracle_metadata, slot_no, block_no
+     FROM sentry.dex_orderbook_fill
+     WHERE 1${netClause(net, "AND")}${pairClause}
+     ORDER BY slot_no DESC, tx_id DESC, fill_index ASC LIMIT ${limit}`
+  );
+}
+
 /** OHLC candles for a pair over `intervalSlots`, computed from dex_swap (the `/v1/dex/ohlc` panel). */
 export function dexOhlcSql(pair: string, intervalSlots: number, net?: string): string {
   return (

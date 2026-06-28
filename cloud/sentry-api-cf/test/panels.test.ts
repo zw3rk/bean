@@ -14,6 +14,7 @@ import {
   cntTokenSql,
   cntTokensSql,
   dexOhlcSql,
+  dexOrderbookFillsSql,
   dexPairsSql,
   dexPoolsSql,
   dexTradesSql,
@@ -345,6 +346,29 @@ test("dexTradesSql returns recent swaps for a validated pair", () => {
     assert.ok(sql.includes(col), `selects ${col}`);
   }
   assert.match(sql, /ORDER BY slot_no DESC, tx_id DESC LIMIT 25/);
+});
+
+test("dexOrderbookFillsSql reads future order-book fills separately from dex_swap", () => {
+  const sql = dexOrderbookFillsSql(50, "mainnet", "aa.4d494e|bb.55534441");
+  assert.match(sql, /FROM sentry\.dex_orderbook_fill/);
+  assert.match(sql, /AND network = 'mainnet'/);
+  assert.match(sql, /AND pair = 'aa\.4d494e\|bb\.55534441'/);
+  for (const col of [
+    "order_ref",
+    "fill_index",
+    "order_version",
+    "redeemer_action",
+    "config_ref",
+    "maker_fee",
+    "taker_fee",
+    "contained_fee",
+    "payout_address",
+    "oracle_metadata",
+  ]) {
+    assert.ok(sql.includes(col), `selects ${col}`);
+  }
+  assert.match(sql, /ORDER BY slot_no DESC, tx_id DESC, fill_index ASC LIMIT 50/);
+  assert.doesNotMatch(sql, /dex_swap/);
 });
 
 test("dexOhlcSql buckets dex_swap into OHLC candles with a float price", () => {

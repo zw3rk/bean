@@ -157,6 +157,102 @@ test("GET /v1/dex/trades preserves additive Sundae order-detail fields", async (
   ]);
 });
 
+test("GET /v1/dex/orderbook/fills labels assets while preserving order-book evidence", async () => {
+  const rows = await routeJson(
+    "/v1/dex/orderbook/fills?network=mainnet&pair=aa.4e49474854|bb.55534441",
+    [
+      {
+        network: "mainnet",
+        dex: "GENIUSYIELD",
+        tx_id: "ff".repeat(32),
+        order_ref: "aa".repeat(32) + "#0",
+        fill_index: 1,
+        order_version: "v1.1",
+        redeemer_action: "apply",
+        config_ref: "bb".repeat(32) + "#2",
+        pair: "aa.4e49474854|bb.55534441",
+        asset_in: "aa.4e49474854",
+        amount_in: "7219555968259",
+        asset_out: "bb.55534441",
+        amount_out: "224013540182",
+        ada_volume: "0",
+        maker_fee: "12",
+        taker_fee: "34",
+        contained_fee: "56",
+        payout_address: "addr1...",
+        payout_ref: "cc".repeat(32) + "#3",
+        oracle_ref: "dd".repeat(32) + "#4",
+        oracle_metadata: "oracle:sample",
+        slot_no: 13598080,
+        block_no: 13,
+      },
+    ],
+  );
+
+  assert.deepEqual(rows, [
+    {
+      network: "mainnet",
+      dex: "GENIUSYIELD",
+      tx_id: "ff".repeat(32),
+      order_ref: "aa".repeat(32) + "#0",
+      fill_index: 1,
+      order_version: "v1.1",
+      redeemer_action: "apply",
+      config_ref: "bb".repeat(32) + "#2",
+      pair: "aa.4e49474854|bb.55534441",
+      asset_in: "aa.4e49474854",
+      amount_in: "7219555968259",
+      asset_out: "bb.55534441",
+      amount_out: "224013540182",
+      ada_volume: "0",
+      maker_fee: "12",
+      taker_fee: "34",
+      contained_fee: "56",
+      payout_address: "addr1...",
+      payout_ref: "cc".repeat(32) + "#3",
+      oracle_ref: "dd".repeat(32) + "#4",
+      oracle_metadata: "oracle:sample",
+      slot_no: 13598080,
+      block_no: 13,
+      asset_in_label: "NIGHT",
+      asset_out_label: "USDA",
+      pair_label: "NIGHT/USDA",
+    },
+  ]);
+});
+
+test("GET /v1/dex/orderbook/fills rejects malformed pair filters before ClickHouse", async () => {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as any).caches;
+  let fetched = false;
+  (globalThis as any).caches = {
+    default: {
+      async match() {
+        return undefined;
+      },
+      async put() {},
+    },
+  };
+  globalThis.fetch = async () => {
+    fetched = true;
+    throw new Error("bad pair must not query ClickHouse");
+  };
+  try {
+    const resp = await worker.fetch(
+      new Request("https://sentry.example/v1/dex/orderbook/fills?network=mainnet&pair=bad';drop"),
+      fakeEnv() as any,
+      ctx as any,
+    );
+
+    assert.equal(resp.status, 400);
+    assert.equal(fetched, false);
+    assert.deepEqual(await resp.json(), { error: "bad pair" });
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).caches = origCaches;
+  }
+});
+
 test("GET /v1/dex/pairs enriches exact PAW/CHICOIN row while preserving raw asset ids", async () => {
   const rows = await routeJson("/v1/dex/pairs?network=mainnet", [
     {

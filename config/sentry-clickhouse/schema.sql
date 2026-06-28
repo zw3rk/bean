@@ -422,6 +422,40 @@ ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_min_output UInt256 DE
 ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_payout UInt256 DEFAULT 0 AFTER order_min_output;
 ALTER TABLE sentry.dex_swap ADD COLUMN IF NOT EXISTS order_fee_side LowCardinality(String) DEFAULT '' AFTER order_payout;
 
+-- Order-book fills are intentionally separate from reserve-delta AMM swaps. They represent consumed
+-- order UTxOs from protocols such as GeniusYield/MuesliSwap after a transaction-context decoder has
+-- proven the fill, payout, fee, config/reference, and optional oracle evidence.
+CREATE TABLE IF NOT EXISTS sentry.dex_orderbook_fill
+(
+    network         LowCardinality(String),
+    dex             LowCardinality(String),
+    tx_id           String,
+    order_ref       String,                   -- consumed order UTxO: tx_id#index
+    fill_index      UInt32,                   -- stable index within the tx/order decoder output
+    order_version   LowCardinality(String),
+    redeemer_action LowCardinality(String),
+    config_ref      String DEFAULT '',
+    pair            String,                   -- canonical sorted pair key ('ada' | policyhex.namehex)
+    asset_in        String,                   -- 'lovelace' for ADA, else policyhex.namehex
+    amount_in       UInt256,
+    asset_out       String,
+    amount_out      UInt256,
+    ada_volume      UInt256,                  -- ADA-side amount, 0 for token/token fills
+    maker_fee       UInt256 DEFAULT 0,
+    taker_fee       UInt256 DEFAULT 0,
+    contained_fee   UInt256 DEFAULT 0,
+    payout_address  String DEFAULT '',
+    payout_ref      String DEFAULT '',
+    oracle_ref      String DEFAULT '',
+    oracle_metadata String DEFAULT '',
+    slot_no         UInt64,
+    block_no        UInt64,
+    observed_at     DateTime DEFAULT now()
+)
+ENGINE = MergeTree
+PARTITION BY (network, toYYYYMM(observed_at))
+ORDER BY (network, dex, pair, slot_no, tx_id, order_ref, fill_index);
+
 -- Per-token (CNT) registry + analytics (ReplacingMergeTree keeps the latest by updated_at).
 CREATE TABLE IF NOT EXISTS sentry.cnt_asset
 (

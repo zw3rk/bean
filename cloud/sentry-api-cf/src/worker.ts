@@ -18,6 +18,7 @@
 //   GET /v1/tx-validation          → deep dry-run validator: per-network accept/reject + recent rejects
 //   GET /v1/chain                  → the windowed prev-hash DAG + fork verdicts + settle depth K
 //   GET /v1/dex/coverage           → implemented DEX decoders and backfill caveat
+//   GET /v1/dex/orderbook/fills    → future order-book fills, separate from AMM swaps
 //
 // A cron trigger (scheduled) posts each new deep-validator REJECT to Telegram when
 // TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are configured (ADR-0025 #89 reject alerting).
@@ -30,6 +31,7 @@ import {
   cntTokenSql,
   cntTokensSql,
   dexOhlcSql,
+  dexOrderbookFillsSql,
   dexPairsSql,
   dexPoolsSql,
   dexTradesSql,
@@ -354,6 +356,16 @@ async function handle(req: Request, env: Env): Promise<Response> {
         const raw = parseInt(url.searchParams.get("limit") ?? "100", 10);
         const limit = Math.max(1, Math.min(500, Number.isFinite(raw) ? raw : 100));
         return json(enrichDexRows(await query(env, dexTradesSql(pair, limit, net))));
+      }
+      if (p === "/v1/dex/orderbook/fills") {
+        const rawPair = url.searchParams.get("pair");
+        const pair = rawPair == null ? undefined : rawPair.toLowerCase();
+        if (pair !== undefined && !/^[0-9a-f.|]+$/.test(pair)) {
+          return json({ error: "bad pair" }, 400);
+        }
+        const raw = parseInt(url.searchParams.get("limit") ?? "100", 10);
+        const limit = Math.max(1, Math.min(500, Number.isFinite(raw) ? raw : 100));
+        return json(enrichDexRows(await query(env, dexOrderbookFillsSql(limit, net, pair))));
       }
       if (p === "/v1/dex/ohlc") {
         const pair = (url.searchParams.get("pair") ?? "").toLowerCase();

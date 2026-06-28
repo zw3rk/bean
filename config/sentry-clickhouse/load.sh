@@ -60,5 +60,6 @@ load tx_double_spend         "$VALID/tx_double_spend.jsonl"
 # already-populated ClickHouse table because sentry.dex_swap is append-only.
 load dex_pool_state "$CNTDEX/dex_pool_state.jsonl" "$JSON_DEFAULTS"
 load dex_swap       "$CNTDEX/dex_swap.jsonl" "$JSON_DEFAULTS"
+load dex_orderbook_fill "$CNTDEX/dex_orderbook_fill.jsonl" "$JSON_DEFAULTS"
 load cnt_asset      "$CNTDEX/cnt_asset.jsonl" "$JSON_DEFAULTS"
 echo "✓ loaded. Try the queries in $HERE/queries.sql"

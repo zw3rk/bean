@@ -16,14 +16,13 @@
  */
 package com.zw3rk.bean.index.dex;
 
-/**
- * A supported DEX protocol (+ version). See {@code lode/research/dex/} for each one's identifiers.
- */
+/** A DEX protocol or protocol-row family. See {@code lode/research/dex/} for identifiers. */
 public enum Dex {
   MINSWAP_V1("Minswap V1"),
   MINSWAP_V2("Minswap V2"),
   SUNDAESWAP_V3("SundaeSwap V3"),
-  WINGRIDERS_V2("WingRiders V2");
+  WINGRIDERS_V2("WingRiders V2"),
+  GENIUSYIELD("GeniusYield");
 
   private final String displayName;
 

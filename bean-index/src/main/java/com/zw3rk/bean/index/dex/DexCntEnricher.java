@@ -22,8 +22,8 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -40,10 +40,9 @@ import java.util.stream.Collectors;
  * (forward-only — the central pipeline dedups via the ReplacingMergeTree/append tables, and the
  * forktracker owns fork resolution; no rollback here).
  *
- * <p>The row renderers emit ClickHouse <b>JSONEachRow</b> lines; every value is a hex string, an
- * enum name, {@code lovelace}, a pair key, or an integer, so no JSON escaping is required. The live
- * service (Box A) calls {@link #enrich} per captured block and inserts the rendered rows — that
- * wiring + the INSERT are the operator-deployed step; the fold + rendering here are pure + tested.
+ * <p>The row renderers emit ClickHouse <b>JSONEachRow</b> lines. The live service (Box A) calls
+ * {@link #enrich} per captured block and inserts the rendered rows — that wiring + the INSERT are
+ * the operator-deployed step; the fold + rendering here are pure + tested.
  */
 public final class DexCntEnricher {
 
@@ -169,15 +168,46 @@ public final class DexCntEnricher {
     field(b, "tx_id", t.txId()).append(',');
     field(b, "order_ref", orderText(t, DexTrade.OrderDetail::orderRef)).append(',');
     num(b, "order_gross_input", orderAmount(t, DexTrade.OrderDetail::grossInputAmount)).append(',');
-    num(b, "order_gross_output", orderAmount(t, DexTrade.OrderDetail::grossOutputAmount)).append(',');
-    num(b, "order_min_output", orderAmount(t, DexTrade.OrderDetail::minimumOutputAmount)).append(',');
+    num(b, "order_gross_output", orderAmount(t, DexTrade.OrderDetail::grossOutputAmount))
+        .append(',');
+    num(b, "order_min_output", orderAmount(t, DexTrade.OrderDetail::minimumOutputAmount))
+        .append(',');
     num(b, "order_payout", orderAmount(t, DexTrade.OrderDetail::payoutAmount)).append(',');
     field(b, "order_fee_side", orderText(t, DexTrade.OrderDetail::feeSide));
     return b.append('}').toString();
   }
 
+  /** A {@code sentry.dex_orderbook_fill} JSONEachRow line. */
+  public static String orderBookFillRow(String network, DexOrderBookFill fill) {
+    StringBuilder b = new StringBuilder("{");
+    field(b, "network", network).append(',');
+    field(b, "dex", fill.dex().name()).append(',');
+    field(b, "tx_id", fill.txId()).append(',');
+    field(b, "order_ref", fill.orderRef()).append(',');
+    num(b, "fill_index", fill.fillIndex()).append(',');
+    field(b, "order_version", fill.orderVersion()).append(',');
+    field(b, "redeemer_action", fill.redeemerAction()).append(',');
+    field(b, "config_ref", fill.configRef()).append(',');
+    field(b, "pair", pairKey(fill.assetIn(), fill.assetOut())).append(',');
+    field(b, "asset_in", side(fill.assetIn())).append(',');
+    num(b, "amount_in", fill.amountIn()).append(',');
+    field(b, "asset_out", side(fill.assetOut())).append(',');
+    num(b, "amount_out", fill.amountOut()).append(',');
+    num(b, "ada_volume", fill.adaVolume().orElse(BigInteger.ZERO)).append(',');
+    num(b, "maker_fee", fill.makerFee()).append(',');
+    num(b, "taker_fee", fill.takerFee()).append(',');
+    num(b, "contained_fee", fill.containedFee()).append(',');
+    field(b, "payout_address", fill.payoutAddress()).append(',');
+    field(b, "payout_ref", fill.payoutRef()).append(',');
+    field(b, "oracle_ref", fill.oracleRef()).append(',');
+    field(b, "oracle_metadata", fill.oracleMetadata()).append(',');
+    num(b, "slot_no", fill.slot()).append(',');
+    num(b, "block_no", fill.blockNo());
+    return b.append('}').toString();
+  }
+
   private static StringBuilder field(StringBuilder b, String key, String value) {
-    return b.append('"').append(key).append("\":\"").append(value).append('"');
+    return b.append('"').append(key).append("\":\"").append(escapeJson(value)).append('"');
   }
 
   private static StringBuilder num(StringBuilder b, String key, Object value) {
@@ -191,6 +221,45 @@ public final class DexCntEnricher {
                     + "."
                     + HexFormat.of().formatHex(a.assetName()))
         .orElse("lovelace");
+  }
+
+  private static String pairKey(Optional<AssetId> a, Optional<AssetId> b) {
+    String left = pairSide(a);
+    String right = pairSide(b);
+    return left.compareTo(right) <= 0 ? left + "|" + right : right + "|" + left;
+  }
+
+  private static String pairSide(Optional<AssetId> s) {
+    return s.map(AssetId::toString).orElse("ada");
+  }
+
+  private static String escapeJson(String value) {
+    Objects.requireNonNull(value, "value");
+    StringBuilder escaped = null;
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      String replacement =
+          switch (c) {
+            case '"' -> "\\\"";
+            case '\\' -> "\\\\";
+            case '\b' -> "\\b";
+            case '\f' -> "\\f";
+            case '\n' -> "\\n";
+            case '\r' -> "\\r";
+            case '\t' -> "\\t";
+            default -> c < 0x20 ? String.format("\\u%04x", (int) c) : null;
+          };
+      if (replacement != null) {
+        if (escaped == null) {
+          escaped = new StringBuilder(value.length() + 8);
+          escaped.append(value, 0, i);
+        }
+        escaped.append(replacement);
+      } else if (escaped != null) {
+        escaped.append(c);
+      }
+    }
+    return escaped == null ? value : escaped.toString();
   }
 
   private static String orderText(
