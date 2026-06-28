@@ -217,6 +217,13 @@ function isShortenedRawFallback(label) {
 function rawPairLabelReason(label) {
   const value = String(label ?? "").trim().toLowerCase();
   if (!value || isShortenedRawFallback(value)) return "";
+  if (
+    (value.includes("...") || value.includes("…")) &&
+    (/^[0-9a-f]*((\.\.\.)|…)[0-9a-f]*$/.test(value) ||
+      /^asset1[0-9a-z]*((\.\.\.)|…)[0-9a-z]*$/.test(value))
+  ) {
+    return "malformed shortened raw fallback";
+  }
   const leakedPrefix = forbiddenPairLabelPrefixes.find((prefix) => value.startsWith(prefix));
   if (leakedPrefix) return `naked pool-NFT/CIP-67 prefix ${leakedPrefix}`;
   if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
@@ -247,6 +254,24 @@ function assertNoLeakedPrimaryPairLabels(rows, label) {
       }
     }
   });
+}
+
+function assertNoLeakedDexSideLabels(rows, label) {
+  rows.forEach((row, index) => {
+    for (const field of ["asset_a_label", "asset_b_label", "asset_in_label", "asset_out_label"]) {
+      if (!(field in row)) continue;
+      const value = String(row?.[field] ?? "").trim();
+      const reason = rawPairLabelReason(value);
+      if (reason) {
+        fail(`${label} row ${index} ${field} ${reason}: ${JSON.stringify(row)}`);
+      }
+    }
+  });
+}
+
+function assertNoLeakedDexLabels(rows, label) {
+  assertNoLeakedPrimaryPairLabels(rows, label);
+  assertNoLeakedDexSideLabels(rows, label);
 }
 
 function assertCoverage(coverage) {
@@ -353,6 +378,10 @@ function decodedAssetLabelError(row, field, labelField, rowIndex) {
   if (label === asset || /^[0-9a-f]{8,}$/i.test(label)) {
     return `DEX trades order-detail row ${rowIndex} has an undecoded ${labelField}: ${JSON.stringify(row)}`;
   }
+  const rawReason = rawPairLabelReason(label);
+  if (rawReason) {
+    return `DEX trades order-detail row ${rowIndex} ${labelField} ${rawReason}: ${JSON.stringify(row)}`;
+  }
   return "";
 }
 
@@ -409,8 +438,8 @@ function filteredDexEvidence(dex) {
   if (![...poolRows, ...pairRows].some((row) => String(row?.dex ?? "") === dex)) {
     fail(`required DEX ${dex} filtered pools/pairs routes returned no matching dex rows`);
   }
-  assertNoLeakedPrimaryPairLabels(poolRows, `DEX pools for ${dex}`);
-  assertNoLeakedPrimaryPairLabels(pairRows, `DEX pairs for ${dex}`);
+  assertNoLeakedDexLabels(poolRows, `DEX pools for ${dex}`);
+  assertNoLeakedDexLabels(pairRows, `DEX pairs for ${dex}`);
   return { dex, poolRows, pairRows };
 }
 
@@ -457,9 +486,9 @@ if (cip26Rows.length === 0) {
   fail(`public CNT route has no registry-enriched rows for ${network}`);
 }
 assertCoverage(dexCoverage);
-assertNoLeakedPrimaryPairLabels(dexPoolRows, "DEX pools");
-assertNoLeakedPrimaryPairLabels(dexPairRows, "DEX pairs");
-assertNoLeakedPrimaryPairLabels(dexVolumeRows, "DEX volume");
+assertNoLeakedDexLabels(dexPoolRows, "DEX pools");
+assertNoLeakedDexLabels(dexPairRows, "DEX pairs");
+assertNoLeakedDexLabels(dexVolumeRows, "DEX volume");
 
 const requiredDexEvidence = requiredEvidenceDexes.map(filteredDexEvidence);
 

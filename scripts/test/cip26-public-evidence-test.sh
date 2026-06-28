@@ -118,6 +118,12 @@ const wingPool = {
   asset_b_label: "WRT",
   pair_label: "ADA/WRT",
 };
+const wingShortenedFallback = {
+  ...wingPool,
+  asset_b: "000de1406b3f5bb4fae5dbd157876f649aec5f9d7840fbb479dfa167f05752b1",
+  asset_b_label: "000de140...7f05752b1",
+  pair_label: "ADA/000de140...7f05752b1",
+};
 
 function responseRows(url) {
   const pathname = url.pathname;
@@ -147,14 +153,28 @@ function responseRows(url) {
     if (dex === "SUNDAESWAP_V3") {
       return [sundaePool];
     }
-    if (dex === "WINGRIDERS_V2" && mode === "wing") {
-      return [wingPool];
+    if (dex === "WINGRIDERS_V2") {
+      if (mode === "wing-raw-pair-label") {
+        return [{ ...wingPool, pair_label: "ADA/575254" }];
+      }
+      if (mode === "wing-raw-side-label") {
+        return [{ ...wingPool, asset_b_label: "575254", pair_label: "ADA/WRT" }];
+      }
+      if (mode === "wing-shortened-fallback") {
+        return [wingShortenedFallback];
+      }
+      if (mode === "wing") {
+        return [wingPool];
+      }
     }
     if (mode === "missing-paw-pools") {
       return [];
     }
     if (mode === "raw-dex-pools") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
+    }
+    if (mode === "malformed-shortened-pools") {
+      return [{ ...pawChicoin, asset_b_label: "000de...7f057", pair_label: "PAW/000de...7f057" }];
     }
     if (mode === "cip67-pools") {
       return [pawChicoin, leakedCip67Pair];
@@ -165,8 +185,19 @@ function responseRows(url) {
     if (dex === "SUNDAESWAP_V3") {
       return [sundaePool];
     }
-    if (dex === "WINGRIDERS_V2" && mode === "wing") {
-      return [wingPool];
+    if (dex === "WINGRIDERS_V2") {
+      if (mode === "wing-raw-pair-label") {
+        return [{ ...wingPool, pair_label: "ADA/575254" }];
+      }
+      if (mode === "wing-raw-side-label") {
+        return [{ ...wingPool, asset_b_label: "575254", pair_label: "ADA/WRT" }];
+      }
+      if (mode === "wing-shortened-fallback") {
+        return [wingShortenedFallback];
+      }
+      if (mode === "wing") {
+        return [wingPool];
+      }
     }
     if (mode === "raw-dex-pairs") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
@@ -183,7 +214,7 @@ function responseRows(url) {
     return [volumeRow];
   }
   if (pathname === "/v1/dex/coverage") {
-    if (mode === "wing" || mode === "coverage-wing") {
+    if (mode === "wing" || mode === "coverage-wing" || mode.startsWith("wing-")) {
       return dexCoverageWithWing;
     }
     if (mode === "missing-minswap-v2") {
@@ -206,6 +237,12 @@ function responseRows(url) {
     }
     if (mode === "raw-order-detail-label") {
       return [{ ...exactSundaeTrade, asset_in_label: "aa4e49474854" }];
+    }
+    if (mode === "raw-order-detail-short-label") {
+      return [{ ...exactSundaeTrade, asset_out_label: "575254" }];
+    }
+    if (mode === "raw-order-detail-fingerprint-label") {
+      return [{ ...exactSundaeTrade, asset_out_label: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9" }];
     }
     return [exactSundaeTrade];
   }
@@ -277,6 +314,31 @@ printf 'wing\n' >"$mode_file"
   --require-dex=WINGRIDERS_V2 >"$TMP/wing-required.out"
 
 grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/wing-required.out" >/dev/null
+
+printf 'wing-shortened-fallback\n' >"$mode_file"
+"$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex=WINGRIDERS_V2 >"$TMP/wing-shortened-fallback.out"
+
+grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/wing-shortened-fallback.out" >/dev/null
+
+for mode in wing-raw-pair-label wing-raw-side-label; do
+  printf '%s\n' "$mode" >"$mode_file"
+  if "$ROOT/scripts/cip26-public-evidence.sh" \
+    --network=mainnet \
+    --api-base="$API_BASE" \
+    --require-mainnet-samples \
+    --require-dex=WINGRIDERS_V2 >"$TMP/${mode}.out" 2>"$TMP/${mode}.err"; then
+    echo "expected public evidence to fail with required WINGRIDERS_V2 raw labels in mode $mode" >&2
+    exit 1
+  fi
+  case "$mode" in
+    wing-raw-pair-label) grep -F 'DEX pools for WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    wing-raw-side-label) grep -F 'DEX pools for WINGRIDERS_V2 row 0 asset_b_label bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+  esac
+done
 
 printf 'good\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -381,10 +443,21 @@ printf 'raw-dex-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --require-mainnet-samples >/dev/null 2>&1; then
+  --require-mainnet-samples >"$TMP/raw-dex-pools.out" 2>"$TMP/raw-dex-pools.err"; then
   echo "expected public evidence to fail with raw DEX pools pair label" >&2
   exit 1
 fi
+grep -F 'DEX pools row 0 leaked the reported raw PAW/CHICOIN label class' "$TMP/raw-dex-pools.err" >/dev/null
+
+printf 'malformed-shortened-pools\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/malformed-shortened-pools.out" 2>"$TMP/malformed-shortened-pools.err"; then
+  echo "expected public evidence to fail with malformed shortened DEX pools label" >&2
+  exit 1
+fi
+grep -F 'DEX pools row 0 pair_label[1] malformed shortened raw fallback' "$TMP/malformed-shortened-pools.err" >/dev/null
 
 printf 'missing-paw-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -399,10 +472,11 @@ printf 'raw-dex-pairs\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --require-mainnet-samples >/dev/null 2>&1; then
+  --require-mainnet-samples >"$TMP/raw-dex-pairs.out" 2>"$TMP/raw-dex-pairs.err"; then
   echo "expected public evidence to fail with raw DEX pairs pair label" >&2
   exit 1
 fi
+grep -F 'DEX pairs row 0 leaked the reported raw PAW/CHICOIN label class' "$TMP/raw-dex-pairs.err" >/dev/null
 
 printf 'raw-dex-volume\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -418,19 +492,21 @@ printf 'cip67-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --require-mainnet-samples >/dev/null 2>&1; then
+  --require-mainnet-samples >"$TMP/cip67-pools.out" 2>"$TMP/cip67-pools.err"; then
   echo "expected public evidence to fail with leaked DEX pools CIP-67 prefix" >&2
   exit 1
 fi
+grep -F 'DEX pools row 1 pair_label[0] naked pool-NFT/CIP-67 prefix 000de140' "$TMP/cip67-pools.err" >/dev/null
 
 printf 'cip67-pairs\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
-  --require-mainnet-samples >/dev/null 2>&1; then
+  --require-mainnet-samples >"$TMP/cip67-pairs.out" 2>"$TMP/cip67-pairs.err"; then
   echo "expected public evidence to fail with leaked DEX pairs CIP-67 prefix" >&2
   exit 1
 fi
+grep -F 'DEX pairs row 1 pair_label[0] naked pool-NFT/CIP-67 prefix 000de140' "$TMP/cip67-pairs.err" >/dev/null
 
 printf 'missing-minswap-v2\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -485,9 +561,33 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \
   --require-mainnet-samples \
-  --require-dex-order-detail >/dev/null 2>&1; then
+  --require-dex-order-detail >"$TMP/raw-order-detail-label.out" 2>"$TMP/raw-order-detail-label.err"; then
   echo "expected public evidence to fail with raw order-detail asset label" >&2
   exit 1
 fi
+grep -F 'no pair produced populated DEX order-detail evidence; last error: DEX trades order-detail row 0 has an undecoded asset_in_label' \
+  "$TMP/raw-order-detail-label.err" >/dev/null
+
+printf 'raw-order-detail-short-label\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >"$TMP/raw-order-detail-short-label.out" 2>"$TMP/raw-order-detail-short-label.err"; then
+  echo "expected public evidence to fail with short raw order-detail asset label" >&2
+  exit 1
+fi
+grep -F 'DEX trades order-detail row 0 asset_out_label bare raw hex fragment' "$TMP/raw-order-detail-short-label.err" >/dev/null
+
+printf 'raw-order-detail-fingerprint-label\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >"$TMP/raw-order-detail-fingerprint-label.out" 2>"$TMP/raw-order-detail-fingerprint-label.err"; then
+  echo "expected public evidence to fail with fingerprint order-detail asset label" >&2
+  exit 1
+fi
+grep -F 'DEX trades order-detail row 0 asset_out_label raw asset fingerprint' "$TMP/raw-order-detail-fingerprint-label.err" >/dev/null
 
 echo "✓ cip26-public-evidence smoke"

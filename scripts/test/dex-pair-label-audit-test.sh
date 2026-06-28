@@ -130,7 +130,10 @@ function rows(url) {
   if (mode === "empty") return [];
   if (mode === "object-response" && pathname === "/v1/dex/pools") return { rows: [pawChicoin] };
   if (pathname === "/v1/dex/pools") {
-    if (dex === "WINGRIDERS_V2") return [wingPool];
+    if (dex === "WINGRIDERS_V2") {
+      if (mode === "wing-raw-pool-label") return [{ ...wingPool, asset_b_label: "575254", pair_label: "ADA/WRT" }];
+      return [wingPool];
+    }
     if (mode === "raw-fragment") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
     }
@@ -154,6 +157,18 @@ function rows(url) {
     if (mode === "malformed-pair-label") {
       return [{ ...pawChicoin, pair_label: "PAW/CHICOIN/EXTRA" }];
     }
+    if (mode === "shortened-too-short") {
+      return [{ ...pawChicoin, asset_b_label: "000de...7f057", pair_label: "PAW/000de...7f057" }];
+    }
+    if (mode === "shortened-too-long") {
+      return [{ ...pawChicoin, asset_b_label: "000de1406b3f5...479dfa167f05752b1", pair_label: "PAW/000de1406b3f5...479dfa167f05752b1" }];
+    }
+    if (mode === "shortened-cip67-prefix") {
+      return [shortenedFallback];
+    }
+    if (mode === "shortened-cross-route") {
+      return [pawChicoin];
+    }
     return [pawChicoin, shortenedFallback, nightUsdm];
   }
   if (pathname === "/v1/dex/pairs") {
@@ -161,20 +176,40 @@ function rows(url) {
     if (mode === "pairs-raw-side-label") {
       return [{ ...aggregatePair, asset_b_label: "4d494e", pair_label: "ADA/MIN" }];
     }
+    if (mode === "shortened-cip67-prefix") return [aggregatePair];
+    if (mode === "shortened-cross-route") return [shortenedFingerprintPair];
     return [aggregatePair, shortenedFingerprintPair];
   }
   if (pathname === "/v1/dex/volume") {
-    if (dex === "WINGRIDERS_V2") return [wingVolume];
+    if (dex === "WINGRIDERS_V2") {
+      if (mode === "wing-raw-volume-label") return [{ ...wingVolume, pair_label: "ADA/575254" }];
+      return [wingVolume];
+    }
     if (mode === "volume-raw-fragment") return [{ ...volumeRow, pair_label: "ADA/50414c4d0a" }];
     if (mode === "volume-raw-side-label") {
       return [{ ...volumeRow, asset_a_label: "NIGHT", asset_b_label: "5553444d", pair_label: "NIGHT/USDM" }];
     }
+    if (mode === "shortened-cross-route") {
+      return [{ ...volumeRow, asset_b_label: "000de140…7f05752b1", pair_label: "NIGHT/000de140…7f05752b1" }];
+    }
     return [volumeRow];
   }
   if (pathname === "/v1/dex/trades") {
-    if (dex === "WINGRIDERS_V2") return [wingTrade];
+    if (dex === "WINGRIDERS_V2") {
+      if (mode === "wing-raw-trade-label") return [{ ...wingTrade, asset_out_label: "575254", pair_label: "ADA/WRT" }];
+      return [wingTrade];
+    }
     if (mode === "trades-raw-side-label") {
       return [{ ...tradeRow, asset_out_label: "5553444d", pair_label: "NIGHT/USDM" }];
+    }
+    if (mode === "trades-raw-label") {
+      return [{ ...tradeRow, asset_in_label: "4e49474854", pair_label: "NIGHT/USDM" }];
+    }
+    if (mode === "trades-raw-pair-label") {
+      return [{ ...tradeRow, pair_label: "4e49474854/USDM" }];
+    }
+    if (mode === "shortened-cross-route") {
+      return [{ ...tradeRow, asset_out_label: "asset1abcd…00wxyz", pair_label: "NIGHT/asset1abcd…00wxyz" }];
     }
     return [tradeRow];
   }
@@ -184,6 +219,10 @@ function rows(url) {
     if (mode === "orderbook-object-response") return { rows: [orderbookFill] };
     if (mode === "orderbook-raw-label") return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
     if (mode === "orderbook-raw-pair-label") return [{ ...orderbookFill, pair_label: "4e49474854/USDA" }];
+    if (mode === "geniusyield-raw-orderbook-label") return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
+    if (mode === "shortened-cross-route") {
+      return [{ ...orderbookFill, asset_in_label: "000de140...7f05752b1", pair_label: "000de140...7f05752b1/USDA" }];
+    }
     return [orderbookFill];
   }
   return { error: "not found" };
@@ -233,7 +272,7 @@ if (summary.shortened_raw_fallbacks !== 4) {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label orderbook-raw-label orderbook-raw-pair-label missing-pair-label malformed-pair-label object-response orderbook-object-response; do
+for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label trades-raw-label trades-raw-pair-label orderbook-raw-label orderbook-raw-pair-label shortened-too-short shortened-too-long missing-pair-label malformed-pair-label object-response orderbook-object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -255,14 +294,48 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
     volume-raw-fragment) grep -F 'dex_volume row 0 pair_label[1] bare raw hex fragment: "50414c4d0a"' "$TMP/${mode}.err" >/dev/null ;;
     volume-raw-side-label) grep -F 'dex_volume row 0 asset_b_label bare raw hex fragment: "5553444d"' "$TMP/${mode}.err" >/dev/null ;;
     trades-raw-side-label) grep -F 'dex_trades row 0 asset_out_label bare raw hex fragment: "5553444d"' "$TMP/${mode}.err" >/dev/null ;;
+    trades-raw-label) grep -F 'dex_trades row 0 asset_in_label bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
+    trades-raw-pair-label) grep -F 'dex_trades row 0 pair_label[0] bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
     orderbook-raw-label) grep -F 'dex_orderbook_fills row 0 asset_in_label bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
     orderbook-raw-pair-label) grep -F 'dex_orderbook_fills row 0 pair_label[0] bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
+    shortened-too-short) grep -F 'dex_pools row 0 pair_label[1] malformed shortened raw fallback: "000de...7f057"' "$TMP/${mode}.err" >/dev/null ;;
+    shortened-too-long) grep -F 'dex_pools row 0 pair_label[1] malformed shortened raw fallback: "000de1406b3f5...479dfa167f05752b1"' "$TMP/${mode}.err" >/dev/null ;;
     missing-pair-label) grep -F 'missing pair_label' "$TMP/${mode}.err" >/dev/null ;;
     malformed-pair-label) grep -F 'pair_label must have two sides' "$TMP/${mode}.err" >/dev/null ;;
     object-response) grep -F 'DEX pools route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;
     orderbook-object-response) grep -F 'DEX orderbook fills route returned object, expected array' "$TMP/${mode}.err" >/dev/null ;;
   esac
 done
+
+printf 'shortened-cip67-prefix\n' >"$mode_file"
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --allow-empty-trades \
+  --out="$TMP/shortened-cip67-prefix.json" >"$TMP/shortened-cip67-prefix.out"
+node - "$TMP/shortened-cip67-prefix.json" <<'NODE'
+const fs = require("node:fs");
+const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
+if (summary.shortened_raw_fallbacks !== 2) {
+  throw new Error(`expected two shortened CIP-67 fallback observations, got ${summary.shortened_raw_fallbacks}`);
+}
+NODE
+
+printf 'shortened-cross-route\n' >"$mode_file"
+"$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --trade-pair-limit=1 \
+  --out="$TMP/shortened-cross-route.json" >"$TMP/shortened-cross-route.out"
+node - "$TMP/shortened-cross-route.json" <<'NODE'
+const fs = require("node:fs");
+const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
+if (summary.shortened_raw_fallbacks !== 8) {
+  throw new Error(`expected eight shortened fallback observations, got ${summary.shortened_raw_fallbacks}`);
+}
+NODE
 
 printf 'empty-orderbook-fills\n' >"$mode_file"
 "$ROOT/scripts/dex-pair-label-audit.sh" \
@@ -329,6 +402,34 @@ if "$ROOT/scripts/dex-pair-label-audit.sh" \
   exit 1
 fi
 grep -F 'required DEX sample missing' "$TMP/require-missing.err" >/dev/null
+
+for mode in wing-raw-pool-label wing-raw-volume-label wing-raw-trade-label; do
+  printf '%s\n' "$mode" >"$mode_file"
+  if "$ROOT/scripts/dex-pair-label-audit.sh" \
+    --network=mainnet \
+    --api-base="$API_BASE" \
+    --require-dex=WINGRIDERS_V2 >"$TMP/${mode}.out" 2>"$TMP/${mode}.err"; then
+    echo "expected DEX pair-label audit to fail in required WingRiders mode $mode" >&2
+    exit 1
+  fi
+  case "$mode" in
+    wing-raw-pool-label) grep -F 'dex_pools:WINGRIDERS_V2 row 0 asset_b_label bare raw hex fragment: "575254"' "$TMP/${mode}.err" >/dev/null ;;
+    wing-raw-volume-label) grep -F 'dex_volume:WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment: "575254"' "$TMP/${mode}.err" >/dev/null ;;
+    wing-raw-trade-label) grep -F 'dex_trades:WINGRIDERS_V2 row 0 asset_out_label bare raw hex fragment: "575254"' "$TMP/${mode}.err" >/dev/null ;;
+  esac
+done
+
+printf 'geniusyield-raw-orderbook-label\n' >"$mode_file"
+if "$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-dex=GENIUSYIELD \
+  --allow-empty-trades >"$TMP/geniusyield-raw-orderbook-label.out" 2>"$TMP/geniusyield-raw-orderbook-label.err"; then
+  echo "expected DEX pair-label audit to fail with required GeniusYield raw orderbook label" >&2
+  exit 1
+fi
+grep -F 'dex_orderbook_fills:GENIUSYIELD row 0 asset_in_label bare raw hex fragment: "4e49474854"' \
+  "$TMP/geniusyield-raw-orderbook-label.err" >/dev/null
 
 printf 'empty\n' >"$mode_file"
 if "$ROOT/scripts/dex-pair-label-audit.sh" \

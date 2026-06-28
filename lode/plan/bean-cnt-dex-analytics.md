@@ -2362,7 +2362,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   ids/fingerprints, raw side-label leaks where `pair_label` looks decoded, malformed route
   responses, malformed pair labels, missing `pair_label` fields, empty trade samples for candidate
   pairs, and missing `--require-dex=<DEX>` samples. `scripts/dex-cnt-operational-evidence.sh`
-  archives `dex-pair-label-audit.json` and `.txt` alongside the public evidence transcript.
+  archives `dex-pair-label-audit.json` and `.txt` alongside the public evidence transcript. The
+  local fixture gate now also covers malformed shortened raw fallbacks, raw-label leaks on sampled
+  trades and order-book fills, and filtered required-DEX samples for WingRiders/GeniusYield-shaped
+  future protocol proofs.
   Verification:
   `nix develop -c bash scripts/test/dex-pair-label-audit-test.sh`,
   `nix develop -c bash scripts/test/dex-cnt-operational-evidence-test.sh`, and
@@ -2416,7 +2419,8 @@ unchecked until the named implementation, evidence, and deployment gates are act
   that DEX. `scripts/dex-cnt-operational-evidence.sh` passes its required DEXes through to this
   standalone public evidence check. Regression coverage proves positive Sundae/WingRiders-shaped
   filtered samples, DEX-filtered order-detail trades, missing coverage, missing matching route rows,
-  and invalid DEX names. Verification:
+  invalid DEX names, raw filtered side-label leaks, malformed shortened fallbacks, and raw
+  order-detail asset labels/fingerprints. Verification:
   `bash scripts/test/cip26-public-evidence-test.sh`,
   `bash scripts/test/dex-cnt-operational-evidence-test.sh`,
   `bash scripts/test/dex-pair-label-audit-test.sh`, and

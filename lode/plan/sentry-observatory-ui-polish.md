@@ -270,10 +270,14 @@ schemas.
   reload: `scripts/dex-pair-label-audit.sh` samples `/v1/dex/pools` and `/v1/dex/pairs`, rejects
   raw fragments and pool-NFT/CIP-67 prefixes such as `000de140`/`0014df10` as primary pair text,
   and records explicit shortened raw fallbacks for nameless native assets. The operational evidence
-  helper archives this audit on every DEX/CNT evidence run.
+  helper archives this audit on every DEX/CNT evidence run. The local gate now also rejects
+  malformed shortened fallbacks, raw side-label leaks on pools/pairs/volume/trades/order-book rows,
+  and filtered required-DEX samples for future WingRiders/GeniusYield-shaped public proofs.
 - [x] Extend the public evidence script and Worker tests so every DEX/CNT deploy checks
   `/v1/dex/pairs`, `/v1/dex/coverage`, the expected current protocol set, and the reported
-  `7ccb5f1c63/be18c25cdb` raw-label class before accepting the public UI as healthy.
+  `7ccb5f1c63/be18c25cdb` raw-label class before accepting the public UI as healthy. The standalone
+  public evidence gate now also checks side-label fields on filtered required-DEX pools/pairs and
+  raw label diagnostics on populated DEX order-detail trades.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
   controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
   evidence.
@@ -332,7 +336,9 @@ schemas.
 - [ ] DEX pair-label quality remains open for future protocols. If public rows show raw fragments
   like `7ccb5f1c63/be18c25cdb` or pool-NFT/CIP-67 prefixes, classify and fix the source through
   registry metadata, CIP-67/CIP-68 decoding, printable asset-name fallback, curated protocol metadata,
-  or an explicit shortened raw fallback.
+  or an explicit shortened raw fallback. The recurring release gate must include the strengthened
+  local checks for malformed shortened fallbacks, required-DEX filtered side labels, order-book fill
+  labels, and order-detail trade labels before any new protocol is marked public.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
   `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.

@@ -236,6 +236,13 @@ function rawLabelReason(label) {
   const value = lower(label);
   if (!value) return "missing label";
   if (isShortenedRawFallback(value)) return "";
+  if (
+    (value.includes("...") || value.includes("…")) &&
+    (/^[0-9a-f]*((\.\.\.)|…)[0-9a-f]*$/.test(value) ||
+      /^asset1[0-9a-z]*((\.\.\.)|…)[0-9a-z]*$/.test(value))
+  ) {
+    return "malformed shortened raw fallback";
+  }
   const leakedPrefix = forbiddenPrefixes.find((prefix) => value.startsWith(prefix));
   if (leakedPrefix) return `naked pool-NFT/CIP-67 prefix ${leakedPrefix}`;
   if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
