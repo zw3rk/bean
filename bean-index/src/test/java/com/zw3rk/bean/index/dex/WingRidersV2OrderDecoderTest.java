@@ -482,6 +482,46 @@ final class WingRidersV2OrderDecoderTest {
   }
 
   @Test
+  void duplicateDatumAssetsStayVisibleButHaveNoSwapIntent() {
+    byte[] duplicateAdaDatum =
+        requestDatum(Optional.empty(), Optional.empty(), 0, BigInteger.ONE);
+    byte[] duplicateNativeDatum =
+        requestDatum(
+            WRT_TO_ADA.offerAsset(), WRT_TO_ADA.offerAsset(), 0, BigInteger.ONE);
+
+    assertTrue(
+        DEF.decodeOrderIntent(MultiAsset.EMPTY, ADA_TO_WRT.coin(), duplicateAdaDatum).isEmpty(),
+        "request datum must not decode ADA/ADA as a swap");
+    assertTrue(
+        DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), duplicateNativeDatum).isEmpty(),
+        "request datum must not decode a native asset against itself as a swap");
+
+    Transaction tx =
+        Fixtures.tx(
+            0x6D,
+            List.of(),
+            List.of(
+                datumOut(
+                    orderAddress(),
+                    ADA_TO_WRT.coin(),
+                    MultiAsset.EMPTY,
+                    new Transaction.Output.OutputDatum(null, duplicateAdaDatum)),
+                datumOut(
+                    orderAddress(),
+                    WRT_TO_ADA.coin(),
+                    WRT_TO_ADA.value(),
+                    new Transaction.Output.OutputDatum(null, duplicateNativeDatum))));
+
+    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-wingriders-duplicate");
+
+    assertEquals(2, orders.size(), "known request address outputs are still visible");
+    assertArrayEquals(duplicateAdaDatum, orders.get(0).datum().orElseThrow());
+    assertTrue(orders.get(0).intent().isEmpty(), "duplicate ADA side has no swap intent");
+    assertArrayEquals(duplicateNativeDatum, orders.get(1).datum().orElseThrow());
+    assertTrue(orders.get(1).intent().isEmpty(), "duplicate native side has no swap intent");
+  }
+
+  @Test
   void hashOnlyRequestOutputStaysVisibleButHasNoDecodedIntent() {
     Transaction tx =
         Fixtures.tx(

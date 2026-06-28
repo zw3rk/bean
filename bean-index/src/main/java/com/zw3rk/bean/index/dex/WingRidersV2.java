@@ -234,6 +234,9 @@ public final class WingRidersV2 implements DexDef {
       if (pair.isEmpty() || action.isEmpty()) {
         return Optional.empty();
       }
+      if (pair.get().a().equals(pair.get().b())) {
+        return Optional.empty();
+      }
       return Optional.of(new RequestDatum(pair.get().a(), pair.get().b(), action.get()));
     } catch (RuntimeException e) {
       return Optional.empty();

@@ -724,6 +724,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   hardening tests exist, but real treasury/reward vectors, any remaining request/non-swap variants,
   external comparison rows, guarded production backfill/load, and
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` evidence are still required.
+- [x] Harden WingRiders duplicate request-asset coverage without claiming public coverage: compact
+  request datums that name ADA/ADA or the same native asset on both sides now stay visible as known
+  request-address outputs but fail closed with no decoded swap intent. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2OrderDecoderTest --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --rerun-tasks`.
 - [ ] MuesliSwap AMM public coverage is still open. The local pool/batch-order/reserve-delta/export/API
   slices exist, but the real `OneSideDeposit` vector, external oracle/app comparison, production
   backfill/load, `/v1/dex/coverage`, and dashboard evidence are still missing.
