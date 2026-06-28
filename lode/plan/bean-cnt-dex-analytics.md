@@ -455,6 +455,11 @@ applicable.
   MuesliSwap/GeniusYield public order-book coverage remains unchecked, while local synthetic fill
   decoders now explicitly reject stale/foreign spend metadata whose redeemer belongs to a different
   spending transaction than the transaction currently being enriched.
+- [x] Current order-book exporter-filter hardening is recorded here: future protocol-specific
+  evidence runs can positively select synthetic `GENIUSYIELD` and `MUESLISWAP_ORDERBOOK`
+  `dex_orderbook_fill` rows with `--dex`, while unmatched filters still suppress fill rows. Public
+  order-book coverage remains unchecked until real mainnet fill/cancel vectors and route/UI evidence
+  exist.
 - [x] Post local Splash weighted-v2 and GeniusYield audit-tooling implementation audit: the remaining
   unchecked gates are still external-data or production gates, not missing lode entries. They require
   mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
@@ -666,6 +671,11 @@ applicable.
   the transaction being decoded, so stale index spend metadata cannot emit `dex_orderbook_fill` rows.
   Public MuesliSwap/GeniusYield coverage remains gated on real fill/cancel vectors and production
   evidence.
+- [x] Harden order-book export filters for future protocol-specific evidence without claiming public
+  coverage: `CntDexExportMainTest` now proves a `GENIUSYIELD` filter writes only synthetic
+  `GENIUSYIELD` fill rows, a `MUESLISWAP_ORDERBOOK` filter writes only synthetic
+  `MUESLISWAP_ORDERBOOK` fill rows, and a `MINSWAP_V1` filter still suppresses those order-book rows.
+  No pool or swap rows leak through order-book-only filters.
 - [x] Add explicit opt-in MuesliSwap order-book fill decoder wiring:
   `DexTransactionContextOrderBookFillDecoders.muesliSwapOrderBook()` exposes the package-local
   synthetic decoder for tests and future guarded runs, while `none()` and `DexRegistry.mainnet()`

@@ -638,6 +638,10 @@ schemas.
   MuesliSwap and GeniusYield local fill tests now reject foreign spend metadata, while public
   order-book UI/status acceptance remains gated on real mainnet fill/cancel vectors, route evidence,
   label checks, `/v1/status`, and browser evidence.
+- [x] Order-book exporter filter hardening is mirrored in the analytics plan: future public evidence
+  can require protocol-specific `GENIUSYIELD` or `MUESLISWAP_ORDERBOOK` fill exports without leaking
+  pool/swap rows or relying only on an unmatched-filter negative. Public UI/status acceptance remains
+  gated on real mainnet fill/cancel data and browser evidence.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence

@@ -823,7 +823,7 @@ final class CntDexExportMainTest {
     Path outDir = dir.resolve("orderbook-filtered");
     DexTransactionContextOrderBookFillDecoder decoder =
         (slot, blockNo, tx, index) ->
-            List.of(syntheticOrderBookFill(slot, blockNo, HEX.formatHex(tx.txId())));
+            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(tx.txId()));
 
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
       CntDexExportMain.exportDexRows(
@@ -841,6 +841,18 @@ final class CntDexExportMainTest {
     assertFalse(
         Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
         "GENIUSYIELD order-book fill must respect a MINSWAP-only export filter");
+  }
+
+  @Test
+  void dexFilterIncludesMatchingGeniusYieldOrderBookFillRows(@TempDir Path dir)
+      throws Exception {
+    assertDexFilterIncludesOnlyOrderBookFill(dir, Dex.GENIUSYIELD);
+  }
+
+  @Test
+  void dexFilterIncludesMatchingMuesliSwapOrderBookFillRows(@TempDir Path dir)
+      throws Exception {
+    assertDexFilterIncludesOnlyOrderBookFill(dir, Dex.MUESLISWAP_ORDERBOOK);
   }
 
   @Test
@@ -1144,11 +1156,23 @@ final class CntDexExportMainTest {
   }
 
   private static DexOrderBookFill syntheticOrderBookFill(long slot, long blockNo, String txId) {
+    return syntheticOrderBookFill(Dex.GENIUSYIELD, slot, blockNo, txId, 0);
+  }
+
+  private static List<DexOrderBookFill> syntheticOrderBookFills(
+      long slot, long blockNo, String txId) {
+    return List.of(
+        syntheticOrderBookFill(Dex.GENIUSYIELD, slot, blockNo, txId, 0),
+        syntheticOrderBookFill(Dex.MUESLISWAP_ORDERBOOK, slot, blockNo, txId, 1));
+  }
+
+  private static DexOrderBookFill syntheticOrderBookFill(
+      Dex dex, long slot, long blockNo, String txId, int fillIndex) {
     return new DexOrderBookFill(
-        Dex.GENIUSYIELD,
+        dex,
         txId,
-        txId + "#0",
-        0,
+        txId + "#" + fillIndex,
+        fillIndex,
         "synthetic",
         "apply",
         "config#0",
@@ -1165,6 +1189,38 @@ final class CntDexExportMainTest {
         "synthetic",
         slot,
         blockNo);
+  }
+
+  private static void assertDexFilterIncludesOnlyOrderBookFill(Path dir, Dex dex)
+      throws IOException {
+    IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
+    Path outDir = dir.resolve("orderbook-filter-" + dex.name().toLowerCase());
+    DexTransactionContextOrderBookFillDecoder decoder =
+        (slot, blockNo, tx, index) ->
+            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(tx.txId()));
+
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          List.of(block),
+          new InMemoryIndex(),
+          DexTransactionContextTradeDecoders.none(),
+          List.of(decoder),
+          sink,
+          Optional.of(dex));
+    }
+
+    assertFalse(
+        Files.exists(outDir.resolve("dex_pool_state.jsonl")),
+        "order-book DEX filter must not leak Minswap pool rows");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_swap.jsonl")),
+        "order-book DEX filter must not write swap rows");
+    String fill =
+        Files.readString(outDir.resolve("dex_orderbook_fill.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(fill.contains("\"dex\":\"" + dex.name() + "\""), fill);
+    Dex other = dex == Dex.GENIUSYIELD ? Dex.MUESLISWAP_ORDERBOOK : Dex.GENIUSYIELD;
+    assertFalse(fill.contains("\"dex\":\"" + other.name() + "\""), fill);
   }
 
   private static FastSundaeIndex fastSundaeIndex(SundaeSwapV3FixtureSupport.Case c) {
