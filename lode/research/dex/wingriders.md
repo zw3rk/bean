@@ -178,6 +178,10 @@ Implemented local decoder scope:
 - `WingRidersV2 implements DexDef` for constant-product pools and compact request swap intents.
 - The mainnet registry includes WingRiders V2 locally; production public coverage still requires a
   backfill/load/deploy evidence run.
+- `scripts/wingriders-v2-backfill-load.sh` is the guarded operator path for that future load. It
+  filters or runs standard `--dex-only --dex=WINGRIDERS_V2` exports, validates non-empty pool/swap
+  rows, rejects DEX leaks, wrong-network rows, duplicate pool/swap keys, and partial tmp exports, and
+  stages ClickHouse writes before promotion.
 - `DexGoldenVectorsTest`, `DexRegistryTest`, `WingRidersV2PoolDecoderTest`,
   `WingRidersV2OrderDecoderTest`, `DexTradeTrackerTest`, and `DexCntEnricherTest` cover the local
   decoder path.

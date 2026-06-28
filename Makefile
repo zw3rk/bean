@@ -179,6 +179,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/cnt-label-audit-test.sh
 	$(NIX) bash scripts/test/cip26-cnt-reload-test.sh
 	$(NIX) bash scripts/test/sundae-v3-backfill-load-test.sh
+	$(NIX) bash scripts/test/wingriders-v2-backfill-load-test.sh
 	$(NIX) bash scripts/test/dex-pair-label-audit-test.sh
 	$(NIX) bash scripts/test/dex-cnt-operational-evidence-test.sh
 	$(NIX) bash scripts/test/pending-order-local-evidence-test.sh

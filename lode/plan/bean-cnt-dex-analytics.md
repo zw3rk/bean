@@ -383,6 +383,11 @@ applicable.
   treasury/reward/non-swap negatives, pending request/order variants, external comparison rows,
   production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and
   dashboard evidence are still required.
+- [x] WingRiders guarded backfill/load helper is implemented as production-enablement only:
+  `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
+  exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
+  partial tmp exports, and stages ClickHouse inserts through guarded tables. Public WingRiders
+  coverage remains open until a real production run and public evidence are archived.
 - [ ] MuesliSwap AMM public DEX coverage remains missing. Local pool, batch-order, reserve-delta,
   deposit/withdraw non-swap, negative, exporter, and API readiness tests exist, but real
   `OneSideDeposit`, oracle/app comparison, production backfill/load, coverage-route evidence, and
@@ -2033,6 +2038,18 @@ applicable.
   WingRiders pool rows, pair aggregates, volume rows, and recent trades with treasury-adjusted values.
   Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.http.DexApiTest --rerun-tasks`.
+- [x] 2026-06-28 WingRiders guarded backfill/load helper:
+  `scripts/wingriders-v2-backfill-load.sh` is the operator-safe path for future WingRiders-only
+  production loads. It can run or filter a standard `--dex-only --dex=WINGRIDERS_V2` export, writes a
+  `wingriders-v2-backfill.properties` summary, rejects leaked DEX rows, wrong-network rows,
+  duplicate pool/swap keys, empty pool/swap outputs, and partial tmp exports, and supports
+  ClickHouse HTTP or native-client staging. `scripts/test/wingriders-v2-backfill-load-test.sh` covers
+  the positive filter path, fake export invocation, HTTP staging, and negative guards. This is not
+  public coverage until a real production load, Worker/static deploy, `/v1/dex/coverage`, route, and
+  dashboard evidence are archived. Verification: `nix develop --accept-flake-config -c bash
+  scripts/test/wingriders-v2-backfill-load-test.sh` and `nix develop --accept-flake-config -c bash -c
+  'shellcheck scripts/wingriders-v2-backfill-load.sh
+  scripts/test/wingriders-v2-backfill-load-test.sh'`.
 - [x] 2026-06-28 MuesliSwap order-book pre-decoder model:
   [muesliswap.md](../research/dex/muesliswap.md) now defines the legacy V1/V1.1 order-book fill model
   for `Dex.MUESLISWAP_ORDERBOOK` rows: candidate inputs, datum/redeemer/payout requirements,

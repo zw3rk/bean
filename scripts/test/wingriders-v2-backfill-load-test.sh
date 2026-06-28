@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+write_raw_export() {
+  local dir="$1"
+  mkdir -p "$dir"
+  cat >"$dir/dex_pool_state.jsonl" <<'EOF'
+{"network":"mainnet","dex":"MINSWAP_V1","pool_id":"min","asset_a":"lovelace","reserve_a":1,"asset_b":"aa.4d494e","reserve_b":2,"fee_numerator":3,"fee_denominator":1000,"slot_no":10,"block_no":1,"tx_id":"01"}
+{"network":"mainnet","dex":"WINGRIDERS_V2","pool_id":"wing","asset_a":"lovelace","reserve_a":100,"asset_b":"026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570.57696e67526964657273","reserve_b":200,"fee_numerator":35,"fee_denominator":10000,"bid_fee_numerator":35,"bid_fee_denominator":10000,"ask_fee_numerator":35,"ask_fee_denominator":10000,"slot_no":20,"block_no":2,"tx_id":"02"}
+EOF
+  cat >"$dir/dex_swap.jsonl" <<'EOF'
+{"network":"mainnet","dex":"MINSWAP_V1","pool_id":"min","pair":"lovelace|aa.4d494e","asset_in":"lovelace","amount_in":1,"asset_out":"aa.4d494e","amount_out":2,"ada_volume":1,"slot_no":10,"block_no":1,"tx_id":"01","order_ref":"","order_gross_input":0,"order_gross_output":0,"order_min_output":0,"order_payout":0,"order_fee_side":""}
+{"network":"mainnet","dex":"WINGRIDERS_V2","pool_id":"wing","pair":"lovelace|026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570.57696e67526964657273","asset_in":"lovelace","amount_in":100,"asset_out":"026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570.57696e67526964657273","amount_out":90,"ada_volume":100,"slot_no":20,"block_no":2,"tx_id":"02","order_ref":"","order_gross_input":0,"order_gross_output":0,"order_min_output":0,"order_payout":0,"order_fee_side":""}
+EOF
+}
+
+raw="$TMP/raw"
+filtered="$TMP/filtered"
+write_raw_export "$raw"
+
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$filtered" \
+  --run-id=test_run \
+  --filter-only >"$TMP/filter.out"
+
+grep -F 'OK filtered WingRiders rows: pools=1 swaps=1' "$TMP/filter.out" >/dev/null
+grep -F '"dex":"WINGRIDERS_V2"' "$filtered/dex_pool_state.jsonl" >/dev/null
+grep -F '"fee_numerator":35' "$filtered/dex_pool_state.jsonl" >/dev/null
+grep -F '"dex":"WINGRIDERS_V2"' "$filtered/dex_swap.jsonl" >/dev/null
+grep -F '"order_ref":""' "$filtered/dex_swap.jsonl" >/dev/null
+if grep -F '"dex":"MINSWAP_V1"' "$filtered/dex_pool_state.jsonl" "$filtered/dex_swap.jsonl" >/dev/null; then
+  echo "filtered output leaked Minswap rows" >&2
+  exit 1
+fi
+grep -F 'filtered_pool_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'filtered_swap_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'raw_swap_other_dex_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
+
+fake_bin="$TMP/fake-bean-index"
+cat >"$fake_bin" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" >"${FAKE_ARGS_FILE:?}"
+out_dir=""
+for arg in "$@"; do
+  case "$arg" in
+    --out-dir=*) out_dir="${arg#--out-dir=}" ;;
+  esac
+done
+[ -n "$out_dir" ] || exit 1
+mkdir -p "$out_dir"
+cat >"$out_dir/dex_pool_state.jsonl" <<'JSON'
+{"network":"mainnet","dex":"WINGRIDERS_V2","pool_id":"wing","asset_a":"lovelace","reserve_a":100,"asset_b":"aa.575254","reserve_b":200,"fee_numerator":35,"fee_denominator":10000,"slot_no":20,"block_no":2,"tx_id":"02"}
+JSON
+cat >"$out_dir/dex_swap.jsonl" <<'JSON'
+{"network":"mainnet","dex":"WINGRIDERS_V2","pool_id":"wing","pair":"lovelace|aa.575254","asset_in":"lovelace","amount_in":100,"asset_out":"aa.575254","amount_out":90,"ada_volume":100,"slot_no":20,"block_no":2,"tx_id":"02","order_ref":"","order_gross_input":0,"order_gross_output":0,"order_min_output":0,"order_payout":0,"order_fee_side":""}
+JSON
+EOF
+chmod +x "$fake_bin"
+mkdir -p "$TMP/immutable"
+fake_raw="$TMP/raw-dex-only"
+fake_filtered="$TMP/filtered-dex-only"
+FAKE_ARGS_FILE="$TMP/fake.args" BEAN_INDEX_BIN="$fake_bin" "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --raw-out-dir="$fake_raw" \
+  --filtered-dir="$fake_filtered" \
+  --immutabledb="$TMP/immutable" \
+  --run-id=test_dex_only \
+  --filter-only >"$TMP/fake-filter.out"
+grep -Fx -- '--dex-only' "$TMP/fake.args" >/dev/null
+grep -Fx -- '--dex=WINGRIDERS_V2' "$TMP/fake.args" >/dev/null
+grep -F 'OK filtered WingRiders rows: pools=1 swaps=1' "$TMP/fake-filter.out" >/dev/null
+grep -F 'raw_pool_other_dex_rows=0' "$fake_filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'raw_swap_other_dex_rows=0' "$fake_filtered/wingriders-v2-backfill.properties" >/dev/null
+
+fake_curl_dir="$TMP/fake-curl"
+mkdir -p "$fake_curl_dir"
+cat >"$fake_curl_dir/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+dir="${FAKE_CURL_DIR:?}"
+count_file="$dir/count"
+count=0
+[ -f "$count_file" ] && count="$(cat "$count_file")"
+count=$((count + 1))
+printf '%s' "$count" >"$count_file"
+body="$dir/body-$count"
+data_arg=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --data-binary)
+      data_arg="$2"
+      shift 2
+      ;;
+    --max-time)
+      shift 2
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      url="$1"
+      shift
+      ;;
+  esac
+done
+printf '%s\n' "$url" >>"$dir/urls"
+if [ "$data_arg" = "@-" ]; then
+  cat >"$body"
+else
+  printf '%s' "$data_arg" >"$body"
+fi
+if grep -Fq "SELECT" "$body" \
+  && grep -Fq "(SELECT count() FROM sentry.dex_pool_state_wingriders_v2_test_http)" "$body"; then
+  printf '1\t1\t0\t0\t0\n'
+fi
+EOF
+chmod +x "$fake_curl_dir/curl"
+http_filtered="$TMP/http-filtered"
+FAKE_CURL_DIR="$fake_curl_dir" \
+PATH="$fake_curl_dir:$PATH" \
+CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$http_filtered" \
+  --run-id=test_http \
+  --apply-schema >"$TMP/http-load.out"
+grep -F 'OK staged WingRiders load complete:' "$TMP/http-load.out" >/dev/null
+grep -F 'pools=1 swaps=1' "$TMP/http-load.out" >/dev/null
+if grep -F 'multiquery=1' "$fake_curl_dir/urls" >/dev/null; then
+  echo "HTTP mode must split multi-statements instead of using unsupported multiquery=1" >&2
+  exit 1
+fi
+grep -F 'input_format_defaults_for_omitted_fields=1' "$fake_curl_dir/urls" >/dev/null
+grep -R -F 'CREATE TABLE sentry.dex_pool_state_wingriders_v2_test_http' "$fake_curl_dir"/body-* >/dev/null
+grep -R -F 'INSERT INTO sentry.dex_pool_state' "$fake_curl_dir"/body-* >/dev/null
+grep -R -F 'INSERT INTO sentry.dex_swap' "$fake_curl_dir"/body-* >/dev/null
+grep -R -F "WHERE c.tx_id = '' OR c.tx_id IS NULL" "$fake_curl_dir"/body-* >/dev/null
+
+raw_no_wing="$TMP/raw-no-wing"
+mkdir -p "$raw_no_wing"
+grep -F '"dex":"MINSWAP_V1"' "$raw/dex_pool_state.jsonl" >"$raw_no_wing/dex_pool_state.jsonl"
+grep -F '"dex":"MINSWAP_V1"' "$raw/dex_swap.jsonl" >"$raw_no_wing/dex_swap.jsonl"
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw_no_wing" \
+  --filtered-dir="$TMP/filtered-no-wing" \
+  --run-id=test_no_wing \
+  --filter-only >/dev/null 2>&1; then
+  echo "expected no-WingRiders export to fail" >&2
+  exit 1
+fi
+
+raw_wrong_network="$TMP/raw-wrong-network"
+write_raw_export "$raw_wrong_network"
+sed 's/"network":"mainnet","dex":"WINGRIDERS_V2"/"network":"preview","dex":"WINGRIDERS_V2"/g' \
+  "$raw_wrong_network/dex_swap.jsonl" >"$raw_wrong_network/dex_swap.jsonl.new"
+mv "$raw_wrong_network/dex_swap.jsonl.new" "$raw_wrong_network/dex_swap.jsonl"
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw_wrong_network" \
+  --filtered-dir="$TMP/filtered-wrong-network" \
+  --run-id=test_wrong_network \
+  --filter-only >/dev/null 2>&1; then
+  echo "expected wrong-network WingRiders export to fail" >&2
+  exit 1
+fi
+
+raw_duplicate="$TMP/raw-duplicate"
+write_raw_export "$raw_duplicate"
+grep -F '"dex":"WINGRIDERS_V2"' "$raw_duplicate/dex_swap.jsonl" >"$raw_duplicate/duplicate-row"
+cat "$raw_duplicate/duplicate-row" >>"$raw_duplicate/dex_swap.jsonl"
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw_duplicate" \
+  --filtered-dir="$TMP/filtered-duplicate" \
+  --run-id=test_duplicate \
+  --filter-only >/dev/null 2>&1; then
+  echo "expected duplicate WingRiders swap keys to fail" >&2
+  exit 1
+fi
+
+raw_tmp="$TMP/raw-tmp"
+write_raw_export "$raw_tmp"
+printf 'partial\n' >"$raw_tmp/dex_swap.jsonl.tmp"
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw_tmp" \
+  --filtered-dir="$TMP/filtered-tmp" \
+  --run-id=test_tmp \
+  --filter-only >/dev/null 2>&1; then
+  echo "expected tmp leftover export to fail" >&2
+  exit 1
+fi
+
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" --network='mainnet;drop' --dry-run >/dev/null 2>&1; then
+  echo "expected bad network to fail" >&2
+  exit 1
+fi
+
+echo "OK wingriders-v2-backfill-load smoke"

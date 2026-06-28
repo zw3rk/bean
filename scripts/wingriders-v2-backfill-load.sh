@@ -1,0 +1,463 @@
+#!/usr/bin/env bash
+# Safe operator helper for a WingRiders V2 DEX backfill.
+#
+# This never loads a mixed cntDexExport directory directly. It first filters the export down to
+# WINGRIDERS_V2 rows, validates the filtered files, then inserts through staging tables with duplicate
+# guards.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEX="WINGRIDERS_V2"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/wingriders-v2-backfill-load.sh [options] [-- clickhouse-client args...]
+
+Options:
+  --network=<net>              Network to backfill (default: $NETWORK or mainnet)
+  --export-dir=<dir>           Existing raw cntDexExport output to filter
+  --raw-out-dir=<dir>          Raw export dir when this script runs cntDexExport
+  --filtered-dir=<dir>         Filtered WingRiders-only output dir (default: <export-dir>-wingriders-v2)
+  --immutabledb=<dir>          ImmutableDB path for running cntDexExport when --export-dir is absent
+  --run-id=<id>                SQL-safe run id (default: UTC timestamp)
+  --filter-only                Stop after writing and validating the filtered files
+  --apply-schema               Apply config/sentry-clickhouse/schema.sql before staging
+  --dry-run                    Print the planned operation and exit
+  -h, --help                   Show this help
+
+Environment:
+  BEAN_INDEX_BIN               Optional installed bean-index launcher. When unset, uses Gradle.
+  CLICKHOUSE_CLIENT_BIN        Optional clickhouse-client path (default: clickhouse-client).
+  CLICKHOUSE_HTTP_URL          Optional ClickHouse HTTP endpoint. When set, curl is used instead of
+                               clickhouse-client and clickhouse-client args after -- are rejected.
+  CLICKHOUSE_HTTP_TIMEOUT      HTTP request timeout seconds (default: 600).
+  CURL_BIN                     Optional curl path for CLICKHOUSE_HTTP_URL mode (default: curl).
+
+When this script runs cntDexExport, it uses --dex-only --dex=WINGRIDERS_V2. The filtered export must
+contain at least one pool-state row and one swap row. Public coverage is still gated on an actual
+production run, Worker/static deploy, /v1/dex/coverage evidence, and dashboard evidence.
+EOF
+}
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+NETWORK="${NETWORK:-mainnet}"
+RUN_ID="${RUN_ID:-$(date -u +%Y%m%d_%H%M%S)}"
+EXPORT_DIR="${EXPORT_DIR:-}"
+RAW_OUT_DIR="${RAW_OUT_DIR:-}"
+FILTERED_DIR="${FILTERED_DIR:-}"
+IMMUTABLEDB="${IMMUTABLEDB:-}"
+FILTER_ONLY=0
+APPLY_SCHEMA=0
+DRY_RUN=0
+CH_ARGS=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --network=*) NETWORK="${1#--network=}" ;;
+    --export-dir=*) EXPORT_DIR="${1#--export-dir=}" ;;
+    --raw-out-dir=*) RAW_OUT_DIR="${1#--raw-out-dir=}" ;;
+    --filtered-dir=*) FILTERED_DIR="${1#--filtered-dir=}" ;;
+    --immutabledb=*) IMMUTABLEDB="${1#--immutabledb=}" ;;
+    --run-id=*) RUN_ID="${1#--run-id=}" ;;
+    --filter-only) FILTER_ONLY=1 ;;
+    --apply-schema) APPLY_SCHEMA=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      CH_ARGS=("$@")
+      break
+      ;;
+    *)
+      usage
+      fail "unknown argument: $1"
+      ;;
+  esac
+  shift
+done
+
+case "$NETWORK" in
+  ""|*[!a-z0-9_-]*) fail "NETWORK must contain only lowercase letters, digits, underscores, or hyphens" ;;
+esac
+case "$RUN_ID" in
+  ""|*[!A-Za-z0-9_]*) fail "run id must contain only letters, digits, and underscores" ;;
+esac
+
+if [ -n "$EXPORT_DIR" ] && [ -n "$RAW_OUT_DIR" ]; then
+  fail "set only one of --export-dir or --raw-out-dir"
+fi
+if [ -z "$EXPORT_DIR" ]; then
+  if [ -z "$RAW_OUT_DIR" ]; then
+    RAW_OUT_DIR="sentry-dex-${NETWORK}-wingriders-v2-raw-${RUN_ID}"
+  fi
+  EXPORT_DIR="$RAW_OUT_DIR"
+fi
+if [ -z "$FILTERED_DIR" ]; then
+  FILTERED_DIR="${EXPORT_DIR%/}-wingriders-v2"
+fi
+
+print_plan() {
+  cat <<EOF
+network=$NETWORK
+run_id=$RUN_ID
+dex=$DEX
+export_dir=$EXPORT_DIR
+filtered_dir=$FILTERED_DIR
+immutabledb=$IMMUTABLEDB
+filter_only=$FILTER_ONLY
+apply_schema=$APPLY_SCHEMA
+bean_index_bin=${BEAN_INDEX_BIN:-}
+clickhouse_client_bin=${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}
+clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
+clickhouse_args=${CH_ARGS[*]:-}
+EOF
+}
+
+if [ "$DRY_RUN" = "1" ]; then
+  print_plan
+  exit 0
+fi
+
+run_export_if_needed() {
+  local -a export_args
+  if [ -f "$EXPORT_DIR/dex_swap.jsonl" ] || [ -f "$EXPORT_DIR/dex_pool_state.jsonl" ]; then
+    return
+  fi
+  [ -n "$IMMUTABLEDB" ] || fail "missing --immutabledb for raw export"
+  [ -d "$IMMUTABLEDB" ] || fail "missing ImmutableDB dir: $IMMUTABLEDB"
+
+  export_args=(
+    "--network=$NETWORK"
+    "--dex-only"
+    "--dex=$DEX"
+    "--immutabledb=$IMMUTABLEDB"
+    "--out-dir=$EXPORT_DIR"
+  )
+
+  if [ -n "${BEAN_INDEX_BIN:-}" ]; then
+    BEAN_MAIN=com.zw3rk.bean.index.CntDexExportMain "$BEAN_INDEX_BIN" "${export_args[@]}"
+  else
+    for arg in "${export_args[@]}"; do
+      case "$arg" in
+        *[[:space:]]*)
+          fail "Gradle cntDexExport args cannot contain whitespace; set BEAN_INDEX_BIN for this path: $arg"
+          ;;
+      esac
+    done
+    nix develop -c gradle :bean-index:cntDexExport -PcntDexExportArgs="${export_args[*]}"
+  fi
+}
+
+count_rows() {
+  if [ -f "$1" ]; then
+    wc -l < "$1" | tr -d ' '
+  else
+    printf '0'
+  fi
+}
+
+count_dex_rows() {
+  local file="$1"
+  local dex="$2"
+  if [ ! -f "$file" ]; then
+    printf '0'
+    return
+  fi
+  jq -r --arg dex "$dex" 'select(.dex == $dex) | 1' "$file" | wc -l | tr -d ' '
+}
+
+count_non_dex_rows() {
+  local file="$1"
+  local dex="$2"
+  if [ ! -f "$file" ]; then
+    printf '0'
+    return
+  fi
+  jq -r --arg dex "$dex" 'select(has("dex") and .dex != $dex) | 1' "$file" | wc -l | tr -d ' '
+}
+
+filter_dex_file() {
+  local in="$1"
+  local out="$2"
+  [ -f "$in" ] || fail "missing raw export file: $in"
+  jq -c --arg dex "$DEX" 'select(.dex == $dex)' "$in" > "$out"
+}
+
+validate_filtered_files() {
+  local pool_file="$FILTERED_DIR/dex_pool_state.jsonl"
+  local swap_file="$FILTERED_DIR/dex_swap.jsonl"
+  local pool_rows swap_rows pool_leaks swap_leaks wrong_network_rows duplicate_pools duplicate_swaps
+
+  pool_rows="$(count_rows "$pool_file")"
+  swap_rows="$(count_rows "$swap_file")"
+  pool_leaks="$(count_non_dex_rows "$pool_file" "$DEX")"
+  swap_leaks="$(count_non_dex_rows "$swap_file" "$DEX")"
+  wrong_network_rows="$(
+    {
+      jq -r --arg network "$NETWORK" 'select(.network != $network) | 1' "$pool_file"
+      jq -r --arg network "$NETWORK" 'select(.network != $network) | 1' "$swap_file"
+    } | wc -l | tr -d ' '
+  )"
+  duplicate_pools="$(
+    jq -r '[.network, .dex, .pool_id, (.slot_no | tostring), .tx_id] | @tsv' "$pool_file" \
+      | sort \
+      | uniq -d \
+      | wc -l \
+      | tr -d ' '
+  )"
+  duplicate_swaps="$(
+    jq -r '[.network, .dex, .pool_id, .tx_id, (.slot_no | tostring), (.order_ref // "")] | @tsv' "$swap_file" \
+      | sort \
+      | uniq -d \
+      | wc -l \
+      | tr -d ' '
+  )"
+
+  [ "$pool_rows" != "0" ] || fail "filtered export has zero WingRiders pool rows"
+  [ "$swap_rows" != "0" ] || fail "filtered export has zero WingRiders swap rows"
+  [ "$pool_leaks" = "0" ] || fail "filtered pool file contains non-$DEX rows"
+  [ "$swap_leaks" = "0" ] || fail "filtered swap file contains non-$DEX rows"
+  [ "$wrong_network_rows" = "0" ] || fail "filtered files contain rows outside network=$NETWORK: $wrong_network_rows"
+  [ "$duplicate_pools" = "0" ] || fail "filtered WingRiders duplicate pool keys detected: $duplicate_pools"
+  [ "$duplicate_swaps" = "0" ] || fail "filtered WingRiders duplicate swap keys detected: $duplicate_swaps"
+
+  cat >"$FILTERED_DIR/wingriders-v2-backfill.properties" <<EOF
+network=$NETWORK
+run_id=$RUN_ID
+dex=$DEX
+raw_export_dir=$EXPORT_DIR
+filtered_dir=$FILTERED_DIR
+filtered_pool_rows=$pool_rows
+filtered_swap_rows=$swap_rows
+EOF
+
+  echo "OK filtered WingRiders rows: pools=$pool_rows swaps=$swap_rows filtered_dir=$FILTERED_DIR"
+}
+
+filter_export() {
+  local tmp_left raw_pool_wingriders raw_swap_wingriders raw_pool_other raw_swap_other
+  command -v jq >/dev/null 2>&1 || fail "missing jq"
+  [ -d "$EXPORT_DIR" ] || fail "missing export dir: $EXPORT_DIR"
+  [ "$EXPORT_DIR" != "$FILTERED_DIR" ] || fail "filtered dir must differ from export dir"
+  tmp_left="$(find "$EXPORT_DIR" -type f -name '*.tmp' -print -quit)"
+  [ -z "$tmp_left" ] || fail "partial tmp export left behind: $tmp_left"
+  rm -rf "$FILTERED_DIR"
+  mkdir -p "$FILTERED_DIR"
+  filter_dex_file "$EXPORT_DIR/dex_pool_state.jsonl" "$FILTERED_DIR/dex_pool_state.jsonl"
+  filter_dex_file "$EXPORT_DIR/dex_swap.jsonl" "$FILTERED_DIR/dex_swap.jsonl"
+  validate_filtered_files
+
+  raw_pool_wingriders="$(count_dex_rows "$EXPORT_DIR/dex_pool_state.jsonl" "$DEX")"
+  raw_swap_wingriders="$(count_dex_rows "$EXPORT_DIR/dex_swap.jsonl" "$DEX")"
+  raw_pool_other="$(count_non_dex_rows "$EXPORT_DIR/dex_pool_state.jsonl" "$DEX")"
+  raw_swap_other="$(count_non_dex_rows "$EXPORT_DIR/dex_swap.jsonl" "$DEX")"
+  cat >>"$FILTERED_DIR/wingriders-v2-backfill.properties" <<EOF
+raw_pool_wingriders_rows=$raw_pool_wingriders
+raw_swap_wingriders_rows=$raw_swap_wingriders
+raw_pool_other_dex_rows=$raw_pool_other
+raw_swap_other_dex_rows=$raw_swap_other
+EOF
+}
+
+load_clickhouse() {
+  local ch_bin="${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}"
+  local pool_file="$FILTERED_DIR/dex_pool_state.jsonl"
+  local swap_file="$FILTERED_DIR/dex_swap.jsonl"
+  local pool_stage="sentry.dex_pool_state_wingriders_v2_${RUN_ID}"
+  local swap_stage="sentry.dex_swap_wingriders_v2_${RUN_ID}"
+  local pool_rows swap_rows leak_rows duplicate_pools duplicate_swaps
+
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    [ "${#CH_ARGS[@]}" = "0" ] || fail "clickhouse-client args after -- are not supported with CLICKHOUSE_HTTP_URL"
+    command -v "${CURL_BIN:-curl}" >/dev/null 2>&1 || fail "missing curl: ${CURL_BIN:-curl}"
+  else
+    command -v "$ch_bin" >/dev/null 2>&1 || fail "missing clickhouse client: $ch_bin"
+    CH=("$ch_bin" "${CH_ARGS[@]}")
+  fi
+
+  if [ "$APPLY_SCHEMA" = "1" ]; then
+    ch_multiquery_file "$ROOT/config/sentry-clickhouse/schema.sql"
+  fi
+
+  ch_multiquery "
+DROP TABLE IF EXISTS ${pool_stage};
+DROP TABLE IF EXISTS ${swap_stage};
+CREATE TABLE ${pool_stage} AS sentry.dex_pool_state ENGINE = MergeTree ORDER BY (network, dex, pool_id, slot_no, tx_id);
+CREATE TABLE ${swap_stage} AS sentry.dex_swap ENGINE = MergeTree ORDER BY (network, dex, pool_id, tx_id, slot_no, order_ref);
+"
+
+  ch_insert_json_each_row "INSERT INTO ${pool_stage} FORMAT JSONEachRow" "$pool_file"
+  ch_insert_json_each_row "INSERT INTO ${swap_stage} FORMAT JSONEachRow" "$swap_file"
+
+  read -r pool_rows swap_rows leak_rows duplicate_pools duplicate_swaps < <(
+    ch_query "
+SELECT
+  (SELECT count() FROM ${pool_stage}),
+  (SELECT count() FROM ${swap_stage}),
+  (SELECT
+     (SELECT count() FROM ${pool_stage} WHERE network != '${NETWORK}' OR dex != '${DEX}')
+     +
+     (SELECT count() FROM ${swap_stage} WHERE network != '${NETWORK}' OR dex != '${DEX}')),
+  (SELECT count()
+   FROM
+   (
+     SELECT network, dex, pool_id, slot_no, tx_id
+     FROM ${pool_stage}
+     GROUP BY network, dex, pool_id, slot_no, tx_id
+     HAVING count() > 1
+   )),
+  (SELECT count()
+   FROM
+   (
+     SELECT network, dex, pool_id, tx_id, slot_no, order_ref
+     FROM ${swap_stage}
+     GROUP BY network, dex, pool_id, tx_id, slot_no, order_ref
+     HAVING count() > 1
+   ))
+FORMAT TSV"
+  )
+
+  [ "$pool_rows" != "0" ] || fail "stage has zero WingRiders pool rows"
+  [ "$swap_rows" != "0" ] || fail "stage has zero WingRiders swap rows"
+  [ "$leak_rows" = "0" ] || fail "stage has non-WingRiders or wrong-network rows: $leak_rows"
+  [ "$duplicate_pools" = "0" ] || fail "stage has duplicate WingRiders pool groups: $duplicate_pools"
+  [ "$duplicate_swaps" = "0" ] || fail "stage has duplicate WingRiders swap groups: $duplicate_swaps"
+
+  ch_query "
+INSERT INTO sentry.dex_pool_state
+  (network, dex, pool_id, asset_a, reserve_a, asset_b, reserve_b, fee_numerator, fee_denominator,
+   bid_fee_numerator, bid_fee_denominator, ask_fee_numerator, ask_fee_denominator,
+   slot_no, block_no, tx_id)
+SELECT s.network, s.dex, s.pool_id, s.asset_a, s.reserve_a, s.asset_b, s.reserve_b,
+       s.fee_numerator, s.fee_denominator,
+       s.bid_fee_numerator, s.bid_fee_denominator, s.ask_fee_numerator, s.ask_fee_denominator,
+       s.slot_no, s.block_no, s.tx_id
+FROM ${pool_stage} AS s
+LEFT JOIN
+(
+  SELECT network, dex, pool_id, slot_no, tx_id
+  FROM sentry.dex_pool_state
+  WHERE network = '${NETWORK}' AND dex = '${DEX}'
+) AS c
+ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+   AND s.slot_no = c.slot_no AND s.tx_id = c.tx_id
+WHERE c.tx_id = '' OR c.tx_id IS NULL
+"
+
+  ch_query "
+INSERT INTO sentry.dex_swap
+  (network, dex, pool_id, pair, asset_in, amount_in, asset_out, amount_out, ada_volume, slot_no,
+   block_no, tx_id, order_ref, order_gross_input, order_gross_output, order_min_output,
+   order_payout, order_fee_side)
+SELECT s.network, s.dex, s.pool_id, s.pair, s.asset_in, s.amount_in, s.asset_out, s.amount_out,
+       s.ada_volume, s.slot_no, s.block_no, s.tx_id, s.order_ref, s.order_gross_input,
+       s.order_gross_output, s.order_min_output, s.order_payout, s.order_fee_side
+FROM ${swap_stage} AS s
+LEFT JOIN
+(
+  SELECT network, dex, pool_id, tx_id, slot_no, order_ref
+  FROM sentry.dex_swap
+  WHERE network = '${NETWORK}' AND dex = '${DEX}'
+) AS c
+ON s.network = c.network AND s.dex = c.dex AND s.pool_id = c.pool_id
+   AND s.tx_id = c.tx_id AND s.slot_no = c.slot_no AND s.order_ref = c.order_ref
+WHERE c.tx_id = '' OR c.tx_id IS NULL
+"
+
+  echo "OK staged WingRiders load complete: pool_stage=$pool_stage swap_stage=$swap_stage pools=$pool_rows swaps=$swap_rows"
+}
+
+http_url_with_setting() {
+  local setting="$1"
+  case "${CLICKHOUSE_HTTP_URL:-}" in
+    *\?*) printf '%s&%s' "$CLICKHOUSE_HTTP_URL" "$setting" ;;
+    *) printf '%s?%s' "$CLICKHOUSE_HTTP_URL" "$setting" ;;
+  esac
+}
+
+ch_http_post() {
+  local url="$1"
+  "${CURL_BIN:-curl}" -fsS --max-time "${CLICKHOUSE_HTTP_TIMEOUT:-600}" --data-binary @- "$url"
+}
+
+ch_query() {
+  local query="$1"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    printf '%s' "$query" | ch_http_post "$CLICKHOUSE_HTTP_URL"
+  else
+    "${CH[@]}" --query "$query"
+  fi
+}
+
+ch_multiquery() {
+  local query="$1"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    printf '%s\n' "$query" | sql_split_stream | ch_http_statement_batch
+  else
+    "${CH[@]}" --multiquery --query "$query"
+  fi
+}
+
+ch_multiquery_file() {
+  local file="$1"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    sql_split_stream < "$file" | ch_http_statement_batch
+  else
+    "${CH[@]}" --multiquery < "$file"
+  fi
+}
+
+sql_split_stream() {
+  awk '
+    {
+      stmt = stmt $0 "\n"
+      if ($0 ~ /;[[:space:]]*$/) {
+        printf "%s\036", stmt
+        stmt = ""
+      }
+    }
+    END {
+      if (stmt ~ /[^[:space:]]/) {
+        printf "%s\036", stmt
+      }
+    }
+  '
+}
+
+ch_http_statement_batch() {
+  local statement
+  while IFS= read -r -d $'\036' statement; do
+    if printf '%s' "$statement" | grep -q '[^[:space:]]'; then
+      printf '%s' "$statement" | ch_http_post "$CLICKHOUSE_HTTP_URL"
+    fi
+  done
+}
+
+ch_insert_json_each_row() {
+  local query="$1"
+  local file="$2"
+  if [ -n "${CLICKHOUSE_HTTP_URL:-}" ]; then
+    {
+      printf '%s\n' "$query"
+      cat "$file"
+    } | ch_http_post "$(http_url_with_setting 'input_format_defaults_for_omitted_fields=1')"
+  else
+    "${CH[@]}" --input_format_defaults_for_omitted_fields=1 --query "$query" < "$file"
+  fi
+}
+
+run_export_if_needed
+filter_export
+
+if [ "$FILTER_ONLY" = "1" ]; then
+  exit 0
+fi
+
+load_clickhouse
