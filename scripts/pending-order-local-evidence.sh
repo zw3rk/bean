@@ -167,6 +167,16 @@ function requireString(row, field, label) {
   return row[field];
 }
 
+function requireUtcTimestamp(value, label) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    fail(`${label} has invalid UTC timestamp`);
+  }
+}
+
 function parseJsonLines(file, label) {
   return fs
     .readFileSync(file, "utf8")
@@ -182,7 +192,7 @@ function parseFetches(file) {
     fail("coordinator-fetches.tsv has no fetch rows");
   }
   const header = lines[0].split("\t");
-  const required = ["method", "path", "status", "body_bytes", "body_sha256"];
+  const required = ["method", "path", "status", "body_bytes", "body_sha256", "fetched_at"];
   for (const column of required) {
     if (!header.includes(column)) {
       fail(`coordinator-fetches.tsv missing ${column} column`);
@@ -221,6 +231,7 @@ for (const [index, tx] of txRows.entries()) {
   const network = requireString(tx, "network", label);
   const txId = requireString(tx, "tx_id", label);
   const rawObjectKey = requireString(tx, "raw_object_key", label);
+  requireUtcTimestamp(tx.observed_at, `${label} observed_at`);
   const suffix = rawObjectKey.replace(/^raw\//, "");
   const expectedPath = `/v1/bodies/${suffix}`;
   const matches = fetches.filter(
@@ -236,6 +247,7 @@ for (const [index, tx] of txRows.entries()) {
   if (!/^[0-9a-f]{64}$/.test(fetch.body_sha256)) {
     fail(`${fetch._label} has invalid body_sha256 for ${expectedPath}`);
   }
+  requireUtcTimestamp(fetch.fetched_at, `${fetch._label} fetched_at`);
   const bodyPath = path.join(bodyDir, network, `${txId}.cbor`);
   if (!fs.existsSync(bodyPath)) {
     fail(`missing body artifact: ${bodyPath}`);

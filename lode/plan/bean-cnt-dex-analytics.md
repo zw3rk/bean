@@ -1186,8 +1186,8 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `/v1/cnt/token` rows omit `holder_count` or `first_mint_slot`, in addition to the existing integer
   validation. Regression coverage rejects missing holder-count and missing first-mint-slot fixtures.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
-  captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
-  evidence.
+  captured bodies, body timestamps, decoded DEX intents, consumed-output reconciliation, stream frames,
+  and browser evidence.
 - [x] Local pending-order evidence now proves fetched body bytes before it can support the
   deterministic mempool proof: `PendingOrderEvidenceMain` archives `bodies/<network>/<tx_id>.cbor`,
   records positive `body_bytes` plus 64-hex `body_sha256` for each coordinator
@@ -1199,6 +1199,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   --run-id=body_digest_e2e --out-dir=/tmp/pending-order-evidence-wrapper`, and
   `nix develop --accept-flake-config -c gradle :sentry-ingest:test --tests
   com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest --rerun-tasks`.
+- [x] Local pending-order evidence now proves timestamp provenance before it can support the deterministic
+  mempool proof: `tx-body-seen.jsonl` rows carry parseable UTC `observed_at`, coordinator body fetch rows
+  carry parseable UTC `fetched_at`, and the wrapper rejects missing or malformed timestamps while keeping
+  the existing byte/digest/network/order-correlation checks intact. Verification:
+  `bash scripts/test/pending-order-local-evidence-test.sh` and
+  `nix develop --accept-flake-config -c bash scripts/pending-order-local-evidence.sh
+  --run-id=timestamp_e2e --out-dir=/tmp/pending-order-evidence-timestamp`.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.
@@ -1253,6 +1260,9 @@ integration gate is actually complete.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node path archives
   real captured body bytes/digests, body timestamps, decoded DEX intents, consumed-output reconciliation,
   stream frames, and browser evidence.
+- [x] Local pending-order timestamp provenance is complete without closing the mainnet gate:
+  synthetic evidence requires UTC `observed_at` and `fetched_at` timestamps for announced and fetched
+  bodies, so future controlled-node evidence cannot satisfy the wrapper with timestamp-free artifacts.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.

@@ -683,6 +683,10 @@ schemas.
 - [x] Synthetic pending-order evidence body-fetch correlation is mirrored in the analytics plan:
   local evidence now proves each announced tx body has the matching successful coordinator body fetch,
   while deterministic mainnet mempool and live pending/filled-order proof remain unchecked.
+- [x] Synthetic pending-order timestamp provenance is mirrored in the analytics plan:
+  local evidence now requires parseable UTC `observed_at` values for announced tx bodies and `fetched_at`
+  values for coordinator body fetches, while deterministic mainnet mempool and live browser proof remain
+  unchecked.
 - [x] Synthetic pending-order stream-frame payload correlation is mirrored in the analytics plan:
   local evidence now proves pending/filled `pending_order` stream frames carry the same canonical JSON
   payloads as `pending-order-posts.jsonl`, while deterministic mainnet mempool and live browser proof

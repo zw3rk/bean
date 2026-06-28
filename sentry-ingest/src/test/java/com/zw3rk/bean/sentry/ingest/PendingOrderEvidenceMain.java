@@ -30,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,6 +63,8 @@ public final class PendingOrderEvidenceMain {
     String spendingTxId = txId(spendingTx);
     String pendingKey = "raw/" + NETWORK + "/tx/" + pendingTxId;
     String spendingKey = "raw/" + NETWORK + "/tx/" + spendingTxId;
+    String pendingObservedAt = Instant.now().toString();
+    String spendingObservedAt;
 
     EvidenceServer evidence =
         new EvidenceServer(
@@ -75,6 +78,7 @@ public final class PendingOrderEvidenceMain {
       evidence.awaitCoordinatorFetches(1);
       evidence.awaitPosts(1);
 
+      spendingObservedAt = Instant.now().toString();
       sink.accept(txBodyEvent("spending-body", spendingTxId, spendingKey));
       evidence.awaitCoordinatorFetches(2);
       evidence.awaitPosts(2);
@@ -93,7 +97,13 @@ public final class PendingOrderEvidenceMain {
     }
 
     writeTxBodySeen(
-        out.resolve("tx-body-seen.jsonl"), pendingTxId, pendingKey, spendingTxId, spendingKey);
+        out.resolve("tx-body-seen.jsonl"),
+        pendingTxId,
+        pendingKey,
+        pendingObservedAt,
+        spendingTxId,
+        spendingKey,
+        spendingObservedAt);
     writeBodyArtifact(out.resolve("bodies"), pendingTxId, pendingTx);
     writeBodyArtifact(out.resolve("bodies"), spendingTxId, spendingTx);
     writeCoordinatorFetches(out.resolve("coordinator-fetches.tsv"), evidence.fetches());
@@ -264,7 +274,13 @@ public final class PendingOrderEvidenceMain {
   }
 
   private static void writeTxBodySeen(
-      Path file, String pendingTxId, String pendingKey, String spendingTxId, String spendingKey)
+      Path file,
+      String pendingTxId,
+      String pendingKey,
+      String pendingObservedAt,
+      String spendingTxId,
+      String spendingKey,
+      String spendingObservedAt)
       throws IOException {
     Files.writeString(
         file,
@@ -274,6 +290,8 @@ public final class PendingOrderEvidenceMain {
             + pendingTxId
             + "\",\"raw_object_key\":\""
             + pendingKey
+            + "\",\"observed_at\":\""
+            + pendingObservedAt
             + "\"}\n"
             + "{\"network\":\""
             + NETWORK
@@ -281,12 +299,15 @@ public final class PendingOrderEvidenceMain {
             + spendingTxId
             + "\",\"raw_object_key\":\""
             + spendingKey
+            + "\",\"observed_at\":\""
+            + spendingObservedAt
             + "\"}\n",
         StandardCharsets.UTF_8);
   }
 
   private static void writeCoordinatorFetches(Path file, List<Fetch> fetches) throws IOException {
-    StringBuilder out = new StringBuilder("method\tpath\tstatus\tbody_bytes\tbody_sha256\n");
+    StringBuilder out =
+        new StringBuilder("method\tpath\tstatus\tbody_bytes\tbody_sha256\tfetched_at\n");
     for (Fetch fetch : fetches) {
       out.append(fetch.method())
           .append('\t')
@@ -297,6 +318,8 @@ public final class PendingOrderEvidenceMain {
           .append(fetch.bodyBytes())
           .append('\t')
           .append(fetch.bodySha256())
+          .append('\t')
+          .append(fetch.fetchedAt())
           .append('\n');
     }
     Files.writeString(file, out.toString(), StandardCharsets.UTF_8);
@@ -368,7 +391,8 @@ public final class PendingOrderEvidenceMain {
     }
   }
 
-  private record Fetch(String method, String path, int status, int bodyBytes, String bodySha256) {}
+  private record Fetch(
+      String method, String path, int status, int bodyBytes, String bodySha256, String fetchedAt) {}
 
   private static final class EvidenceServer {
     private final Map<String, byte[]> bodies;
@@ -396,7 +420,8 @@ public final class PendingOrderEvidenceMain {
                       path,
                       status,
                       body == null ? 0 : body.length,
-                      body == null ? "" : sha256Hex(body)));
+                      body == null ? "" : sha256Hex(body),
+                      Instant.now().toString()));
               exchange.sendResponseHeaders(status, body == null ? -1 : body.length);
               if (body != null) {
                 exchange.getResponseBody().write(body);

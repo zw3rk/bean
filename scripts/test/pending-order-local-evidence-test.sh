@@ -30,6 +30,10 @@ mkdir -p "$out"
 pending_tx_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 spending_tx_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 other_tx_id=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+pending_observed_at=2026-06-29T00:00:00Z
+spending_observed_at=2026-06-29T00:00:01Z
+pending_fetched_at=2026-06-29T00:00:02Z
+spending_fetched_at=2026-06-29T00:00:03Z
 
 sha256_file() {
   node -e 'const crypto = require("node:crypto"); const fs = require("node:fs"); console.log(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$1"
@@ -54,13 +58,17 @@ write_fetches() {
   local second_bytes="${4:-$spending_body_bytes}"
   local first_sha="${5:-$pending_body_sha}"
   local second_sha="${6:-$spending_body_sha}"
-  printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\n' \
-    "$first_tx" "$first_bytes" "$first_sha" "$second_tx" "$second_bytes" "$second_sha" \
+  local first_fetched_at="${7:-$pending_fetched_at}"
+  local second_fetched_at="${8:-$spending_fetched_at}"
+  printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\tfetched_at\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\t%s\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\t%s\n' \
+    "$first_tx" "$first_bytes" "$first_sha" "$first_fetched_at" \
+    "$second_tx" "$second_bytes" "$second_sha" "$second_fetched_at" \
     >"$out/coordinator-fetches.tsv"
 }
 
-printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n' \
-  "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
+printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n' \
+  "$pending_tx_id" "$pending_tx_id" "$pending_observed_at" \
+  "$spending_tx_id" "$spending_tx_id" "$spending_observed_at" \
   >"$out/tx-body-seen.jsonl"
 write_fetches
 
@@ -106,9 +114,9 @@ case "${FAKE_GRADLE_MODE:-good}" in
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   missing_body_digest)
-    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t\n' \
-      "$pending_tx_id" "$pending_body_bytes" "$pending_body_sha" \
-      "$spending_tx_id" "$spending_body_bytes" \
+    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\tfetched_at\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\t%s\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t\t%s\n' \
+      "$pending_tx_id" "$pending_body_bytes" "$pending_body_sha" "$pending_fetched_at" \
+      "$spending_tx_id" "$spending_body_bytes" "$spending_fetched_at" \
       >"$out/coordinator-fetches.tsv"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
@@ -134,13 +142,47 @@ case "${FAKE_GRADLE_MODE:-good}" in
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   tx_body_multi_network)
-    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"preview","tx_id":"%s","raw_object_key":"raw/preview/tx/%s"}\n' \
-      "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
+    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n{"network":"preview","tx_id":"%s","raw_object_key":"raw/preview/tx/%s","observed_at":"%s"}\n' \
+      "$pending_tx_id" "$pending_tx_id" "$pending_observed_at" \
+      "$spending_tx_id" "$spending_tx_id" "$spending_observed_at" \
       >"$out/tx-body-seen.jsonl"
-    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\nGET\t/v1/bodies/preview/tx/%s\t200\t%s\t%s\n' \
+    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\tfetched_at\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\t%s\nGET\t/v1/bodies/preview/tx/%s\t200\t%s\t%s\t%s\n' \
+      "$pending_tx_id" "$pending_body_bytes" "$pending_body_sha" "$pending_fetched_at" \
+      "$spending_tx_id" "$spending_body_bytes" "$spending_body_sha" "$spending_fetched_at" \
+      >"$out/coordinator-fetches.tsv"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  missing_observed_at)
+    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n' \
+      "$pending_tx_id" "$pending_tx_id" "$pending_observed_at" \
+      "$spending_tx_id" "$spending_tx_id" \
+      >"$out/tx-body-seen.jsonl"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  malformed_observed_at)
+    printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"not-a-time"}\n' \
+      "$pending_tx_id" "$pending_tx_id" "$pending_observed_at" \
+      "$spending_tx_id" "$spending_tx_id" \
+      >"$out/tx-body-seen.jsonl"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  missing_fetched_at)
+    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\n' \
       "$pending_tx_id" "$pending_body_bytes" "$pending_body_sha" \
       "$spending_tx_id" "$spending_body_bytes" "$spending_body_sha" \
       >"$out/coordinator-fetches.tsv"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  malformed_fetched_at)
+    write_fetches \
+      "$pending_tx_id" "$spending_tx_id" \
+      "$pending_body_bytes" "$spending_body_bytes" \
+      "$pending_body_sha" "$spending_body_sha" \
+      "$pending_fetched_at" "not-a-time"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
@@ -286,6 +328,9 @@ grep -F 'filled_seen=true' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'decoded_intents=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'coordinator_fetches=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'pending_order_posts=2' "$TMP/evidence/summary.properties" >/dev/null
+grep -F '"observed_at":"2026-06-29T00:00:00Z"' "$TMP/evidence/tx-body-seen.jsonl" >/dev/null
+grep -F $'body_sha256\tfetched_at' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
+grep -F '2026-06-29T00:00:03Z' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
 
 GRADLE_BIN="$fake_gradle" "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=dry_run \
@@ -409,6 +454,46 @@ if FAKE_GRADLE_MODE=tx_body_multi_network GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'tx-body-seen.jsonl must contain exactly one network' \
   "$TMP/tx-body-multi-network.err" >/dev/null
+
+if FAKE_GRADLE_MODE=missing_observed_at GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_observed_at \
+  --out-dir="$TMP/missing-observed-at" >/dev/null 2>"$TMP/missing-observed-at.err"; then
+  echo "expected missing observed_at to fail" >&2
+  exit 1
+fi
+grep -F 'tx-body-seen.jsonl row 2 observed_at has invalid UTC timestamp' \
+  "$TMP/missing-observed-at.err" >/dev/null
+
+if FAKE_GRADLE_MODE=malformed_observed_at GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=malformed_observed_at \
+  --out-dir="$TMP/malformed-observed-at" >/dev/null 2>"$TMP/malformed-observed-at.err"; then
+  echo "expected malformed observed_at to fail" >&2
+  exit 1
+fi
+grep -F 'tx-body-seen.jsonl row 2 observed_at has invalid UTC timestamp' \
+  "$TMP/malformed-observed-at.err" >/dev/null
+
+if FAKE_GRADLE_MODE=missing_fetched_at GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_fetched_at \
+  --out-dir="$TMP/missing-fetched-at" >/dev/null 2>"$TMP/missing-fetched-at.err"; then
+  echo "expected missing fetched_at to fail" >&2
+  exit 1
+fi
+grep -F 'coordinator-fetches.tsv missing fetched_at column' \
+  "$TMP/missing-fetched-at.err" >/dev/null
+
+if FAKE_GRADLE_MODE=malformed_fetched_at GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=malformed_fetched_at \
+  --out-dir="$TMP/malformed-fetched-at" >/dev/null 2>"$TMP/malformed-fetched-at.err"; then
+  echo "expected malformed fetched_at to fail" >&2
+  exit 1
+fi
+grep -F 'coordinator-fetches.tsv row 3 fetched_at has invalid UTC timestamp' \
+  "$TMP/malformed-fetched-at.err" >/dev/null
 
 if FAKE_GRADLE_MODE=malformed_tx_body_json GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
