@@ -469,6 +469,11 @@ schemas.
   synthetic treasury-extraction and reward-accrual movements now write pool rows but no
   swap/order-book export rows, and the exact mainnet registry set is guarded. This does not close
   WingRiders public coverage or production backfill evidence.
+- [x] Current Splash/Spectrum local export-silence hardening is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  Spectrum legacy, Splash current CFMM, and Splash weighted fixtures now prove the default mainnet
+  registry emits no pool, swap, or order-book fill export artifacts. This does not close
+  Splash/Spectrum public coverage or production backfill evidence.
 - [x] Post-GeniusYield V2 fixture follow-up tracking is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   closed local fixture seeds are explicitly separated from the still-open public coverage, label,

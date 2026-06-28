@@ -578,6 +578,9 @@ final class CntDexExportMainTest {
     assertFalse(
         Files.exists(defaultRegistryOut.resolve("dex_swap.jsonl")),
         "default mainnet registry must not export Spectrum legacy swaps");
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_orderbook_fill.jsonl")),
+        "default mainnet registry must not export Spectrum legacy order-book fills");
   }
 
   @Test
@@ -641,6 +644,9 @@ final class CntDexExportMainTest {
       assertFalse(
           Files.exists(defaultRegistryOut.resolve("dex_swap.jsonl")),
           "default mainnet registry must not export Splash current CFMM swaps");
+      assertFalse(
+          Files.exists(defaultRegistryOut.resolve("dex_orderbook_fill.jsonl")),
+          "default mainnet registry must not export Splash current CFMM order-book fills");
     }
   }
 
@@ -702,6 +708,9 @@ final class CntDexExportMainTest {
     assertFalse(
         Files.exists(defaultRegistryOut.resolve("dex_swap.jsonl")),
         "default mainnet registry must not export Splash weighted swaps");
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_orderbook_fill.jsonl")),
+        "default mainnet registry must not export Splash weighted order-book fills");
   }
 
   @Test

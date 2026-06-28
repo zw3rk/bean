@@ -950,6 +950,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   the same local registry/export path now proves both `cfmm:v5` and `cfmm:v6` pool rows reach
   `DexCntEnricher`, `DexApi`, and `CntDexExportMain.exportDexRows`, while reserve-delta swaps,
   order-book rows, and default-mainnet registry export remain silent.
+- [x] Harden Splash/Spectrum default-mainnet export silence without claiming public coverage:
+  `CntDexExportMainTest` now proves Spectrum legacy, Splash current CFMM, and Splash weighted local
+  export fixtures do not create `dex_pool_state`, `dex_swap`, or `dex_orderbook_fill` artifacts when
+  run through the default mainnet registry. Public Splash/Spectrum coverage remains gated on source
+  closure, broader golden vectors, registration, backfill/load, public route evidence, label audits,
+  and dashboard evidence.
 - [x] Add rendered observatory screenshot support to the recurring deploy evidence path:
   `scripts/dex-cnt-operational-evidence.sh` can invoke an operator-supplied screenshot command,
   archive `public-observatory-screenshot.png`, record byte count/SHA-256, and fail closed when
