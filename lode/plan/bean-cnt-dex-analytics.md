@@ -455,6 +455,13 @@ applicable.
   MuesliSwap/GeniusYield public order-book coverage remains unchecked, while local synthetic fill
   decoders now explicitly reject stale/foreign spend metadata whose redeemer belongs to a different
   spending transaction than the transaction currently being enriched.
+- [x] Current continuation audit after the local MuesliSwap row-key hardening is recorded here:
+  no missing item from the latest "track all missing items" request is chat-only. The unchecked gates
+  below remain the active todo list for future Worker/static deploy evidence, WingRiders public
+  coverage, MuesliSwap AMM production coverage, MuesliSwap/GeniusYield real order-book fill proof,
+  Splash/Spectrum and VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 registry
+  health, deterministic mempool body capture, live pending/filled order proof, and linear-only branch
+  integration.
 - [x] Current order-book exporter-filter hardening is recorded here: future protocol-specific
   evidence runs can positively select synthetic `GENIUSYIELD` and `MUESLISWAP_ORDERBOOK`
   `dex_orderbook_fill` rows with `--dex`, while unmatched filters still suppress fill rows. Public
