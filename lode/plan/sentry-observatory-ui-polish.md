@@ -404,6 +404,14 @@ schemas.
   quality, top-CNT/CIP-26 health, deterministic mempool proof, deployment evidence, and linear-only
   integration are all represented as checked facts or unchecked evidence gates in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit).
+- [x] Latest "track all of these missing items" request is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  the open-only audit now lists the remaining Worker/status signal, WingRiders, MuesliSwap AMM,
+  MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, DEX-label, CNT/CIP-26, deterministic
+  mempool, live pending/filled order, deploy-evidence, and linear-history gates.
+- [ ] Public deploy/status UI evidence remains open until every Worker/static deploy and DEX/CNT reload
+  archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT registry rows, the
+  public Worker/version/status response, and dashboard screenshots/evidence.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,
