@@ -388,6 +388,9 @@ applicable.
   all missing items is represented by this open-only todo list, with closed local fixture seeds kept
   separate from still-open public coverage, DEX-label, CNT/CIP-26, mempool, deploy-evidence, and
   linear-history gates.
+- [x] Latest "make sure we track all of these missing items" follow-up was rechecked on 2026-06-28:
+  every still-open user-facing gap remains an unchecked item below, and recently closed local-only
+  slices stay separate from production/public-coverage gates.
 - [x] Local public-status route support is implemented for the deploy evidence gate:
   `/v1/status` exposes service, app version, Worker version/source, optional git/deploy/build metadata,
   implemented DEX coverage, Worker tests, the local Wrangler smoke, and
@@ -452,6 +455,10 @@ applicable.
   `MuesliSwapOrderBookTest` mutates the pinned V1/V1.1 order credentials and proves order-looking
   outputs stay invisible to `PendingOrderDetector` and `DexCntEnricher`, while the default mainnet
   registry remains silent.
+- [x] Add a package-local synthetic MuesliSwap order-book fill decoder slice:
+  a local-only decoder should emit `dex_orderbook_fill` rows for a modeled two-order `FullMatch`,
+  fail closed for cancels/malformed or ambiguous synthetic contexts, and remain out of
+  `DexRegistry.mainnet()` and public coverage until real matched/cancelled fixtures exist.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1` now has one
   unregistered local pool-state decoder, but public coverage still needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
