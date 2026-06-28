@@ -29,6 +29,20 @@ const hosky = {
   asset_name_label: "HOSKY",
   label: "HOSKY",
 };
+const registryToken = {
+  network: "mainnet",
+  policy_id: "1234567890abcdef1234567890abcdef1234567890abcdef12345678",
+  asset_name: "524157",
+  fingerprint: "asset1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqtfkpf6",
+  supply: "42",
+  holder_count: "7",
+  first_mint_slot: "44584223",
+  ticker: "RAW",
+  decimals: 0,
+  name: "Raw Label Regression Token",
+  asset_name_label: "RAW",
+  label: "RAW",
+};
 const pawChicoin = {
   network: "mainnet",
   dex: "MINSWAP_V1",
@@ -135,6 +149,12 @@ function responseRows(url) {
     }
     if (mode === "raw-hosky") {
       return [{ ...hosky, ticker: "", name: "", label: hosky.fingerprint }];
+    }
+    if (mode === "raw-cnt-label-with-metadata") {
+      return [{ ...registryToken, label: registryToken.fingerprint }];
+    }
+    if (mode === "raw-cnt-asset-name-label-with-metadata") {
+      return [{ ...registryToken, asset_name_label: "000de140" }];
     }
     return [hosky];
   }
@@ -388,6 +408,27 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   echo "expected public evidence to fail with raw HOSKY label" >&2
   exit 1
 fi
+
+printf 'raw-cnt-label-with-metadata\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/raw-cnt-label-with-metadata.out" 2>"$TMP/raw-cnt-label-with-metadata.err"; then
+  echo "expected public evidence to fail with raw CNT label despite registry metadata" >&2
+  exit 1
+fi
+grep -F 'CNT row 0 label raw asset fingerprint' "$TMP/raw-cnt-label-with-metadata.err" >/dev/null
+
+printf 'raw-cnt-asset-name-label-with-metadata\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/raw-cnt-asset-name-label-with-metadata.out" 2>"$TMP/raw-cnt-asset-name-label-with-metadata.err"; then
+  echo "expected public evidence to fail with raw CNT asset_name_label despite registry metadata" >&2
+  exit 1
+fi
+grep -F 'CNT row 0 asset_name_label bare raw hex fragment' \
+  "$TMP/raw-cnt-asset-name-label-with-metadata.err" >/dev/null
 
 printf 'missing-hosky-detail\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

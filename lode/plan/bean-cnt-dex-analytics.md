@@ -469,6 +469,11 @@ applicable.
   receiver-shaped JSON with 64-hex tx ids, non-negative output indexes/coin, decoded swap intent
   amounts, and matching pending/filled order identity. This closes only the synthetic local evidence
   shape gap; deterministic mainnet body capture and live browser proof remain unchecked below.
+- [x] Current CNT/CIP-26 public label-leak guard is recorded here: `scripts/cip26-public-evidence.sh`
+  now fails if registry-enriched `/v1/cnt/tokens` rows still expose raw fingerprints, full raw asset
+  ids, full raw hex ids, bare raw hex fragments, or shortened raw fallbacks in `label` or
+  `asset_name_label`. This hardens the recurring "why no CIP-26 metadata load?" evidence path while
+  leaving future production CNT reload health unchecked below.
 - [x] Post local Splash/Spectrum and GeniusYield audit-tooling implementation audit: the remaining
   unchecked gates are still external-data or production gates, not missing lode entries. They require
   mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
@@ -2529,6 +2534,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `nix develop -c bash -c 'shellcheck scripts/cnt-label-audit.sh
   scripts/test/cnt-label-audit-test.sh scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 CNT registry-enriched public-label leak guard:
+  `scripts/cip26-public-evidence.sh` now applies the raw-label detector to registry-enriched
+  `/v1/cnt/tokens` rows, failing closed if `label` or `asset_name_label` still looks like a raw
+  fingerprint, full raw asset id, full raw hex id, bare raw hex fragment, malformed shortened raw
+  fallback, or shortened raw fallback despite registry metadata. Fake public API regressions cover
+  raw primary labels and raw asset-name labels with metadata present. Verification:
+  `bash scripts/test/cip26-public-evidence-test.sh`.
 - [x] 2026-06-28 CIP-26 mirror record validation:
   The recurring registry refresh now validates every mirrored mapping as parseable JSON with a
   non-empty `subject` before publishing the mirror, and the CNT reload path rejects reused mirrors

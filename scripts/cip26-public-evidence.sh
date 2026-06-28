@@ -17,12 +17,13 @@ Options:
   --require-dex-order-detail   Require at least one /v1/dex/trades row with populated order detail
   -h, --help                   Show this help
 
-The check fails when the public CNT route has no registry-enriched rows. It also verifies the public
-DEX coverage claim. On mainnet it proves that the previously reported HOSKY fingerprint is not the
-primary label on both the token list and token-detail routes, and that the PAW/CHICOIN DEX pair is
-decoded on the DEX pool route rather than rendered as short hex fragments. The DEX pairs and volume
-routes are aggregate top-N views, so they are checked for raw-label leaks but are not required to
-contain that exact single-pool sample.
+The check fails when the public CNT route has no registry-enriched rows or when registry-enriched
+CNT rows still expose raw identifiers as labels. It also verifies the public DEX coverage claim. On
+mainnet it proves that the previously reported HOSKY fingerprint is not the primary label on both
+the token list and token-detail routes, and that the PAW/CHICOIN DEX pair is decoded on the DEX pool
+route rather than rendered as short hex fragments. The DEX pairs and volume routes are aggregate
+top-N views, so they are checked for raw-label leaks but are not required to contain that exact
+single-pool sample.
 
 When --require-dex-order-detail is set, the check also proves the public trades route has at least
 one exact order-context row with non-empty order_ref, gross input/output, minimum output, payout,
@@ -231,6 +232,37 @@ function rawPairLabelReason(label) {
   if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
   if (/^[0-9a-f]{6,16}$/.test(value)) return "bare raw hex fragment";
   return "";
+}
+
+function rawCntLabelReason(label) {
+  const value = String(label ?? "").trim().toLowerCase();
+  if (!value) return "";
+  if (isShortenedRawFallback(value)) return "shortened raw fallback despite registry metadata";
+  if (
+    (value.includes("...") || value.includes("…")) &&
+    (/^[0-9a-f]*((\.\.\.)|…)[0-9a-f]*$/.test(value) ||
+      /^asset1[0-9a-z]*((\.\.\.)|…)[0-9a-z]*$/.test(value))
+  ) {
+    return "malformed shortened raw fallback";
+  }
+  if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
+  if (/^[0-9a-f]{56}\.[0-9a-f]{0,64}$/.test(value)) return "full raw asset id";
+  if (/^[0-9a-f]{56,120}$/.test(value)) return "full raw hex id";
+  if (/^[0-9a-f]{6,16}$/.test(value)) return "bare raw hex fragment";
+  return "";
+}
+
+function assertNoLeakedCntLabels(rows) {
+  rows.forEach((row, index) => {
+    if (!hasRegistryMetadata(row)) return;
+    for (const field of ["label", "asset_name_label"]) {
+      if (!(field in row)) continue;
+      const reason = rawCntLabelReason(row?.[field]);
+      if (reason) {
+        fail(`CNT row ${index} ${field} ${reason}: ${JSON.stringify(row)}`);
+      }
+    }
+  });
 }
 
 function assertNoLeakedPrimaryPairLabels(rows, label) {
@@ -485,6 +517,7 @@ const cip26Rows = cntRows.filter(hasRegistryMetadata);
 if (cip26Rows.length === 0) {
   fail(`public CNT route has no registry-enriched rows for ${network}`);
 }
+assertNoLeakedCntLabels(cntRows);
 assertCoverage(dexCoverage);
 assertNoLeakedDexLabels(dexPoolRows, "DEX pools");
 assertNoLeakedDexLabels(dexPairRows, "DEX pairs");

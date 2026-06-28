@@ -354,6 +354,11 @@ schemas.
   `scripts/dex-cnt-operational-evidence.sh` now archives `public-cnt-token.json`, records the detail
   row count/fingerprint, and fails closed if the detail route is malformed, empty, or inconsistent
   with the sampled `/v1/cnt/tokens` row.
+- [x] Add CNT-side raw-label leak detection to the standalone public evidence check:
+  `scripts/cip26-public-evidence.sh` now rejects registry-enriched `/v1/cnt/tokens` rows whose
+  `label` or `asset_name_label` still looks like a raw fingerprint, full raw asset id, raw hex, or
+  shortened raw fallback. This keeps the CIP-26 metadata-load question attached to an enforceable
+  public-route guard without closing the recurring production reload todo.
 - [ ] Keep the "why don't we have a CIP-26 registry metadata load?" report attached to the recurring
   CNT reload todo: every production CNT refresh must prove the Box B mirror, exporter `--cip26-dir`,
   non-zero registry rows, staged ClickHouse swap, and public evidence before the UI is accepted.
