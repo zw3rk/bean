@@ -826,7 +826,7 @@ applicable.
 - [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward and do
   not create or accept a merge commit.
 
-### Latest complete missing-item todo sync (2026-06-28)
+### Latest complete missing-item todo sync (2026-06-29)
 
 This is the current short source of truth for the latest "track all missing items" request. Keep these
 unchecked until the named implementation, evidence, and deployment gates are actually complete.
@@ -865,13 +865,20 @@ unchecked until the named implementation, evidence, and deployment gates are act
   evidence body-byte/digest gap and the Spectrum legacy CFMM non-positive-boundary test gap are now
   explicit unchecked todos below, so neither can be lost inside the broader mempool or
   Splash/Spectrum public-coverage buckets.
+- [x] Latest 2026-06-29 "make sure we track all of these missing items in the todo list" follow-up was
+  re-audited here. No current gap is intended to live only in chat: the unchecked todo set below still
+  covers public DEX breadth, WingRiders production rows, MuesliSwap AMM public coverage,
+  MuesliSwap/GeniusYield order-book proof, Splash/Spectrum, VyFinance, recurring DEX pair labels,
+  recurring CNT/CIP-26 registry health, deterministic mainnet mempool bodies, live pending/filled-order
+  proof, deploy/status/browser evidence, and linear-only branch integration.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
   dashboard evidence.
 - [ ] WingRiders public coverage is still open. Local decoder/export/API readiness and several request
-  hardening tests exist, but real treasury/reward vectors, any remaining request/non-swap variants,
-  external comparison rows, guarded production backfill/load, and
+  hardening tests exist, and `/v1/dex/coverage`/`/v1/status` metadata may list `WINGRIDERS_V2`, but
+  production rows are not accepted as live until real treasury/reward vectors, any remaining
+  request/non-swap variants, external comparison rows, guarded production backfill/load, and
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` evidence are still required.
 - [x] Harden WingRiders duplicate request-asset coverage without claiming public coverage: compact
   request datums that name ADA/ADA or the same native asset on both sides now stay visible as known
