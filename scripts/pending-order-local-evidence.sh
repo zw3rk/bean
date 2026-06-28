@@ -286,21 +286,46 @@ function requirePendingOrderEvent(row, label) {
   return `${dex}:${txId}#${row.output_index}`;
 }
 
-function requirePendingFilledPair(rows, label) {
+function eventsByStatus(rows, label) {
   let pending = null;
   let filled = null;
+  const events = {};
   rows.forEach((row, index) => {
     const key = requirePendingOrderEvent(row, `${label} row ${index + 1}`);
     if (row.status === "pending") {
       if (pending !== null) fail(`${label} has more than one pending event`);
       pending = key;
+      events.pending = row;
     } else if (row.status === "filled") {
       if (filled !== null) fail(`${label} has more than one filled event`);
       filled = key;
+      events.filled = row;
     }
   });
   if (pending === null || filled === null || pending !== filled) {
     fail(`${label} pending and filled events do not reference the same order`);
+  }
+  return events;
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function requireMatchingFramePayloads(posts, frames) {
+  for (const status of ["pending", "filled"]) {
+    if (canonicalJson(posts[status]) !== canonicalJson(frames[status])) {
+      fail(`stream-frames.txt ${status} payload does not match pending-order-posts.jsonl`);
+    }
   }
 }
 
@@ -319,7 +344,8 @@ txRows.forEach((row, index) => {
   }
 });
 
-requirePendingFilledPair(jsonLines(postsPath, "pending-order-posts.jsonl"), "pending-order-posts.jsonl");
+const postRows = jsonLines(postsPath, "pending-order-posts.jsonl");
+const postEvents = eventsByStatus(postRows, "pending-order-posts.jsonl");
 
 const frameRows = [];
 const blocks = fs
@@ -344,7 +370,8 @@ for (const block of blocks) {
     )
   );
 }
-requirePendingFilledPair(frameRows, "stream-frames.txt");
+const frameEvents = eventsByStatus(frameRows, "stream-frames.txt");
+requireMatchingFramePayloads(postEvents, frameEvents);
 NODE
 }
 

@@ -1005,6 +1005,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   from those raw keys, and requires the pending and filled JSONL posts plus SSE frames to reference
   the same `dex`/`tx_id`/`output_index` order. Regression coverage rejects missing raw keys,
   mismatched raw keys, mismatched pending/filled posts, and mismatched stream frames.
+- [x] Harden synthetic pending/filled stream-frame payload correlation without claiming live mainnet
+  proof: `scripts/pending-order-local-evidence.sh` now compares the canonical JSON payloads in
+  `pending-order-posts.jsonl` against the corresponding `stream-frames.txt` pending and filled
+  `pending_order` frames, so a frame cannot drift in coin, intent, or any other event field while
+  keeping the same order key. Regression coverage rejects pending frame payload drift and filled
+  intent drift.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair

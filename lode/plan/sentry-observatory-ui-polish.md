@@ -634,6 +634,10 @@ schemas.
 - [x] Synthetic pending-order evidence body-fetch correlation is mirrored in the analytics plan:
   local evidence now proves each announced tx body has the matching successful coordinator body fetch,
   while deterministic mainnet mempool and live pending/filled-order proof remain unchecked.
+- [x] Synthetic pending-order stream-frame payload correlation is mirrored in the analytics plan:
+  local evidence now proves pending/filled `pending_order` stream frames carry the same canonical JSON
+  payloads as `pending-order-posts.jsonl`, while deterministic mainnet mempool and live browser proof
+  remain unchecked.
 - [x] CNT-only CIP-26 reload side-effect hardening is mirrored in the analytics plan: metadata-only
   refreshes now fail closed if the operator wrapper sees unexpected `dex_orderbook_fill.jsonl(.tmp)`
   artifacts, preserving the recurring DEX/order-book evidence gates.

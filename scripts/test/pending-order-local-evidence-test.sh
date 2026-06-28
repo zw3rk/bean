@@ -145,6 +145,22 @@ case "${FAKE_GRADLE_MODE:-good}" in
       '{"intent":{"minimum_receive":{"amount":"1234","asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e"},"offer":{"amount":"5000000","asset":"lovelace"},"kind":"swap_exact_in"},"coin":"9000000","output_index":0,"tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dex":"MINSWAP_V1","status":"filled","network":"mainnet"}'
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
+  frame_pending_payload_drift)
+    printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
+      '{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000001,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
+      "$filled_post" \
+      >"$out/stream-frames.txt"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  frame_filled_intent_drift)
+    printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
+    printf 'event: pending_order\ndata: %s\n\nevent: pending_order\ndata: %s\n\n' \
+      "$pending_post" \
+      '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1235"}}}' \
+      >"$out/stream-frames.txt"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
   missing_filled_frame)
     printf '%s\n%s\n' "$pending_post" "$filled_post" >"$out/pending-order-posts.jsonl"
     printf 'event: pending_order\ndata: %s\n\n' "$pending_post" \
@@ -340,6 +356,26 @@ if FAKE_GRADLE_MODE=bad_intent_shape GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'pending-order-posts.jsonl row 2 has invalid intent kind' \
   "$TMP/bad-intent-shape.err" >/dev/null
+
+if FAKE_GRADLE_MODE=frame_pending_payload_drift GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=frame_pending_payload_drift \
+  --out-dir="$TMP/frame-pending-payload-drift" >/dev/null 2>"$TMP/frame-pending-payload-drift.err"; then
+  echo "expected pending stream-frame payload drift to fail" >&2
+  exit 1
+fi
+grep -F 'stream-frames.txt pending payload does not match pending-order-posts.jsonl' \
+  "$TMP/frame-pending-payload-drift.err" >/dev/null
+
+if FAKE_GRADLE_MODE=frame_filled_intent_drift GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=frame_filled_intent_drift \
+  --out-dir="$TMP/frame-filled-intent-drift" >/dev/null 2>"$TMP/frame-filled-intent-drift.err"; then
+  echo "expected filled stream-frame intent drift to fail" >&2
+  exit 1
+fi
+grep -F 'stream-frames.txt filled payload does not match pending-order-posts.jsonl' \
+  "$TMP/frame-filled-intent-drift.err" >/dev/null
 
 if FAKE_GRADLE_MODE=missing_filled_frame GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
