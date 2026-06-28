@@ -409,10 +409,11 @@ applicable.
 - [x] Latest "track all of these missing items" follow-up was rechecked after the status-route deploy
   evidence: the unchecked items in this open-only section remain the active todo list, and closed
   public facts are separated from recurring evidence gates.
-- [ ] Public status metadata enrichment is in progress: wire deploy-time `WORKER_VERSION`,
-  `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and `WORKER_BUILD_ID` into the Worker deploy command, make
-  recurring evidence fail closed on default/null status metadata, update the runbook, run tests, then
-  deploy and archive public `/v1/status` evidence before closing.
+- [x] Public status metadata enrichment is complete for the current deploy: `make sentry-api-cf-deploy`
+  now injects deploy-time `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and
+  `WORKER_BUILD_ID`; recurring evidence fails closed on default/null status metadata; and public
+  `/v1/status` evidence is archived in
+  [2026-06-28-sentry-api-status-metadata-deploy.md](../reports/2026-06-28-sentry-api-status-metadata-deploy.md).
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
@@ -1329,6 +1330,14 @@ applicable.
 
 ## Active verification log
 
+- [x] 2026-06-28 public status metadata deploy:
+  Worker `bean-sentry-api` deployed as Cloudflare version
+  `db29b10a-23c1-46c3-b73f-c2af155faedc` from git
+  `4b07179a0ad26fa983ade6ef2782974b9ef691ae`; public `/v1/status` now reports
+  `version_source=env`, `worker_version=0.1.0+4b07179a0ad2`, `deployed_at=2026-06-28T06:37:44Z`,
+  and `build_id=sentry-api-cf-20260628063744-4b07179a0ad2`. Public DEX/CNT evidence with
+  `--require-dex-order-detail` still passes. Evidence:
+  [2026-06-28-sentry-api-status-metadata-deploy.md](../reports/2026-06-28-sentry-api-status-metadata-deploy.md).
 - [x] 2026-06-28 status deploy metadata wiring:
   `scripts/sentry-api-cf-deploy.sh` now deploys `bean-sentry-api` with `WORKER_VERSION`,
   `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and `WORKER_BUILD_ID` Wrangler vars; `make
