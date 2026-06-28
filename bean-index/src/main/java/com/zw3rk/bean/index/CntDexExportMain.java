@@ -274,12 +274,29 @@ public final class CntDexExportMain {
       List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
       JsonEachRowSinks.RowSink sink,
       Optional<Dex> dexFilter) {
+    return exportDexRows(
+        network,
+        blocks,
+        contextIndex,
+        DexRegistry.forNetwork(network),
+        contextTradeDecoders,
+        contextOrderBookFillDecoders,
+        sink,
+        dexFilter);
+  }
+
+  static long exportDexRows(
+      String network,
+      Iterable<IngestBlock> blocks,
+      QueryIndex contextIndex,
+      DexRegistry registry,
+      List<DexTransactionContextTradeDecoder> contextTradeDecoders,
+      List<DexTransactionContextOrderBookFillDecoder> contextOrderBookFillDecoders,
+      JsonEachRowSinks.RowSink sink,
+      Optional<Dex> dexFilter) {
     DexCntEnricher dex =
         new DexCntEnricher(
-            DexRegistry.forNetwork(network),
-            contextIndex,
-            contextTradeDecoders,
-            contextOrderBookFillDecoders);
+            registry, contextIndex, contextTradeDecoders, contextOrderBookFillDecoders);
     long applied = 0;
     for (IngestBlock block : blocks) {
       writeDexRows(network, dex, block, sink, dexFilter);

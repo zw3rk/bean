@@ -20,9 +20,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
+import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.dex.MuesliSwapAmm;
+import com.zw3rk.bean.index.dex.MuesliSwapAmmFixtureSupport;
 import com.zw3rk.bean.index.dex.WingRidersV2;
 import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -171,5 +175,58 @@ final class DexApiTest {
     assertTrue(trades.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveB()), trades);
     assertTrue(trades.contains("\"amount_out\":" + expectedAdaVolume), trades);
     assertTrue(trades.contains("\"ada_volume\":" + expectedAdaVolume), trades);
+  }
+
+  @Test
+  void muesliAmmFixturesReachLocalPoolsPairsVolumesAndTradesWithoutMainnetRegistration() {
+    MuesliSwapAmmFixtureSupport.Case c = MuesliSwapAmmFixtureSupport.testPoolSwap();
+    DexRegistry localRegistry = new DexRegistry(List.of(new MuesliSwapAmm()));
+    DexPoolTracker poolTracker =
+        new DexPoolTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    DexTradeTracker tradeTracker =
+        new DexTradeTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    for (IngestBlock b : List.of(c.beforeBlock(), c.afterBlock())) {
+      poolTracker.apply(b);
+      tradeTracker.apply(b);
+    }
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+
+    String pools = api.pools();
+    assertTrue(pools.contains("\"dex\":\"MUESLISWAP_AMM\""), pools);
+    assertTrue(pools.contains("\"pool_id\":\"" + c.after().poolId() + "\""), pools);
+    assertTrue(pools.contains("\"reserve_a\":" + c.after().coin()), pools);
+    assertTrue(pools.contains("\"reserve_b\":" + c.after().poolTokenQuantity()), pools);
+    assertTrue(pools.contains("\"fee_numerator\":30"), pools);
+
+    String one = api.pool(c.after().poolId()).orElseThrow();
+    assertTrue(one.contains("\"dex\":\"MUESLISWAP_AMM\""), one);
+    assertTrue(one.contains("\"bid_fee_numerator\":30"), one);
+    assertTrue(one.contains("\"ask_fee_numerator\":30"), one);
+
+    String pairs = api.pairs();
+    assertTrue(pairs.contains("\"pool_count\":1"), pairs);
+    assertTrue(pairs.contains("\"reserve_a\":" + c.after().coin()), pairs);
+    assertTrue(pairs.contains("\"reserve_b\":" + c.after().poolTokenQuantity()), pairs);
+
+    String volumes = api.volumes();
+    assertTrue(volumes.contains("\"trade_count\":1"), volumes);
+    assertTrue(volumes.contains("\"ada_volume\":" + c.swap().expectedAmountIn()), volumes);
+
+    String pairKey = tradeTracker.pairs().iterator().next();
+    String trades = api.pairTrades(pairKey);
+    assertTrue(trades.contains("\"dex\":\"MUESLISWAP_AMM\""), trades);
+    assertTrue(trades.contains("\"amount_in\":" + c.swap().expectedAmountIn()), trades);
+    assertTrue(trades.contains("\"amount_out\":" + c.swap().expectedAmountOut()), trades);
+    assertTrue(trades.contains("\"tx_id\":\"" + c.swap().txId() + "\""), trades);
+
+    DexPoolTracker defaultPools = new DexPoolTracker();
+    DexTradeTracker defaultTrades = new DexTradeTracker();
+    for (IngestBlock b : List.of(c.beforeBlock(), c.afterBlock())) {
+      defaultPools.apply(b);
+      defaultTrades.apply(b);
+    }
+    DexApi defaultApi = new DexApi(defaultPools, defaultTrades);
+    assertTrue(defaultApi.pools().equals("[]"), "default mainnet registry does not expose Muesli");
+    assertTrue(defaultApi.volumes().equals("[]"), "default mainnet registry emits no Muesli volume");
   }
 }

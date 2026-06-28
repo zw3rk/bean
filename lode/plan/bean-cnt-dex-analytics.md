@@ -322,6 +322,11 @@ applicable.
   hardening: the report now keeps public registration blocked on the real `OneSideDeposit` vector,
   oracle/app comparison, production backfill/load, and public evidence, without stale
   malformed/wrong-address negative-fixture wording.
+- [x] Prove MuesliSwap AMM local export/API readiness without public registration:
+  `MuesliSwapAmmFixtureSupport`, `CntDexExportMainTest`, and `DexApiTest` now show
+  `MUESLISWAP_AMM` pool and reserve-delta swap rows can be emitted from an explicit local registry,
+  non-swap liquidity movements stay silent, and the default mainnet registry still emits no
+  MuesliSwap AMM rows.
 - [x] Capture and prove the next real MuesliSwap AMM non-swap batch-order variant after `Withdraw`:
   the SUNDAE `Deposit` vector is tied to both the compact missing-item ledger and the detailed
   MuesliSwap golden-vector todo, and focused fixture/pool-decoder tests prove it is a positive
@@ -2054,6 +2059,16 @@ applicable.
   quantities, non-one factory token quantities, pool-looking values spoofed at the batch-order script,
   and real batch-order datums placed at the pool script. Verification: `nix develop
   --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest`.
+- [x] 2026-06-28 MuesliSwap AMM local export/API readiness:
+  `MuesliSwapAmmFixtureSupport` exposes the existing AMM swap, withdraw, and deposit pool fixtures to
+  exporter/API tests. `CntDexExportMainTest` proves an explicit local registry can export
+  `MUESLISWAP_AMM` pool and swap rows, excludes non-swap liquidity movements from `dex_swap`, and
+  keeps the default mainnet registry silent. `DexApiTest` proves local pools, single-pool lookup,
+  pairs, volume, and recent trades render Muesli rows while the default mainnet registry returns no
+  Muesli pool/volume rows. Verification: `nix develop --accept-flake-config -c gradle
+  :bean-index:test --tests com.zw3rk.bean.index.CntDexExportMainTest --tests
+  com.zw3rk.bean.index.http.DexApiTest --tests
   com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest`.
 
 ## Public Sentry API routes

@@ -27,8 +27,11 @@ import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexOrderBookFill;
+import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTransactionContextOrderBookFillDecoder;
 import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
+import com.zw3rk.bean.index.dex.MuesliSwapAmm;
+import com.zw3rk.bean.index.dex.MuesliSwapAmmFixtureSupport;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3FixtureSupport;
 import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
@@ -390,6 +393,97 @@ final class CntDexExportMainTest {
     assertFalse(
         Files.exists(filteredOut.resolve("dex_swap.jsonl")),
         "Minswap-only export filter must exclude WingRiders swap rows");
+  }
+
+  @Test
+  void dexExportHelperWritesMuesliAmmRowsWithExplicitLocalRegistry(@TempDir Path dir)
+      throws Exception {
+    MuesliSwapAmmFixtureSupport.Case c = MuesliSwapAmmFixtureSupport.testPoolSwap();
+    DexRegistry localRegistry = new DexRegistry(List.of(new MuesliSwapAmm()));
+    Path outDir = dir.resolve("muesli-out");
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(c.beforeBlock(), c.afterBlock()),
+              new InMemoryIndex(),
+              localRegistry,
+              DexTransactionContextTradeDecoders.none(),
+              List.of(),
+              sink,
+              Optional.of(Dex.MUESLISWAP_AMM));
+    }
+
+    assertEquals(2, applied);
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"MUESLISWAP_AMM\""), pool);
+    assertTrue(pool.contains("\"pool_id\":\"" + c.after().poolId() + "\""), pool);
+    assertTrue(pool.contains("\"reserve_a\":" + c.after().coin()), pool);
+    assertTrue(pool.contains("\"reserve_b\":" + c.after().poolTokenQuantity()), pool);
+    assertTrue(pool.contains("\"fee_numerator\":30"), pool);
+
+    String swap = Files.readString(outDir.resolve("dex_swap.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(swap.contains("\"dex\":\"MUESLISWAP_AMM\""), swap);
+    assertTrue(swap.contains("\"pool_id\":\"" + c.swap().poolId() + "\""), swap);
+    assertTrue(swap.contains("\"amount_in\":" + c.swap().expectedAmountIn()), swap);
+    assertTrue(swap.contains("\"amount_out\":" + c.swap().expectedAmountOut()), swap);
+    assertTrue(swap.contains("\"tx_id\":\"" + c.swap().txId() + "\""), swap);
+    assertTrue(swap.contains("\"order_ref\":\"\""), swap);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "AMM reserve-delta export must not write order-book fills");
+
+    Path defaultRegistryOut = dir.resolve("muesli-default-registry-out");
+    try (JsonEachRowSinks.DirectorySink sink =
+        new JsonEachRowSinks.DirectorySink(defaultRegistryOut)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          List.of(c.beforeBlock(), c.afterBlock()),
+          new InMemoryIndex(),
+          DexTransactionContextTradeDecoders.none(),
+          sink,
+          Optional.of(Dex.MUESLISWAP_AMM));
+    }
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_pool_state.jsonl")),
+        "default mainnet registry must not export Muesli AMM pools");
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_swap.jsonl")),
+        "default mainnet registry must not export Muesli AMM swaps");
+  }
+
+  @Test
+  void dexExportHelperKeepsMuesliAmmLiquidityMovementsOutOfSwapRows(@TempDir Path dir)
+      throws Exception {
+    MuesliSwapAmmFixtureSupport.NonSwapCase withdraw =
+        MuesliSwapAmmFixtureSupport.worldMobileWithdraw();
+    MuesliSwapAmmFixtureSupport.NonSwapCase deposit = MuesliSwapAmmFixtureSupport.sundaeDeposit();
+    DexRegistry localRegistry = new DexRegistry(List.of(new MuesliSwapAmm()));
+    Path outDir = dir.resolve("muesli-non-swap-out");
+
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          List.of(
+              withdraw.beforeBlock(),
+              withdraw.afterBlock(),
+              deposit.beforeBlock(),
+              deposit.afterBlock()),
+          new InMemoryIndex(),
+          localRegistry,
+          DexTransactionContextTradeDecoders.none(),
+          List.of(),
+          sink,
+          Optional.of(Dex.MUESLISWAP_AMM));
+    }
+
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertTrue(pool.contains("\"dex\":\"MUESLISWAP_AMM\""), pool);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_swap.jsonl")),
+        "same-sign Muesli liquidity movements must not export swap rows");
   }
 
   @Test
