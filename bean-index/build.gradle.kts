@@ -93,6 +93,17 @@ tasks.register<JavaExec>("sundaeV3PoolAudit") {
     }
 }
 
+tasks.register<JavaExec>("muesliAmmOneSideDepositAudit") {
+    group = "application"
+    description = "Audit MuesliSwap AMM batch orders for OneSideDeposit candidates in an off-heap index."
+    mainClass.set("com.zw3rk.bean.index.dex.MuesliSwapAmmOneSideDepositAuditMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("muesliAmmOneSideDepositAuditArgs")) {
+        args((project.property("muesliAmmOneSideDepositAuditArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("indexSoak") {
     group = "verification"
     description = "Oracle cross-check: backfill --immutabledb + diff vs a node's --oracle-utxo dump."

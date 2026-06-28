@@ -1185,6 +1185,10 @@ applicable.
   newest 1000 Koios address transactions and found only `Deposit`/`Withdraw` constructors. This does
   not close the real `OneSideDeposit` vector todo; it records that the next search needs local
   mainnet chain/index data, a paginated dbsync/Koios mirror, or a future live candidate.
+- [x] Add a repeatable local MuesliSwap AMM `OneSideDeposit` audit command over an existing index:
+  scan source-pinned batch-order credential matches, count unspent/spent batch orders by parsed step,
+  surface malformed/wrong-address rows separately, write JSON evidence, and keep public MuesliSwap
+  AMM coverage gated until a real `OneSideDeposit` fixture is captured and tested.
 - [x] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,
@@ -1301,6 +1305,13 @@ applicable.
   `GENIUSYIELD` absent from `DexRegistry.mainnet()` and order-book decoder defaults. Verification:
   focused `GeniusYieldConfigDecoderTest`, `make docs-check`, `make verify-rules`, and full
   `:bean-index:test`.
+- [x] 2026-06-28 MuesliSwap AMM OneSideDeposit audit slice:
+  `MuesliSwapAmmOneSideDepositAudit` scans the source-pinned batch-order credential in existing
+  indexes, counts parsed `Deposit`/`Withdraw`/`OneSideDeposit` steps by spend status, records
+  malformed and wrong-address rows, writes JSON evidence through
+  `muesliAmmOneSideDepositAudit`, and keeps public coverage gated until a real fixture is found.
+  Verification: focused `MuesliSwapAmmOneSideDepositAuditTest`, `make docs-check`,
+  `make verify-rules`, and full `:bean-index:test`.
 - [x] 2026-06-28 GeniusYield V1/V1.1 config datum seeds:
   `bean-index/src/test/resources/dex/geniusyield/config/` now contains live mainnet V1 and V1.1
   config datum resources with source revision, block metadata, full inline datum bytes, ref NFT
