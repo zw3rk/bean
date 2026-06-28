@@ -76,7 +76,9 @@ Pinned AMM source blobs:
 - AMM LP/liquidity policy: `af3d70acf4bd5b3abb319a7d75c89fb3e56eafcdd46b2e9b57a2557f`.
 - AMM factory policy: `de9b756719341e79785aa13c164e7fe68c189ed04d61c9876b2fe53f`.
 - Any V2/audited order validator addresses not covered by the older repo remain future discovery.
-- Datum-hash versus inline-datum behavior for both order and pool outputs still needs fixture capture.
+- Datum-hash versus inline-datum behavior is now partially captured: V1/V1.1 open order seed outputs
+  show hashless/hash-only behavior, and AMM pool/batch-order datum bytes are pinned. Matched
+  order-book transactions, old/new AMM pool pairs, redeemers, and non-swap AMM spends remain open.
 
 Live identifier audit (2026-06-28, Koios mainnet `address_info`; details in
 [MuesliSwap live identifier audit](../../reports/2026-06-28-muesliswap-live-identifier-audit.md)):
@@ -90,8 +92,33 @@ Live identifier audit (2026-06-28, Koios mainnet `address_info`; details in
 | AMM pool without stake key | `muesliswap-cardano-pool-contracts` `dex/plutus/pool_without_stake_key.addr` | no row returned by the same Koios `address_info` batch, so no current live UTxO was confirmed in this pass |
 
 This proves that the official order-book V1/V1.1 addresses and the official AMM pool/batch-order
-addresses are deployed on mainnet and currently hold UTxOs. It does not yet provide datum bytes,
-redeemers, old/new pool pairs, matched-order transactions, or an external oracle comparison row.
+addresses are deployed on mainnet and currently hold UTxOs. The follow-up fixture seed increment below
+adds datum bytes for the AMM pool and batch-order samples. It does not yet provide order-book datum
+bytes, redeemers, old/new pool pairs, matched-order transactions, or an external oracle comparison row.
+
+Fixture seed increment (2026-06-28, Koios mainnet `utxo_info`, `address_info`, and `datum_info`):
+
+- `bean-index/src/test/resources/dex/muesliswap/orderbook/order-v1-lovelace-76f3.properties` records
+  the V1 open order sample `76f3f1e5cd09910afe9135b08c2e94986c96e242ae505b836fbc9e410234dc03#0`.
+  It has `5_000_000` lovelace, no datum hash, no inline datum, and no native assets.
+- `bean-index/src/test/resources/dex/muesliswap/orderbook/order-v1_1-xray-aa39.properties` records
+  the V1.1 open order sample `aa396017694d321766bb9d0e9015d641b198bcb80a3c8e77ea15cf5845467a9f#0`.
+  It has `1_900_000` lovelace, `100` XRAY, and datum hash
+  `b82abf8810614349470af5f822217644f8e4ff7c6494b4bcbe3069331e301ed0`; Koios `datum_info` did not
+  return datum bytes for that hash in this pass.
+- `bean-index/src/test/resources/dex/muesliswap/amm/pool-muesliswaptestpool-6cba.properties` records
+  the AMM pool sample `6cba5eb7f7c9e31345b613d7175a8e621bb24465e027c1813d9a8dbe39cedaa2#2`, datum
+  hash `0963890ce6dbfe95ce46bfff69040806fc2ac61dda65b8d4ee5ee09d2b498b65`, top constructor `0`
+  with 4 fields, total liquidity `1_563_005`, swap fee `30`, NFT quantity `1`, pool token quantity
+  `684_954`, and factory token quantity `1`.
+- `bean-index/src/test/resources/dex/muesliswap/amm/batch-order-a6cf.properties` records the AMM
+  batch-order sample `a6cfaa54d3dbe9b219ddf874f30fd48278e6c4009bdc30306dcf908576c07921#0`, datum
+  hash `9584aacceeb2af339830dc5ae7037a44e399b57183e606a509043d6166c394b1`, top constructor `0`
+  with 8 fields, and LP-policy asset quantity `242`.
+
+`MuesliSwapFixtureSeedTest` verifies the AMM datum hashes against `Blake2b.hash256`, decodes the
+Plutus constructor shape, checks the AMM pool liquidity/fee fields, and preserves the order-book
+datum-availability distinction before decoder work starts.
 
 ## Datum and model notes
 
@@ -202,13 +229,14 @@ transaction, not blindly sum row-level ADA volume.
 
 ## Golden vectors needed
 
-- Open order UTxOs at V1 and V1.1 validators.
+- Open order UTxOs at V1 and V1.1 validators. Seed samples are pinned; matched/cancel spends and
+  datum bytes for the V1.1 hash-only order remain open.
 - Matched two-order transaction.
 - Cancel transaction.
 - Malformed datum and wrong-address negative fixtures.
 - Mixed V1/V1.1, more/fewer-than-two order inputs, underpaid creator payout, and ambiguous extra-value
   negative fixtures.
-- AMM pool-state UTxO.
+- AMM pool-state UTxO. One pool datum seed is pinned; old/new swap-pair coverage remains open.
 - Old/new AMM swap or direct-swap transaction.
 - Deposit, withdraw, and one-side-deposit non-swap transactions.
 - External oracle row from Muesli docs/app/API or a reproducible on-chain capture.

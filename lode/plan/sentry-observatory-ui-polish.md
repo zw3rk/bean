@@ -367,6 +367,11 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-missing-item-todo-refresh-2026-06-28-follow-up):
   the legacy V1/V1.1 order-book row mapping is documented for future `dex_orderbook_fill` decoder work,
   while golden vectors, decoder implementation, and public coverage remain open.
+- [x] MuesliSwap live fixture seed progress is mirrored in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
+  V1/V1.1 open order seeds and AMM pool/batch-order datum seeds are now pinned and tested, while
+  matched/cancel order-book transactions, old/new AMM swaps, redeemers, negative fixtures, decoder
+  implementation, and public coverage remain open.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,

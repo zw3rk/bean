@@ -78,8 +78,10 @@ constant-product pools only; legacy order-book support needs a separate tx-conte
 
 Remaining work:
 
-- fetch datum bytes for the sample datum hashes;
-- capture old/new AMM swap pool pairs and batch-order datum fixtures;
+- fetch datum bytes for hash-only order-book samples; AMM pool and batch-order datum bytes are now
+  pinned under `bean-index/src/test/resources/dex/muesliswap/` and verified by
+  `MuesliSwapFixtureSeedTest`;
+- capture old/new AMM swap pool pairs and batch-order spend fixtures;
 - capture matched and canceled order-book transactions;
 - add malformed/wrong-address negatives;
 - obtain an external app/API/oracle comparison row before public registration.

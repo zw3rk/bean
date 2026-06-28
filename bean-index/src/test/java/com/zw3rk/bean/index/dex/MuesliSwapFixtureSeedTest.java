@@ -1,0 +1,207 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.cnt.PlutusData;
+import java.io.IOException;
+import java.io.InputStream;
+import java.math.BigInteger;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import java.util.Properties;
+import org.junit.jupiter.api.Test;
+
+/** Durable MuesliSwap live datum seeds for the future decoder cycle. */
+final class MuesliSwapFixtureSeedTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  @Test
+  void ammPoolAndBatchOrderDatumSeedsDecodeAndHashToRecordedDatumHash() {
+    for (String resource :
+        List.of(
+            "/dex/muesliswap/amm/pool-muesliswaptestpool-6cba.properties",
+            "/dex/muesliswap/amm/batch-order-a6cf.properties")) {
+      DatumFixture fixture = loadDatumFixture(resource);
+
+      assertTrue(fixture.ref().contains("#"), resource);
+      assertTrue(fixture.address().startsWith("addr1"), resource);
+      assertEquals(28, fixture.paymentCredential().length, resource);
+      assertTrue(fixture.coin() > 0, resource);
+      assertTrue(fixture.datumInfoAvailable(), resource);
+      assertArrayEquals(fixture.datumHash(), Blake2b.hash256(fixture.inlineDatum()), resource);
+
+      PlutusData.Constr top =
+          assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(fixture.inlineDatum()));
+      assertEquals(fixture.expectedTopConstructor(), top.alternative(), resource);
+      assertEquals(fixture.expectedTopFields(), top.fields().size(), resource);
+    }
+  }
+
+  @Test
+  void ammPoolSeedPinsExpectedLiquidityFeeAndAssets() {
+    DatumFixture pool =
+        loadDatumFixture("/dex/muesliswap/amm/pool-muesliswaptestpool-6cba.properties");
+    PlutusData.Constr top =
+        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(pool.inlineDatum()));
+
+    assertEquals(
+        new BigInteger(required(pool.properties(), "expected_total_liquidity")),
+        assertInstanceOf(PlutusData.DataInt.class, top.fields().get(2)).value());
+    assertEquals(
+        new BigInteger(required(pool.properties(), "expected_swap_fee")),
+        assertInstanceOf(PlutusData.DataInt.class, top.fields().get(3)).value());
+    assertEquals("1", required(pool.properties(), "pool_nft_quantity"));
+    assertEquals("684954", required(pool.properties(), "pool_token_quantity"));
+    assertEquals("1", required(pool.properties(), "factory_quantity"));
+    assertEquals("MuesliSwapTestPool", required(pool.properties(), "pool_token_label"));
+    assertEquals("MuesliSwap_AMM", required(pool.properties(), "factory_label"));
+  }
+
+  @Test
+  void ammBatchOrderSeedPinsExpectedLpAsset() {
+    DatumFixture batch = loadDatumFixture("/dex/muesliswap/amm/batch-order-a6cf.properties");
+
+    assertEquals("242", required(batch.properties(), "lp_token_quantity"));
+    assertEquals(
+        "af3d70acf4bd5b3abb319a7d75c89fb3e56eafcdd46b2e9b57a2557f",
+        required(batch.properties(), "lp_token_policy"));
+    assertEquals(
+        "a3807a0f4854f0eaa265682435d43fc755dac4c8835335f108dfb742e0a72a15",
+        required(batch.properties(), "lp_token_name"));
+  }
+
+  @Test
+  void orderBookOpenOrderSeedsRecordDatumAvailabilityBeforeDecoderWork() {
+    OrderFixture v1 =
+        loadOrderFixture("/dex/muesliswap/orderbook/order-v1-lovelace-76f3.properties");
+    OrderFixture v11 =
+        loadOrderFixture("/dex/muesliswap/orderbook/order-v1_1-xray-aa39.properties");
+
+    assertEquals("orderbook_v1_open_order", v1.surface());
+    assertEquals(5_000_000L, v1.coin());
+    assertEquals(28, v1.paymentCredential().length);
+    assertTrue(v1.datumHash().isEmpty());
+    assertTrue(v1.inlineDatum().isEmpty());
+    assertFalse(v1.datumInfoAvailable());
+    assertEquals(0, v1.assetCount());
+    assertFalse(Boolean.parseBoolean(required(v1.properties(), "is_spent")));
+
+    assertEquals("orderbook_v1_1_open_order", v11.surface());
+    assertEquals(1_900_000L, v11.coin());
+    assertEquals(28, v11.paymentCredential().length);
+    assertEquals(32, v11.datumHash().orElseThrow().length);
+    assertTrue(v11.inlineDatum().isEmpty());
+    assertFalse(v11.datumInfoAvailable());
+    assertEquals(1, v11.assetCount());
+    assertEquals("XRAY", required(v11.properties(), "xray_label"));
+    assertEquals("100", required(v11.properties(), "xray_quantity"));
+    assertEquals("58524159", required(v11.properties(), "xray_name"));
+  }
+
+  private static DatumFixture loadDatumFixture(String resource) {
+    Properties p = loadProperties(resource);
+    String txId = required(p, "tx_id");
+    long outputIndex = Long.parseLong(required(p, "output_index"));
+    return new DatumFixture(
+        txId + "#" + outputIndex,
+        required(p, "address"),
+        hex(p, "payment_credential"),
+        Long.parseLong(required(p, "coin")),
+        hex(p, "datum_hash"),
+        Boolean.parseBoolean(required(p, "datum_info_available")),
+        Integer.parseInt(required(p, "expected_top_constructor")),
+        Integer.parseInt(required(p, "expected_top_fields")),
+        hex(p, "inline_datum"),
+        p);
+  }
+
+  private static OrderFixture loadOrderFixture(String resource) {
+    Properties p = loadProperties(resource);
+    return new OrderFixture(
+        required(p, "surface"),
+        required(p, "address"),
+        hex(p, "payment_credential"),
+        Long.parseLong(required(p, "coin")),
+        optionalHex(p, "datum_hash"),
+        optionalHex(p, "inline_datum"),
+        Boolean.parseBoolean(required(p, "datum_info_available")),
+        Integer.parseInt(required(p, "asset_count")),
+        p);
+  }
+
+  private static Properties loadProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = MuesliSwapFixtureSeedTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
+  }
+
+  private static byte[] hex(Properties p, String key) {
+    return HEX.parseHex(required(p, key));
+  }
+
+  private static Optional<byte[]> optionalHex(Properties p, String key) {
+    String value = p.getProperty(key, "").trim();
+    return value.isEmpty() ? Optional.empty() : Optional.of(HEX.parseHex(value));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
+  private record DatumFixture(
+      String ref,
+      String address,
+      byte[] paymentCredential,
+      long coin,
+      byte[] datumHash,
+      boolean datumInfoAvailable,
+      int expectedTopConstructor,
+      int expectedTopFields,
+      byte[] inlineDatum,
+      Properties properties) {}
+
+  private record OrderFixture(
+      String surface,
+      String address,
+      byte[] paymentCredential,
+      long coin,
+      Optional<byte[]> datumHash,
+      Optional<byte[]> inlineDatum,
+      boolean datumInfoAvailable,
+      int assetCount,
+      Properties properties) {}
+}

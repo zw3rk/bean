@@ -291,6 +291,9 @@ applicable.
 - [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds are not enough by
   themselves; direct-swap old/new pool vectors, decoder/schema decisions, backfill/load, coverage-route
   evidence, and dashboard evidence are still required.
+- [x] Pin and test the first MuesliSwap live fixture seeds from Koios evidence: V1
+  hashless open order, V1.1 datum-hash-only open order, AMM pool datum bytes, and AMM batch-order
+  datum bytes. This narrows the golden-vector gap but does not close AMM or order-book coverage.
 - [ ] Splash/Spectrum and VyFinance are still missing from public coverage. Keep them open until each
   has source-to-deployed-script evidence, golden vectors, a registered decoder, export/backfill,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, and dashboard evidence.
@@ -972,9 +975,10 @@ applicable.
   order validator addresses/plutus/source, AMM pool/batch-order types, on-chain modules, and script
   generator. This does not close the deployed mainnet identifier and live-fixture blocker above.
 - [ ] Capture MuesliSwap AMM golden vectors before any public registration: deployed pool address,
-  pool NFT/LP/factory identifiers, full pool inline datum bytes, pool UTxO value, a direct-swap or
-  old/new pool-state transaction, non-swap AMM batch-order spends (`Deposit`, `Withdraw`,
-  `OneSideDeposit`), and an external oracle/app/API comparison row.
+  pool NFT/LP/factory identifiers, full pool inline datum bytes, pool UTxO value, and AMM batch-order
+  datum bytes now have durable seed coverage; a direct-swap or old/new pool-state transaction,
+  non-swap AMM batch-order spends (`Deposit`, `Withdraw`, `OneSideDeposit`), malformed/wrong-address
+  negatives, and an external oracle/app/API comparison row remain missing.
 - [ ] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,
@@ -995,9 +999,10 @@ applicable.
 - [x] Model MuesliSwap order-book analytics against the new order-book fill contract before decoder
   code: map consumed order datums, redeemers, payout outputs, maker/taker/creator semantics, fills,
   cancels, and partial matches explicitly instead of forcing rows through reserve-delta `dex_swap`.
-- [ ] Capture MuesliSwap order-book golden vectors after the schema decision: open order UTxOs, matched
-  two-order transactions, cancellations, pending-order candidates, redeemers, payouts, and an external
-  oracle/app/API comparison row.
+- [ ] Capture MuesliSwap order-book golden vectors after the schema decision: V1 and V1.1 open order
+  UTxO seeds now have durable coverage; matched two-order transactions, cancellations, pending-order
+  candidates, datum bytes for hash-only orders, redeemers, payouts, malformed/wrong-address negatives,
+  and an external oracle/app/API comparison row remain missing.
 - [ ] Register/backfill MuesliSwap public coverage only after the AMM and/or order-book path has real
   golden vectors, implementation tests, export/backfill artifacts, staged ClickHouse load, updated
   Worker/static coverage copy, `/v1/dex/coverage`, and public route/UI evidence.
@@ -1916,6 +1921,13 @@ applicable.
   per-field mapping to `DexOrderBookFill`, cancel/no-row behavior, fail-closed negatives, and the rule
   that raw fill rows are not DEX volume/OHLC until matched-pair de-duplication exists. Verification:
   `nix develop --accept-flake-config -c make docs-check`.
+- [x] 2026-06-28 MuesliSwap live fixture seed increment:
+  `MuesliSwapFixtureSeedTest` pins durable resources for the V1 hashless open order, V1.1 hash-only
+  XRAY open order, AMM pool datum bytes, and AMM batch-order datum bytes. The test verifies recorded
+  datum hashes against `Blake2b.hash256`, Plutus constructor shape, pool liquidity/fee fields, key
+  asset quantities, and the datum-availability distinction for open order outputs. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --rerun-tasks`.
 
 ## Public Sentry API routes
 
