@@ -200,11 +200,36 @@ fi
 grep -F 'missing CIP-26 registry source metadata' "$TMP/stale-mirror.err" >/dev/null
 test ! -e "$TMP/out-stale-mirror/cnt_asset.jsonl"
 
+valid_commit=0123456789abcdef0123456789abcdef01234567
+
+invalid_commit_mirror="$TMP/invalid-commit-mirror"
+mkdir -p "$invalid_commit_mirror/mappings"
+cp "$repo/mappings/abcd.json" "$invalid_commit_mirror/mappings/abcd.json"
+cat >"$invalid_commit_mirror/source.properties" <<EOF
+commit=abc123
+mapping_count=1
+cip26_dir=$invalid_commit_mirror/mappings
+EOF
+if BEAN_INDEX_BIN="$fake_bin" \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$invalid_commit_mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-invalid-commit-mirror" \
+    --run-id=test_invalid_commit_mirror \
+    --export-only >"$TMP/invalid-commit-mirror.out" 2>"$TMP/invalid-commit-mirror.err"; then
+  echo "expected reused CIP-26 mirror with invalid source commit to fail" >&2
+  exit 1
+fi
+grep -F 'invalid commit: abc123' "$TMP/invalid-commit-mirror.err" >/dev/null
+test ! -e "$TMP/out-invalid-commit-mirror/cnt_asset.jsonl"
+
 bad_source_mirror="$TMP/bad-source-mirror"
 mkdir -p "$bad_source_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$bad_source_mirror/mappings/abcd.json"
 cat >"$bad_source_mirror/source.properties" <<EOF
-commit=abc123
+commit=$valid_commit
 mapping_count=2
 cip26_dir=$bad_source_mirror/mappings
 EOF
@@ -227,7 +252,7 @@ wrong_dir_mirror="$TMP/wrong-dir-mirror"
 mkdir -p "$wrong_dir_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$wrong_dir_mirror/mappings/abcd.json"
 cat >"$wrong_dir_mirror/source.properties" <<EOF
-commit=abc123
+commit=$valid_commit
 mapping_count=1
 cip26_dir=$TMP/other-mappings
 EOF

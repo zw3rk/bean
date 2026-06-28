@@ -40,6 +40,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 command -v git >/dev/null 2>&1 || { echo "git is required" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "node is required" >&2; exit 1; }
 
 parent="$(dirname "$ROOT")"
 base="$(basename "$ROOT")"
@@ -66,6 +67,58 @@ if [ "$json_count" = "0" ]; then
   echo "registry mappings directory is empty: $REPO@$REF" >&2
   exit 1
 fi
+
+node - "$clone/mappings" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+
+const root = process.argv[2];
+
+function fail(message) {
+  console.error(message);
+  process.exit(1);
+}
+
+function relativeName(file) {
+  return path.relative(root, file).split(path.sep).join("/");
+}
+
+function mappingFiles(dir) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...mappingFiles(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith(".json")) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+const files = mappingFiles(root);
+if (files.length === 0) {
+  fail(`registry mappings directory is empty: ${root}`);
+}
+
+for (const file of files) {
+  const rel = relativeName(file);
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    fail(`invalid CIP-26 mapping JSON in ${rel}: ${error.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    fail(`CIP-26 mapping is not a JSON object: ${rel}`);
+  }
+  if (typeof parsed.subject !== "string" || parsed.subject.trim() === "") {
+    fail(`CIP-26 mapping lacks non-empty subject: ${rel}`);
+  }
+}
+NODE
 
 mkdir -p "$next"
 cp -R "$clone/mappings" "$next/mappings"

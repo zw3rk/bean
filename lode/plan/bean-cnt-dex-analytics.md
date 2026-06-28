@@ -2299,6 +2299,17 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `nix develop -c bash -c 'shellcheck scripts/cnt-label-audit.sh
   scripts/test/cnt-label-audit-test.sh scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh'`.
+- [x] 2026-06-28 CIP-26 mirror record validation:
+  The recurring registry refresh now validates every mirrored mapping as parseable JSON with a
+  non-empty `subject` before publishing the mirror, and the CNT reload path rejects reused mirrors
+  whose `source.properties` commit is not a 40-character git SHA. Regression coverage proves malformed
+  mapping JSON, missing mapping subjects, missing source metadata, invalid source commits, mismatched
+  `mapping_count`, and mismatched `cip26_dir` fail before an export artifact is written. Verification:
+  `bash scripts/test/cip26-registry-refresh-test.sh`,
+  `bash scripts/test/cip26-cnt-reload-test.sh`, and
+  `nix develop --accept-flake-config -c shellcheck scripts/cip26-registry-refresh.sh
+  scripts/test/cip26-registry-refresh-test.sh scripts/cip26-cnt-reload.sh
+  scripts/test/cip26-cnt-reload-test.sh`.
 - [x] 2026-06-28 CNT-only reload audit archive:
   `scripts/cip26-cnt-reload.sh` now pipes the post-swap public route evidence to
   `public-route-evidence.txt` and runs `scripts/cnt-label-audit.sh`, archiving
@@ -2957,14 +2968,16 @@ scripts/cip26-cnt-reload.sh \
 ```
 
 Run this weekly after the registry mirror refresh, and immediately after any urgent token-registry
-metadata correction that should be reflected publicly. The script refreshes the mirror unless
-`--skip-registry-refresh` is passed, runs a CNT-only export, rejects missing metadata/partial files/DEX
-side effects, loads a staging table, checks row/key counts and core-field equality, atomically swaps
-`sentry.cnt_asset`, invokes `config/sentry-clickhouse/cnt-dex-verify.sh`, and then runs
-`scripts/cip26-public-evidence.sh` plus `scripts/cnt-label-audit.sh` against the public API. The
-reload archives `public-route-evidence.txt`, `cnt-label-audit.txt`, and `cnt-label-audit.json` in the
-export directory. Use `--export-only` to validate the mirror and export artifact without touching
-ClickHouse.
+metadata correction that should be reflected publicly. The registry refresh validates every mirrored
+mapping as JSON with a non-empty `subject`, and the reload rejects reused mirrors whose
+`source.properties` commit, mapping count, or `cip26_dir` do not match the active mirror. The script
+refreshes the mirror unless `--skip-registry-refresh` is passed, runs a CNT-only export, rejects
+missing metadata/partial files/DEX side effects, loads a staging table, checks row/key counts and
+core-field equality, atomically swaps `sentry.cnt_asset`, invokes
+`config/sentry-clickhouse/cnt-dex-verify.sh`, and then runs `scripts/cip26-public-evidence.sh` plus
+`scripts/cnt-label-audit.sh` against the public API. The reload archives `public-route-evidence.txt`,
+`cnt-label-audit.txt`, and `cnt-label-audit.json` in the export directory. Use `--export-only` to
+validate the mirror and export artifact without touching ClickHouse.
 
 Canonical mainnet production export:
 

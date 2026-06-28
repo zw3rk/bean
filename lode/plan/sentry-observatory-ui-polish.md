@@ -528,6 +528,9 @@ schemas.
 - [x] Latest "track all of these missing items in the todo list" follow-up is explicitly mirrored in
   that same analytics sync section; this UI plan points there rather than duplicating the unchecked
   production and evidence gates.
+- [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
+  malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
+  mismatched mirror directories fail before a CNT reload can publish a new export artifact.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence

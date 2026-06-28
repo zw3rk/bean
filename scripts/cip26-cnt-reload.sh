@@ -159,6 +159,10 @@ validate_cip26_mirror_source() {
   recorded_cip26_dir="$(source_property "$source_file" cip26_dir || true)"
 
   [ -n "$commit" ] || fail "CIP-26 registry source metadata has no commit: $source_file"
+  case "$commit" in
+    *[!0-9a-f]*) fail "CIP-26 registry source metadata has invalid commit: $commit" ;;
+  esac
+  [ "${#commit}" -eq 40 ] || fail "CIP-26 registry source metadata has invalid commit: $commit"
   case "$mapping_count" in
     ""|*[!0-9]*) fail "CIP-26 registry source metadata has invalid mapping_count: ${mapping_count:-<empty>}" ;;
     0) fail "CIP-26 registry source metadata has zero mapping_count: $source_file" ;;

@@ -44,5 +44,38 @@ if "$ROOT/scripts/cip26-registry-refresh.sh" "$TMP/bad-mirror" --repo="file://$b
   echo "expected missing mappings directory to fail" >&2
   exit 1
 fi
+test ! -e "$TMP/bad-mirror/source.properties"
+
+bad_json="$TMP/bad-json-registry"
+mkdir -p "$bad_json/mappings"
+git -C "$bad_json" init --quiet
+git -C "$bad_json" config user.email test@example.invalid
+git -C "$bad_json" config user.name test
+printf '{"subject":"abcd"\n' >"$bad_json/mappings/abcd.json"
+git -C "$bad_json" add mappings/abcd.json
+git -C "$bad_json" commit --quiet -m init
+
+if "$ROOT/scripts/cip26-registry-refresh.sh" "$TMP/bad-json-mirror" --repo="file://$bad_json" --ref=HEAD >"$TMP/bad-json.out" 2>"$TMP/bad-json.err"; then
+  echo "expected malformed mapping JSON to fail" >&2
+  exit 1
+fi
+grep -F 'invalid CIP-26 mapping JSON in abcd.json' "$TMP/bad-json.err" >/dev/null
+test ! -e "$TMP/bad-json-mirror/source.properties"
+
+missing_subject="$TMP/missing-subject-registry"
+mkdir -p "$missing_subject/mappings"
+git -C "$missing_subject" init --quiet
+git -C "$missing_subject" config user.email test@example.invalid
+git -C "$missing_subject" config user.name test
+printf '{"ticker":{"value":"ABCD"}}\n' >"$missing_subject/mappings/abcd.json"
+git -C "$missing_subject" add mappings/abcd.json
+git -C "$missing_subject" commit --quiet -m init
+
+if "$ROOT/scripts/cip26-registry-refresh.sh" "$TMP/missing-subject-mirror" --repo="file://$missing_subject" --ref=HEAD >"$TMP/missing-subject.out" 2>"$TMP/missing-subject.err"; then
+  echo "expected missing mapping subject to fail" >&2
+  exit 1
+fi
+grep -F 'CIP-26 mapping lacks non-empty subject: abcd.json' "$TMP/missing-subject.err" >/dev/null
+test ! -e "$TMP/missing-subject-mirror/source.properties"
 
 echo "✓ cip26-registry-refresh smoke"
