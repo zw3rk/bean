@@ -461,6 +461,10 @@ applicable.
   source-mapped fixture: decode the two-reserve ADA/native pool into `PoolState`, add wrong-address,
   malformed-datum, missing-reserve, extra-asset, and registry-silence regressions, and keep it out of
   public `/v1/dex/coverage` until broader Splash/Spectrum boundaries and production evidence are ready.
+- [x] Prove unregistered Spectrum legacy `cfmm:v1` local row/API readiness without public coverage:
+  an explicit local registry should emit the pinned pool through `DexCntEnricher` and `DexApi`, the
+  default mainnet registry should stay silent, and current Splash/Spectrum `cfmm:v5`, `cfmm:v6`, and
+  `weighted:v2` fixture families must not decode through the legacy CFMM decoder.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
@@ -1312,6 +1316,17 @@ applicable.
   --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --tests
   com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
+- [x] 2026-06-28 Spectrum legacy CFMM local row/API readiness:
+  `SpectrumLegacyCfmmFixtureSupport` now builds checked-in Splash/Spectrum pool fixtures into
+  one-output blocks. With an explicit local registry, `DexCntEnricherTest` emits the legacy `cfmm:v1`
+  pool as `SPECTRUM_LEGACY_CFMM` JSONEachRow, `DexApiTest` exposes the same pool through local pools
+  and pairs while leaving volumes empty after one sighting, and the default mainnet registry stays
+  silent. `SpectrumLegacyCfmmPoolDecoderTest` also proves current Splash/Spectrum `cfmm:v5`,
+  `cfmm:v6`, and `weighted:v2` fixtures do not decode through the legacy CFMM decoder. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexCntEnricherTest --tests
+  com.zw3rk.bean.index.http.DexApiTest --rerun-tasks`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
   includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through

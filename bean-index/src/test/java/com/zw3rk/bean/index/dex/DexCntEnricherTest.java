@@ -353,4 +353,39 @@ final class DexCntEnricherTest {
     assertTrue(poolRow.contains("\"reserve_a\":" + c.after().expectedReserveA()), poolRow);
     assertTrue(poolRow.contains("\"reserve_b\":" + c.after().expectedReserveB()), poolRow);
   }
+
+  @Test
+  void localSpectrumLegacyRegistryExportsPoolRowsButMainnetRegistryStaysSilent() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1();
+
+    assertTrue(
+        new DexCntEnricher(DexRegistry.mainnet()).enrich(fixture.block(0x73, 0x73)).pools().isEmpty(),
+        "default mainnet registry does not expose Spectrum legacy coverage");
+
+    DexCntEnricher.BlockDexRows rows =
+        new DexCntEnricher(SpectrumLegacyCfmmFixtureSupport.localRegistry())
+            .enrich(fixture.block(0x74, 0x74));
+
+    assertEquals(1, rows.pools().size());
+    assertTrue(rows.swaps().isEmpty(), "first pool sighting does not produce a swap row");
+    PoolState pool = rows.pools().getFirst();
+    assertEquals(Dex.SPECTRUM_LEGACY_CFMM, pool.dex());
+    assertEquals(fixture.poolId(), pool.poolId());
+    assertTrue(pool.isAdaA());
+    assertEquals(BigInteger.valueOf(fixture.coin()), pool.reserveA());
+    assertEquals(fixture.assetY(), pool.assetB().orElseThrow());
+    assertEquals(fixture.assetYQuantity(), pool.reserveB());
+    assertEquals(3, pool.feeNumerator());
+    assertEquals(1000, pool.feeDenominator());
+
+    String row = DexCntEnricher.poolStateRow("mainnet", pool);
+    assertTrue(row.contains("\"dex\":\"SPECTRUM_LEGACY_CFMM\""), row);
+    assertTrue(row.contains("\"pool_id\":\"" + fixture.poolId() + "\""), row);
+    assertTrue(row.contains("\"asset_a\":\"lovelace\""), row);
+    assertTrue(row.contains("\"reserve_a\":" + fixture.coin()), row);
+    assertTrue(row.contains("\"reserve_b\":" + fixture.assetYQuantity()), row);
+    assertTrue(row.contains("\"fee_numerator\":3"), row);
+    assertTrue(row.contains("\"fee_denominator\":1000"), row);
+  }
 }

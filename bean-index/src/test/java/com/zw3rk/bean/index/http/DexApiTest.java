@@ -27,6 +27,7 @@ import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.dex.MuesliSwapAmm;
 import com.zw3rk.bean.index.dex.MuesliSwapAmmFixtureSupport;
+import com.zw3rk.bean.index.dex.SpectrumLegacyCfmmFixtureSupport;
 import com.zw3rk.bean.index.dex.WingRidersV2;
 import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -228,5 +229,44 @@ final class DexApiTest {
     DexApi defaultApi = new DexApi(defaultPools, defaultTrades);
     assertTrue(defaultApi.pools().equals("[]"), "default mainnet registry does not expose Muesli");
     assertTrue(defaultApi.volumes().equals("[]"), "default mainnet registry emits no Muesli volume");
+  }
+
+  @Test
+  void spectrumLegacyFixtureReachesLocalPoolsAndPairsWithoutPublicRegistration() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture c =
+        SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1();
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.localRegistry();
+    DexPoolTracker poolTracker =
+        new DexPoolTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    DexTradeTracker tradeTracker =
+        new DexTradeTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    IngestBlock block = c.block(0x75, 0x75);
+    poolTracker.apply(block);
+    tradeTracker.apply(block);
+
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+    String pools = api.pools();
+    assertTrue(pools.contains("\"dex\":\"SPECTRUM_LEGACY_CFMM\""), pools);
+    assertTrue(pools.contains("\"pool_id\":\"" + c.poolId() + "\""), pools);
+    assertTrue(pools.contains("\"reserve_a\":" + c.coin()), pools);
+    assertTrue(pools.contains("\"reserve_b\":" + c.assetYQuantity()), pools);
+    assertTrue(pools.contains("\"fee_numerator\":3"), pools);
+    assertTrue(pools.contains("\"fee_denominator\":1000"), pools);
+
+    String one = api.pool(c.poolId()).orElseThrow();
+    assertTrue(one.contains("\"dex\":\"SPECTRUM_LEGACY_CFMM\""), one);
+    assertTrue(one.contains("\"bid_fee_numerator\":3"), one);
+    assertTrue(one.contains("\"ask_fee_numerator\":3"), one);
+
+    String pairs = api.pairs();
+    assertTrue(pairs.contains("\"pool_count\":1"), pairs);
+    assertTrue(pairs.contains("\"reserve_a\":" + c.coin()), pairs);
+    assertTrue(pairs.contains("\"reserve_b\":" + c.assetYQuantity()), pairs);
+    assertTrue(api.volumes().equals("[]"), "one local pool sighting emits no trade volume");
+
+    DexPoolTracker defaultPools = new DexPoolTracker();
+    defaultPools.apply(block);
+    assertTrue(new DexApi(defaultPools).pools().equals("[]"), "mainnet registry stays silent");
   }
 }

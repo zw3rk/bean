@@ -431,6 +431,10 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   native-token pending swap intents now fail closed without the required ADA oil plus batcher fee and
   with extra positive native offer assets, while public WingRiders coverage remains evidence-gated.
+- [x] Spectrum legacy CFMM local row/API readiness is complete in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  an explicit local registry can emit the pinned `cfmm:v1` pool through the row/API read models, while
+  mainnet registry/public coverage stay silent and current Splash v5/v6/weighted families are excluded.
 - [x] MuesliSwap AMM batch-order local step recognizer is complete in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   this is local batch-order classification only and must not be treated as public AMM coverage.

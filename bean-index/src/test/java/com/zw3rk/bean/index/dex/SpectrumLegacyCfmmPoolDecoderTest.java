@@ -28,6 +28,7 @@ import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
@@ -142,6 +143,23 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
                 POOL.blockNo(),
                 POOL.txId())
             .isEmpty());
+  }
+
+  @Test
+  void localRegistryKeepsCurrentSplashPoolFamiliesOutOfLegacyCfmmDecoder() {
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.localRegistry();
+
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
+        List.of(
+            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV6(),
+            SpectrumLegacyCfmmFixtureSupport.weightedV2())) {
+      DexCntEnricher.BlockDexRows rows =
+          new DexCntEnricher(localRegistry).enrich(fixture.block(0x7A, 0x7A));
+
+      assertTrue(rows.pools().isEmpty(), fixture.surface());
+      assertTrue(rows.swaps().isEmpty(), fixture.surface());
+    }
   }
 
   private static PoolState decode(PoolFixture fixture) {
