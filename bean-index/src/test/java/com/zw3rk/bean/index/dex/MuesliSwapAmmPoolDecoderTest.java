@@ -404,6 +404,83 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertBatchOrderDoesNotDecodeAsPool(SUNDAE_DEPOSIT_ORDER, 1);
   }
 
+  @Test
+  void batchOrderStepRecognizerClassifiesPinnedDepositAndWithdrawButKeepsIntentEmpty() {
+    assertTrue(DEF.isOrderAddress(batchOrderAddress()));
+    assertEquals(
+        MuesliSwapAmm.BatchOrderStep.WITHDRAW,
+        DEF.batchOrderStepOf(batchOrderAddress(), WORLD_MOBILE_WITHDRAW_ORDER.inlineDatum())
+            .orElseThrow());
+    assertEquals(
+        WORLD_MOBILE_WITHDRAW_ORDER.expectedStep().orElseThrow(),
+        DEF.batchOrderStepOf(batchOrderAddress(), WORLD_MOBILE_WITHDRAW_ORDER.inlineDatum())
+            .orElseThrow());
+    assertEquals(
+        MuesliSwapAmm.BatchOrderStep.DEPOSIT,
+        DEF.batchOrderStepOf(batchOrderAddress(), SUNDAE_DEPOSIT_ORDER.inlineDatum())
+            .orElseThrow());
+    assertEquals(
+        SUNDAE_DEPOSIT_ORDER.expectedStep().orElseThrow(),
+        DEF.batchOrderStepOf(batchOrderAddress(), SUNDAE_DEPOSIT_ORDER.inlineDatum())
+            .orElseThrow());
+
+    assertTrue(
+        DEF.decodeOrderIntent(
+                WORLD_MOBILE_WITHDRAW_ORDER.value(),
+                WORLD_MOBILE_WITHDRAW_ORDER.coin(),
+                WORLD_MOBILE_WITHDRAW_ORDER.inlineDatum())
+            .isEmpty());
+    assertTrue(
+        DEF.decodeOrderIntent(
+                SUNDAE_DEPOSIT_ORDER.value(),
+                SUNDAE_DEPOSIT_ORDER.coin(),
+                SUNDAE_DEPOSIT_ORDER.inlineDatum())
+            .isEmpty());
+  }
+
+  @Test
+  void batchOrderStepRecognizerReservesOneSideDepositConstructorAndFailsClosed() {
+    assertEquals(
+        MuesliSwapAmm.BatchOrderStep.ONE_SIDE_DEPOSIT,
+        DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(2, 0)).orElseThrow());
+
+    assertTrue(DEF.batchOrderStepOf(poolAddress(), SUNDAE_DEPOSIT_ORDER.inlineDatum()).isEmpty());
+    assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), new byte[] {0x01, 0x02}).isEmpty());
+    assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(0, 2)).isEmpty());
+    assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(1, 1)).isEmpty());
+    assertTrue(DEF.batchOrderStepOf(batchOrderAddress(), batchOrderDatumWithStep(3, 0)).isEmpty());
+  }
+
+  @Test
+  void localPendingDetectorSurfacesAmmBatchOrdersUndecodedButMainnetStaysSilent() {
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    Transaction tx =
+        Fixtures.tx(
+            0x71,
+            List.of(),
+            List.of(
+                batchOrderOutput(WORLD_MOBILE_WITHDRAW_ORDER),
+                batchOrderOutput(SUNDAE_DEPOSIT_ORDER)));
+
+    List<PendingDexOrder> orders =
+        new PendingOrderDetector(localRegistry).detect(tx, "tx-muesli-amm");
+
+    assertEquals(2, orders.size());
+    assertEquals(Dex.MUESLISWAP_AMM, orders.get(0).dex());
+    assertEquals(WORLD_MOBILE_WITHDRAW_ORDER.coin(), orders.get(0).coin());
+    assertEquals(WORLD_MOBILE_WITHDRAW_ORDER.value(), orders.get(0).value());
+    assertTrue(orders.get(0).datum().isPresent());
+    assertTrue(orders.get(0).intent().isEmpty());
+
+    assertEquals(Dex.MUESLISWAP_AMM, orders.get(1).dex());
+    assertEquals(SUNDAE_DEPOSIT_ORDER.coin(), orders.get(1).coin());
+    assertEquals(SUNDAE_DEPOSIT_ORDER.value(), orders.get(1).value());
+    assertTrue(orders.get(1).datum().isPresent());
+    assertTrue(orders.get(1).intent().isEmpty());
+
+    assertTrue(new PendingOrderDetector().detect(tx, "tx-muesli-amm").isEmpty());
+  }
+
   private static void assertBatchOrderDoesNotDecodeAsPool(BatchOrderFixture order, long slot) {
     assertTrue(DEF.poolIdOf(order.value()).isEmpty());
     assertTrue(
@@ -560,12 +637,16 @@ final class MuesliSwapAmmPoolDecoderTest {
 
   private static void assertRejectsDatum(byte[] datum) {
     assertTrue(
-        DEF.decodePool(POOL.value(), POOL.coin(), datum, poolAddress(), 1, POOL.blockNo(), POOL.txId())
+        DEF.decodePool(
+                POOL.value(), POOL.coin(), datum, poolAddress(), 1, POOL.blockNo(), POOL.txId())
             .isEmpty());
   }
 
   private static byte[] muesliPoolDatum(
-      Optional<AssetId> assetA, Optional<AssetId> assetB, BigInteger totalLiquidity, BigInteger fee) {
+      Optional<AssetId> assetA,
+      Optional<AssetId> assetB,
+      BigInteger totalLiquidity,
+      BigInteger fee) {
     CborWriter w = new CborWriter();
     writeConstr(w, 0, 4);
     writeMuesliAssetRef(w, assetA);
@@ -638,6 +719,23 @@ final class MuesliSwapAmmPoolDecoderTest {
     }
   }
 
+  private static byte[] batchOrderDatumWithStep(long stepAlternative, long stepFields) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 8);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    writeConstr(w, stepAlternative, stepFields);
+    for (int i = 0; i < stepFields; i++) {
+      w.writeInteger(BigInteger.ONE);
+    }
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    w.writeInteger(BigInteger.ZERO);
+    return w.toByteArray();
+  }
+
   private static PoolState decode(PoolFixture fixture) {
     return decode(fixture, 1);
   }
@@ -686,6 +784,16 @@ final class MuesliSwapAmmPoolDecoderTest {
     Transaction tx = new Transaction(HEX.parseHex(fixture.txId()), List.of(), List.of(out), 0L);
     return new IngestBlock(
         Fixtures.point(slot, (int) (slot & 0xff)), fixture.blockNo(), List.of(Fixtures.btx(tx)));
+  }
+
+  private static Transaction.Output batchOrderOutput(BatchOrderFixture order) {
+    return new Transaction.Output(
+        batchOrderAddress(),
+        new Transaction.Value(order.coin(), order.value()),
+        0,
+        0,
+        null,
+        new Transaction.Output.OutputDatum(null, order.inlineDatum()));
   }
 
   private static IngestBlock blockWithHashOnlyPoolOutput() {
@@ -746,7 +854,8 @@ final class MuesliSwapAmmPoolDecoderTest {
         hex(p, "inline_datum"),
         longValue(p, "block_no"),
         asset(p, prefix),
-        bigInt(p, prefix + "_quantity"));
+        bigInt(p, prefix + "_quantity"),
+        optionalStep(p));
   }
 
   private static SwapFixture loadSwap(String resource) {
@@ -833,6 +942,20 @@ final class MuesliSwapAmmPoolDecoderTest {
     return new BigInteger(required(p, key));
   }
 
+  private static Optional<MuesliSwapAmm.BatchOrderStep> optionalStep(Properties p) {
+    String value = p.getProperty("expected_order_step", "").trim();
+    if (value.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        switch (value) {
+          case "Deposit" -> MuesliSwapAmm.BatchOrderStep.DEPOSIT;
+          case "Withdraw" -> MuesliSwapAmm.BatchOrderStep.WITHDRAW;
+          case "OneSideDeposit" -> MuesliSwapAmm.BatchOrderStep.ONE_SIDE_DEPOSIT;
+          default -> throw new IllegalStateException("unknown batch-order step " + value);
+        });
+  }
+
   private static String required(Properties p, String key) {
     String value = p.getProperty(key);
     if (value == null || value.isBlank()) {
@@ -869,7 +992,8 @@ final class MuesliSwapAmmPoolDecoderTest {
       byte[] inlineDatum,
       long blockNo,
       AssetId asset,
-      BigInteger quantity) {
+      BigInteger quantity,
+      Optional<MuesliSwapAmm.BatchOrderStep> expectedStep) {
     MultiAsset value() {
       return new MultiAsset(Map.of(asset, quantity));
     }

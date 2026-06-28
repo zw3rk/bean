@@ -392,6 +392,10 @@ applicable.
   deposit/withdraw non-swap, negative, exporter, and API readiness tests exist, but real
   `OneSideDeposit`, oracle/app comparison, production backfill/load, coverage-route evidence, and
   dashboard evidence are still required.
+- [x] MuesliSwap AMM batch-order local step recognizer is implemented without public coverage:
+  `MuesliSwapAmm` recognizes the source-pinned batch-order address in local registries, classifies the
+  pinned `Deposit` and `Withdraw` datums, reserves constructor `2` as `OneSideDeposit`, keeps pending
+  intent empty, keeps the default mainnet registry silent, and does not close public AMM coverage.
 - [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
   payout/fill fixtures, protocol decoders, `dex_orderbook_fill` export rows, ClickHouse load, Worker
   deploy, public routes, and UI evidence are still required before they count as public coverage.
@@ -2063,6 +2067,14 @@ applicable.
   swap, or `dex_orderbook_fill` rows from recognition alone. Verification:
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.MuesliSwapOrderBookTest`.
+- [x] 2026-06-28 MuesliSwap AMM local batch-order step recognizer:
+  `MuesliSwapAmm` now recognizes the source-pinned AMM batch-order credential in local registries and
+  parses the batch-order `odStep` field. `MuesliSwapAmmPoolDecoderTest` proves the pinned real
+  `Withdraw` and `Deposit` datums classify correctly, constructor `2` is reserved for
+  `OneSideDeposit`, malformed/wrong-address/wrong-arity datums fail closed, local pending-order
+  visibility remains undecoded, and the default mainnet registry stays silent. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmPoolDecoderTest`.
 - [x] 2026-06-28 MuesliSwap live fixture seed increment:
   `MuesliSwapFixtureSeedTest` pins durable resources for the V1 hashless open order, V1.1 hash-only
   XRAY open order, AMM pool datum bytes, and AMM batch-order datum bytes. The test verifies recorded

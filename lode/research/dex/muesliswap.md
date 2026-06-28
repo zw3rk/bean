@@ -208,6 +208,10 @@ missing factory/datum, wrong address, malformed datum, extra assets, and missing
 closed. Hash-only AMM pool outputs can now decode locally when DEX pool folding is given a
 `QueryIndex` that already contains the witness datum; the fold verifies the resolved bytes against the
 output datum hash, still emits no pool without a resolver, and keeps `DexRegistry.mainnet()` silent.
+`MuesliSwapAmm` also recognizes the source-pinned AMM batch-order address in local registries and
+parses `odStep` as `Deposit`, `Withdraw`, or reserved constructor `2`/`OneSideDeposit`. This only
+surfaces undecoded local pending-order visibility; `decodeOrderIntent` remains empty for these
+non-swap liquidity steps and default mainnet coverage stays silent.
 
 Legacy order-book support is a separate analytics family. It must not be registered as DEX pool
 coverage and should not be forced through reserve-delta swap reconstruction, because `FullMatch`

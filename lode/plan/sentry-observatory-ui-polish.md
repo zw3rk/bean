@@ -419,6 +419,9 @@ schemas.
 - [x] WingRiders guarded backfill/load helper work is complete in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   this is an operator safety path for future production load, not public coverage evidence by itself.
+- [x] MuesliSwap AMM batch-order local step recognizer is complete in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
+  this is local batch-order classification only and must not be treated as public AMM coverage.
 - [ ] Public deploy/status UI evidence remains open until every Worker/static deploy and DEX/CNT reload
   archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT registry rows, the
   public Worker/version/status response, and dashboard screenshots/evidence.

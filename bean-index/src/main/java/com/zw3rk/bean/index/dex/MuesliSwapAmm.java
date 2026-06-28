@@ -37,6 +37,8 @@ public final class MuesliSwapAmm implements DexDef {
       HexFormat.of().parseHex("de9b756719341e79785aa13c164e7fe68c189ed04d61c9876b2fe53f");
   static final byte[] FACTORY_NAME = HexFormat.of().parseHex("4d7565736c69537761705f414d4d");
   static final String POOL_CRED_HEX = "7045237d1eb0199c84dffe58fe6df7dc5d255eb4d418e4146d5721f8";
+  static final String BATCH_ORDER_CRED_HEX =
+      "73ede893f547edbd25da6953fda33caacd01f44047922bf7c5ceb951";
 
   private static final int FEE_DENOMINATOR = 10_000;
 
@@ -63,7 +65,14 @@ public final class MuesliSwapAmm implements DexDef {
 
   @Override
   public boolean isOrderAddress(byte[] address) {
-    return false;
+    return isBatchOrderAddress(address);
+  }
+
+  Optional<BatchOrderStep> batchOrderStepOf(byte[] address, byte[] inlineDatum) {
+    if (!isBatchOrderAddress(address)) {
+      return Optional.empty();
+    }
+    return parseBatchOrderStep(inlineDatum);
   }
 
   @Override
@@ -137,6 +146,38 @@ public final class MuesliSwapAmm implements DexDef {
   private static boolean isPoolAddress(byte[] address) {
     return address != null
         && CardanoAddress.paymentCredentialHex(address).map(POOL_CRED_HEX::equals).orElse(false);
+  }
+
+  private static boolean isBatchOrderAddress(byte[] address) {
+    return address != null
+        && CardanoAddress.paymentCredentialHex(address)
+            .map(BATCH_ORDER_CRED_HEX::equals)
+            .orElse(false);
+  }
+
+  private static Optional<BatchOrderStep> parseBatchOrderStep(byte[] inlineDatum) {
+    if (inlineDatum == null) {
+      return Optional.empty();
+    }
+    try {
+      PlutusData data = PlutusData.decode(inlineDatum);
+      if (!(data instanceof PlutusData.Constr datum)
+          || datum.alternative() != 0
+          || datum.fields().size() != 8
+          || !(datum.fields().get(3) instanceof PlutusData.Constr step)) {
+        return Optional.empty();
+      }
+      return switch ((int) step.alternative()) {
+        case 0 ->
+            step.fields().size() == 1 ? Optional.of(BatchOrderStep.DEPOSIT) : Optional.empty();
+        case 1 ->
+            step.fields().size() == 2 ? Optional.of(BatchOrderStep.WITHDRAW) : Optional.empty();
+        case 2 -> Optional.of(BatchOrderStep.ONE_SIDE_DEPOSIT);
+        default -> Optional.empty();
+      };
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
   }
 
   private static Optional<PoolDatum> parsePoolDatum(byte[] inlineDatum) {
@@ -226,6 +267,12 @@ public final class MuesliSwapAmm implements DexDef {
 
   private record PoolDatum(
       AssetRef assetA, AssetRef assetB, BigInteger totalLiquidity, BigInteger swapFee) {}
+
+  enum BatchOrderStep {
+    DEPOSIT,
+    WITHDRAW,
+    ONE_SIDE_DEPOSIT
+  }
 
   private record AssetRef(Optional<AssetId> asset) {
     static final AssetRef ADA = new AssetRef(Optional.empty());
