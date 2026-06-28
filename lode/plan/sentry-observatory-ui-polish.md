@@ -571,6 +571,10 @@ schemas.
 - [x] Public screenshot evidence now proves PNG shape before accepting the artifact:
   `scripts/dex-cnt-operational-evidence.sh` rejects non-PNG bytes even when the file is non-empty and
   named `public-observatory-screenshot.png`.
+- [x] Public screenshot evidence cannot mask DEX label failures: the operational evidence regression
+  now runs `--require-dex=WINGRIDERS_V2` with a valid screenshot artifact and still fails closed when
+  the required-DEX label audit reports a raw `dex_volume` label fragment. Future deploy evidence must
+  pass both browser-artifact capture and label-quality gates.
 - [x] Splash current CFMM local hardening is mirrored in the analytics plan: same-asset `cfmm:v5` and
   `cfmm:v6` datum mutations now fail closed locally, while public Splash/Spectrum coverage and
   UI/status acceptance remain gated on production evidence.
@@ -626,6 +630,10 @@ schemas.
 - [x] WingRiders local export non-swap hardening is mirrored in the analytics plan: real add/withdraw
   liquidity fixtures now prove pool-state export without false `dex_swap` or `dex_orderbook_fill`
   files, while public WingRiders coverage remains gated on production evidence.
+- [x] Current "make sure we track all of these missing items in the todo list" follow-up is mirrored
+  in the analytics plan after the Sundae fixture audit and screenshot-label evidence guard: the UI
+  plan points at the analytics open todo ledger for remaining DEX breadth, label/CIP-26, mempool,
+  deploy/status, and linear-history gates instead of keeping any missing item only in chat.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence

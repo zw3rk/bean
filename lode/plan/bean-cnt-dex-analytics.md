@@ -445,6 +445,12 @@ applicable.
   MuesliSwap/GeniusYield real order-book fill proof, Splash/Spectrum and VyFinance coverage,
   recurring DEX label quality, recurring CNT/CIP-26 registry health, deterministic mempool body
   capture, live pending/filled order proof, and linear-only branch integration.
+- [x] Current "track all of these missing items in the todo list" follow-up was rechecked after the
+  Sundae fixture audit and screenshot-evidence guard on 2026-06-28: the completed local Sundae
+  non-swap order fixture slice is checked below, while missing `Record`/non-swap pool-spend/oracle
+  evidence, future protocol public coverage, recurring label/CIP-26 health, deterministic mempool
+  proof, live pending/filled proof, deploy/status evidence, and linear-only integration stay
+  unchecked until evidence exists.
 - [x] Post local Splash weighted-v2 and GeniusYield audit-tooling implementation audit: the remaining
   unchecked gates are still external-data or production gates, not missing lode entries. They require
   mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
@@ -462,7 +468,7 @@ applicable.
   GeniusYield/Splash/Spectrum/VyFinance deploys; it does not claim any of those protocols are public
   coverage yet. Regression coverage now also proves a required-DEX raw-label failure from
   `scripts/dex-pair-label-audit.sh` bubbles through the operational evidence wrapper instead of
-  being hidden by the higher-level archive flow.
+  being hidden by the higher-level archive flow or by a successfully captured observatory screenshot.
 - [x] Deterministic per-protocol public route filtering is implemented:
   `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/volume`, and `/v1/dex/trades` accept optional
   `dex=<DEX>` filters, and the required-DEX evidence path fetches filtered pools/pairs/volume/trades
@@ -1437,17 +1443,19 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [x] For SundaeSwap V3, document script hash/pool NFT policy, CIP-67 labels, pool datum fields,
   protocol-fee subtraction, order credential(s), and confidence/source links in
   `lode/research/dex/sundaeswap.md`.
+- [x] SundaeSwap V3 local real non-swap order fixture coverage is complete for the currently pinned
+  `Deposit`, `Withdrawal`, `Donation`, and `Strategy` datums: durable fixture files exist under
+  `bean-index/src/test/resources/dex/sundae-v3/orders/`, `SundaeSwapV3OrderDecoderTest` classifies
+  them as non-swap order kinds, and `PendingOrderDetector` covers their real base/enterprise order
+  addresses without emitting swap intent.
 - [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
-  are pinned below, and real `Deposit`/`Withdrawal`/`Donation`/`Strategy` non-swap order datum
-  fixtures are now pinned, and every pinned real non-swap order plus real base/enterprise
-  order-address variants are covered through `PendingOrderDetector`; real non-swap pool spends,
-  `Record` order datums, and an external oracle row for differential checking remain missing.
+  are pinned below, but real non-swap pool spends, `Record` order datums, and an external oracle row
+  for differential checking remain missing.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
-  tests: real `Deposit`/`Withdrawal`/`Donation`/`Strategy` order datums are present and base versus
-  enterprise order addresses are regression-tested for every pinned real non-swap kind; remaining gaps
-  are non-swap pool spends, `Record` order datums, and oracle comparison metadata. Real asymmetric
-  pool-state and asymmetric trade fee-side fixtures are now present.
+  tests: remaining gaps are non-swap pool spends, `Record` order datums, and oracle comparison
+  metadata. Real asymmetric pool-state and asymmetric trade fee-side fixtures are now present, and
+  the real `Deposit`/`Withdrawal`/`Donation`/`Strategy` order fixture slice is checked above.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -1491,13 +1499,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   malformed/redeemer/non-swap negatives, and `PendingDexOrderPushSinkTest` covers default-mainnet
   Sundae pending/filled stream events. Real non-swap fixtures and production backfill remain separate
   open todos below.
-- [ ] Extend the pure SundaeSwap V3 order decoder with real on-chain non-swap order datum fixtures for
-  `Deposit`, `Withdrawal`, `Donation`, `Record`, `Strategy`, and stake-address variants. Real `Swap`,
-  `Deposit`, `Withdrawal`, `Donation`, and `Strategy` order fixtures are already pinned below;
-  base-address and enterprise-address detection is now regression-tested through every pinned real
-  non-swap fixture address. `Record` evidence remains open. Public Koios current-UTxO plus bounded
-  historical scans found no `Record` datum, so finish that item from Box B indexed chain data or a
-  local db-sync/Koios mirror rather than public offset pagination.
+- [ ] Finish the pure SundaeSwap V3 order decoder's remaining real non-swap fixture gap: obtain a real
+  `Record` datum and any still-missing stake-address variants. Real `Swap`, `Deposit`, `Withdrawal`,
+  `Donation`, and `Strategy` order fixtures are already pinned below; base-address and
+  enterprise-address detection is regression-tested through every pinned real non-swap fixture
+  address. Public Koios current-UTxO plus bounded historical scans found no `Record` datum, so finish
+  that item from Box B indexed chain data or a local db-sync/Koios mirror rather than public offset
+  pagination.
 - [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
   datums so readiness tests distinguish recognized non-swap variants from malformed data:
   `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail

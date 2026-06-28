@@ -512,6 +512,25 @@ fi
 grep -F 'dex_volume:WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment: "575254"' \
   "$TMP/required-dex-wing-raw-volume-label.err" >/dev/null
 
+printf 'wing-raw-volume-label\n' >"$mode_file"
+printf 'good\n' >"$screenshot_mode_file"
+if FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$screenshot_log" \
+  FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-dex-wing-raw-volume-label-with-screenshot" \
+  --run-id=required_dex_wing_raw_volume_label_with_screenshot \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 \
+  --observatory-screenshot-cmd="$fake_screenshot" \
+  --require-observatory-screenshot >"$TMP/required-dex-wing-raw-volume-label-with-screenshot.out" 2>"$TMP/required-dex-wing-raw-volume-label-with-screenshot.err"; then
+  echo "expected operational evidence screenshot capture to still fail on required DEX raw labels" >&2
+  exit 1
+fi
+grep -F 'dex_volume:WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment: "575254"' \
+  "$TMP/required-dex-wing-raw-volume-label-with-screenshot.err" >/dev/null
+[ -s "$TMP/required-dex-wing-raw-volume-label-with-screenshot/public-observatory-screenshot.png" ]
+
 printf 'good\n' >"$mode_file"
 
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
