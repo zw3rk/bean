@@ -780,12 +780,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `b3d5336486b95c0111e21acb79b03363f33313c03b0cf82b9d0a71f4` returned no current UTxOs or historical
   credential transactions in the bounded check, so a real indexed mainnet scan or another authoritative
   source remains required.
-- [ ] Next local-only GeniusYield slice: add a package-private synthetic V2 fixed-price
-  `GeniusYieldOrderBookFillDecoder` through the existing `dex_orderbook_fill` plumbing, with
-  fail-closed tests for cancel, malformed/missing datum, unsupported oracle pricing, wrong
-  credential, ambiguous payout, and missing config/reference context. Keep `DexRegistry.mainnet()`
-  silent and do not mark public GeniusYield coverage complete until real golden vectors and
-  production evidence exist.
+- [x] Complete the next local-only GeniusYield slice without claiming public coverage:
+  `GeniusYieldOrderBookFillDecoder` is package-private and wired only through the explicit opt-in
+  `DexTransactionContextOrderBookFillDecoders.geniusYieldOrderBook()` factory. Tests cover positive
+  synthetic V2 fixed-price fills plus fail-closed cancel, malformed/missing datum, unsupported oracle
+  pricing, wrong credential, ambiguous payout, and missing config/reference context. `none()` and
+  `DexRegistry.mainnet()` stay silent until real golden vectors and production evidence exist.
 - [ ] Splash/Spectrum public coverage is still open. Spectrum legacy `cfmm:v1`, Splash current
   `cfmm:v5`/`cfmm:v6`, and `weighted:v2` have local unregistered slices, but source-to-deployed-script
   closure, broader golden vectors, registration, export/backfill, ClickHouse load, Worker/static deploy,
@@ -797,6 +797,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   WingRiders request/no-trade tests, Splash/Spectrum negative/export/API tests, synthetic raw-label audit
   fixtures, CNT/CIP-26 fail-closed tests, and synthetic pending-order evidence may advance readiness while
   public coverage gates stay open.
+- [x] Harden Splash/Spectrum weighted-v2 local pool fail-closed coverage without claiming public
+  coverage: `SplashWeightedV2PoolDecoderTest` now rejects negative treasury accounting fields and
+  same-asset weighted datum mutations, while the local registry/API tests still prove no reserve-delta
+  trades are emitted for weighted-v2 pool rows.
 - [x] Harden synthetic pending-order evidence without claiming live mainnet proof:
   `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
   filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a

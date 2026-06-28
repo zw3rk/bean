@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 final class SplashWeightedV2PoolDecoderTest {
 
   private static final SplashWeightedV2 DEF = new SplashWeightedV2();
+  private static final BigInteger NEGATIVE = BigInteger.valueOf(-1);
 
   @Test
   void liveWeightedV2PoolDecodesGrossReservesAndFees() {
@@ -175,6 +176,28 @@ final class SplashWeightedV2PoolDecoderTest {
   }
 
   @Test
+  void negativeTreasuryAccountingRejects() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    SplashWeightedDatumDecoder.SplashWeightedDatum datum =
+        new SplashWeightedDatumDecoder().decode(fixture.inlineDatum()).orElseThrow();
+
+    assertRejects(fixture, weightedDatum(datum, null, NEGATIVE, null, null, null));
+    assertRejects(fixture, weightedDatum(datum, null, null, NEGATIVE, null, null));
+    assertRejects(fixture, weightedDatum(datum, null, null, null, NEGATIVE, null));
+  }
+
+  @Test
+  void sameAssetDatumRejects() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    SplashWeightedDatumDecoder.SplashWeightedDatum datum =
+        new SplashWeightedDatumDecoder().decode(fixture.inlineDatum()).orElseThrow();
+
+    assertRejects(fixture, weightedDatum(datum, null, null, null, null, datum.assetX()));
+  }
+
+  @Test
   void localRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled() {
     SpectrumLegacyCfmmFixtureSupport.PoolFixture weighted =
         SpectrumLegacyCfmmFixtureSupport.weightedV2();
@@ -222,18 +245,42 @@ final class SplashWeightedV2PoolDecoderTest {
         .orElseThrow();
   }
 
+  private static void assertRejects(
+      SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture, byte[] inlineDatum) {
+    assertTrue(
+        DEF.decodePool(
+                fixture.value(),
+                fixture.coin(),
+                inlineDatum,
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty());
+  }
+
   private static byte[] weightedDatum(
       SplashWeightedDatumDecoder.SplashWeightedDatum datum, BigInteger poolFeeNumerator) {
+    return weightedDatum(datum, poolFeeNumerator, null, null, null, null);
+  }
+
+  private static byte[] weightedDatum(
+      SplashWeightedDatumDecoder.SplashWeightedDatum datum,
+      BigInteger poolFeeNumerator,
+      BigInteger treasuryFee,
+      BigInteger treasuryX,
+      BigInteger treasuryY,
+      SplashWeightedDatumDecoder.AssetRef assetY) {
     CborWriter w = new CborWriter();
     writeConstr(w, 0, 10);
     writeAssetRef(w, datum.poolNft());
     writeAssetRef(w, datum.assetX());
-    writeAssetRef(w, datum.assetY());
+    writeAssetRef(w, assetY == null ? datum.assetY() : assetY);
     writeAssetRef(w, datum.lqToken());
-    w.writeInteger(poolFeeNumerator);
-    w.writeInteger(datum.treasuryFee());
-    w.writeInteger(datum.treasuryX());
-    w.writeInteger(datum.treasuryY());
+    w.writeInteger(poolFeeNumerator == null ? datum.poolFeeNumerator() : poolFeeNumerator);
+    w.writeInteger(treasuryFee == null ? datum.treasuryFee() : treasuryFee);
+    w.writeInteger(treasuryX == null ? datum.treasuryX() : treasuryX);
+    w.writeInteger(treasuryY == null ? datum.treasuryY() : treasuryY);
     writeStakingCredential(w, datum.stakingCredential());
     w.writeBytes(datum.tailBytes());
     return w.toByteArray();

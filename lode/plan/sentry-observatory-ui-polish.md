@@ -537,6 +537,9 @@ schemas.
   is checked there, while public MuesliSwap/GeniusYield order-book coverage, DEX breadth, DEX labels,
   CNT/CIP-26 reload health, mempool proof, deploy/status evidence, and linear-only integration stay
   unchecked until production evidence exists.
+- [x] Splash/Spectrum local hardening progress is mirrored in the analytics plan: weighted-v2
+  negative-accounting and same-asset fail-closed tests are complete locally, while public
+  Splash/Spectrum coverage and UI/status acceptance remain gated on production evidence.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.
