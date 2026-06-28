@@ -103,6 +103,37 @@ final class MuesliSwapOrderBookTest {
   }
 
   @Test
+  void wrongAddressOrderBookOutputsStayInvisibleToDetectorAndEnricher() {
+    DexRegistry localRegistry = new DexRegistry(List.of(DEF));
+    byte[] wrongV1 = V1.paymentCredential();
+    byte[] wrongV11 = V11.paymentCredential();
+    wrongV1[0] ^= 1;
+    wrongV11[0] ^= 1;
+    Transaction tx =
+        Fixtures.tx(
+            0x70,
+            List.of(),
+            List.of(
+                outputAt(V1, null, wrongV1),
+                outputAt(
+                    V11,
+                    new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null),
+                    wrongV11)));
+
+    assertTrue(new PendingOrderDetector(localRegistry).detect(tx, "tx-muesli-wrong").isEmpty());
+    assertTrue(new PendingOrderDetector().detect(tx, "tx-muesli-wrong-mainnet").isEmpty());
+
+    IngestBlock block = new IngestBlock(Fixtures.point(901, 0x70), 45, List.of(Fixtures.btx(tx)));
+    DexCntEnricher.BlockDexRows rows = new DexCntEnricher(localRegistry).enrich(block);
+
+    assertTrue(rows.pools().isEmpty());
+    assertTrue(rows.swaps().isEmpty());
+    assertTrue(rows.orderBookFills().isEmpty());
+    assertFalse(
+        DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
+  }
+
+  @Test
   void defaultMainnetRegistryStillDoesNotExposeMuesliOrderBook() {
     assertFalse(
         DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
@@ -138,8 +169,13 @@ final class MuesliSwapOrderBookTest {
   }
 
   private static Transaction.Output output(OrderFixture fixture, Transaction.Output.OutputDatum datum) {
+    return outputAt(fixture, datum, fixture.paymentCredential());
+  }
+
+  private static Transaction.Output outputAt(
+      OrderFixture fixture, Transaction.Output.OutputDatum datum, byte[] paymentCredential) {
     return new Transaction.Output(
-        scriptAddress(fixture.paymentCredential()),
+        scriptAddress(paymentCredential),
         new Value(fixture.coin(), fixture.value()),
         0,
         0,

@@ -425,6 +425,10 @@ applicable.
   local pending-order tests keep the pinned open-order seeds visible but undecoded, wrong credentials
   and the default mainnet registry stay silent, and `DexCntEnricher` emits no pool, swap, or
   `dex_orderbook_fill` rows from recognition alone.
+- [x] Harden MuesliSwap order-book wrong-address block-folding coverage:
+  `MuesliSwapOrderBookTest` mutates the pinned V1/V1.1 order credentials and proves order-looking
+  outputs stay invisible to `PendingOrderDetector` and `DexCntEnricher`, while the default mainnet
+  registry remains silent.
 - [ ] Splash/Spectrum and VyFinance coverage remains missing. Each needs source-to-deployed-script
   evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence.
@@ -2112,6 +2116,14 @@ applicable.
   swap, or `dex_orderbook_fill` rows from recognition alone. Verification:
   `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.MuesliSwapOrderBookTest`.
+- [x] 2026-06-28 MuesliSwap order-book wrong-address block-folding guard:
+  `MuesliSwapOrderBookTest.wrongAddressOrderBookOutputsStayInvisibleToDetectorAndEnricher` mutates the
+  pinned V1/V1.1 order credentials while preserving order-looking values/datum shapes and proves both
+  local `PendingOrderDetector` and `DexCntEnricher` stay empty; the default mainnet registry also stays
+  silent. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapOrderBookTest --tests
+  com.zw3rk.bean.index.dex.MuesliSwapFixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.DexOrderBookFillTest --rerun-tasks`.
 - [x] 2026-06-28 MuesliSwap AMM local batch-order step recognizer:
   `MuesliSwapAmm` now recognizes the source-pinned AMM batch-order credential in local registries and
   parses the batch-order `odStep` field. `MuesliSwapAmmPoolDecoderTest` proves the pinned real
