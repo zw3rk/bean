@@ -124,6 +124,9 @@ schemas.
   cover future DEX breadth, MuesliSwap/GeniusYield order-book proof, recurring label and CIP-26
   health, deterministic mempool bodies, live pending/filled order proof, deploy evidence, and
   linear-only integration.
+- [x] Post local Splash weighted-v2 and GeniusYield audit-tooling work is mirrored in the analytics
+  ledger: remaining unchecked items are still mainnet-index, production backfill/deploy, recurring
+  evidence, deterministic mempool, or linear-history gates.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.

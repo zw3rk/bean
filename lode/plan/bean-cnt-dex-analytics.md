@@ -438,6 +438,11 @@ applicable.
   Splash/Spectrum and VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 registry
   health, deterministic mempool body capture, live pending/filled order proof, and linear-only branch
   integration.
+- [x] Post local Splash weighted-v2 and GeniusYield audit-tooling implementation audit: the remaining
+  unchecked gates are still external-data or production gates, not missing lode entries. They require
+  mainnet LSM/off-heap scans, real order/fill vectors, protocol backfill/load/deploy evidence,
+  recurring public label/CIP-26 checks, deterministic mempool evidence, and linear-only branch
+  integration before they can close.
 - [x] Public status metadata enrichment is complete for the current deploy: `make sentry-api-cf-deploy`
   now injects deploy-time `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and
   `WORKER_BUILD_ID`; recurring evidence fails closed on default/null status metadata; and public
