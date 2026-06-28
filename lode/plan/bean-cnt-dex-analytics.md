@@ -384,6 +384,11 @@ applicable.
   Splash/Spectrum coverage, VyFinance coverage, recurring DEX pair-label quality, recurring
   top-CNT/CIP-26 registry health, deterministic mainnet mempool body capture, live pending/filled
   order proof, deployment evidence, and linear-only branch integration.
+- [x] Current-turn missing-item audit is explicit: the public DEX base URL and current
+  Minswap V1/V2 + SundaeSwap V3 coverage are recorded as facts, while the reported
+  non-Minswap pair-label quality, top-CNT/CIP-26 metadata health, future DEX protocol coverage,
+  deterministic mempool proof, deploy/status evidence, and linear-only integration remain unchecked
+  evidence gates below.
 - [x] Post-GeniusYield V2 fixture follow-up was rechecked on 2026-06-28: the newest request to track
   all missing items is represented by this open-only todo list, with closed local fixture seeds kept
   separate from still-open public coverage, DEX-label, CNT/CIP-26, mempool, deploy-evidence, and
