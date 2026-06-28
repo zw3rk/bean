@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
@@ -170,7 +171,12 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   private Optional<OrderDatum> datum(Match match, QueryIndex index) {
     byte[] inline = match.datum().inline();
     if (inline == null && match.datum().hash() != null) {
-      inline = index.datum(match.datum().hash()).orElse(null);
+      Optional<byte[]> resolved = index.datum(match.datum().hash());
+      if (resolved.isEmpty()
+          || !Arrays.equals(Blake2b.hash256(resolved.get()), match.datum().hash())) {
+        return Optional.empty();
+      }
+      inline = resolved.get();
     }
     if (inline == null) {
       return Optional.empty();

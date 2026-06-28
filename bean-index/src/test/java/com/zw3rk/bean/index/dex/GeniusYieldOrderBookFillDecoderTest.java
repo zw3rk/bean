@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
@@ -69,7 +70,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
   private static final byte[] CREATOR_TWO = Fixtures.baseAddress(0x32, 0x42);
   private static final byte[] ORDER_DATUM =
       orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
-  private static final byte[] ORDER_DATUM_HASH = Fixtures.hash32(0x44);
+  private static final byte[] ORDER_DATUM_HASH = Blake2b.hash256(ORDER_DATUM);
 
   @Test
   void decodesSyntheticV2FixedPriceFillFromTransactionContext() {
@@ -353,6 +354,18 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario s = scenario(OrderDatumMode.HASH, Redeemer.FILL, 0, true, true, false);
 
     assertEquals(1, DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).size());
+  }
+
+  @Test
+  void hashOnlyOrderDatumMismatchFailsClosed() {
+    Scenario s = scenario(OrderDatumMode.HASH, Redeemer.FILL, 0, true, true, false);
+    FixedIndex index =
+        new FixedIndex(
+            s.index().matches(), Map.of(HEX.formatHex(ORDER_DATUM_HASH), withTrailingByte(ORDER_DATUM)));
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        "resolved hash-only order datum bytes must match the datum hash on the spent output");
   }
 
   @Test
@@ -1015,6 +1028,12 @@ final class GeniusYieldOrderBookFillDecoderTest {
     CborWriter w = new CborWriter();
     writeConstr(w, redeemer == Redeemer.CANCEL ? 0 : 1, 0);
     return w.toByteArray();
+  }
+
+  private static byte[] withTrailingByte(byte[] bytes) {
+    byte[] out = new byte[bytes.length + 1];
+    System.arraycopy(bytes, 0, out, 0, bytes.length);
+    return out;
   }
 
   private static void writeAsset(CborWriter w, Optional<AssetId> asset) {

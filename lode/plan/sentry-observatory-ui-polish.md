@@ -636,6 +636,10 @@ schemas.
   `fill_index` now follows emitted decoder-output order even when missing and wrong-credential
   inputs are interleaved, while public MuesliSwap coverage remains gated on real vectors and
   production evidence.
+- [x] Local order-book hash-only datum integrity hardening is mirrored in the analytics plan:
+  MuesliSwap and GeniusYield fill decoders now fail closed when context-index resolved datum bytes do
+  not hash back to the spent output's datum hash, while public order-book coverage remains gated on
+  real vectors and production evidence.
 - [x] Local GeniusYield order-NFT boundary hardening is mirrored in the analytics plan: synthetic V2
   fills now require an exact singleton under the pinned order-mint policy, while public GeniusYield
   coverage remains gated on real vectors and production evidence.

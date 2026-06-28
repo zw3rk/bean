@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
@@ -60,7 +61,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   private static final byte[] ORDER_A_DATUM = orderDatum(CREATOR_A, Optional.empty(), ADA_AMOUNT);
   private static final byte[] ORDER_B_DATUM =
       orderDatum(CREATOR_B, Optional.of(MILK), MILK_AMOUNT);
-  private static final byte[] ORDER_B_DATUM_HASH = Fixtures.hash32(0xB2);
+  private static final byte[] ORDER_B_DATUM_HASH = Blake2b.hash256(ORDER_B_DATUM);
 
   @Test
   void decodesStrictTwoOrderFullMatchRowsFromSyntheticContext() {
@@ -361,6 +362,18 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   @Test
+  void hashOnlyDatumMismatchFailsClosed() {
+    Scenario s = fullMatchScenario();
+    FixedIndex index =
+        new FixedIndex(
+            s.index().matches(), Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), withTrailingByte(ORDER_B_DATUM)));
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        "resolved hash-only order datum bytes must match the datum hash on the spent output");
+  }
+
+  @Test
   void spentRedeemerIndexDoesNotNeedToMatchRawInputPosition() {
     Scenario s =
         fullMatchScenario(
@@ -635,6 +648,12 @@ final class MuesliSwapOrderBookFillDecoderTest {
     CborWriter w = new CborWriter();
     writeConstr(w, redeemer == Redeemer.CANCEL ? 0 : 1, 0);
     return w.toByteArray();
+  }
+
+  private static byte[] withTrailingByte(byte[] bytes) {
+    byte[] out = new byte[bytes.length + 1];
+    System.arraycopy(bytes, 0, out, 0, bytes.length);
+    return out;
   }
 
   private static void writeAsset(CborWriter w, Optional<AssetId> asset) {

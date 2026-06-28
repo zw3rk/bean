@@ -697,6 +697,12 @@ applicable.
   the two valid synthetic `FullMatch` orders and proves emitted rows keep dense `fill_index` values
   `0` and `1` with the valid `order_ref` values. Public MuesliSwap order-book coverage remains gated
   on real fill/cancel vectors and production evidence.
+- [x] Harden local order-book hash-only datum integrity without claiming public coverage:
+  `MuesliSwapOrderBookFillDecoder` and `GeniusYieldOrderBookFillDecoder` now re-hash datum bytes
+  resolved from `QueryIndex.datum(hash)` and fail closed when `Blake2b-256(bytes)` does not match the
+  spent output datum hash. Synthetic tests cover semantically valid but hash-mismatched resolved
+  datums, while public MuesliSwap/GeniusYield coverage remains gated on real vectors and production
+  evidence.
 - [x] Harden order-book export filters for future protocol-specific evidence without claiming public
   coverage: `CntDexExportMainTest` now proves a `GENIUSYIELD` filter writes only synthetic
   `GENIUSYIELD` fill rows, a `MUESLISWAP_ORDERBOOK` filter writes only synthetic
