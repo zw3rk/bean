@@ -300,4 +300,44 @@ final class DexApiTest {
     defaultPools.apply(block);
     assertTrue(new DexApi(defaultPools).pools().equals("[]"), "mainnet registry stays silent");
   }
+
+  @Test
+  void splashWeightedFixtureReachesLocalPoolsAndPairsWithoutPublicRegistration() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture c =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashWeightedLocalRegistry();
+    DexPoolTracker poolTracker =
+        new DexPoolTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    DexTradeTracker tradeTracker =
+        new DexTradeTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+
+    IngestBlock block = c.block(0x7E, 0x7E);
+    poolTracker.apply(block);
+    tradeTracker.apply(block);
+
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+    String pools = api.pools();
+    assertTrue(pools.contains("\"dex\":\"SPLASH_WEIGHTED_V2\""), pools);
+    assertTrue(pools.contains("\"pool_id\":\"" + c.poolId() + "\""), pools);
+    assertTrue(pools.contains("\"reserve_a\":" + c.coin()), pools);
+    assertTrue(pools.contains("\"reserve_b\":" + c.assetYQuantity()), pools);
+    assertTrue(pools.contains("\"fee_numerator\":" + (100_000 - c.apiPoolFeeNumX())), pools);
+    assertTrue(pools.contains("\"fee_denominator\":100000"), pools);
+
+    String one = api.pool(c.poolId()).orElseThrow();
+    assertTrue(one.contains("\"dex\":\"SPLASH_WEIGHTED_V2\""), one);
+    assertTrue(one.contains("\"bid_fee_numerator\":" + (100_000 - c.apiPoolFeeNumX())), one);
+    assertTrue(one.contains("\"ask_fee_numerator\":" + (100_000 - c.apiPoolFeeNumX())), one);
+
+    String pairs = api.pairs();
+    assertTrue(pairs.contains("\"pool_count\":1"), pairs);
+    assertTrue(pairs.contains("\"reserve_a\":" + c.coin()), pairs);
+    assertTrue(pairs.contains("\"reserve_b\":" + c.assetYQuantity()), pairs);
+    assertTrue(api.volumes().equals("[]"), "one local weighted sighting emits no trade volume");
+
+    DexPoolTracker defaultPools = new DexPoolTracker();
+    defaultPools.apply(block);
+    assertTrue(
+        new DexApi(defaultPools).pools().equals("[]"), "mainnet registry stays silent for weighted");
+  }
 }

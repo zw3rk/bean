@@ -62,6 +62,10 @@ public final class SpectrumLegacyCfmmFixtureSupport {
     return new DexRegistry(List.of(new SplashCurrentCfmm()));
   }
 
+  public static DexRegistry splashWeightedLocalRegistry() {
+    return new DexRegistry(List.of(new SplashWeightedV2()));
+  }
+
   private static PoolFixture loadPool(String resource) {
     Properties p = loadProperties(resource);
     return new PoolFixture(

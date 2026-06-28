@@ -594,9 +594,10 @@ applicable.
 - [x] Harden additional synthetic MuesliSwap order-book missing-context cases:
   `MuesliSwapOrderBookFillDecoderTest` now rejects single-order inputs, hash-only orders with missing
   resolved datum bytes, and malformed resolved datum bytes before any fill row can be emitted.
-- [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1` now has one
-  unregistered local pool-state decoder, but public coverage still needs source-to-deployed-script
-  evidence, golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
+- [ ] Splash/Spectrum and VyFinance coverage remains missing. Spectrum legacy `cfmm:v1`, Splash
+  current `cfmm:v5`/`cfmm:v6`, and Splash/Spectrum `weighted:v2` now have unregistered local
+  pool-state slices, but public coverage still needs source-to-deployed-script evidence, broader
+  golden vectors, registered decoders, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audit evidence, and dashboard evidence.
 - [x] Splash current CFMM local datum parser is implemented without public coverage:
   `SplashCfmmDatumDecoder` parses pinned `cfmm:v5` and `cfmm:v6` pool datum fields into typed asset,
@@ -640,6 +641,19 @@ applicable.
   :bean-index:test --tests com.zw3rk.bean.index.dex.SplashWeightedDatumDecoderTest --tests
   com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --tests
   com.zw3rk.bean.index.dex.SplashCfmmDatumDecoderTest --rerun-tasks`.
+- [x] Add an unregistered Splash/Spectrum `weighted:v2` local pool-state/export/API readiness slice
+  without public coverage: `SplashWeightedV2` decodes the pinned weighted pool into gross ADA/native
+  reserves, pool id, and fee `100000 - api_pool_fee_num_x`; rejects wrong-address, malformed-datum,
+  missing reserve, missing pool NFT/LQ token, and extra-asset cases; keeps reserve-delta swaps
+  disabled; proves local `DexCntEnricher`, `DexApi`, and `CntDexExportMain` rows behind an explicit
+  registry; and proves the default mainnet registry stays silent. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SplashWeightedV2PoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.SplashWeightedDatumDecoderTest --tests
+  com.zw3rk.bean.index.dex.SplashCurrentCfmmPoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --tests
+  com.zw3rk.bean.index.http.DexApiTest --tests
+  com.zw3rk.bean.index.CntDexExportMainTest --rerun-tasks`.
 - [x] Current public DEX volume raw-label regression is closed. The earlier
   `scripts/dex-pair-label-audit.sh --network=mainnet --limit=50 --trade-pair-limit=10 --trade-limit=25`
   run failed on `/v1/dex/volume` row 72 with `pair_label="ADA/50414c4d0a"` for

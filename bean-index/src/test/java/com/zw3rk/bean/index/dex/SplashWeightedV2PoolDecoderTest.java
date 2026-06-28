@@ -1,0 +1,202 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.index.dex;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.http.DexApi;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import java.math.BigInteger;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** Splash/Spectrum weighted v2 local pool decoder against a pinned live fixture. */
+final class SplashWeightedV2PoolDecoderTest {
+
+  private static final SplashWeightedV2 DEF = new SplashWeightedV2();
+
+  @Test
+  void liveWeightedV2PoolDecodesGrossReservesAndFees() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+
+    PoolState p = decode(fixture);
+
+    assertEquals(Dex.SPLASH_WEIGHTED_V2, p.dex());
+    assertEquals(fixture.poolId(), p.poolId());
+    assertTrue(p.isAdaA(), "datum side X is ADA");
+    assertEquals(BigInteger.valueOf(fixture.coin()), p.reserveA());
+    assertEquals(fixture.assetY(), p.assetB().orElseThrow());
+    assertEquals(fixture.assetYQuantity(), p.reserveB());
+    assertEquals(100_000 - fixture.apiPoolFeeNumX(), p.feeNumerator());
+    assertEquals(100_000, p.feeDenominator());
+    assertFalse(p.hasDirectionalFees());
+    assertEquals(fixture.blockNo(), p.blockNo());
+    assertEquals(fixture.txId(), p.txId());
+  }
+
+  @Test
+  void localDecoderIdentifiesFixtureButMainnetRegistryStaysSilent() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+
+    assertEquals(fixture.poolId(), DEF.poolIdOf(fixture.value()).orElseThrow());
+    assertTrue(DexRegistry.mainnet().poolDexOf(fixture.value()).isEmpty());
+    assertTrue(
+        DexRegistry.mainnet().defs().stream()
+            .noneMatch(d -> d.dex() == Dex.SPLASH_WEIGHTED_V2));
+  }
+
+  @Test
+  void wrongAddressMalformedDatumMissingReserveAndExtraAssetReject() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    byte[] wrongAddress = fixture.addressBytes();
+    wrongAddress[1] ^= 1;
+
+    Map<AssetId, BigInteger> missingReserve = new LinkedHashMap<>(fixture.value().quantities());
+    missingReserve.remove(fixture.assetY());
+
+    Map<AssetId, BigInteger> extraAsset = new LinkedHashMap<>(fixture.value().quantities());
+    extraAsset.put(extraAsset(), BigInteger.ONE);
+
+    assertTrue(
+        DEF.decodePool(
+                fixture.value(),
+                fixture.coin(),
+                fixture.inlineDatum(),
+                wrongAddress,
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                fixture.value(),
+                fixture.coin(),
+                new byte[] {1, 2},
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                new MultiAsset(missingReserve),
+                fixture.coin(),
+                fixture.inlineDatum(),
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                new MultiAsset(extraAsset),
+                fixture.coin(),
+                fixture.inlineDatum(),
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty());
+  }
+
+  @Test
+  void poolNftAndLiquidityTokenAreRequired() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    Map<AssetId, BigInteger> missingPoolNft = new LinkedHashMap<>(fixture.value().quantities());
+    missingPoolNft.remove(fixture.poolNft());
+    Map<AssetId, BigInteger> duplicatePoolNft = new LinkedHashMap<>(fixture.value().quantities());
+    duplicatePoolNft.put(fixture.poolNft(), BigInteger.TWO);
+    Map<AssetId, BigInteger> missingLq = new LinkedHashMap<>(fixture.value().quantities());
+    missingLq.remove(fixture.lqToken());
+
+    assertTrue(DEF.poolIdOf(new MultiAsset(missingPoolNft)).isEmpty());
+    assertTrue(DEF.poolIdOf(new MultiAsset(duplicatePoolNft)).isEmpty());
+    assertTrue(
+        DEF.decodePool(
+                new MultiAsset(missingLq),
+                fixture.coin(),
+                fixture.inlineDatum(),
+                fixture.addressBytes(),
+                0,
+                fixture.blockNo(),
+                fixture.txId())
+            .isEmpty());
+  }
+
+  @Test
+  void localRowsReachEnricherAndApiButReserveDeltaTradesStayDisabled() {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture weighted =
+        SpectrumLegacyCfmmFixtureSupport.weightedV2();
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashWeightedLocalRegistry();
+    DexCntEnricher enricher = new DexCntEnricher(localRegistry);
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(weighted.block(0x7B, 0x7B));
+
+    assertEquals(1, rows.pools().size());
+    assertEquals(Dex.SPLASH_WEIGHTED_V2, rows.pools().getFirst().dex());
+    assertTrue(rows.swaps().isEmpty());
+    assertTrue(rows.orderBookFills().isEmpty());
+
+    DexPoolTracker poolTracker =
+        new DexPoolTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    DexTradeTracker tradeTracker =
+        new DexTradeTracker(localRegistry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    poolTracker.apply(weighted.block(0x7C, 0x7C));
+    tradeTracker.apply(weighted.block(0x7C, 0x7C));
+
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+    String pools = api.pools();
+    assertTrue(pools.contains("\"dex\":\"SPLASH_WEIGHTED_V2\""), pools);
+    assertTrue(pools.contains("\"pool_id\":\"" + weighted.poolId() + "\""), pools);
+    assertTrue(pools.contains("\"fee_numerator\":" + (100_000 - weighted.apiPoolFeeNumX())), pools);
+    assertEquals("[]", api.volumes(), "weighted v2 local rows do not imply swap rows");
+
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture changed =
+        weighted.withBalances(
+            weighted.coin() + 10_000_000L, weighted.assetYQuantity().subtract(BigInteger.TEN));
+    DexCntEnricher.BlockDexRows secondRows = enricher.enrich(changed.block(0x7D, 0x7D));
+    assertEquals(1, secondRows.pools().size());
+    assertTrue(secondRows.swaps().isEmpty(), "reserve-delta trades are disabled for weighted v2");
+  }
+
+  private static PoolState decode(SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture) {
+    return DEF.decodePool(
+            fixture.value(),
+            fixture.coin(),
+            fixture.inlineDatum(),
+            fixture.addressBytes(),
+            0,
+            fixture.blockNo(),
+            fixture.txId())
+        .orElseThrow();
+  }
+
+  private static AssetId extraAsset() {
+    byte[] policy = new byte[28];
+    policy[0] = 0x11;
+    return new AssetId(policy, new byte[] {0x58});
+  }
+}
