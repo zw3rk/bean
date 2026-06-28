@@ -372,6 +372,11 @@ This is the latest operator-facing todo list for the currently missing work. Kee
 implementation, production load, public-route evidence, UI evidence, and lode verification exist where
 applicable.
 
+- [x] Latest follow-up request to track every missing item was rechecked against this open-only ledger
+  on 2026-06-28. The still-open items below cover deploy/status evidence, WingRiders public coverage,
+  MuesliSwap AMM public coverage, MuesliSwap/GeniusYield order-book coverage, Splash/Spectrum and
+  VyFinance coverage, recurring DEX label quality, recurring CNT/CIP-26 health, deterministic mainnet
+  mempool body capture, live pending/filled order proof, and linear-only branch integration.
 - [x] Local public-status route support is implemented for the deploy evidence gate:
   `/v1/status` exposes service, app version, Worker version/source, optional git/deploy/build metadata,
   implemented DEX coverage, Worker tests, the local Wrangler smoke, and

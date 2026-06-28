@@ -112,6 +112,10 @@ schemas.
   non-Minswap protocols, recurring label-quality audits, recurring CIP-26 reload health,
   deterministic mempool body capture, live pending/filled order proof, deploy evidence, and
   linear-history integration.
+- [x] Latest follow-up tracking audit is mirrored in the analytics open-only ledger:
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live)
+  keeps the remaining unchecked items scoped to deploy/status evidence, future DEX coverage,
+  label-quality gates, CNT/CIP-26 health, deterministic mempool proof, and linear-only integration.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
