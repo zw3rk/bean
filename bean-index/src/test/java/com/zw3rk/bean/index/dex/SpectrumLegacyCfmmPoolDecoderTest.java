@@ -30,6 +30,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
@@ -38,6 +39,7 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final SpectrumLegacyCfmm DEF = new SpectrumLegacyCfmm();
+  private static final BigInteger NEGATIVE = BigInteger.valueOf(-1);
   private static final PoolFixture POOL =
       loadPool("/dex/splash-spectrum/cfmm-v1/pool-e022.properties");
 
@@ -146,6 +148,37 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
   }
 
   @Test
+  void localCfmmV1RejectsNonPositiveBoundaryQuantities() {
+    assertTrue(
+        decodeWith(POOL.value(), 0L).isEmpty(),
+        "zero ADA reserve must fail closed");
+
+    for (BigInteger quantity : List.of(BigInteger.ZERO, NEGATIVE)) {
+      Map<AssetId, BigInteger> tradedAssetReserve = mutableValue();
+      tradedAssetReserve.put(POOL.assetY(), quantity);
+      assertTrue(
+          decodeWith(new MultiAsset(tradedAssetReserve), POOL.coin()).isEmpty(),
+          "non-positive traded-asset reserve must fail closed: " + quantity);
+
+      Map<AssetId, BigInteger> lqTokenQuantity = mutableValue();
+      lqTokenQuantity.put(POOL.lqToken(), quantity);
+      assertTrue(
+          decodeWith(new MultiAsset(lqTokenQuantity), POOL.coin()).isEmpty(),
+          "non-positive liquidity-token quantity must fail closed: " + quantity);
+
+      Map<AssetId, BigInteger> poolNftQuantity = mutableValue();
+      poolNftQuantity.put(POOL.poolNft(), quantity);
+      MultiAsset value = new MultiAsset(poolNftQuantity);
+      assertTrue(
+          DEF.poolIdOf(value).isEmpty(),
+          "non-positive pool-NFT quantity must not identify a pool: " + quantity);
+      assertTrue(
+          decodeWith(value, POOL.coin()).isEmpty(),
+          "non-positive pool-NFT quantity must fail closed: " + quantity);
+    }
+  }
+
+  @Test
   void localRegistryKeepsCurrentSplashPoolFamiliesOutOfLegacyCfmmDecoder() {
     DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.localRegistry();
 
@@ -172,6 +205,21 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
             fixture.blockNo(),
             fixture.txId())
         .orElseThrow();
+  }
+
+  private static Optional<PoolState> decodeWith(MultiAsset value, long coin) {
+    return DEF.decodePool(
+        value,
+        coin,
+        POOL.inlineDatum(),
+        POOL.addressBytes(),
+        POOL.slot(),
+        POOL.blockNo(),
+        POOL.txId());
+  }
+
+  private static Map<AssetId, BigInteger> mutableValue() {
+    return new LinkedHashMap<>(POOL.value().quantities());
   }
 
   private static PoolFixture loadPool(String resource) {

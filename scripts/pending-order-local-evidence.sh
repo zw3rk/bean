@@ -132,6 +132,129 @@ require_announced_body_fetches() {
   done <<<"$expected_paths"
 }
 
+require_announced_body_artifacts() {
+  local tx_file="$1"
+  local fetch_file="$2"
+  local body_dir="$3"
+  node - "$tx_file" "$fetch_file" "$body_dir" <<'NODE'
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [txPath, fetchPath, bodyDir] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function parseJson(line, label) {
+  try {
+    const parsed = JSON.parse(line);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      fail(`${label} is not a JSON object`);
+    }
+    return parsed;
+  } catch (error) {
+    fail(`${label} is not valid JSON: ${error.message}`);
+  }
+}
+
+function requireString(row, field, label) {
+  if (typeof row[field] !== "string" || row[field].length === 0) {
+    fail(`${label} missing string ${field}`);
+  }
+  return row[field];
+}
+
+function parseJsonLines(file, label) {
+  return fs
+    .readFileSync(file, "utf8")
+    .split(/\r?\n/)
+    .map((line, index) => ({ line, lineNo: index + 1 }))
+    .filter(({ line }) => line.trim().length > 0)
+    .map(({ line, lineNo }) => parseJson(line, `${label} line ${lineNo}`));
+}
+
+function parseFetches(file) {
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter((line) => line.length > 0);
+  if (lines.length < 2) {
+    fail("coordinator-fetches.tsv has no fetch rows");
+  }
+  const header = lines[0].split("\t");
+  const required = ["method", "path", "status", "body_bytes", "body_sha256"];
+  for (const column of required) {
+    if (!header.includes(column)) {
+      fail(`coordinator-fetches.tsv missing ${column} column`);
+    }
+  }
+  return lines.slice(1).map((line, index) => {
+    const values = line.split("\t");
+    const row = {};
+    header.forEach((name, column) => {
+      row[name] = values[column] ?? "";
+    });
+    row._label = `coordinator-fetches.tsv row ${index + 2}`;
+    return row;
+  });
+}
+
+function sha256Hex(data) {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+const txRows = parseJsonLines(txPath, "tx-body-seen.jsonl");
+const fetches = parseFetches(fetchPath);
+const txNetworks = new Set();
+
+for (const [index, tx] of txRows.entries()) {
+  const label = `tx-body-seen.jsonl row ${index + 1}`;
+  const network = requireString(tx, "network", label);
+  txNetworks.add(network);
+}
+if (txNetworks.size !== 1) {
+  fail("tx-body-seen.jsonl must contain exactly one network");
+}
+
+for (const [index, tx] of txRows.entries()) {
+  const label = `tx-body-seen.jsonl row ${index + 1}`;
+  const network = requireString(tx, "network", label);
+  const txId = requireString(tx, "tx_id", label);
+  const rawObjectKey = requireString(tx, "raw_object_key", label);
+  const suffix = rawObjectKey.replace(/^raw\//, "");
+  const expectedPath = `/v1/bodies/${suffix}`;
+  const matches = fetches.filter(
+    (row) => row.method === "GET" && row.path === expectedPath && row.status === "200"
+  );
+  if (matches.length !== 1) {
+    fail(`coordinator-fetches.tsv must contain exactly one successful body fetch for ${expectedPath}`);
+  }
+  const fetch = matches[0];
+  if (!/^[1-9][0-9]*$/.test(fetch.body_bytes)) {
+    fail(`${fetch._label} has non-positive body_bytes for ${expectedPath}`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(fetch.body_sha256)) {
+    fail(`${fetch._label} has invalid body_sha256 for ${expectedPath}`);
+  }
+  const bodyPath = path.join(bodyDir, network, `${txId}.cbor`);
+  if (!fs.existsSync(bodyPath)) {
+    fail(`missing body artifact: ${bodyPath}`);
+  }
+  const body = fs.readFileSync(bodyPath);
+  if (body.length === 0) {
+    fail(`empty body artifact: ${bodyPath}`);
+  }
+  if (String(body.length) !== fetch.body_bytes) {
+    fail(`${bodyPath} byte count ${body.length} does not match coordinator fetch ${fetch.body_bytes}`);
+  }
+  const digest = sha256Hex(body);
+  if (digest !== fetch.body_sha256) {
+    fail(`${bodyPath} sha256 ${digest} does not match coordinator fetch ${fetch.body_sha256}`);
+  }
+}
+NODE
+}
+
 require_pending_filled_correlation() {
   local file="$1"
   local message="$2"
@@ -459,6 +582,10 @@ require_count \
   "2" \
   "coordinator-fetches.tsv successful body-fetch count mismatch"
 require_announced_body_fetches "$OUT_DIR/tx-body-seen.jsonl" "$OUT_DIR/coordinator-fetches.tsv"
+require_announced_body_artifacts \
+  "$OUT_DIR/tx-body-seen.jsonl" \
+  "$OUT_DIR/coordinator-fetches.tsv" \
+  "$OUT_DIR/bodies"
 require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/pending-order-posts.jsonl")" "2" \
   "pending-order-posts.jsonl row count mismatch"
 grep -F '"status":"pending"' "$OUT_DIR/pending-order-posts.jsonl" >/dev/null \

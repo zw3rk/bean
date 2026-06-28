@@ -28,6 +28,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -92,6 +94,8 @@ public final class PendingOrderEvidenceMain {
 
     writeTxBodySeen(
         out.resolve("tx-body-seen.jsonl"), pendingTxId, pendingKey, spendingTxId, spendingKey);
+    writeBodyArtifact(out.resolve("bodies"), pendingTxId, pendingTx);
+    writeBodyArtifact(out.resolve("bodies"), spendingTxId, spendingTx);
     writeCoordinatorFetches(out.resolve("coordinator-fetches.tsv"), evidence.fetches());
     writePosts(out.resolve("pending-order-posts.jsonl"), evidence.posts());
     writeFrames(out.resolve("stream-frames.txt"), evidence.posts());
@@ -282,16 +286,26 @@ public final class PendingOrderEvidenceMain {
   }
 
   private static void writeCoordinatorFetches(Path file, List<Fetch> fetches) throws IOException {
-    StringBuilder out = new StringBuilder("method\tpath\tstatus\n");
+    StringBuilder out = new StringBuilder("method\tpath\tstatus\tbody_bytes\tbody_sha256\n");
     for (Fetch fetch : fetches) {
       out.append(fetch.method())
           .append('\t')
           .append(fetch.path())
           .append('\t')
           .append(fetch.status())
+          .append('\t')
+          .append(fetch.bodyBytes())
+          .append('\t')
+          .append(fetch.bodySha256())
           .append('\n');
     }
     Files.writeString(file, out.toString(), StandardCharsets.UTF_8);
+  }
+
+  private static void writeBodyArtifact(Path root, String txId, byte[] body) throws IOException {
+    Path dir = root.resolve(NETWORK);
+    Files.createDirectories(dir);
+    Files.write(dir.resolve(txId + ".cbor"), body);
   }
 
   private static void writePosts(Path file, List<String> posts) throws IOException {
@@ -346,7 +360,15 @@ public final class PendingOrderEvidenceMain {
         StandardCharsets.UTF_8);
   }
 
-  private record Fetch(String method, String path, int status) {}
+  private static String sha256Hex(byte[] body) {
+    try {
+      return HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(body));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 digest not available", e);
+    }
+  }
+
+  private record Fetch(String method, String path, int status, int bodyBytes, String bodySha256) {}
 
   private static final class EvidenceServer {
     private final Map<String, byte[]> bodies;
@@ -368,7 +390,13 @@ public final class PendingOrderEvidenceMain {
               String key = path.substring("/v1/bodies/".length());
               byte[] body = bodies.get(key);
               int status = body == null ? 404 : 200;
-              fetches.add(new Fetch(exchange.getRequestMethod(), path, status));
+              fetches.add(
+                  new Fetch(
+                      exchange.getRequestMethod(),
+                      path,
+                      status,
+                      body == null ? 0 : body.length,
+                      body == null ? "" : sha256Hex(body)));
               exchange.sendResponseHeaders(status, body == null ? -1 : body.length);
               if (body != null) {
                 exchange.getResponseBody().write(body);

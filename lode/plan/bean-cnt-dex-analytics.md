@@ -955,11 +955,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `cfmm:v5`/`cfmm:v6`, and `weighted:v2` have local unregistered slices, but source-to-deployed-script
   closure, broader golden vectors, registration, export/backfill, ClickHouse load, Worker/static deploy,
   `/v1/dex/coverage`, label audits, and dashboard evidence remain missing.
-- [ ] Spectrum legacy `cfmm:v1` local non-positive-boundary coverage remains open: add focused tests
-  against the pinned `pool-e022.properties` fixture proving `decodePool(...)` rejects zero ADA reserve,
-  zero/negative traded-asset reserve, zero/negative liquidity-token quantity, and zero/negative pool-NFT
-  quantity; for zero/negative pool NFT also prove `poolIdOf(...)` stays empty. This is local readiness
-  only and must not close Splash/Spectrum public coverage.
+- [x] Spectrum legacy `cfmm:v1` local non-positive-boundary coverage is complete without claiming
+  public Splash/Spectrum coverage: `SpectrumLegacyCfmmPoolDecoderTest` now uses the pinned
+  `pool-e022.properties` fixture to prove `decodePool(...)` rejects zero ADA reserve, zero/negative
+  traded-asset reserve, zero/negative liquidity-token quantity, and zero/negative pool-NFT quantity;
+  for zero/negative pool NFT it also proves `poolIdOf(...)` stays empty. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --rerun-tasks`.
 - [ ] VyFinance public coverage is still open and remains blocked on primary deployed-contract sources,
   validator hashes or audit appendices, golden vectors, decoder implementation, backfill/load, public
   route evidence, and UI evidence.
@@ -1131,11 +1133,17 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.
-- [ ] Local pending-order evidence must prove fetched body bytes before it can support the
-  deterministic mempool proof: archive or record positive `body_bytes` plus 64-hex `body_sha256` for
-  each coordinator `/v1/bodies/<network>/tx/<tx_id>` fetch, validate the body artifact/digest against
-  every announced `tx-body-seen` row, and add negative wrapper tests for missing digest/file, zero bytes,
-  and digest mismatch.
+- [x] Local pending-order evidence now proves fetched body bytes before it can support the
+  deterministic mempool proof: `PendingOrderEvidenceMain` archives `bodies/<network>/<tx_id>.cbor`,
+  records positive `body_bytes` plus 64-hex `body_sha256` for each coordinator
+  `/v1/bodies/<network>/tx/<tx_id>` fetch, and `scripts/pending-order-local-evidence.sh` validates the
+  body artifact size/digest against every announced `tx-body-seen` row. Regression coverage rejects
+  missing body files, zero byte counts, missing digests, and digest mismatches. Verification:
+  `bash scripts/test/pending-order-local-evidence-test.sh`,
+  `nix develop --accept-flake-config -c bash scripts/pending-order-local-evidence.sh
+  --run-id=body_digest_e2e --out-dir=/tmp/pending-order-evidence-wrapper`, and
+  `nix develop --accept-flake-config -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest --rerun-tasks`.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.

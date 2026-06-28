@@ -31,12 +31,38 @@ pending_tx_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 spending_tx_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 other_tx_id=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 
+sha256_file() {
+  node -e 'const crypto = require("node:crypto"); const fs = require("node:fs"); console.log(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$1"
+}
+
+body_bytes() {
+  wc -c <"$1" | tr -d ' '
+}
+
+mkdir -p "$out/bodies/mainnet"
+printf 'pending-body-cbor' >"$out/bodies/mainnet/$pending_tx_id.cbor"
+printf 'spending-body-cbor' >"$out/bodies/mainnet/$spending_tx_id.cbor"
+pending_body_bytes="$(body_bytes "$out/bodies/mainnet/$pending_tx_id.cbor")"
+spending_body_bytes="$(body_bytes "$out/bodies/mainnet/$spending_tx_id.cbor")"
+pending_body_sha="$(sha256_file "$out/bodies/mainnet/$pending_tx_id.cbor")"
+spending_body_sha="$(sha256_file "$out/bodies/mainnet/$spending_tx_id.cbor")"
+
+write_fetches() {
+  local first_tx="${1:-$pending_tx_id}"
+  local second_tx="${2:-$spending_tx_id}"
+  local first_bytes="${3:-$pending_body_bytes}"
+  local second_bytes="${4:-$spending_body_bytes}"
+  local first_sha="${5:-$pending_body_sha}"
+  local second_sha="${6:-$spending_body_sha}"
+  printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\n' \
+    "$first_tx" "$first_bytes" "$first_sha" "$second_tx" "$second_bytes" "$second_sha" \
+    >"$out/coordinator-fetches.tsv"
+}
+
 printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n' \
   "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
   >"$out/tx-body-seen.jsonl"
-printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' \
-  "$pending_tx_id" "$spending_tx_id" \
-  >"$out/coordinator-fetches.tsv"
+write_fetches
 
 pending_post='{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
 filled_post='{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
@@ -58,15 +84,37 @@ case "${FAKE_GRADLE_MODE:-good}" in
     printf 'coordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=false\ndecoded_intents=1\n' >"$out/summary.properties"
     ;;
   bad_fetch_count)
-    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' "$pending_tx_id" \
+    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\n' \
+      "$pending_tx_id" "$pending_body_bytes" "$pending_body_sha" \
       >"$out/coordinator-fetches.tsv"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   mismatched_fetch_path)
-    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' \
-      "$pending_tx_id" "$other_tx_id" \
+    write_fetches "$pending_tx_id" "$other_tx_id"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  missing_body_file)
+    rm -f "$out/bodies/mainnet/$spending_tx_id.cbor"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  zero_body_bytes)
+    write_fetches "$pending_tx_id" "$spending_tx_id" "$pending_body_bytes" "0"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  missing_body_digest)
+    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t\n' \
+      "$pending_tx_id" "$pending_body_bytes" "$pending_body_sha" \
+      "$spending_tx_id" "$spending_body_bytes" \
       >"$out/coordinator-fetches.tsv"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  body_digest_mismatch)
+    write_fetches "$pending_tx_id" "$spending_tx_id" "$pending_body_bytes" "$spending_body_bytes" "$pending_body_sha" "0000000000000000000000000000000000000000000000000000000000000000"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
@@ -81,9 +129,7 @@ case "${FAKE_GRADLE_MODE:-good}" in
     printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n' \
       "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$other_tx_id" \
       >"$out/tx-body-seen.jsonl"
-    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/mainnet/tx/%s\t200\n' \
-      "$pending_tx_id" "$other_tx_id" \
-      >"$out/coordinator-fetches.tsv"
+    write_fetches "$pending_tx_id" "$other_tx_id"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
@@ -91,8 +137,9 @@ case "${FAKE_GRADLE_MODE:-good}" in
     printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"preview","tx_id":"%s","raw_object_key":"raw/preview/tx/%s"}\n' \
       "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
       >"$out/tx-body-seen.jsonl"
-    printf 'method\tpath\tstatus\nGET\t/v1/bodies/mainnet/tx/%s\t200\nGET\t/v1/bodies/preview/tx/%s\t200\n' \
-      "$pending_tx_id" "$spending_tx_id" \
+    printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\nGET\t/v1/bodies/preview/tx/%s\t200\t%s\t%s\n' \
+      "$pending_tx_id" "$pending_body_bytes" "$pending_body_sha" \
+      "$spending_tx_id" "$spending_body_bytes" "$spending_body_sha" \
       >"$out/coordinator-fetches.tsv"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
@@ -293,6 +340,45 @@ if FAKE_GRADLE_MODE=mismatched_fetch_path GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'lacks successful fetch for announced tx body: /v1/bodies/mainnet/tx/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \
   "$TMP/mismatched-fetch-path.err" >/dev/null
+
+if FAKE_GRADLE_MODE=missing_body_file GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_body_file \
+  --out-dir="$TMP/missing-body-file" >/dev/null 2>"$TMP/missing-body-file.err"; then
+  echo "expected missing body artifact to fail" >&2
+  exit 1
+fi
+grep -F 'missing body artifact:' "$TMP/missing-body-file.err" >/dev/null
+
+if FAKE_GRADLE_MODE=zero_body_bytes GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=zero_body_bytes \
+  --out-dir="$TMP/zero-body-bytes" >/dev/null 2>"$TMP/zero-body-bytes.err"; then
+  echo "expected zero body byte count to fail" >&2
+  exit 1
+fi
+grep -F 'has non-positive body_bytes for /v1/bodies/mainnet/tx/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \
+  "$TMP/zero-body-bytes.err" >/dev/null
+
+if FAKE_GRADLE_MODE=missing_body_digest GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_body_digest \
+  --out-dir="$TMP/missing-body-digest" >/dev/null 2>"$TMP/missing-body-digest.err"; then
+  echo "expected missing body digest to fail" >&2
+  exit 1
+fi
+grep -F 'has invalid body_sha256 for /v1/bodies/mainnet/tx/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \
+  "$TMP/missing-body-digest.err" >/dev/null
+
+if FAKE_GRADLE_MODE=body_digest_mismatch GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=body_digest_mismatch \
+  --out-dir="$TMP/body-digest-mismatch" >/dev/null 2>"$TMP/body-digest-mismatch.err"; then
+  echo "expected body digest mismatch to fail" >&2
+  exit 1
+fi
+grep -F 'does not match coordinator fetch 0000000000000000000000000000000000000000000000000000000000000000' \
+  "$TMP/body-digest-mismatch.err" >/dev/null
 
 if FAKE_GRADLE_MODE=missing_raw_object_key GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
