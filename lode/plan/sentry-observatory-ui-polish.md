@@ -525,6 +525,9 @@ schemas.
   MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, local-only hardening separation,
   per-protocol label audits, recurring CNT/CIP-26 health, deterministic mempool capture, live
   pending/filled-order proof, deploy/status evidence, and linear-only integration.
+- [x] Latest "track all of these missing items in the todo list" follow-up is explicitly mirrored in
+  that same analytics sync section; this UI plan points there rather than duplicating the unchecked
+  production and evidence gates.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
   live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence

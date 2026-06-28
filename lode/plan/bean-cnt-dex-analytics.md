@@ -716,6 +716,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [x] The latest follow-up was re-audited against the lode todo list on 2026-06-28. No current
   user-facing missing item is intended to live only in chat; closed local slices stay checked above,
   while the remaining gaps stay unchecked here.
+- [x] Latest "make sure we track all of these missing items in the todo list" request is mirrored here:
+  the unchecked entries below remain the active missing-item todo set for future DEX breadth,
+  WingRiders, MuesliSwap AMM, MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance,
+  DEX label quality, CNT/CIP-26 registry health, deterministic mempool capture, live pending/filled
+  order proof, deploy/status evidence, and linear-only branch integration.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
