@@ -117,8 +117,9 @@ Still to capture before production backfill/public coverage:
 - More old/new pool pairs and request spends for treasury paths.
 - Additional non-swap pool spends and pending request/order variants beyond the covered WRT/ADA/DJED
   constant-product requests.
-- Negative fixtures for wrong policy, malformed/no inline datum, extra value assets, and
-  reserve/treasury accounting failures.
+- Further real negative fixtures for treasury/reward path transactions. Local fail-closed regression
+  coverage already covers wrong policy/stableswap, malformed/no inline datum, extra value assets,
+  wrong request-validator hashes, invalid datum asset pairs, and reserve/treasury accounting failures.
 - External adapter/app/API comparison row for reserves, price, and trade reconstruction.
 
 ## Datum and model notes

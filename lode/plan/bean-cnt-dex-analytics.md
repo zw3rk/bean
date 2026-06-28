@@ -392,6 +392,10 @@ applicable.
   treasury/reward/non-swap negatives, pending request/order variants, external comparison rows,
   production backfill/load, `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/trades`, and
   dashboard evidence are still required.
+- [x] Harden WingRiders compact-pool negative coverage for wrong request-validator hashes and invalid
+  datum asset pairs: `WingRidersV2PoolDecoderTest` now proves pool-looking values cannot decode when
+  the compact datum points at the wrong request script, repeats ADA on both sides, or names a missing
+  reserve asset.
 - [x] WingRiders guarded backfill/load helper is implemented as production-enablement only:
   `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
@@ -2122,6 +2126,14 @@ applicable.
   WingRiders pool rows, pair aggregates, volume rows, and recent trades with treasury-adjusted values.
   Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.http.DexApiTest --rerun-tasks`.
+- [x] 2026-06-28 WingRiders compact-pool negative hardening:
+  `WingRidersV2PoolDecoderTest.wrongRequestHashDuplicateDatumAssetsAndMissingDatumReserveReject`
+  builds synthetic compact pool datums against the live ADA/WRT pool value and proves fail-closed
+  behavior for wrong request-validator hashes, duplicate ADA/ADA datum sides, and datum assets missing
+  from the UTxO value. This closes the local invalid-datum-pair regression slice while leaving
+  treasury/reward path vectors, external comparison, and production public coverage open. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.WingRidersV2PoolDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 WingRiders guarded backfill/load helper:
   `scripts/wingriders-v2-backfill-load.sh` is the operator-safe path for future WingRiders-only
   production loads. It can run or filter a standard `--dex-only --dex=WINGRIDERS_V2` export, writes a

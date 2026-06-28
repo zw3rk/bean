@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.io.IOException;
@@ -214,6 +215,50 @@ final class WingRidersV2PoolDecoderTest {
   }
 
   @Test
+  void wrongRequestHashDuplicateDatumAssetsAndMissingDatumReserveReject() {
+    byte[] wrongRequestHash = new byte[28];
+    for (int i = 0; i < wrongRequestHash.length; i++) {
+      wrongRequestHash[i] = (byte) (0xa0 + i);
+    }
+    AssetId missingAsset =
+        asset("22222222222222222222222222222222222222222222222222222222", "4d495353");
+
+    assertTrue(
+        DEF.decodePool(
+                AFTER.value(),
+                AFTER.coin(),
+                compactPoolDatum(wrongRequestHash, Optional.empty(), Optional.of(AFTER.assetB())),
+                poolAddress(),
+                1,
+                1,
+                "tx")
+            .isEmpty(),
+        "compact WingRiders pool datum must name the registered request validator");
+    assertTrue(
+        DEF.decodePool(
+                AFTER.value(),
+                AFTER.coin(),
+                compactPoolDatum(requestCredentialHash(), Optional.empty(), Optional.empty()),
+                poolAddress(),
+                1,
+                1,
+                "tx")
+            .isEmpty(),
+        "duplicate datum assets must not decode as a pool");
+    assertTrue(
+        DEF.decodePool(
+                AFTER.value(),
+                AFTER.coin(),
+                compactPoolDatum(requestCredentialHash(), Optional.empty(), Optional.of(missingAsset)),
+                poolAddress(),
+                1,
+                1,
+                "tx")
+            .isEmpty(),
+        "datum asset names must be backed by the pool UTxO reserve value");
+  }
+
+  @Test
   void validPoolIdentityWithoutInlineDatumFailsClosed() {
     assertTrue(
         DEF.decodePool(AFTER.value(), AFTER.coin(), null, poolAddress(), 1, 1, "tx").isEmpty(),
@@ -312,8 +357,41 @@ final class WingRidersV2PoolDecoderTest {
     return out;
   }
 
+  private static byte[] compactPoolDatum(
+      byte[] requestHash, Optional<AssetId> assetA, Optional<AssetId> assetB) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(2);
+    w.writeBytes(requestHash);
+    w.writeTag(121).writeArrayHeader(4);
+    writeAssetPair(w, assetA, assetB);
+    w.writeUInt(1);
+    w.writeUInt(0);
+    w.writeUInt(0);
+    return w.toByteArray();
+  }
+
+  private static void writeAssetPair(
+      CborWriter w, Optional<AssetId> assetA, Optional<AssetId> assetB) {
+    w.writeTag(121).writeArrayHeader(2);
+    writeAsset(w, assetA);
+    writeAsset(w, assetB);
+  }
+
+  private static void writeAsset(CborWriter w, Optional<AssetId> asset) {
+    w.writeTag(121).writeArrayHeader(2);
+    if (asset.isEmpty()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      w.writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+    }
+  }
+
   private static byte[] poolAddress() {
     return scriptAddress(HEX.parseHex(WingRidersV2.POOL_CRED_HEX));
+  }
+
+  private static byte[] requestCredentialHash() {
+    return HEX.parseHex(WingRidersV2.REQUEST_CRED_HEX);
   }
 
   private static byte[] scriptAddress(byte[] paymentCredential) {
