@@ -77,7 +77,10 @@ anomaly needs either an API exclusion or a documented filter before using that A
 | `weighted:v2` | `c5283689ea30e0920c50adf77345b5809c05c962cc111e0f1d2dbedb` | 25 | 0 | 25 | `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1` |
 
 Follow-up fixture work persists the source-mapped Spectrum legacy `cfmm:v1` sample
-`e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0` and Splash/Spectrum
+`e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0`, Splash/Spectrum
+`cfmm:v5` sample `a8662f38a372eb34462335903022d828cb4c8f07f73a9536f6f851909b9b0162#0`,
+Splash/Spectrum `cfmm:v6` sample
+`89bbd06b030e72b4f0f3453e929c845a60c3b7217893dda7453bea7bd4cd9e27#1`, and Splash/Spectrum
 `weighted:v2` sample `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1`
 under `bean-index/src/test/resources/dex/splash-spectrum/`. The fixtures record Koios output fields,
 inline datum bytes, Splash API pool fields, and `decoder_registered=false` /

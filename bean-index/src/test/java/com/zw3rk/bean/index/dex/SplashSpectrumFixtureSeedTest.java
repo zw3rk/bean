@@ -41,9 +41,14 @@ final class SplashSpectrumFixtureSeedTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final String CFMM_V1_POOL =
       "/dex/splash-spectrum/cfmm-v1/pool-e022.properties";
+  private static final String CFMM_V5_POOL =
+      "/dex/splash-spectrum/cfmm-v5/pool-a866.properties";
+  private static final String CFMM_V6_POOL =
+      "/dex/splash-spectrum/cfmm-v6/pool-89bb.properties";
   private static final String WEIGHTED_V2_POOL =
       "/dex/splash-spectrum/weighted-v2/pool-2435.properties";
-  private static final List<String> POOL_RESOURCES = List.of(CFMM_V1_POOL, WEIGHTED_V2_POOL);
+  private static final List<String> POOL_RESOURCES =
+      List.of(CFMM_V1_POOL, CFMM_V5_POOL, CFMM_V6_POOL, WEIGHTED_V2_POOL);
 
   @Test
   void livePoolSeedsPinKoiosOutputShape() {
@@ -51,7 +56,10 @@ final class SplashSpectrumFixtureSeedTest {
       PoolFixture fixture = loadPool(resource);
 
       assertEquals("mainnet", required(fixture.properties(), "network"), resource);
-      assertTrue(List.of("cfmm_v1_pool", "weighted_v2_pool").contains(fixture.surface()), resource);
+      assertTrue(
+          List.of("cfmm_v1_pool", "cfmm_v5_pool", "cfmm_v6_pool", "weighted_v2_pool")
+              .contains(fixture.surface()),
+          resource);
       assertSourceRevision(fixture, resource);
       assertTrue(fixture.ref().contains("#"), resource);
       assertTrue(fixture.address().startsWith("addr1x"), resource);
@@ -93,7 +101,7 @@ final class SplashSpectrumFixtureSeedTest {
       assertEquals(fixture.apiPoolFeeNumX(), fixture.apiPoolFeeNumY(), resource);
 
       assertTrue(List.of("cfmm", "weighted").contains(fixture.apiPoolType()), resource);
-      assertTrue(List.of("v1", "v2").contains(fixture.apiVersion()), resource);
+      assertTrue(List.of("v1", "v2", "v5", "v6").contains(fixture.apiVersion()), resource);
       assertTrue(fixture.apiVerified(), resource);
       assertEquals(assetKey(fixture.poolNftPolicy(), fixture.poolNftName()), fixture.apiPoolId());
       assertEquals(".", fixture.apiXAsset(), resource);
@@ -107,30 +115,36 @@ final class SplashSpectrumFixtureSeedTest {
       assertTrue(fixture.assetYFingerprint().startsWith("asset1"), resource);
       assertTrue(fixture.lqTokenFingerprint().startsWith("asset1"), resource);
 
-      if ("cfmm".equals(fixture.apiPoolType())) {
-        assertCfmmV1Tail(fixture, top, resource);
-      } else {
-        assertWeightedV2Tail(fixture, top, resource);
+      switch (fixture.surface()) {
+        case "cfmm_v1_pool" -> assertCfmmV1Tail(fixture, top, resource);
+        case "cfmm_v5_pool" -> assertCfmmV5Tail(fixture, top, resource);
+        case "cfmm_v6_pool" -> assertCfmmV6Tail(fixture, top, resource);
+        case "weighted_v2_pool" -> assertWeightedV2Tail(fixture, top, resource);
+        default -> throw new AssertionError("unexpected surface " + fixture.surface());
       }
     }
   }
 
   @Test
-  void cfmmV1SeedDoesNotImplyPublicSplashSpectrumCoverage() {
-    PoolFixture fixture = loadPool(CFMM_V1_POOL);
+  void fixtureSeedsDoNotImplyPublicSplashSpectrumCoverage() {
+    for (String resource : POOL_RESOURCES) {
+      PoolFixture fixture = loadPool(resource);
 
-    assertFalse(fixture.decoderRegistered());
-    assertFalse(fixture.publicCoverageVerified());
-    assertFalse(
-        Arrays.stream(Dex.values())
-            .anyMatch(d -> d.name().contains("SPLASH") || d.name().contains("SPECTRUM")));
-    assertFalse(
-        DexRegistry.mainnet().defs().stream()
-            .anyMatch(
-                d -> {
-                  String name = d.displayName().toLowerCase();
-                  return name.contains("splash") || name.contains("spectrum");
-                }));
+      assertFalse(fixture.decoderRegistered(), resource);
+      assertFalse(fixture.publicCoverageVerified(), resource);
+      assertFalse(
+          Arrays.stream(Dex.values())
+              .anyMatch(d -> d.name().contains("SPLASH") || d.name().contains("SPECTRUM")),
+          resource);
+      assertFalse(
+          DexRegistry.mainnet().defs().stream()
+              .anyMatch(
+                  d -> {
+                    String name = d.displayName().toLowerCase();
+                    return name.contains("splash") || name.contains("spectrum");
+                  }),
+          resource);
+    }
   }
 
   private static AssetKey assetAt(PlutusData.Constr top, int fieldIndex) {
@@ -161,6 +175,23 @@ final class SplashSpectrumFixtureSeedTest {
         assertEquals("ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56", fixture.sourceRevision(), resource);
         assertEquals("createWeightedPool.ts", required(fixture.properties(), "source_path_mapping"));
       }
+      case "cfmm_v5_pool" -> {
+        assertEquals("splashprotocol/protocol-sdk", fixture.sourceRepo(), resource);
+        assertEquals("ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56", fixture.sourceRevision(), resource);
+        assertEquals("createCfmmPool.ts", required(fixture.properties(), "source_path_mapping"));
+      }
+      case "cfmm_v6_pool" -> {
+        assertEquals("splashprotocol/splash-core", fixture.sourceRepo(), resource);
+        assertEquals("f10d67840c62ef302cba1984c99ccc726a6456ae", fixture.sourceRevision(), resource);
+        assertEquals(
+            "dffde644590a6a2d1472e1cbf29fd700b45209bc",
+            required(fixture.properties(), "source_blob_constants"),
+            resource);
+        assertEquals(
+            "plutarch-validators/WhalePoolsDex/PConstants.hs",
+            required(fixture.properties(), "source_path_constants"),
+            resource);
+      }
       default -> throw new AssertionError("unexpected surface " + fixture.surface());
     }
   }
@@ -181,6 +212,50 @@ final class SplashSpectrumFixtureSeedTest {
     assertEquals(fixture.apiPoolLqBound(), dataInt(top.fields().get(6)), resource);
   }
 
+  private static void assertCfmmV5Tail(
+      PoolFixture fixture, PlutusData.Constr top, String resource) {
+    assertEquals("v5", fixture.apiVersion(), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(6)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(7)), resource);
+    assertStakingCredentialList(fixture, top.fields().get(8), resource);
+    assertEquals(BigInteger.ZERO, dataInt(top.fields().get(9)), resource);
+    assertArrayEquals(
+        fixture.expectedTailBytes(),
+        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(10)).bytes(),
+        resource);
+    assertEquals(BigInteger.ZERO, fixture.apiPoolLqBound(), resource);
+    assertEquals(0, fixture.apiRoyaltyFee(), resource);
+    assertEquals(0, fixture.apiRoyaltyX(), resource);
+    assertEquals(0, fixture.apiRoyaltyY(), resource);
+    assertEquals(0, fixture.apiRoyaltyNonce(), resource);
+    assertEquals(0, fixture.apiRoyaltyPk().length, resource);
+    assertEquals("", fixture.apiRoyaltyUserAddress(), resource);
+  }
+
+  private static void assertCfmmV6Tail(
+      PoolFixture fixture, PlutusData.Constr top, String resource) {
+    assertEquals("v6", fixture.apiVersion(), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiRoyaltyFee()), dataInt(top.fields().get(6)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(7)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(8)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiRoyaltyX()), dataInt(top.fields().get(9)), resource);
+    assertEquals(BigInteger.valueOf(fixture.apiRoyaltyY()), dataInt(top.fields().get(10)), resource);
+    assertStakingCredentialList(fixture, top.fields().get(11), resource);
+    assertArrayEquals(
+        fixture.expectedTailBytes(),
+        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(12)).bytes(),
+        resource);
+    assertArrayEquals(
+        fixture.apiRoyaltyPk(),
+        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(13)).bytes(),
+        resource);
+    assertEquals(BigInteger.valueOf(fixture.apiRoyaltyNonce()), dataInt(top.fields().get(14)), resource);
+    assertEquals(BigInteger.ZERO, fixture.apiPoolLqBound(), resource);
+    assertFalse(fixture.apiRoyaltyUserAddress().isBlank(), resource);
+  }
+
   private static void assertWeightedV2Tail(
       PoolFixture fixture, PlutusData.Constr top, String resource) {
     assertEquals("v2", fixture.apiVersion(), resource);
@@ -191,7 +266,17 @@ final class SplashSpectrumFixtureSeedTest {
     assertEquals(BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(7)), resource);
     assertEquals(BigInteger.ZERO, fixture.apiPoolLqBound(), resource);
 
-    PlutusData.DataList stakingData = assertInstanceOf(PlutusData.DataList.class, top.fields().get(8));
+    assertStakingCredentialList(fixture, top.fields().get(8), resource);
+
+    assertArrayEquals(
+        fixture.expectedTailBytes(),
+        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(9)).bytes(),
+        resource);
+  }
+
+  private static void assertStakingCredentialList(
+      PoolFixture fixture, PlutusData data, String resource) {
+    PlutusData.DataList stakingData = assertInstanceOf(PlutusData.DataList.class, data);
     assertEquals(1, stakingData.items().size(), resource);
     PlutusData.Constr outer = assertInstanceOf(PlutusData.Constr.class, stakingData.items().getFirst());
     assertEquals(0, outer.alternative(), resource);
@@ -202,11 +287,6 @@ final class SplashSpectrumFixtureSeedTest {
     assertArrayEquals(
         fixture.expectedStakingCredential(),
         assertInstanceOf(PlutusData.DataBytes.class, inner.fields().getFirst()).bytes(),
-        resource);
-
-    assertArrayEquals(
-        fixture.expectedTailBytes(),
-        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(9)).bytes(),
         resource);
   }
 
@@ -258,6 +338,12 @@ final class SplashSpectrumFixtureSeedTest {
         Long.parseLong(required(p, "api_treasury_fee")),
         Long.parseLong(required(p, "api_treasury_x")),
         Long.parseLong(required(p, "api_treasury_y")),
+        Long.parseLong(p.getProperty("api_royalty_fee", "0").trim()),
+        Long.parseLong(p.getProperty("api_royalty_x", "0").trim()),
+        Long.parseLong(p.getProperty("api_royalty_y", "0").trim()),
+        Long.parseLong(p.getProperty("api_royalty_nonce", "0").trim()),
+        optionalHex(p, "api_royalty_pk"),
+        p.getProperty("api_royalty_user_address", "").trim(),
         bigInt(p, "api_pool_lq_bound"),
         required(p, "pool_nft_policy"),
         required(p, "pool_nft_name"),
@@ -353,6 +439,12 @@ final class SplashSpectrumFixtureSeedTest {
       long apiTreasuryFee,
       long apiTreasuryX,
       long apiTreasuryY,
+      long apiRoyaltyFee,
+      long apiRoyaltyX,
+      long apiRoyaltyY,
+      long apiRoyaltyNonce,
+      byte[] apiRoyaltyPk,
+      String apiRoyaltyUserAddress,
       BigInteger apiPoolLqBound,
       String poolNftPolicy,
       String poolNftName,
@@ -378,6 +470,7 @@ final class SplashSpectrumFixtureSeedTest {
       paymentCredential = paymentCredential.clone();
       datumHash = datumHash.clone();
       inlineDatum = inlineDatum.clone();
+      apiRoyaltyPk = apiRoyaltyPk.clone();
       stakeAdminPolicy = stakeAdminPolicy.clone();
       expectedStakingCredential = expectedStakingCredential.clone();
       expectedTailBytes = expectedTailBytes.clone();
@@ -401,6 +494,11 @@ final class SplashSpectrumFixtureSeedTest {
     @Override
     public byte[] stakeAdminPolicy() {
       return stakeAdminPolicy.clone();
+    }
+
+    @Override
+    public byte[] apiRoyaltyPk() {
+      return apiRoyaltyPk.clone();
     }
 
     @Override

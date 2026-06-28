@@ -440,6 +440,12 @@ applicable.
   coverage: `SplashSpectrumFixtureSeedTest` persists Koios/Splash API evidence for sample
   `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1`, proves weighted datum/API
   consistency, and keeps broader Splash/Spectrum decoder/backfill/public coverage open.
+- [x] Splash/Spectrum source-mapped `cfmm:v5` and `cfmm:v6` pool fixture seeds are complete without
+  public coverage: `SplashSpectrumFixtureSeedTest` persists current unspent Koios/Splash API evidence
+  for samples
+  `a8662f38a372eb34462335903022d828cb4c8f07f73a9536f6f851909b9b0162#0` and
+  `89bbd06b030e72b4f0f3453e929c845a60c3b7217893dda7453bea7bd4cd9e27#1`, prove datum/value/API
+  consistency, and keep broader Splash/Spectrum decoder/backfill/public coverage open.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
@@ -1221,9 +1227,10 @@ applicable.
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
 - [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
-  and an external oracle row. Source-mapped Spectrum legacy `cfmm:v1` and Splash/Spectrum
-  `weighted:v2` pool seeds are now pinned and tested, but the other live families, swaps, non-swap
-  spends, pending orders, and oracle comparison rows remain missing.
+  and an external oracle row. Source-mapped Spectrum legacy `cfmm:v1`, Splash/Spectrum `cfmm:v5`,
+  Splash/Spectrum `cfmm:v6`, and Splash/Spectrum `weighted:v2` pool seeds are now pinned and tested,
+  but unresolved live families, swaps, non-swap spends, pending orders, and oracle comparison rows
+  remain missing.
 - [ ] Implement, test, and register Splash/Spectrum decoder(s), then backfill ClickHouse and verify
   public rows plus `/v1/dex/coverage`.
 - [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
@@ -1265,16 +1272,20 @@ applicable.
   and explicit false deployment/config/ref-NFT verification flags so this does not imply public V2
   coverage. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.GeniusYieldFixtureSeedTest --rerun-tasks`.
-- [x] 2026-06-28 Splash/Spectrum `cfmm:v1` and `weighted:v2` pool fixture seeds:
+- [x] 2026-06-28 Splash/Spectrum `cfmm:v1`, `cfmm:v5`, `cfmm:v6`, and `weighted:v2` pool fixture
+  seeds:
   `bean-index/src/test/resources/dex/splash-spectrum/` now pins source-mapped Spectrum legacy
   `cfmm:v1` sample `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0` and
-  Splash/Spectrum `weighted:v2` sample
-  `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1` with Koios output fields,
-  inline datum bytes, Splash API pool fields, source revision/path evidence, and explicit false
-  decoder/public-coverage flags. `SplashSpectrumFixtureSeedTest` verifies datum hashes, payment
-  credentials, constructor shapes, datum asset fields, CFMM/weighted-specific datum tails, API/value
-  consistency, and absent public registry coverage. Verification: `nix develop --accept-flake-config -c gradle :bean-index:test
-  --tests com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
+  Splash/Spectrum samples `a8662f38a372eb34462335903022d828cb4c8f07f73a9536f6f851909b9b0162#0`
+  (`cfmm:v5`), `89bbd06b030e72b4f0f3453e929c845a60c3b7217893dda7453bea7bd4cd9e27#1`
+  (`cfmm:v6`), and `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1`
+  (`weighted:v2`) with Koios output fields, inline datum bytes, Splash API pool fields, source
+  revision/path evidence, and explicit false decoder/public-coverage flags.
+  `SplashSpectrumFixtureSeedTest` verifies datum hashes, payment credentials, constructor shapes,
+  datum asset fields, CFMM/weighted-specific datum tails including v5 treasury fields and v6 royalty
+  fields, API/value consistency, and absent public registry coverage. Verification: `nix develop
+  --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
   includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through

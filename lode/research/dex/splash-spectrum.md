@@ -161,9 +161,13 @@ Observed 2026-06-28 facts:
   `stable:v1=1`, `weighted:v1=35`, and `weighted:v2=25`.
 - Koios resolved all 1,217 Splash API output refs. All had inline datum bytes and datum hashes.
 - The source-mapped Spectrum legacy `cfmm:v1` sample
-  `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0` and Splash/Spectrum
-  `weighted:v2` sample `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1`
-  are now persisted under `bean-index/src/test/resources/dex/splash-spectrum/` and tested by
+  `e022c85728cad2c448c8f4d20b7bc31149ebeee951fa28f5ffa8598ec2584e24#0`, Splash/Spectrum
+  `cfmm:v5` sample `a8662f38a372eb34462335903022d828cb4c8f07f73a9536f6f851909b9b0162#0`,
+  Splash/Spectrum `cfmm:v6` sample
+  `89bbd06b030e72b4f0f3453e929c845a60c3b7217893dda7453bea7bd4cd9e27#1`, and
+  Splash/Spectrum `weighted:v2` sample
+  `2435d87d98a9d59290ea10223be7ad6f0448471ca37881b3d8fb5751f072bf8e#1` are now persisted under
+  `bean-index/src/test/resources/dex/splash-spectrum/` and tested by
   `SplashSpectrumFixtureSeedTest`. The seeds pin Koios output fields, inline datum bytes, Splash API
   pool fields, source revision/path evidence, and explicit false decoder/public-coverage flags.
 - One `cfmm:v5` API row resolved as already spent despite `duplicated=false`; exclude or explain this
