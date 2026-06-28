@@ -78,10 +78,13 @@ mode="$(cat "$FAKE_SCREENSHOT_MODE_FILE")"
 printf '%s\t%s\n' "$url" "$out" >>"$FAKE_SCREENSHOT_LOG"
 case "$mode" in
   good)
-    printf 'fake png screenshot for %s\n' "$url" >"$out"
+    printf '\211PNG\r\n\032\nfake png screenshot for %s\n' "$url" >"$out"
     ;;
   empty)
     : >"$out"
+    ;;
+  text)
+    printf 'fake png screenshot for %s\n' "$url" >"$out"
     ;;
   fail)
     exit 7
@@ -574,6 +577,21 @@ if FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$scree
   exit 1
 fi
 grep -F 'observatory screenshot command did not create a non-empty public-observatory-screenshot.png' "$TMP/empty-screenshot.err" >/dev/null
+
+printf 'text\n' >"$screenshot_mode_file"
+if FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$screenshot_log" \
+  CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/text-screenshot" \
+  --run-id=text_screenshot \
+  --worker-version=test-worker-version \
+  --observatory-screenshot-cmd="$fake_screenshot" >"$TMP/text-screenshot.out" 2>"$TMP/text-screenshot.err"; then
+  echo "expected operational evidence to fail when screenshot command writes a non-PNG artifact" >&2
+  exit 1
+fi
+grep -F 'observatory screenshot artifact is not a PNG file' "$TMP/text-screenshot.err" >/dev/null
+
 printf 'good\n' >"$screenshot_mode_file"
 
 printf 'bad-orderbook-route\n' >"$mode_file"

@@ -834,6 +834,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `--require-observatory-screenshot` is set without a non-empty artifact. This makes future
   Worker/static deploy evidence screenshot-ready without claiming that any future deploy has already
   been captured.
+- [x] Harden observatory screenshot evidence to reject fake PNG artifacts:
+  `scripts/dex-cnt-operational-evidence.sh` now validates the `public-observatory-screenshot.png`
+  PNG signature before recording bytes/SHA-256, and regression coverage rejects a text file with a
+  `.png` name. Verification: `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
 - [x] Harden synthetic pending-order evidence without claiming live mainnet proof:
   `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
   filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a

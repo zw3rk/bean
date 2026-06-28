@@ -550,6 +550,9 @@ schemas.
   and SHA-256 in `evidence.properties`, and fails closed when a required screenshot command is
   missing or writes an empty artifact. Future deploy evidence remains recurring until operators run
   the screenshot capture for each Worker/static deploy.
+- [x] Public screenshot evidence now proves PNG shape before accepting the artifact:
+  `scripts/dex-cnt-operational-evidence.sh` rejects non-PNG bytes even when the file is non-empty and
+  named `public-observatory-screenshot.png`.
 - [x] Splash current CFMM local hardening is mirrored in the analytics plan: same-asset `cfmm:v5` and
   `cfmm:v6` datum mutations now fail closed locally, while public Splash/Spectrum coverage and
   UI/status acceptance remain gated on production evidence.

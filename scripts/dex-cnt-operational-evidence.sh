@@ -300,8 +300,14 @@ if [ -n "$OBSERVATORY_SCREENSHOT_CMD" ]; then
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = process.argv[2];
+const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const data = fs.readFileSync(path);
+if (data.length < pngSignature.length || !data.subarray(0, pngSignature.length).equals(pngSignature)) {
+  console.error("error: observatory screenshot artifact is not a PNG file");
+  process.exit(1);
+}
 const bytes = fs.statSync(path).size;
-const sha256 = crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex");
+const sha256 = crypto.createHash("sha256").update(data).digest("hex");
 console.log(`${bytes}\t${sha256}`);
 NODE
   )"
