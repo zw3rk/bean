@@ -806,6 +806,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `assetY == assetX` and proves they fail closed before emitting local pool rows. Public
   Splash/Spectrum coverage still requires broader golden vectors, registration, backfill/load, public
   route evidence, label audits, and dashboard evidence.
+- [x] Harden Splash/Spectrum cross-family local registry silence without claiming public coverage:
+  local current-CFMM registries now reject legacy `cfmm:v1` and weighted-v2 fixtures, while local
+  weighted-v2 registries reject legacy/current CFMM fixtures. This pins the family split at the
+  `DexCntEnricher` boundary even though `poolIdOf` can see broad value-only pool identifiers.
 - [x] Add rendered observatory screenshot support to the recurring deploy evidence path:
   `scripts/dex-cnt-operational-evidence.sh` can invoke an operator-supplied screenshot command,
   archive `public-observatory-screenshot.png`, record byte count/SHA-256, and fail closed when

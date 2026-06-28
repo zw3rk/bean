@@ -249,6 +249,23 @@ final class SplashCurrentCfmmPoolDecoderTest {
     assertTrue(secondRows.swaps().isEmpty(), "reserve-delta trades are disabled for Splash current");
   }
 
+  @Test
+  void localRegistryKeepsLegacyAndWeightedFamiliesOutOfCurrentCfmmDecoder() {
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry();
+
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
+        List.of(
+            SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1(),
+            SpectrumLegacyCfmmFixtureSupport.weightedV2())) {
+      DexCntEnricher.BlockDexRows rows =
+          new DexCntEnricher(localRegistry).enrich(fixture.block(0x73, 0x73));
+
+      assertTrue(rows.pools().isEmpty(), fixture.surface());
+      assertTrue(rows.swaps().isEmpty(), fixture.surface());
+      assertTrue(rows.orderBookFills().isEmpty(), fixture.surface());
+    }
+  }
+
   private static PoolState decode(SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture) {
     return DEF.decodePool(
             fixture.value(),

@@ -233,6 +233,24 @@ final class SplashWeightedV2PoolDecoderTest {
     assertTrue(secondRows.swaps().isEmpty(), "reserve-delta trades are disabled for weighted v2");
   }
 
+  @Test
+  void localRegistryKeepsCfmmFamiliesOutOfWeightedDecoder() {
+    DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashWeightedLocalRegistry();
+
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
+        List.of(
+            SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
+            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+      DexCntEnricher.BlockDexRows rows =
+          new DexCntEnricher(localRegistry).enrich(fixture.block(0x7E, 0x7E));
+
+      assertTrue(rows.pools().isEmpty(), fixture.surface());
+      assertTrue(rows.swaps().isEmpty(), fixture.surface());
+      assertTrue(rows.orderBookFills().isEmpty(), fixture.surface());
+    }
+  }
+
   private static PoolState decode(SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture) {
     return DEF.decodePool(
             fixture.value(),

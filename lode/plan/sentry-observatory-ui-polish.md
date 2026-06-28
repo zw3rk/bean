@@ -549,6 +549,9 @@ schemas.
 - [x] Splash current CFMM local hardening is mirrored in the analytics plan: same-asset `cfmm:v5` and
   `cfmm:v6` datum mutations now fail closed locally, while public Splash/Spectrum coverage and
   UI/status acceptance remain gated on production evidence.
+- [x] Splash/Spectrum cross-family registry silence is mirrored in the analytics plan: local
+  current-CFMM and weighted-v2 registries now reject the other Splash/Spectrum fixture families at the
+  enrichment boundary, without adding public coverage.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.
