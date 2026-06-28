@@ -48,8 +48,11 @@ final class MuesliSwapFixtureSeedTest {
             "/dex/muesliswap/amm/pool-worldmobile-after-2812.properties",
             "/dex/muesliswap/amm/pool-worldmobile-withdraw-before-1750.properties",
             "/dex/muesliswap/amm/pool-worldmobile-withdraw-after-1750.properties",
+            "/dex/muesliswap/amm/pool-sundae-deposit-before-7169.properties",
+            "/dex/muesliswap/amm/pool-sundae-deposit-after-7169.properties",
             "/dex/muesliswap/amm/batch-order-a6cf.properties",
-            "/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties")) {
+            "/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties",
+            "/dex/muesliswap/amm/batch-order-deposit-sundae-fae7.properties")) {
       DatumFixture fixture = loadDatumFixture(resource);
 
       assertTrue(fixture.ref().contains("#"), resource);
@@ -169,6 +172,30 @@ final class MuesliSwapFixtureSeedTest {
   }
 
   @Test
+  void ammDepositBatchOrderSeedPinsOrderStepAndDepositedAsset() {
+    DatumFixture batch =
+        loadDatumFixture("/dex/muesliswap/amm/batch-order-deposit-sundae-fae7.properties");
+    PlutusData.Constr top =
+        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(batch.inlineDatum()));
+    PlutusData.Constr step = assertInstanceOf(PlutusData.Constr.class, top.fields().get(3));
+
+    assertEquals(
+        Integer.parseInt(required(batch.properties(), "expected_order_step_constructor")),
+        step.alternative());
+    assertEquals("Deposit", required(batch.properties(), "expected_order_step"));
+    assertEquals(1, step.fields().size());
+    assertEquals(
+        new BigInteger(required(batch.properties(), "expected_min_lp")),
+        assertInstanceOf(PlutusData.DataInt.class, step.fields().get(0)).value());
+    assertEquals("10000000324", required(batch.properties(), "deposit_token_quantity"));
+    assertEquals(
+        "9a9693a9a37912a5097918f97918d15240c92ab729a0b7c4aa144d77",
+        required(batch.properties(), "deposit_token_policy"));
+    assertEquals("53554e444145", required(batch.properties(), "deposit_token_name"));
+    assertEquals("SUNDAE", required(batch.properties(), "deposit_token_label"));
+  }
+
+  @Test
   void ammWithdrawSeedPinsSameSignDeltasAndLiquidityBurn() {
     DatumFixture before =
         loadDatumFixture("/dex/muesliswap/amm/pool-worldmobile-withdraw-before-1750.properties");
@@ -198,6 +225,39 @@ final class MuesliSwapFixtureSeedTest {
     assertTrue(deltaA.signum() < 0);
     assertTrue(deltaB.signum() < 0);
     assertEquals(bigInt(batch.properties(), "lp_token_quantity").negate(), liquidityDelta);
+  }
+
+  @Test
+  void ammDepositSeedPinsSameSignDeltasAndLiquidityGrowth() {
+    DatumFixture before =
+        loadDatumFixture("/dex/muesliswap/amm/pool-sundae-deposit-before-7169.properties");
+    DatumFixture after =
+        loadDatumFixture("/dex/muesliswap/amm/pool-sundae-deposit-after-7169.properties");
+    DatumFixture batch =
+        loadDatumFixture("/dex/muesliswap/amm/batch-order-deposit-sundae-fae7.properties");
+    Properties deposit = loadProperties("/dex/muesliswap/amm/deposit-sundae-7169.properties");
+
+    assertEquals(required(deposit, "before_pool_ref"), before.ref());
+    assertEquals(required(deposit, "after_pool_ref"), after.ref());
+    assertEquals(required(deposit, "batch_order_ref"), batch.ref());
+    assertEquals(required(before.properties(), "spent_by_tx_id"), required(deposit, "tx_id"));
+    assertEquals(required(batch.properties(), "spent_by_tx_id"), required(deposit, "tx_id"));
+
+    BigInteger deltaA = BigInteger.valueOf(after.coin()).subtract(BigInteger.valueOf(before.coin()));
+    BigInteger deltaB =
+        bigInt(after.properties(), "pool_token_quantity")
+            .subtract(bigInt(before.properties(), "pool_token_quantity"));
+    BigInteger liquidityDelta =
+        bigInt(after.properties(), "expected_total_liquidity")
+            .subtract(bigInt(before.properties(), "expected_total_liquidity"));
+
+    assertEquals(bigInt(deposit, "expected_delta_reserve_a"), deltaA);
+    assertEquals(bigInt(deposit, "expected_delta_reserve_b"), deltaB);
+    assertEquals(bigInt(deposit, "expected_delta_total_liquidity"), liquidityDelta);
+    assertTrue(deltaA.signum() > 0);
+    assertTrue(deltaB.signum() > 0);
+    assertTrue(liquidityDelta.signum() > 0);
+    assertEquals(bigInt(batch.properties(), "deposit_token_quantity"), deltaB);
   }
 
   @Test

@@ -78,6 +78,14 @@ final class MuesliSwapAmmPoolDecoderTest {
       loadBatchOrder("/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties");
   private static final NonSwapFixture WORLD_MOBILE_WITHDRAW =
       loadNonSwap("/dex/muesliswap/amm/withdraw-worldmobile-1750.properties");
+  private static final PoolFixture SUNDAE_DEPOSIT_BEFORE =
+      loadPool("/dex/muesliswap/amm/pool-sundae-deposit-before-7169.properties");
+  private static final PoolFixture SUNDAE_DEPOSIT_AFTER =
+      loadPool("/dex/muesliswap/amm/pool-sundae-deposit-after-7169.properties");
+  private static final BatchOrderFixture SUNDAE_DEPOSIT_ORDER =
+      loadBatchOrder("/dex/muesliswap/amm/batch-order-deposit-sundae-fae7.properties");
+  private static final NonSwapFixture SUNDAE_DEPOSIT =
+      loadNonSwap("/dex/muesliswap/amm/deposit-sundae-7169.properties");
 
   @Test
   void livePoolDatumDecodesPoolIdFeeAndReserves() {
@@ -129,28 +137,25 @@ final class MuesliSwapAmmPoolDecoderTest {
   }
 
   @Test
-  void liveWithdrawBatchOrderVectorDoesNotProduceReserveDeltaSwap() {
+  void liveNonSwapBatchOrderVectorsDoNotProduceReserveDeltaSwaps() {
     assertReserveDeltaNoSwap(
         WORLD_MOBILE_WITHDRAW_BEFORE, WORLD_MOBILE_WITHDRAW_AFTER, WORLD_MOBILE_WITHDRAW);
-    assertTrue(DEF.poolIdOf(WORLD_MOBILE_WITHDRAW_ORDER.value()).isEmpty());
-    assertTrue(
-        DEF.decodePool(
-                WORLD_MOBILE_WITHDRAW_ORDER.value(),
-                WORLD_MOBILE_WITHDRAW_ORDER.coin(),
-                WORLD_MOBILE_WITHDRAW_ORDER.inlineDatum(),
-                batchOrderAddress(),
-                WORLD_MOBILE_WITHDRAW.slot(),
-                WORLD_MOBILE_WITHDRAW_ORDER.blockNo(),
-                WORLD_MOBILE_WITHDRAW_ORDER.txId())
-            .isEmpty());
+    assertBatchOrderDoesNotDecodeAsPool(WORLD_MOBILE_WITHDRAW_ORDER, WORLD_MOBILE_WITHDRAW.slot());
+    assertReserveDeltaNoSwap(SUNDAE_DEPOSIT_BEFORE, SUNDAE_DEPOSIT_AFTER, SUNDAE_DEPOSIT);
+    assertBatchOrderDoesNotDecodeAsPool(SUNDAE_DEPOSIT_ORDER, SUNDAE_DEPOSIT.slot());
   }
 
   @Test
-  void localTrackerAndEnricherDoNotEmitWithdrawAsSwap() {
-    IngestBlock beforeBlock =
-        blockWithPoolOutput(WORLD_MOBILE_WITHDRAW_BEFORE, WORLD_MOBILE_WITHDRAW.slot() - 1);
-    IngestBlock afterBlock =
-        blockWithPoolOutput(WORLD_MOBILE_WITHDRAW_AFTER, WORLD_MOBILE_WITHDRAW.slot());
+  void localTrackerAndEnricherDoNotEmitNonSwapBatchOrdersAsSwaps() {
+    assertTrackerAndEnricherNoSwap(
+        WORLD_MOBILE_WITHDRAW_BEFORE, WORLD_MOBILE_WITHDRAW_AFTER, WORLD_MOBILE_WITHDRAW);
+    assertTrackerAndEnricherNoSwap(SUNDAE_DEPOSIT_BEFORE, SUNDAE_DEPOSIT_AFTER, SUNDAE_DEPOSIT);
+  }
+
+  private static void assertTrackerAndEnricherNoSwap(
+      PoolFixture beforeFixture, PoolFixture afterFixture, NonSwapFixture nonSwap) {
+    IngestBlock beforeBlock = blockWithPoolOutput(beforeFixture, nonSwap.slot() - 1);
+    IngestBlock afterBlock = blockWithPoolOutput(afterFixture, nonSwap.slot());
     DexRegistry localRegistry = new DexRegistry(List.of(DEF));
     DexTradeTracker tracker =
         new DexTradeTracker(
@@ -162,7 +167,7 @@ final class MuesliSwapAmmPoolDecoderTest {
     tracker.apply(beforeBlock);
     tracker.apply(afterBlock);
 
-    assertTrue(tracker.pairs().isEmpty(), "withdraw deltas must not create a trade pair");
+    assertTrue(tracker.pairs().isEmpty(), "non-swap deltas must not create a trade pair");
 
     DexCntEnricher enricher = new DexCntEnricher(localRegistry);
     DexCntEnricher.BlockDexRows seedRows = enricher.enrich(beforeBlock);
@@ -171,7 +176,7 @@ final class MuesliSwapAmmPoolDecoderTest {
 
     DexCntEnricher.BlockDexRows rows = enricher.enrich(afterBlock);
     assertEquals(1, rows.pools().size());
-    assertTrue(rows.swaps().isEmpty(), "withdraw deltas must not export a swap row");
+    assertTrue(rows.swaps().isEmpty(), "non-swap deltas must not export a swap row");
     assertTrue(new DexCntEnricher(DexRegistry.mainnet()).enrich(afterBlock).pools().isEmpty());
   }
 
@@ -212,8 +217,10 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertEquals(Optional.of(nonSwap.poolToken()), before.assetB());
     assertEquals(nonSwap.expectedDeltaReserveA(), after.reserveA().subtract(before.reserveA()));
     assertEquals(nonSwap.expectedDeltaReserveB(), after.reserveB().subtract(before.reserveB()));
-    assertTrue(nonSwap.expectedDeltaReserveA().signum() < 0);
-    assertTrue(nonSwap.expectedDeltaReserveB().signum() < 0);
+    int signA = nonSwap.expectedDeltaReserveA().signum();
+    int signB = nonSwap.expectedDeltaReserveB().signum();
+    assertEquals(signA, signB, "non-swap liquidity movements must be same-sign");
+    assertTrue(signA != 0, "non-swap fixture must change reserves");
     assertTrue(Swaps.fromDelta(before, after).isEmpty());
   }
 
@@ -372,25 +379,23 @@ final class MuesliSwapAmmPoolDecoderTest {
   void batchOrderFixtureDoesNotDecodeAsPool() {
     assertTrue(DEF.poolIdOf(BATCH_ORDER.value()).isEmpty());
     assertTrue(DEF.poolIdOf(WORLD_MOBILE_WITHDRAW_ORDER.value()).isEmpty());
+    assertTrue(DEF.poolIdOf(SUNDAE_DEPOSIT_ORDER.value()).isEmpty());
+    assertBatchOrderDoesNotDecodeAsPool(BATCH_ORDER, 1);
+    assertBatchOrderDoesNotDecodeAsPool(WORLD_MOBILE_WITHDRAW_ORDER, 1);
+    assertBatchOrderDoesNotDecodeAsPool(SUNDAE_DEPOSIT_ORDER, 1);
+  }
+
+  private static void assertBatchOrderDoesNotDecodeAsPool(BatchOrderFixture order, long slot) {
+    assertTrue(DEF.poolIdOf(order.value()).isEmpty());
     assertTrue(
         DEF.decodePool(
-                BATCH_ORDER.value(),
-                BATCH_ORDER.coin(),
-                BATCH_ORDER.inlineDatum(),
+                order.value(),
+                order.coin(),
+                order.inlineDatum(),
                 batchOrderAddress(),
-                1,
-                BATCH_ORDER.blockNo(),
-                BATCH_ORDER.txId())
-            .isEmpty());
-    assertTrue(
-        DEF.decodePool(
-                WORLD_MOBILE_WITHDRAW_ORDER.value(),
-                WORLD_MOBILE_WITHDRAW_ORDER.coin(),
-                WORLD_MOBILE_WITHDRAW_ORDER.inlineDatum(),
-                batchOrderAddress(),
-                1,
-                WORLD_MOBILE_WITHDRAW_ORDER.blockNo(),
-                WORLD_MOBILE_WITHDRAW_ORDER.txId())
+                slot,
+                order.blockNo(),
+                order.txId())
             .isEmpty());
   }
 
@@ -531,13 +536,14 @@ final class MuesliSwapAmmPoolDecoderTest {
 
   private static BatchOrderFixture loadBatchOrder(String resource) {
     Properties p = load(resource);
+    String prefix = p.containsKey("lp_token_policy") ? "lp_token" : "deposit_token";
     return new BatchOrderFixture(
         required(p, "tx_id"),
         longValue(p, "coin"),
         hex(p, "inline_datum"),
         longValue(p, "block_no"),
-        asset(p, "lp_token"),
-        bigInt(p, "lp_token_quantity"));
+        asset(p, prefix),
+        bigInt(p, prefix + "_quantity"));
   }
 
   private static SwapFixture loadSwap(String resource) {
@@ -659,10 +665,10 @@ final class MuesliSwapAmmPoolDecoderTest {
       long coin,
       byte[] inlineDatum,
       long blockNo,
-      AssetId lpToken,
-      BigInteger lpTokenQuantity) {
+      AssetId asset,
+      BigInteger quantity) {
     MultiAsset value() {
-      return new MultiAsset(Map.of(lpToken, lpTokenQuantity));
+      return new MultiAsset(Map.of(asset, quantity));
     }
   }
 

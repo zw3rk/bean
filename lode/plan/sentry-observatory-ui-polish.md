@@ -375,8 +375,8 @@ schemas.
 - [x] MuesliSwap live fixture seed progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   V1/V1.1 open order seeds, AMM pool/batch-order datum seeds, and two AMM old/new reserve-delta
-  vectors are now pinned and tested; the first real AMM `Withdraw` non-swap vector is also pinned and
-  tested. Matched/cancel order-book transactions, remaining AMM `Deposit`/`OneSideDeposit` vectors,
+  vectors are now pinned and tested; real AMM `Withdraw` and `Deposit` non-swap vectors are also
+  pinned and tested. Matched/cancel order-book transactions, remaining AMM `OneSideDeposit` vectors,
   additional negative fixtures, oracle comparison, and public coverage remain open.
 - [x] MuesliSwap AMM local decoder progress is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
@@ -385,8 +385,8 @@ schemas.
   backfill/load, and public evidence exist.
 - [x] Current MuesliSwap AMM local-coverage work is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
-  the next real `Deposit`/`OneSideDeposit` non-swap vector is explicitly tracked as in progress in
-  the compact open todo ledger and remains public-coverage-gated.
+  the real `Deposit` non-swap vector is closed locally, and the remaining real `OneSideDeposit`
+  vector is explicitly tracked as an open public-coverage gate.
 - [x] Latest open missing-item re-audit is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-open-missing-item-todo-ledger-2026-06-28-re-audit):
   WingRiders production coverage, MuesliSwap/GeniusYield order-book coverage, MuesliSwap AMM coverage,

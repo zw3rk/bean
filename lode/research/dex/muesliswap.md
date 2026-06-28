@@ -78,7 +78,7 @@ Pinned AMM source blobs:
 - Any V2/audited order validator addresses not covered by the older repo remain future discovery.
 - Datum-hash versus inline-datum behavior is now partially captured: V1/V1.1 open order seed outputs
   show hashless/hash-only behavior, and AMM pool/batch-order datum bytes are pinned. Matched
-  order-book transactions, old/new AMM pool pairs, redeemers, and non-swap AMM spends remain open.
+  order-book transactions, one-side-deposit AMM spends, and external comparison evidence remain open.
 
 Live identifier audit (2026-06-28, Koios mainnet `address_info`; details in
 [MuesliSwap live identifier audit](../../reports/2026-06-28-muesliswap-live-identifier-audit.md)):
@@ -145,10 +145,16 @@ Non-swap AMM vector increment (2026-06-28, Koios mainnet `tx_utxos`, `utxo_info`
   a real `Withdraw` batch-order spend. `odStep` constructor `1` consumes `488_850_848` LP units, the
   pool reserves move by `-265_512_667` lovelace and `-1_060_545_776` `worldmobiletoken`, and the
   pool datum total-liquidity field decreases by the consumed LP amount.
+- `batch-order-deposit-sundae-fae7.properties`,
+  `pool-sundae-deposit-before-7169.properties`, `pool-sundae-deposit-after-7169.properties`, and
+  `deposit-sundae-7169.properties` pin a real `Deposit` batch-order spend. `odStep` constructor `0`
+  deposits `10_000_000_324` SUNDAE units, the pool reserves move by `+43_206_479` lovelace and
+  `+10_000_000_324` SUNDAE units, and the pool datum total-liquidity field grows by `+618_890_993`.
 
-This closes the first real non-swap AMM batch-order evidence slice. Remaining AMM gaps are `Deposit`
-and `OneSideDeposit` vectors, malformed/wrong-address negatives beyond the current local pool decoder
-coverage, external oracle/app comparison, production backfill/load, and public coverage.
+This closes the first negative and positive same-sign AMM liquidity movement evidence slices.
+Remaining AMM gaps are a real `OneSideDeposit` vector, malformed/wrong-address negatives beyond the
+current local pool decoder coverage, external oracle/app comparison, production backfill/load, and
+public coverage.
 
 ## Datum and model notes
 
@@ -202,8 +208,8 @@ creator/taker semantics.
 
 AMM batch orders are not swaps by themselves. Treat `Deposit`, `Withdraw`, and `OneSideDeposit` as
 non-swap order intents unless a separate transaction-context decoder proves a swap-like effect. The
-first real `Withdraw` vector now proves same-sign reserve deltas must not be emitted as reserve-delta
-swap rows.
+first real `Withdraw` and `Deposit` vectors now prove negative and positive same-sign reserve deltas
+must not be emitted as reserve-delta swap rows.
 
 ## Legacy order-book fill model
 
