@@ -237,6 +237,25 @@ if "$ROOT/scripts/sundae-v3-backfill-load.sh" \
   exit 1
 fi
 
+raw_duplicate_pool="$TMP/raw-duplicate-pool"
+write_raw_export "$raw_duplicate_pool"
+grep -F '"dex":"SUNDAESWAP_V3"' "$raw_duplicate_pool/dex_pool_state.jsonl" >"$raw_duplicate_pool/duplicate-pool-row"
+cat "$raw_duplicate_pool/duplicate-pool-row" >>"$raw_duplicate_pool/dex_pool_state.jsonl"
+awk '{ if ($0 == "pool_rows=1") print "pool_rows=2"; else print }' \
+  "$raw_duplicate_pool/sundae-v3-fast-backfill.properties" \
+  >"$raw_duplicate_pool/sundae-v3-fast-backfill.properties.new"
+mv "$raw_duplicate_pool/sundae-v3-fast-backfill.properties.new" "$raw_duplicate_pool/sundae-v3-fast-backfill.properties"
+if "$ROOT/scripts/sundae-v3-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw_duplicate_pool" \
+  --filtered-dir="$TMP/filtered-duplicate-pool" \
+  --run-id=test_duplicate_pool \
+  --filter-only >"$TMP/duplicate-pool.out" 2>"$TMP/duplicate-pool.err"; then
+  echo "expected duplicate Sundae pool keys to fail" >&2
+  exit 1
+fi
+grep -F 'filtered Sundae duplicate pool keys detected: 1' "$TMP/duplicate-pool.err" >/dev/null
+
 raw_tmp="$TMP/raw-tmp"
 write_raw_export "$raw_tmp"
 printf 'partial\n' >"$raw_tmp/dex_swap.jsonl.tmp"

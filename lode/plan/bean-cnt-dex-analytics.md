@@ -2231,6 +2231,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `nix develop -c bash -c 'shellcheck scripts/sundae-v3-backfill-load.sh
   scripts/test/sundae-v3-backfill-load-test.sh'`, `nix develop -c make docs-check`, and
   `nix develop -c make lint`.
+- [x] 2026-06-28 SundaeSwap V3 filtered pool-key hardening:
+  `scripts/sundae-v3-backfill-load.sh` now rejects duplicate filtered pool-state keys before staging
+  a Sundae rerun, matching the existing duplicate swap-key guard. Regression coverage duplicates the
+  filtered `SUNDAESWAP_V3` pool row while adjusting the fast summary count so the duplicate-key guard
+  itself fails closed. Verification: `bash scripts/test/sundae-v3-backfill-load-test.sh`.
 - [x] 2026-06-27 SundaeSwap V3 context-only fallback guard:
   `SundaeSwapV3` now declares that reserve-delta-only swap reconstruction is not production-safe.
   `DexTradeTracker` and `DexCntEnricher` suppress generic `Swaps.fromDelta()` fallback for any

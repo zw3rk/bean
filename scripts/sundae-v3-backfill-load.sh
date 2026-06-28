@@ -265,7 +265,7 @@ filter_dex_file() {
 validate_filtered_files() {
   local pool_file="$FILTERED_DIR/dex_pool_state.jsonl"
   local swap_file="$FILTERED_DIR/dex_swap.jsonl"
-  local pool_rows swap_rows pool_leaks swap_leaks wrong_network_rows empty_order_ref duplicate_swaps
+  local pool_rows swap_rows pool_leaks swap_leaks wrong_network_rows empty_order_ref duplicate_pools duplicate_swaps
 
   pool_rows="$(count_rows "$pool_file")"
   swap_rows="$(count_rows "$swap_file")"
@@ -279,6 +279,13 @@ validate_filtered_files() {
   )"
   empty_order_ref="$(
     jq -r --arg dex "$DEX" 'select(.dex == $dex and ((.order_ref // "") == "")) | 1' "$swap_file" \
+      | wc -l \
+      | tr -d ' '
+  )"
+  duplicate_pools="$(
+    jq -r '[.network, .dex, .pool_id, (.slot_no | tostring), .tx_id] | @tsv' "$pool_file" \
+      | sort \
+      | uniq -d \
       | wc -l \
       | tr -d ' '
   )"
@@ -298,6 +305,7 @@ validate_filtered_files() {
   [ "$swap_leaks" = "0" ] || fail "filtered swap file contains non-$DEX rows"
   [ "$wrong_network_rows" = "0" ] || fail "filtered files contain rows outside network=$NETWORK: $wrong_network_rows"
   [ "$empty_order_ref" = "0" ] || fail "filtered Sundae swap rows without order_ref detected: $empty_order_ref"
+  [ "$duplicate_pools" = "0" ] || fail "filtered Sundae duplicate pool keys detected: $duplicate_pools"
   [ "$duplicate_swaps" = "0" ] || fail "filtered Sundae duplicate swap keys detected: $duplicate_swaps"
 
   cat >"$FILTERED_DIR/sundae-v3-backfill.properties" <<EOF

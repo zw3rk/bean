@@ -322,6 +322,10 @@ schemas.
   the faster validated backfill path is now `--sundae-v3-fast-backfill`.
 - [x] Keep the production evidence blocker attached to Sundae visibility: the fast path ran on Box B,
   loaded ClickHouse, and passed public route/UI checks.
+- [x] Harden future Sundae filtered backfill reruns against duplicate pool-state keys:
+  `scripts/sundae-v3-backfill-load.sh` now rejects duplicate filtered `SUNDAESWAP_V3` pool rows before
+  staging, with regression coverage that keeps the fast summary count matched so the duplicate-key
+  guard is what fails.
 - [x] Populated DEX order-detail evidence is present: public `/v1/dex/trades` rows have non-empty
   `order_ref`, gross input/output, minimum output, payout, fee side, decoded pair labels, and visible
   dashboard rendering.
