@@ -99,6 +99,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     Optional<OrderDatum> datum = datum(match, config.index());
     if (datum.isEmpty()
         || datum.get().priceKind() != PriceKind.FIXED
+        || !datum.get().validAt(slot)
         || !fillRedeemer(match, tx)
         || !offerMatches(match, datum.get(), config.config())) {
       return Optional.empty();
@@ -185,7 +186,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       PlutusData data = PlutusData.decode(inline);
       if (!(data instanceof PlutusData.Constr c)
           || c.alternative() != 0
-          || c.fields().size() != 7
+          || c.fields().size() != 9
           || !(c.fields().get(0) instanceof PlutusData.DataBytes creator)
           || creator.bytes().length == 0
           || !(c.fields().get(1) instanceof PlutusData.DataBytes orderNftName)
@@ -195,13 +196,22 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
           || offerAmount.value().signum() <= 0
           || !(c.fields().get(5) instanceof PlutusData.DataInt requestAmount)
           || requestAmount.value().signum() <= 0
-          || !(c.fields().get(6) instanceof PlutusData.Constr price)) {
+          || !(c.fields().get(6) instanceof PlutusData.Constr price)
+          || !(c.fields().get(7) instanceof PlutusData.DataInt validFrom)
+          || !(c.fields().get(8) instanceof PlutusData.DataInt validUntil)) {
         return Optional.empty();
       }
       Optional<AssetRef> offerAsset = assetRef(c.fields().get(2));
       Optional<AssetRef> requestAsset = assetRef(c.fields().get(4));
       Optional<PriceKind> priceKind = priceKind(price);
-      if (offerAsset.isEmpty() || requestAsset.isEmpty() || priceKind.isEmpty()) {
+      Optional<Long> validFromSlot = validSlot(validFrom);
+      Optional<Long> validUntilSlot = validSlot(validUntil);
+      if (offerAsset.isEmpty()
+          || requestAsset.isEmpty()
+          || priceKind.isEmpty()
+          || validFromSlot.isEmpty()
+          || validUntilSlot.isEmpty()
+          || validFromSlot.get() > validUntilSlot.get()) {
         return Optional.empty();
       }
       return Optional.of(
@@ -210,8 +220,19 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
               orderNftName.bytes(),
               new AssetAmount(offerAsset.get().asset(), offerAmount.value()),
               new AssetAmount(requestAsset.get().asset(), requestAmount.value()),
-              priceKind.get()));
+              priceKind.get(),
+              validFromSlot.get(),
+              validUntilSlot.get()));
     } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<Long> validSlot(PlutusData.DataInt value) {
+    try {
+      long slot = value.value().longValueExact();
+      return slot >= 0 ? Optional.of(slot) : Optional.empty();
+    } catch (ArithmeticException e) {
       return Optional.empty();
     }
   }
@@ -397,7 +418,9 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       byte[] orderNftName,
       AssetAmount offer,
       AssetAmount request,
-      PriceKind priceKind) {
+      PriceKind priceKind,
+      long validFrom,
+      long validUntil) {
     private OrderDatum {
       creator = creator.clone();
       orderNftName = orderNftName.clone();
@@ -411,6 +434,10 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     @Override
     public byte[] orderNftName() {
       return orderNftName.clone();
+    }
+
+    boolean validAt(long slot) {
+      return slot >= validFrom && slot <= validUntil;
     }
   }
 }

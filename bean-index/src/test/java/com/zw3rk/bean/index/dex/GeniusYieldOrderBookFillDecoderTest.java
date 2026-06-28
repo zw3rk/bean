@@ -66,6 +66,9 @@ final class GeniusYieldOrderBookFillDecoderTest {
   private static final long MIN_DEPOSIT = 2_000_000L;
   private static final long MAKER_FLAT_FEE = 12L;
   private static final long TAKER_FEE = 34L;
+  private static final long TX_SLOT = 13_598_080L;
+  private static final long VALID_FROM = 13_598_000L;
+  private static final long VALID_UNTIL = 13_598_200L;
   private static final byte[] CREATOR = Fixtures.baseAddress(0x31, 0x41);
   private static final byte[] CREATOR_TWO = Fixtures.baseAddress(0x32, 0x42);
   private static final byte[] ORDER_DATUM =
@@ -392,6 +395,80 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void validityWindowMustContainTransactionSlot() {
+    Scenario valid =
+        scenarioWithDatum(
+            orderDatum(
+                CREATOR,
+                Optional.of(NIGHT),
+                NIGHT_AMOUNT,
+                Optional.of(USDA),
+                USDA_AMOUNT,
+                0,
+                TX_SLOT - 1,
+                TX_SLOT + 1));
+    Scenario notYetValid =
+        scenarioWithDatum(
+            orderDatum(
+                CREATOR,
+                Optional.of(NIGHT),
+                NIGHT_AMOUNT,
+                Optional.of(USDA),
+                USDA_AMOUNT,
+                0,
+                TX_SLOT + 1,
+                TX_SLOT + 100));
+    Scenario expired =
+        scenarioWithDatum(
+            orderDatum(
+                CREATOR,
+                Optional.of(NIGHT),
+                NIGHT_AMOUNT,
+                Optional.of(USDA),
+                USDA_AMOUNT,
+                0,
+                TX_SLOT - 100,
+                TX_SLOT - 1));
+
+    assertEquals(1, DECODER.decode(valid.slot(), valid.blockNo(), valid.tx(), valid.index()).size());
+    assertTrue(DECODER.decode(notYetValid.slot(), notYetValid.blockNo(), notYetValid.tx(), notYetValid.index()).isEmpty());
+    assertTrue(DECODER.decode(expired.slot(), expired.blockNo(), expired.tx(), expired.index()).isEmpty());
+  }
+
+  @Test
+  void missingOrMalformedValidityWindowFailsClosed() {
+    Scenario missing = scenarioWithDatum(orderDatumWithoutValidity());
+    Scenario negativeStart =
+        scenarioWithDatum(
+            orderDatum(
+                CREATOR,
+                Optional.of(NIGHT),
+                NIGHT_AMOUNT,
+                Optional.of(USDA),
+                USDA_AMOUNT,
+                0,
+                -1,
+                TX_SLOT + 1));
+    Scenario startAfterEnd =
+        scenarioWithDatum(
+            orderDatum(
+                CREATOR,
+                Optional.of(NIGHT),
+                NIGHT_AMOUNT,
+                Optional.of(USDA),
+                USDA_AMOUNT,
+                0,
+                TX_SLOT + 2,
+                TX_SLOT + 1));
+
+    assertTrue(DECODER.decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
+    assertTrue(
+        DECODER.decode(negativeStart.slot(), negativeStart.blockNo(), negativeStart.tx(), negativeStart.index()).isEmpty());
+    assertTrue(
+        DECODER.decode(startAfterEnd.slot(), startAfterEnd.blockNo(), startAfterEnd.tx(), startAfterEnd.index()).isEmpty());
+  }
+
+  @Test
   void wrongOrderCredentialFailsClosed() {
     Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, true);
 
@@ -651,6 +728,15 @@ final class GeniusYieldOrderBookFillDecoderTest {
     return scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, false);
   }
 
+  private static Scenario scenarioWithDatum(byte[] inlineDatum) {
+    return scenario(
+        inlineDatum,
+        MIN_DEPOSIT,
+        new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
+        MIN_DEPOSIT,
+        new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
+  }
+
   private static Scenario scenario(
       byte[] inlineDatum,
       long orderCoin,
@@ -700,7 +786,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             MultiAsset.EMPTY,
             0));
     return new Scenario(
-        13_598_080L, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, Map.of()));
+        TX_SLOT, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, Map.of()));
   }
 
   private static Scenario scenario(
@@ -767,7 +853,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             ? Map.of(HEX.formatHex(ORDER_DATUM_HASH), ORDER_DATUM)
             : Map.of();
     return new Scenario(
-        13_598_080L, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, datums));
+        TX_SLOT, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, datums));
   }
 
   private static void addConfigAndReference(
@@ -971,12 +1057,34 @@ final class GeniusYieldOrderBookFillDecoderTest {
       long priceAlternative) {
     return orderDatum(
         creator,
+        offerAsset,
+        offerAmount,
+        requestAsset,
+        requestAmount,
+        priceAlternative,
+        VALID_FROM,
+        VALID_UNTIL);
+  }
+
+  private static byte[] orderDatum(
+      byte[] creator,
+      Optional<AssetId> offerAsset,
+      BigInteger offerAmount,
+      Optional<AssetId> requestAsset,
+      BigInteger requestAmount,
+      long priceAlternative,
+      long validFrom,
+      long validUntil) {
+    return orderDatum(
+        creator,
         ORDER_NFT_NAME,
         offerAsset,
         offerAmount,
         requestAsset,
         requestAmount,
-        priceAlternative);
+        priceAlternative,
+        validFrom,
+        validUntil);
   }
 
   private static byte[] orderDatum(
@@ -987,8 +1095,30 @@ final class GeniusYieldOrderBookFillDecoderTest {
       Optional<AssetId> requestAsset,
       BigInteger requestAmount,
       long priceAlternative) {
+    return orderDatum(
+        creator,
+        orderNftName,
+        offerAsset,
+        offerAmount,
+        requestAsset,
+        requestAmount,
+        priceAlternative,
+        VALID_FROM,
+        VALID_UNTIL);
+  }
+
+  private static byte[] orderDatum(
+      byte[] creator,
+      byte[] orderNftName,
+      Optional<AssetId> offerAsset,
+      BigInteger offerAmount,
+      Optional<AssetId> requestAsset,
+      BigInteger requestAmount,
+      long priceAlternative,
+      long validFrom,
+      long validUntil) {
     CborWriter w = new CborWriter();
-    writeConstr(w, 0, 7);
+    writeConstr(w, 0, 9);
     w.writeBytes(creator);
     w.writeBytes(orderNftName);
     writeAsset(w, offerAsset);
@@ -996,6 +1126,21 @@ final class GeniusYieldOrderBookFillDecoderTest {
     writeAsset(w, requestAsset);
     w.writeInteger(requestAmount);
     writeConstr(w, priceAlternative, 0);
+    w.writeInt(validFrom);
+    w.writeInt(validUntil);
+    return w.toByteArray();
+  }
+
+  private static byte[] orderDatumWithoutValidity() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 7);
+    w.writeBytes(CREATOR);
+    w.writeBytes(ORDER_NFT_NAME);
+    writeAsset(w, Optional.of(NIGHT));
+    w.writeInteger(NIGHT_AMOUNT);
+    writeAsset(w, Optional.of(USDA));
+    w.writeInteger(USDA_AMOUNT);
+    writeConstr(w, 0, 0);
     return w.toByteArray();
   }
 

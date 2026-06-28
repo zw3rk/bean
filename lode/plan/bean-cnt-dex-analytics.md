@@ -942,6 +942,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   singleton asset under the source-pinned V2 order-mint policy. Missing, wrong-policy, wrong-name,
   duplicate same-policy, zero, and negative order-NFT quantities fail closed while the decoder remains
   opt-in and absent from `DexRegistry.mainnet()`.
+- [x] Harden local GeniusYield V2 validity-window boundaries without claiming public coverage:
+  synthetic fixed-price fill datums now include source-shaped validity start/end fields, emit only
+  when the transaction slot is inside the window, and fail closed for not-yet-valid, expired,
+  missing-window, negative-window, and start-after-end cases. Focused verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.GeniusYieldOrderBookFillDecoderTest --tests
+  com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
 - [x] Harden synthetic MuesliSwap/GeniusYield order-book fill value accounting without claiming public
   coverage: both package-local decoders now reject non-positive native-asset clutter on consumed
   order values and creator payouts before writing `dex_orderbook_fill` rows. Focused regression tests
