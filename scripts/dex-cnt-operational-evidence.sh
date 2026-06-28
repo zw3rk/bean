@@ -252,6 +252,38 @@ CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/orderbook/fills?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-dex-orderbook-fills.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/coverage?network=${NETWORK}" -o "$OUT_DIR/public-dex-coverage.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=5" -o "$OUT_DIR/public-cnt-tokens.json"
+PUBLIC_CNT_TOKEN_DETAIL_QUERY="$(
+  node - "$OUT_DIR/public-cnt-tokens.json" "$NETWORK" <<'NODE'
+const fs = require("node:fs");
+const [tokensPath, network] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+let tokens;
+try {
+  tokens = JSON.parse(fs.readFileSync(tokensPath, "utf8"));
+} catch (error) {
+  fail(`CNT tokens evidence is not valid JSON: ${error.message}`);
+}
+if (!Array.isArray(tokens)) {
+  fail(`CNT tokens evidence returned ${Array.isArray(tokens) ? "array" : typeof tokens}, expected array`);
+}
+const sample = tokens.find((row) => String(row?.policy_id ?? "").trim() !== "");
+if (!sample) {
+  fail("public /v1/cnt/tokens sample has no row with policy_id for token-detail evidence");
+}
+const params = new URLSearchParams({
+  network,
+  policy: String(sample.policy_id ?? "").trim(),
+  name: String(sample.asset_name ?? "").trim(),
+});
+console.log(params.toString());
+NODE
+)"
+"$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/cnt/token?${PUBLIC_CNT_TOKEN_DETAIL_QUERY}" -o "$OUT_DIR/public-cnt-token.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/status" -o "$OUT_DIR/public-worker-status.json"
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/" -o "$OUT_DIR/public-observatory-index.html"
 
@@ -362,7 +394,7 @@ for dex in "${REQUIRED_DEXES[@]}"; do
     -o "$OUT_DIR/public-dex-volume-${artifact_dex}.json"
 done
 
-EXPECTED_WORKER_VERSION="$WORKER_VERSION" PUBLIC_DEX_TRADES_PAIR="$PUBLIC_DEX_TRADES_PAIR" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-pairs.json" "$OUT_DIR/public-dex-volume.json" "$OUT_DIR/public-dex-trades.json" "$OUT_DIR/public-dex-orderbook-fills.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-worker-status.json" "$OUT_DIR/public-observatory-index.html" <<'NODE' >"$OUT_DIR/public-summary.properties"
+EXPECTED_WORKER_VERSION="$WORKER_VERSION" PUBLIC_DEX_TRADES_PAIR="$PUBLIC_DEX_TRADES_PAIR" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-pairs.json" "$OUT_DIR/public-dex-volume.json" "$OUT_DIR/public-dex-trades.json" "$OUT_DIR/public-dex-orderbook-fills.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-cnt-token.json" "$OUT_DIR/public-worker-status.json" "$OUT_DIR/public-observatory-index.html" <<'NODE' >"$OUT_DIR/public-summary.properties"
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const [
@@ -373,6 +405,7 @@ const [
   orderbookFillsPath,
   coveragePath,
   cntPath,
+  cntDetailPath,
   statusPath,
   observatoryPath,
 ] = process.argv.slice(2);
@@ -433,6 +466,43 @@ if (!Array.isArray(cnt)) {
 }
 if (cnt.length === 0) {
   fail("public /v1/cnt/tokens sample is empty");
+}
+const cntDetail = readJson(cntDetailPath, "CNT token detail");
+if (!Array.isArray(cntDetail)) {
+  fail(`CNT token detail evidence returned ${Array.isArray(cntDetail) ? "array" : typeof cntDetail}, expected array`);
+}
+if (cntDetail.length === 0) {
+  fail("public /v1/cnt/token sample is empty");
+}
+const cntDetailSample = cnt.find((row) => String(row?.policy_id ?? "").trim() !== "");
+if (!cntDetailSample) {
+  fail("public /v1/cnt/tokens sample has no row with policy_id for token-detail consistency checks");
+}
+const cntDetailRow = cntDetail.find(
+  (row) =>
+    String(row?.policy_id ?? "") === String(cntDetailSample?.policy_id ?? "") &&
+    String(row?.asset_name ?? "") === String(cntDetailSample?.asset_name ?? "") &&
+    String(row?.fingerprint ?? "") === String(cntDetailSample?.fingerprint ?? ""),
+);
+if (!cntDetailRow) {
+  fail(
+    "public /v1/cnt/token sample does not contain the selected /v1/cnt/tokens row: "
+      + JSON.stringify({ summary: cntDetailSample, detail: cntDetail }),
+  );
+}
+for (const field of ["policy_id", "asset_name", "fingerprint", "ticker", "name", "label"]) {
+  if (String(cntDetailRow?.[field] ?? "") !== String(cntDetailSample?.[field] ?? "")) {
+    fail(
+      `public /v1/cnt/token field ${field} differs from /v1/cnt/tokens: `
+        + JSON.stringify({ summary: cntDetailSample, detail: cntDetailRow }),
+    );
+  }
+}
+if (Number(cntDetailRow?.decimals ?? 0) !== Number(cntDetailSample?.decimals ?? 0)) {
+  fail(
+    "public /v1/cnt/token decimals differ from /v1/cnt/tokens: "
+      + JSON.stringify({ summary: cntDetailSample, detail: cntDetailRow }),
+  );
 }
 
 const coverage = readJson(coveragePath, "DEX coverage");
@@ -497,6 +567,8 @@ console.log(`public_dex_trades_sample_rows=${trades.length}`);
 console.log(`public_dex_trades_pair=${process.env.PUBLIC_DEX_TRADES_PAIR ?? ""}`);
 console.log(`public_dex_orderbook_fills_sample_rows=${orderbookFills.length}`);
 console.log(`public_cnt_tokens_sample_rows=${cnt.length}`);
+console.log(`public_cnt_token_detail_sample_rows=${cntDetail.length}`);
+console.log(`public_cnt_token_detail_fingerprint=${String(cntDetailRow?.fingerprint ?? "")}`);
 console.log(`public_observatory_html_bytes=${Buffer.byteLength(observatoryHtml, "utf8")}`);
 console.log(`public_observatory_html_sha256=${observatorySha256}`);
 console.log(`implemented_dexes=${implementedDexes}`);
@@ -516,6 +588,8 @@ PUBLIC_DEX_TRADES_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_trades_sample_rows" 
 PUBLIC_DEX_TRADES_PAIR="$(awk -F= '$1 == "public_dex_trades_pair" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_orderbook_fills_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_CNT_TOKENS_SAMPLE_ROWS="$(awk -F= '$1 == "public_cnt_tokens_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_CNT_TOKEN_DETAIL_SAMPLE_ROWS="$(awk -F= '$1 == "public_cnt_token_detail_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_CNT_TOKEN_DETAIL_FINGERPRINT="$(awk -F= '$1 == "public_cnt_token_detail_fingerprint" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_OBSERVATORY_HTML_BYTES="$(awk -F= '$1 == "public_observatory_html_bytes" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_OBSERVATORY_HTML_SHA256="$(awk -F= '$1 == "public_observatory_html_sha256" { print $2 }' "$OUT_DIR/public-summary.properties")"
 IMPLEMENTED_DEXES="$(awk -F= '$1 == "implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
@@ -602,6 +676,8 @@ public_dex_trades_sample_rows=$PUBLIC_DEX_TRADES_SAMPLE_ROWS
 public_dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR
 public_dex_orderbook_fills_sample_rows=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS
 public_cnt_tokens_sample_rows=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS
+public_cnt_token_detail_sample_rows=$PUBLIC_CNT_TOKEN_DETAIL_SAMPLE_ROWS
+public_cnt_token_detail_fingerprint=$PUBLIC_CNT_TOKEN_DETAIL_FINGERPRINT
 public_observatory_html_bytes=$PUBLIC_OBSERVATORY_HTML_BYTES
 public_observatory_html_sha256=$PUBLIC_OBSERVATORY_HTML_SHA256
 public_observatory_screenshot_captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED
@@ -628,7 +704,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
-- public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_pairs=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS\`, \`dex_volume=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS\`, \`dex_trades=$PUBLIC_DEX_TRADES_SAMPLE_ROWS\`, \`dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`
+- public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_pairs=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS\`, \`dex_volume=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS\`, \`dex_trades=$PUBLIC_DEX_TRADES_SAMPLE_ROWS\`, \`dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`, \`cnt_token_detail=$PUBLIC_CNT_TOKEN_DETAIL_SAMPLE_ROWS\`, \`cnt_token_detail_fingerprint=$PUBLIC_CNT_TOKEN_DETAIL_FINGERPRINT\`
 - public observatory HTML: \`bytes=$PUBLIC_OBSERVATORY_HTML_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_HTML_SHA256\`
 - public observatory screenshot: \`captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED\`, \`bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256\`
 - required DEXes: \`${REQUIRED_DEXES_CSV:-<none>}\`
@@ -644,6 +720,7 @@ Artifacts:
 - \`public-dex-orderbook-fills.json\`
 - \`public-dex-coverage.json\`
 - \`public-cnt-tokens.json\`
+- \`public-cnt-token.json\`
 - \`public-worker-status.json\`
 - \`public-observatory-index.html\`
 $SCREENSHOT_ARTIFACT_LINE

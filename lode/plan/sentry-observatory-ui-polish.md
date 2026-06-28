@@ -340,6 +340,10 @@ schemas.
   no registry metadata, `scripts/dex-cnt-operational-evidence.sh` now records and requires non-zero
   `cnt_cip26_rows`, while the existing public evidence script verifies the Worker response before a
   row is treated as an unknown-token fallback.
+- [x] Add `/v1/cnt/token` detail evidence to the broad DEX/CNT operational bundle:
+  `scripts/dex-cnt-operational-evidence.sh` now archives `public-cnt-token.json`, records the detail
+  row count/fingerprint, and fails closed if the detail route is malformed, empty, or inconsistent
+  with the sampled `/v1/cnt/tokens` row.
 - [ ] Keep the "why don't we have a CIP-26 registry metadata load?" report attached to the recurring
   CNT reload todo: every production CNT refresh must prove the Box B mirror, exporter `--cip26-dir`,
   non-zero registry rows, staged ClickHouse swap, and public evidence before the UI is accepted.

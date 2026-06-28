@@ -241,7 +241,15 @@ function response(url) {
   const dex = url.searchParams.get("dex") ?? "";
   if (pathname === "/") return mode === "bad-observatory-html" ? badObservatoryHtml : observatoryHtml;
   if (pathname === "/v1/cnt/tokens") return [hosky];
-  if (pathname === "/v1/cnt/token") return [hosky];
+  if (pathname === "/v1/cnt/token") {
+    const policy = url.searchParams.get("policy");
+    const name = url.searchParams.get("name");
+    if (policy !== hosky.policy_id || name !== hosky.asset_name) return [];
+    if (mode === "bad-cnt-token-route") return { rows: [hosky] };
+    if (mode === "empty-cnt-token-detail") return [];
+    if (mode === "mismatched-cnt-token-detail") return [{ ...hosky, label: hosky.fingerprint }];
+    return [hosky];
+  }
   if (pathname === "/v1/dex/pools") {
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingPool];
     return mode === "empty-pools" ? [] : [pawChicoin];
@@ -334,12 +342,15 @@ grep -F 'public_dex_trades_sample_rows=1' "$TMP/evidence/evidence.properties" >/
 grep -F 'public_dex_trades_pair=aa.4e49474854|bb.5553444d' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_orderbook_fills_sample_rows=0' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_cnt_tokens_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_cnt_token_detail_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_cnt_token_detail_fingerprint=asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_html_bytes=[1-9][0-9]*$' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_html_sha256=[0-9a-f]{64}$' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_observatory_screenshot_captured=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_screenshot_bytes=[1-9][0-9]*$' "$TMP/evidence/evidence.properties" >/dev/null
 grep -E '^public_observatory_screenshot_sha256=[0-9a-f]{64}$' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'require_observatory_screenshot=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'cnt_token_detail=1' "$TMP/evidence/evidence.md" >/dev/null
 grep -F "public observatory screenshot: \`captured=1\`" "$TMP/evidence/evidence.md" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
 grep -F 'public required DEX evidence: dex=MINSWAP_V1 pools=1 pairs=1' "$TMP/evidence/public-route-evidence.txt" >/dev/null
@@ -352,6 +363,8 @@ grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/public-dex-trades.json" ]
 [ -s "$TMP/evidence/public-dex-orderbook-fills.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
+[ -s "$TMP/evidence/public-cnt-tokens.json" ]
+[ -s "$TMP/evidence/public-cnt-token.json" ]
 [ -s "$TMP/evidence/public-worker-status.json" ]
 [ -s "$TMP/evidence/public-observatory-index.html" ]
 [ -s "$TMP/evidence/public-observatory-screenshot.png" ]
@@ -359,6 +372,44 @@ grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/dex-pair-label-audit.json" ]
 [ -s "$TMP/evidence/cnt-label-audit.json" ]
 grep -F "$API_BASE/" "$screenshot_log" >/dev/null
+
+printf 'bad-cnt-token-route\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/bad-cnt-token-route" \
+  --run-id=bad_cnt_token_route \
+  --worker-version=test-worker-version >"$TMP/bad-cnt-token-route.out" 2>"$TMP/bad-cnt-token-route.err"; then
+  echo "expected operational evidence to fail when CNT token detail route is not an array" >&2
+  exit 1
+fi
+grep -F 'CNT token detail evidence returned object, expected array' "$TMP/bad-cnt-token-route.err" >/dev/null
+
+printf 'empty-cnt-token-detail\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/empty-cnt-token-detail" \
+  --run-id=empty_cnt_token_detail \
+  --worker-version=test-worker-version >"$TMP/empty-cnt-token-detail.out" 2>"$TMP/empty-cnt-token-detail.err"; then
+  echo "expected operational evidence to fail when CNT token detail route is empty" >&2
+  exit 1
+fi
+grep -F 'public /v1/cnt/token sample is empty' "$TMP/empty-cnt-token-detail.err" >/dev/null
+
+printf 'mismatched-cnt-token-detail\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/mismatched-cnt-token-detail" \
+  --run-id=mismatched_cnt_token_detail \
+  --worker-version=test-worker-version >"$TMP/mismatched-cnt-token-detail.out" 2>"$TMP/mismatched-cnt-token-detail.err"; then
+  echo "expected operational evidence to fail when CNT token detail metadata differs from token list" >&2
+  exit 1
+fi
+grep -F 'public /v1/cnt/token field label differs from /v1/cnt/tokens' "$TMP/mismatched-cnt-token-detail.err" >/dev/null
+
+printf 'good\n' >"$mode_file"
 
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \

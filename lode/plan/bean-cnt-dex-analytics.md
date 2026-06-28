@@ -879,6 +879,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   now proves the mainnet HOSKY sample is registry-labelled on both `/v1/cnt/tokens` and the
   corresponding token-detail route, and fails closed if the detail row is missing or diverges from
   the leaderboard label/metadata.
+- [x] Harden operational DEX/CNT evidence archiving for `/v1/cnt/token`:
+  `scripts/dex-cnt-operational-evidence.sh` now writes `public-cnt-token.json`, records the detail
+  row count and fingerprint in `evidence.properties`, and fails closed if the detail route is not an
+  array, is empty, or diverges from the sampled `/v1/cnt/tokens` row. Verification:
+  `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.
