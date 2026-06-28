@@ -225,6 +225,11 @@ const status = {
   git_sha: "test-sha",
   deployed_at: "2026-06-28T12:00:00Z",
   build_id: "test-build",
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+};
+const statusWithWing = {
+  ...status,
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const defaultStatus = {
   status: "ok",
@@ -235,6 +240,7 @@ const defaultStatus = {
   git_sha: null,
   deployed_at: null,
   build_id: null,
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
 };
 const observatoryHtml = `<!doctype html>
 <html><body>
@@ -291,7 +297,16 @@ function response(url) {
     if (mode === "bad-orderbook-route") return { rows: orderbookFillRows };
     return orderbookFillRows;
   }
-  if (pathname === "/v1/status") return mode === "default-status" ? defaultStatus : status;
+  if (pathname === "/v1/status") {
+    if (mode === "default-status") return defaultStatus;
+    if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label") {
+      return statusWithWing;
+    }
+    if (mode === "status-coverage-mismatch") {
+      return { ...status, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"] };
+    }
+    return status;
+  }
   return { error: "not found" };
 }
 
@@ -350,6 +365,7 @@ grep -F 'cnt_asset_rows=30' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_cip26_rows=12' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pairs_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
@@ -599,6 +615,18 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   exit 1
 fi
 grep -F 'expected "env"' "$TMP/default-status.err" >/dev/null
+
+printf 'status-coverage-mismatch\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/status-coverage-mismatch" \
+  --run-id=status_coverage_mismatch \
+  --worker-version=test-worker-version >"$TMP/status-coverage-mismatch.out" 2>"$TMP/status-coverage-mismatch.err"; then
+  echo "expected operational evidence to fail when /v1/status and /v1/dex/coverage disagree" >&2
+  exit 1
+fi
+grep -F 'public /v1/status implemented_dexes differ from /v1/dex/coverage' "$TMP/status-coverage-mismatch.err" >/dev/null
 
 printf 'good\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \

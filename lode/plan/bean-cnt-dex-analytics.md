@@ -996,6 +996,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   and height. Regression coverage keeps the valid screenshot path positive and rejects a PNG-signature
   artifact with no `IHDR`. This strengthens future deploy evidence only; it does not claim a new
   public deploy.
+- [x] Harden public status/coverage deploy evidence against protocol-set drift:
+  `scripts/dex-cnt-operational-evidence.sh` now requires `/v1/status.implemented_dexes` to match the
+  `/v1/dex/coverage.implemented_dexes` set and records the status protocol set in the evidence
+  bundle. Regression coverage rejects stale status metadata that omits a protocol present in coverage.
+  This strengthens future Worker/static deploy evidence only; it does not claim a new deploy.
 - [x] Harden synthetic pending-order evidence without claiming live mainnet proof:
   `scripts/pending-order-local-evidence.sh` now requires separate decoded intents on both pending and
   filled JSONL posts and on both pending and filled SSE data frames. Regression coverage rejects a

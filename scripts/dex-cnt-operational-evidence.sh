@@ -572,6 +572,13 @@ if (!Array.isArray(coverage.implemented_dexes) || coverage.implemented_dexes.len
   fail("public /v1/dex/coverage has no implemented_dexes");
 }
 
+function dexSet(value, label) {
+  if (!Array.isArray(value) || value.length === 0) {
+    fail(`${label} has no implemented_dexes`);
+  }
+  return [...new Set(value.map((dex) => String(dex)).filter(Boolean))].sort();
+}
+
 const implementedDexes = coverage.implemented_dexes.map((dex) => String(dex)).join(",");
 const status = readJson(statusPath, "Worker status");
 if (typeof status !== "object" || status === null || Array.isArray(status)) {
@@ -600,6 +607,15 @@ for (const field of ["git_sha", "deployed_at", "build_id"]) {
     fail(`Worker status has no ${field}`);
   }
 }
+const coverageDexSet = dexSet(coverage.implemented_dexes, "public /v1/dex/coverage");
+const statusDexSet = dexSet(status.implemented_dexes, "public /v1/status");
+if (JSON.stringify(statusDexSet) !== JSON.stringify(coverageDexSet)) {
+  fail(
+    "public /v1/status implemented_dexes differ from /v1/dex/coverage: "
+      + JSON.stringify({ status: statusDexSet, coverage: coverageDexSet }),
+  );
+}
+const workerStatusImplementedDexes = status.implemented_dexes.map((dex) => String(dex)).join(",");
 
 const observatoryHtml = fs.readFileSync(observatoryPath, "utf8");
 if (observatoryHtml.length === 0) {
@@ -638,6 +654,7 @@ console.log(`worker_status_version_source=${status.version_source ?? ""}`);
 console.log(`worker_status_git_sha=${status.git_sha ?? ""}`);
 console.log(`worker_status_deployed_at=${status.deployed_at ?? ""}`);
 console.log(`worker_status_build_id=${status.build_id ?? ""}`);
+console.log(`worker_status_implemented_dexes=${workerStatusImplementedDexes}`);
 NODE
 
 PUBLIC_DEX_POOLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_pools_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
@@ -658,6 +675,7 @@ WORKER_STATUS_VERSION_SOURCE="$(awk -F= '$1 == "worker_status_version_source" { 
 WORKER_STATUS_GIT_SHA="$(awk -F= '$1 == "worker_status_git_sha" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_DEPLOYED_AT="$(awk -F= '$1 == "worker_status_deployed_at" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_BUILD_ID="$(awk -F= '$1 == "worker_status_build_id" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_IMPLEMENTED_DEXES="$(awk -F= '$1 == "worker_status_implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
 CH_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" | paste -sd, -)"
 CAPTURED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 REQUIRED_DEXES_CSV="$(required_dexes_csv)"
@@ -722,6 +740,7 @@ worker_status_version_source=$WORKER_STATUS_VERSION_SOURCE
 worker_status_git_sha=$WORKER_STATUS_GIT_SHA
 worker_status_deployed_at=$WORKER_STATUS_DEPLOYED_AT
 worker_status_build_id=$WORKER_STATUS_BUILD_ID
+worker_status_implemented_dexes=$WORKER_STATUS_IMPLEMENTED_DEXES
 dex_pool_state_rows=$DEX_POOL_STATE_ROWS
 dex_swap_rows=$DEX_SWAP_ROWS
 cnt_asset_rows=$CNT_ASSET_ROWS
@@ -762,6 +781,7 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - captured at: \`$CAPTURED_AT\`
 - worker version: \`$WORKER_VERSION\`
 - public worker status: \`app_version=$WORKER_STATUS_APP_VERSION\`, \`worker_version=$WORKER_STATUS_VERSION\`, \`version_source=$WORKER_STATUS_VERSION_SOURCE\`, \`git_sha=$WORKER_STATUS_GIT_SHA\`, \`deployed_at=$WORKER_STATUS_DEPLOYED_AT\`, \`build_id=$WORKER_STATUS_BUILD_ID\`
+- public worker status DEXes: \`$WORKER_STATUS_IMPLEMENTED_DEXES\`
 - ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`

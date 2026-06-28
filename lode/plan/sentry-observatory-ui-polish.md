@@ -688,6 +688,9 @@ schemas.
   MuesliSwap and GeniusYield local fill tests now reject foreign spend metadata, while public
   order-book UI/status acceptance remains gated on real mainnet fill/cancel vectors, route evidence,
   label checks, `/v1/status`, and browser evidence.
+- [x] Public status/coverage protocol-set drift hardening is mirrored in the analytics plan:
+  the operational evidence bundle now fails closed when `/v1/status.implemented_dexes` disagrees with
+  `/v1/dex/coverage.implemented_dexes`, while future Worker/static deploy evidence remains recurring.
 - [x] Order-book exporter filter hardening is mirrored in the analytics plan: future public evidence
   can require protocol-specific `GENIUSYIELD` or `MUESLISWAP_ORDERBOOK` fill exports without leaking
   pool/swap rows or relying only on an unmatched-filter negative. Public UI/status acceptance remains
