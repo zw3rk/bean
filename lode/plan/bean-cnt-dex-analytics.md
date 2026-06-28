@@ -427,6 +427,10 @@ applicable.
   unchecked gates for future protocol coverage, per-protocol label quality, CNT/CIP-26 reload health,
   deterministic mempool bodies, live pending/filled-order proof, deploy/status evidence, and
   linear-only integration.
+- [x] Current "track all of these missing items in the todo list" follow-up was rechecked after the
+  public DEX/CNT audit scripts on 2026-06-28: current public route facts, the present mainnet
+  CIP-26 load, and every still-missing item remain represented below, including the newly observed
+  `/v1/dex/volume` raw-label regression.
 - [x] Public status metadata enrichment is complete for the current deploy: `make sentry-api-cf-deploy`
   now injects deploy-time `WORKER_VERSION`, `WORKER_GIT_SHA`, `WORKER_DEPLOYED_AT`, and
   `WORKER_BUILD_ID`; recurring evidence fails closed on default/null status metadata; and public
@@ -489,6 +493,13 @@ applicable.
   deposit/withdraw non-swap, negative, exporter, and API readiness tests exist, but real
   `OneSideDeposit`, oracle/app comparison, production backfill/load, coverage-route evidence, and
   dashboard evidence are still required.
+- [ ] MuesliSwap AMM real-vector search is blocked until an operator supplies a complete mainnet
+  off-heap/LSM index. The current checkout has no usable mainnet index (`snapshots/` and
+  `node-app/db/` are empty; `leios.db` has zero rows), so run
+  `:bean-index:muesliAmmOneSideDepositAudit` with
+  `--off-heap-index=$MAINNET_LSM_DIR --require-one-side-deposit` once a real index is available,
+  archive the JSON evidence, update the Muesli research/report files, and keep public coverage open
+  until oracle comparison, backfill/load, coverage route, and UI evidence also exist.
 - [x] MuesliSwap AMM batch-order local step recognizer is implemented without public coverage:
   `MuesliSwapAmm` recognizes the source-pinned batch-order address in local registries, classifies the
   pinned `Deposit` and `Withdraw` datums, reserves constructor `2` as `OneSideDeposit`, keeps pending
@@ -499,6 +510,16 @@ applicable.
 - [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
   payout/fill fixtures, protocol decoders, `dex_orderbook_fill` export rows, ClickHouse load, Worker
   deploy, public routes, and UI evidence are still required before they count as public coverage.
+- [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
+  off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
+  `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a
+  separate cancel-redeemer pass, archive both outputs, update the Muesli research/report files, and
+  keep public order-book coverage open until real fill/cancel decoders, export/load, public routes,
+  and UI evidence are complete.
+- [ ] GeniusYield order-book execution evidence still needs scan tooling or another authoritative
+  mainnet source. No local `GeniusYield` order-book audit task exists yet; advancing this requires
+  live order UTxOs, redeemers, fills/cancels, payout/config context, new audit tooling or an indexed
+  chain source, then decoder/export/load/public-route evidence.
 - [x] Add a repeatable local MuesliSwap order-book audit command:
   `muesliOrderBookAudit` scans the source-pinned V1/V1.1 order credentials in an existing off-heap
   index, counts version, spent/unspent status, datum shape, native-asset-bearing orders, and redeemer
@@ -601,6 +622,13 @@ applicable.
   :bean-index:test --tests com.zw3rk.bean.index.dex.SplashWeightedDatumDecoderTest --tests
   com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --tests
   com.zw3rk.bean.index.dex.SplashCfmmDatumDecoderTest --rerun-tasks`.
+- [ ] Current public DEX volume raw-label regression remains open. The latest
+  `scripts/dex-pair-label-audit.sh --network=mainnet --limit=50 --trade-pair-limit=10 --trade-limit=25`
+  run fails on `/v1/dex/volume` row 72 with `pair_label="ADA/50414c4d0a"` for
+  `ada|b7c5cd554f3e83c8aa0900a0c9053284a5348244d23d0406c28eaf4d.50414c4d0a`; close only after
+  local regressions cover trimmed printable asset names like `50414c4d0a` (`PALM` plus trailing
+  control byte) and embedded-control fallback, the Worker and dashboard label paths are fixed, the
+  Worker/static bundle is deployed, the public label audit passes, and evidence is archived.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw

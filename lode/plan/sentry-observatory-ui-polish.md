@@ -485,6 +485,16 @@ schemas.
   coverage, per-protocol label quality, recurring CNT/CIP-26 reload health, deterministic mempool
   bodies, live pending/filled order proof, deploy/status evidence, and linear-only integration remain
   unchecked evidence gates.
+- [ ] Current public DEX volume label quality remains open in the analytics todo ledger: public
+  `/v1/dex/volume` currently exposes `pair_label="ADA/50414c4d0a"` for a PALM asset-name byte string
+  with a trailing control byte. Close only when the Worker/dashboard label paths are fixed, the
+  Worker/static bundle is deployed, `scripts/dex-pair-label-audit.sh` passes publicly, and evidence is
+  archived in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live).
+- [ ] Current mainnet-index-dependent Muesli/GeniusYield evidence work remains open in the analytics
+  todo ledger: this checkout has no usable mainnet off-heap/LSM index, so Muesli AMM
+  `OneSideDeposit`, Muesli order-book fill/cancel, and GeniusYield order execution evidence stay
+  blocked until a real indexed-chain source or new audit tooling is supplied.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.
