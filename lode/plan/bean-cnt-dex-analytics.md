@@ -318,6 +318,10 @@ applicable.
   `MuesliSwapAmmPoolDecoderTest` now proves zero/negative pool NFT quantities, non-one factory token
   quantities, pool-looking values at the batch-order script, and batch-order datums at the pool script
   all fail closed without producing pool rows.
+- [x] Reconcile the MuesliSwap AMM `OneSideDeposit` bounded-search report after local negative
+  hardening: the report now keeps public registration blocked on the real `OneSideDeposit` vector,
+  oracle/app comparison, production backfill/load, and public evidence, without stale
+  malformed/wrong-address negative-fixture wording.
 - [x] Capture and prove the next real MuesliSwap AMM non-swap batch-order variant after `Withdraw`:
   the SUNDAE `Deposit` vector is tied to both the compact missing-item ledger and the detailed
   MuesliSwap golden-vector todo, and focused fixture/pool-decoder tests prove it is a positive

@@ -114,6 +114,8 @@ Next attempts should use one of:
 - a live/current `OneSideDeposit` UTxO if one appears, then monitor or resolve its spending
   transaction before pinning the vector.
 
-Keep MuesliSwap AMM public registration blocked until a real `OneSideDeposit` vector, remaining
-negative fixtures, oracle/app comparison, production backfill/load, coverage-route evidence, and
-dashboard evidence are complete.
+Keep MuesliSwap AMM public registration blocked until a real `OneSideDeposit` vector,
+oracle/app comparison, production backfill/load, coverage-route evidence, and dashboard evidence are
+complete. Later 2026-06-28 local hardening closed the previously open malformed/wrong-address,
+spoofed batch-order, and system-asset negative fixtures; this report's searched window still found no
+real `OneSideDeposit`.
