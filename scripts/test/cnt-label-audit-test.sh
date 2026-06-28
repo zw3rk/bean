@@ -80,6 +80,16 @@ function rowsFor(mode) {
     { ...hosky, network: "preview" },
     { ...printable },
   ];
+  if (mode === "missing-holder-count") {
+    const row = { ...hosky };
+    delete row.holder_count;
+    return [row, { ...printable }];
+  }
+  if (mode === "missing-first-mint-slot") {
+    const row = { ...hosky };
+    delete row.first_mint_slot;
+    return [row, { ...printable }];
+  }
   if (mode === "duplicate-token") return [
     { ...hosky },
     { ...hosky },
@@ -169,7 +179,7 @@ if (hosky.adjusted_supply !== "1,000,000,000.000001") {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network duplicate-token detail-raw-label detail-mismatch detail-wrong-network duplicate-detail no-registry object-response; do
+for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network missing-holder-count missing-first-mint-slot duplicate-token detail-raw-label detail-mismatch detail-wrong-network duplicate-detail no-registry object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/cnt-label-audit.sh" \
     --network=mainnet \
@@ -186,6 +196,8 @@ for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network duplicate-
     full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
     raw-hex-label) grep -F 'bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
     wrong-network) grep -F 'cnt_tokens row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
+    missing-holder-count) grep -F 'cnt_tokens row 0 holder_count holder_count is required' "$TMP/${mode}.err" >/dev/null ;;
+    missing-first-mint-slot) grep -F 'cnt_tokens row 0 first_mint_slot first_mint_slot is required' "$TMP/${mode}.err" >/dev/null ;;
     duplicate-token) grep -F 'cnt_tokens row 1 fingerprint duplicate token identity in route sample' "$TMP/${mode}.err" >/dev/null ;;
     detail-raw-label) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     detail-mismatch) grep -F 'detail route differs from leaderboard row' "$TMP/${mode}.err" >/dev/null ;;

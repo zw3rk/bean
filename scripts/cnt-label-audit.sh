@@ -322,7 +322,14 @@ function auditRow(row, source, rowIndex, errors, stats) {
   if (!integerString(row?.supply)) {
     errors.push({ source, row: rowIndex, field: "supply", reason: "supply must be an integer string" });
   }
-  if (holderCount && !/^[0-9]+$/.test(holderCount)) {
+  if (!holderCount) {
+    errors.push({
+      source,
+      row: rowIndex,
+      field: "holder_count",
+      reason: "holder_count is required",
+    });
+  } else if (!/^[0-9]+$/.test(holderCount)) {
     errors.push({
       source,
       row: rowIndex,
@@ -331,7 +338,14 @@ function auditRow(row, source, rowIndex, errors, stats) {
       label: holderCount,
     });
   }
-  if (firstMintSlot && !/^[0-9]+$/.test(firstMintSlot)) {
+  if (!firstMintSlot) {
+    errors.push({
+      source,
+      row: rowIndex,
+      field: "first_mint_slot",
+      reason: "first_mint_slot is required",
+    });
+  } else if (!/^[0-9]+$/.test(firstMintSlot)) {
     errors.push({
       source,
       row: rowIndex,

@@ -1181,6 +1181,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   generated query to include that trim-aware predicate. The recurring production reload gate remains
   open until each real CNT refresh proves mirror source, `--cip26-dir`, staged promotion, public routes,
   and dashboard rendering.
+- [x] Harden CNT label-audit route evidence for required count fields without claiming a new production
+  reload: `scripts/cnt-label-audit.sh` now fails closed when sampled `/v1/cnt/tokens` or
+  `/v1/cnt/token` rows omit `holder_count` or `first_mint_slot`, in addition to the existing integer
+  validation. Regression coverage rejects missing holder-count and missing first-mint-slot fixtures.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node feed archives
   captured bodies, decoded DEX intents, consumed-output reconciliation, stream frames, and browser
   evidence.
@@ -1243,6 +1247,9 @@ integration gate is actually complete.
 - [ ] CNT/CIP-26 registry health remains a recurring production gate. Every CNT refresh must prove the
   Box B registry mirror/source commit, exporter `--cip26-dir`, non-zero trimmed `cip26_rows`, staged
   ClickHouse promotion, public `/v1/cnt/*` evidence, top-CNT label quality, and dashboard rendering.
+- [x] Local CNT/CIP-26 route evidence now requires holder-count and first-mint-slot fields:
+  `cnt-label-audit` rejects missing fields before a future CNT reload can satisfy the public evidence
+  gate with incomplete top-token rows.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node path archives
   real captured body bytes/digests, body timestamps, decoded DEX intents, consumed-output reconciliation,
   stream frames, and browser evidence.

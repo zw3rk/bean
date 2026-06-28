@@ -699,6 +699,9 @@ schemas.
 - [x] Public CIP-26 token-detail route hardening is mirrored in the analytics plan:
   `scripts/cip26-public-evidence.sh` now verifies the HOSKY `/v1/cnt/token` detail row as well as
   `/v1/cnt/tokens`, while recurring CNT/CIP-26 production health remains unchecked.
+- [x] CNT/CIP-26 count-field evidence hardening is mirrored in the analytics plan:
+  `scripts/cnt-label-audit.sh` now rejects sampled token rows that omit `holder_count` or
+  `first_mint_slot`, while future CNT reload health remains an unchecked recurring production gate.
 - [x] CIP-26 load-health tracking now includes local mirror record validation in the analytics plan:
   malformed registry JSON, missing mapping subjects, invalid source commits, stale mapping counts, and
   mismatched mirror directories fail before a CNT reload can publish a new export artifact.
