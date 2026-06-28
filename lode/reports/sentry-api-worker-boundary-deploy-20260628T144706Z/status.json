@@ -1,0 +1,1 @@
+{"status":"ok","service":"bean-sentry-api","app_version":"0.1.0","worker_version":"0.1.0+2e7ab7462469","version_source":"env","git_sha":"2e7ab746246914b6b4fd7328c90ce862f573ee59","deployed_at":"2026-06-28T14:47:06Z","build_id":"sentry-api-cf-20260628144706-2e7ab7462469","implemented_dexes":["MINSWAP_V1","MINSWAP_V2","SUNDAESWAP_V3"]}

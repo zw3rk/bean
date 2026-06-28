@@ -1938,6 +1938,16 @@ unchecked until the named implementation, evidence, and deployment gates are act
   Minswap V1/V2 plus SundaeSwap V3; `scripts/cip26-public-evidence.sh --require-dex-order-detail`
   passed; and local `make sentry-api-cf-smoke` passed. Evidence:
   [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md).
+- [x] 2026-06-28 Worker boundary-hardening deploy:
+  Worker `bean-sentry-api` deployed as Cloudflare version
+  `74ffab68-6511-4f65-ab12-ab4fb50b2beb` from git
+  `2e7ab746246914b6b4fd7328c90ce862f573ee59`; public `/v1/status` reports
+  `worker_version=0.1.0+2e7ab7462469`, `version_source=env`, `deployed_at=2026-06-28T14:47:06Z`,
+  and `build_id=sentry-api-cf-20260628144706-2e7ab7462469`. Public status and coverage
+  `implemented_dexes` match, DEX/CNT label audits pass, and CIP-26/order-detail evidence passes.
+  This deploy covers Worker hardening only; the full ClickHouse-backed operational evidence gate
+  remains open where no local ClickHouse endpoint was available. Evidence:
+  [2026-06-28-sentry-api-worker-boundary-deploy.md](../reports/2026-06-28-sentry-api-worker-boundary-deploy.md).
 - [x] 2026-06-28 Splash current CFMM datum parser slice:
   `SplashCfmmDatumDecoder` parses pinned `cfmm:v5` and `cfmm:v6` datum fields into typed asset,
   fee, treasury, royalty, staking credential, and tail-byte records while rejecting legacy `cfmm:v1`,

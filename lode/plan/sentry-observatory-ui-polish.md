@@ -841,3 +841,8 @@ reload was completed on 2026-06-26T15:55Z; keep future reloads on the scripted s
   metadata; public `/v1/dex/coverage`, CIP-26/top-CNT/DEX label/order-detail evidence, and local stream
   smoke are archived in
   [2026-06-28-sentry-api-status-deploy.md](../reports/2026-06-28-sentry-api-status-deploy.md).
+- [x] Worker boundary-hardening deploy: Worker `bean-sentry-api` version
+  `74ffab68-6511-4f65-ab12-ab4fb50b2beb` serves the status/coverage drift hardening and
+  pending-order network-boundary fix from git `2e7ab7462469`. Public `/v1/status`,
+  `/v1/dex/coverage`, DEX/CNT label audits, and CIP-26/order-detail evidence are archived in
+  [2026-06-28-sentry-api-worker-boundary-deploy.md](../reports/2026-06-28-sentry-api-worker-boundary-deploy.md).
