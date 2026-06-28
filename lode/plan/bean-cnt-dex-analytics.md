@@ -582,6 +582,10 @@ applicable.
   registry, asserts `dex_pool_state.jsonl` carries `SPECTRUM_LEGACY_CFMM` reserves and fees, proves
   no swap/order-book-fill files are written for a single pool sighting, and keeps the default mainnet
   registry silent.
+- [x] Add an unregistered Splash current CFMM v5/v6 local pool-state decoder slice without public
+  coverage: decode the pinned source-mapped v5/v6 pool fixtures into gross pool-state rows behind an
+  explicit local registry, keep reserve-delta trades disabled, reject malformed/wrong-address/value
+  cases, and prove `DexRegistry.mainnet()` plus public coverage stay silent.
 - [ ] Future DEX label quality remains a release gate. After every new protocol backfill, classify and
   fix raw pair fragments, nameless policies, pool-NFT labels, and CIP-67/CIP-68-prefixed raw names using
   registry metadata, printable asset-name decoding, curated aliases, or an explicit shortened raw
@@ -1521,6 +1525,19 @@ applicable.
   com.zw3rk.bean.index.CntDexExportMainTest --rerun-tasks`, `nix develop
   --accept-flake-config -c make docs-check`, and `nix develop --accept-flake-config -c make
   verify-rules`.
+- [x] 2026-06-28 Splash current CFMM local pool-state/export readiness:
+  `SplashCurrentCfmm` decodes the pinned source-mapped `cfmm:v5` and `cfmm:v6` fixtures into
+  unregistered `SPLASH_CURRENT_CFMM` gross pool-state rows, converts keep numerator `99100` into
+  fee `900/100000`, rejects wrong addresses, malformed datums, missing reserves, extra assets,
+  missing LQ tokens, and invalid pool-NFT quantities, and keeps reserve-delta swaps disabled through
+  `requiresContextTradeDecoder()`. `CntDexExportMainTest` proves JSONL export only through an
+  explicit local registry, with default mainnet registry silence and no swap/order-book-fill files.
+  Verification: `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.CntDexExportMainTest --tests
+  com.zw3rk.bean.index.dex.SplashCurrentCfmmPoolDecoderTest --tests
+  com.zw3rk.bean.index.dex.SplashCfmmDatumDecoderTest --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --tests
+  com.zw3rk.bean.index.dex.SpectrumLegacyCfmmPoolDecoderTest --rerun-tasks`.
 - [x] 2026-06-28 order-book fill exporter bridge:
   The generic CNT/DEX exporter path now accepts optional transaction-context order-book fill decoders,
   includes their rows in `DexCntEnricher.BlockDexRows`, and writes `dex_orderbook_fill.jsonl` through

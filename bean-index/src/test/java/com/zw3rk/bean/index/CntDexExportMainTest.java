@@ -491,6 +491,66 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void dexExportHelperWritesSplashCurrentCfmmRowsWithExplicitLocalRegistry(@TempDir Path dir)
+      throws Exception {
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture c = SpectrumLegacyCfmmFixtureSupport.cfmmV5();
+    SpectrumLegacyCfmmFixtureSupport.PoolFixture changed =
+        c.withBalances(c.coin() + 10_000_000L, c.assetYQuantity().subtract(BigInteger.TEN));
+    Path outDir = dir.resolve("splash-current-out");
+
+    long applied;
+    try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
+      applied =
+          CntDexExportMain.exportDexRows(
+              "mainnet",
+              List.of(c.block(0x78, 0x78), changed.block(0x79, 0x79)),
+              new InMemoryIndex(),
+              SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry(),
+              DexTransactionContextTradeDecoders.none(),
+              List.of(),
+              sink,
+              Optional.of(Dex.SPLASH_CURRENT_CFMM));
+    }
+
+    assertEquals(2, applied);
+    String pool = Files.readString(outDir.resolve("dex_pool_state.jsonl"), StandardCharsets.UTF_8);
+    assertEquals(2, pool.lines().count(), pool);
+    assertTrue(pool.contains("\"dex\":\"SPLASH_CURRENT_CFMM\""), pool);
+    assertTrue(pool.contains("\"pool_id\":\"" + c.poolId() + "\""), pool);
+    assertTrue(pool.contains("\"asset_a\":\"lovelace\""), pool);
+    assertTrue(pool.contains("\"reserve_a\":" + c.coin()), pool);
+    assertTrue(pool.contains("\"reserve_a\":" + changed.coin()), pool);
+    assertTrue(pool.contains("\"reserve_b\":" + c.assetYQuantity()), pool);
+    assertTrue(pool.contains("\"reserve_b\":" + changed.assetYQuantity()), pool);
+    assertTrue(pool.contains("\"fee_numerator\":" + (100_000 - c.apiPoolFeeNumX())), pool);
+    assertTrue(pool.contains("\"fee_denominator\":100000"), pool);
+    assertFalse(
+        Files.exists(outDir.resolve("dex_swap.jsonl")),
+        "Splash current CFMM rows must not export reserve-delta swaps without a context decoder");
+    assertFalse(
+        Files.exists(outDir.resolve("dex_orderbook_fill.jsonl")),
+        "AMM pool export must not write order-book fills");
+
+    Path defaultRegistryOut = dir.resolve("splash-current-default-registry-out");
+    try (JsonEachRowSinks.DirectorySink sink =
+        new JsonEachRowSinks.DirectorySink(defaultRegistryOut)) {
+      CntDexExportMain.exportDexRows(
+          "mainnet",
+          List.of(c.block(0x7A, 0x7A)),
+          new InMemoryIndex(),
+          DexTransactionContextTradeDecoders.none(),
+          sink,
+          Optional.of(Dex.SPLASH_CURRENT_CFMM));
+    }
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_pool_state.jsonl")),
+        "default mainnet registry must not export Splash current CFMM pools");
+    assertFalse(
+        Files.exists(defaultRegistryOut.resolve("dex_swap.jsonl")),
+        "default mainnet registry must not export Splash current CFMM swaps");
+  }
+
+  @Test
   void dexExportHelperWritesMuesliAmmRowsWithExplicitLocalRegistry(@TempDir Path dir)
       throws Exception {
     MuesliSwapAmmFixtureSupport.Case c = MuesliSwapAmmFixtureSupport.testPoolSwap();

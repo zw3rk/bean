@@ -58,6 +58,10 @@ public final class SpectrumLegacyCfmmFixtureSupport {
     return new DexRegistry(List.of(new SpectrumLegacyCfmm()));
   }
 
+  public static DexRegistry splashCurrentLocalRegistry() {
+    return new DexRegistry(List.of(new SplashCurrentCfmm()));
+  }
+
   private static PoolFixture loadPool(String resource) {
     Properties p = loadProperties(resource);
     return new PoolFixture(
@@ -74,7 +78,8 @@ public final class SpectrumLegacyCfmmFixtureSupport {
         asset(p, "asset_y"),
         bigInt(p, "asset_y_quantity"),
         asset(p, "lq_token"),
-        bigInt(p, "lq_token_quantity"));
+        bigInt(p, "lq_token_quantity"),
+        longValue(p, "api_pool_fee_num_x"));
   }
 
   private static Properties loadProperties(String resource) {
@@ -129,7 +134,8 @@ public final class SpectrumLegacyCfmmFixtureSupport {
       AssetId assetY,
       BigInteger assetYQuantity,
       AssetId lqToken,
-      BigInteger lqTokenQuantity) {
+      BigInteger lqTokenQuantity,
+      long apiPoolFeeNumX) {
     public PoolFixture {
       inlineDatum = inlineDatum.clone();
     }
@@ -149,6 +155,25 @@ public final class SpectrumLegacyCfmmFixtureSupport {
       quantities.put(assetY, assetYQuantity);
       quantities.put(lqToken, lqTokenQuantity);
       return new MultiAsset(quantities);
+    }
+
+    public PoolFixture withBalances(long coin, BigInteger assetYQuantity) {
+      return new PoolFixture(
+          surface,
+          txId,
+          outputIndex,
+          address,
+          coin,
+          blockNo,
+          inlineDatum,
+          poolId,
+          poolNft,
+          poolNftQuantity,
+          assetY,
+          assetYQuantity,
+          lqToken,
+          lqTokenQuantity,
+          apiPoolFeeNumX);
     }
 
     public IngestBlock block(int hashFill, int txIdFill) {

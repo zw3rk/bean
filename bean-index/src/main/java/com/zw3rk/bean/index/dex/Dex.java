@@ -25,7 +25,8 @@ public enum Dex {
   MUESLISWAP_AMM("MuesliSwap AMM"),
   MUESLISWAP_ORDERBOOK("MuesliSwap order-book"),
   GENIUSYIELD("GeniusYield"),
-  SPECTRUM_LEGACY_CFMM("Spectrum legacy CFMM");
+  SPECTRUM_LEGACY_CFMM("Spectrum legacy CFMM"),
+  SPLASH_CURRENT_CFMM("Splash current CFMM");
 
   private final String displayName;
 
