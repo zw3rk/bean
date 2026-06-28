@@ -580,6 +580,10 @@ schemas.
   `/v1/dex/orderbook/fills?dex=<DEX>` uses the same validated DEX filter as the AMM routes, and the
   recurring label audit samples it for `--require-dex=<DEX>` so future order-book protocols cannot
   depend on top-N route ordering.
+- [x] Pure order-book DEX production evidence is now explicitly gateable in the analytics ledger:
+  `--require-orderbook-dex=<DEX>` requires ClickHouse `dex_orderbook_fill`, public coverage,
+  filtered `/v1/dex/orderbook/fills`, archived artifacts, and label evidence. MuesliSwap/GeniusYield
+  order-book coverage remains open until real mainnet fills and route/UI evidence exist.
 - [x] Recurring public deploy/status evidence now also archives `/v1/dex/volume`,
   representative `/v1/dex/trades`, and the deployed observatory HTML. The evidence gate records
   sample counts, the sampled trade pair, HTML byte count/SHA-256, and fails if the dashboard no

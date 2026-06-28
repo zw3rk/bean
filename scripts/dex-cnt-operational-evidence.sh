@@ -18,6 +18,9 @@ Options:
   --timeout=<seconds>          curl timeout per public route (default: 30)
   --require-dex=<DEX>          Require this DEX in ClickHouse, /v1/dex/coverage, and label samples;
                                repeatable for protocol-specific backfill evidence
+  --require-orderbook-dex=<DEX>
+                               Require this pure order-book DEX in sentry.dex_orderbook_fill,
+                               /v1/dex/coverage, filtered /v1/dex/orderbook/fills, and label samples
   --require-dex-order-detail   Require populated public /v1/dex/trades order-detail evidence
   --observatory-screenshot-cmd=<path>
                                Capture a rendered dashboard screenshot by running:
@@ -59,6 +62,7 @@ REQUIRE_DEX_ORDER_DETAIL=0
 REQUIRE_OBSERVATORY_SCREENSHOT=0
 OBSERVATORY_SCREENSHOT_CMD="${OBSERVATORY_SCREENSHOT_CMD:-}"
 REQUIRED_DEXES=()
+REQUIRED_ORDERBOOK_DEXES=()
 DRY_RUN=0
 CH_ARGS=()
 
@@ -71,6 +75,7 @@ while [ "$#" -gt 0 ]; do
     --worker-version=*) WORKER_VERSION="${1#--worker-version=}" ;;
     --timeout=*) TIMEOUT="${1#--timeout=}" ;;
     --require-dex=*) REQUIRED_DEXES+=("${1#--require-dex=}") ;;
+    --require-orderbook-dex=*) REQUIRED_ORDERBOOK_DEXES+=("${1#--require-orderbook-dex=}") ;;
     --require-dex-order-detail) REQUIRE_DEX_ORDER_DETAIL=1 ;;
     --observatory-screenshot-cmd=*) OBSERVATORY_SCREENSHOT_CMD="${1#--observatory-screenshot-cmd=}" ;;
     --require-observatory-screenshot) REQUIRE_OBSERVATORY_SCREENSHOT=1 ;;
@@ -113,6 +118,11 @@ for dex in "${REQUIRED_DEXES[@]}"; do
     ""|*[!A-Z0-9_:-]*) fail "required DEX names must contain only uppercase letters, digits, underscores, colons, or hyphens" ;;
   esac
 done
+for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
+  case "$dex" in
+    ""|*[!A-Z0-9_:-]*) fail "required order-book DEX names must contain only uppercase letters, digits, underscores, colons, or hyphens" ;;
+  esac
+done
 
 API_BASE="${API_BASE%/}"
 if [ -z "$OUT_DIR" ]; then
@@ -137,9 +147,16 @@ required_dexes_csv() {
   printf '%s' "${REQUIRED_DEXES[*]}"
 }
 
+required_orderbook_dexes_csv() {
+  local IFS=,
+  printf '%s' "${REQUIRED_ORDERBOOK_DEXES[*]}"
+}
+
 print_plan() {
   local required_dexes_csv
+  local required_orderbook_dexes_csv
   required_dexes_csv="$(required_dexes_csv)"
+  required_orderbook_dexes_csv="$(required_orderbook_dexes_csv)"
   cat <<EOF
 network=$NETWORK
 run_id=$RUN_ID
@@ -148,6 +165,7 @@ out_dir=$OUT_DIR
 worker_version=$WORKER_VERSION
 timeout=$TIMEOUT
 required_dexes=$required_dexes_csv
+required_orderbook_dexes=$required_orderbook_dexes_csv
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
 require_observatory_screenshot=$REQUIRE_OBSERVATORY_SCREENSHOT
 observatory_screenshot_cmd=$OBSERVATORY_SCREENSHOT_CMD
@@ -235,8 +253,42 @@ FORMAT TSV"
 ch_query "$counts_query" >"$OUT_DIR/clickhouse-row-counts.tsv"
 ch_query "$protocol_query" >"$OUT_DIR/clickhouse-dex-protocol-counts.tsv"
 
+orderbook_counts_query="
+SELECT 'dex_orderbook_fill' AS metric, count() AS rows
+FROM sentry.dex_orderbook_fill
+WHERE network = '${NETWORK}'
+FORMAT TSV"
+
+orderbook_protocol_query="
+SELECT dex, count() AS rows
+FROM sentry.dex_orderbook_fill
+WHERE network = '${NETWORK}'
+GROUP BY dex
+ORDER BY dex
+FORMAT TSV"
+
+if ch_query "$orderbook_counts_query" >"$OUT_DIR/clickhouse-orderbook-row-counts.tsv" 2>"$OUT_DIR/clickhouse-orderbook-row-counts.err"; then
+  cat "$OUT_DIR/clickhouse-orderbook-row-counts.tsv" >>"$OUT_DIR/clickhouse-row-counts.tsv"
+else
+  if [ "${#REQUIRED_ORDERBOOK_DEXES[@]}" -gt 0 ]; then
+    fail "ClickHouse sentry.dex_orderbook_fill row-count query failed while order-book DEX evidence is required"
+  fi
+  printf 'dex_orderbook_fill\t0\n' >"$OUT_DIR/clickhouse-orderbook-row-counts.tsv"
+  cat "$OUT_DIR/clickhouse-orderbook-row-counts.tsv" >>"$OUT_DIR/clickhouse-row-counts.tsv"
+fi
+
+if ch_query "$orderbook_protocol_query" >"$OUT_DIR/clickhouse-orderbook-protocol-counts.tsv" 2>"$OUT_DIR/clickhouse-orderbook-protocol-counts.err"; then
+  cat "$OUT_DIR/clickhouse-orderbook-protocol-counts.tsv" >>"$OUT_DIR/clickhouse-dex-protocol-counts.tsv"
+else
+  if [ "${#REQUIRED_ORDERBOOK_DEXES[@]}" -gt 0 ]; then
+    fail "ClickHouse sentry.dex_orderbook_fill protocol query failed while order-book DEX evidence is required"
+  fi
+  : >"$OUT_DIR/clickhouse-orderbook-protocol-counts.tsv"
+fi
+
 DEX_POOL_STATE_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" dex_pool_state)"
 DEX_SWAP_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" dex_swap)"
+DEX_ORDERBOOK_FILL_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" dex_orderbook_fill)"
 CNT_ASSET_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_asset)"
 CNT_CIP26_ROWS="$(metric_value "$OUT_DIR/clickhouse-row-counts.tsv" cnt_cip26)"
 
@@ -451,6 +503,11 @@ for dex in "${REQUIRED_DEXES[@]}"; do
     -o "$OUT_DIR/public-dex-pairs-${artifact_dex}.json"
   "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/volume?network=${NETWORK}&dex=${dex}&limit=200" \
     -o "$OUT_DIR/public-dex-volume-${artifact_dex}.json"
+done
+for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
+  artifact_dex="$(artifact_dex_name "$dex")"
+  "$CURL_BIN" -fsS --max-time "$TIMEOUT" "${API_BASE}/v1/dex/orderbook/fills?network=${NETWORK}&dex=${dex}&limit=200" \
+    -o "$OUT_DIR/public-dex-orderbook-fills-${artifact_dex}.json"
 done
 
 EXPECTED_WORKER_VERSION="$WORKER_VERSION" PUBLIC_DEX_TRADES_PAIR="$PUBLIC_DEX_TRADES_PAIR" node - "$OUT_DIR/public-dex-pools.json" "$OUT_DIR/public-dex-pairs.json" "$OUT_DIR/public-dex-volume.json" "$OUT_DIR/public-dex-trades.json" "$OUT_DIR/public-dex-orderbook-fills.json" "$OUT_DIR/public-dex-coverage.json" "$OUT_DIR/public-cnt-tokens.json" "$OUT_DIR/public-cnt-token.json" "$OUT_DIR/public-worker-status.json" "$OUT_DIR/public-observatory-index.html" <<'NODE' >"$OUT_DIR/public-summary.properties"
@@ -676,9 +733,11 @@ WORKER_STATUS_GIT_SHA="$(awk -F= '$1 == "worker_status_git_sha" { print $2 }' "$
 WORKER_STATUS_DEPLOYED_AT="$(awk -F= '$1 == "worker_status_deployed_at" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_BUILD_ID="$(awk -F= '$1 == "worker_status_build_id" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_IMPLEMENTED_DEXES="$(awk -F= '$1 == "worker_status_implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
-CH_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" | paste -sd, -)"
+CH_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" | sort -u | paste -sd, -)"
+CH_ORDERBOOK_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-orderbook-protocol-counts.tsv" | sort -u | paste -sd, -)"
 CAPTURED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 REQUIRED_DEXES_CSV="$(required_dexes_csv)"
+REQUIRED_ORDERBOOK_DEXES_CSV="$(required_orderbook_dexes_csv)"
 
 csv_contains() {
   local csv="$1"
@@ -695,6 +754,12 @@ for dex in "${REQUIRED_DEXES[@]}"; do
   csv_contains "$IMPLEMENTED_DEXES" "$dex" \
     || fail "required DEX $dex is missing from public /v1/dex/coverage: ${IMPLEMENTED_DEXES:-<empty>}"
 done
+for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
+  csv_contains "$CH_ORDERBOOK_PROTOCOL_SET" "$dex" \
+    || fail "required order-book DEX $dex is missing from ClickHouse order-book protocol set: ${CH_ORDERBOOK_PROTOCOL_SET:-<empty>}"
+  csv_contains "$IMPLEMENTED_DEXES" "$dex" \
+    || fail "required order-book DEX $dex is missing from public /v1/dex/coverage: ${IMPLEMENTED_DEXES:-<empty>}"
+done
 
 PUBLIC_EVIDENCE_ARGS=(
   "--network=$NETWORK"
@@ -707,6 +772,9 @@ fi
 for dex in "${REQUIRED_DEXES[@]}"; do
   PUBLIC_EVIDENCE_ARGS+=("--require-dex=$dex")
 done
+for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
+  PUBLIC_EVIDENCE_ARGS+=("--require-orderbook-dex=$dex")
+done
 "$ROOT/scripts/cip26-public-evidence.sh" "${PUBLIC_EVIDENCE_ARGS[@]}" >"$OUT_DIR/public-route-evidence.txt"
 DEX_LABEL_AUDIT_ARGS=(
   "--network=$NETWORK"
@@ -716,6 +784,9 @@ DEX_LABEL_AUDIT_ARGS=(
   "--out=$OUT_DIR/dex-pair-label-audit.json"
 )
 for dex in "${REQUIRED_DEXES[@]}"; do
+  DEX_LABEL_AUDIT_ARGS+=("--require-dex=$dex")
+done
+for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
   DEX_LABEL_AUDIT_ARGS+=("--require-dex=$dex")
 done
 "$ROOT/scripts/dex-pair-label-audit.sh" \
@@ -743,9 +814,11 @@ worker_status_build_id=$WORKER_STATUS_BUILD_ID
 worker_status_implemented_dexes=$WORKER_STATUS_IMPLEMENTED_DEXES
 dex_pool_state_rows=$DEX_POOL_STATE_ROWS
 dex_swap_rows=$DEX_SWAP_ROWS
+dex_orderbook_fill_rows=$DEX_ORDERBOOK_FILL_ROWS
 cnt_asset_rows=$CNT_ASSET_ROWS
 cnt_cip26_rows=$CNT_CIP26_ROWS
 clickhouse_protocol_set=$CH_PROTOCOL_SET
+clickhouse_orderbook_protocol_set=$CH_ORDERBOOK_PROTOCOL_SET
 implemented_dexes=$IMPLEMENTED_DEXES
 public_dex_pools_sample_rows=$PUBLIC_DEX_POOLS_SAMPLE_ROWS
 public_dex_pairs_sample_rows=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS
@@ -764,6 +837,7 @@ public_observatory_screenshot_sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256
 public_observatory_screenshot_width=$PUBLIC_OBSERVATORY_SCREENSHOT_WIDTH
 public_observatory_screenshot_height=$PUBLIC_OBSERVATORY_SCREENSHOT_HEIGHT
 required_dexes=$REQUIRED_DEXES_CSV
+required_orderbook_dexes=$REQUIRED_ORDERBOOK_DEXES_CSV
 require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
 require_observatory_screenshot=$REQUIRE_OBSERVATORY_SCREENSHOT
 EOF
@@ -782,18 +856,22 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - worker version: \`$WORKER_VERSION\`
 - public worker status: \`app_version=$WORKER_STATUS_APP_VERSION\`, \`worker_version=$WORKER_STATUS_VERSION\`, \`version_source=$WORKER_STATUS_VERSION_SOURCE\`, \`git_sha=$WORKER_STATUS_GIT_SHA\`, \`deployed_at=$WORKER_STATUS_DEPLOYED_AT\`, \`build_id=$WORKER_STATUS_BUILD_ID\`
 - public worker status DEXes: \`$WORKER_STATUS_IMPLEMENTED_DEXES\`
-- ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
+- ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`dex_orderbook_fill=$DEX_ORDERBOOK_FILL_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
+- ClickHouse order-book protocol set: \`${CH_ORDERBOOK_PROTOCOL_SET:-<none>}\`
 - public coverage protocol set: \`$IMPLEMENTED_DEXES\`
 - public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_pairs=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS\`, \`dex_volume=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS\`, \`dex_trades=$PUBLIC_DEX_TRADES_SAMPLE_ROWS\`, \`dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`, \`cnt_token_detail=$PUBLIC_CNT_TOKEN_DETAIL_SAMPLE_ROWS\`, \`cnt_token_detail_fingerprint=$PUBLIC_CNT_TOKEN_DETAIL_FINGERPRINT\`
 - public observatory HTML: \`bytes=$PUBLIC_OBSERVATORY_HTML_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_HTML_SHA256\`
 - public observatory screenshot: \`captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED\`, \`bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256\`, \`width=$PUBLIC_OBSERVATORY_SCREENSHOT_WIDTH\`, \`height=$PUBLIC_OBSERVATORY_SCREENSHOT_HEIGHT\`
 - required DEXes: \`${REQUIRED_DEXES_CSV:-<none>}\`
+- required order-book DEXes: \`${REQUIRED_ORDERBOOK_DEXES_CSV:-<none>}\`
 
 Artifacts:
 
 - \`clickhouse-row-counts.tsv\`
 - \`clickhouse-dex-protocol-counts.tsv\`
+- \`clickhouse-orderbook-row-counts.tsv\`
+- \`clickhouse-orderbook-protocol-counts.tsv\`
 - \`public-dex-pools.json\`
 - \`public-dex-pairs.json\`
 - \`public-dex-volume.json\`
@@ -807,6 +885,8 @@ Artifacts:
 $SCREENSHOT_ARTIFACT_LINE
 - \`public-dex-pools-<required-dex>.json\`, \`public-dex-pairs-<required-dex>.json\`, and
   \`public-dex-volume-<required-dex>.json\` when \`required_dexes\` is set
+- \`public-dex-orderbook-fills-<required-orderbook-dex>.json\` when
+  \`required_orderbook_dexes\` is set
 - \`public-route-evidence.txt\`
 - \`dex-pair-label-audit.json\`
 - \`dex-pair-label-audit.txt\`
@@ -814,4 +894,4 @@ $SCREENSHOT_ARTIFACT_LINE
 - \`cnt-label-audit.txt\`
 EOF
 
-echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES required_dexes=${REQUIRED_DEXES_CSV:-<none>} worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION observatory_screenshot=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED"
+echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS dex_orderbook_fill=$DEX_ORDERBOOK_FILL_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES required_dexes=${REQUIRED_DEXES_CSV:-<none>} required_orderbook_dexes=${REQUIRED_ORDERBOOK_DEXES_CSV:-<none>} worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION observatory_screenshot=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED"

@@ -43,7 +43,17 @@ case "${FAKE_CH_MODE:-good}" in
     ;;
 esac
 
-if [[ "$query" == *"GROUP BY dex"* && "$query" == *"ORDER BY dex"* ]]; then
+if [[ "$query" == *"FROM sentry.dex_orderbook_fill"* && "$query" == *"GROUP BY dex"* && "$query" == *"ORDER BY dex"* ]]; then
+  if [ "${FAKE_CH_MODE:-good}" = "with_orderbook" ]; then
+    printf 'GENIUSYIELD\t4\n'
+  fi
+elif [[ "$query" == *"FROM sentry.dex_orderbook_fill"* && "$query" == *"FORMAT TSV"* ]]; then
+  if [ "${FAKE_CH_MODE:-good}" = "with_orderbook" ]; then
+    printf 'dex_orderbook_fill\t4\n'
+  else
+    printf 'dex_orderbook_fill\t0\n'
+  fi
+elif [[ "$query" == *"GROUP BY dex"* && "$query" == *"ORDER BY dex"* ]]; then
   printf 'MINSWAP_V1\t12\n'
   printf 'MINSWAP_V2\t8\n'
   printf 'SUNDAESWAP_V3\t5\n'
@@ -200,6 +210,21 @@ const wingTrade = {
   tx_id: "aa",
   order_ref: "",
 };
+const orderbookFill = {
+  network: "mainnet",
+  dex: "GENIUSYIELD",
+  tx_id: "c25f91bf7f5e6fb3aac6d23c49fd06be113a64517cf829fded58a6f8ba82566a",
+  order_ref: "11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0",
+  fill_index: 0,
+  pair: "aa.4e49474854|bb.55534441",
+  pair_label: "NIGHT/USDA",
+  asset_in: "aa.4e49474854",
+  asset_in_label: "NIGHT",
+  amount_in: "9660600159",
+  asset_out: "bb.55534441",
+  asset_out_label: "USDA",
+  amount_out: "299818735",
+};
 const orderbookFillRows = [];
 const volumeRow = {
   network: "mainnet",
@@ -216,6 +241,10 @@ const coverageWithWing = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
+const coverageWithOrderBook = {
+  network: "mainnet",
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
+};
 const status = {
   status: "ok",
   service: "bean-sentry-api",
@@ -230,6 +259,10 @@ const status = {
 const statusWithWing = {
   ...status,
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+};
+const statusWithOrderBook = {
+  ...status,
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
 };
 const defaultStatus = {
   status: "ok",
@@ -272,22 +305,30 @@ function response(url) {
     return [hosky];
   }
   if (pathname === "/v1/dex/pools") {
+    if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingPool];
     return mode === "empty-pools" ? [] : [pawChicoin];
   }
   if (pathname === "/v1/dex/pairs") {
+    if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingPool];
     return [aggregatePair];
   }
   if (pathname === "/v1/dex/volume") {
+    if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && mode === "wing-raw-volume-label") return [{ ...wingVolume, pair_label: "ADA/575254" }];
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage")) return [wingVolume];
     if (mode === "bad-volume-route") return { rows: [volumeRow] };
     if (mode === "empty-volume") return [];
     return [volumeRow];
   }
-  if (pathname === "/v1/dex/coverage") return mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label" ? coverageWithWing : coverage;
+  if (pathname === "/v1/dex/coverage") {
+    if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label") return coverageWithWing;
+    if (mode === "coverage-orderbook" || mode === "orderbook" || mode === "orderbook-raw-label") return coverageWithOrderBook;
+    return coverage;
+  }
   if (pathname === "/v1/dex/trades") {
+    if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingTrade];
     if (mode === "bad-trades-route") return { rows: [exactSundaeTrade] };
     if (mode === "empty-trades") return [];
@@ -295,10 +336,15 @@ function response(url) {
   }
   if (pathname === "/v1/dex/orderbook/fills") {
     if (mode === "bad-orderbook-route") return { rows: orderbookFillRows };
+    if (dex === "GENIUSYIELD" && mode === "orderbook-raw-label") return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
+    if (dex === "GENIUSYIELD" && mode === "orderbook") return [orderbookFill];
     return orderbookFillRows;
   }
   if (pathname === "/v1/status") {
     if (mode === "default-status") return defaultStatus;
+    if (mode === "coverage-orderbook" || mode === "orderbook" || mode === "orderbook-raw-label") {
+      return statusWithOrderBook;
+    }
     if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label") {
       return statusWithWing;
     }
@@ -361,12 +407,15 @@ grep -F 'worker_status_deployed_at=2026-06-28T12:00:00Z' "$TMP/evidence/evidence
 grep -F 'worker_status_build_id=test-build' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'dex_pool_state_rows=10' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'dex_swap_rows=20' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'dex_orderbook_fill_rows=0' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_asset_rows=30' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'cnt_cip26_rows=12' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'clickhouse_orderbook_protocol_set=' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'required_orderbook_dexes=' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pairs_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_volume_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
@@ -528,6 +577,86 @@ grep -F '"WINGRIDERS_V2"' "$TMP/required-dex-wing-good/dex-pair-label-audit.json
 [ -s "$TMP/required-dex-wing-good/public-dex-pools-WINGRIDERS_V2.json" ]
 [ -s "$TMP/required-dex-wing-good/public-dex-pairs-WINGRIDERS_V2.json" ]
 [ -s "$TMP/required-dex-wing-good/public-dex-volume-WINGRIDERS_V2.json" ]
+
+printf 'orderbook\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-required-orderbook-clickhouse" \
+  --run-id=missing_required_orderbook_clickhouse \
+  --worker-version=test-worker-version \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/missing-required-orderbook-clickhouse.out" 2>"$TMP/missing-required-orderbook-clickhouse.err"; then
+  echo "expected operational evidence to fail when required order-book DEX is missing from ClickHouse" >&2
+  exit 1
+fi
+grep -F 'required order-book DEX GENIUSYIELD is missing from ClickHouse order-book protocol set' \
+  "$TMP/missing-required-orderbook-clickhouse.err" >/dev/null
+
+printf 'good\n' >"$mode_file"
+if FAKE_CH_MODE=with_orderbook CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-required-orderbook-coverage" \
+  --run-id=missing_required_orderbook_coverage \
+  --worker-version=test-worker-version \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/missing-required-orderbook-coverage.out" 2>"$TMP/missing-required-orderbook-coverage.err"; then
+  echo "expected operational evidence to fail when required order-book DEX is missing from public coverage" >&2
+  exit 1
+fi
+grep -F 'required order-book DEX GENIUSYIELD is missing from public /v1/dex/coverage' \
+  "$TMP/missing-required-orderbook-coverage.err" >/dev/null
+
+printf 'coverage-orderbook\n' >"$mode_file"
+if FAKE_CH_MODE=with_orderbook CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-orderbook-no-fills" \
+  --run-id=required_orderbook_no_fills \
+  --worker-version=test-worker-version \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/required-orderbook-no-fills.out" 2>"$TMP/required-orderbook-no-fills.err"; then
+  echo "expected operational evidence to fail when required order-book DEX has no filtered fill rows" >&2
+  exit 1
+fi
+grep -F 'required order-book DEX GENIUSYIELD filtered orderbook fills route is empty' \
+  "$TMP/required-orderbook-no-fills.err" >/dev/null
+
+printf 'orderbook\n' >"$mode_file"
+if FAKE_CH_MODE=with_orderbook CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-orderbook-good" \
+  --run-id=required_orderbook_good \
+  --worker-version=test-worker-version \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/required-orderbook-good.out" 2>"$TMP/required-orderbook-good.err"; then
+  :
+else
+  cat "$TMP/required-orderbook-good.err" >&2
+  echo "expected operational evidence to pass with required GENIUSYIELD order-book coverage and filtered fills" >&2
+  exit 1
+fi
+grep -F 'required_orderbook_dexes=GENIUSYIELD' "$TMP/required-orderbook-good/evidence.properties" >/dev/null
+grep -F 'dex_orderbook_fill_rows=4' "$TMP/required-orderbook-good/evidence.properties" >/dev/null
+grep -F 'clickhouse_orderbook_protocol_set=GENIUSYIELD' "$TMP/required-orderbook-good/evidence.properties" >/dev/null
+grep -F 'public required order-book DEX evidence: dex=GENIUSYIELD fills=1' \
+  "$TMP/required-orderbook-good/public-route-evidence.txt" >/dev/null
+grep -F '"GENIUSYIELD"' "$TMP/required-orderbook-good/dex-pair-label-audit.json" >/dev/null
+[ -s "$TMP/required-orderbook-good/public-dex-orderbook-fills-GENIUSYIELD.json" ]
+
+printf 'orderbook-raw-label\n' >"$mode_file"
+if FAKE_CH_MODE=with_orderbook CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-orderbook-raw-label" \
+  --run-id=required_orderbook_raw_label \
+  --worker-version=test-worker-version \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/required-orderbook-raw-label.out" 2>"$TMP/required-orderbook-raw-label.err"; then
+  echo "expected operational evidence to fail when required order-book DEX has a raw fill label" >&2
+  exit 1
+fi
+grep -F 'DEX orderbook fills for GENIUSYIELD row 0 asset_in_label bare raw hex fragment' \
+  "$TMP/required-orderbook-raw-label.err" >/dev/null
+
+printf 'good\n' >"$mode_file"
 
 printf 'wing-raw-volume-label\n' >"$mode_file"
 if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \

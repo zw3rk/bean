@@ -63,6 +63,10 @@ const dexCoverageWithWing = {
   ...dexCoverage,
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
+const dexCoverageWithOrderBook = {
+  ...dexCoverage,
+  implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
+};
 const leakedCip67Pair = {
   network: "mainnet",
   asset_a: "000de140f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0.504f4f4c",
@@ -137,6 +141,21 @@ const wingShortenedFallback = {
   asset_b: "000de1406b3f5bb4fae5dbd157876f649aec5f9d7840fbb479dfa167f05752b1",
   asset_b_label: "000de140...7f05752b1",
   pair_label: "ADA/000de140...7f05752b1",
+};
+const orderbookFill = {
+  network: "mainnet",
+  dex: "GENIUSYIELD",
+  tx_id: "c25f91bf7f5e6fb3aac6d23c49fd06be113a64517cf829fded58a6f8ba82566a",
+  order_ref: "11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0",
+  fill_index: 0,
+  pair: "aa.4e49474854|bb.55534441",
+  pair_label: "NIGHT/USDA",
+  asset_in: "aa.4e49474854",
+  asset_in_label: "NIGHT",
+  amount_in: "9660600159",
+  asset_out: "bb.55534441",
+  asset_out_label: "USDA",
+  amount_out: "299818735",
 };
 
 function responseRows(url) {
@@ -240,6 +259,9 @@ function responseRows(url) {
     if (mode === "wing" || mode === "coverage-wing" || mode.startsWith("wing-")) {
       return dexCoverageWithWing;
     }
+    if (mode === "orderbook" || mode === "coverage-orderbook" || mode === "orderbook-raw-label") {
+      return dexCoverageWithOrderBook;
+    }
     if (mode === "missing-minswap-v2") {
       return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "SUNDAESWAP_V3"] };
     }
@@ -268,6 +290,15 @@ function responseRows(url) {
       return [{ ...exactSundaeTrade, asset_out_label: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9" }];
     }
     return [exactSundaeTrade];
+  }
+  if (pathname === "/v1/dex/orderbook/fills") {
+    if (dex === "GENIUSYIELD" && mode === "orderbook-raw-label") {
+      return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
+    }
+    if (dex === "GENIUSYIELD" && mode === "orderbook") {
+      return [orderbookFill];
+    }
+    return [];
   }
   return { error: "not found" };
 }
@@ -373,6 +404,57 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   exit 1
 fi
 grep -F 'missing required production protocol(s): WINGRIDERS_V2' "$TMP/missing-wing-coverage.err" >/dev/null
+
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/missing-orderbook-coverage.out" 2>"$TMP/missing-orderbook-coverage.err"; then
+  echo "expected public evidence to fail without required GENIUSYIELD order-book coverage" >&2
+  exit 1
+fi
+grep -F 'missing required production protocol(s): GENIUSYIELD' "$TMP/missing-orderbook-coverage.err" >/dev/null
+
+printf 'coverage-orderbook\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/missing-orderbook-fills.out" 2>"$TMP/missing-orderbook-fills.err"; then
+  echo "expected public evidence to fail without filtered GENIUSYIELD order-book rows" >&2
+  exit 1
+fi
+grep -F 'required order-book DEX GENIUSYIELD filtered orderbook fills route is empty' "$TMP/missing-orderbook-fills.err" >/dev/null
+
+printf 'orderbook\n' >"$mode_file"
+"$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/orderbook-required.out"
+
+grep -F 'public required order-book DEX evidence: dex=GENIUSYIELD fills=1' "$TMP/orderbook-required.out" >/dev/null
+
+printf 'orderbook-raw-label\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/orderbook-raw-label.out" 2>"$TMP/orderbook-raw-label.err"; then
+  echo "expected public evidence to fail with required GENIUSYIELD raw order-book label" >&2
+  exit 1
+fi
+grep -F 'DEX orderbook fills for GENIUSYIELD row 0 asset_in_label bare raw hex fragment' \
+  "$TMP/orderbook-raw-label.err" >/dev/null
+
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-orderbook-dex='geniusyield;drop' >"$TMP/bad-required-orderbook-dex.out" 2>"$TMP/bad-required-orderbook-dex.err"; then
+  echo "expected public evidence to fail with invalid required order-book DEX name" >&2
+  exit 1
+fi
+grep -F 'required order-book DEX names must contain only uppercase letters' "$TMP/bad-required-orderbook-dex.err" >/dev/null
 
 printf 'coverage-wing\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

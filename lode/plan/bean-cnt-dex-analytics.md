@@ -607,6 +607,15 @@ applicable.
   This lets a future MuesliSwap/GeniusYield public proof avoid top-N ordering accidents without
   claiming either protocol is public today. Verification: `make sentry-api-cf-test` and
   `bash scripts/test/dex-pair-label-audit-test.sh`.
+- [x] Future pure order-book DEX production evidence is now explicit without claiming public
+  MuesliSwap/GeniusYield coverage: `scripts/cip26-public-evidence.sh
+  --require-orderbook-dex=<DEX>` requires public filtered `/v1/dex/orderbook/fills` rows, and
+  `scripts/dex-cnt-operational-evidence.sh --require-orderbook-dex=<DEX>` additionally requires the
+  protocol in ClickHouse `sentry.dex_orderbook_fill`, public `/v1/dex/coverage`, the filtered fill
+  artifact, and label-audit samples. Regression coverage proves the positive `GENIUSYIELD` fill-only
+  shape plus missing ClickHouse, missing coverage, missing public fills, invalid DEX names, and raw
+  fill-label failures. Public MuesliSwap/GeniusYield order-book coverage remains unchecked below
+  until real mainnet rows and route/UI evidence exist.
 - [ ] MuesliSwap order-book real fill/cancel evidence is blocked until a complete mainnet
   off-heap/LSM index is available. When supplied, run `:bean-index:muesliOrderBookAudit` with
   `--off-heap-index=$MAINNET_LSM_DIR --require-spent-order --require-full-match-redeemer` and a
@@ -1057,6 +1066,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   fail closed when a row exposes decoded `asset_a_label`/`asset_b_label` values but `pair_label`
   contains a different decoded side. Regression fixtures reject stale `PAW/MIN` and `ADA/WRT`
   pair labels while the current public mainnet evidence still passes.
+- [x] Harden recurring production evidence for pure order-book DEXes without claiming public
+  MuesliSwap/GeniusYield coverage: public evidence now has `--require-orderbook-dex=<DEX>`, and the
+  operational wrapper requires matching ClickHouse `dex_orderbook_fill` protocol rows, public
+  coverage, filtered `/v1/dex/orderbook/fills` rows, archived artifacts, and label-audit samples
+  before a future order-book-only backfill can be accepted.
 - [ ] Future DEX label quality remains a release gate after every new protocol load. Required evidence
   must include protocol-specific route checks such as `scripts/cip26-public-evidence.sh
   --require-dex=<DEX>` and `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>`, with raw pair

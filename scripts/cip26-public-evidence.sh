@@ -14,6 +14,9 @@ Options:
   --no-mainnet-samples         Do not require the known mainnet samples
   --require-dex=<DEX>          Require public filtered /v1/dex/pools and /v1/dex/pairs evidence
                                for this DEX; repeatable for protocol-specific deployment proof
+  --require-orderbook-dex=<DEX>
+                               Require public filtered /v1/dex/orderbook/fills evidence for this
+                               pure order-book DEX; repeatable for MuesliSwap/GeniusYield-shaped proof
   --require-dex-order-detail   Require at least one /v1/dex/trades row with populated order detail
   -h, --help                   Show this help
 
@@ -43,6 +46,7 @@ TIMEOUT="${PUBLIC_API_TIMEOUT:-30}"
 REQUIRE_MAINNET_SAMPLES="auto"
 REQUIRE_DEX_ORDER_DETAIL=0
 REQUIRED_DEXES=()
+REQUIRED_ORDERBOOK_DEXES=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -52,6 +56,7 @@ while [ "$#" -gt 0 ]; do
     --require-mainnet-samples) REQUIRE_MAINNET_SAMPLES=1 ;;
     --no-mainnet-samples) REQUIRE_MAINNET_SAMPLES=0 ;;
     --require-dex=*) REQUIRED_DEXES+=("${1#--require-dex=}") ;;
+    --require-orderbook-dex=*) REQUIRED_ORDERBOOK_DEXES+=("${1#--require-orderbook-dex=}") ;;
     --require-dex-order-detail) REQUIRE_DEX_ORDER_DETAIL=1 ;;
     -h|--help)
       usage
@@ -75,6 +80,11 @@ esac
 for dex in "${REQUIRED_DEXES[@]}"; do
   case "$dex" in
     ""|*[!A-Z0-9_:-]*) fail "required DEX names must contain only uppercase letters, digits, underscores, colons, or hyphens" ;;
+  esac
+done
+for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
+  case "$dex" in
+    ""|*[!A-Z0-9_:-]*) fail "required order-book DEX names must contain only uppercase letters, digits, underscores, colons, or hyphens" ;;
   esac
 done
 
@@ -109,9 +119,13 @@ required_dexes_csv=""
 if [ "${#REQUIRED_DEXES[@]}" -gt 0 ]; then
   required_dexes_csv="$(IFS=,; printf '%s' "${REQUIRED_DEXES[*]}")"
 fi
+required_orderbook_dexes_csv=""
+if [ "${#REQUIRED_ORDERBOOK_DEXES[@]}" -gt 0 ]; then
+  required_orderbook_dexes_csv="$(IFS=,; printf '%s' "${REQUIRED_ORDERBOOK_DEXES[*]}")"
+fi
 
 export API_BASE TMP TIMEOUT
-node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" "$required_dexes_csv" <<'NODE'
+node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" "$required_dexes_csv" "$required_orderbook_dexes_csv" <<'NODE'
 const fs = require("node:fs");
 const childProcess = require("node:child_process");
 
@@ -126,10 +140,12 @@ const [
   requireMainnetSamplesRaw,
   requireDexOrderDetailRaw,
   requiredDexesRaw,
+  requiredOrderbookDexesRaw,
 ] = process.argv.slice(2);
 const requireMainnetSamples = requireMainnetSamplesRaw === "1";
 const requireDexOrderDetail = requireDexOrderDetailRaw === "1";
 const requiredEvidenceDexes = requiredDexesRaw ? requiredDexesRaw.split(",").filter(Boolean) : [];
+const requiredOrderbookDexes = requiredOrderbookDexesRaw ? requiredOrderbookDexesRaw.split(",").filter(Boolean) : [];
 const hoskyFingerprint = "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9";
 const pawAsset = "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157";
 const chicoinAsset = "be18c25cdb2dbe713131a313d257456664d0f3bc9fc316fd256fcf2f.434849434f494e";
@@ -332,7 +348,8 @@ function assertCoverage(coverage) {
     fail(`DEX coverage route is missing implemented_dexes array: ${JSON.stringify(coverage)}`);
   }
   const implemented = new Set(coverage.implemented_dexes.map((dex) => String(dex)));
-  const missing = [...requiredProductionDexes, ...requiredEvidenceDexes].filter((dex) => !implemented.has(dex));
+  const missing = [...requiredProductionDexes, ...requiredEvidenceDexes, ...requiredOrderbookDexes]
+    .filter((dex) => !implemented.has(dex));
   if (missing.length > 0) {
     fail(`DEX coverage route is missing required production protocol(s): ${missing.join(", ")}`);
   }
@@ -496,6 +513,22 @@ function filteredDexEvidence(dex) {
   return { dex, poolRows, pairRows };
 }
 
+function filteredOrderbookDexEvidence(dex) {
+  const rows = fetchRows(
+    routeUrl("/v1/dex/orderbook/fills", { network, dex, limit: 200 }),
+    `DEX orderbook fills for ${dex}`,
+    `dex-orderbook-fills-${dex}`,
+  );
+  if (rows.length === 0) {
+    fail(`required order-book DEX ${dex} filtered orderbook fills route is empty`);
+  }
+  if (!rows.some((row) => String(row?.dex ?? "") === dex)) {
+    fail(`required order-book DEX ${dex} filtered orderbook fills route returned no matching dex rows`);
+  }
+  assertNoLeakedDexLabels(rows, `DEX orderbook fills for ${dex}`);
+  return { dex, rows };
+}
+
 function requireOrderDetailForRows(dex, pairRows, poolRows) {
   const candidatePairs = orderDetailCandidatePairs(pairRows, poolRows);
   if (candidatePairs.length === 0) {
@@ -545,6 +578,7 @@ assertNoLeakedDexLabels(dexPairRows, "DEX pairs");
 assertNoLeakedDexLabels(dexVolumeRows, "DEX volume");
 
 const requiredDexEvidence = requiredEvidenceDexes.map(filteredDexEvidence);
+const requiredOrderbookDexEvidence = requiredOrderbookDexes.map(filteredOrderbookDexEvidence);
 
 if (requireMainnetSamples) {
   const hosky = cntRows.find((row) => row.fingerprint === hoskyFingerprint);
@@ -610,6 +644,9 @@ console.log(`✓ public CNT evidence: network=${network} rows=${cntRows.length} 
 console.log(`✓ public DEX coverage: implemented_dexes=${dexCoverage.implemented_dexes.join(",")}`);
 for (const evidence of requiredDexEvidence) {
   console.log(`✓ public required DEX evidence: dex=${evidence.dex} pools=${evidence.poolRows.length} pairs=${evidence.pairRows.length}`);
+}
+for (const evidence of requiredOrderbookDexEvidence) {
+  console.log(`✓ public required order-book DEX evidence: dex=${evidence.dex} fills=${evidence.rows.length}`);
 }
 if (requireDexOrderDetail) {
   console.log(`✓ public DEX order-detail evidence: rows=${orderDetailRows}`);
