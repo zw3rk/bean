@@ -47,6 +47,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   user-facing gaps stay unchecked below: future DEX protocol breadth, recurring DEX/CNT label quality,
   recurring CIP-26 production-health evidence, deterministic mainnet mempool body capture,
   live pending/filled order proof, deploy/status evidence, and linear-only branch integration.
+- [x] 2026-06-30 next parallel worker batch is recorded in
+  [Next DEX worker batch - 2026-06-30](../reports/2026-06-30-next-dex-worker-batch.md): WingRiders
+  production coverage, full-index protocol discovery, deterministic mempool/live pending proof, and
+  recurring CNT/CIP-26 plus Worker/static deploy evidence are split into read-only preflight agents
+  with step-by-step todos. The actual public coverage, reload, mempool, deploy, source-authority, and
+  linear-landing gates remain unchecked until their evidence is archived.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.
