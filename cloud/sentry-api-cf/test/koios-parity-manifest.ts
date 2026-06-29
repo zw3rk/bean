@@ -612,8 +612,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   // ----------------------------------------------------------------------------------------------
   {
     category: "Ogmios", method: "POST", koios: "/ogmios", status: "out-of-scope",
-    kalxas: null, sample: null, feasible: "partial",
-    note: "Ogmios JSON-RPC passthrough is a node-protocol surface (bean-index can serve Ogmios directly); not part of the Kalxas ClickHouse-backed market API, and submitTransaction/evaluateTransaction cross the read-only boundary.",
+    kalxas: null, sample: null, feasible: "yes",
+    note: "NOT served by this ClickHouse-backed Worker -- but bean-index ALREADY implements an Ogmios JSON-RPC bridge + WebSocket firehose (--ogmios-port/--ogmios-ws-port; bean-index/README.md), so the READ methods (queryLedgerState/queryNetwork) are live on the bean-index node component, just on a different port than sentry-api.kalxas.com. submitTransaction/evaluateTransaction are node write/eval methods outside the read-only market-API surface. 'Out-of-scope' here means 'out of the Worker's REST surface', not 'unavailable in the stack'.",
   },
 ] as const;
 
