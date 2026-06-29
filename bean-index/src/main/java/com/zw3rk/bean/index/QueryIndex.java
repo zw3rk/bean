@@ -134,6 +134,39 @@ public interface QueryIndex {
   }
 
   /**
+   * One page of outputs created within the half-open slot range {@code [fromSlot, toSlot)} (Koios
+   * {@code tx_outs_epoch} via the route's epoch→slot mapping), sorted by {@code (slot, output ref)},
+   * strictly after the {@code after} composite cursor ({@code slotRefKey}; {@code null} = from
+   * {@code fromSlot}), up to {@code limit}. Defaults to empty; the four backends override it. The
+   * next-page cursor is {@code slotRefKey(last.createdAt().slot(), last.ref())}.
+   */
+  default List<Match> outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit) {
+    return List.of();
+  }
+
+  /** Per-(major, minor) block counts within a slot range (Koios {@code epoch_block_protocols}). */
+  record BlockProtoCount(int major, int minor, long count) {}
+
+  /**
+   * Block counts per protocol version within the half-open slot range {@code [fromSlot, toSlot)}
+   * (Koios {@code epoch_block_protocols} via the route's epoch→slot mapping). Defaults to empty; the
+   * four backends override it. (Populated only for blocks whose header proto version was captured at
+   * ingest — the live-follow path; from-genesis blocks have no recorded version.)
+   */
+  default List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
+    return List.of();
+  }
+
+  /**
+   * The opaque pagination cursor for an output in {@link #outputsBySlotRange} — its {@code (slot,
+   * ref)} composite key. Public so the HTTP layer (a sub-package that cannot see the internal codec)
+   * can render the {@code next_cursor}.
+   */
+  static byte[] outputCursor(Match m) {
+    return IndexCodecs.slotRefKey(m.createdAt().slot(), m.ref());
+  }
+
+  /**
    * All assets the index has minted/seen — the incremental asset registry (the {@code assetSupply}
    * keys), O(assets) with no UTxO scan. May include fully-burned (supply 0) assets; rank/filter
    * downstream. Backs the token leaderboard ({@link AssetAnalytics#leaderboard}).

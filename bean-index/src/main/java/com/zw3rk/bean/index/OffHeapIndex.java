@@ -33,6 +33,7 @@ import static com.zw3rk.bean.index.IndexCodecs.slotKey;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
+import com.zw3rk.bean.index.QueryIndex.BlockProtoCount;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -96,6 +97,10 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   private final LsmSortedStore assetFirstMint; // assetKey -> slot (u64)
   private final LsmSortedStore mintHistory; // assetKey -> MintEvent* (multimap, oldest first)
   private final LsmSortedStore accountUpdates; // credKey -> AccountUpdate* (multimap, oldest first)
+  private final LsmSortedStore bySlot; // slotRefKey(slot, ref) -> (empty) — outputs ordered by slot
+  private final LsmSortedStore blockProto; // slotKey(slot) -> protoValue(major, minor) — one per block
+
+  private static final byte[] EMPTY = new byte[0];
   private final List<LsmSortedStore> all = new ArrayList<>();
 
   private IndexPoint tip; // null == origin
@@ -170,6 +175,8 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     this.assetFirstMint = open(dir, "assetFirstMint", new MergePolicy.Accumulate(MIN_SLOT));
     this.mintHistory = open(dir, "mintHistory", new MergePolicy.KeepAll());
     this.accountUpdates = open(dir, "accountUpdates", new MergePolicy.KeepAll());
+    this.bySlot = open(dir, "bySlot", new MergePolicy.KeepFirst());
+    this.blockProto = open(dir, "blockProto", new MergePolicy.KeepFirst());
     if (reopen) {
       this.tip = readTip(dir); // restore the built height so queries don't report origin (#157)
     }
@@ -258,6 +265,8 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
           accountUpdates.add(
               credKey(m.stake()),
               encodeAccountUpdate(new AccountUpdate(m.type(), m.slot(), m.txId(), m.target())));
+      case IndexMutation.PutBlockProtocol m ->
+          blockProto.put(slotKey(m.slot()), IndexCodecs.protoValue(m.major(), m.minor()));
     }
   }
 
@@ -266,6 +275,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     byte[] address = match.address();
     matches.put(refKey(ref), MatchCodec.encode(match));
     byte[] rk = refKey(ref);
+    bySlot.put(IndexCodecs.slotRefKey(match.createdAt().slot(), ref), EMPTY);
     byCreatingTx.add(ref.txId(), rk);
     byAddress.add(address, rk);
     Credential pay = Addresses.paymentCredentialOf(address);
@@ -502,6 +512,52 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     }
     events.sort(Comparator.comparingLong(AccountUpdate::slot));
     return events;
+  }
+
+  @Override
+  public List<Match> outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit) {
+    // bySlot entries() are globally sorted by (slot, ref); walk the range, resolve each ref.
+    List<Match> out = new ArrayList<>();
+    var it = bySlot.entries();
+    while (it.hasNext() && out.size() < limit) {
+      byte[] k = it.next().key();
+      long slot = readLong(k, 0);
+      if (slot < fromSlot) {
+        continue;
+      }
+      if (slot >= toSlot) {
+        break; // sorted: past the range
+      }
+      if (after != null && Arrays.compareUnsigned(k, after) <= 0) {
+        continue;
+      }
+      getMatch(IndexCodecs.refFromSlotRefKey(k)).ifPresent(out::add);
+    }
+    return out;
+  }
+
+  @Override
+  public List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
+    java.util.Map<Long, long[]> counts = new java.util.TreeMap<>();
+    var it = blockProto.entries();
+    while (it.hasNext()) {
+      var e = it.next();
+      long slot = readLong(e.key(), 0);
+      if (slot < fromSlot) {
+        continue;
+      }
+      if (slot >= toSlot) {
+        break; // sorted: past the range
+      }
+      int major = IndexCodecs.protoMajor(e.value());
+      int minor = IndexCodecs.protoMinor(e.value());
+      counts.computeIfAbsent((((long) major) << 32) | (minor & 0xffffffffL), k -> new long[1])[0]++;
+    }
+    List<BlockProtoCount> out = new ArrayList<>();
+    counts.forEach(
+        (packed, cnt) ->
+            out.add(new BlockProtoCount((int) (packed >> 32), (int) (long) packed, cnt[0])));
+    return out;
   }
 
   /**

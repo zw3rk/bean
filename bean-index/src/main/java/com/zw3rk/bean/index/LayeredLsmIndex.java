@@ -251,6 +251,63 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
   }
 
   @Override
+  public List<Match> outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit) {
+    // Merge the two composite-(slot, ref) sorted pages, dedup by the composite, take limit.
+    List<Match> a = base.outputsBySlotRange(fromSlot, toSlot, after, limit);
+    List<Match> b = overlay.outputsBySlotRange(fromSlot, toSlot, after, limit);
+    List<Match> out = new ArrayList<>();
+    int i = 0;
+    int j = 0;
+    byte[] last = null;
+    while ((i < a.size() || j < b.size()) && out.size() < limit) {
+      Match pick;
+      if (i >= a.size()) {
+        pick = b.get(j++);
+      } else if (j >= b.size()) {
+        pick = a.get(i++);
+      } else {
+        byte[] ka = IndexCodecs.slotRefKey(a.get(i).createdAt().slot(), a.get(i).ref());
+        byte[] kb = IndexCodecs.slotRefKey(b.get(j).createdAt().slot(), b.get(j).ref());
+        int c = Arrays.compareUnsigned(ka, kb);
+        if (c < 0) {
+          pick = a.get(i++);
+        } else if (c > 0) {
+          pick = b.get(j++);
+        } else {
+          pick = a.get(i++);
+          j++; // same output in both layers
+        }
+      }
+      byte[] key = IndexCodecs.slotRefKey(pick.createdAt().slot(), pick.ref());
+      if (last == null || !Arrays.equals(last, key)) {
+        out.add(pick);
+        last = key;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
+    // Sum the per-(major, minor) counts from both layers.
+    java.util.Map<Long, long[]> merged = new java.util.TreeMap<>();
+    for (BlockProtoCount c : base.blockProtocols(fromSlot, toSlot)) {
+      merged.computeIfAbsent(pack(c), k -> new long[1])[0] += c.count();
+    }
+    for (BlockProtoCount c : overlay.blockProtocols(fromSlot, toSlot)) {
+      merged.computeIfAbsent(pack(c), k -> new long[1])[0] += c.count();
+    }
+    List<BlockProtoCount> out = new ArrayList<>();
+    merged.forEach(
+        (packed, cnt) -> out.add(new BlockProtoCount((int) (packed >> 32), (int) (long) packed, cnt[0])));
+    return out;
+  }
+
+  private static long pack(BlockProtoCount c) {
+    return (((long) c.major()) << 32) | (c.minor() & 0xffffffffL);
+  }
+
+  @Override
   public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
     return mergeDistinct(
         base.pageDistinctAddresses(after, limit), overlay.pageDistinctAddresses(after, limit), limit);

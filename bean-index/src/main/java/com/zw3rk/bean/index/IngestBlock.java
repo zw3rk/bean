@@ -29,7 +29,14 @@ import java.util.Objects;
  * ConwayBlockBody.BlockTransaction}s.
  */
 public record IngestBlock(
-    IndexPoint point, long blockNo, List<ConwayBlockBody.BlockTransaction> transactions) {
+    IndexPoint point,
+    long blockNo,
+    List<ConwayBlockBody.BlockTransaction> transactions,
+    int protoMajor,
+    int protoMinor) {
+
+  /** Sentinel for "header protocol version not captured at this ingest site" (e.g. from-genesis). */
+  public static final int UNKNOWN_PROTO = -1;
 
   public IngestBlock {
     Objects.requireNonNull(point, "point");
@@ -40,12 +47,23 @@ public record IngestBlock(
     transactions = List.copyOf(transactions);
   }
 
-  /** Convenience: wrap a decoded block body. */
+  /** Convenience: transactions only, with no captured header protocol version (the common case). */
+  public IngestBlock(
+      IndexPoint point, long blockNo, List<ConwayBlockBody.BlockTransaction> transactions) {
+    this(point, blockNo, transactions, UNKNOWN_PROTO, UNKNOWN_PROTO);
+  }
+
+  /** Convenience: wrap a decoded block body (no captured protocol version). */
   public IngestBlock(IndexPoint point, long blockNo, ConwayBlockBody body) {
     this(point, blockNo, body.transactions());
   }
 
   public long slot() {
     return point.slot();
+  }
+
+  /** Whether the header protocol version was captured at ingest (live-follow path). */
+  public boolean hasProtoVersion() {
+    return protoMajor != UNKNOWN_PROTO;
   }
 }

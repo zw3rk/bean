@@ -80,8 +80,32 @@ final class IndexCodecs {
     return ByteBuffer.allocate(Long.BYTES).putLong(slot).array();
   }
 
+  /** A by-slot output key: {@code slotKey(slot) ‖ refKey(ref)} — sorts by slot then output ref. */
+  static byte[] slotRefKey(long slot, OutputRef ref) {
+    byte[] rk = refKey(ref);
+    return ByteBuffer.allocate(Long.BYTES + rk.length).putLong(slot).put(rk).array();
+  }
+
+  /** Recover the output ref from a {@link #slotRefKey} (strip the 8-byte slot prefix). */
+  static OutputRef refFromSlotRefKey(byte[] slotRef) {
+    return refFromKey(Arrays.copyOfRange(slotRef, Long.BYTES, slotRef.length));
+  }
+
   static long readLong(byte[] b, int off) {
     return ByteBuffer.wrap(b, off, Long.BYTES).getLong();
+  }
+
+  /** A block-protocol value: {@code int major ‖ int minor}. */
+  static byte[] protoValue(int major, int minor) {
+    return ByteBuffer.allocate(2 * Integer.BYTES).putInt(major).putInt(minor).array();
+  }
+
+  static int protoMajor(byte[] v) {
+    return ByteBuffer.wrap(v).getInt(0);
+  }
+
+  static int protoMinor(byte[] v) {
+    return ByteBuffer.wrap(v).getInt(Integer.BYTES);
   }
 
   static byte[] encodeTxRecord(TxRecord r) {

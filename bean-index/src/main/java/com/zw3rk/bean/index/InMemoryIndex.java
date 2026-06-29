@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
+import com.zw3rk.bean.index.QueryIndex.BlockProtoCount;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -82,6 +83,7 @@ public final class InMemoryIndex implements LiveIndex {
   private final Map<AssetId, Long> assetFirstMint = new HashMap<>();
   private final Map<AssetId, List<MintEvent>> mintHistory = new HashMap<>(); // asset -> events, oldest first
   private final Map<Credential, List<AccountUpdate>> accountUpdates = new HashMap<>(); // stake -> updates
+  private final java.util.TreeMap<Long, int[]> blockProto = new java.util.TreeMap<>(); // slot -> [maj,min]
 
   // --- rollback journal -------------------------------------------------------------------------
   private final Deque<BlockUndo> undoLog = new ArrayDeque<>();
@@ -136,6 +138,7 @@ public final class InMemoryIndex implements LiveIndex {
       case IndexMutation.PutAccountUpdate m ->
           applyAccountUpdate(
               undo, m.stake(), new AccountUpdate(m.type(), m.slot(), m.txId(), m.target()));
+      case IndexMutation.PutBlockProtocol m -> applyBlockProtocol(undo, m.slot(), m.major(), m.minor());
     }
   }
 
@@ -501,6 +504,57 @@ public final class InMemoryIndex implements LiveIndex {
   public List<AccountUpdate> accountUpdates(Credential stake) {
     List<AccountUpdate> events = accountUpdates.get(stake);
     return events == null ? List.of() : List.copyOf(events);
+  }
+
+  private void applyBlockProtocol(BlockUndo undo, long slot, int major, int minor) {
+    int[] prev = blockProto.put(slot, new int[] {major, minor});
+    undo.add(
+        () -> {
+          if (prev == null) {
+            blockProto.remove(slot);
+          } else {
+            blockProto.put(slot, prev);
+          }
+        });
+  }
+
+  @Override
+  public List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
+    java.util.Map<Long, long[]> counts = new java.util.TreeMap<>();
+    blockProto
+        .subMap(fromSlot, toSlot)
+        .values()
+        .forEach(
+            v ->
+                counts.computeIfAbsent(
+                    (((long) v[0]) << 32) | (v[1] & 0xffffffffL), k -> new long[1])[0]++);
+    List<BlockProtoCount> out = new ArrayList<>();
+    counts.forEach(
+        (packed, cnt) ->
+            out.add(new BlockProtoCount((int) (packed >> 32), (int) (long) packed, cnt[0])));
+    return out;
+  }
+
+  @Override
+  public List<Match> outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit) {
+    // On-heap: filter the matches map by createdAt slot, sort by the (slot, ref) composite, page.
+    return matches.values().stream()
+        .filter(
+            m -> {
+              long s = m.createdAt().slot();
+              return s >= fromSlot && s < toSlot;
+            })
+        .filter(
+            m ->
+                after == null
+                    || Arrays.compareUnsigned(
+                            IndexCodecs.slotRefKey(m.createdAt().slot(), m.ref()), after)
+                        > 0)
+        .sorted(
+            Comparator.comparing(
+                m -> IndexCodecs.slotRefKey(m.createdAt().slot(), m.ref()), Arrays::compareUnsigned))
+        .limit(limit)
+        .toList();
   }
 
   /** All assets ever minted/seen — the {@code assetSupply} registry keys (incremental, no scan). */

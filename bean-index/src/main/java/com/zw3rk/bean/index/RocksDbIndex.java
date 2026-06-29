@@ -35,6 +35,7 @@ import static com.zw3rk.bean.index.IndexCodecs.slotKey;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
+import com.zw3rk.bean.index.QueryIndex.BlockProtoCount;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -73,8 +74,9 @@ import org.rocksdb.WriteOptions;
  */
 public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
-  // 2: + mintHistory CF (asset_history, WS-3); 3: + accountUpdates CF (account_updates, increment C)
-  public static final int SCHEMA_VERSION = 3;
+  // 2: + mintHistory CF (asset_history, WS-3); 3: + accountUpdates CF (account_updates, increment C);
+  // 4: + bySlot CF (tx_outs_epoch, increment E); 5: + blockProto CF (epoch_block_protocols, increment D)
+  public static final int SCHEMA_VERSION = 5;
 
   private static final byte[] EMPTY = new byte[0];
   private static final byte[] META_SCHEMA = utf8("schema");
@@ -102,6 +104,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     ASSET_FIRST_MINT("assetFirstMint"),
     MINT_HISTORY("mintHistory"),
     ACCOUNT_UPDATES("accountUpdates"),
+    BY_SLOT("bySlot"),
+    BLOCK_PROTO("blockProto"),
     ROLLBACK_JOURNAL("rollbackJournal");
 
     private final byte[] name;
@@ -258,6 +262,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
               Cf.ACCOUNT_UPDATES,
               accountUpdateKey(m.stake(), m.slot(), m.txId(), m.type()),
               encodeAccountUpdate(new AccountUpdate(m.type(), m.slot(), m.txId(), m.target())));
+      case IndexMutation.PutBlockProtocol m ->
+          put(batch, undo, Cf.BLOCK_PROTO, slotKey(m.slot()), IndexCodecs.protoValue(m.major(), m.minor()));
     }
   }
 
@@ -265,6 +271,7 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     OutputRef ref = match.ref();
     byte[] rk = refKey(ref);
     putAssumingAbsent(batch, undo, Cf.MATCHES, rk, MatchCodec.encode(match));
+    addSecondary(batch, undo, Cf.BY_SLOT, IndexCodecs.slotRefKey(match.createdAt().slot(), ref));
     addSecondary(batch, undo, Cf.BY_CREATING_TX, fixedKey(ref.txId(), rk));
     addSecondary(batch, undo, Cf.BY_ADDRESS, variableKey(match.address(), rk));
     Credential pay = Addresses.paymentCredentialOf(match.address());
@@ -523,6 +530,57 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
       out.add(decodeAccountUpdate(value));
     }
     out.sort(Comparator.comparingLong(AccountUpdate::slot));
+    return out;
+  }
+
+  @Override
+  public List<Match> outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit) {
+    // Range-scan BY_SLOT (keys = slotRefKey, sorted by slot then ref); resolve in iteration order
+    // (NOT resolve(), which re-sorts by MATCH_ORDER and would break the (slot, ref) page order).
+    List<Match> out = new ArrayList<>();
+    byte[] start = after != null ? after : slotKey(fromSlot);
+    try (RocksIterator it = db.newIterator(handle(Cf.BY_SLOT))) {
+      for (it.seek(start); it.isValid() && out.size() < limit; it.next()) {
+        byte[] k = it.key();
+        long slot = readLong(k, 0);
+        if (slot < fromSlot) {
+          continue;
+        }
+        if (slot >= toSlot) {
+          break;
+        }
+        if (after != null && java.util.Arrays.compareUnsigned(k, after) <= 0) {
+          continue;
+        }
+        getMatch(IndexCodecs.refFromSlotRefKey(k)).ifPresent(out::add);
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to range-scan BY_SLOT", e);
+    }
+    return out;
+  }
+
+  @Override
+  public List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
+    java.util.Map<Long, long[]> counts = new java.util.TreeMap<>();
+    try (RocksIterator it = db.newIterator(handle(Cf.BLOCK_PROTO))) {
+      for (it.seek(slotKey(fromSlot)); it.isValid(); it.next()) {
+        if (readLong(it.key(), 0) >= toSlot) {
+          break;
+        }
+        int major = IndexCodecs.protoMajor(it.value());
+        int minor = IndexCodecs.protoMinor(it.value());
+        counts.computeIfAbsent((((long) major) << 32) | (minor & 0xffffffffL), k -> new long[1])[0]++;
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to range-scan BLOCK_PROTO", e);
+    }
+    List<BlockProtoCount> out = new ArrayList<>();
+    counts.forEach(
+        (packed, cnt) ->
+            out.add(new BlockProtoCount((int) (packed >> 32), (int) (long) packed, cnt[0])));
     return out;
   }
 

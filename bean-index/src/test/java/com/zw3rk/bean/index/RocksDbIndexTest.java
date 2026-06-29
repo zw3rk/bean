@@ -395,5 +395,7 @@ final class RocksDbIndexTest {
           "assetFirstMint",
           "mintHistory",
           "accountUpdates",
+          "bySlot",
+          "blockProto",
           "rollbackJournal");
 }

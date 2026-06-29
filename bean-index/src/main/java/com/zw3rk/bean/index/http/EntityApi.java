@@ -62,6 +62,7 @@ public final class EntityApi {
   private final HandleIndex handleIndex; // nullable: historical $handle resolution (Workstream F)
   private final Cip26Cache cip26; // nullable: off-chain CIP-26 registry overlay (ticker/decimals)
   private final int networkId; // 1 = mainnet, 0 = testnet — the nibble for account_list stake bech32
+  private final java.util.function.LongUnaryOperator epochToFirstSlot; // nullable: epoch→first-slot map
 
   public EntityApi(QueryIndex index) {
     this(index, null, null);
@@ -76,11 +77,21 @@ public final class EntityApi {
   }
 
   public EntityApi(QueryIndex index, HandleIndex handleIndex, Cip26Cache cip26, int networkId) {
+    this(index, handleIndex, cip26, networkId, null);
+  }
+
+  public EntityApi(
+      QueryIndex index,
+      HandleIndex handleIndex,
+      Cip26Cache cip26,
+      int networkId,
+      java.util.function.LongUnaryOperator epochToFirstSlot) {
     this.index = Objects.requireNonNull(index, "index");
     this.handles = new HandleResolver(index);
     this.handleIndex = handleIndex;
     this.cip26 = cip26;
     this.networkId = networkId & 0x0F;
+    this.epochToFirstSlot = epochToFirstSlot;
   }
 
   /** Address entity: unspent balance (ada + assets), utxo/tx counts, tx list, stake address. */
@@ -429,6 +440,52 @@ public final class EntityApi {
       arr.raw(o.build());
     }
     return arr.build();
+  }
+
+  /**
+   * Outputs created in an epoch (Koios {@code tx_outs_epoch}) — the {@link Page} cursor envelope of
+   * outputs in the epoch's slot range, sorted by (slot, ref). Requires the epoch→slot map.
+   */
+  public String txOutsEpoch(long epoch, byte[] after, int limit) {
+    long from = firstSlotOfEpoch(epoch);
+    long to = firstSlotOfEpoch(epoch + 1);
+    List<Match> outs = index.outputsBySlotRange(from, to, after, limit);
+    java.util.List<String> items = new java.util.ArrayList<>(outs.size());
+    for (Match m : outs) {
+      items.add(
+          Json.obj()
+              .str("tx_hash", HEX.formatHex(m.ref().txId()))
+              .num("tx_index", m.ref().index())
+              .str("address", CardanoAddress.toBech32(m.address()))
+              .num("value", m.coin())
+              .build());
+    }
+    byte[] cursor = outs.size() < limit ? null : QueryIndex.outputCursor(outs.get(outs.size() - 1));
+    return Page.envelope(items, cursor);
+  }
+
+  /** Block counts per protocol version in an epoch (Koios {@code epoch_block_protocols}). */
+  public String epochBlockProtocols(long epoch) {
+    long from = firstSlotOfEpoch(epoch);
+    long to = firstSlotOfEpoch(epoch + 1);
+    Json.Arr arr = Json.arr();
+    for (QueryIndex.BlockProtoCount c : index.blockProtocols(from, to)) {
+      arr.raw(
+          Json.obj()
+              .num("proto_major", c.major())
+              .num("proto_minor", c.minor())
+              .num("blocks", c.count())
+              .build());
+    }
+    return arr.build();
+  }
+
+  /** The first absolute slot of {@code epoch}; throws if the epoch→slot map was not wired. */
+  private long firstSlotOfEpoch(long epoch) {
+    if (epochToFirstSlot == null) {
+      throw new IllegalStateException("epoch→slot mapping not configured for this index");
+    }
+    return epochToFirstSlot.applyAsLong(epoch);
   }
 
   /** Policy entity: the distinct assets minted/seen under a policy and their supplies. */

@@ -88,6 +88,8 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/addresses",
     "/accounts",
     "/account/{stake}/updates",
+    "/epoch/{e}/tx-outs",
+    "/epoch/{e}/block-protocols",
     "/dex/pools",
     "/dex/pool/{id}",
     "/dex/pairs",
@@ -261,6 +263,14 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/account_update_history": {
     server: "rich", route: "/account/{stake}/updates", level: "partial",
     note: "Koios's non-deprecated successor to account_updates; same event index (increment C).",
+  },
+  "/epoch_block_protocols": {
+    server: "rich", route: "/epoch/{e}/block-protocols", level: "partial",
+    note: "Per-epoch block counts by header protocol version (Rich /epoch/{e}/block-protocols, increment D). Captured on the live-follow path; from-genesis blocks carry no version.",
+  },
+  "/tx_outs_epoch": {
+    server: "rich", route: "/epoch/{e}/tx-outs", level: "partial",
+    note: "Cursor-paged outputs in an epoch via a by-slot output index + epoch→slot range (Rich /epoch/{e}/tx-outs, increment E).",
   },
   "/account_utxos": {
     server: "kupo", route: "/matches/{pattern}", level: "covered",

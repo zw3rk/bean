@@ -40,6 +40,10 @@ public final class BlockProjector {
   public static List<IndexMutation> project(IngestBlock block) {
     Objects.requireNonNull(block, "block");
     List<IndexMutation> out = new ArrayList<>();
+    // Block-level: the header protocol version (Koios epoch_block_protocols), when captured at ingest.
+    if (block.hasProtoVersion()) {
+      out.add(new IndexMutation.PutBlockProtocol(block.slot(), block.protoMajor(), block.protoMinor()));
+    }
     List<BlockTransaction> txs = block.transactions();
     for (int i = 0; i < txs.size(); i++) {
       projectTx(out, txs.get(i), block.point(), block.blockNo(), i);

@@ -121,8 +121,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   },
   {
     category: "Epoch", method: "GET", koios: "/epoch_block_protocols", status: "missing",
-    kalxas: "/v1/epoch/block-protocols", sample: null, feasible: "no",
-    note: "OUT-OF-SCOPE for the current substrate: needs the per-block header protocol-version indexed + an epoch→slot map; not retained today (a scoped future increment, ADR-0031 addendum).",
+    kalxas: "/v1/epoch/block-protocols", sample: null, feasible: "partial",
+    note: "Served by bean-index Rich /epoch/{e}/block-protocols — the header protocol version captured at ingest + per-epoch aggregation (increment D). Live-follow blocks only; from-genesis blocks carry no version.",
   },
 
   // ----------------------------------------------------------------------------------------------
@@ -199,8 +199,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   },
   {
     category: "Transactions", method: "GET", koios: "/tx_outs_epoch", status: "missing",
-    kalxas: "/v1/tx/outs-epoch", sample: null, feasible: "no",
-    note: "OUT-OF-SCOPE for the current substrate: an unbounded epoch-scoped output scan + an epoch→slot genesis map the index lacks; low value (a scoped future increment, ADR-0031 addendum).",
+    kalxas: "/v1/tx/outs-epoch", sample: null, feasible: "partial",
+    note: "Served by bean-index Rich /epoch/{e}/tx-outs — a by-slot output index + epoch→slot range, cursor-paged (increment E).",
   },
   {
     category: "Transactions", method: "POST", koios: "/tx_utxos", status: "missing",

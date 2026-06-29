@@ -31,7 +31,8 @@ public sealed interface IndexMutation
         IndexMutation.CreateOutput,
         IndexMutation.SpendOutput,
         IndexMutation.ApplyMint,
-        IndexMutation.PutAccountUpdate {
+        IndexMutation.PutAccountUpdate,
+        IndexMutation.PutBlockProtocol {
 
   record PutTx(byte[] txId, TxRecord record) implements IndexMutation {
     public PutTx {
@@ -160,4 +161,10 @@ public sealed interface IndexMutation
       return target.clone();
     }
   }
+
+  /**
+   * One block's header protocol version (Koios {@code epoch_block_protocols}), emitted once per
+   * block whose version was captured at ingest (the live-follow path).
+   */
+  record PutBlockProtocol(long slot, int major, int minor) implements IndexMutation {}
 }

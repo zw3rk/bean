@@ -145,7 +145,9 @@ public final class BeanIndexMain {
                   port(opts, "--rich-port", 1443)),
               projections.handleIndex(),
               projections.ledgerProjection(),
-              projections.dexApi());
+              projections.dexApi(),
+              "mainnet".equalsIgnoreCase(network) ? 1 : 0,
+              EpochSlots.forNetwork(network));
 
       Thread follow = liveFollow(opts, ingestor, tipBlocks);
       ImmutableDb dbToClose = db;
@@ -645,12 +647,29 @@ public final class BeanIndexMain {
         LedgerProjection ledgerProjection,
         DexApi dexApi)
         throws IOException {
+      return start(index, blockStore, submitter, ports, handleIndex, ledgerProjection, dexApi, 1, null);
+    }
+
+    /** As above, with the network nibble + epoch→first-slot map for the epoch-scoped Rich routes. */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledgerProjection,
+        DexApi dexApi,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot)
+        throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
       OgmiosServer ogmios = new OgmiosServer(index, ledgerProjection, submitter);
       OgmiosWebSocketServer ogmiosWs =
           new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
-      RichHttpServer rich = new RichHttpServer(index, handleIndex, dexApi, ledgerProjection);
+      RichHttpServer rich =
+          new RichHttpServer(
+              index, handleIndex, dexApi, ledgerProjection, networkId, epochToFirstSlot);
       return new Servers(
           kupo,
           ogmios,

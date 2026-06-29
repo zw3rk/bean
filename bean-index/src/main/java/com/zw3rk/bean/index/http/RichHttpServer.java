@@ -74,8 +74,18 @@ public final class RichHttpServer implements AutoCloseable {
 
   public RichHttpServer(
       QueryIndex index, HandleIndex handleIndex, DexApi dexApi, LedgerProjection ledger, int networkId) {
+    this(index, handleIndex, dexApi, ledger, networkId, null);
+  }
+
+  public RichHttpServer(
+      QueryIndex index,
+      HandleIndex handleIndex,
+      DexApi dexApi,
+      LedgerProjection ledger,
+      int networkId,
+      java.util.function.LongUnaryOperator epochToFirstSlot) {
     this.index = Objects.requireNonNull(index, "index");
-    this.api = new EntityApi(index, handleIndex, null, networkId);
+    this.api = new EntityApi(index, handleIndex, null, networkId, epochToFirstSlot);
     this.dexApi = dexApi;
     this.ledgerApi = ledger == null ? null : new LedgerEntityApi(ledger);
   }
@@ -172,6 +182,12 @@ public final class RichHttpServer implements AutoCloseable {
           ex,
           200,
           api.accountUpdates(stakeCred(seg.substring(0, seg.length() - "/updates".length()))));
+    } else if (path.startsWith("/epoch/") && path.endsWith("/tx-outs")) {
+      long epoch = epochOf(path, "/tx-outs");
+      Page p = Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
+      respond(ex, 200, api.txOutsEpoch(epoch, p.after(), p.limit()));
+    } else if (path.startsWith("/epoch/") && path.endsWith("/block-protocols")) {
+      respond(ex, 200, api.epochBlockProtocols(epochOf(path, "/block-protocols")));
     } else if ("/pools".equals(path)) {
       respond(ex, 200, requireLedger().pools());
     } else if ("/pools/retired".equals(path)) {
@@ -236,6 +252,12 @@ public final class RichHttpServer implements AutoCloseable {
   /** A pool-id path segment: CIP-5 bech32 ({@code pool1…}) or raw hex (28-byte operator key hash). */
   private static byte[] poolIdBytes(String s) {
     return s.startsWith("pool") ? Bech32.decode(s).data() : HEX.parseHex(s);
+  }
+
+  /** Parse the epoch number from a {@code /epoch/{e}<suffix>} path. */
+  private static long epochOf(String path, String suffix) {
+    String seg = segment(path, "/epoch/"); // "{e}/tx-outs"
+    return Long.parseLong(seg.substring(0, seg.length() - suffix.length()));
   }
 
   /** A stake-account path segment: bech32 reward address ({@code stake…}) or raw 29-byte hex. */

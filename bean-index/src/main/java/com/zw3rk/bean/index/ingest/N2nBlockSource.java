@@ -147,8 +147,14 @@ public final class N2nBlockSource implements ChainSyncFollower.BlockSource {
       tipBlocks.put(header.blockNo(), header.headerHash(), bodies.get(0));
     }
     ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+    // Capture the header protocol version (Koios epoch_block_protocols) on this live-follow path.
     IngestBlock block =
-        new IngestBlock(new IndexPoint(header.slot(), header.headerHash()), header.blockNo(), body);
+        new IngestBlock(
+            new IndexPoint(header.slot(), header.headerHash()),
+            header.blockNo(),
+            body.transactions(),
+            (int) header.protocolMajor(),
+            (int) header.protocolMinor());
     sink.accept(new ChainEvent.RollForward(block));
     return true;
   }
