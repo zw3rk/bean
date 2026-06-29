@@ -1,0 +1,66 @@
+# cardano-bean "light relay" on fly.io. Follows ONE upstream (a NAT'd bean producer) and FANS OUT its
+# chain to public peers from this datacenter host — NO ledger, NO validation, NO block production, so
+# NO native crypto (a plain JRE image). It is bean's datacenter amplifier, the successor to the per-port
+# socat/SSH forwarder. See cloud/relay-fly/README.md + lode/runbooks/light-relay-deploy.md.
+#
+# ONE relay app == ONE network (single upstream, single fan-out port): preview → :3001, preprod → :3002.
+# Deploy a second app for a second network (e.g. `bean-relay-preprod` with NETWORK=preprod, LISTEN=3002).
+app = "bean-relay-preview"
+primary_region = "fra" # fly compute price is uniform across regions — pick one near your downstream peers
+
+[build]
+dockerfile = "Dockerfile"
+
+# Non-secret config (12-factor; consumed by entrypoint.sh).
+[env]
+NETWORK = "preview"          # preview | preprod | mainnet — sets the magic + k (window = k + margin)
+LISTEN  = "3001"             # the PUBLIC fan-out port; MUST match the active [[services]] below
+
+# === UPSTREAM: how this fly relay REACHES the NAT'd bean producer (pick ONE) ==========================
+# The relay follows ONE upstream (the producer) and pushes inbound peer txs back up the same link.
+#
+#   (i)  WireGuard peer fly↔producer — bring up a WG link from this machine to the producer, then point
+#        UPSTREAM at the producer's WG IP:port. Most direct; the relay dials the producer.
+#          UPSTREAM = "10.2.0.4:3001"     # the producer's WireGuard IP:port (preview); :3002 for preprod
+#
+#   (ii) Producer-dials-relay (ADR-0017 topology (i)) — bean serves N2N RESPONDERS on its OUTBOUND
+#        connection, so the producer can dial THIS relay and the relay follows back over that same conn.
+#        Then UPSTREAM points at wherever the relay can reach bean (e.g. a loopback/forwarder the
+#        producer's dial terminates at, or the producer's reachable address once it dials out).
+#          UPSTREAM = "127.0.0.1:3001"    # the local endpoint the producer's dial-in terminates at
+#
+# Leave the placeholder below until you choose — `make relay-fly-deploy` refuses to ship it, and the
+# entrypoint fails clearly if UPSTREAM is unset.
+UPSTREAM = "BEAN-UPSTREAM-HOST:3001"
+
+# === BODY STORE: keep mainnet RAM bounded ============================================================
+# Default (unset / "ram"): block bodies live in the in-RAM LRU — fits preview/preprod in this 512 MB VM.
+# For MAINNET (k=2160 ⇒ a much larger body window) either bump [[vm]] memory to 1gb, OR set BODY_STORE
+# to disk so bodies spill to /data (the machine's EPHEMERAL fs — re-synced on restart, NO paid volume):
+#   BODY_STORE = "disk"        # forthcoming --body-store flag; entrypoint passes --body-store disk --body-dir
+#   BODY_DIR   = "/data/bodies"
+# (Keyed off these env vars in entrypoint.sh; default OFF, so today's relay runs unchanged.)
+
+# Raw-TCP inbound (no handlers ⇒ passthrough). The dedicated IP is anycast, so a downstream peer reaches
+# the nearest relay and the long-lived chain-sync/block-fetch connection pins there.
+# Allocate IPs for this app: `fly ips allocate-v6` (free) and/or `fly ips allocate-v4` ($2/mo).
+[[services]]
+protocol = "tcp"
+internal_port = 3001
+[[services.ports]]
+port = 3001
+
+# --- preprod relay: deploy a SEPARATE app (NETWORK=preprod, LISTEN=3002, app="bean-relay-preprod") and
+# --- swap to this service block (one fan-out port per app):
+# [[services]]
+# protocol = "tcp"
+# internal_port = 3002
+# [[services.ports]]
+# port = 3002
+
+# 512 MB VM. The relay is disk-free by default; the optional BODY_STORE=disk spool at /data is the
+# container's EPHEMERAL fs (fine to lose on restart — re-synced), so no volume/mount is needed.
+# Preview/preprod fit 256–512 MB; mainnet wants 1gb OR BODY_STORE=disk (see above).
+[[vm]]
+size = "shared-cpu-1x"
+memory = "512mb"

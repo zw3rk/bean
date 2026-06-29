@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -98,51 +97,42 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
   private static final HexFormat HEX = HexFormat.of();
 
   private final int maxHeaders;
-  private final int maxBodies;
   private final BodyFetcher refetch; // nullable — no upstream refetch wired (then a miss is a miss)
 
   // The header ring (oldest first) + hash/number indices, all guarded by `this`.
   private final Deque<Entry> window = new ArrayDeque<>();
   private final Map<String, Entry> byHash = new HashMap<>();
   private final Map<Long, Entry> byNumber = new HashMap<>();
-  // Recent-body cache, guarded by `this`. INSERTION-order eviction (not access-order): the eldest
-  // is the oldest-inserted block, matching the header window's FIFO eviction, so the two never
-  // diverge — a serving thread's block() read must NOT be able to make removeEldestEntry evict a
-  // body whose header is still in the window (which would serve an in-window block as missing).
-  // Diffusion also wants the newest k bodies (the tip), which insertion-order keeps.
-  private final LinkedHashMap<String, byte[]> bodyCache;
+  // Where block bodies live (RAM or off-heap on disk) — see BodyStore. Accessed only under `this`.
+  private final BodyStore bodies;
 
   private long tipVersion;
   private boolean closed;
 
-  /** A window with no upstream refetch — a body-cache miss is served as missing. */
+  /** A RAM-backed window with no upstream refetch — a body-cache miss is served as missing. */
   public WindowedChainReader(int maxHeaders, int maxBodies) {
-    this(maxHeaders, maxBodies, null);
+    this(maxHeaders, new InMemoryBodyStore(maxBodies), null);
+  }
+
+  /** A RAM-backed window with an upstream refetch hook for body-cache misses. */
+  public WindowedChainReader(int maxHeaders, int maxBodies, BodyFetcher refetch) {
+    this(maxHeaders, new InMemoryBodyStore(maxBodies), refetch);
   }
 
   /**
    * @param maxHeaders header-window cap; set to {@code k + margin} (Preview k=432, preprod/mainnet
    *     k=2160) so any legitimate rollback target is still in the window
-   * @param maxBodies recent-body cache cap; a miss within the window falls back to {@code refetch}
+   * @param bodies where bodies are kept (RAM via {@link InMemoryBodyStore}, or off-heap via {@link
+   *     DiskBodyStore}); the window evicts/reorgs it in step with the header ring
    * @param refetch on-demand upstream body fetch on a cache miss (may be {@code null})
    */
-  public WindowedChainReader(int maxHeaders, int maxBodies, BodyFetcher refetch) {
-    if (maxHeaders < 1 || maxBodies < 1) {
-      throw new IllegalArgumentException("maxHeaders and maxBodies must be >= 1");
+  public WindowedChainReader(int maxHeaders, BodyStore bodies, BodyFetcher refetch) {
+    if (maxHeaders < 1) {
+      throw new IllegalArgumentException("maxHeaders must be >= 1");
     }
     this.maxHeaders = maxHeaders;
-    this.maxBodies = maxBodies;
+    this.bodies = bodies;
     this.refetch = refetch;
-    // accessOrder=false: insertion-order eviction, so the eldest is the oldest-INSERTED body —
-    // the same block the header window evicts first. A serving thread's get() must not reorder the
-    // eviction victim (which could drop an in-window block's body); see the field comment.
-    this.bodyCache =
-        new LinkedHashMap<>(16, 0.75f, false) {
-          @Override
-          protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
-            return size() > WindowedChainReader.this.maxBodies;
-          }
-        };
   }
 
   // ---- ingest (relaxed: trust the single upstream, keep only linkage) ---------------------------
@@ -163,16 +153,15 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     Entry entry =
         new Entry(block.blockNo(), block.slotNo(), block.hash(), block.prevHash(), block.header());
     window.addLast(entry);
-    String key = key(entry.hash());
-    byHash.put(key, entry);
+    byHash.put(key(entry.hash()), entry);
     byNumber.put(entry.blockNo(), entry);
-    bodyCache.put(key, block.body().clone());
+    bodies.put(
+        entry.hash(), block.body()); // the store copies; bounds itself / is bounded by remove
     while (window.size() > maxHeaders) {
       Entry old = window.removeFirst();
-      String oldKey = key(old.hash());
-      byHash.remove(oldKey);
+      byHash.remove(key(old.hash()));
       byNumber.remove(old.blockNo());
-      bodyCache.remove(oldKey);
+      bodies.remove(old.hash());
     }
     bumpTip();
     return true;
@@ -189,7 +178,7 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
         window.clear();
         byHash.clear();
         byNumber.clear();
-        bodyCache.clear();
+        bodies.clear();
         bumpTip();
       }
       return true;
@@ -200,20 +189,26 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     }
     while (!window.isEmpty() && window.peekLast().blockNo() > target.blockNo()) {
       Entry dropped = window.removeLast();
-      String key = key(dropped.hash());
-      byHash.remove(key);
+      byHash.remove(key(dropped.hash()));
       byNumber.remove(dropped.blockNo());
-      bodyCache.remove(key);
+      bodies.remove(dropped.hash());
     }
     bumpTip();
     return true;
   }
 
-  /** Wake any awaiters (parked at the tip) so the relay can shut down or re-anchor cleanly. */
+  /**
+   * Wake any awaiters (parked at the tip) and release the body store (close files, delete disk).
+   */
   @Override
   public synchronized void close() {
     closed = true;
     notifyAll();
+    try {
+      bodies.close();
+    } catch (Exception ignored) {
+      // best-effort cleanup of the (disk) body store on shutdown
+    }
   }
 
   // ---- observability ---------------------------------------------------------------------------
@@ -291,9 +286,9 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     }
     String key = key(point.hash());
     synchronized (this) {
-      byte[] cached = bodyCache.get(key);
-      if (cached != null) {
-        return Optional.of(cached);
+      Optional<byte[]> cached = bodies.get(point.hash());
+      if (cached.isPresent()) {
+        return cached;
       }
       // Only refetch a body whose header we actually hold (a point within our window).
       if (refetch == null || !byHash.containsKey(key)) {
@@ -309,7 +304,7 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     byte[] body = fetched.get();
     synchronized (this) {
       if (byHash.containsKey(key)) { // may have been evicted while we fetched
-        bodyCache.put(key, body);
+        bodies.put(point.hash(), body);
       }
     }
     return Optional.of(body);

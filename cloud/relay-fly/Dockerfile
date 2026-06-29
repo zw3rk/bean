@@ -1,0 +1,25 @@
+# Minimal cardano-bean "light relay" image for fly.io.
+#
+# `make relay-fly-deploy` runs `make dist-relay` and copies the pure-JDK `node-app` installDist bundle
+# (bin/node-app launcher + lib/) next to this Dockerfile, then `fly deploy` builds it on fly's remote
+# builder (no local docker). eclipse-temurin:25-jre is a HEADLESS JRE 25 (no desktop libs) — far smaller
+# than the nix full-JDK image and right for a small VM. The relay is CRYPTO-FREE — Main routes
+# `--relay-mode` to RelayMain BEFORE any libsodium downcall — so it has no native deps and a plain JRE
+# suffices (unlike the validating node; see node-app/.../node/relay/RelayMain.java).
+FROM eclipse-temurin:25-jre
+
+# jemalloc: the JVM's native (glibc) heap — the [heap] region, ~30 MiB and growing with connection/I/O
+# volume (sentry RCA 2026-06-25, smaps) — is retained by glibc and not returned to the OS, which on a
+# small microVM is a chunk of the OOM budget. jemalloc returns freed native memory aggressively (decay-
+# tuned in entrypoint.sh). Preloaded there; harmless if absent (falls back to glibc + MALLOC_ARENA_MAX).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libjemalloc2 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY node-app /opt/node-app
+COPY entrypoint.sh /entrypoint.sh
+COPY mem.sh /mem.sh
+RUN chmod +x /entrypoint.sh /mem.sh && mkdir -p /data
+
+WORKDIR /data
+ENTRYPOINT ["/entrypoint.sh"]
