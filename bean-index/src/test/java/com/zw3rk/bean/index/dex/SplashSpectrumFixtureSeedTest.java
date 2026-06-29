@@ -52,6 +52,7 @@ final class SplashSpectrumFixtureSeedTest {
       "/dex/splash-spectrum/weighted-v2/pool-2435.properties";
   private static final String UNRESOLVED_LIVE_FAMILIES =
       "/dex/splash-spectrum/unresolved-live-families.tsv";
+  private static final String POLICY_GATES = "/dex/splash-spectrum/policy-gates.tsv";
   private static final List<String> POOL_RESOURCES =
       List.of(CFMM_V1_POOL, CFMM_V5_POOL, CFMM_V6_POOL, WEIGHTED_V2_POOL);
 
@@ -181,6 +182,60 @@ final class SplashSpectrumFixtureSeedTest {
       assertFalse(family.sourceArtifactResolved(), family.family());
       assertFalse(family.decoderRegistered(), family.family());
       assertFalse(family.publicCoverageVerified(), family.family());
+    }
+  }
+
+  @Test
+  void policyGateSeedsStayExplicitAndNonPublic() {
+    List<PolicyGate> gates = loadPolicyGates();
+
+    assertEquals(3, gates.size(), "audit pins one stale API row and two stable-ref gates");
+    assertEquals(
+        Set.of("stale_api_row", "mainnet_stable_ref"),
+        gates.stream().map(PolicyGate::gateType).collect(java.util.stream.Collectors.toSet()));
+    assertFalse(
+        DexRegistry.mainnet().defs().stream()
+            .anyMatch(
+                d -> {
+                  String name = d.displayName().toLowerCase();
+                  return name.contains("splash") || name.contains("spectrum");
+                }));
+
+    List<PolicyGate> staleRows =
+        gates.stream().filter(g -> g.gateType().equals("stale_api_row")).toList();
+    assertEquals(1, staleRows.size());
+    PolicyGate staleRow = staleRows.getFirst();
+    assertEquals("cfmm:v5", staleRow.family());
+    assertEquals("cfmm_v5_pool", staleRow.operationOrSurface());
+    assertEquals(28, staleRow.credential().length);
+    assertTrue(staleRow.sampleRef().matches("[0-9a-f]{64}#[0-9]+"));
+    assertEquals("api_row_spent_despite_duplicated_false", staleRow.observedStatus());
+    assertEquals(
+        "exclude_from_golden_source_until_api_filter_or_documented_exclusion",
+        staleRow.requiredPolicy());
+    assertTrue(staleRow.sourceArtifactResolved());
+    assertFalse(staleRow.decoderRegistered());
+    assertFalse(staleRow.publicCoverageVerified());
+
+    List<PolicyGate> stableRefs =
+        gates.stream().filter(g -> g.gateType().equals("mainnet_stable_ref")).toList();
+    assertEquals(2, stableRefs.size());
+    assertEquals(
+        Set.of("depositStable", "redeemStable"),
+        stableRefs.stream()
+            .map(PolicyGate::operationOrSurface)
+            .collect(java.util.stream.Collectors.toSet()));
+    for (PolicyGate stableRef : stableRefs) {
+      assertEquals("stable:v1", stableRef.family());
+      assertEquals(28, stableRef.credential().length, stableRef.operationOrSurface());
+      assertTrue(stableRef.sampleRef().matches("[0-9a-f]{64}#[0-9]+"));
+      assertEquals("mainnet_ref_unresolved_preprod_ref_resolves", stableRef.observedStatus());
+      assertEquals(
+          "exclude_stable_operations_from_mainnet_coverage_until_corrected_mainnet_refs",
+          stableRef.requiredPolicy());
+      assertFalse(stableRef.sourceArtifactResolved(), stableRef.operationOrSurface());
+      assertFalse(stableRef.decoderRegistered(), stableRef.operationOrSurface());
+      assertFalse(stableRef.publicCoverageVerified(), stableRef.operationOrSurface());
     }
   }
 
@@ -435,6 +490,24 @@ final class SplashSpectrumFixtureSeedTest {
     }
   }
 
+  private static List<PolicyGate> loadPolicyGates() {
+    InputStream in = SplashSpectrumFixtureSeedTest.class.getResourceAsStream(POLICY_GATES);
+    if (in == null) {
+      throw new IllegalStateException("missing resource " + POLICY_GATES);
+    }
+    try (in; BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8))) {
+      return reader
+          .lines()
+          .filter(line -> !line.isBlank())
+          .filter(line -> !line.startsWith("#"))
+          .skip(1)
+          .map(PolicyGate::parse)
+          .toList();
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + POLICY_GATES, e);
+    }
+  }
+
   private static byte[] hex(Properties p, String key) {
     return HEX.parseHex(required(p, key));
   }
@@ -494,6 +567,45 @@ final class SplashSpectrumFixtureSeedTest {
     @Override
     public byte[] paymentCredential() {
       return paymentCredential.clone();
+    }
+  }
+
+  private record PolicyGate(
+      String gateType,
+      String family,
+      String operationOrSurface,
+      byte[] credential,
+      String sampleRef,
+      String observedStatus,
+      String requiredPolicy,
+      boolean sourceArtifactResolved,
+      boolean decoderRegistered,
+      boolean publicCoverageVerified) {
+    private static PolicyGate parse(String line) {
+      String[] fields = line.split("\\t", -1);
+      if (fields.length != 10) {
+        throw new IllegalStateException("bad policy gate row: " + line);
+      }
+      return new PolicyGate(
+          fields[0],
+          fields[1],
+          fields[2],
+          HEX.parseHex(fields[3]),
+          fields[4],
+          fields[5],
+          fields[6],
+          Boolean.parseBoolean(fields[7]),
+          Boolean.parseBoolean(fields[8]),
+          Boolean.parseBoolean(fields[9]));
+    }
+
+    PolicyGate {
+      credential = credential.clone();
+    }
+
+    @Override
+    public byte[] credential() {
+      return credential.clone();
     }
   }
 

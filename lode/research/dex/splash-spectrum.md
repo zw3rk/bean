@@ -171,7 +171,8 @@ Observed 2026-06-28 facts:
   `SplashSpectrumFixtureSeedTest`. The seeds pin Koios output fields, inline datum bytes, Splash API
   pool fields, source revision/path evidence, and explicit false decoder/public-coverage flags.
 - One `cfmm:v5` API row resolved as already spent despite `duplicated=false`; exclude or explain this
-  stale-row anomaly before using the API as a fixture oracle.
+  stale-row anomaly before using the API as a fixture oracle. The local policy-gate manifest now
+  records this as `exclude_from_golden_source_until_api_filter_or_documented_exclusion`.
 - `spectrum.fi/settings.json` exposed 20 operation scripts. Most configured reference-script refs
   resolved on Koios and their reference-script hash matched the settings credential.
 - The configured stable operation reference transaction
@@ -180,6 +181,8 @@ Observed 2026-06-28 facts:
   `redeemStable` and must be resolved before closing the research gate. Follow-up verification showed
   the same refs are published for `preprod` and do resolve there with matching reference-script hashes,
   so treat this as a settings mainnet/preprod config bug until corrected mainnet refs are published.
+  The local policy-gate manifest records both stable operation refs as excluded from mainnet coverage
+  until Splash publishes corrected mainnet refs.
 
 Live pool credentials from the audit:
 
@@ -230,9 +233,10 @@ public `/v1/dex/coverage` claim.
 - Source/generated-artifact mapping for each live pool credential listed in the live-family audit, or
   an explicit "live but source artifact unresolved" policy decision for the remaining unresolved
   credentials.
-- Explanation or exclusion policy for the one spent `cfmm:v5` row returned by the Splash API.
-- Corrected mainnet `depositStable`/`redeemStable` reference-script refs or an explicit exclusion
-  from mainnet coverage.
+- Upstream Splash API filter/explanation for the one spent `cfmm:v5` row returned by the API; the
+  local gate currently excludes it from golden-source use.
+- Corrected mainnet `depositStable`/`redeemStable` reference-script refs; the local gate currently
+  excludes stable operations from mainnet coverage until corrected refs are published.
 - Deployed Spectrum pool, proxy/order, and LP/pool NFT policies beyond the legacy pool credential.
 - Deployed Splash order validators, beacon policy, and version boundaries.
 - Which Splash generated artifact is authoritative for instant-order hashes.

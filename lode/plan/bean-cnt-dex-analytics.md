@@ -2722,6 +2722,11 @@ integration gate is actually complete.
   extra-asset, missing/duplicate pool-NFT, and missing-LQ boundary checks against both pinned
   `cfmm:v5` and `cfmm:v6` fixtures. This keeps local decoder hardening from depending on only one
   current-family shape and does not register Splash/Spectrum public coverage.
+- [x] 2026-06-29 Splash/Spectrum non-authority policy gates:
+  `policy-gates.tsv` records the stale spent `cfmm:v5` Splash API row and the two stable-operation
+  mainnet refs that resolve only on preprod as explicit exclusion gates. `SplashSpectrumFixtureSeedTest`
+  proves these rows stay parseable, bounded, and non-public until upstream API filtering or corrected
+  mainnet refs exist.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request
