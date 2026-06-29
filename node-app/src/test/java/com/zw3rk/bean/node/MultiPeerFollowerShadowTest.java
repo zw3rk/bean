@@ -1,0 +1,179 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionAction;
+import com.zw3rk.bean.node.MultiPeerFollower.Delta;
+import com.zw3rk.bean.node.MultiPeerFollower.RttView;
+import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
+import com.zw3rk.bean.node.p2p.ShadowGovernor;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The SHADOW-stage governor hook in {@link MultiPeerFollower}: it must COMPUTE + LOG the governor's
+ * would-be decision while leaving live peer selection byte-identical. The two safety tests are the
+ * crux — non-invasiveness (SHADOW == OFF for the live decision + inputs untouched) and exception
+ * isolation (a throwing shadow never disrupts the loop). The shadow step is package-visible + pure
+ * w.r.t. live state (it takes copies), so the safety properties are deterministically testable
+ * without spinning the threaded follow loop, like {@link MultiPeerFollower#delta}.
+ */
+final class MultiPeerFollowerShadowTest {
+
+  private static Set<String> set(String... peers) {
+    return new LinkedHashSet<>(List.of(peers));
+  }
+
+  /** An RTT view backed by a fixed map (nanos), like the live tracker's smoothed reading. */
+  private static RttView rtt(Map<String, Double> nanos) {
+    return p -> {
+      Double v = nanos.get(p);
+      return v == null ? OptionalDouble.empty() : OptionalDouble.of(v);
+    };
+  }
+
+  // --- the critical non-invasiveness safety property ---
+
+  @Test
+  void shadowModeLeavesTheLiveChurnDecisionByteIdenticalToOff() {
+    Set<String> connected = set("a:1", "b:2", "c:3");
+    Set<String> desired = set("b:2", "c:3", "d:4");
+    // The live decision is the pure delta — it must be identical whether or not the shadow runs.
+    Delta baseline = MultiPeerFollower.delta(connected, desired);
+    // Run a full SHADOW computation over the same inputs; it must NOT change the live delta.
+    MultiPeerFollower.shadowDecision(
+        PeerGovernorMode.SHADOW, desired, connected, set("a:1"), Map.of(), Map.of(), rtt(Map.of()));
+    Delta afterShadow = MultiPeerFollower.delta(connected, desired);
+    assertEquals(
+        List.copyOf(baseline.toStart()),
+        List.copyOf(afterShadow.toStart()),
+        "SHADOW does not change which peers the live path starts");
+    assertEquals(
+        List.copyOf(baseline.toStop()),
+        List.copyOf(afterShadow.toStop()),
+        "SHADOW does not change which peers the live path stops");
+  }
+
+  @Test
+  void shadowDoesNotMutateItsInputCollections() {
+    // The shadow takes immutable copies; given mutable inputs it must leave them untouched (it can
+    // never reach into live sets/maps to alter selection).
+    Set<String> desired = new LinkedHashSet<>(set("a:1", "b:2", "c:3"));
+    Set<String> connected = new LinkedHashSet<>(set("a:1", "b:2", "c:3", "d:4"));
+    Set<String> roots = new LinkedHashSet<>(set("a:1"));
+    Map<String, Long> tips = new LinkedHashMap<>();
+    tips.put("a:1", 100L);
+    Map<String, Long> served = new LinkedHashMap<>();
+    served.put("a:1", 5L);
+    Set<String> desiredBefore = Set.copyOf(desired);
+    Set<String> connectedBefore = Set.copyOf(connected);
+    MultiPeerFollower.shadowDecision(
+        PeerGovernorMode.SHADOW, desired, connected, roots, tips, served, rtt(Map.of()));
+    assertEquals(desiredBefore, desired, "desired set is not mutated by the shadow");
+    assertEquals(connectedBefore, connected, "connected set is not mutated by the shadow");
+    assertEquals(1, tips.size(), "tip map is not mutated by the shadow");
+    assertEquals(1, served.size(), "served map is not mutated by the shadow");
+  }
+
+  @Test
+  void offModeDoesNotComputeAnything() {
+    // OFF ⇒ the shadow returns empty without computing (zero overhead, no log).
+    Optional<ShadowGovernor.Decision> d =
+        MultiPeerFollower.shadowDecision(
+            PeerGovernorMode.OFF,
+            set("a:1"),
+            set("a:1", "b:2", "c:3"),
+            Set.of(),
+            Map.of(),
+            Map.of(),
+            rtt(Map.of()));
+    assertTrue(d.isEmpty(), "OFF mode performs no shadow computation");
+  }
+
+  // --- the critical exception-isolation safety property ---
+
+  @Test
+  void aThrowingRttViewIsSwallowedAndNeverDisruptsTheLoop() {
+    RttView boom =
+        p -> {
+          throw new IllegalStateException("synthetic RTT failure");
+        };
+    Set<String> connected = set("a:1", "b:2", "c:3");
+    Set<String> desired = set("b:2", "c:3", "d:4");
+    // The shadow must NOT propagate the failure...
+    assertDoesNotThrow(
+        () ->
+            MultiPeerFollower.shadowDecision(
+                PeerGovernorMode.SHADOW, desired, connected, Set.of(), Map.of(), Map.of(), boom),
+        "a shadow exception is logged and swallowed, never propagated into the follow loop");
+    // ...and the live decision over the same inputs is unaffected.
+    Delta d = MultiPeerFollower.delta(connected, desired);
+    assertEquals(List.of("d:4"), List.copyOf(d.toStart()));
+    assertEquals(List.of("a:1"), List.copyOf(d.toStop()));
+  }
+
+  // --- the shadow actually computes the right would-be action when it runs ---
+
+  @Test
+  void shadowComputesTheGovernorsWouldBeDemotionOfTheWorstPeer() {
+    // The shadow targets active = desired.size() (shadowTargets). So the over-active shed fires
+    // when the live path holds MORE connected peers than this cycle's desired sample — exactly the
+    // churn case where a peer being stopped is still connected. desired={a,b} (active target 2),
+    // connected={a,b,c} (3) ⇒ active 3 > 2 ⇒ shed the worst (the laggard c). c is being stopped
+    // (a demoteWarm in-progress), which does NOT suppress the over-active DemoteHot.
+    Map<String, Long> tips = new LinkedHashMap<>();
+    tips.put("a:1", 100L);
+    tips.put("b:2", 100L);
+    tips.put("c:3", 90L); // worst by freshness
+    Optional<ShadowGovernor.Decision> decision =
+        MultiPeerFollower.shadowDecision(
+            PeerGovernorMode.SHADOW,
+            set("a:1", "b:2"),
+            set("a:1", "b:2", "c:3"),
+            Set.of(),
+            tips,
+            Map.of(),
+            rtt(Map.of()));
+    assertTrue(decision.isPresent(), "SHADOW computes a decision");
+    ShadowGovernor.Decision d = decision.get();
+    assertTrue(
+        d.action().isPresent() && d.action().get() instanceof PeerSelectionAction.DemoteHot,
+        "the would-be action sheds an over-active peer");
+    assertEquals(set("c:3"), d.actionPeers(), "it would shed the worst-quality peer");
+  }
+
+  @Test
+  void shadowTargetsAreBeanScaledAndDocumented() {
+    // The shadow targets are constants scaled to bean's followed set (~20). Active < the typical
+    // followed count so the over-active shed signal is exercised; sanity the invariant holds.
+    var t = MultiPeerFollower.shadowTargets(20);
+    assertTrue(t.active() <= t.established(), "active ≤ established");
+    assertTrue(t.established() <= t.known(), "established ≤ known");
+    assertFalse(t.known() == 0, "known target is non-trivial");
+  }
+}

@@ -33,8 +33,11 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
+import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionTargets;
+import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
+import com.zw3rk.bean.node.p2p.ShadowGovernor;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
@@ -46,6 +49,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -139,10 +143,27 @@ public final class MultiPeerFollower {
       com.zw3rk.bean.ledger.conway.Mempool mempool,
       DiffusionObserver diffusion,
       ConsumerRegistry consumers) {
-    // One shared per-peer KeepAlive RTT tracker across every connection this factory makes, keyed by
+    // One shared per-peer KeepAlive RTT tracker across every connection this factory makes, keyed
+    // by
     // peer address. These connections are OUTBOUND (we dial directly); they do NOT traverse the
     // operator's inbound reverse SSH forward (#49).
-    RttTracker rttTracker = new RttTracker();
+    return tcpFactory(networkMagic, reader, mempool, diffusion, consumers, new RttTracker());
+  }
+
+  /**
+   * As above, but with an <b>externally-supplied</b> {@link RttTracker} so the per-peer RTT EWMA it
+   * records is also readable by the SHADOW-stage governor ({@link RttView}) — the tracker otherwise
+   * lives only in this closure. Behaviour is identical to the 5-arg form (the connections still
+   * record into it the same way); the caller can build a {@code rttTracker::smoothed}-backed {@link
+   * RttView} for {@link #setPeerGovernor}. Pass a fresh tracker when no sharing is needed.
+   */
+  public static PeerSessionFactory tcpFactory(
+      long networkMagic,
+      com.zw3rk.bean.network.protocols.ChainReader reader,
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers,
+      RttTracker rttTracker) {
     return address -> {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
@@ -175,7 +196,8 @@ public final class MultiPeerFollower {
       }
       // Diffusion: serve our chain + push/pull the mempool over this same connection (Stage 1).
       // Wrap the reader per-connection so this peer pulling our blocks is logged (diffusion
-      // signal). #48: also track it as a chain consumer keyed by the connection id (the peer label),
+      // signal). #48: also track it as a chain consumer keyed by the connection id (the peer
+      // label),
       // registered now the handshake is up and unregistered in close() below.
       String peerId = "outbound:" + address;
       if (reader != null) {
@@ -209,8 +231,7 @@ public final class MultiPeerFollower {
                     // Probe + measure the RTT into the shared tracker; log it per peer (#49).
                     KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie);
                     System.out.println(
-                        KeepAliveRtt.logLine(
-                            KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
+                        KeepAliveRtt.logLine(KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
                   }
                 } catch (InterruptedException e) {
                   Thread.currentThread().interrupt();
@@ -374,6 +395,68 @@ public final class MultiPeerFollower {
       new PeerHealth.Thresholds(3, 8_000, 30_000, 6);
 
   /**
+   * A read-only per-peer RTT lookup (smoothed EWMA, nanoseconds) the SHADOW-stage governor ranks by
+   * — the {@link RttTracker}'s {@code smoothed} reading surfaced without exposing the tracker
+   * itself (it lives in the {@code tcpFactory} closure, not on the follower). Empty ⇒ no RTT sample
+   * for that peer. Default {@link #NONE} (no RTT information) keeps the shadow latency-blind when
+   * not wired.
+   */
+  @FunctionalInterface
+  public interface RttView {
+    OptionalDouble smoothedNanos(String peer);
+
+    /** No RTT information for any peer (the shadow then ranks on freshness + recency only). */
+    RttView NONE = peer -> OptionalDouble.empty();
+  }
+
+  /**
+   * #peer-governor SHADOW stage: the rollout mode (default {@link PeerGovernorMode#OFF}). SHADOW ⇒
+   * each reconcile cycle computes + logs the {@code PeerSelectionGovernor}'s would-be action beside
+   * what the live path did; it changes NOTHING about live peer selection (the flag/flip stages are
+   * reserved). Volatile so a wiring call before the loop starts is visible to it; never mutated by
+   * the loop.
+   */
+  private volatile PeerGovernorMode peerGovernorMode = PeerGovernorMode.OFF;
+
+  /**
+   * The SHADOW-stage RTT signal source (default {@link RttView#NONE}). See {@link
+   * #setPeerGovernor}.
+   */
+  private volatile RttView rttView = RttView.NONE;
+
+  /**
+   * The configured root/seed peers ({@code --peers}) the SHADOW-stage governor treats as local
+   * roots (never demoted/forgotten). The dynamic follow loop does not otherwise distinguish roots,
+   * so they are supplied to the governor wiring. Default empty (no roots ⇒ the shadow protects
+   * none). An immutable copy.
+   */
+  private volatile Set<String> shadowLocalRoots = Set.of();
+
+  /**
+   * Bean-scaled SHADOW-stage governor targets (documented constants; no CLI knob this stage). The
+   * upstream caught-up "deadline" defaults are 60 root / 150 known / 30 established / 20 active
+   * (peer-selection-governor.md), tuned for a full diffusion node holding hundreds of peers. bean
+   * today follows ~{@code --ledger-peers N} (≈20) peers, treating connected ≈ active, so the
+   * shadow's active target is set to {@code N} and known/established give modest headroom above it
+   * — keeping the over-active shed signal meaningful at bean's scale without inventing a churn
+   * regime. The active target is intentionally close to the followed count so the shadow reports
+   * "shed the worst" only when the live path is genuinely over the governor's active ceiling.
+   */
+  static PeerSelectionTargets shadowTargets(int ledgerPeers) {
+    int active = Math.max(1, ledgerPeers);
+    int established = active + active / 2 + 1; // ~1.5× active headroom
+    int known = established * 3; // a known pool wider than the connected set
+    return new PeerSelectionTargets(0, known, established, active, 0, 0, 0);
+  }
+
+  /**
+   * Periodic quiescent-shadow summary cadence: when the shadow is quiescent (the live path matches
+   * the governor) emit a single summary line at most this often, rather than spamming "nothing to
+   * do" every reconcile (~60 s). A non-empty would-be action is always logged.
+   */
+  private static final long SHADOW_QUIESCENT_LOG_MILLIS = 600_000L; // ~10 min
+
+  /**
    * One peer's candidate fragment + its rollback-able validator + the count buffered since the last
    * fetch (so a run of headers is fetched in one batched BlockFetch).
    */
@@ -399,6 +482,10 @@ public final class MultiPeerFollower {
   private final Map<String, PeerSession> sessions = new ConcurrentHashMap<>();
   private final Object selectionMonitor = new Object();
   private long adopted; // guarded by selectionMonitor; for throttled progress logging
+  // SHADOW-stage governor: last wall-clock at which a "quiescent" shadow summary was logged.
+  // Touched only by the single reconcile-loop thread (like lastReconcileAtMillis), so a plain long
+  // is safe — no cross-thread sharing.
+  private long lastQuiescentShadowLogMillis;
 
   // Multi-peer producer η feed: after each adoption the WINNING validator's η — by construction the
   // selected chain's η — is published to `liveEpochNonce` for the block producer to forge with (the
@@ -447,6 +534,20 @@ public final class MultiPeerFollower {
    */
   void setTipEvents(TipEvents bus) {
     this.tipEvents = bus;
+  }
+
+  /**
+   * Wire the SHADOW-stage peer-selection governor (peer-governor-rollout.md). In {@link
+   * PeerGovernorMode#SHADOW} the reconcile cycle computes + logs the governor's would-be action
+   * beside the live decision; it never changes which peers are followed. {@code rttView} supplies
+   * the per-peer RTT signal (the {@link RttTracker}'s smoothed reading, surfaced read-only); pass
+   * {@link RttView#NONE} when no RTT source is available. OFF (the default) is a complete no-op.
+   * Must be called before {@code follow(...)}.
+   */
+  public void setPeerGovernor(PeerGovernorMode mode, RttView rttView, Set<String> localRoots) {
+    this.peerGovernorMode = mode == null ? PeerGovernorMode.OFF : mode;
+    this.rttView = rttView == null ? RttView.NONE : rttView;
+    this.shadowLocalRoots = localRoots == null ? Set.of() : Set.copyOf(localRoots);
   }
 
   /**
@@ -641,6 +742,14 @@ public final class MultiPeerFollower {
         }
         reconcile(desired, wanted, threads, running);
         lastReconcileAtMillis = now;
+        // SHADOW-stage peer-selection governor (peer-governor-rollout.md): the live reconcile above
+        // has ALREADY made its decision and is unaffected. Only now, and only in SHADOW mode, do we
+        // compute + log the governor's would-be action over a snapshot of the live loop. shadowTick
+        // is self-guarded (a shadow failure is swallowed) and touches no live set, so this can
+        // never alter peer selection. OFF (the default) skips it entirely.
+        if (peerGovernorMode == PeerGovernorMode.SHADOW) {
+          shadowTick(desired, shadowLocalRoots, threads.size(), evict.size(), now);
+        }
       }
       long stallTipVersion = chainDb.tipVersion();
       if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), now)) {
@@ -822,6 +931,112 @@ public final class MultiPeerFollower {
   /** The peers to start and to stop for one reconcile step (see {@link #delta}). */
   record Delta(Set<String> toStart, Set<String> toStop) {}
 
+  /**
+   * SHADOW-stage peer-selection governor: compute the governor's would-be action from a snapshot of
+   * the live follow loop, <b>without changing anything about live peer selection</b>. Returns the
+   * computed {@link ShadowGovernor.Decision} when {@code mode == SHADOW} (else empty — a complete
+   * no-op for OFF). Package-visible + pure w.r.t. live state (it takes copies, never a live
+   * set/map/registry reference), so it can <em>structurally</em> never alter live selection — the
+   * non-invasiveness property the safety tests assert. The whole computation is wrapped in a
+   * swallow-everything guard: a shadow exception is the caller's problem to log, never the follow
+   * loop's to crash on (the exception-isolation property). The caller (the reconcile cycle) logs
+   * the returned decision; OFF callers skip both the compute and the log.
+   *
+   * @param desired this cycle's ledger-peer sample (the live {@code peerSupplier.get()})
+   * @param connected the peers with a live session right now (the live {@code sessions} keys)
+   * @param localRoots the configured root/seed peers ({@code --peers}) — never demoted/forgotten
+   * @param tipBlockNo each connected peer's candidate-tip block number (freshness)
+   * @param servedAtMillis each peer's last adopted-run delivery time (recency)
+   * @param rtt the per-peer RTT signal (smoothed nanos)
+   */
+  static Optional<ShadowGovernor.Decision> shadowDecision(
+      PeerGovernorMode mode,
+      Set<String> desired,
+      Set<String> connected,
+      Set<String> localRoots,
+      Map<String, Long> tipBlockNo,
+      Map<String, Long> servedAtMillis,
+      RttView rtt) {
+    if (mode != PeerGovernorMode.SHADOW) {
+      return Optional.empty(); // OFF / reserved modes: no compute, no log, zero overhead
+    }
+    try {
+      // Materialise the RTT signal into a plain map over a copy of the peer universe, so a throwing
+      // RttView is caught HERE (defence in depth) and the snapshot is fully detached from live
+      // state. Only peers we actually have are queried.
+      Map<String, Double> rttNanos = new HashMap<>();
+      for (String p : connected) {
+        OptionalDouble v = rtt.smoothedNanos(p);
+        if (v.isPresent()) {
+          rttNanos.put(p, v.getAsDouble());
+        }
+      }
+      ShadowGovernor.Snapshot snapshot =
+          new ShadowGovernor.Snapshot(
+              desired, connected, localRoots, tipBlockNo, rttNanos, servedAtMillis);
+      return Optional.of(ShadowGovernor.shadow(snapshot, shadowTargets(desired.size())));
+    } catch (RuntimeException shadowFailure) {
+      // The shadow is advisory + best-effort: a snapshot/policy bug must never reach the follow
+      // loop. Log loudly so the failure is not silent, then swallow.
+      System.err.printf(
+          "[peer-governor] shadow computation failed (swallowed, live selection unaffected): %s%n",
+          shadowFailure);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * The SHADOW-stage reconcile hook: gather a snapshot of the live loop, compute the governor's
+   * would-be decision ({@link #shadowDecision}), and LOG it beside what the live path did this
+   * cycle. Called from {@link #follow(Supplier, BooleanSupplier, long)} AFTER the live {@code
+   * reconcile} (so the live decision has already happened and is unaffected) and only when {@code
+   * mode == SHADOW}. Reads only thread-safe / snapshot views — {@code sessions.keySet()}, {@code
+   * registry.candidateTips()}, the {@code lastServedAtMillis} map, the {@code rttView} — and never
+   * touches {@code selectionMonitor} or any live set. The whole body is additionally guarded so a
+   * gather-time failure cannot escape into the loop.
+   *
+   * @param desired this cycle's desired set (already filtered + reconciled by the caller)
+   * @param localRoots the configured roots
+   * @param liveActive the live active peer count this cycle (for the comparison log)
+   * @param evictedThisWindow how many peers the fast-evict dropped this window (for the log)
+   * @param nowMillis the wall clock (for the quiescent-log throttle)
+   */
+  private void shadowTick(
+      Set<String> desired,
+      Set<String> localRoots,
+      int liveActive,
+      int evictedThisWindow,
+      long nowMillis) {
+    try {
+      Set<String> connected = Set.copyOf(sessions.keySet());
+      Map<String, Long> tipBlockNo = peerTipHeights();
+      Map<String, Long> served = new HashMap<>(lastServedAtMillis);
+      Optional<ShadowGovernor.Decision> decision =
+          shadowDecision(
+              PeerGovernorMode.SHADOW, desired, connected, localRoots, tipBlockNo, served, rttView);
+      if (decision.isEmpty()) {
+        return; // a swallowed shadow failure (already logged) — nothing to report
+      }
+      ShadowGovernor.Decision d = decision.get();
+      boolean hasAction = d.action().isPresent();
+      // Log every non-empty would-be action; throttle the quiescent ("nothing to do") summary so
+      // SHADOW does not spam a line every ~60 s in steady state.
+      if (hasAction) {
+        System.out.printf(
+            "[peer-governor] shadow: would %s | live kept active=%d (evicted %d this window)%n",
+            d.describe(), liveActive, evictedThisWindow);
+      } else if (nowMillis - lastQuiescentShadowLogMillis >= SHADOW_QUIESCENT_LOG_MILLIS) {
+        lastQuiescentShadowLogMillis = nowMillis;
+        System.out.printf(
+            "[peer-governor] shadow: quiescent (live path within governor targets) | active=%d%n",
+            liveActive);
+      }
+    } catch (RuntimeException ignored) {
+      // Belt-and-braces: shadowDecision already guards the compute; this guards the gather/log so a
+      // shadow failure can NEVER disrupt the follow loop. shadowDecision logs the compute failure.
+    }
+  }
+
   /** #136: how to respond to a watchdog-detected stall — see {@link #stallResponse}. */
   enum StallResponse {
     /** A peer is genuinely ahead of us (a real fetch-stall): reconnect to re-anchor the read. */
@@ -963,7 +1178,8 @@ public final class MultiPeerFollower {
             ? found.point()
             : null;
     // GENESIS / PROVENANCE GATE (incident #52). A peer can return ANY point as the ChainSync
-    // intersection — it is NOT constrained to the points we offered. The cross-network adoption that
+    // intersection — it is NOT constrained to the points we offered. The cross-network adoption
+    // that
     // wedged a Preview producer onto the Preprod chain entered here: the foreign peer passed the
     // magic-2 handshake (cross-testnet pool-key reuse) and returned a Preprod block hash as the
     // intersection, which bean trusted blindly. From an empty (fresh-from-snapshot) store the reorg
@@ -973,7 +1189,8 @@ public final class MultiPeerFollower {
     // point. The verified points are exactly the ones we OFFERED — our chain-store checkpoints, or
     // the trusted fallback-start (snapshot/overlay) point when our store is empty. So the returned
     // intersection MUST be one of `intersectPoints`. Anything else is a chain that does not descend
-    // from our genesis: reject the fragment, ban the peer, and never adopt — regardless of the magic
+    // from our genesis: reject the fragment, ban the peer, and never adopt — regardless of the
+    // magic
     // handshake or the Praos crypto check passing (both are defeated by cross-testnet key reuse).
     if (anchorPoint != null && !intersectPoints.contains(anchorPoint)) {
       registry.ban(peer);
@@ -1019,22 +1236,25 @@ public final class MultiPeerFollower {
    * the settled headers up to a real stored anchor. Returns {@code false} <em>fail-loud</em>
    * (incident #52, gap 2) when the anchor is non-empty, is NOT the fallback-start, and is absent
    * from the chain store: there is nothing to fast-forward to, so seeding a validator at it and
-   * adopting off it would mis-seed against a chain that does not descend from ours — the caller must
-   * reject the fragment and ban the peer rather than silently follow a mis-seeded validator. Costs
-   * one walk of the settled chain per peer connect; a shared tip-nonce cache is the future
+   * adopting off it would mis-seed against a chain that does not descend from ours — the caller
+   * must reject the fragment and ban the peer rather than silently follow a mis-seeded validator.
+   * Costs one walk of the settled chain per peer connect; a shared tip-nonce cache is the future
    * optimisation.
    */
   private boolean fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
     if (anchorHash.length == 0
         || (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash()))) {
-      return true; // genuine bootstrap from the empty / offered fallback-start anchor: seed is right
+      return true; // genuine bootstrap from the empty / offered fallback-start anchor: seed is
+      // right
     }
     if (chainDb.get(anchorHash).isEmpty()) {
-      return false; // a non-empty, non-fallback anchor absent from our chain — fail loud, don't seed
+      return false; // a non-empty, non-fallback anchor absent from our chain — fail loud, don't
+      // seed
     }
     // Stream the settled headers (start → anchor) one at a time: fastForwardThrough folds each into
     // the validator's nonce/opcert state and discards it, so memory stays O(1). The earlier eager
-    // List<BlockHeader> materialised the whole settled chain per connect; N concurrent connects in a
+    // List<BlockHeader> materialised the whole settled chain per connect; N concurrent connects in
+    // a
     // far-behind catch-up then exhausted the heap (the catch-up OOM, #174 — a heap dump showed ~7
     // ArrayList<BlockHeader> retaining 2.6M+ headers). Still one CPU walk per connect (tip-nonce
     // cache is the future optimisation), but no longer unbounded in memory.

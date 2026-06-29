@@ -55,9 +55,9 @@ import java.util.Set;
  *   <li>{@code localRoots} = the configured root/seed peers ({@code --peers}) that are also known —
  *       the governor never demotes or forgets these. (When the roots are not in the live known set,
  *       this is empty; roots that are not ledger-sampled and not connected simply don't appear.)
- *   <li>{@code inProgress} = this cycle's churn delta — the peers being started (a cold→warm
- *       {@code promoteCold} in flight) and stopped (a warm→cold {@code demoteWarm} in flight) — so
- *       the governor does not double-count a transition the live path is already making.
+ *   <li>{@code inProgress} = this cycle's churn delta — the peers being started (a cold→warm {@code
+ *       promoteCold} in flight) and stopped (a warm→cold {@code demoteWarm} in flight) — so the
+ *       governor does not double-count a transition the live path is already making.
  * </ul>
  *
  * <p><b>Quality ranking</b> ({@link #metrics}) collapses the live signals into one score (higher =
@@ -171,10 +171,8 @@ public final class ShadowGovernor {
           .map(
               a ->
                   switch (a) {
-                    case PeerSelectionAction.PromoteCold p ->
-                        "promote-cold " + peers(p.peers());
-                    case PeerSelectionAction.PromoteWarm p ->
-                        "promote-warm " + peers(p.peers());
+                    case PeerSelectionAction.PromoteCold p -> "promote-cold " + peers(p.peers());
+                    case PeerSelectionAction.PromoteWarm p -> "promote-warm " + peers(p.peers());
                     case PeerSelectionAction.DemoteHot p -> "demote-hot " + peers(p.peers());
                     case PeerSelectionAction.DemoteWarm p -> "demote-warm " + peers(p.peers());
                     case PeerSelectionAction.ForgetCold p -> "forget-cold " + peers(p.peers());
@@ -302,7 +300,8 @@ public final class ShadowGovernor {
       // Primary: freshness. 0 at the best tip; −1 per block behind (clamped); a peer with no tip
       // yet is treated as the deepest laggard (it has delivered nothing to select).
       Long tip = s.tipBlockNo().get(id);
-      long lag = (tip == null) ? MAX_TRACKED_LAG : Math.min(MAX_TRACKED_LAG, Math.max(0, bestTip - tip));
+      long lag =
+          (tip == null) ? MAX_TRACKED_LAG : Math.min(MAX_TRACKED_LAG, Math.max(0, bestTip - tip));
       double freshness = -(double) lag;
       // Secondary: RTT, lower is better. Mid-band when unknown (so a peer with RTT info ranks by
       // it while peers without sit neutrally between the fastest and slowest).

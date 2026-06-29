@@ -171,6 +171,10 @@ public final class FullNodeMain {
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();
     List<String> peers = cfg.peers();
+    // The configured --peers roots, captured before `peers` is reassigned to the governor sample
+    // below (ledger-peer churn). The SHADOW-stage peer-governor treats these as local roots.
+    final List<String> configuredRoots = cfg.peers();
+    final NodeConfig.PeerGovernorMode peerGovernorMode = cfg.peerGovernorMode();
     int ledgerPeerTarget = cfg.ledgerPeerTarget();
     boolean insecureSnapshot = cfg.insecureSnapshot();
     Path ancillaryVkey = cfg.ancillaryVkey();
@@ -1296,7 +1300,9 @@ public final class FullNodeMain {
             dynamicPeers, // --ledger-peers: re-sample the follow set live (null ⇒ static --peers)
             followerRef, // #76: holder the sticky wrapper reads servedAtMillis through
             diffusion,
-            consumers); // #48: track each peer consuming our chain (keyed by connection id)
+            consumers, // #48: track each peer consuming our chain (keyed by connection id)
+            peerGovernorMode, // peer-governor rollout: OFF (default) / SHADOW (compute + log only)
+            configuredRoots); // the --peers roots the SHADOW governor treats as local roots
       } else {
         NodeFollower.follow(
             target.host(),
@@ -1340,7 +1346,9 @@ public final class FullNodeMain {
       java.util.function.Supplier<List<String>> dynamicPeers,
       java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef,
       DiffusionObserver diffusion,
-      ConsumerRegistry consumers) {
+      ConsumerRegistry consumers,
+      NodeConfig.PeerGovernorMode peerGovernorMode,
+      List<String> configuredRoots) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -1376,6 +1384,12 @@ public final class FullNodeMain {
     // the registry a churn-cycle of headroom so a freshly-selected peer is never refused at the
     // bound (reaping frees a retired peer's slot, so the steady state stays ~peers.size()).
     int maxPeers = dynamicPeers != null ? peers.size() * 2 : peers.size();
+    // Share ONE RttTracker between the factory (which records per-peer KeepAlive RTT on each
+    // outbound connection) and the SHADOW-stage governor (which reads the smoothed EWMA to rank
+    // peer quality). The tracker otherwise lives only inside the factory closure; sharing it
+    // surfaces the RTT signal to the shadow without exposing the tracker more broadly.
+    com.zw3rk.bean.network.protocols.keepalive.RttTracker rttTracker =
+        new com.zw3rk.bean.network.protocols.keepalive.RttTracker();
     MultiPeerFollower follower =
         new MultiPeerFollower(
             chainDb,
@@ -1387,9 +1401,30 @@ public final class FullNodeMain {
             // diffuse)
             // and pushes/pulls the shared mempool over the same mux (N2nDuplex via the factory).
             MultiPeerFollower.tcpFactory(
-                target.magic(), new ChainDbChainReader(chainDb), mempool, diffusion, consumers),
+                target.magic(),
+                new ChainDbChainReader(chainDb),
+                mempool,
+                diffusion,
+                consumers,
+                rttTracker),
             snapshotPoint,
             5_000);
+    // Peer-selection-governor rollout (peer-governor-rollout.md): in SHADOW mode the follow loop
+    // computes + logs the governor's would-be peer decision each reconcile cycle, reading the
+    // shared RTT tracker for the latency signal and treating the configured --peers roots as local
+    // roots. OFF (the default) is a complete no-op — zero change to live peer selection.
+    final var rttTrackerFinal = rttTracker;
+    MultiPeerFollower.RttView rttView =
+        peer -> {
+          Optional<Duration> s = rttTrackerFinal.smoothed(peer);
+          return s.isPresent()
+              ? java.util.OptionalDouble.of((double) s.get().toNanos())
+              : java.util.OptionalDouble.empty();
+        };
+    follower.setPeerGovernor(
+        peerGovernorMode,
+        rttView,
+        configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
     // #76: publish the follower so the sticky wrapper (built before the follower existed) can read
     // per-peer tip-delivery recency through followerRef. Null when --peers is static (no wrapper).
     if (followerRef != null) {

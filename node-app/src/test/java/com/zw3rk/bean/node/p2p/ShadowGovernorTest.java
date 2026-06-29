@@ -35,8 +35,8 @@ import org.junit.jupiter.api.Test;
  * The pure shadow computation behind the SHADOW-stage peer-selection governor: given a live
  * snapshot (the desired/connected sets + per-peer freshness/RTT/recency) it builds the {@link
  * PeerSelectionState} per the documented live↔governor mapping, ranks quality, and returns the
- * governor's would-be action — without touching live peer selection. Hand-computed synthetic
- * inputs (the answer is known by construction) drive bean's real {@link
+ * governor's would-be action — without touching live peer selection. Hand-computed synthetic inputs
+ * (the answer is known by construction) drive bean's real {@link
  * com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor}.
  */
 final class ShadowGovernorTest {
@@ -97,7 +97,8 @@ final class ShadowGovernorTest {
         snap(set("a:1", "b:2", "c:3"), set("a:1", "b:2", "c:3"), Set.of(), tips);
     ShadowGovernor.Decision d = ShadowGovernor.shadow(s, targets(3, 3, 2));
     Optional<PeerSelectionAction> a = d.action();
-    assertTrue(a.isPresent() && a.get() instanceof PeerSelectionAction.DemoteHot, "would demote hot");
+    assertTrue(
+        a.isPresent() && a.get() instanceof PeerSelectionAction.DemoteHot, "would demote hot");
     PeerSelectionAction.DemoteHot demote = (PeerSelectionAction.DemoteHot) a.get();
     assertEquals(set("c:3"), d.peers(demote.peers()), "the laggard is the worst-quality peer");
   }
