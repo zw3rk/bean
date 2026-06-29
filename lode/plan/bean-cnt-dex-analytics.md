@@ -2930,34 +2930,35 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
 - [ ] Register/backfill GeniusYield public coverage only after real golden vectors, implementation
   tests, ClickHouse/API order-book schema, export/backfill artifacts, staged ClickHouse load,
   Worker/static route copy, `/v1/dex/coverage`, and public route/UI evidence all pass.
-- [ ] Research Splash/Spectrum identifiers, pool datum, order datum, fees, and script credentials;
-  record the result under [`splash-spectrum.md`](../research/dex/splash-spectrum.md). Initial source
-  revisions, key Spectrum/Splash/SDK blob hashes, pool/order model facts, and source caveats are
-  recorded. The partial
-  [Splash/Spectrum live-family audit](../reports/2026-06-28-splash-spectrum-live-family-audit.md)
-  records current API pool families, live pool credentials, operation-script refs, Koios evidence,
-  source-artifact mappings for the resolved credentials, and the `settings.json` stable-ref
-  mainnet/preprod config bug. The todo remains open until unresolved live credentials have source
-  artifacts or an explicit unresolved policy, corrected mainnet stable refs or an exclusion are
-  recorded, representative pool/order datum bytes and consumed transactions are captured, and API
-  version-to-validator boundaries are confirmed.
+- [x] Complete the current Splash/Spectrum source-pin and live-family inventory under
+  [`splash-spectrum.md`](../research/dex/splash-spectrum.md): initial source revisions, key
+  Spectrum/Splash/SDK blob hashes, pool/order model facts, source caveats, current API pool families,
+  live pool credentials, operation-script refs, Koios evidence, source-artifact mappings for the
+  resolved credentials, and the `settings.json` stable-ref mainnet/preprod config bug are recorded.
+- [ ] Resolve remaining Splash/Spectrum source-authority and full model gaps before public
+  registration: unresolved live credentials need source artifacts or an explicit unresolved policy,
+  corrected mainnet stable refs or an exclusion need to be recorded, representative order/fee
+  consumed-transaction evidence needs to be captured, and API version-to-validator boundaries need to
+  be confirmed.
 - [x] Split Splash/Spectrum support by version family before implementation: Spectrum legacy CFMM may
   fit current two-reserve `PoolState`, while Splash stable/weighted/multi-asset pools likely need a
   new pool/trade model or an explicit scoped initial exclusion.
-- [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
-  and an external oracle row. Source-mapped Spectrum legacy `cfmm:v1`, Splash/Spectrum `cfmm:v5`,
-  Splash/Spectrum `cfmm:v6`, and Splash/Spectrum `weighted:v2` pool seeds are now pinned and tested;
-  unresolved live-family locator seeds are pinned for `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both
-  `weighted:v1` credentials with explicit non-authority flags;
-  Spectrum legacy `cfmm:v1` has one unregistered local pool-state decoder for the pinned ADA/native
-  pool, and Splash current `cfmm:v5`/`cfmm:v6` datum parsing is pinned locally without registry
-  coverage. Unresolved live families, old/new swap pairs, non-swap spends, pending orders, and oracle
-  comparison rows remain missing.
-- [ ] Implement, test, and register public Splash/Spectrum decoder(s), then backfill ClickHouse and
-  verify public rows plus `/v1/dex/coverage`. The current Spectrum legacy `cfmm:v1` decoder remains
-  local-only and absent from `DexRegistry.mainnet()`.
-- [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
-  result under [`vyfinance.md`](../research/dex/vyfinance.md). The
+- [x] Capture and test the local Splash/Spectrum pool-state fixture subset for source-mapped
+  Spectrum legacy `cfmm:v1`, Splash/Spectrum `cfmm:v5`, Splash/Spectrum `cfmm:v6`, and
+  Splash/Spectrum `weighted:v2`; unresolved live-family locator seeds are pinned for `cfmm:v2`,
+  `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials with explicit non-authority flags.
+- [ ] Capture remaining Splash/Spectrum golden vectors for unresolved live families, old/new swap
+  pairs, non-swap spends, pending orders, order/proxy/beacon cases, and external oracle comparison
+  rows.
+- [x] Complete local-only unregistered Splash/Spectrum pool decoder/export/API readiness for the
+  pinned source-mapped families: Spectrum legacy `cfmm:v1`, Splash/Spectrum current `cfmm:v5`/`cfmm:v6`,
+  and Splash/Spectrum `weighted:v2` have local decoder/API/export tests without mainnet registry
+  coverage.
+- [ ] Register, backfill, and verify public Splash/Spectrum decoder(s) only after source-authority
+  policy, remaining golden vectors, implementation tests, ClickHouse/API route evidence, public rows,
+  and `/v1/dex/coverage` all pass.
+- [x] Complete the current VyFinance official-source and provisional discovery pass under
+  [`vyfinance.md`](../research/dex/vyfinance.md): the
   [VyFinance official-source pass](../reports/2026-06-28-vyfinance-official-source-pass.md) found the
   audit commit and official app/API live pool identifiers, and the
   [2026-06-29 recheck](../reports/2026-06-29-vyfinance-official-source-recheck.md) confirmed the docs,
@@ -2968,15 +2969,16 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
 - [ ] Obtain primary VyFinance deployed contract sources, validator hashes, audit appendix, or official
   hash list before implementation; do not register VyFinance from secondary/app-observed identifiers
   alone.
-- [x] Add a provisional VyFinance local fixture seed from official API discovery plus independent ledger
+- [x] Add provisional VyFinance local fixture seeds from official API discovery plus independent ledger
   evidence:
-  `bean-index/src/test/resources/dex/vyfinance/provisional/{pool,order}-ada-vyfi.properties` and
-  `VyFinanceFixtureSeedTest` verify address credentials, datum hash/shape, mutable API provenance,
-  value assets, default-mainnet registry absence, and explicit non-authoritative flags. This did not add
-  `Dex.VYFINANCE`, a decoder, public coverage, or any claim that the official API is deployed-contract
-  authority.
-- [ ] Capture VyFinance golden vectors for pool states, swaps, non-swap spends, pending orders, and an
-  external oracle row.
+  `bean-index/src/test/resources/dex/vyfinance/provisional/{pool,order}-ada-vyfi.properties`,
+  `order-ada-usda.properties`, `api-row-ada-usda.properties`, and `VyFinanceFixtureSeedTest` verify
+  address credentials, datum hash/shape, mutable API provenance, value assets, default-mainnet
+  registry absence, and explicit non-authoritative flags. This did not add `Dex.VYFINANCE`, a
+  decoder, public coverage, or any claim that the official API is deployed-contract authority.
+- [ ] Capture full VyFinance golden vectors for pool states, swaps, non-swap spends, pending orders,
+  fee routing, and external oracle/app comparison rows after primary source authority is resolved or
+  a project policy explicitly accepts provisional authority.
 - [ ] Implement, test, and register VyFinance decoder(s), then backfill ClickHouse and verify public
   rows plus `/v1/dex/coverage`.
 
