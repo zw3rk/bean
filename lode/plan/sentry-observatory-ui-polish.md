@@ -659,6 +659,9 @@ schemas.
   representative `/v1/dex/trades`, and the deployed observatory HTML. The evidence gate records
   sample counts, the sampled trade pair, HTML byte count/SHA-256, and fails if the dashboard no
   longer exposes the mempool, DEX pools, DEX trades, or CNT panels and their expected route fetches.
+- [x] Recurring deploy/status metadata hardening is mirrored in the analytics ledger:
+  Worker deploys can no longer fall back to `unknown` git metadata, and future operational evidence
+  rejects malformed public `/v1/status` `git_sha`, `deployed_at`, and `build_id` values.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.

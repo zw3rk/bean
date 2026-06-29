@@ -59,6 +59,30 @@ if WRANGLER_CAPTURE="$TMP/bad-date.args" PATH="$bin:$PATH" \
 fi
 grep -F 'WORKER_DEPLOYED_AT must be UTC ISO-8601' "$TMP/bad-date.err" >/dev/null
 
+if WRANGLER_CAPTURE="$TMP/unknown-git.args" PATH="$bin:$PATH" \
+  WORKER_GIT_SHA="unknown" \
+  "$ROOT/scripts/sentry-api-cf-deploy.sh" --dry-run >"$TMP/unknown-git.out" 2>"$TMP/unknown-git.err"; then
+  echo "expected unknown WORKER_GIT_SHA to fail" >&2
+  exit 1
+fi
+grep -F 'WORKER_GIT_SHA must be lowercase hex' "$TMP/unknown-git.err" >/dev/null
+
+if WRANGLER_CAPTURE="$TMP/bad-git.args" PATH="$bin:$PATH" \
+  WORKER_GIT_SHA="test-sha" \
+  "$ROOT/scripts/sentry-api-cf-deploy.sh" --dry-run >"$TMP/bad-git.out" 2>"$TMP/bad-git.err"; then
+  echo "expected malformed WORKER_GIT_SHA to fail" >&2
+  exit 1
+fi
+grep -F 'WORKER_GIT_SHA must be lowercase hex' "$TMP/bad-git.err" >/dev/null
+
+if WRANGLER_CAPTURE="$TMP/bad-build.args" PATH="$bin:$PATH" \
+  WORKER_BUILD_ID="bad build" \
+  "$ROOT/scripts/sentry-api-cf-deploy.sh" --dry-run >"$TMP/bad-build.out" 2>"$TMP/bad-build.err"; then
+  echo "expected malformed WORKER_BUILD_ID to fail" >&2
+  exit 1
+fi
+grep -F 'WORKER_BUILD_ID must contain only letters' "$TMP/bad-build.err" >/dev/null
+
 if WRANGLER_CAPTURE="$TMP/bad-version.args" PATH="$bin:$PATH" \
   WORKER_VERSION=$'bad\nversion' \
   "$ROOT/scripts/sentry-api-cf-deploy.sh" --dry-run >"$TMP/bad-version.out" 2>"$TMP/bad-version.err"; then

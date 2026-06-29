@@ -20,7 +20,6 @@ require_value() {
 command -v wrangler >/dev/null || fail "wrangler is required on PATH"
 
 git_sha="${WORKER_GIT_SHA:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)}"
-[ -n "$git_sha" ] || git_sha="unknown"
 short_sha="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)"
 [ -n "$short_sha" ] || short_sha="$(printf '%s' "$git_sha" | cut -c1-12)"
 deployed_at="${WORKER_DEPLOYED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
@@ -34,6 +33,20 @@ require_value WORKER_VERSION "$worker_version"
 require_value WORKER_GIT_SHA "$git_sha"
 require_value WORKER_DEPLOYED_AT "$deployed_at"
 require_value WORKER_BUILD_ID "$build_id"
+
+case "$git_sha" in
+  [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+  *) fail "WORKER_GIT_SHA must be lowercase hex, not unknown or free-form text" ;;
+esac
+case "$git_sha" in
+  *[!0-9a-f]*) fail "WORKER_GIT_SHA must be lowercase hex, not unknown or free-form text" ;;
+esac
+if [ "${#git_sha}" -gt 64 ]; then
+  fail "WORKER_GIT_SHA must be at most 64 hex characters"
+fi
+case "$build_id" in
+  unknown|*[!A-Za-z0-9_.:+-]*) fail "WORKER_BUILD_ID must contain only letters, digits, dot, underscore, colon, plus, or hyphen" ;;
+esac
 
 case "$deployed_at" in
   [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;

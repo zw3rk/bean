@@ -973,6 +973,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   invalid screenshots, empty route samples, and required-DEX evidence gaps. This closes the local
   evidence-contract hardening item only; every future production deploy/reload still needs a fresh
   archived evidence run.
+- [x] Harden deploy/status git metadata before accepting future Worker/static deploy evidence:
+  `sentry-api-cf-deploy.sh` no longer falls back to `unknown` git metadata, and
+  `dex-cnt-operational-evidence.sh` rejects malformed public `/v1/status` `git_sha`, `deployed_at`,
+  and `build_id` values. Regression coverage exercises unknown/malformed git SHA, bad build IDs, and
+  malformed deploy timestamps.
 - [x] Continue GeniusYield order-book execution decoding locally without claiming public coverage:
   synthetic complete fills emit `dex_orderbook_fill`, partial/oracle/cancel shapes fail closed until
   real vectors are pinned, and local exporter/enricher coverage proves no pool/swap rows leak from

@@ -261,7 +261,7 @@ const status = {
   app_version: "0.1.0",
   worker_version: "test-worker-version",
   version_source: "env",
-  git_sha: "test-sha",
+  git_sha: "188ae5b37",
   deployed_at: "2026-06-28T12:00:00Z",
   build_id: "test-build",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
@@ -388,6 +388,18 @@ function response(url) {
     if (mode === "status-public-row-mismatch") {
       return { ...status, public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2"] };
     }
+    if (mode === "status-unknown-git-sha") {
+      return { ...status, git_sha: "unknown" };
+    }
+    if (mode === "status-malformed-git-sha") {
+      return { ...status, git_sha: "test-sha" };
+    }
+    if (mode === "status-malformed-deployed-at") {
+      return { ...status, deployed_at: "2026-06-28 12:00:00" };
+    }
+    if (mode === "status-malformed-build-id") {
+      return { ...status, build_id: "bad build" };
+    }
     return status;
   }
   return { error: "not found" };
@@ -439,7 +451,7 @@ grep -F 'worker_version=test-worker-version' "$TMP/evidence/evidence.properties"
 grep -F 'worker_status_app_version=0.1.0' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_version=test-worker-version' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_version_source=env' "$TMP/evidence/evidence.properties" >/dev/null
-grep -F 'worker_status_git_sha=test-sha' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_git_sha=188ae5b37' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_deployed_at=2026-06-28T12:00:00Z' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_build_id=test-build' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'dex_pool_state_rows=10' "$TMP/evidence/evidence.properties" >/dev/null
@@ -810,6 +822,30 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   exit 1
 fi
 grep -F 'expected "env"' "$TMP/default-status.err" >/dev/null
+
+for mode in status-unknown-git-sha status-malformed-git-sha status-malformed-deployed-at status-malformed-build-id; do
+  printf '%s\n' "$mode" >"$mode_file"
+  if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+    --network=mainnet \
+    --api-base="$API_BASE" \
+    --out-dir="$TMP/$mode" \
+    --run-id="${mode//-/_}" \
+    --worker-version=test-worker-version >"$TMP/$mode.out" 2>"$TMP/$mode.err"; then
+    echo "expected operational evidence to fail in status metadata mode $mode" >&2
+    exit 1
+  fi
+  case "$mode" in
+    status-unknown-git-sha|status-malformed-git-sha)
+      grep -F 'Worker status git_sha is malformed' "$TMP/$mode.err" >/dev/null
+      ;;
+    status-malformed-deployed-at)
+      grep -F 'Worker status deployed_at is malformed' "$TMP/$mode.err" >/dev/null
+      ;;
+    status-malformed-build-id)
+      grep -F 'Worker status build_id is malformed' "$TMP/$mode.err" >/dev/null
+      ;;
+  esac
+done
 
 printf 'status-coverage-mismatch\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \

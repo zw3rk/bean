@@ -670,6 +670,15 @@ for (const field of ["git_sha", "deployed_at", "build_id"]) {
     fail(`Worker status has no ${field}`);
   }
 }
+if (!/^[0-9a-f]{7,64}$/.test(status.git_sha)) {
+  fail(`Worker status git_sha is malformed: ${JSON.stringify(status.git_sha)}`);
+}
+if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(status.deployed_at)) {
+  fail(`Worker status deployed_at is malformed: ${JSON.stringify(status.deployed_at)}`);
+}
+if (!/^[A-Za-z0-9_.:+-]+$/.test(status.build_id) || status.build_id === "unknown") {
+  fail(`Worker status build_id is malformed: ${JSON.stringify(status.build_id)}`);
+}
 const statusImplementedSet = dexSet(status.implemented_dexes, "public /v1/status", "implemented_dexes");
 if (JSON.stringify(statusImplementedSet) !== JSON.stringify(coverageImplementedSet)) {
   fail(
