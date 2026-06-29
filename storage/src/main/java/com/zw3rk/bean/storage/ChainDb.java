@@ -56,6 +56,13 @@ import java.util.Optional;
  * or below it is served from the settled store, strictly above it from the volatile fragment — so
  * the overlap block is served from exactly one side and the cross-store walk never gaps nor
  * duplicates (see {@link #atNumber} and {@link #size}).
+ *
+ * <p><b>Settling is invisible to consensus.</b> The beyond-{@code k} backlog (blocks not yet on
+ * disk) is treated as already-immutable: rollback/reorg refusal is purely <em>depth</em>-based
+ * ({@link #rollbackDepthExceedsK}), not fragment-membership-based, so a roll deeper than {@code k}
+ * is refused whether or not the settler has physically written those blocks (Ouroboros common
+ * prefix). The accepted set of rollback targets is identical to the synchronous version where the
+ * fragment was always exactly {@code k}; the async backlog never widens it.
  */
 public final class ChainDb implements AutoCloseable {
 
@@ -111,11 +118,6 @@ public final class ChainDb implements AutoCloseable {
   // by `this` — the same monitor that already serialises every mutation and volatile-fragment read.
   private long tipVersion;
   private boolean closed;
-
-  // True while the settler is appending the oldest volatile block into the immutable store OFF the
-  // monitor (set/cleared under `this`). A structural rollback to the settled tip — which would drop
-  // that becoming-immutable block, a >k roll into settled history — is refused while it is set.
-  private boolean settleInFlight;
 
   // Count of producers parked in addBlock on the backlog high-watermark; the settler only fires its
   // post-settle notifyAll when this is > 0, so heavy settling never spuriously wakes ChainSync
@@ -268,9 +270,11 @@ public final class ChainDb implements AutoCloseable {
    * <p>Correctness: the append happens before the removal, so the block is durable in {@code
    * immutable} the instant it leaves {@code recent} — a reader never sees a gap (see {@link
    * #atNumber}). The settler is the <em>sole</em> remover of the fragment's front; a structural
-   * rollback that would also drop the front (a &gt;k roll to the settled tip) is refused while
-   * {@link #settleInFlight} is set, so the {@code front == oldest} guard below effectively always
-   * holds — it is kept as defence-in-depth.
+   * rollback can never drop the in-flight front, because the depth bound ({@link
+   * #rollbackDepthExceedsK}) refuses a roll to the settled tip / a beyond-{@code k} fragment block
+   * whenever {@code recent.size() > k} — which is exactly when the settler is running — and an
+   * in-window rollback only trims the fragment's tail, never the (deepest) front. So {@code front
+   * == oldest} below effectively always holds; it is kept as defence-in-depth.
    */
   private boolean settleOldestBeyondK() {
     StoredBlock oldest;
@@ -279,7 +283,6 @@ public final class ChainDb implements AutoCloseable {
         return false;
       }
       oldest = recent.peekFirst();
-      settleInFlight = true;
     }
     // OFF the monitor: the disk write. addBlock, reads and rollbacks proceed unblocked meanwhile.
     settleAppender.append(
@@ -291,7 +294,6 @@ public final class ChainDb implements AutoCloseable {
         recentByHash.remove(key(oldest.hash()));
         recentByNumber.remove(oldest.blockNo());
       }
-      settleInFlight = false;
       if (backpressureWaiters > 0) {
         notifyAll(); // release a producer parked on the backlog high-watermark
       }
@@ -307,7 +309,10 @@ public final class ChainDb implements AutoCloseable {
    * or the db is closed.
    */
   public synchronized void awaitSettled() {
-    while ((recent.size() > k || settleInFlight) && !closed) {
+    // recent.size() > k is the quiescence predicate: the settler appends then removes the over-k
+    // block under the monitor (size drops to k) in one step, so size == k ⇒ everything past k
+    // durable.
+    while (recent.size() > k && !closed) {
       try {
         wait(1); // re-poll: the settler does not signal quiescence (it is not a hot-path event)
       } catch (InterruptedException interrupted) {
@@ -319,11 +324,22 @@ public final class ChainDb implements AutoCloseable {
 
   /**
    * Roll the chain back so {@code hash} becomes the tip, dropping every later block. Returns {@code
-   * false} if {@code hash} is unknown or already settled (rolling into the immutable chain is
-   * forbidden).
+   * false} if {@code hash} is unknown, or if the roll would exceed {@code k} blocks deep — the
+   * Ouroboros common-prefix bound, which is forbidden (rolling into immutable history).
+   *
+   * <p><b>Depth, not physical settling.</b> The refusal is purely depth-based, so async settling is
+   * invisible to it: a block ≥{@code k} deep is logically immutable whether or not the settler has
+   * yet written it to disk. With a settle backlog the volatile fragment can hold blocks deeper than
+   * {@code k}; a roll to one of those is refused exactly as if it were already settled — the
+   * backlog never widens the accepted-target set beyond the synchronous (always-exactly-{@code k})
+   * behaviour.
    */
   public synchronized boolean rollbackTo(byte[] hash) {
-    if (recentByHash.containsKey(key(hash))) {
+    StoredBlock inFragment = recentByHash.get(key(hash));
+    if (inFragment != null) {
+      if (rollbackDepthExceedsK(inFragment.blockNo())) {
+        return false; // a beyond-k (logically immutable) fragment block during a settle backlog
+      }
       while (!recent.isEmpty() && !java.util.Arrays.equals(recent.peekLast().hash(), hash)) {
         StoredBlock dropped = recent.removeLast();
         recentByHash.remove(key(dropped.hash()));
@@ -331,21 +347,32 @@ public final class ChainDb implements AutoCloseable {
       }
       return true;
     }
-    // Rolling back exactly to the settled tip (dropping the whole volatile fragment) is fine;
-    // rolling into the settled chain is not. REFUSE while a settle is in flight: the oldest
-    // volatile
-    // block is mid-append into the immutable store (becoming canonical), so clearing the fragment
-    // would drop a becoming-immutable block — a >k roll into settled history. The caller (a reorg)
-    // treats the refusal as REJECTED_TOO_DEEP and retries; by the retry the settle has completed.
-    // (settleInFlight is stable here: the settler can only flip it under `this`, which we hold.)
-    if (!settleInFlight
-        && immutable.tip().map(t -> java.util.Arrays.equals(t.hash(), hash)).orElse(false)) {
+    // Not in the fragment: the only other valid target is the settled tip, and only when it is
+    // within k of our tip. During a settle backlog the settled tip is itself >k deep, so the same
+    // depth bound refuses the whole-fragment clear (this subsumes any in-flight-settle race).
+    Optional<StoredBlock> settledTip = immutable.tip();
+    if (settledTip.isPresent()
+        && java.util.Arrays.equals(settledTip.get().hash(), hash)
+        && !rollbackDepthExceedsK(settledTip.get().blockNo())) {
       recent.clear();
       recentByHash.clear();
       recentByNumber.clear();
       return true;
     }
     return false;
+  }
+
+  /**
+   * Whether rolling the chain back to {@code targetBlockNo} would drop more than {@code k} blocks —
+   * i.e. exceed the Ouroboros common-prefix bound. Depth is measured from the VOLATILE tip ({@code
+   * recent.peekLast()}, or the immutable tip when the fragment is empty), so it is independent of
+   * how far the async settler has drained the fragment to disk. Caller holds {@code this}.
+   */
+  private boolean rollbackDepthExceedsK(long targetBlockNo) {
+    StoredBlock volatileTip = recent.peekLast();
+    long tipBlockNo =
+        volatileTip != null ? volatileTip.blockNo() : immutable.tipNumber().orElse(targetBlockNo);
+    return tipBlockNo - targetBlockNo > k;
   }
 
   /**
@@ -379,20 +406,23 @@ public final class ChainDb implements AutoCloseable {
     // (no tip to link against) and the linkage pre-check below ties it to the named ancestor.
     boolean empty = recent.isEmpty() && immutable.tip().isEmpty();
 
-    // Otherwise the ancestor must be a valid rollback target within the volatile fragment (or the
-    // settled tip). A deeper ancestor is a >k reorg — refuse.
-    boolean ancestorInVolatile = recentByHash.containsKey(key(commonAncestorHash));
-    // The settled-tip path clears the whole volatile fragment, so it is unsafe while a settle is in
-    // flight (the immutable tip is transitioning off the monitor); treat it as not-yet-usable,
-    // which
-    // refuses the switch. The caller retries; by then the settle has drained. An in-volatile
-    // ancestor
-    // is unaffected (its rollback only trims the fragment's tail, never the settling front).
+    // Otherwise the ancestor must be a valid rollback target: on our chain AND within k of the tip.
+    // A deeper ancestor is a >k reorg — refuse. The depth bound is purely positional, so async
+    // settling is invisible to it: during a settle backlog the fragment can hold blocks deeper than
+    // k, and an ancestor among those is refused exactly as if it were settled (the backlog never
+    // widens the accepted-ancestor set). The settled-tip edge is admitted only when the settled tip
+    // is itself within k (no beyond-k backlog above it — which also subsumes any in-flight race).
+    StoredBlock ancestorInFragment = recentByHash.get(key(commonAncestorHash));
+    boolean ancestorInVolatile =
+        ancestorInFragment != null && !rollbackDepthExceedsK(ancestorInFragment.blockNo());
     boolean ancestorIsSettledTip =
-        !settleInFlight
+        ancestorInFragment == null
             && immutable
                 .tip()
-                .map(t -> java.util.Arrays.equals(t.hash(), commonAncestorHash))
+                .map(
+                    t ->
+                        java.util.Arrays.equals(t.hash(), commonAncestorHash)
+                            && !rollbackDepthExceedsK(t.blockNo()))
                 .orElse(false);
     if (!empty && !ancestorInVolatile && !ancestorIsSettledTip) {
       return false;
@@ -413,8 +443,11 @@ public final class ChainDb implements AutoCloseable {
         empty ? List.of() : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
     try {
-      if (!empty) {
-        rollbackTo(commonAncestorHash);
+      if (!empty && !rollbackTo(commonAncestorHash)) {
+        // The depth bound refused the roll (unreachable after the ancestor check above, but never
+        // re-append onto a chain that was NOT rolled back). rollbackTo refusing means it mutated
+        // nothing, so the chain is already intact — no restore needed.
+        return false;
       }
       for (Block b : newBlocks) {
         if (!addBlock(b)) {

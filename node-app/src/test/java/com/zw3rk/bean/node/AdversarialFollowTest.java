@@ -140,8 +140,8 @@ final class AdversarialFollowTest {
         sink.applyBlock(new LedgerPoint(100L * n, hashOf(h)), new byte[0]);
         prev = hashOf(h);
       }
-      // Settling is async — quiesce so the >k / settled-tip reorg paths are actually exercised.
-      db.awaitSettled();
+      // No awaitSettled: the >k reorg refusal these fixtures exercise is DEPTH-based, so it holds
+      // whether or not the async settler has drained the deep blocks to disk.
       // The branch builder turns headers into fork blocks (their "fetched" bodies are stubs).
       ChainDbReorgExecutor.BranchBuilder builder =
           headers -> {

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -46,7 +47,10 @@ import org.junit.jupiter.api.io.TempDir;
  *   <li><b>close flushes</b> — {@link ChainDb#close} settles the whole beyond-{@code k} backlog
  *       durably and stops the settler (no thread leak);
  *   <li><b>concurrency</b> — many threads racing {@code addBlock} (forge + multi-peer adopt) yield
- *       exactly one valid contiguous chain, no lost/duplicated blocks.
+ *       exactly one valid contiguous chain, no lost/duplicated blocks;
+ *   <li><b>depth invariant under backlog</b> — with the settler pinned shut (a fragment far past
+ *       {@code k}, nothing on disk), a rollback/reorg deeper than {@code k} is refused WITHOUT
+ *       awaiting any settle — the deep-reorg protection is depth-based, not fragment-membership.
  * </ul>
  */
 final class ChainDbAsyncSettleTest {
@@ -72,6 +76,18 @@ final class ChainDbAsyncSettleTest {
   private static ChainDb.Block block(int n) {
     byte[] prev = n == 0 ? new byte[0] : hash(n - 1);
     return new ChainDb.Block(n, 100L * n, hash(n), prev, header(n), body(n));
+  }
+
+  /** A hash for a block off the canonical chain (a fork block), distinct from {@link #hash}. */
+  private static byte[] forkHash(int n) {
+    byte[] h = hash(n);
+    h[0] = (byte) 0xAA;
+    return h;
+  }
+
+  /** A fork block at height {@code n} linking to {@code prev} (off the canonical chain). */
+  private static ChainDb.Block forkBlock(int n, byte[] prev) {
+    return new ChainDb.Block(n, 100L * n, forkHash(n), prev, header(n), body(n));
   }
 
   /** A settle appender that adds a tiny sleep, widening the volatile/immutable overlap window. */
@@ -231,6 +247,60 @@ final class ChainDbAsyncSettleTest {
       }
       assertTrue(
           reopened.get(hash(n - 1)).isEmpty(), "the last k blocks stayed volatile (not settled)");
+    }
+  }
+
+  // ---- 5. depth invariant under a settle backlog (deep-reorg refusal regression) ----------------
+
+  @Test
+  @Timeout(30)
+  void aReorgDeeperThanKIsRefusedWhileTheSettleBacklogHasNotDrained(@TempDir Path dir)
+      throws Exception {
+    // Pin the settle disk write SHUT so nothing reaches the immutable store — the whole chain piles
+    // up in the volatile fragment, far past k. The >k rollback/reorg refusal (Ouroboros common
+    // prefix — the deep-reorg / #52 protection) MUST still hold WITHOUT awaiting any settle: a
+    // block
+    // ≥k deep is logically immutable even though it is physically still in the (un-settled)
+    // fragment.
+    ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
+    CountDownLatch unpin = new CountDownLatch(1);
+    ChainDb.SettleAppender pinned =
+        (bn, sl, h, hd, bd) -> {
+          try {
+            unpin.await();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          immutable.append(bn, sl, h, hd, bd);
+        };
+    int k = 4;
+    ChainDb db = new ChainDb(immutable, k, pinned);
+    try {
+      for (int i = 0; i <= 20; i++) {
+        assertTrue(db.addBlock(block(i))); // recent grows ~17 past k while the settler is pinned
+      }
+      assertTrue(immutable.tip().isEmpty(), "the backlog never settled — the settler is pinned");
+      assertEquals(
+          20, db.tip().orElseThrow().blockNo(), "tip=20; the deep blocks are still volatile");
+
+      // A roll/reorg to a block DEEPER than k is refused — NO awaitSettled. hash(15) is depth 5 >
+      // 4.
+      assertFalse(
+          db.rollbackTo(hash(15)),
+          "a >k-deep rollback is refused though the target is still in the un-settled fragment");
+      assertEquals(
+          20, db.tip().orElseThrow().blockNo(), "a refused rollback leaves the chain intact");
+      assertFalse(
+          db.switchToFork(hash(10), List.of(forkBlock(11, hash(10)))),
+          "a >k-deep reorg (depth 10) is refused under backlog — the deep-reorg protection holds");
+      assertEquals(20, db.tip().orElseThrow().blockNo());
+
+      // The bound is exactly k: a roll within k is still permitted, also without any settling.
+      assertTrue(db.rollbackTo(hash(16)), "a <=k-deep rollback (depth 4 == k) is still allowed");
+      assertEquals(16, db.tip().orElseThrow().blockNo());
+    } finally {
+      unpin.countDown(); // let the settler drain so close() can join it
+      db.close();
     }
   }
 

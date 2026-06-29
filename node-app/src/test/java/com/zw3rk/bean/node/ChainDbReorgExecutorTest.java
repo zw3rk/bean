@@ -233,12 +233,12 @@ final class ChainDbReorgExecutorTest {
     try (ChainDb db = open(dir, 2)) {
       RecordingSink sink = new RecordingSink();
       for (int n = 0; n <= 4; n++) {
-        db.addBlock(mainBlock(n)); // 0,1,2 settle; hash(1) is settled-not-tip
+        db.addBlock(mainBlock(n)); // hash(1) is >k deep (depth 3 from tip 4)
       }
-      db.awaitSettled(); // settling is async — quiesce so hash(1) is settled-not-tip (a >k reorg)
       ChainDbReorgExecutor executor =
           new ChainDbReorgExecutor(db, new ReorgCoordinator(db, sink), REAL_BUILDER);
-      // hash(1) is still in the store (immutable), but switchToFork refuses a >k reorg → too deep.
+      // hash(1) is >k deep, so switchToFork refuses it on DEPTH alone (no settle await needed —
+      // the backlog is treated as immutable) → too deep.
       assertEquals(
           ChainSelection.Outcome.REJECTED_TOO_DEEP,
           executor.execute(hash(1), forkBranch(1, hash(1), 2)));

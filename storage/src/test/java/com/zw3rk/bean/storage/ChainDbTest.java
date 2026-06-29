@@ -131,8 +131,8 @@ final class ChainDbTest {
       for (int i = 0; i < 5; i++) {
         db.addBlock(block(i));
       }
-      db.awaitSettled(); // 0,1,2 must reach the immutable store before the rollback is refused
-      // 0,1,2 settled; rolling back to block 1 would rewrite immutable history.
+      // Block 1 is >k deep (depth 3 from tip 4) — rolling there is refused on DEPTH alone, with no
+      // need to wait for the async settle: a >k-deep block is logically immutable, settled or not.
       assertFalse(db.rollbackTo(hash(1)), "cannot roll back into the settled chain");
       assertEquals(4, db.tip().orElseThrow().blockNo(), "tip unchanged after a refused rollback");
     }
