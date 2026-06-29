@@ -122,9 +122,12 @@ final class Regression_42_localtxsubmission_reject_hardfork {
   }
 
   @Test
-  void emptyInputSetFailureCarriesNoStructuredError_soItIsNotMislabelledBadInputs() {
-    // TX-13 InputSetEmptyUTxO is a different ledger failure with no modelled structured form yet:
-    // it must NOT be encoded as BadInputsUTxO (which would misrepresent the reason to the client).
+  void emptyInputSetSurfacesInputSetEmpty_notMislabelledAsBadInputs() {
+    // TX-13 InputSetEmptyUTxO is a DISTINCT ledger failure from BadInputsUTxO. Gap #102 enumerated
+    // its structured form (ConwayUtxoPredFailure.InputSetEmptyUTxO, UTXO Sum 4); the empty-input
+    // failure must surface THAT — never BadInputsUTxO, which would misrepresent the reason to the
+    // client. (Before #102 this failure carried no structured form and fell back to text; the
+    // anti-mislabelling guarantee is now stronger — it is positively the right structured type.)
     Transaction tx = new Transaction(filled(0xCC), List.of(), List.of(), 0);
     LedgerValidator validator = new LedgerValidator(new HashMap<>());
 
@@ -132,8 +135,13 @@ final class Regression_42_localtxsubmission_reject_hardfork {
         assertThrows(
             ValidationException.class,
             () -> validator.applyTransaction(tx, new WitnessSet(List.of())));
+    var structured = ex.structuredError().orElseThrow();
+    assertInstanceOf(
+        ConwayApplyTxErr.InputSetEmpty.class,
+        structured,
+        "empty-input failure must surface InputSetEmpty");
     assertTrue(
-        ex.structuredError().isEmpty(),
-        "InputSetEmptyUTxO has no structured form (text fallback); not BadInputsUTxO");
+        !(structured instanceof ConwayApplyTxErr.BadInputsUtxo),
+        "InputSetEmptyUTxO must NOT be mislabelled as BadInputsUTxO");
   }
 }
