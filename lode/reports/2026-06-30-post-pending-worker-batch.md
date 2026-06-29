@@ -13,7 +13,7 @@ authority, deploy/status evidence, or final branch landing.
 ## Opening State
 
 - Branch: `work/cnt-dex-followups`.
-- Opening HEAD for this batch: `310b34b96`.
+- Opening HEAD for this batch: `965790ebb`.
 - Branch relation: `master...HEAD = 0 107`.
 - Merge commits in `master..HEAD`: `0`.
 - Public API base for no-secret checks: `https://sentry-api.kalxas.com`.
@@ -67,12 +67,12 @@ cardano-cli: missing
   for Splash/Spectrum or VyFinance.
 - [x] Lode drift audited by Mencius the 4th
   (`019f14a0-ed91-7212-9a7f-6a60eaadc792`): post-pending local evidence is already mirrored in both
-  plans. The missing item was a current successor-batch note from `310b34b96`, plus clarification that
+  plans. The missing item was a current successor-batch note from `965790ebb`, plus clarification that
   older branch-state numbers are historical snapshots.
 
 ## Validator Refresh After Local Worker/Static Gate
 
-- [x] Branch/input preflight after `ec036a279`: `master...HEAD = 0 114`, merge count `0`, all
+- [x] Branch/input preflight after `6ebab7fd7`: `master...HEAD = 0 114`, merge count `0`, all
   production input environment variables remain unset, the known `/srv/bean-index/...` mainnet index
   and CIP-26 registry paths are missing, and only `jq`, `curl`, `node`, and `nix` are present outside
   `nix develop`.

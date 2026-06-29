@@ -13,9 +13,9 @@ proof, live pending/filled order proof, deploy/status evidence, or final branch 
 ## Branch State
 
 > Branch-state note after pending-order evidence: the bullets below are the opening snapshot for this
-> assignment report, not the current HEAD. After later commits through `310b34b96`, `master...HEAD =
+> assignment report, not the current HEAD. After later commits through `965790ebb`, `master...HEAD =
 > 0 107` and `master..HEAD` still has zero merge commits; after the local Worker/static gate at
-> `ec036a279`, the refresh state is `master...HEAD = 0 114` with zero merge commits. Treat this report
+> `6ebab7fd7`, the refresh state is `master...HEAD = 0 114` with zero merge commits. Treat this report
 > as the parked-lane handoff together with
 > [Post-pending DEX worker batch - 2026-06-30](2026-06-30-post-pending-worker-batch.md).
 
@@ -51,7 +51,7 @@ proof, live pending/filled order proof, deploy/status evidence, or final branch 
   confirmed Splash/Spectrum and VyFinance remain blocked on primary source/deployed-hash authority or
   signed operator evidence, and found no bounded local fixture/test task in that lane.
 
-## Validator Refresh After `104bb9dff`
+## Validator Refresh After `9ea0595fd`
 
 - [x] Local actionability validator `Mendel the 4th` (`019f14c1-0073-7a22-8c47-98b965b62c5e`):
   confirmed no clean bounded local implementation or regression-test task remains after the Minswap V2

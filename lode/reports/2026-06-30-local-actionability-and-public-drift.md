@@ -12,16 +12,16 @@ pending/filled proof, full-index protocol discovery, source authority, or final 
 
 ## Local fixes
 
-- `87f5718b6` includes `sentry-validator` in the `packages.bean-sentry` wrapper. The release bundle
+- `00cdd03bc` includes `sentry-validator` in the `packages.bean-sentry` wrapper. The release bundle
   already contains `sentry-validator`, and the NixOS module can create validator services, so the
   package now installs all five app launchers. `scripts/test/bean-sentry-package-test.sh` builds the
   package from a synthetic tarball, checks all launchers, and fails a legacy bundle that omits
   `sentry-validator`.
-- `f33ff7b78` fixes observatory DEX/CNT formatting. DEX pool reserves now format both reserve sides
+- `7740d900a` fixes observatory DEX/CNT formatting. DEX pool reserves now format both reserve sides
   with side labels and scale only ADA/lovelace amounts. CNT rows now render through
   `cntTokenDisplayName(t)` directly, so ticker/name metadata cannot be bypassed by a stale raw
   `label` field.
-- `c7d231a55` makes `cntDexExport --dex=<DEX>` fail closed for enum filters that are not wired into
+- `a691ef859` makes `cntDexExport --dex=<DEX>` fail closed for enum filters that are not wired into
   the selected network registry. This prevents local-only enum values from producing silent empty
   exports on the default CLI path.
 

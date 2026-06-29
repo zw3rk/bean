@@ -13,7 +13,7 @@ deploy/status evidence, or final branch landing.
 ## Opening State
 
 - Branch: `work/cnt-dex-followups`.
-- Opening HEAD: `2c1b6a21a`.
+- Opening HEAD: `6da423a86`.
 - Branch relation: `master...HEAD = 0 120`.
 - Merge commits in `master..HEAD`: `0`.
 - Public API base for no-secret checks: `https://sentry-api.kalxas.com`.
