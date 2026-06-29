@@ -1556,7 +1556,7 @@ new external evidence.
   `c15cae1ad6b31018e3eb3de4865dea727034cd2cb5c6dd0d740c9e56bcbed04d`, add durable datums/redeemers/
   payouts, prove the local decoder/export path with a positive test, add any needed fail-closed
   coverage, and keep public order-book coverage/backfill unchecked.
-- [ ] Active worker slice: advance Minswap V2 positive pending-intent context evidence. If a real
+- [x] Active worker slice: advance Minswap V2 positive pending-intent context evidence. If a real
   order plus trusted pool-pair context can be pinned, add the positive fixture/test; otherwise harden
   the executable no-guess guard and write the concrete acquisition command while keeping decoded
   intent public evidence unchecked.
@@ -1602,10 +1602,11 @@ new external evidence.
 - [ ] VyFinance remains blocked on primary deployed-contract source, official validator/policy hashes,
   audit appendix/hash list, or signed operator manifest. Existing mutable API/Koios rows stay
   provisional fixtures only.
-- [ ] Minswap V2 positive pending-intent decoding remains blocked on live V2 order fixtures paired
-  with decoded pool-context fixtures and a trusted resolver mapping an LP asset to exactly one decoded
-  V2 pool pair. Missing, ambiguous, stale, or hash-only context must continue to emit a visible
-  pending order with empty intent.
+- [ ] Minswap V2 production pending-intent decoding remains blocked on wiring a trusted live
+  LP-asset-to-pool-pair resolver into the pending-order path. A real V2 order plus decoded
+  ADA/Ethereum pool-context fixture now proves the positive local context contract, but missing,
+  ambiguous, stale, or hash-only context must continue to emit a visible pending order with empty
+  intent.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.
@@ -2889,6 +2890,12 @@ new external evidence.
   `lode/research/dex/minswap.md` now records the trusted resolver boundary for turning a V2 order
   datum's LP asset into labeled offer/receive assets. `PendingOrderDetectorTest` proves a V2 inline
   order with native value stays visible but emits no guessed intent without that pool-pair context.
+- [x] 2026-06-29 Minswap V2 trusted-context positive fixture:
+  `swap-ethereum-ada-5097.properties` and `ada-ethereum-8269.properties` pin a real open V2
+  `SwapExactIn` order and matching ADA/Ethereum pool context. `MinswapV2PendingOrderContextTest`
+  proves the order-only detector still emits no guessed intent while the trusted pool-pair context
+  resolves the same order as `Ethereum -> lovelace`. Production pending-intent decoding remains
+  unchecked until a live trusted resolver is wired and evidenced.
 - [x] 2026-06-29 SundaeSwap V3 official current-state oracle comparison:
   `sundae-robertkennedy-official-2026-06-29.json` pins the official Sundae GraphQL response for the
   ADA/RobertKennedy pool. `SundaeSwapV3OfficialOracleTest` compares the official V3 fee fields,
