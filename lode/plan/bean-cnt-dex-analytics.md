@@ -2717,6 +2717,11 @@ integration gate is actually complete.
   locator-only seed with pool/order addresses, LP token, app version, and explicit non-authority flags.
   `VyFinanceFixtureSeedTest` derives the validator credentials from the addresses and proves the row
   does not imply `Dex.VYFINANCE`, registry membership, decoder registration, or public coverage.
+- [x] 2026-06-29 Splash current CFMM v5/v6 fail-closed parity:
+  `SplashCurrentCfmmPoolDecoderTest` now runs wrong-address, malformed-datum, missing-reserve,
+  extra-asset, missing/duplicate pool-NFT, and missing-LQ boundary checks against both pinned
+  `cfmm:v5` and `cfmm:v6` fixtures. This keeps local decoder hardening from depending on only one
+  current-family shape and does not register Splash/Spectrum public coverage.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

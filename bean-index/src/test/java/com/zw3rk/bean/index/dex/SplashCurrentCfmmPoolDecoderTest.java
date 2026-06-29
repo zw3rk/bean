@@ -42,10 +42,7 @@ final class SplashCurrentCfmmPoolDecoderTest {
 
   @Test
   void liveCfmmV5AndV6PoolsDecodeGrossReservesAndFees() {
-    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
-        List.of(
-            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
-            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
       PoolState p = decode(fixture);
 
       assertEquals(Dex.SPLASH_CURRENT_CFMM, p.dex(), fixture.surface());
@@ -64,10 +61,7 @@ final class SplashCurrentCfmmPoolDecoderTest {
 
   @Test
   void localDecoderIdentifiesFixturesButMainnetRegistryStaysSilent() {
-    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
-        List.of(
-            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
-            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
       assertEquals(fixture.poolId(), DEF.poolIdOf(fixture.value()).orElseThrow(), fixture.surface());
       assertTrue(DexRegistry.mainnet().poolDexOf(fixture.value()).isEmpty(), fixture.surface());
     }
@@ -80,10 +74,7 @@ final class SplashCurrentCfmmPoolDecoderTest {
   void broadPoolIdCandidateStillNeedsFullDecodeBoundaryToEmitRows() {
     DexRegistry localRegistry = SpectrumLegacyCfmmFixtureSupport.splashCurrentLocalRegistry();
 
-    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
-        List.of(
-            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
-            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
       MultiAsset candidateOnly = new MultiAsset(Map.of(extraAsset(), BigInteger.ONE));
 
       assertTrue(DEF.poolIdOf(candidateOnly).isPresent(), fixture.surface());
@@ -122,91 +113,93 @@ final class SplashCurrentCfmmPoolDecoderTest {
   }
 
   @Test
-  void wrongAddressMalformedDatumMissingReserveAndExtraAssetReject() {
-    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
-        SpectrumLegacyCfmmFixtureSupport.cfmmV5();
-    byte[] wrongAddress = fixture.addressBytes();
-    wrongAddress[1] ^= 1;
+  void wrongAddressMalformedDatumMissingReserveAndExtraAssetRejectForCurrentCfmmVersions() {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
+      byte[] wrongAddress = fixture.addressBytes();
+      wrongAddress[1] ^= 1;
 
-    Map<AssetId, BigInteger> missingReserve = new LinkedHashMap<>(fixture.value().quantities());
-    missingReserve.remove(fixture.assetY());
+      Map<AssetId, BigInteger> missingReserve = new LinkedHashMap<>(fixture.value().quantities());
+      missingReserve.remove(fixture.assetY());
 
-    Map<AssetId, BigInteger> extraAsset = new LinkedHashMap<>(fixture.value().quantities());
-    extraAsset.put(extraAsset(), BigInteger.ONE);
+      Map<AssetId, BigInteger> extraAsset = new LinkedHashMap<>(fixture.value().quantities());
+      extraAsset.put(extraAsset(), BigInteger.ONE);
 
-    assertTrue(
-        DEF.decodePool(
-                fixture.value(),
-                fixture.coin(),
-                fixture.inlineDatum(),
-                wrongAddress,
-                0,
-                fixture.blockNo(),
-                fixture.txId())
-            .isEmpty());
-    assertTrue(
-        DEF.decodePool(
-                fixture.value(),
-                fixture.coin(),
-                new byte[] {1, 2},
-                fixture.addressBytes(),
-                0,
-                fixture.blockNo(),
-                fixture.txId())
-            .isEmpty());
-    assertTrue(
-        DEF.decodePool(
-                new MultiAsset(missingReserve),
-                fixture.coin(),
-                fixture.inlineDatum(),
-                fixture.addressBytes(),
-                0,
-                fixture.blockNo(),
-                fixture.txId())
-            .isEmpty());
-    assertTrue(
-        DEF.decodePool(
-                new MultiAsset(extraAsset),
-                fixture.coin(),
-                fixture.inlineDatum(),
-                fixture.addressBytes(),
-                0,
-                fixture.blockNo(),
-                fixture.txId())
-            .isEmpty());
+      assertTrue(
+          DEF.decodePool(
+                  fixture.value(),
+                  fixture.coin(),
+                  fixture.inlineDatum(),
+                  wrongAddress,
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          fixture.surface());
+      assertTrue(
+          DEF.decodePool(
+                  fixture.value(),
+                  fixture.coin(),
+                  new byte[] {1, 2},
+                  fixture.addressBytes(),
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          fixture.surface());
+      assertTrue(
+          DEF.decodePool(
+                  new MultiAsset(missingReserve),
+                  fixture.coin(),
+                  fixture.inlineDatum(),
+                  fixture.addressBytes(),
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          fixture.surface());
+      assertTrue(
+          DEF.decodePool(
+                  new MultiAsset(extraAsset),
+                  fixture.coin(),
+                  fixture.inlineDatum(),
+                  fixture.addressBytes(),
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          fixture.surface());
+    }
   }
 
   @Test
-  void poolNftAndLiquidityTokenAreRequired() {
-    SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture =
-        SpectrumLegacyCfmmFixtureSupport.cfmmV6();
-    Map<AssetId, BigInteger> missingPoolNft = new LinkedHashMap<>(fixture.value().quantities());
-    missingPoolNft.remove(fixture.poolNft());
-    Map<AssetId, BigInteger> duplicatePoolNft = new LinkedHashMap<>(fixture.value().quantities());
-    duplicatePoolNft.put(fixture.poolNft(), BigInteger.TWO);
-    Map<AssetId, BigInteger> missingLq = new LinkedHashMap<>(fixture.value().quantities());
-    missingLq.remove(fixture.lqToken());
+  void poolNftAndLiquidityTokenAreRequiredForCurrentCfmmVersions() {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
+      Map<AssetId, BigInteger> missingPoolNft = new LinkedHashMap<>(fixture.value().quantities());
+      missingPoolNft.remove(fixture.poolNft());
+      Map<AssetId, BigInteger> duplicatePoolNft = new LinkedHashMap<>(fixture.value().quantities());
+      duplicatePoolNft.put(fixture.poolNft(), BigInteger.TWO);
+      Map<AssetId, BigInteger> missingLq = new LinkedHashMap<>(fixture.value().quantities());
+      missingLq.remove(fixture.lqToken());
 
-    assertTrue(DEF.poolIdOf(new MultiAsset(missingPoolNft)).isEmpty());
-    assertTrue(DEF.poolIdOf(new MultiAsset(duplicatePoolNft)).isEmpty());
-    assertTrue(
-        DEF.decodePool(
-                new MultiAsset(missingLq),
-                fixture.coin(),
-                fixture.inlineDatum(),
-                fixture.addressBytes(),
-                0,
-                fixture.blockNo(),
-                fixture.txId())
-            .isEmpty());
+      assertTrue(DEF.poolIdOf(new MultiAsset(missingPoolNft)).isEmpty(), fixture.surface());
+      assertTrue(DEF.poolIdOf(new MultiAsset(duplicatePoolNft)).isEmpty(), fixture.surface());
+      assertTrue(
+          DEF.decodePool(
+                  new MultiAsset(missingLq),
+                  fixture.coin(),
+                  fixture.inlineDatum(),
+                  fixture.addressBytes(),
+                  0,
+                  fixture.blockNo(),
+                  fixture.txId())
+              .isEmpty(),
+          fixture.surface());
+    }
   }
 
   @Test
   void nonPositiveReservesAndSystemAssetQuantitiesRejectForCurrentCfmm() {
-    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
-        List.of(
-            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
-            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
       Map<AssetId, BigInteger> zeroReserve = new LinkedHashMap<>(fixture.value().quantities());
       zeroReserve.put(fixture.assetY(), BigInteger.ZERO);
       Map<AssetId, BigInteger> negativeReserve = new LinkedHashMap<>(fixture.value().quantities());
@@ -291,10 +284,7 @@ final class SplashCurrentCfmmPoolDecoderTest {
 
   @Test
   void sameAssetDatumRejectsForCurrentCfmmVersions() {
-    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture :
-        List.of(
-            SpectrumLegacyCfmmFixtureSupport.cfmmV5(),
-            SpectrumLegacyCfmmFixtureSupport.cfmmV6())) {
+    for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
       SplashCfmmDatumDecoder.SplashCfmmDatum datum =
           new SplashCfmmDatumDecoder().decode(fixture.inlineDatum()).orElseThrow();
 
@@ -379,6 +369,11 @@ final class SplashCurrentCfmmPoolDecoderTest {
             fixture.blockNo(),
             fixture.txId())
         .orElseThrow();
+  }
+
+  private static List<SpectrumLegacyCfmmFixtureSupport.PoolFixture> currentCfmmFixtures() {
+    return List.of(
+        SpectrumLegacyCfmmFixtureSupport.cfmmV5(), SpectrumLegacyCfmmFixtureSupport.cfmmV6());
   }
 
   private static void assertNoDexRows(DexCntEnricher.BlockDexRows rows) {
