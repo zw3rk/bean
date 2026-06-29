@@ -156,6 +156,11 @@ updates the live-state notes after the parallel authority recheck. It confirms s
 remain live but source-artifact unresolved, stable mainnet refs still look like a mainnet/preprod
 settings bug, and beacon plus consumed-order evidence remain open.
 
+[`2026-06-29-source-authority-recheck.md`](../../reports/2026-06-29-source-authority-recheck.md)
+archives the current source snapshots and supersedes the stale 2026-06-28 locator refs for the
+unresolved `stable:v1` and second `weighted:v1` rows. It refreshes local locator seeds only; it does
+not close the Splash/Spectrum authority gate or authorize public coverage.
+
 Observed 2026-06-28 facts:
 
 - Pinned source refs still match the 2026-06-27 source snapshot:

@@ -1657,11 +1657,15 @@ new external evidence.
 - [ ] External evidence slice: obtain Splash/Spectrum source-to-deployed closure for `cfmm:v2`,
   `cfmm:v4`, `stable:v1`, both `weighted:v1` credentials, and the authoritative instant/order/beacon
   artifact choice from primary source or a signed operator manifest. The 2026-06-29 parallel authority
-  recheck updated live refs but found no closing source/deployment evidence.
+  recheck updated live refs but found no closing source/deployment evidence. The later
+  [DEX source-authority recheck](../reports/2026-06-29-source-authority-recheck.md) archives current
+  source snapshots and refreshes stale local locator refs without closing this gate.
 - [ ] External evidence slice: obtain one authoritative VyFinance artifact before decoder/registry
   work: public contract source with reproducible deployed hashes, audit appendix/hash list, official
   static deployed-hash list, or signed operator manifest. The 2026-06-29 parallel authority recheck
-  found none and keeps public registration blocked.
+  found none and keeps public registration blocked. The later
+  [DEX source-authority recheck](../reports/2026-06-29-source-authority-recheck.md) archives current
+  docs/GitHub/app/API snapshots without closing this gate.
 - [x] Local worker slice: optionally add one more provisional VyFinance seed, such as the current
   ADA/USDA first `/lp` row, to broaden datum-shape evidence while keeping all authority flags false
   and public coverage unchecked. Assigned to `Peirce the 3rd`
@@ -2047,6 +2051,12 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   seeds must stay non-public until that authority exists. Splash/Spectrum unresolved families include
   `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials; VyFinance must not be
   registered from app/API-observed identifiers alone.
+- [x] Current source-authority refresh is archived without closing public coverage:
+  [DEX source-authority recheck - 2026-06-29](../reports/2026-06-29-source-authority-recheck.md)
+  records current Splash/Spectrum source heads, settings/API hashes, VyFinance docs/GitHub/app/API
+  artifacts, and the decision to keep both protocols blocked; local Splash/Spectrum
+  `unresolved-live-families.tsv` stale `stable:v1` and second `weighted:v1` sample refs were refreshed
+  to current locator refs and covered by `SplashSpectrumFixtureSeedTest`.
 - [ ] Do not close the goal or mark the remaining public/operator gates complete from planning alone.
   Completion still requires the unchecked evidence gates in this ledger and the UI polish ledger to be
   checked with archived evidence.

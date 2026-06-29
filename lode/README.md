@@ -188,6 +188,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-sentry-api-220462d-filtered-volume-deploy.md](reports/2026-06-29-sentry-api-220462d-filtered-volume-deploy.md) — Sentry API filtered volume deploy - 2026-06-29
 - [reports/2026-06-29-sentry-api-db6014a-deploy-volume-regression.md](reports/2026-06-29-sentry-api-db6014a-deploy-volume-regression.md) — Sentry API db6014a deploy and filtered volume regression - 2026-06-29
 - [reports/2026-06-29-sentry-api-ui-replay-deploy.md](reports/2026-06-29-sentry-api-ui-replay-deploy.md) — Sentry API pending-order UI replay deploy
+- [reports/2026-06-29-source-authority-recheck.md](reports/2026-06-29-source-authority-recheck.md) — DEX source-authority recheck
 - [reports/2026-06-29-splash-spectrum-authority-recheck.md](reports/2026-06-29-splash-spectrum-authority-recheck.md) — Splash/Spectrum authority recheck
 - [reports/2026-06-29-sundae-official-oracle.md](reports/2026-06-29-sundae-official-oracle.md) — SundaeSwap official oracle comparison
 - [reports/2026-06-29-tech-debt-sweep.md](reports/2026-06-29-tech-debt-sweep.md) — 2026-06-29 Rule 7 tech-debt sweep

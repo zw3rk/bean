@@ -51,6 +51,7 @@ title: "reports/ index"
 - [Sentry API filtered volume deploy - 2026-06-29](2026-06-29-sentry-api-220462d-filtered-volume-deploy.md)
 - [Sentry API db6014a deploy and filtered volume regression - 2026-06-29](2026-06-29-sentry-api-db6014a-deploy-volume-regression.md)
 - [Sentry API pending-order UI replay deploy](2026-06-29-sentry-api-ui-replay-deploy.md)
+- [DEX source-authority recheck](2026-06-29-source-authority-recheck.md)
 - [Splash/Spectrum authority recheck](2026-06-29-splash-spectrum-authority-recheck.md)
 - [SundaeSwap official oracle comparison](2026-06-29-sundae-official-oracle.md)
 - [2026-06-29 Rule 7 tech-debt sweep](2026-06-29-tech-debt-sweep.md)

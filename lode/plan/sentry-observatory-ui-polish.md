@@ -991,6 +991,11 @@ schemas.
   [2026-06-29-vyfinance-official-source-recheck.md](../reports/2026-06-29-vyfinance-official-source-recheck.md),
   and VyFinance remains excluded from public coverage until primary deployed-source/hash authority and
   golden vectors exist.
+- [x] Current source-authority refresh is mirrored in the analytics plan:
+  [DEX source-authority recheck - 2026-06-29](../reports/2026-06-29-source-authority-recheck.md)
+  archives current Splash/Spectrum and VyFinance source snapshots, refreshes stale local
+  Splash/Spectrum locator refs, and keeps the public UI/status gates blocked until real
+  source-authority and production route evidence exist.
 - [x] VyFinance provisional local fixture seed is mirrored in the analytics plan:
   [2026-06-29-vyfinance-provisional-fixture-seed.md](../reports/2026-06-29-vyfinance-provisional-fixture-seed.md)
   records the ADA/VYFI API/Koios evidence and `VyFinanceFixtureSeedTest` coverage; public UI/status

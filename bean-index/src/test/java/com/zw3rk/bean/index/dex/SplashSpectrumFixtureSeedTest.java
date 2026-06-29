@@ -189,7 +189,7 @@ final class SplashSpectrumFixtureSeedTest {
         "stable_v1_pool",
         "5d3df99fcfbbf282bd76a3d76a2e30bdd22e61c56f1462447938933b",
         1,
-        "ad4852648b04b46b9273590d54ea347b84bc5b34446e3ad12160f127822715a5#0",
+        "700a02d18880b5f24d340740c812fa2d99d934f8067d67f33ce1c30732ea9430#0",
         "unresolved_stable_pool_hash_differs");
     assertUnresolvedSeed(
         families,
@@ -205,7 +205,7 @@ final class SplashSpectrumFixtureSeedTest {
         "weighted_v1_pool",
         "f60fd1e70f4b9dfc09cdde8d7f7f1277de2694c82a516d7d3cc9e03e",
         26,
-        "6b6e4197c3dfe2c1f4af318671c2d647d9241ba8e54a5bea3552d395e44f2584#1",
+        "e62694fbb2b80a373caa6f9526b35a115a7cfb3059bec73b9253aa85a8f974da#0",
         "unresolved_parser_spec_fixtures_only");
   }
 

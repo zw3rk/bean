@@ -1,0 +1,10 @@
+https://api.github.com/repos/splashprotocol/splash-core/commits/main
+https://api.github.com/repos/splashprotocol/protocol-sdk/commits/main
+https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/commits/master
+https://spectrum.fi/settings.json
+https://analytics.splash.trade/platform-api/v1/pools/overview?verified=true&duplicated=false
+https://api.github.com/orgs/vyfi/repos?per_page=100
+https://api.github.com/repos/VYFI/cardano-contracts-registry/git/trees/master?recursive=1
+https://app-vyfi-static.s3.amazonaws.com/version.json
+https://api-v3.vyfi.io/lp
+https://docs.vyfi.io/vy-finance-products/dex
