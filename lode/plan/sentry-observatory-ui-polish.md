@@ -173,6 +173,10 @@ schemas.
   [2026-06-29-vyfinance-authority-recheck.md](../reports/2026-06-29-vyfinance-authority-recheck.md)
   records that public docs/GitHub/API/app/audit checks still found no deployable source/hash
   authority, so VyFinance public coverage remains blocked.
+- [x] 2026-06-29 Splash/Spectrum parallel authority recheck is mirrored in the analytics ledger:
+  [2026-06-29-splash-spectrum-authority-recheck.md](../reports/2026-06-29-splash-spectrum-authority-recheck.md)
+  records updated live refs while keeping unresolved source mappings, stable mainnet refs, beacon
+  evidence, and consumed-order vectors blocked.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.

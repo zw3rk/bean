@@ -150,6 +150,12 @@ Spectrum sunset notice facts:
 [`2026-06-28-splash-spectrum-live-family-audit.md`](../../reports/2026-06-28-splash-spectrum-live-family-audit.md)
 records a partial live-family audit. It does not close the research todo yet.
 
+[`2026-06-29-splash-spectrum-authority-recheck.md`](../../reports/2026-06-29-splash-spectrum-authority-recheck.md)
+updates the live-state notes after the parallel authority recheck. It confirms source heads and
+`settings.json` are unchanged, `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials
+remain live but source-artifact unresolved, stable mainnet refs still look like a mainnet/preprod
+settings bug, and beacon plus consumed-order evidence remain open.
+
 Observed 2026-06-28 facts:
 
 - Pinned source refs still match the 2026-06-27 source snapshot:

@@ -1630,7 +1630,8 @@ new external evidence.
   com.zw3rk.bean.index.dex.SplashSpectrumConsumedOrderAuditTest --rerun-tasks`.
 - [ ] External evidence slice: obtain Splash/Spectrum source-to-deployed closure for `cfmm:v2`,
   `cfmm:v4`, `stable:v1`, both `weighted:v1` credentials, and the authoritative instant/order/beacon
-  artifact choice from primary source or a signed operator manifest.
+  artifact choice from primary source or a signed operator manifest. The 2026-06-29 parallel authority
+  recheck updated live refs but found no closing source/deployment evidence.
 - [ ] External evidence slice: obtain one authoritative VyFinance artifact before decoder/registry
   work: public contract source with reproducible deployed hashes, audit appendix/hash list, official
   static deployed-hash list, or signed operator manifest. The 2026-06-29 parallel authority recheck
@@ -1758,11 +1759,13 @@ spawn prompts or operator handoffs; do not collapse blocked evidence gates into 
   capture plus real DEX traffic: own `PendingOrderDetector`, `PendingOrders`,
   `PendingDexOrderPushSink`, Worker pending-order routes, and observatory panel evidence until one
   decoded pending order and one consumed-output filled/reconciled event are public and reconciled.
-- [ ] Splash/Spectrum authority-research worker prompt is ready but blocked on primary source/operator
-  evidence or full-index consumed-order evidence: own `lode/research/dex/splash-spectrum.md`,
-  `SplashSpectrumConsumedOrderAudit{Main}`, Splash/Spectrum decoder families, and fixture resources
-  until unresolved script families, stable refs, live order/beacon hashes, and consumed-order vectors
-  are authoritative.
+- [x] Splash/Spectrum authority-research worker prompt was executed by Bernoulli the 3rd
+  (`019f12bf-9fb7-7732-8c0d-99168d156e3a`) and remains blocked on primary source/operator evidence
+  or full-index consumed-order evidence. The result is recorded in
+  [2026-06-29-splash-spectrum-authority-recheck.md](../reports/2026-06-29-splash-spectrum-authority-recheck.md):
+  source heads and settings are unchanged, unresolved-family credentials are still live, stable refs
+  still look like a mainnet/preprod settings bug, beacon evidence remains inconclusive, and a full
+  mainnet off-heap audit is still required for consumed-order vectors.
 - [x] VyFinance authority-research worker prompt was executed by Anscombe the 3rd
   (`019f12bf-bc2a-7ef0-be81-d9f05d6bdf52`) and remains blocked on primary deployed-contract
   evidence. The result is recorded in
