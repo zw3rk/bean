@@ -370,6 +370,10 @@ schemas.
   rejects decoded `pair_label` values that drift away from decoded `asset_a_label`/`asset_b_label`
   sides. This is a local guard for future protocol loads and does not close the recurring DEX
   label-quality gate above.
+- [x] Current required-DEX volume-label evidence hardening is mirrored in the analytics ledger:
+  `scripts/cip26-public-evidence.sh --require-dex=<DEX>` now audits filtered `/v1/dex/volume`
+  rows when present, rejects wrong-DEX volume rows and raw pair fragments, and keeps future
+  protocol/public-coverage gates open until production evidence exists.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
   `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.

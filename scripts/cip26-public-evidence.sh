@@ -13,7 +13,8 @@ Options:
   --require-mainnet-samples    Require the known mainnet HOSKY and PAW/CHICOIN samples
   --no-mainnet-samples         Do not require the known mainnet samples
   --require-dex=<DEX>          Require public filtered /v1/dex/pools and /v1/dex/pairs evidence
-                               for this DEX; repeatable for protocol-specific deployment proof
+                               for this DEX, and audit filtered /v1/dex/volume rows when present;
+                               repeatable for protocol-specific deployment proof
   --require-orderbook-dex=<DEX>
                                Require public filtered /v1/dex/orderbook/fills evidence for this
                                pure order-book DEX; repeatable for MuesliSwap/GeniusYield-shaped proof
@@ -520,15 +521,25 @@ function filteredDexEvidence(dex) {
     `DEX pairs for ${dex}`,
     `dex-pairs-${dex}`,
   );
+  const volumeRows = fetchRows(
+    routeUrl("/v1/dex/volume", { network, dex, limit: 200 }),
+    `DEX volume for ${dex}`,
+    `dex-volume-${dex}`,
+  );
   if (poolRows.length + pairRows.length === 0) {
     fail(`required DEX ${dex} filtered pools/pairs routes are empty`);
   }
   if (![...poolRows, ...pairRows].some((row) => String(row?.dex ?? "") === dex)) {
     fail(`required DEX ${dex} filtered pools/pairs routes returned no matching dex rows`);
   }
+  const wrongVolumeRows = volumeRows.filter((row) => String(row?.dex ?? "") !== dex);
+  if (wrongVolumeRows.length > 0) {
+    fail(`required DEX ${dex} filtered volume route returned non-matching dex rows: ${JSON.stringify(wrongVolumeRows.slice(0, 3))}`);
+  }
   assertNoLeakedDexLabels(poolRows, `DEX pools for ${dex}`);
   assertNoLeakedDexLabels(pairRows, `DEX pairs for ${dex}`);
-  return { dex, poolRows, pairRows };
+  assertNoLeakedDexLabels(volumeRows, `DEX volume for ${dex}`);
+  return { dex, poolRows, pairRows, volumeRows };
 }
 
 function filteredOrderbookDexEvidence(dex) {
@@ -663,7 +674,7 @@ console.log(
   `✓ public DEX coverage: implemented_dexes=${dexCoverage.implemented_dexes.join(",")} public_row_dexes=${dexCoverage.public_row_dexes.join(",")}`,
 );
 for (const evidence of requiredDexEvidence) {
-  console.log(`✓ public required DEX evidence: dex=${evidence.dex} pools=${evidence.poolRows.length} pairs=${evidence.pairRows.length}`);
+  console.log(`✓ public required DEX evidence: dex=${evidence.dex} pools=${evidence.poolRows.length} pairs=${evidence.pairRows.length} volume=${evidence.volumeRows.length}`);
 }
 for (const evidence of requiredOrderbookDexEvidence) {
   console.log(`✓ public required order-book DEX evidence: dex=${evidence.dex} fills=${evidence.rows.length}`);

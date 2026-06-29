@@ -97,6 +97,10 @@ const volumeRow = {
   trades: 42,
   pair_label: "NIGHT/USDM",
 };
+const sundaeVolume = {
+  ...volumeRow,
+  dex: "SUNDAESWAP_V3",
+};
 const exactSundaeTrade = {
   network: "mainnet",
   dex: "SUNDAESWAP_V3",
@@ -138,6 +142,14 @@ const wingPool = {
   asset_b: "af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
   asset_a_label: "ADA",
   asset_b_label: "WRT",
+  pair_label: "ADA/WRT",
+};
+const wingVolume = {
+  network: "mainnet",
+  dex: "WINGRIDERS_V2",
+  pair: "ada|af2e27f580f7f08e93190a81f72462f153026d06450924726645891b.575254",
+  ada_volume: "123456",
+  trades: 7,
   pair_label: "ADA/WRT",
 };
 const wingShortenedFallback = {
@@ -212,6 +224,9 @@ function responseRows(url) {
       if (mode === "wing") {
         return [wingPool];
       }
+      if (mode.startsWith("wing-")) {
+        return [wingPool];
+      }
     }
     if (mode === "missing-paw-pools") {
       return [];
@@ -244,6 +259,9 @@ function responseRows(url) {
       if (mode === "wing") {
         return [wingPool];
       }
+      if (mode.startsWith("wing-")) {
+        return [wingPool];
+      }
     }
     if (mode === "raw-dex-pairs") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
@@ -257,6 +275,20 @@ function responseRows(url) {
     return [topAggregatePair];
   }
   if (pathname === "/v1/dex/volume") {
+    if (dex === "SUNDAESWAP_V3") {
+      return [sundaeVolume];
+    }
+    if (dex === "WINGRIDERS_V2") {
+      if (mode === "wing-raw-volume-label") {
+        return [{ ...wingVolume, pair_label: "ADA/575254" }];
+      }
+      if (mode === "wing" || mode === "wing-shortened-fallback") {
+        return [wingVolume];
+      }
+      if (mode.startsWith("wing-")) {
+        return [wingVolume];
+      }
+    }
     if (mode === "raw-dex-volume") {
       return [{ ...volumeRow, pair_label: "ADA/50414c4d0a" }];
     }
@@ -379,10 +411,11 @@ grep -F 'public DEX order-detail evidence: rows=1' "$TMP/order-detail.out" >/dev
   --require-dex=SUNDAESWAP_V3 \
   --require-dex-order-detail >"$TMP/sundae-required.out"
 
-grep -F 'public required DEX evidence: dex=SUNDAESWAP_V3 pools=1 pairs=1' "$TMP/sundae-required.out" >/dev/null
+grep -F 'public required DEX evidence: dex=SUNDAESWAP_V3 pools=1 pairs=1 volume=1' "$TMP/sundae-required.out" >/dev/null
 grep -F 'public DEX order-detail evidence: rows=1' "$TMP/sundae-required.out" >/dev/null
 grep -F '/v1/dex/pools?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/pairs?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/volume?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/trades?network=mainnet&pair=aa.4e49474854%7Cbb.5553444d&dex=SUNDAESWAP_V3&limit=100' "$TMP/requests.log" >/dev/null
 
 printf 'wing\n' >"$mode_file"
@@ -392,7 +425,7 @@ printf 'wing\n' >"$mode_file"
   --require-mainnet-samples \
   --require-dex=WINGRIDERS_V2 >"$TMP/wing-required.out"
 
-grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/wing-required.out" >/dev/null
+grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1 volume=1' "$TMP/wing-required.out" >/dev/null
 grep -F 'public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/wing-required.out" >/dev/null
 
 printf 'wing-shortened-fallback\n' >"$mode_file"
@@ -402,9 +435,9 @@ printf 'wing-shortened-fallback\n' >"$mode_file"
   --require-mainnet-samples \
   --require-dex=WINGRIDERS_V2 >"$TMP/wing-shortened-fallback.out"
 
-grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/wing-shortened-fallback.out" >/dev/null
+grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1 volume=1' "$TMP/wing-shortened-fallback.out" >/dev/null
 
-for mode in wing-raw-pair-label wing-raw-side-label; do
+for mode in wing-raw-pair-label wing-raw-side-label wing-raw-volume-label; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/cip26-public-evidence.sh" \
     --network=mainnet \
@@ -417,6 +450,7 @@ for mode in wing-raw-pair-label wing-raw-side-label; do
   case "$mode" in
     wing-raw-pair-label) grep -F 'DEX pools for WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
     wing-raw-side-label) grep -F 'DEX pools for WINGRIDERS_V2 row 0 asset_b_label bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    wing-raw-volume-label) grep -F 'DEX volume for WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
   esac
 done
 

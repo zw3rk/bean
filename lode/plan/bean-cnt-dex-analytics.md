@@ -510,9 +510,14 @@ applicable.
 - [x] Standalone public evidence now supports protocol-specific checks:
   `scripts/cip26-public-evidence.sh --require-dex=<DEX>` fails closed unless the requested DEX is in
   public `/v1/dex/coverage` and has filtered public pools/pairs rows with matching `dex` fields and
-  clean labels. When combined with `--require-dex-order-detail`, the order-detail trade proof is
-  filtered to each requested DEX. This is tooling for future protocol backfills, not new public
-  coverage.
+  clean labels. It now also audits filtered `/v1/dex/volume` rows when present, requiring matching
+  `dex` fields and clean labels. When combined with `--require-dex-order-detail`, the order-detail
+  trade proof is filtered to each requested DEX. This is tooling for future protocol backfills, not
+  new public coverage.
+- [x] Current required-DEX volume-label hardening is tracked in this todo list: the latest local
+  evidence slice prevents future protocol-specific volume rows from passing the standalone
+  `--require-dex` public proof with raw pair fragments or wrong-DEX rows, while all production
+  coverage, CNT/CIP-26, mempool, deploy/status, and linear-history gates below remain unchecked.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
@@ -2938,6 +2943,14 @@ integration gate is actually complete.
   scripts/test/cip26-public-evidence-test.sh scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh scripts/dex-pair-label-audit.sh
   scripts/test/dex-pair-label-audit-test.sh'`.
+- [x] 2026-06-29 filtered required-DEX volume evidence guard:
+  `scripts/cip26-public-evidence.sh --require-dex=<DEX>` now also fetches
+  `/v1/dex/volume?dex=<DEX>`, requires any returned volume rows to carry the requested `dex`, and
+  applies the same raw pair-label leak detector used for pools/pairs. This closes the local evidence
+  gap where low-volume or protocol-specific volume rows could avoid the standalone public
+  `--require-dex` guard, without requiring inactive DEXes to have non-empty volume. Regression
+  coverage adds positive Sundae/WingRiders filtered volume samples and a negative WingRiders filtered
+  volume raw-label leak. Verification: `bash scripts/test/cip26-public-evidence-test.sh`.
 - [x] 2026-06-28 generic CNT label audit:
   `scripts/cnt-label-audit.sh` now gives future CNT reloads a reusable public label-quality gate for
   `/v1/cnt/tokens` and sampled `/v1/cnt/token` detail rows. It accepts registry labels, printable
