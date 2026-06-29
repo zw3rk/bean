@@ -366,12 +366,19 @@ function response(url) {
         const { tx_id: _txId, ...tradeWithoutTxId } = exactSundaeTrade;
         return [tradeWithoutTxId];
       }
+      if (mode === "missing-label-global-trades") {
+        const { asset_out_label: _assetOutLabel, ...tradeWithoutAssetOutLabel } = exactSundaeTrade;
+        return [tradeWithoutAssetOutLabel];
+      }
+      if (mode === "raw-global-trades-label") return [{ ...exactSundaeTrade, asset_in_label: "4e49474854" }];
       return [exactSundaeTrade];
     }
     if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label" || mode === "wing-archive-empty")) return [wingTrade];
     if (mode === "bad-trades-route") return { rows: [exactSundaeTrade] };
     if (mode === "empty-trades") return [];
+    if (mode === "raw-trades-label") return [{ ...exactSundaeTrade, asset_out_label: "5553444d" }];
+    if (mode === "trades-pair-side-mismatch") return [{ ...exactSundaeTrade, pair_label: "NIGHT/MIN" }];
     return [exactSundaeTrade];
   }
   if (pathname === "/v1/dex/orderbook/fills") {
@@ -1041,6 +1048,32 @@ fi
 grep -F 'public /v1/dex/trades global row 0 is missing tx_id' \
   "$TMP/missing-field-global-trades.err" >/dev/null
 
+printf 'missing-label-global-trades\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-label-global-trades" \
+  --run-id=missing_label_global_trades \
+  --worker-version=test-worker-version >"$TMP/missing-label-global-trades.out" 2>"$TMP/missing-label-global-trades.err"; then
+  echo "expected operational evidence to fail when global DEX trades rows are missing decoded labels" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades global row 0 is missing asset_out_label' \
+  "$TMP/missing-label-global-trades.err" >/dev/null
+
+printf 'raw-global-trades-label\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/raw-global-trades-label" \
+  --run-id=raw_global_trades_label \
+  --worker-version=test-worker-version >"$TMP/raw-global-trades-label.out" 2>"$TMP/raw-global-trades-label.err"; then
+  echo "expected operational evidence to fail when global DEX trades rows leak raw labels" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades global row 0 asset_in_label bare raw hex fragment' \
+  "$TMP/raw-global-trades-label.err" >/dev/null
+
 printf 'bad-trades-route\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
@@ -1066,6 +1099,32 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
 fi
 grep -F 'public /v1/dex/trades sample for pair aa.4e49474854|bb.5553444d sample is empty' \
   "$TMP/empty-trades.err" >/dev/null
+
+printf 'raw-trades-label\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/raw-trades-label" \
+  --run-id=raw_trades_label \
+  --worker-version=test-worker-version >"$TMP/raw-trades-label.out" 2>"$TMP/raw-trades-label.err"; then
+  echo "expected operational evidence to fail when pair-scoped DEX trades rows leak raw labels" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades sample for pair aa.4e49474854|bb.5553444d row 0 asset_out_label bare raw hex fragment' \
+  "$TMP/raw-trades-label.err" >/dev/null
+
+printf 'trades-pair-side-mismatch\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/trades-pair-side-mismatch" \
+  --run-id=trades_pair_side_mismatch \
+  --worker-version=test-worker-version >"$TMP/trades-pair-side-mismatch.out" 2>"$TMP/trades-pair-side-mismatch.err"; then
+  echo "expected operational evidence to fail when pair-scoped DEX trades labels mismatch" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades sample for pair aa.4e49474854|bb.5553444d row 0 pair_label sides differ from decoded side labels' \
+  "$TMP/trades-pair-side-mismatch.err" >/dev/null
 
 printf 'bad-observatory-html\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \

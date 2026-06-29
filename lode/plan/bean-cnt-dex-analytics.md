@@ -3598,6 +3598,13 @@ available.
   `bash scripts/test/dex-cnt-operational-evidence-test.sh` and
   `nix develop --accept-flake-config -c shellcheck scripts/dex-cnt-operational-evidence.sh
   scripts/test/dex-cnt-operational-evidence-test.sh`.
+- [x] 2026-06-29 operational DEX trade label guard:
+  `scripts/dex-cnt-operational-evidence.sh` now requires decoded `asset_in_label` and
+  `asset_out_label` on both the global `/v1/dex/trades` archive sample and the pair-scoped trade
+  sample, rejects raw side labels and malformed raw fallbacks, and fails when `pair_label` no longer
+  matches the decoded trade sides. Regression coverage adds missing-label, raw-label, and
+  pair/side-mismatch fake public responses. This is a local recurring-evidence guard and does not
+  close any public deploy or future protocol-coverage gate.
 - [x] 2026-06-28 protocol-specific DEX evidence guard:
   `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>` now writes `required_dexes` into the
   evidence bundle and fails closed unless every required DEX appears in the ClickHouse protocol set,

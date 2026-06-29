@@ -479,6 +479,11 @@ schemas.
 - [x] Current operational archive-evidence hardening is mirrored in the analytics ledger:
   `scripts/dex-cnt-operational-evidence.sh` now validates the exact archived required-DEX pools,
   pairs, volume, and order-book fill JSON files before accepting future deploy/backfill evidence.
+- [x] Current operational DEX trade-label hardening is mirrored in the analytics ledger:
+  recurring DEX/CNT evidence now requires decoded `asset_in_label` and `asset_out_label` on both
+  global and pair-scoped `/v1/dex/trades` samples, rejects raw side-label leaks, and fails if
+  `pair_label` drifts away from the decoded trade sides. Future public deploy/coverage gates remain
+  open until live evidence is archived.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
   `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.
