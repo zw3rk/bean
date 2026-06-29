@@ -43,6 +43,39 @@ application {
     applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
 }
 
+// #61: embed the build's git short hash (the same identity the deploy bundle carries,
+// cardano-bean-<git-short-hash>) as a classpath resource so the running producer can stamp its
+// version into forge-restarts-<net>.csv for the forge PDF — replacing the manual append in the
+// deploy swap script. Reproducible: `git rev-parse --short HEAD`, degrading to "unknown" when git or
+// a .git dir is unavailable at build time (e.g. a source tarball), so the build never breaks.
+// BuildVersion reads it from /build-info.properties at runtime.
+val buildInfoDir = layout.buildDirectory.dir("generated/build-info")
+val generateBuildInfo by tasks.registering {
+    val outFile = buildInfoDir.map { it.file("build-info.properties") }
+    val repoDir = projectDir // captured for the configuration cache (no Project access at exec time)
+    outputs.file(outFile)
+    outputs.upToDateWhen { false } // cheap; a new commit changes the hash without changing inputs
+    doLast {
+        val gitShort =
+            runCatching {
+                val proc =
+                    ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+                        .directory(repoDir)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
+                val out = proc.inputStream.bufferedReader().readText().trim()
+                if (proc.waitFor() == 0 && out.isNotEmpty()) out else null
+            }.getOrNull() ?: "unknown"
+        val f = outFile.get().asFile
+        f.parentFile.mkdirs()
+        f.writeText("git.short=$gitShort\n")
+    }
+}
+
+// Wire the generated resource onto the main classpath (lands at /build-info.properties).
+sourceSets["main"].resources.srcDir(buildInfoDir)
+tasks.named("processResources") { dependsOn(generateBuildInfo) }
+
 tasks.test {
     // node-app unit tests that exercise FFM (e.g. DalekBatchVerifierTest) need native access and the
     // in-repo ed25519-dalek cdylib path; the affected test self-skips when the lib is absent, so the
