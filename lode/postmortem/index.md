@@ -9,3 +9,4 @@ title: "postmortem/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`](2026-06-12-node-restart-overlay-gap.md)
+- [Postmortem: a Preview producer followed the Preprod chain on catch-up (incident #52)](2026-06-29-preview-follows-cross-network-chain.md)
