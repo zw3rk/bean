@@ -85,4 +85,33 @@ final class MetricsCsvPathTest {
         Path.of("forge-metrics.csv"),
         MetricsCsvPath.resolve(Optional.empty(), null, "forge-metrics.csv"));
   }
+
+  @Test
+  void siblingSharesTheMetricsDirAndNetworkSuffix() {
+    // forge-restarts-<net>.csv lives beside forge-metrics-<net>.csv (same dir, same -<net> suffix)
+    // —
+    // exactly how forge-metrics.R derives the diffusion/outcomes/restarts siblings.
+    assertEquals(
+        Path.of("forge-restarts-preview.csv"),
+        MetricsCsvPath.sibling(
+            Path.of("forge-metrics-preview.csv"), "preview", "forge-restarts.csv"));
+  }
+
+  @Test
+  void siblingPreservesAnAbsoluteParentDirectory() {
+    // An explicit -D override puts the metrics file in some dir; the sibling stays in that same
+    // dir.
+    assertEquals(
+        Path.of("/data/run/forge-restarts-preprod.csv"),
+        MetricsCsvPath.sibling(
+            Path.of("/data/run/forge-metrics-preprod.csv"), "preprod", "forge-restarts.csv"));
+  }
+
+  @Test
+  void siblingWithBlankNetworkIsTheBareSibling() {
+    // Defensive: a blank network must not yield "forge-restarts-.csv".
+    assertEquals(
+        Path.of("forge-restarts.csv"),
+        MetricsCsvPath.sibling(Path.of("forge-metrics.csv"), "", "forge-restarts.csv"));
+  }
 }

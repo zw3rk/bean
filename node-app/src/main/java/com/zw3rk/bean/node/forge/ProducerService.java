@@ -33,6 +33,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -144,6 +145,86 @@ public final class ProducerService {
         System.err.println("forge-metrics csv: append failed: " + e);
       }
     }
+  }
+
+  // --- forge-restarts CSV (#61; R-loadable, one row per producer (re)start) ---
+  // The sibling of forge-metrics-<network>.csv in the SAME dir (forge-metrics.R derives it the same
+  // way), so a running producer self-annotates its build version + restart time into the file the R
+  // report reads — replacing the manual append the deploy swap script used to do. Header is exactly
+  // "ts_iso,network,version" (the format the R restart-marker code parses).
+  static final String FORGE_RESTARTS_BASE = "forge-restarts.csv";
+  private static final String FORGE_RESTARTS_HEADER = "ts_iso,network,version\n";
+  // Restarts are written once per startup, to a DIFFERENT file from the per-forge metrics; an
+  // independent lock keeps the header-then-row write atomic without coupling to the forge path.
+  private static final Object FORGE_RESTARTS_LOCK = new Object();
+
+  /** The forge-restarts CSV path: the network-scoped sibling of the forge-metrics path. */
+  static Path forgeRestartsPath(String network) {
+    // Fully qualified to match start()'s usage — MetricsCsvPath lives in the parent `node` package.
+    Path metrics =
+        com.zw3rk.bean.node.MetricsCsvPath.fromProperty(
+            FORGE_CSV_PROPERTY, network, FORGE_CSV_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(metrics, network, FORGE_RESTARTS_BASE);
+  }
+
+  /**
+   * Build one restart row: {@code ts_iso,network,version} (newline-terminated for append). Pure +
+   * package-private so the exact R-loadable format is unit-testable; {@code tsIso} is injected.
+   */
+  static String forgeRestartsRow(String tsIso, String network, String version) {
+    return tsIso + "," + network + "," + version + "\n";
+  }
+
+  /**
+   * Append one restart row to {@code restartsCsv}: write the header to a fresh/empty file,
+   * otherwise APPEND so the restart history accumulates across deploys (never truncate). Best
+   * effort — a CSV failure logs and is swallowed so telemetry never breaks startup.
+   */
+  static void appendForgeRestart(Path restartsCsv, String tsIso, String network, String version) {
+    String row = forgeRestartsRow(tsIso, network, version);
+    synchronized (FORGE_RESTARTS_LOCK) {
+      try {
+        if (!Files.exists(restartsCsv) || Files.size(restartsCsv) == 0) {
+          Files.writeString(
+              restartsCsv,
+              FORGE_RESTARTS_HEADER,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.APPEND);
+        }
+        Files.writeString(restartsCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      } catch (IOException e) {
+        System.err.println("forge-restarts csv: append failed: " + e);
+      }
+    }
+  }
+
+  /**
+   * Record this node's (re)start + build version to {@code forge-restarts-<network>.csv} — the
+   * source for the forge PDF's restart/version markers (#61). Gated on {@code producerMode}: a pure
+   * relay/follower forges nothing, so it has no forge-restarts timeline and writes nothing. The
+   * timestamp is the current UTC instant truncated to whole seconds (ISO-8601, e.g. {@code
+   * 2026-06-29T12:07:05Z}). Returns whether a row was written.
+   */
+  public static boolean recordRestart(boolean producerMode, String network, String version) {
+    return recordRestart(
+        producerMode,
+        forgeRestartsPath(network),
+        Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(),
+        network,
+        version);
+  }
+
+  /**
+   * Testable core of {@link #recordRestart(boolean, String, String)} with the path + timestamp
+   * injected, so the gate and the on-disk format are unit-testable without a real clock or cwd.
+   */
+  static boolean recordRestart(
+      boolean producerMode, Path restartsCsv, String tsIso, String network, String version) {
+    if (!producerMode) {
+      return false;
+    }
+    appendForgeRestart(restartsCsv, tsIso, network, version);
+    return true;
   }
 
   /**

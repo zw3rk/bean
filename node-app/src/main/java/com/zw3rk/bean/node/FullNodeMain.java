@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
+import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -1184,6 +1185,11 @@ public final class FullNodeMain {
       TipEvents tipEvents = new TipEvents();
       LatencyStats latency =
           new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
+      // #61: self-annotate this (re)start + build version into forge-restarts-<network>.csv (the
+      // sibling of forge-metrics-<network>.csv) so the forge PDF marks restart/version events
+      // automatically — previously appended by hand in the deploy swap script. Gated on producer
+      // mode: a pure relay/follower forges nothing, so it writes no restart row. Best effort.
+      ProducerService.recordRestart(producerMode, network, BuildVersion.gitShort());
       if (producerMode) {
         ProducerWiring.startBlockProducer(
             poolKeysDirs,

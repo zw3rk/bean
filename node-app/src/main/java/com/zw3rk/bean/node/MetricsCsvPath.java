@@ -67,6 +67,23 @@ public final class MetricsCsvPath {
     return resolve(Optional.ofNullable(System.getProperty(propertyKey)), network, baseFilename);
   }
 
+  /**
+   * The sibling telemetry CSV in the <b>same directory</b> as an already-resolved metrics path,
+   * network-scoped from {@code siblingBaseFilename}: e.g. {@code forge-metrics-preview.csv} →
+   * {@code forge-restarts-preview.csv}. Mirrors how {@code forge-metrics.R} derives the diffusion/
+   * outcomes/restarts siblings from the metrics path, so the file bean writes is the one R reads.
+   *
+   * <p>Pure (no I/O). {@code resolved} is the output of {@link #resolve}/{@link #fromProperty}; its
+   * parent directory (which an explicit {@code -D} override may set) is preserved.
+   */
+  public static Path sibling(Path resolved, String network, String siblingBaseFilename) {
+    // The bare, network-scoped sibling filename (relative); reuse resolve's scoping/blank-network
+    // rules so we never emit "forge-restarts-.csv".
+    Path scoped = resolve(Optional.empty(), network, siblingBaseFilename);
+    Path parent = resolved.getParent();
+    return parent == null ? scoped : parent.resolve(scoped);
+  }
+
   /** Splice {@code -<network>} before the final extension ({@code a.csv} → {@code a-net.csv}). */
   private static String scopedFilename(String baseFilename, String network) {
     int dot = baseFilename.lastIndexOf('.');
