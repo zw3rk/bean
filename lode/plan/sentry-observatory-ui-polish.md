@@ -479,6 +479,8 @@ schemas.
 - [x] Current operational archive-evidence hardening is mirrored in the analytics ledger:
   `scripts/dex-cnt-operational-evidence.sh` now validates the exact archived required-DEX pools,
   pairs, volume, and order-book fill JSON files before accepting future deploy/backfill evidence.
+  Those archived artifacts now also reject raw `pair_label`/side-label leaks and pair/side label
+  drift before helper scripts can re-fetch cleaner rows.
 - [x] Current operational DEX trade-label hardening is mirrored in the analytics ledger:
   recurring DEX/CNT evidence now requires decoded `asset_in_label` and `asset_out_label` on both
   global and pair-scoped `/v1/dex/trades` samples, rejects raw side-label leaks, and fails if

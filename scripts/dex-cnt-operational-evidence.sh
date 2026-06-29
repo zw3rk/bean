@@ -603,6 +603,81 @@ if (volume.length === 0) {
   fail("public /v1/dex/volume sample is empty");
 }
 
+const splitPair = (pairLabel) =>
+  String(pairLabel ?? "")
+    .trim()
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+const isShortenedRawFallback = (rawLabel) => {
+  const value = String(rawLabel ?? "").trim().toLowerCase();
+  return (
+    /^[0-9a-f]{6,12}\.\.\.[0-9a-f]{6,12}$/.test(value) ||
+    /^[0-9a-f]{6,12}…[0-9a-f]{6,12}$/.test(value) ||
+    /^asset1[0-9a-z]{4,}\.\.\.[0-9a-z]{4,}$/.test(value) ||
+    /^asset1[0-9a-z]{4,}…[0-9a-z]{4,}$/.test(value)
+  );
+};
+const rawLabelReason = (rawLabel) => {
+  const value = String(rawLabel ?? "").trim().toLowerCase();
+  if (!value || isShortenedRawFallback(value)) return "";
+  if (
+    (value.includes("...") || value.includes("…")) &&
+    (/^[0-9a-f]*((\.\.\.)|…)[0-9a-f]*$/.test(value) ||
+      /^asset1[0-9a-z]*((\.\.\.)|…)[0-9a-z]*$/.test(value))
+  ) {
+    return "malformed shortened raw fallback";
+  }
+  if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
+  if (/^[0-9a-f]{40,}\.[0-9a-f]*$/.test(value)) return "full raw asset id";
+  if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
+  if (/^[0-9a-f]{6,31}$/.test(value)) return "bare raw hex fragment";
+  return "";
+};
+
+function validatePairLabelRows(rows, label, sideFields = []) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      fail(`${label} row ${i} is not an object`);
+    }
+    const pairParts = splitPair(row.pair_label);
+    if (pairParts.length !== 2) {
+      fail(`${label} row ${i} has malformed pair_label: ${JSON.stringify(row)}`);
+    }
+    for (const [partIndex, part] of pairParts.entries()) {
+      const reason = rawLabelReason(part);
+      if (reason) {
+        fail(`${label} row ${i} pair_label[${partIndex}] ${reason}: ${JSON.stringify(row)}`);
+      }
+    }
+    const sideLabels = [];
+    for (const field of sideFields) {
+      if (!(field in row)) continue;
+      const sideLabel = String(row[field] ?? "").trim();
+      const reason = rawLabelReason(sideLabel);
+      if (reason) {
+        fail(`${label} row ${i} ${field} ${reason}: ${JSON.stringify(row)}`);
+      }
+      if (sideLabel) sideLabels.push(sideLabel);
+    }
+    if (sideLabels.length === 2) {
+      const pairSides = pairParts.map((part) => part.toLowerCase()).sort();
+      const decodedSides = sideLabels.map((part) => part.toLowerCase()).sort();
+      if (pairSides[0] !== decodedSides[0] || pairSides[1] !== decodedSides[1]) {
+        fail(
+          `${label} row ${i} pair_label sides differ from decoded side labels: `
+            + JSON.stringify({ pair_label: row.pair_label, side_labels: sideLabels, row }),
+        );
+      }
+    }
+  }
+}
+
+validatePairLabelRows(pools, "public /v1/dex/pools archive", ["asset_a_label", "asset_b_label"]);
+validatePairLabelRows(pairs, "public /v1/dex/pairs archive", ["asset_a_label", "asset_b_label"]);
+validatePairLabelRows(volume, "public /v1/dex/volume archive");
+
 function validateTradeRows(rows, label) {
   if (!Array.isArray(rows)) {
     fail(`${label} evidence returned ${Array.isArray(rows) ? "array" : typeof rows}, expected array`);
@@ -623,37 +698,6 @@ function validateTradeRows(rows, label) {
     "amount_out",
     "tx_id",
   ];
-  const splitPair = (pairLabel) =>
-    String(pairLabel ?? "")
-      .trim()
-      .split("/")
-      .map((part) => part.trim())
-      .filter(Boolean);
-  const isShortenedRawFallback = (rawLabel) => {
-    const value = String(rawLabel ?? "").trim().toLowerCase();
-    return (
-      /^[0-9a-f]{6,12}\.\.\.[0-9a-f]{6,12}$/.test(value) ||
-      /^[0-9a-f]{6,12}…[0-9a-f]{6,12}$/.test(value) ||
-      /^asset1[0-9a-z]{4,}\.\.\.[0-9a-z]{4,}$/.test(value) ||
-      /^asset1[0-9a-z]{4,}…[0-9a-z]{4,}$/.test(value)
-    );
-  };
-  const rawLabelReason = (rawLabel) => {
-    const value = String(rawLabel ?? "").trim().toLowerCase();
-    if (!value || isShortenedRawFallback(value)) return "";
-    if (
-      (value.includes("...") || value.includes("…")) &&
-      (/^[0-9a-f]*((\.\.\.)|…)[0-9a-f]*$/.test(value) ||
-        /^asset1[0-9a-z]*((\.\.\.)|…)[0-9a-z]*$/.test(value))
-    ) {
-      return "malformed shortened raw fallback";
-    }
-    if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
-    if (/^[0-9a-f]{40,}\.[0-9a-f]*$/.test(value)) return "full raw asset id";
-    if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
-    if (/^[0-9a-f]{6,31}$/.test(value)) return "bare raw hex fragment";
-    return "";
-  };
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
     if (typeof row !== "object" || row === null || Array.isArray(row)) {
@@ -717,6 +761,7 @@ const orderbookFills = readJson(orderbookFillsPath, "DEX orderbook fills");
 if (!Array.isArray(orderbookFills)) {
   fail(`DEX orderbook fills evidence returned ${Array.isArray(orderbookFills) ? "array" : typeof orderbookFills}, expected array`);
 }
+validatePairLabelRows(orderbookFills, "public /v1/dex/orderbook/fills archive", ["asset_in_label", "asset_out_label"]);
 
 const cnt = readJson(cntPath, "CNT tokens");
 if (!Array.isArray(cnt)) {
@@ -960,6 +1005,80 @@ function readRows(file, label) {
   return parsed;
 }
 
+function splitPair(pairLabel) {
+  return String(pairLabel ?? "")
+    .trim()
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function isShortenedRawFallback(rawLabel) {
+  const value = String(rawLabel ?? "").trim().toLowerCase();
+  return (
+    /^[0-9a-f]{6,12}\.\.\.[0-9a-f]{6,12}$/.test(value) ||
+    /^[0-9a-f]{6,12}…[0-9a-f]{6,12}$/.test(value) ||
+    /^asset1[0-9a-z]{4,}\.\.\.[0-9a-z]{4,}$/.test(value) ||
+    /^asset1[0-9a-z]{4,}…[0-9a-z]{4,}$/.test(value)
+  );
+}
+
+function rawLabelReason(rawLabel) {
+  const value = String(rawLabel ?? "").trim().toLowerCase();
+  if (!value || isShortenedRawFallback(value)) return "";
+  if (
+    (value.includes("...") || value.includes("…")) &&
+    (/^[0-9a-f]*((\.\.\.)|…)[0-9a-f]*$/.test(value) ||
+      /^asset1[0-9a-z]*((\.\.\.)|…)[0-9a-z]*$/.test(value))
+  ) {
+    return "malformed shortened raw fallback";
+  }
+  if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
+  if (/^[0-9a-f]{40,}\.[0-9a-f]*$/.test(value)) return "full raw asset id";
+  if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
+  if (/^[0-9a-f]{6,31}$/.test(value)) return "bare raw hex fragment";
+  return "";
+}
+
+function validateArchivedPairLabels(rows, label, sideFields = []) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      fail(`${label} row ${i} is not an object`);
+    }
+    const pairParts = splitPair(row.pair_label);
+    if (pairParts.length !== 2) {
+      fail(`${label} row ${i} has malformed pair_label: ${JSON.stringify(row)}`);
+    }
+    for (const [partIndex, part] of pairParts.entries()) {
+      const reason = rawLabelReason(part);
+      if (reason) {
+        fail(`${label} row ${i} pair_label[${partIndex}] ${reason}: ${JSON.stringify(row)}`);
+      }
+    }
+    const sideLabels = [];
+    for (const field of sideFields) {
+      if (!(field in row)) continue;
+      const sideLabel = String(row[field] ?? "").trim();
+      const reason = rawLabelReason(sideLabel);
+      if (reason) {
+        fail(`${label} row ${i} ${field} ${reason}: ${JSON.stringify(row)}`);
+      }
+      if (sideLabel) sideLabels.push(sideLabel);
+    }
+    if (sideLabels.length === 2) {
+      const pairSides = pairParts.map((part) => part.toLowerCase()).sort();
+      const decodedSides = sideLabels.map((part) => part.toLowerCase()).sort();
+      if (pairSides[0] !== decodedSides[0] || pairSides[1] !== decodedSides[1]) {
+        fail(
+          `${label} row ${i} pair_label sides differ from decoded side labels: `
+            + JSON.stringify({ pair_label: row.pair_label, side_labels: sideLabels, row }),
+        );
+      }
+    }
+  }
+}
+
 for (const dex of requiredDexes) {
   const artifactDex = artifactDexName(dex);
   const poolRows = readRows(path.join(outDir, `public-dex-pools-${artifactDex}.json`), `archived required DEX ${dex} pools`);
@@ -975,6 +1094,9 @@ for (const dex of requiredDexes) {
   if (wrongVolumeRows.length > 0) {
     fail(`archived required DEX ${dex} volume artifact returned non-matching dex rows: ${JSON.stringify(wrongVolumeRows.slice(0, 3))}`);
   }
+  validateArchivedPairLabels(poolRows, `archived required DEX ${dex} pools`, ["asset_a_label", "asset_b_label"]);
+  validateArchivedPairLabels(pairRows, `archived required DEX ${dex} pairs`, ["asset_a_label", "asset_b_label"]);
+  validateArchivedPairLabels(volumeRows, `archived required DEX ${dex} volume`);
 }
 
 for (const dex of requiredOrderbookDexes) {
@@ -989,6 +1111,7 @@ for (const dex of requiredOrderbookDexes) {
   if (!rows.some((row) => String(row?.dex ?? "") === dex)) {
     fail(`archived required order-book DEX ${dex} fills artifact returned no matching dex rows`);
   }
+  validateArchivedPairLabels(rows, `archived required order-book DEX ${dex} fills`, ["asset_in_label", "asset_out_label"]);
 }
 NODE
 

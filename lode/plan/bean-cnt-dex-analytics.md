@@ -549,9 +549,10 @@ applicable.
   `public-dex-pools-<DEX>.json`, `public-dex-pairs-<DEX>.json`, and
   `public-dex-volume-<DEX>.json` artifacts after ClickHouse/coverage membership checks and before
   helper-script re-fetches. `--require-orderbook-dex=<DEX>` likewise validates the archived
-  `public-dex-orderbook-fills-<DEX>.json` artifact. This keeps future protocol evidence bundles from
-  preserving empty or wrong-DEX archived files while still leaving production coverage and deploy
-  gates below open.
+  `public-dex-orderbook-fills-<DEX>.json` artifact. The same archived artifacts now reject raw
+  `pair_label`/side-label leaks and pair/side label drift before helper scripts can re-fetch cleaner
+  rows. This keeps future protocol evidence bundles from preserving empty, wrong-DEX, or label-drifted
+  archived files while still leaving production coverage and deploy gates below open.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
@@ -3690,8 +3691,10 @@ available.
   `scripts/dex-cnt-operational-evidence.sh` now validates the archived required-protocol JSON files
   themselves, not only the helper-script re-fetches: required AMM DEX pools/pairs artifacts must be
   arrays with at least one matching `dex` row, required volume rows must carry the requested `dex`,
-  and required order-book fill artifacts must be non-empty arrays with matching `dex` rows. The fake
-  public API regression adds archived-only first-response failures for WingRiders and GeniusYield,
+  and required order-book fill artifacts must be non-empty arrays with matching `dex` rows. Archived
+  pools, pairs, volume, and order-book fills now also reject raw `pair_label`/side-label leaks and
+  pair/side label mismatches before any helper-script re-fetch can hide archived response drift. The
+  fake public API regression adds archived-only first-response failures for WingRiders and GeniusYield,
   plus the existing no-sample cases now fail on the saved evidence files. Verification:
   `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
 - [x] 2026-06-28 generic CNT label audit:

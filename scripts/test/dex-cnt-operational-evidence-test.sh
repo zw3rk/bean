@@ -325,22 +325,23 @@ function response(url) {
   if (pathname === "/v1/dex/pools") {
     if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && mode === "wing-archive-empty" && requestCount === 1) return [];
-    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingPool];
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label" || mode === "wing-archive-raw-volume-label")) return [wingPool];
     if (dex === "WINGRIDERS_V2" && mode === "wing-archive-empty") return [wingPool];
     return mode === "empty-pools" ? [] : [pawChicoin];
   }
   if (pathname === "/v1/dex/pairs") {
     if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && mode === "wing-archive-empty" && requestCount === 1) return [];
-    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label")) return [wingPool];
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label" || mode === "wing-archive-raw-volume-label")) return [wingPool];
     if (dex === "WINGRIDERS_V2" && mode === "wing-archive-empty") return [wingPool];
     return [aggregatePair];
   }
   if (pathname === "/v1/dex/volume") {
     if (dex === "GENIUSYIELD") return [];
     if (dex === "MINSWAP_V1") return [{ ...volumeRow, dex: "MINSWAP_V1" }];
+    if (dex === "WINGRIDERS_V2" && mode === "wing-archive-raw-volume-label" && requestCount === 1) return [{ ...wingVolume, pair_label: "ADA/575254" }];
     if (dex === "WINGRIDERS_V2" && mode === "wing-raw-volume-label") return [{ ...wingVolume, pair_label: "ADA/575254" }];
-    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-archive-empty")) return [wingVolume];
+    if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-archive-empty" || mode === "wing-archive-raw-volume-label")) return [wingVolume];
     if (mode === "bad-volume-route") return { rows: [volumeRow] };
     if (mode === "empty-volume") return [];
     return [volumeRow];
@@ -352,7 +353,7 @@ function response(url) {
     if (mode === "wing-no-coverage") {
       return coverage;
     }
-    if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label" || mode === "wing-archive-empty") return coverageWithWing;
+    if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label" || mode === "wing-archive-empty" || mode === "wing-archive-raw-volume-label") return coverageWithWing;
     if (mode === "coverage-orderbook" || mode === "orderbook" || mode === "orderbook-raw-label" || mode === "orderbook-archive-empty") return coverageWithOrderBook;
     return coverage;
   }
@@ -394,7 +395,7 @@ function response(url) {
     if (mode === "coverage-orderbook" || mode === "orderbook" || mode === "orderbook-raw-label" || mode === "orderbook-archive-empty") {
       return statusWithOrderBook;
     }
-    if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label" || mode === "wing-archive-empty") {
+    if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label" || mode === "wing-archive-empty" || mode === "wing-archive-raw-volume-label") {
       return statusWithWing;
     }
     if (mode === "wing-no-coverage") {
@@ -669,6 +670,20 @@ fi
 grep -F 'archived required DEX WINGRIDERS_V2 pools/pairs artifacts are empty' \
   "$TMP/required-dex-wing-archive-empty.err" >/dev/null
 
+printf 'wing-archive-raw-volume-label\n' >"$mode_file"
+if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/required-dex-wing-archive-raw-volume-label" \
+  --run-id=required_dex_wing_archive_raw_volume_label \
+  --worker-version=test-worker-version \
+  --require-dex=WINGRIDERS_V2 >"$TMP/required-dex-wing-archive-raw-volume-label.out" 2>"$TMP/required-dex-wing-archive-raw-volume-label.err"; then
+  echo "expected operational evidence to fail when archived required DEX artifacts leak raw labels" >&2
+  exit 1
+fi
+grep -F 'archived required DEX WINGRIDERS_V2 volume row 0 pair_label[1] bare raw hex fragment' \
+  "$TMP/required-dex-wing-archive-raw-volume-label.err" >/dev/null
+
 printf 'wing\n' >"$mode_file"
 if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
@@ -781,7 +796,7 @@ if FAKE_CH_MODE=with_orderbook CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/d
   echo "expected operational evidence to fail when required order-book DEX has a raw fill label" >&2
   exit 1
 fi
-grep -F 'DEX orderbook fills for GENIUSYIELD row 0 asset_in_label bare raw hex fragment' \
+grep -F 'archived required order-book DEX GENIUSYIELD fills row 0 asset_in_label bare raw hex fragment' \
   "$TMP/required-orderbook-raw-label.err" >/dev/null
 
 printf 'good\n' >"$mode_file"
