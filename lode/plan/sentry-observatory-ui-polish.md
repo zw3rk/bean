@@ -166,6 +166,9 @@ schemas.
   records the active Minswap ingest-cache worker and the ready-but-blocked WingRiders, CNT/CIP-26,
   Worker/static deploy, deterministic mempool, live pending/filled, Splash/Spectrum, VyFinance, and
   Muesli/GeniusYield worker prompts.
+- [x] 2026-06-29 Minswap V2 ingest-cache local slice is mirrored in the analytics ledger:
+  `CachedMinswapV2PoolPairResolver` and `PendingDexOrderPushSink` cache wiring are checked as local
+  work, while production configuration and live pending/filled evidence remain unchecked.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.

@@ -1687,10 +1687,9 @@ new external evidence.
   com.zw3rk.bean.index.dex.MinswapV2PendingOrderContextTest --tests
   com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
   com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
-- [ ] Minswap V2 runtime cache/deploy wiring remains open: add an ingest-side cached HTTP resolver
-  that never calls HTTP on the mempool hot path, fail closed on stale/malformed/duplicate/missing
-  resolver data, configure it only for mainnet, and archive live pending plus filled/reconciled
-  evidence before closing production decoding.
+- [ ] Minswap V2 runtime deploy/evidence remains open: configure the bean-index pool-pair snapshot
+  endpoint in production sentry-ingest, verify the cache is fresh on mainnet, and archive live pending
+  plus filled/reconciled evidence before closing production decoding.
 - [x] Bean-index Minswap V2 resolver snapshot/lookup endpoints are implemented without closing
   ingest/deploy proof: `GET /dex/minswap-v2/pool-pairs` returns a tip-tagged snapshot with
   `pair_count` and current unambiguous pool-pair rows, while
@@ -1701,10 +1700,15 @@ new external evidence.
   --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
   com.zw3rk.bean.index.http.RichHttpServerTest --tests
   com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolverTest --rerun-tasks`.
-- [ ] Minswap V2 ingest-side cached HTTP resolver remains open: sentry-ingest must refresh the
-  bean-index resolver endpoint into an atomic in-memory cache, reject stale/malformed/duplicate/missing
-  data, avoid HTTP calls on the mempool hot path, wire it only for mainnet, and prove decoded pending
-  plus filled/reconciled V2 events with live evidence.
+- [x] Minswap V2 ingest-side cached HTTP resolver is implemented without closing deploy/live proof:
+  `CachedMinswapV2PoolPairResolver` refreshes `GET /dex/minswap-v2/pool-pairs` out of band into an
+  atomic in-memory cache, `PendingDexOrderPushSink` injects it through the network-aware registry, and
+  unset config preserves visible V2 pending orders without decoded intent. It fails closed for down,
+  malformed, stale, missing, and duplicate LP-asset data, and resolver hot-path lookups do not perform
+  HTTP. Completed by `0ac3f5ced Add cached Minswap V2 pool-pair resolver`; focused verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.CachedMinswapV2PoolPairResolverTest --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest --rerun-tasks`.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.
@@ -1725,14 +1729,13 @@ spawn prompts or operator handoffs; do not collapse blocked evidence gates into 
   com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolverTest --tests
   com.zw3rk.bean.index.http.RichHttpServerTest --rerun-tasks` and `nix develop
   --accept-flake-config -c make docs-check`.
-- [ ] Active worker slice `Laplace the 3rd` (`019f12b7-4284-7872-88b6-c24c779071eb`): implement the
+- [x] Active worker slice `Laplace the 3rd` (`019f12b7-4284-7872-88b6-c24c779071eb`): implement the
   sentry-ingest cached Minswap V2 HTTP resolver/config wiring against the bean-index snapshot/lookup
-  surface. Acceptance: refresh happens out of band, pending-order hot path never performs HTTP,
-  malformed/down/stale/missing/duplicate data resolves fail-closed without ingestion failure, focused
-  sentry-ingest tests pass, and the production/live-evidence gate remains unchecked.
-- [ ] Next unblocked code-review/integration task: when Laplace reports, review only its
-  `sentry-ingest`/config/nix diff, run the focused tests it reports plus any affected
-  `PendingDexOrderPushSink` tests, update this ledger, and commit it as a separate meaningful commit.
+  surface. Completed by `0ac3f5ced Add cached Minswap V2 pool-pair resolver`; reviewed locally, with
+  focused verification rerun by the main agent. The production/live-evidence gate remains unchecked.
+- [x] Next unblocked code-review/integration task: Laplace's `sentry-ingest`/config/nix diff was
+  reviewed, focused resolver and pending sink tests were rerun, and the cache slice is represented as
+  a separate meaningful commit.
 - [ ] WingRiders production coverage worker prompt is ready but blocked on Box B/Box A/Cloudflare
   access: own `scripts/wingriders-v2-backfill-load.sh`, `CntDexExportMain`, `WingRidersV2`,
   ClickHouse promotion, Worker/static coverage copy, and evidence archive until
