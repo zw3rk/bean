@@ -86,7 +86,8 @@ schemas.
   checks and update this plan's verification log with route counts, representative decoded labels,
   top-CNT registry metadata, and the `/v1/dex/coverage` protocol set.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
-  `master` with no merge commits; after the rebase `master...HEAD` is `0 behind / 27 ahead`.
+  `master` with no merge commits; after the latest WingRiders fixture commits `master...HEAD` is
+  `0 behind / 30 ahead`.
 - [ ] Integrate this work back to `master` with linear history only by fast-forward; no merge commit.
 
 ## User-reported missing-item cross-check
@@ -145,6 +146,11 @@ schemas.
   nothing from the current user-facing missing-item thread is tracked only in chat; still-open items
   remain unchecked in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29).
+- [x] 2026-06-29 parallel remaining-work split is mirrored in the analytics ledger:
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#parallel-remaining-work-split-2026-06-29)
+  now breaks the remaining work into local MuesliSwap datum-shape hardening, WingRiders production
+  backfill/load, recurring CNT/CIP-26 and deploy evidence, deterministic mainnet mempool proof,
+  live pending/filled proof, per-protocol blocked research gates, and linear-only landing.
 - [x] Current 2026-06-29 missing-item follow-up is mirrored in the analytics ledger: the CIP-26
   production load is recorded as present evidence, recurring CNT/CIP-26 health remains unchecked, and
   the next VyFinance provisional local fixture-seed task is explicit without claiming public DEX coverage.

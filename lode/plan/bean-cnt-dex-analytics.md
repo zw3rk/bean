@@ -1517,6 +1517,62 @@ integration gate is actually complete.
 - [ ] Final branch landing remains open. Land only by fast-forward; do not create or accept a merge
   commit.
 
+### Parallel remaining-work split (2026-06-29)
+
+This is the current discrete task split after the parallel-agent audit. Keep this section as the
+operator-facing checklist for what can still move locally versus what is blocked on production access or
+new external evidence.
+
+- [x] Finish and commit the in-progress WingRiders treasury/reward fixture slice:
+  `8fe5d92bb test: pin wingriders treasury reward vectors` adds real ADA/WRT treasury extraction and
+  staking-reward pool/request/scoop fixtures, pins official GraphQL rows, and keeps public coverage
+  gated on production backfill/load evidence.
+- [x] Reconcile the read-only parallel-agent audit into the todo ledger: protocol gaps, ops/evidence
+  gates, UI/mempool proof gates, and linear-history landing are now represented as discrete tasks
+  below instead of living only in chat.
+- [ ] Local worker slice: harden MuesliSwap order-book V1 datum-shape parsing with the real
+  `order-v1-cardogeo-2adf.properties` seed. Required acceptance: positive source-shaped
+  `OrderDatum = Constr(0, [Order])` / `Order = Constr(0, [creator, buyPolicy, buyTokenName,
+  buyAmount])` parsing, malformed/wrong-shape fail-closed tests, focused Gradle verification, and no
+  public order-book coverage claim.
+- [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
+  Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` output showing
+  `WINGRIDERS_V2` in `public_row_dexes`, `/v1/dex/{pools,pairs,trades,coverage}`, label audits, and
+  dashboard evidence.
+- [ ] Recurring CNT/CIP-26 operator slice: every CNT refresh must use the Box B registry mirror,
+  exporter `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion, `/v1/cnt/tokens`,
+  `/v1/cnt/token`, `cnt-label-audit`, and dashboard evidence before the top-CNT panel is accepted as
+  healthy.
+- [ ] Recurring Worker/static deploy evidence slice: every Worker/static deploy or DEX/CNT reload must
+  archive `/v1/status`, `/v1/dex/coverage`, representative DEX/CNT route samples, decoded-label
+  audits, Worker version metadata, and observatory screenshot or HTML evidence.
+- [ ] Deterministic mainnet mempool operator slice: configure the controlled mainnet node feed from
+  the runbook, archive captured body bytes/digests/timestamps, body-route evidence, stream frames, and
+  public browser evidence. This must complete before the live pending/filled proof can close.
+- [ ] Live pending/filled order proof slice: with real mainnet inbound traffic, capture at least one
+  decoded pending DEX order and one consumed-output filled/reconciled event on `/v1/stream` /
+  `/v1/stream/pending-order`, plus observatory evidence that the pending row is replaced by filled.
+- [ ] MuesliSwap AMM public coverage remains blocked on a real `OneSideDeposit` vector or a full
+  mainnet index/dbsync-equivalent scan that proves none exist in the target range; after evidence,
+  add oracle/app comparison, register/backfill, and run public route/UI evidence.
+- [ ] MuesliSwap and GeniusYield order-book public coverage remains blocked on real matched/cancelled
+  order transactions, spent datum bytes for hash-only cases, redeemers, payouts, and external
+  comparison rows. Keep synthetic/context-only decoders local until those vectors exist.
+- [ ] Splash/Spectrum remains blocked on source-to-deployed-script closure for unresolved families
+  (`cfmm:v2`, `cfmm:v4`, `stable:v1`, `weighted:v1`), corrected mainnet refs, live order/beacon
+  hashes, consumed-order transactions, and broader swap/non-swap transaction-context vectors.
+- [ ] VyFinance remains blocked on primary deployed-contract source, official validator/policy hashes,
+  audit appendix/hash list, or signed operator manifest. Existing mutable API/Koios rows stay
+  provisional fixtures only.
+- [ ] Minswap V2 positive pending-intent decoding remains blocked on live V2 order fixtures paired
+  with decoded pool-context fixtures and a trusted resolver mapping an LP asset to exactly one decoded
+  V2 pool pair. Missing, ambiguous, stale, or hash-only context must continue to emit a visible
+  pending order with empty intent.
+- [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
+  commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
+  `git rev-list --merges --count master..HEAD`, then land by fast-forward only.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public
