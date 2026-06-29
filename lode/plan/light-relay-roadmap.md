@@ -174,6 +174,34 @@ and runs the chain **initiators** over the accepted mux while the producer runs 
   single-`writeSide` heuristic — matches the Socket bearer). Pre-existing on master (network-mux is
   byte-identical), independent of the light relay.
 
+## W8 — fly.io diffusion swarm  (multi-machine, multi-region)
+
+A fly app scales to **many machines** (one per region, `make relay-fly-scale`), but the producer's
+**public IPv4 is anycast — it reaches only the *nearest* single machine**. That machine is the
+**ingress**: it auths the producer (W1) and gets the blocks/headers. The other machines must then
+work as a **diffusion swarm** so the ingress's blocks reach every machine, each fanning out to its
+own regional public peers.
+
+- [ ] **W8.1 Peer discovery via 6PN DNS.** Resolve `dig AAAA <FLY_APP_NAME>.internal +short` (fly's
+  private 6PN IPv6 — `FLY_APP_NAME` is injected into every machine) to **all** the app's machine
+  addresses; exclude self (own 6PN addr / `FLY_MACHINE_ID`). *Accept: a machine lists its peers.*
+- [ ] **W8.2 Periodic re-poll.** Re-resolve every N s to **auto-discover newly-added machines** (start
+  following them) and drop departed ones (scale up/down, restarts). *Accept: a machine added after
+  start is picked up within one poll.*
+- [ ] **W8.3 Intra-swarm diffusion.** Each machine **multi-source-follows its peer machines** over the
+  6PN net into the **same shared `WindowedChainReader`** — so a block entering at any ingress floods
+  the mesh machine-to-machine, and each machine serves it to its regional peers. No fork choice (one
+  pool ⇒ one chain; dedup by `addBlock` linkage). Reuse the relay follow loop per peer. *Accept: with
+  the producer feeding only machine A, machine B (no producer link) serves the block to its peer.*
+- [ ] **W8.4 Trust boundary.** Intra-swarm links ride the **private 6PN** (only the app's machines can
+  reach `.internal`), so they need no producer-auth (W1) — only the public producer→ingress link does.
+  Document + keep the swarm-follow port 6PN-only (not on the public IP). *Accept: the swarm-follow port
+  is unreachable from the public internet.*
+- [ ] **W8.5 (resilience)** the ingress can be ANY machine (anycast may re-route on failure); the mesh
+  must keep diffusing when the ingress changes. Since every machine follows every peer, the new
+  ingress's blocks still flood. *Accept: kill the ingress machine → another becomes ingress → diffusion
+  continues.* Owner-gated to deploy.
+
 ---
 
 ## Sequencing
