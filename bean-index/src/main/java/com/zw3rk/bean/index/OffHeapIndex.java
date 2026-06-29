@@ -20,7 +20,9 @@ import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
 import static com.zw3rk.bean.index.IndexCodecs.assetKey;
 import static com.zw3rk.bean.index.IndexCodecs.credKey;
 import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.decodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.encodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeScript;
 import static com.zw3rk.bean.index.IndexCodecs.encodeTxRecord;
 import static com.zw3rk.bean.index.IndexCodecs.readLong;
@@ -28,6 +30,7 @@ import static com.zw3rk.bean.index.IndexCodecs.refKey;
 import static com.zw3rk.bean.index.IndexCodecs.slotKey;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -40,6 +43,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -87,6 +91,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   private final LsmSortedStore metadataBySlot; // slot -> MetadataEntry* (multimap)
   private final LsmSortedStore assetSupply; // assetKey -> BigInteger
   private final LsmSortedStore assetFirstMint; // assetKey -> slot (u64)
+  private final LsmSortedStore mintHistory; // assetKey -> MintEvent* (multimap, oldest first)
   private final List<LsmSortedStore> all = new ArrayList<>();
 
   private IndexPoint tip; // null == origin
@@ -159,6 +164,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     this.metadataBySlot = open(dir, "metadataBySlot", new MergePolicy.KeepAll());
     this.assetSupply = open(dir, "assetSupply", new MergePolicy.Accumulate(SUM_SUPPLY));
     this.assetFirstMint = open(dir, "assetFirstMint", new MergePolicy.Accumulate(MIN_SLOT));
+    this.mintHistory = open(dir, "mintHistory", new MergePolicy.KeepAll());
     if (reopen) {
       this.tip = readTip(dir); // restore the built height so queries don't report origin (#157)
     }
@@ -242,7 +248,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
       case IndexMutation.CreateOutput m -> createOutput(m.match());
       case IndexMutation.SpendOutput m ->
           spendOutput(m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
-      case IndexMutation.ApplyMint m -> applyMint(m.asset(), m.quantity(), m.slot());
+      case IndexMutation.ApplyMint m -> applyMint(m.asset(), m.quantity(), m.slot(), m.txId());
     }
   }
 
@@ -281,12 +287,14 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     bySpendingTx.add(spendingTxId, rk);
   }
 
-  private void applyMint(AssetId asset, BigInteger qty, long slot) {
+  private void applyMint(AssetId asset, BigInteger qty, long slot, byte[] txId) {
     byte[] key = assetKey(asset);
     assetSupply.merge(key, qty.toByteArray()); // SUM — folds in; no read-modify-write (ADR-0025)
     if (qty.signum() > 0) {
       assetFirstMint.merge(key, slotKey(slot)); // MIN — keeps the earliest mint slot
     }
+    // Append the per-event mint history (KeepAll multimap; settled-prefix append, no undo).
+    mintHistory.add(key, encodeMintEvent(new QueryIndex.MintEvent(slot, txId, qty)));
   }
 
   private void putDatum(byte[] hash, byte[] datum) {
@@ -459,6 +467,17 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   public OptionalLong assetFirstMintSlot(AssetId asset) {
     Optional<byte[]> v = assetFirstMint.get(assetKey(asset));
     return v.isEmpty() ? OptionalLong.empty() : OptionalLong.of(readLong(v.get(), 0));
+  }
+
+  @Override
+  public List<MintEvent> assetMintHistory(AssetId asset) {
+    List<MintEvent> events = new ArrayList<>();
+    for (byte[] enc : mintHistory.getAll(assetKey(asset))) {
+      events.add(decodeMintEvent(enc));
+    }
+    // KeepAll preserves append order within a run; sort by slot so merged runs read oldest-first.
+    events.sort(Comparator.comparingLong(MintEvent::slot));
+    return events;
   }
 
   /**

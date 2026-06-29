@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -78,6 +79,7 @@ public final class InMemoryIndex implements LiveIndex {
   private final Map<Long, List<MetadataEntry>> metadataBySlot = new HashMap<>();
   private final Map<AssetId, BigInteger> assetSupply = new HashMap<>();
   private final Map<AssetId, Long> assetFirstMint = new HashMap<>();
+  private final Map<AssetId, List<MintEvent>> mintHistory = new HashMap<>(); // asset -> events, oldest first
 
   // --- rollback journal -------------------------------------------------------------------------
   private final Deque<BlockUndo> undoLog = new ArrayDeque<>();
@@ -128,7 +130,7 @@ public final class InMemoryIndex implements LiveIndex {
       case IndexMutation.SpendOutput m ->
           spendOutput(
               undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
-      case IndexMutation.ApplyMint m -> applyMint(undo, m.asset(), m.quantity(), m.slot());
+      case IndexMutation.ApplyMint m -> applyMint(undo, m.asset(), m.quantity(), m.slot(), m.txId());
     }
   }
 
@@ -179,13 +181,16 @@ public final class InMemoryIndex implements LiveIndex {
     addToIndex(undo, bySpendingTx, new ByteKey(spendingTxId), canonical);
   }
 
-  private void applyMint(BlockUndo undo, AssetId asset, BigInteger qty, long slot) {
+  private void applyMint(BlockUndo undo, AssetId asset, BigInteger qty, long slot, byte[] txId) {
     BigInteger before = assetSupply.getOrDefault(asset, BigInteger.ZERO);
     assetSupply.put(asset, before.add(qty));
     boolean firstMintSet = qty.signum() > 0 && !assetFirstMint.containsKey(asset);
     if (firstMintSet) {
       assetFirstMint.put(asset, slot);
     }
+    // Append the per-event mint history (Koios asset_history); undo pops the last appended event.
+    List<MintEvent> events = mintHistory.computeIfAbsent(asset, a -> new ArrayList<>());
+    events.add(new MintEvent(slot, txId, qty));
     undo.add(
         () -> {
           assetSupply.put(asset, before);
@@ -194,6 +199,13 @@ public final class InMemoryIndex implements LiveIndex {
           }
           if (firstMintSet) {
             assetFirstMint.remove(asset);
+          }
+          List<MintEvent> evs = mintHistory.get(asset);
+          if (evs != null && !evs.isEmpty()) {
+            evs.remove(evs.size() - 1);
+            if (evs.isEmpty()) {
+              mintHistory.remove(asset);
+            }
           }
         });
   }
@@ -452,6 +464,12 @@ public final class InMemoryIndex implements LiveIndex {
   public OptionalLong assetFirstMintSlot(AssetId asset) {
     Long slot = assetFirstMint.get(asset);
     return slot == null ? OptionalLong.empty() : OptionalLong.of(slot);
+  }
+
+  @Override
+  public List<MintEvent> assetMintHistory(AssetId asset) {
+    List<MintEvent> events = mintHistory.get(asset);
+    return events == null ? List.of() : List.copyOf(events);
   }
 
   /** All assets ever minted/seen — the {@code assetSupply} registry keys (incremental, no scan). */

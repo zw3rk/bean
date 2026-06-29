@@ -81,6 +81,8 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/output/{ix@txid}",
     "/handle/{name}",
     "/tokens",
+    "/asset/{policy.name}/history",
+    "/policy/{policyId}/mints",
     "/dex/pools",
     "/dex/pool/{id}",
     "/dex/pairs",
@@ -265,6 +267,14 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/asset_txs": {
     server: "kupo", route: "/matches/{pattern}", level: "partial",
     note: "Tx ids from the by-asset matches.",
+  },
+  "/asset_history": {
+    server: "rich", route: "/asset/{policy.name}/history", level: "covered",
+    note: "Per-event mint/burn history (slot, tx, signed quantity, action) — indexed mint-event store (WS-3).",
+  },
+  "/policy_asset_mints": {
+    server: "rich", route: "/policy/{policyId}/mints", level: "covered",
+    note: "Per-asset mint/burn counts under a policy, from the indexed mint-event store (WS-3).",
   },
 
   // --- Script / datum (Kupo by-hash) ---

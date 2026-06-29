@@ -113,10 +113,23 @@ public sealed interface IndexMutation
     }
   }
 
-  record ApplyMint(AssetId asset, BigInteger quantity, long slot) implements IndexMutation {
+  /**
+   * A mint/burn of {@code asset} by signed {@code quantity}, in the tx {@code txId} at {@code slot}.
+   * {@code txId} backs the per-event asset mint-history (Koios {@code asset_history}); it is
+   * defensively copied.
+   */
+  record ApplyMint(AssetId asset, BigInteger quantity, long slot, byte[] txId)
+      implements IndexMutation {
     public ApplyMint {
       Objects.requireNonNull(asset, "asset");
       Objects.requireNonNull(quantity, "quantity");
+      txId = txId == null ? new byte[0] : txId.clone();
+    }
+
+    /** The minting tx id. <b>Returns a copy.</b> */
+    @Override
+    public byte[] txId() {
+      return txId.clone();
     }
   }
 }

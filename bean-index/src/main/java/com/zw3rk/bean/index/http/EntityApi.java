@@ -289,6 +289,54 @@ public final class EntityApi {
     return meta.build();
   }
 
+  /**
+   * Asset mint/burn history (Koios {@code asset_history}), oldest first — each event's slot, minting
+   * tx, signed quantity, and a mint/burn action label. Empty for an asset the index never saw minted.
+   */
+  public String assetHistory(AssetId id) {
+    Json.Arr arr = Json.arr();
+    for (QueryIndex.MintEvent e : index.assetMintHistory(id)) {
+      arr.raw(
+          Json.obj()
+              .num("slot", e.slot())
+              .str("tx_hash", HEX.formatHex(e.txId()))
+              .str("quantity", e.quantity().toString())
+              .str("action", e.quantity().signum() >= 0 ? "mint" : "burn")
+              .build());
+    }
+    return arr.build();
+  }
+
+  /**
+   * Per-asset mint/burn counts under a policy (Koios {@code policy_asset_mints}): one row per minted
+   * asset with its mint and burn event counts.
+   */
+  public String policyMints(byte[] policyId) {
+    Json.Arr arr = Json.arr();
+    for (AssetId id : index.mintedAssets()) {
+      if (!Arrays.equals(id.policyId(), policyId)) {
+        continue;
+      }
+      int mints = 0;
+      int burns = 0;
+      for (QueryIndex.MintEvent e : index.assetMintHistory(id)) {
+        if (e.quantity().signum() >= 0) {
+          mints++;
+        } else {
+          burns++;
+        }
+      }
+      arr.raw(
+          Json.obj()
+              .str("asset_name", HEX.formatHex(id.assetName()))
+              .str("fingerprint", AssetFingerprint.of(id))
+              .num("mint_cnt", mints)
+              .num("burn_cnt", burns)
+              .build());
+    }
+    return arr.build();
+  }
+
   /** Policy entity: the distinct assets minted/seen under a policy and their supplies. */
   public String policy(byte[] policyId) {
     Set<AssetId> assets = new LinkedHashSet<>();

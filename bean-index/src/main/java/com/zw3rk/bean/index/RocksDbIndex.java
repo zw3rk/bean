@@ -20,7 +20,9 @@ import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
 import static com.zw3rk.bean.index.IndexCodecs.assetKey;
 import static com.zw3rk.bean.index.IndexCodecs.credKey;
 import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.decodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.encodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeScript;
 import static com.zw3rk.bean.index.IndexCodecs.encodeTxRecord;
 import static com.zw3rk.bean.index.IndexCodecs.OUTPUT_REF_KEY_BYTES;
@@ -30,6 +32,7 @@ import static com.zw3rk.bean.index.IndexCodecs.refKey;
 import static com.zw3rk.bean.index.IndexCodecs.slotKey;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -67,7 +70,7 @@ import org.rocksdb.WriteOptions;
  */
 public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
-  public static final int SCHEMA_VERSION = 1;
+  public static final int SCHEMA_VERSION = 2; // 2: + mintHistory CF (Koios asset_history, WS-3)
 
   private static final byte[] EMPTY = new byte[0];
   private static final byte[] META_SCHEMA = utf8("schema");
@@ -93,6 +96,7 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     METADATA_BY_SLOT("metadataBySlot"),
     ASSET_SUPPLY("assetSupply"),
     ASSET_FIRST_MINT("assetFirstMint"),
+    MINT_HISTORY("mintHistory"),
     ROLLBACK_JOURNAL("rollbackJournal");
 
     private final byte[] name;
@@ -240,7 +244,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
       case IndexMutation.SpendOutput m ->
           spendOutput(
               batch, undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
-      case IndexMutation.ApplyMint m -> applyMint(batch, undo, m.asset(), m.quantity(), m.slot());
+      case IndexMutation.ApplyMint m ->
+          applyMint(batch, undo, m.asset(), m.quantity(), m.slot(), m.txId());
     }
   }
 
@@ -282,7 +287,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     addSecondary(batch, undo, Cf.BY_SPENDING_TX, fixedKey(spendingTxId, rk));
   }
 
-  private void applyMint(WriteBatch batch, BlockUndo undo, AssetId asset, BigInteger qty, long slot)
+  private void applyMint(
+      WriteBatch batch, BlockUndo undo, AssetId asset, BigInteger qty, long slot, byte[] txId)
       throws RocksDBException {
     byte[] key = assetKey(asset);
     byte[] before = get(Cf.ASSET_SUPPLY, key);
@@ -291,6 +297,13 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     if (qty.signum() > 0 && get(Cf.ASSET_FIRST_MINT, key) == null) {
       putAssumingAbsent(batch, undo, Cf.ASSET_FIRST_MINT, key, slotKey(slot));
     }
+    // Per-event mint history: keyed by length-prefixed assetKey ++ slot ++ txId (unique per event).
+    put(
+        batch,
+        undo,
+        Cf.MINT_HISTORY,
+        mintHistoryKey(asset, slot, txId),
+        encodeMintEvent(new MintEvent(slot, txId, qty)));
   }
 
   private void putIfAbsent(WriteBatch batch, BlockUndo undo, Cf c, byte[] key, byte[] value)
@@ -482,6 +495,16 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   }
 
   @Override
+  public List<MintEvent> assetMintHistory(AssetId asset) {
+    List<MintEvent> out = new ArrayList<>();
+    for (byte[] value : scanValues(Cf.MINT_HISTORY, variablePrefix(assetKey(asset)))) {
+      out.add(decodeMintEvent(value));
+    }
+    out.sort(Comparator.comparingLong(MintEvent::slot));
+    return out;
+  }
+
+  @Override
   public Optional<TxRecord> tx(byte[] txId) {
     try {
       byte[] bytes = get(Cf.TX_BY_ID, txId);
@@ -598,6 +621,16 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
   private ColumnFamilyHandle handle(Cf c) {
     return cf.get(c);
+  }
+
+  /** Mint-history multimap key: length-prefixed assetKey ++ slot ++ txId (unique + ordered). */
+  private static byte[] mintHistoryKey(AssetId asset, long slot, byte[] txId) {
+    byte[] prefix = variablePrefix(assetKey(asset));
+    return ByteBuffer.allocate(prefix.length + Long.BYTES + txId.length)
+        .put(prefix)
+        .putLong(slot)
+        .put(txId)
+        .array();
   }
 
   private static byte[] metadataKey(long slot, MetadataEntry entry) {

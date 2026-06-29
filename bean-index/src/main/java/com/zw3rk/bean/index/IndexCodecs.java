@@ -124,6 +124,28 @@ final class IndexCodecs {
     return new ScriptEntry(new String(lang, StandardCharsets.UTF_8), bytes);
   }
 
+  static byte[] encodeMintEvent(QueryIndex.MintEvent e) {
+    byte[] tx = e.txId();
+    byte[] qty = e.quantity().toByteArray(); // signed two's-complement, round-trips the sign
+    return ByteBuffer.allocate(Long.BYTES + Integer.BYTES + tx.length + Integer.BYTES + qty.length)
+        .putLong(e.slot())
+        .putInt(tx.length)
+        .put(tx)
+        .putInt(qty.length)
+        .put(qty)
+        .array();
+  }
+
+  static QueryIndex.MintEvent decodeMintEvent(byte[] b) {
+    ByteBuffer buf = ByteBuffer.wrap(b);
+    long slot = buf.getLong();
+    byte[] tx = new byte[buf.getInt()];
+    buf.get(tx);
+    byte[] qty = new byte[buf.getInt()];
+    buf.get(qty);
+    return new QueryIndex.MintEvent(slot, tx, new java.math.BigInteger(qty));
+  }
+
   static byte[] encodeMetadata(MetadataEntry e) {
     byte[] id = e.txId().getBytes(StandardCharsets.UTF_8);
     return ByteBuffer.allocate(Integer.BYTES + id.length + Integer.BYTES + e.bytes().length)

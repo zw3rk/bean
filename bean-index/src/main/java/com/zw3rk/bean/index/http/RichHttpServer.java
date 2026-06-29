@@ -114,9 +114,19 @@ public final class RichHttpServer implements AutoCloseable {
       byte[] txId = HEX.parseHex(segment(path, "/transaction/"));
       respondOrNotFound(ex, api.transaction(txId), "transaction");
     } else if (path.startsWith("/asset/")) {
-      respond(ex, 200, api.asset(asset(segment(path, "/asset/"))));
+      String rest = segment(path, "/asset/");
+      if (rest.endsWith("/history")) {
+        respond(ex, 200, api.assetHistory(asset(rest.substring(0, rest.length() - "/history".length()))));
+      } else {
+        respond(ex, 200, api.asset(asset(rest)));
+      }
     } else if (path.startsWith("/policy/")) {
-      respond(ex, 200, api.policy(HEX.parseHex(segment(path, "/policy/"))));
+      String rest = segment(path, "/policy/");
+      if (rest.endsWith("/mints")) {
+        respond(ex, 200, api.policyMints(HEX.parseHex(rest.substring(0, rest.length() - "/mints".length()))));
+      } else {
+        respond(ex, 200, api.policy(HEX.parseHex(rest)));
+      }
     } else if (path.startsWith("/output/")) {
       respondOrNotFound(ex, api.output(outputRef(segment(path, "/output/"))), "output");
     } else if (path.startsWith("/handle/")) {

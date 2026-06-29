@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
@@ -223,6 +224,15 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
     LinkedHashSet<AssetId> out = new LinkedHashSet<>(base.mintedAssets());
     out.addAll(overlay.mintedAssets());
     return new ArrayList<>(out);
+  }
+
+  @Override
+  public List<MintEvent> assetMintHistory(AssetId asset) {
+    // Settled (base) events precede volatile (overlay) ones; sort by slot for a stable oldest-first.
+    List<MintEvent> events = new ArrayList<>(base.assetMintHistory(asset));
+    events.addAll(overlay.assetMintHistory(asset));
+    events.sort(Comparator.comparingLong(MintEvent::slot));
+    return events;
   }
 
   @Override

@@ -65,6 +65,29 @@ public interface QueryIndex {
 
   OptionalLong assetFirstMintSlot(AssetId asset);
 
+  /** One mint/burn event of an asset: the slot, the minting tx id, and the signed quantity. */
+  record MintEvent(long slot, byte[] txId, BigInteger quantity) {
+    public MintEvent {
+      txId = txId == null ? new byte[0] : txId.clone();
+    }
+
+    /** The minting tx id. <b>Returns a copy.</b> */
+    public byte[] txId() {
+      return txId.clone();
+    }
+  }
+
+  /**
+   * The full mint/burn history of an asset (Koios {@code asset_history}), oldest first — every
+   * signed-quantity event with its slot + tx. Empty for an asset the index never saw minted.
+   *
+   * <p>Defaults to empty so minimal test stubs need not implement it; the four real backends
+   * (InMemory / OffHeap / LayeredLsm / RocksDb) all override it with the indexed history.
+   */
+  default List<MintEvent> assetMintHistory(AssetId asset) {
+    return List.of();
+  }
+
   /**
    * All assets the index has minted/seen — the incremental asset registry (the {@code assetSupply}
    * keys), O(assets) with no UTxO scan. May include fully-burned (supply 0) assets; rank/filter

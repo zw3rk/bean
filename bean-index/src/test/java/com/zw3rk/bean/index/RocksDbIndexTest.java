@@ -393,5 +393,6 @@ final class RocksDbIndexTest {
           "metadataBySlot",
           "assetSupply",
           "assetFirstMint",
+          "mintHistory",
           "rollbackJournal");
 }

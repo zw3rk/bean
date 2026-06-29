@@ -76,7 +76,8 @@ public final class BlockProjector {
       }
       tx.mint()
           .quantities()
-          .forEach((asset, qty) -> out.add(new IndexMutation.ApplyMint(asset, qty, point.slot())));
+          .forEach(
+              (asset, qty) -> out.add(new IndexMutation.ApplyMint(asset, qty, point.slot(), txId)));
     } else {
       Transaction.Collateral coll = tx.collateral();
       List<Transaction.Input> cin = coll.inputs();
