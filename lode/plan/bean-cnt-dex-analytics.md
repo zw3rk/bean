@@ -19,7 +19,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 >   is operator-run.*
 > - **P4** `PendingOrderDetector` + `PendingOrders` (stream-event + reconcile), tested. *The live mempool
 >   feed (SSE push + consumed-output set) is gated on the sentry inbound fix
->   ([[sentry-mempool-capture-inbound]]); per-order V2 intent decode needs a live-datum check.*
+>   ([[sentry-mempool-capture-inbound]]); per-order V2 intent decode needs pool-pair context and
+>   live-datum fixtures.*
 
 ## Active todos after mainnet load (2026-06-26)
 
@@ -54,6 +55,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   are present.
 - [ ] Live pending/filled order proof remains open until real inbound mainnet traffic produces at
   least one decoded pending order and one consumed-output reconciliation event.
+- [ ] Minswap V2 pending-order intent decode remains open even though V2 order outputs are detected:
+  the V2 order datum binds to an LP asset, so normalized offer/receive labels must wait for a
+  pool-pair context lookup plus live datum fixtures instead of guessing from the order output alone.
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, never a merge
   commit.
 
@@ -2685,6 +2689,11 @@ integration gate is actually complete.
   captured orders and consumed-output reconciliation exist. Verification:
   `node --test --experimental-transform-types test/worker-pending-order.test.ts` and
   `bash scripts/test/pending-order-local-evidence-test.sh`.
+- [x] 2026-06-29 local pending-order decoder non-positive amount hardening:
+  Minswap V1 intent tests now reject zero desired amount, zero ADA offer after batcher fee/deposit,
+  and zero native offer; SundaeSwap V3 intent tests now reject zero minimum receive as well as zero
+  offer. This closes only local decoder boundary coverage. Minswap V2 normalized intent stays open
+  until pool-pair context and live datum fixtures exist.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

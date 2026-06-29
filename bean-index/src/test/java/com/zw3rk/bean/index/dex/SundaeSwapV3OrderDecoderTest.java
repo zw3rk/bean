@@ -155,6 +155,13 @@ final class SundaeSwapV3OrderDecoderTest {
                 orderDatum(
                     Optional.of(POOL_ID),
                     singleton(Optional.empty(), 1),
+                    singleton(Optional.of(CHAIRMAN_MEOW), 0)))
+            .isEmpty());
+    assertTrue(
+        DEF.decodeSwapOrder(
+                orderDatum(
+                    Optional.of(POOL_ID),
+                    singleton(Optional.empty(), 1),
                     singleton(Optional.empty(), 2)))
             .isEmpty());
   }

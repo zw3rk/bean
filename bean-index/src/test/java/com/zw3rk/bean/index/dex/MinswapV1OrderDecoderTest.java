@@ -95,6 +95,28 @@ final class MinswapV1OrderDecoderTest {
   }
 
   @Test
+  void nonPositiveSwapAmountsDecodeToEmpty() {
+    assertTrue(
+        DEF.decodeOrderIntent(
+                MultiAsset.EMPTY,
+                5_000_000L,
+                orderDatum(0, asset(Optional.of(TOKEN)), 0, BATCHER_FEE, DEPOSIT_ADA))
+            .isEmpty());
+    assertTrue(
+        DEF.decodeOrderIntent(
+                MultiAsset.EMPTY,
+                BATCHER_FEE.longValueExact() + DEPOSIT_ADA.longValueExact(),
+                orderDatum(0, asset(Optional.of(TOKEN)), 1, BATCHER_FEE, DEPOSIT_ADA))
+            .isEmpty());
+    assertTrue(
+        DEF.decodeOrderIntent(
+                new MultiAsset(Map.of(TOKEN, BigInteger.ZERO)),
+                4_000_000L,
+                orderDatum(1, asset(Optional.empty()), 1, BATCHER_FEE, DEPOSIT_ADA))
+            .isEmpty());
+  }
+
+  @Test
   void detectorAttachesDecodedIntentWhenDatumIsInline() {
     byte[] orderAddr = scriptAddr(HEX.parseHex(MinswapV1.ORDER_CRED_HEX));
     byte[] datum = orderDatum(0, asset(Optional.of(TOKEN)), 1_234L, BATCHER_FEE, DEPOSIT_ADA);
