@@ -849,6 +849,12 @@ schemas.
   records operator/deploy, full-index, deterministic mempool/live pending, and source-authority lane
   assignments after `b42dabee8`. No UI/status acceptance gate is closed until production route,
   stream, browser, source-authority, or deploy evidence exists.
+- [x] Latest local observatory formatting fixes and public drift evidence are mirrored in the
+  analytics ledger:
+  [Local actionability fixes and public drift](../reports/2026-06-30-local-actionability-and-public-drift.md)
+  records the DEX reserve-side formatter and CNT label-priority browser fixes, plus fresh public
+  DEX/CNT and mempool evidence. Public DEX breadth, deterministic mempool, live pending/filled
+  browser proof, and future deploy/status evidence remain unchecked.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `9194f3282`. This UI plan only mirrors the request; live

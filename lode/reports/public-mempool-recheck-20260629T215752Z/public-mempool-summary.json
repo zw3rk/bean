@@ -1,0 +1,11 @@
+{
+  "network": "mainnet",
+  "capture_at": "2026-06-29T21:57:52Z",
+  "row_count": 0,
+  "body_rows": 0,
+  "id_only_rows": 0,
+  "freshest_last_seen": "",
+  "freshest_age_seconds": null,
+  "status_worker_version": "0.1.0+220462deb1f7",
+  "status_git_sha": "220462deb1f71741458cdcc3059b05b0a7d7da18"
+}

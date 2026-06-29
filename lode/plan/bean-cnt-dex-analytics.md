@@ -2233,6 +2233,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   records the Carson/Wegener/Erdos/Raman read-only lane refresh at `b42dabee8`. Operator/deploy,
   full-index, deterministic mempool/live pending, and source-authority lanes have concrete next
   assignments, but each remains parked until its named external input exists.
+- [x] Latest local-actionability fixes and public drift evidence are recorded:
+  [Local actionability fixes and public drift](../reports/2026-06-30-local-actionability-and-public-drift.md)
+  records the validator package wrapper fix, observatory DEX reserve/CNT label rendering fix, and
+  `cntDexExport` unwired-filter fail-closed guard. Fresh public rechecks at `20260629T215752Z` still
+  show public row DEXes as `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3` and mainnet mempool rows as zero,
+  so production/public gates remain open.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

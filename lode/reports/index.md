@@ -65,6 +65,7 @@ title: "reports/ index"
 - [Next DEX worker batch - 2026-06-30](2026-06-30-next-dex-worker-batch.md)
 - [Parallel worker assignments - 2026-06-30](2026-06-30-parallel-worker-assignments.md)
 - [Pending-order local evidence bundle - 2026-06-30](2026-06-30-pending-order-local-evidence.md)
+- [Post-mempool parallel backlog batch - 2026-06-30](2026-06-30-post-mempool-parallel-batch.md)
 - [Post-pending DEX worker batch - 2026-06-30](2026-06-30-post-pending-worker-batch.md)
 - [Public DEX/CNT route recheck](2026-06-30-public-dex-cnt-recheck.md)
 - [Public mempool route recheck](2026-06-30-public-mempool-recheck.md)
