@@ -79,4 +79,66 @@ final class MutablePeerMetricsTest {
         m.qualityAt(failing, now + 1),
         1e-9);
   }
+
+  // --- fetchyness: blocks BlockFetch'd from a peer (the upstream `fetchynessBlocks` signal) -------
+
+  @Test
+  void fetchingRaisesQualityOverANonFetchedPeer() {
+    MutablePeerMetrics m = new MutablePeerMetrics();
+    PeerAddress fetched = peer(3001);
+    PeerAddress quiet = peer(3002);
+    long now = System.nanoTime();
+    m.markFetched(fetched, 5);
+
+    assertEquals(MutablePeerMetrics.FETCH_WEIGHT, m.qualityAt(fetched, now + 1), 1e-9);
+    assertEquals(0.0, m.qualityAt(quiet, now + 1), 1e-9);
+    assertTrue(
+        m.qualityAt(fetched, now + 1) > m.qualityAt(quiet, now + 1),
+        "a recent fetch-source outranks an equal-but-quiet peer");
+  }
+
+  @Test
+  void theFetchBonusLapsesAfterTheWindow() {
+    MutablePeerMetrics m = new MutablePeerMetrics();
+    PeerAddress p = peer(3001);
+    long approxFetched = System.nanoTime();
+    m.markFetched(p, 3);
+
+    long pastWindow = approxFetched + MutablePeerMetrics.DELIVER_WINDOW_NANOS + 1_000_000_000L;
+    assertEquals(0.0, m.qualityAt(p, pastWindow), 1e-9, "the fetch bonus lapses — back to neutral");
+  }
+
+  @Test
+  void aNonPositiveFetchIsANoOp() {
+    MutablePeerMetrics m = new MutablePeerMetrics();
+    PeerAddress p = peer(3001);
+    long now = System.nanoTime();
+    m.markFetched(p, 0);
+    m.markFetched(p, -4);
+
+    assertEquals(
+        0.0, m.qualityAt(p, now + 1), 1e-9, "a fetch of ≤0 blocks records nothing (no bonus)");
+  }
+
+  @Test
+  void deliveryAndFetchStackButStillRankBelowAFailure() {
+    MutablePeerMetrics m = new MutablePeerMetrics();
+    PeerAddress busy = peer(3001); // both served a fresh tip AND was fetched from
+    PeerAddress failing = peer(3002);
+    long now = System.nanoTime();
+    m.markServed(busy);
+    m.markFetched(busy, 7);
+    m.recordFailure(failing);
+
+    assertEquals(
+        MutablePeerMetrics.DELIVER_WEIGHT + MutablePeerMetrics.FETCH_WEIGHT,
+        m.qualityAt(busy, now + 1),
+        1e-9);
+    assertTrue(
+        m.qualityAt(busy, now + 1) < MutablePeerMetrics.FAIL_WEIGHT,
+        "the combined delivery + fetch bonus never outweighs a single failure");
+    assertTrue(
+        m.qualityAt(failing, now + 1) < m.qualityAt(busy, now + 1),
+        "a failing peer still ranks below a busy, productive one");
+  }
 }
