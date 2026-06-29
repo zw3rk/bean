@@ -2110,6 +2110,64 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   Completion still requires the unchecked evidence gates in this ledger and the UI polish ledger to be
   checked with archived evidence.
 
+### Parallel worker assignments while Muesli waits (2026-06-30)
+
+This is the current split for the remaining CNT/DEX goal work after the latest validator batch. The
+full handoff is recorded in
+[Parallel worker assignments - 2026-06-30](../reports/2026-06-30-parallel-worker-assignments.md).
+Keep these as worker prompts or operator handoffs until the named inputs exist; do not close public
+coverage, reload, mempool, deploy, or source-authority gates from planning.
+
+- [x] Current branch/state preflight is recorded for the new batch: `work/cnt-dex-followups` is at
+  `e36a84831`, `master...HEAD = 0 103`, and `master..HEAD` has zero merge commits.
+- [x] Local backlog actionability was rechecked by Gauss the 4th
+  (`019f141d-0a3e-7631-b239-7aa79157ca34`): no bounded local implementation/test task remains
+  without production access, a complete mainnet off-heap/LSM index, deterministic mainnet mempool
+  input, or primary source authority.
+- [x] Operator/deploy validator Fermat the 4th (`019f1469-ea17-7702-b8ff-581111078108`) confirmed
+  WingRiders production coverage, recurring CNT/CIP-26 reload, and Worker/static deploy evidence
+  remain valid prompts but are blocked on production inputs or an actual deploy/reload window.
+- [x] Full-index validator McClintock the 4th (`019f146a-0280-7d11-80e4-2792d19c6b30`) split the
+  index lane so a safe new worker owns only Sundae residual `Record` plus Splash/Spectrum
+  consumed-order audits, while the existing Muesli/GeniusYield real-vector owner should be resumed
+  only when a complete index exists.
+- [x] Source-authority validator Dewey the 4th (`019f146a-1ae7-7f73-90b7-34551af0456c`) confirmed
+  Splash/Spectrum and VyFinance remain blocked on primary deployed-source/hash authority or signed
+  operator evidence, with no local fixture/test task left in that lane.
+- [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
+  ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
+  `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
+  WingRiders rows, `public_row_dexes=WINGRIDERS_V2`, filtered route samples, label audits, dashboard
+  evidence, and `public_coverage_ready=true`.
+- [ ] CNT/CIP-26 recurring reload worker remains parked until a production refresh window has the Box B
+  registry mirror, complete mainnet index, Box A ClickHouse, staged promotion, public `/v1/cnt/*`
+  evidence, HOSKY/top-CNT label proof, `cnt-label-audit`, and dashboard evidence.
+- [ ] Worker/static deploy evidence worker remains parked until a concrete deploy/reload target exists;
+  the evidence bundle must archive `/v1/status`, `/v1/dex/coverage`, route samples, Worker git/build
+  metadata, label audits, and observatory HTML or screenshot evidence. `public-dex-cnt-recheck.sh`
+  stays drift-only evidence.
+- [ ] Deterministic mainnet mempool and live pending/filled proof worker remains parked until a
+  controlled mainnet node feeds sentry inbound and production evidence can archive body bytes/digests,
+  body timestamps, public body availability, stream frames, one decoded pending order, one
+  consumed-output filled event, and browser replacement evidence.
+- [ ] Sundae + Splash full-index residual audit worker is ready but blocked on a complete mainnet
+  off-heap/LSM index: run `sundaeV3OrderAudit --require-record-order` and
+  `splashSpectrumConsumedOrderAudit --require-spent-order --require-consumed-tx
+  --require-before-pool-context --require-after-pool-context`, archive JSON under `lode/reports/`,
+  and only then assign fixture/decoder follow-ups.
+- [ ] Muesli/GeniusYield real-vector worker is resume-only and blocked on the same full-index input:
+  avoid duplicate Muesli AMM/order-book/GeniusYield workers until the existing owner can run
+  `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`, and `geniusYieldOrderBookAudit` with their
+  fail-closed prerequisite flags and archive real-vector artifacts.
+- [ ] Splash/Spectrum and VyFinance source-authority worker remains parked until primary
+  source-to-deployed-script evidence, official validator/hash manifest, audit appendix/hash list, or
+  signed operator manifest exists. Splash/Spectrum still needs unresolved-family closure for
+  `cfmm:v2`, `cfmm:v4`, `stable:v1`, both `weighted:v1` credentials, beacon/order boundaries, and
+  corrected stable refs or explicit exclusion; VyFinance must not be registered from mutable app/API
+  rows alone.
+- [ ] Final linear-history landing remains parked until all accepted local/operator commits are present;
+  re-check clean status, `master...HEAD`, and merge count before a fast-forward-only landing.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public

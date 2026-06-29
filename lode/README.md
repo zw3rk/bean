@@ -199,6 +199,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-official-oracle.md](reports/2026-06-29-wingriders-official-oracle.md) — WingRiders official oracle comparison
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
 - [reports/2026-06-30-next-dex-worker-batch.md](reports/2026-06-30-next-dex-worker-batch.md) — Next DEX worker batch - 2026-06-30
+- [reports/2026-06-30-parallel-worker-assignments.md](reports/2026-06-30-parallel-worker-assignments.md) — Parallel worker assignments - 2026-06-30
 - [reports/2026-06-30-public-dex-cnt-recheck.md](reports/2026-06-30-public-dex-cnt-recheck.md) — Public DEX/CNT route recheck
 - [reports/2026-06-30-public-recheck-wrapper-fix.md](reports/2026-06-30-public-recheck-wrapper-fix.md) — Public DEX/CNT recheck wrapper fix
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report

@@ -815,6 +815,10 @@ schemas.
 - [ ] Future public deploy/status UI evidence remains recurring until every Worker/static deploy and
   DEX/CNT reload archives route counts, `/v1/dex/coverage`, representative decoded labels, top-CNT
   registry rows, the public Worker/version/status response, and dashboard screenshots/evidence.
+- [x] Current 2026-06-30 parallel-worker assignment sync is mirrored in the analytics ledger:
+  [Parallel worker assignments - 2026-06-30](../reports/2026-06-30-parallel-worker-assignments.md)
+  keeps the Worker/static deploy evidence lane parked until a real deploy/reload target exists, while
+  the recurring UI/status acceptance gate above remains unchecked.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-28)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,
