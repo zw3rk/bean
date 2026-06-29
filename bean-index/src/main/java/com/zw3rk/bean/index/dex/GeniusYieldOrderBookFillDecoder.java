@@ -147,7 +147,12 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       if (inline == null) {
         return Optional.empty();
       }
-      Optional<GeniusYieldConfigDecoder.Config> config = configDecoder.decode(inline);
+      Optional<AssetId> expectedRefNft = expectedConfigRefNft(match.get());
+      if (expectedRefNft.isEmpty()) {
+        return Optional.empty();
+      }
+      Optional<GeniusYieldConfigDecoder.Config> config =
+          configDecoder.decode(inline, match.get().assets(), expectedRefNft.get());
       if (config.isPresent()) {
         found.add(new ConfigContext(ref, config.get(), index));
       } else {
@@ -382,6 +387,16 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   private static boolean isConfig(Match match) {
     return hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)
         || hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX);
+  }
+
+  private static Optional<AssetId> expectedConfigRefNft(Match match) {
+    if (hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)) {
+      return Optional.of(GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_NAME));
+    }
+    if (hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX)) {
+      return Optional.of(GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_1_NAME));
+    }
+    return Optional.empty();
   }
 
   private static boolean hasCredential(Match match, String credential) {

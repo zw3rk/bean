@@ -1136,6 +1136,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   config/reference UTxOs are spent as normal inputs instead of supplied as reference inputs, when the
   config datum is malformed, or when the reference input does not use the pinned GeniusYield reference
   credential. Real GY order vectors and production evidence remain unchecked below.
+- [x] Harden local GeniusYield config-reference NFT boundaries without claiming public coverage:
+  synthetic V1/V1.1 config references must now carry the exact version-specific singleton ref NFT
+  before `GeniusYieldOrderBookFillDecoder` accepts the config datum. Tests cover accepted V1 and V1.1
+  contexts plus missing, wrong-policy, wrong-name, non-unit, and cross-version ref NFT negatives.
+  Real GeniusYield order vectors, export/load, public routes, and UI evidence remain unchecked below.
 - [x] Harden future DEX label evidence against decoded-label drift without claiming new public
   protocol coverage: `scripts/dex-pair-label-audit.sh` and `scripts/cip26-public-evidence.sh` now
   fail closed when a row exposes decoded `asset_a_label`/`asset_b_label` values but `pair_label`
@@ -1335,6 +1340,10 @@ integration gate is actually complete.
   pending-order payloads, and `/v1/mempool?network=MAINNET` bad-network rejection without hitting
   ClickHouse. This closes the local Worker test gap only; deterministic mainnet mempool and live
   pending/filled proof remain open below.
+- [x] Latest "track all missing items" follow-up is audited here: no user-facing miss from the current
+  thread is tracked only in chat. Remaining unchecked items stay explicit below as public DEX breadth,
+  per-protocol production coverage, recurring DEX/CNT label and CIP-26 health, deterministic mempool
+  bodies, live pending/filled proof, deploy/reload evidence, and linear-only branch integration.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.

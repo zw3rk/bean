@@ -139,6 +139,10 @@ schemas.
   explicit unchecked work for future DEX protocol breadth, DEX/CNT label-quality gates, recurring
   CIP-26 production-health evidence, deterministic mempool bodies, live pending/filled order proof,
   deployment/status evidence, and linear-only integration.
+- [x] 2026-06-29 latest "track all missing items" follow-up is mirrored in the analytics ledger:
+  nothing from the current user-facing missing-item thread is tracked only in chat; still-open items
+  remain unchecked in
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29).
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
@@ -701,6 +705,10 @@ schemas.
   synthetic V2 fills now reject normal-input config/reference misuse, malformed config datums, and
   wrong reference credentials, while public GeniusYield coverage remains gated on real vectors and
   production evidence.
+- [x] Local GeniusYield config-reference NFT hardening is mirrored in the analytics plan: synthetic
+  V1/V1.1 config refs now require the exact version-specific singleton ref NFT before accepting the
+  config datum, while public GeniusYield coverage remains gated on real vectors and production
+  evidence.
 - [x] Local MuesliSwap/GeniusYield order-book audit locator hardening is mirrored in the analytics
   plan: future mainnet audit JSON artifacts now include bounded candidate refs, spend refs,
   config/reference surfaces, datum shape, and redeemer/outcome examples, while public order-book

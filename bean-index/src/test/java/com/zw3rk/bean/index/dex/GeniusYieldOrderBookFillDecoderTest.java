@@ -74,6 +74,10 @@ final class GeniusYieldOrderBookFillDecoderTest {
   private static final byte[] ORDER_DATUM =
       orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0);
   private static final byte[] ORDER_DATUM_HASH = Blake2b.hash256(ORDER_DATUM);
+  private static final AssetId CONFIG_REF_NFT_V1 =
+      GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_NAME);
+  private static final AssetId CONFIG_REF_NFT_V1_1 =
+      GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_1_NAME);
 
   @Test
   void decodesSyntheticV2FixedPriceFillFromTransactionContext() {
@@ -353,6 +357,20 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void v11ConfigCredentialWithPinnedRefNftDecodesSyntheticFill() {
+    Scenario s =
+        withConfig(
+            scenario(),
+            GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX,
+            configValue(CONFIG_REF_NFT_V1_1, BigInteger.ONE));
+
+    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+
+    assertEquals(1, fills.size());
+    assertEquals(s.configRef().txIdHex() + "#" + s.configRef().index(), fills.getFirst().configRef());
+  }
+
+  @Test
   void resolvesHashOnlyOrderDatumFromContextIndex() {
     Scenario s = scenario(OrderDatumMode.HASH, Redeemer.FILL, 0, true, true, false);
 
@@ -561,6 +579,39 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void configReferenceMustCarryExpectedVersionRefNft() {
+    Scenario s = scenario();
+    AssetId wrongPolicy = new AssetId(Fixtures.hash28(0xC9), CONFIG_REF_NFT_V1.assetName());
+    AssetId wrongName =
+        new AssetId(CONFIG_REF_NFT_V1.policyId(), mutated(CONFIG_REF_NFT_V1.assetName()));
+
+    assertNoFillWithConfigValue(s, MultiAsset.EMPTY, "missing config ref NFT");
+    assertNoFillWithConfigValue(
+        s, configValue(wrongPolicy, BigInteger.ONE), "wrong config ref NFT policy");
+    assertNoFillWithConfigValue(
+        s, configValue(wrongName, BigInteger.ONE), "wrong config ref NFT name");
+    for (BigInteger quantity : List.of(BigInteger.ZERO, BigInteger.TWO)) {
+      assertNoFillWithConfigValue(
+          s, configValue(CONFIG_REF_NFT_V1, quantity), "non-unit config ref NFT quantity");
+    }
+
+    Scenario v11WithV1Nft =
+        withConfig(
+            s,
+            GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX,
+            configValue(CONFIG_REF_NFT_V1, BigInteger.ONE));
+    assertTrue(
+        DECODER
+            .decode(
+                v11WithV1Nft.slot(),
+                v11WithV1Nft.blockNo(),
+                v11WithV1Nft.tx(),
+                v11WithV1Nft.index())
+            .isEmpty(),
+        "V1.1 config credential must require the V1.1 ref NFT name");
+  }
+
+  @Test
   void malformedConfigOrWrongReferenceCredentialFailsClosed() {
     Scenario s = scenario();
     Map<OutputRef, Match> malformedConfigMatches = new LinkedHashMap<>(s.index().matches());
@@ -570,7 +621,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             s.configRef(),
             scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
             Match.DatumRef.ofInline(Fixtures.hash32(0xC5), new byte[] {0x01, 0x02}),
-            MultiAsset.EMPTY,
+            configValue(CONFIG_REF_NFT_V1, BigInteger.ONE),
             0));
 
     assertTrue(
@@ -623,7 +674,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             duplicateConfigRef,
             scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX)),
             Match.DatumRef.ofInline(Fixtures.hash32(0xC3), configDatum()),
-            MultiAsset.EMPTY,
+            configValue(CONFIG_REF_NFT_V1_1, BigInteger.ONE),
             0));
 
     assertTrue(
@@ -824,6 +875,35 @@ final class GeniusYieldOrderBookFillDecoderTest {
         reason);
   }
 
+  private static void assertNoFillWithConfigValue(Scenario s, MultiAsset configValue, String reason) {
+    Scenario changed =
+        withConfig(s, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX, configValue);
+
+    assertTrue(
+        DECODER.decode(changed.slot(), changed.blockNo(), changed.tx(), changed.index()).isEmpty(),
+        reason);
+  }
+
+  private static Scenario withConfig(Scenario s, String credentialHex, MultiAsset configValue) {
+    Map<OutputRef, Match> matches = new LinkedHashMap<>(s.index().matches());
+    matches.put(
+        s.configRef(),
+        unspent(
+            s.configRef(),
+            scriptAddress(HEX.parseHex(credentialHex)),
+            Match.DatumRef.ofInline(Fixtures.hash32(0xC1), configDatum()),
+            configValue,
+            0));
+    return new Scenario(
+        s.slot(),
+        s.blockNo(),
+        s.orderRef(),
+        s.configRef(),
+        s.referenceRef(),
+        s.tx(),
+        new FixedIndex(matches, s.index().datums()));
+  }
+
   private static Scenario scenario() {
     return scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, false);
   }
@@ -875,7 +955,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             configRef,
             scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
             Match.DatumRef.ofInline(Fixtures.hash32(0xC1), configDatum()),
-            MultiAsset.EMPTY,
+            configValue(CONFIG_REF_NFT_V1, BigInteger.ONE),
             0));
     matches.put(
         referenceRef,
@@ -935,7 +1015,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
               configRef,
               scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
               Match.DatumRef.ofInline(Fixtures.hash32(0xC1), configDatum()),
-              MultiAsset.EMPTY,
+              configValue(CONFIG_REF_NFT_V1, BigInteger.ONE),
               0));
     }
     if (includeReference) {
@@ -964,7 +1044,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             configRef,
             scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
             Match.DatumRef.ofInline(Fixtures.hash32(0xC1), configDatum()),
-            MultiAsset.EMPTY,
+            configValue(CONFIG_REF_NFT_V1, BigInteger.ONE),
             0));
     matches.put(
         referenceRef,
@@ -1250,6 +1330,10 @@ final class GeniusYieldOrderBookFillDecoderTest {
     return new MultiAsset(quantities);
   }
 
+  private static MultiAsset configValue(AssetId refNft, BigInteger quantity) {
+    return new MultiAsset(Map.of(refNft, quantity));
+  }
+
   private static byte[] configDatum() {
     CborWriter w = new CborWriter();
     writeConstr(w, 0, 8);
@@ -1278,6 +1362,12 @@ final class GeniusYieldOrderBookFillDecoderTest {
   private static byte[] withTrailingByte(byte[] bytes) {
     byte[] out = new byte[bytes.length + 1];
     System.arraycopy(bytes, 0, out, 0, bytes.length);
+    return out;
+  }
+
+  private static byte[] mutated(byte[] bytes) {
+    byte[] out = bytes.clone();
+    out[0] ^= 1;
     return out;
   }
 

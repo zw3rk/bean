@@ -47,11 +47,11 @@ public final class GeniusYieldOrderBookAudit {
       "bdbd054ac6fdc478fdaa42952214752183dd99defed59be2c29cc4cf";
   static final String V2_STAKE_FILL_HASH =
       "4cdd598594717af96c8629a43f87538b664a9997bd078e45b64a3bf8";
-  private static final String REF_NFT_POLICY =
+  static final String REF_NFT_POLICY =
       "fae686ea8f21d567841d703dea4d4221c2af071a6f2b433ff07c0af2";
-  private static final String REF_NFT_V1_NAME =
+  static final String REF_NFT_V1_NAME =
       "4aff78908ef2dce98bfe435fb3fd2529747b1c4564dff5adebedf4e46d0fc63d";
-  private static final String REF_NFT_V1_1_NAME =
+  static final String REF_NFT_V1_1_NAME =
       "682fd5d4b0d834a3aa219880fa193869b946ffb80dba5532abca0910c55ad5cd";
 
   private static final List<String> PAYMENT_CREDENTIALS =
@@ -337,7 +337,7 @@ public final class GeniusYieldOrderBookAudit {
     }
   }
 
-  private static AssetId refNft(String assetNameHex) {
+  static AssetId refNft(String assetNameHex) {
     return new AssetId(HEX.parseHex(REF_NFT_POLICY), HEX.parseHex(assetNameHex));
   }
 
