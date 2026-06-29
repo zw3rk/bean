@@ -159,3 +159,10 @@ relays. A draw picks a *pool* by stake, then a *relay* uniformly within that poo
     carry relays immediately (today they gain them as they re-register — the snapshot's reward-state
     row has none); (ii) live churn — the follower taking a dynamic peer supplier so the
     `PeerSelectionLoop` rotates the followed set (not just an initial selection).
+- **Staged rollout into the LIVE follow loop** — [../../plan/peer-governor-rollout.md](../../plan/peer-governor-rollout.md):
+  wiring the pure governor (the decision core above) into `MultiPeerFollower`'s live curation path
+  in three de-risked stages, `--peer-governor <off|shadow>` (env `BEAN_PEER_GOVERNOR`; `flag`/`enforce`
+  reserved). **SHADOW (done):** the governor's would-be decision is computed + logged each reconcile
+  cycle with **zero change to live peer selection** — including the live↔governor state mapping
+  (connected ≈ active; cold = the start-delta; in-progress = the churn delta) and the
+  freshness ≫ RTT ≫ recency quality ranking. FLAG/FLIP reserved.
