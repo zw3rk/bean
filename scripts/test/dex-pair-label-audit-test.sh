@@ -130,6 +130,10 @@ function rows(url) {
   if (mode === "empty") return [];
   if (mode === "object-response" && pathname === "/v1/dex/pools") return { rows: [pawChicoin] };
   if (pathname === "/v1/dex/pools") {
+    if (mode === "wing-global-filter-empty") {
+      if (dex === "WINGRIDERS_V2") return [];
+      return [wingPool];
+    }
     if (dex === "WINGRIDERS_V2") {
       if (mode === "wing-raw-pool-label") return [{ ...wingPool, asset_b_label: "575254", pair_label: "ADA/WRT" }];
       return [wingPool];
@@ -178,6 +182,10 @@ function rows(url) {
     return [pawChicoin, shortenedFallback, nightUsdm];
   }
   if (pathname === "/v1/dex/pairs") {
+    if (mode === "wing-global-filter-empty") {
+      if (dex === "WINGRIDERS_V2") return [];
+      return [wingPool];
+    }
     if (dex === "WINGRIDERS_V2") return [wingPool];
     if (mode === "pairs-raw-side-label") {
       return [{ ...aggregatePair, asset_b_label: "4d494e", pair_label: "ADA/MIN" }];
@@ -187,6 +195,10 @@ function rows(url) {
     return [aggregatePair, shortenedFingerprintPair];
   }
   if (pathname === "/v1/dex/volume") {
+    if (mode === "wing-global-filter-empty") {
+      if (dex === "WINGRIDERS_V2") return [];
+      return [wingVolume];
+    }
     if (dex === "WINGRIDERS_V2") {
       if (mode === "wing-raw-volume-label") return [{ ...wingVolume, pair_label: "ADA/575254" }];
       return [wingVolume];
@@ -201,6 +213,10 @@ function rows(url) {
     return [volumeRow];
   }
   if (pathname === "/v1/dex/trades") {
+    if (mode === "wing-global-filter-empty") {
+      if (dex === "WINGRIDERS_V2") return [];
+      return [wingTrade];
+    }
     if (dex === "WINGRIDERS_V2") {
       if (mode === "wing-raw-trade-label") return [{ ...wingTrade, asset_out_label: "575254", pair_label: "ADA/WRT" }];
       return [wingTrade];
@@ -415,7 +431,27 @@ if "$ROOT/scripts/dex-pair-label-audit.sh" \
   echo "expected DEX pair-label audit to fail without a required AXO sample" >&2
   exit 1
 fi
-grep -F 'required DEX sample missing' "$TMP/require-missing.err" >/dev/null
+grep -F 'required DEX filtered sample missing' "$TMP/require-missing.err" >/dev/null
+
+printf 'wing-global-filter-empty\n' >"$mode_file"
+if "$ROOT/scripts/dex-pair-label-audit.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-dex=WINGRIDERS_V2 \
+  --out="$TMP/wing-global-filter-empty.json" >/dev/null 2>"$TMP/wing-global-filter-empty.err"; then
+  echo "expected DEX pair-label audit to fail when global rows exist but filtered WingRiders routes are empty" >&2
+  exit 1
+fi
+grep -F 'required DEX filtered sample missing' "$TMP/wing-global-filter-empty.err" >/dev/null
+node - "$TMP/wing-global-filter-empty.json" <<'NODE'
+const fs = require("node:fs");
+const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (summary.status !== "failed") throw new Error(`unexpected status ${summary.status}`);
+if (!summary.dex_samples.WINGRIDERS_V2) throw new Error("expected unfiltered WINGRIDERS_V2 sample");
+if (summary.required_dex_samples.WINGRIDERS_V2 !== 0) {
+  throw new Error(`expected zero filtered WINGRIDERS_V2 samples, got ${summary.required_dex_samples.WINGRIDERS_V2}`);
+}
+NODE
 
 for mode in wing-raw-pool-label wing-raw-volume-label wing-raw-trade-label; do
   printf '%s\n' "$mode" >"$mode_file"

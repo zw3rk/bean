@@ -833,6 +833,10 @@ schemas.
   can require protocol-specific `GENIUSYIELD` or `MUESLISWAP_ORDERBOOK` fill exports without leaking
   pool/swap rows or relying only on an unmatched-filter negative. Public UI/status acceptance remains
   gated on real mainnet fill/cancel data and browser evidence.
+- [x] Required-DEX label-evidence hardening is mirrored in the analytics plan:
+  `scripts/dex-pair-label-audit.sh --require-dex=<DEX>` now fails when the requested protocol appears
+  only in unfiltered global rows while all filtered protocol routes are empty, preserving future
+  UI/status acceptance gates for per-protocol rollout evidence.
 - [x] Splash current CFMM local API-readiness hardening is mirrored in the analytics plan:
   `DexApiTest` now covers pinned `cfmm:v5` and `cfmm:v6` pools through local pools/single-pool/pairs
   responses with default-mainnet silence. Public Splash/Spectrum UI/status acceptance still requires

@@ -611,6 +611,12 @@ applicable.
   This lets a future MuesliSwap/GeniusYield public proof avoid top-N ordering accidents without
   claiming either protocol is public today. Verification: `make sentry-api-cf-test` and
   `bash scripts/test/dex-pair-label-audit-test.sh`.
+- [x] Harden required-DEX label evidence against broken filtered routes without claiming new public
+  protocol coverage: `scripts/dex-pair-label-audit.sh --require-dex=<DEX>` now records
+  `required_dex_samples` from the filtered pools, pairs, volume, order-book, and trade routes and fails
+  closed if the required protocol appears only in unfiltered global rows. Regression coverage includes a
+  positive WingRiders filtered-route sample and a negative where global WingRiders rows exist but every
+  filtered WingRiders route is empty.
 - [x] Future pure order-book DEX production evidence is now explicit without claiming public
   MuesliSwap/GeniusYield coverage: `scripts/cip26-public-evidence.sh
   --require-orderbook-dex=<DEX>` requires public filtered `/v1/dex/orderbook/fills` rows, and
@@ -1155,6 +1161,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   fail closed when a row exposes decoded `asset_a_label`/`asset_b_label` values but `pair_label`
   contains a different decoded side. Regression fixtures reject stale `PAW/MIN` and `ADA/WRT`
   pair labels while the current public mainnet evidence still passes.
+- [x] Harden required-DEX label evidence against global-only false positives without claiming new
+  protocol coverage: the DEX pair-label audit now distinguishes aggregate `dex_samples` from
+  filtered-route `required_dex_samples`, so `--require-dex=WINGRIDERS_V2` fails if the global routes show
+  WingRiders rows but the filtered WingRiders routes are empty.
 - [x] Harden recurring production evidence for pure order-book DEXes without claiming public
   MuesliSwap/GeniusYield coverage: public evidence now has `--require-orderbook-dex=<DEX>`, and the
   operational wrapper requires matching ClickHouse `dex_orderbook_fill` protocol rows, public

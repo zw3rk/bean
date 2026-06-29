@@ -378,6 +378,7 @@ const stats = {
   decoded_labels: 0,
   shortened_raw_fallbacks: 0,
   dex_samples: {},
+  required_dex_samples: {},
   errors: [],
 };
 
@@ -403,6 +404,7 @@ for (const [index, pair] of candidatePairs.slice(0, tradePairLimit).entries()) {
 }
 
 for (const dex of requiredDexes) {
+  let filteredSampleCount = 0;
   const filteredPools = fetchRows(
     routeUrl("/v1/dex/pools", { network, dex, limit: sampleLimit }),
     `DEX pools for ${dex}`,
@@ -427,6 +429,10 @@ for (const dex of requiredDexes) {
   auditRows(filteredPairs, `dex_pairs:${dex}`, stats.errors, stats);
   auditRows(filteredVolume, `dex_volume:${dex}`, stats.errors, stats);
   auditRows(filteredOrderbookFills, `dex_orderbook_fills:${dex}`, stats.errors, stats);
+  filteredSampleCount += filteredPools.filter((row) => text(row.dex) === dex).length;
+  filteredSampleCount += filteredPairs.filter((row) => text(row.dex) === dex).length;
+  filteredSampleCount += filteredVolume.filter((row) => text(row.dex) === dex).length;
+  filteredSampleCount += filteredOrderbookFills.filter((row) => text(row.dex) === dex).length;
 
   const filteredCandidatePairs = [];
   for (const row of [...filteredPairs, ...filteredPools, ...filteredVolume]) {
@@ -440,7 +446,9 @@ for (const dex of requiredDexes) {
     stats.trade_pairs_queried++;
     stats.trade_rows += rows.length;
     auditRows(rows, `dex_trades:${dex}`, stats.errors, stats);
+    filteredSampleCount += rows.filter((row) => text(row.dex) === dex).length;
   }
+  stats.required_dex_samples[dex] = filteredSampleCount;
 }
 if (!allowEmptyTrades && candidatePairs.length > 0 && globalTradeRows === 0) {
   stats.errors.push({
@@ -452,12 +460,12 @@ if (!allowEmptyTrades && candidatePairs.length > 0 && globalTradeRows === 0) {
   });
 }
 for (const dex of requiredDexes) {
-  if (!stats.dex_samples[dex]) {
+  if (!stats.required_dex_samples[dex]) {
     stats.errors.push({
       source: "dex_samples",
       row: -1,
       field: "dex",
-      reason: "required DEX sample missing",
+      reason: "required DEX filtered sample missing",
       label: dex,
     });
   }
