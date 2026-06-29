@@ -124,9 +124,9 @@ test("combined stack scorecard + regression floors", () => {
   }
 
   // Floors ratchet up only. Worker alone serves 19; the stack serves far more, and each landed
-  // roadmap workstream bumps these. WS-1 (pool registry) took served 47→52, backlog 33→28.
-  assert.ok(served >= 52, `combined stack coverage regressed: ${served} < 52`);
+  // roadmap workstream bumps these. WS-1 (pool) 47→52, WS-2 (governance) 52→64; backlog 33→16.
+  assert.ok(served >= 64, `combined stack coverage regressed: ${served} < 64`);
   assert.ok(served > workerServed, "the stack must serve strictly more than the Worker alone");
   // The true backlog only shrinks as roadmap workstreams land.
-  assert.ok(trueBacklog <= 28, `true stack backlog larger than expected: ${trueBacklog} > 28`);
+  assert.ok(trueBacklog <= 16, `true stack backlog larger than expected: ${trueBacklog} > 16`);
 });

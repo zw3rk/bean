@@ -22,6 +22,13 @@ import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
+import com.zw3rk.bean.ledger.conway.Governance.Role;
+import com.zw3rk.bean.ledger.conway.Governance.Vote;
+import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
@@ -162,6 +169,213 @@ public final class LedgerEntityApi {
                                     .num("retiring_epoch", epoch)
                                     .build())));
     return arr.build();
+  }
+
+  // ============================== governance (Koios gov / drep / vote) ===========================
+
+  /**
+   * Proposal list (Koios {@code proposal_list} + {@code proposal_votes} + {@code
+   * proposal_voting_summary}): every tabled governance proposal with its action payload, return
+   * address, metadata anchor, and the votes cast on it (per-voter + a yes/no/abstain tally). The
+   * tally is a raw <em>vote count</em>, not stake-weighted power (which needs ledger state).
+   */
+  public String govProposals() {
+    GovState gov = ledger.governance();
+    Map<GovActionId, Map<Voter, Vote>> allVotes = gov.votes();
+    Json.Arr arr = Json.arr();
+    gov.tabledProposals()
+        .forEach(
+            (id, proc) -> {
+              Map<Voter, Vote> votes = allVotes.getOrDefault(id, Map.of());
+              arr.raw(proposalJson(id, proc, votes));
+            });
+    return arr.build();
+  }
+
+  /** Vote list (Koios {@code vote_list}): every on-chain vote, keyed to its proposal. */
+  public String govVotes() {
+    Json.Arr arr = Json.arr();
+    ledger
+        .governance()
+        .votes()
+        .forEach((id, perVoter) -> perVoter.forEach((voter, vote) -> arr.raw(voteJson(id, voter, vote))));
+    return arr.build();
+  }
+
+  /** DRep list (Koios {@code drep_list}): every registered DRep credential + its metadata anchor. */
+  public String dreps() {
+    Map<Credential, Cert.Anchor> anchors = ledger.drepAnchors();
+    Json.Arr arr = Json.arr();
+    for (Credential drep : ledger.dreps()) {
+      arr.raw(drepObj(drep, anchors.get(drep)).build());
+    }
+    return arr.build();
+  }
+
+  /**
+   * DRep entity (Koios {@code drep_info} + {@code drep_metadata} + {@code drep_updates}, current
+   * slice): registration + metadata anchor for one DRep credential. Empty when not registered. The
+   * {@code hash} matches either a key- or script-credential DRep. Live voting power needs ledger
+   * state and is omitted.
+   */
+  public Optional<String> drep(byte[] hash) {
+    Credential found = matchingDrep(hash);
+    if (found == null) {
+      return Optional.empty();
+    }
+    return Optional.of(drepObj(found, ledger.drepAnchors().get(found)).build());
+  }
+
+  /** Votes cast by one DRep (Koios {@code drep_votes}). Empty when the DRep is not registered. */
+  public Optional<String> drepVotes(byte[] hash) {
+    if (matchingDrep(hash) == null) {
+      return Optional.empty();
+    }
+    return Optional.of(votesByVoter(v -> isDrep(v.role()) && matchesHash(v.hash(), hash)));
+  }
+
+  /** Committee votes (Koios {@code committee_votes}): all CC-hot votes (member mapping not tracked). */
+  public String committeeVotes() {
+    return votesByVoter(v -> v.role() == Role.CC_HOT_KEY || v.role() == Role.CC_HOT_SCRIPT);
+  }
+
+  /** Votes cast by one stake pool (Koios {@code pool_votes}). Empty when the pool is unknown. */
+  public Optional<String> poolVotes(byte[] poolId) {
+    if (!ledger.poolParams().containsKey(HEX.formatHex(poolId))) {
+      return Optional.empty();
+    }
+    return Optional.of(votesByVoter(v -> v.role() == Role.POOL_KEY && matchesHash(v.hash(), poolId)));
+  }
+
+  // ---- governance helpers ----
+
+  private static String proposalJson(GovActionId id, ProposalProcedure proc, Map<Voter, Vote> votes) {
+    int yes = 0;
+    int no = 0;
+    int abstain = 0;
+    Json.Arr voteArr = Json.arr();
+    for (Map.Entry<Voter, Vote> e : votes.entrySet()) {
+      voteArr.raw(voterVoteJson(e.getKey(), e.getValue()));
+      switch (e.getValue()) {
+        case YES -> yes++;
+        case NO -> no++;
+        case ABSTAIN -> abstain++;
+      }
+    }
+    Json.Obj summary = Json.obj().num("yes", yes).num("no", no).num("abstain", abstain);
+    Json.Obj o =
+        Json.obj()
+            .str("proposal_id", proposalId(id))
+            .str("tx_hash", HEX.formatHex(id.txId()))
+            .num("index", id.index())
+            .num("deposit", proc.deposit())
+            .str("return_account", rewardAddr(proc.rewardAccount()))
+            .raw("proposal_action", actionJson(proc.action()).build());
+    proc.anchor().ifPresentOrElse(a -> o.raw("anchor", anchorJson(a)), () -> o.nul("anchor"));
+    return o.raw("voting_summary", summary.build()).raw("votes", voteArr.build()).build();
+  }
+
+  private static String voteJson(GovActionId id, Voter voter, Vote vote) {
+    return Json.obj()
+        .str("proposal_id", proposalId(id))
+        .str("voter_role", voter.role().name().toLowerCase())
+        .str("voter_hash", HEX.formatHex(voter.hash()))
+        .str("vote", vote.name().toLowerCase())
+        .build();
+  }
+
+  private static String voterVoteJson(Voter voter, Vote vote) {
+    return Json.obj()
+        .str("voter_role", voter.role().name().toLowerCase())
+        .str("voter_hash", HEX.formatHex(voter.hash()))
+        .str("vote", vote.name().toLowerCase())
+        .build();
+  }
+
+  private static Json.Obj actionJson(GovAction a) {
+    Json.Obj o = Json.obj();
+    switch (a) {
+      case GovAction.ParameterChange pc ->
+          o.str("type", "parameter_change").str("param_update_cbor", HEX.formatHex(pc.protocolParamUpdate()));
+      case GovAction.HardForkInitiation hf ->
+          o.str("type", "hard_fork_initiation")
+              .num("major", hf.protocolVersion().major())
+              .num("minor", hf.protocolVersion().minor());
+      case GovAction.TreasuryWithdrawals tw ->
+          o.str("type", "treasury_withdrawals")
+              .num("total_withdrawal", tw.totalWithdrawal())
+              .num("withdrawal_count", tw.rewardAccounts().size());
+      case GovAction.NoConfidence nc -> o.str("type", "no_confidence");
+      case GovAction.UpdateCommittee uc ->
+          o.str("type", "update_committee").num("added", uc.added().size()).num("removed", uc.removed().size());
+      case GovAction.NewConstitution ncn -> {
+        o.str("type", "new_constitution");
+        ncn.scriptHash().ifPresent(h -> o.str("guardrail_script_hash", HEX.formatHex(h)));
+        ncn.anchor().ifPresent(an -> o.raw("constitution_anchor", anchorJson(an)));
+      }
+      case GovAction.InfoAction ia -> o.str("type", "info_action");
+    }
+    return o;
+  }
+
+  private Json.Obj drepObj(Credential drep, Cert.Anchor anchor) {
+    Json.Obj o =
+        Json.obj()
+            .str("drep_id", HEX.formatHex(drep.hash()))
+            .bool("is_script", drep.isScript())
+            .bool("registered", true);
+    if (anchor != null) {
+      o.raw("anchor", anchorJson(anchor));
+    } else {
+      o.nul("anchor");
+    }
+    return o;
+  }
+
+  /** Render all votes whose voter passes {@code keep} as a JSON array. */
+  private String votesByVoter(java.util.function.Predicate<Voter> keep) {
+    Json.Arr arr = Json.arr();
+    ledger
+        .governance()
+        .votes()
+        .forEach(
+            (id, perVoter) ->
+                perVoter.forEach(
+                    (voter, vote) -> {
+                      if (keep.test(voter)) {
+                        arr.raw(voteJson(id, voter, vote));
+                      }
+                    }));
+    return arr.build();
+  }
+
+  /** The registered DRep credential (key- or script-) matching {@code hash}, or null. */
+  private Credential matchingDrep(byte[] hash) {
+    if (hash.length != 28) {
+      throw new IllegalArgumentException("drep credential hash must be 28 bytes, was " + hash.length);
+    }
+    Credential key = Credential.keyHash(hash);
+    if (ledger.dreps().contains(key)) {
+      return key;
+    }
+    Credential script = Credential.scriptHash(hash);
+    return ledger.dreps().contains(script) ? script : null;
+  }
+
+  private static boolean isDrep(Role role) {
+    return role == Role.DREP_KEY || role == Role.DREP_SCRIPT;
+  }
+
+  private static boolean matchesHash(byte[] a, byte[] b) {
+    return java.util.Arrays.equals(a, b);
+  }
+
+  private static String proposalId(GovActionId id) {
+    return HEX.formatHex(id.txId()) + "#" + id.index();
+  }
+
+  private static String anchorJson(Cert.Anchor anchor) {
+    return Json.obj().str("url", anchor.url()).str("hash", HEX.formatHex(anchor.hash())).build();
   }
 
   // ============================== helpers =========================================================

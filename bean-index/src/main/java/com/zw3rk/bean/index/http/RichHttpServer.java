@@ -147,8 +147,31 @@ public final class RichHttpServer implements AutoCloseable {
       respond(ex, 200, requireLedger().poolRetirements());
     } else if (path.startsWith("/pool/")) {
       routePool(ex, segment(path, "/pool/"));
+    } else if ("/gov/proposals".equals(path)) {
+      respond(ex, 200, requireLedger().govProposals());
+    } else if ("/gov/votes".equals(path)) {
+      respond(ex, 200, requireLedger().govVotes());
+    } else if ("/gov/dreps".equals(path)) {
+      respond(ex, 200, requireLedger().dreps());
+    } else if (path.startsWith("/gov/dreps/")) {
+      routeDrep(ex, segment(path, "/gov/dreps/"));
+    } else if ("/gov/committee/votes".equals(path)) {
+      respond(ex, 200, requireLedger().committeeVotes());
+    } else if (path.startsWith("/gov/pool-votes/")) {
+      respondOrNotFound(
+          ex, requireLedger().poolVotes(poolIdBytes(segment(path, "/gov/pool-votes/"))), "pool");
     } else {
       respond(ex, 404, Json.obj().str("error", "not found").build());
+    }
+  }
+
+  /** Sub-route the {@code /gov/dreps/{idHex}[/votes]} family (one hex path param, optional suffix). */
+  private void routeDrep(HttpExchange ex, String rest) throws IOException {
+    if (rest.endsWith("/votes")) {
+      byte[] id = HEX.parseHex(rest.substring(0, rest.length() - "/votes".length()));
+      respondOrNotFound(ex, requireLedger().drepVotes(id), "drep");
+    } else {
+      respondOrNotFound(ex, requireLedger().drep(HEX.parseHex(rest)), "drep");
     }
   }
 

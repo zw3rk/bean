@@ -93,6 +93,14 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/pool/{id}",
     "/pool/{id}/delegators",
     "/pool/{id}/updates",
+    // WS-2 governance (LedgerProjection-backed)
+    "/gov/proposals",
+    "/gov/votes",
+    "/gov/dreps",
+    "/gov/dreps/{id}",
+    "/gov/dreps/{id}/votes",
+    "/gov/committee/votes",
+    "/gov/pool-votes/{id}",
   ],
 } as const;
 
@@ -305,6 +313,56 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/pool_updates": {
     server: "rich", route: "/pool/{id}/updates", level: "partial",
     note: "Current folded params as the latest update; per-epoch update history needs ledger state.",
+  },
+
+  // --- Governance (Rich /gov/*, from LedgerProjection.governance() — WS-2) ---
+  "/proposal_list": {
+    server: "rich", route: "/gov/proposals", level: "covered",
+    note: "Tabled proposals with action payload, return account, anchor, and embedded votes (Rich /gov/proposals).",
+  },
+  "/proposal_votes": {
+    server: "rich", route: "/gov/proposals", level: "covered",
+    note: "Per-proposal votes are embedded in each Rich /gov/proposals row.",
+  },
+  "/proposal_voting_summary": {
+    server: "rich", route: "/gov/proposals", level: "partial",
+    note: "Each proposal carries a yes/no/abstain vote COUNT; stake-weighted power needs ledger state.",
+  },
+  "/voter_proposal_list": {
+    server: "rich", route: "/gov/proposals", level: "partial",
+    note: "All tabled proposals (the set any voter can vote on); not filtered per voter.",
+  },
+  "/vote_list": {
+    server: "rich", route: "/gov/votes", level: "covered",
+    note: "Every on-chain vote keyed to its proposal (Rich /gov/votes).",
+  },
+  "/drep_list": {
+    server: "rich", route: "/gov/dreps", level: "covered",
+    note: "Registered DRep credentials + metadata anchors (Rich /gov/dreps).",
+  },
+  "/drep_info": {
+    server: "rich", route: "/gov/dreps/{id}", level: "covered",
+    note: "DRep registration + anchor (Rich /gov/dreps/{id}). Live voting power needs ledger state.",
+  },
+  "/drep_metadata": {
+    server: "rich", route: "/gov/dreps/{id}", level: "covered",
+    note: "DRep metadata anchor (url+hash) on the Rich DRep entity.",
+  },
+  "/drep_updates": {
+    server: "rich", route: "/gov/dreps/{id}", level: "partial",
+    note: "Current registration only; per-epoch DRep update history needs ledger state.",
+  },
+  "/drep_votes": {
+    server: "rich", route: "/gov/dreps/{id}/votes", level: "covered",
+    note: "Votes cast by one DRep (Rich /gov/dreps/{id}/votes).",
+  },
+  "/committee_votes": {
+    server: "rich", route: "/gov/committee/votes", level: "partial",
+    note: "All CC-hot votes (Rich /gov/committee/votes); CC member identity mapping is not tracked.",
+  },
+  "/pool_votes": {
+    server: "rich", route: "/gov/pool-votes/{id}", level: "covered",
+    note: "Votes cast by one stake pool (Rich /gov/pool-votes/{id}).",
   },
 
   // --- Ogmios (bean-index IS an Ogmios server) ---
