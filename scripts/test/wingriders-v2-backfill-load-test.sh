@@ -23,7 +23,7 @@ filtered="$TMP/filtered"
 write_raw_export "$raw"
 
 "$ROOT/scripts/wingriders-v2-backfill-load.sh" --help >"$TMP/help.out" 2>&1
-grep -F 'public_row_dexes evidence' "$TMP/help.out" >/dev/null
+grep -F 'public_row_dexes plus filtered WingRiders route rows' "$TMP/help.out" >/dev/null
 grep -F 'required DEX/CNT label evidence' "$TMP/help.out" >/dev/null
 
 "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
