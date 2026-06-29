@@ -861,6 +861,11 @@ schemas.
   full-index audit, source-authority, and linear-landing lanes. UI acceptance remains evidence-gated
   until public route, stream, browser, label-audit, screenshot, source-authority, or deploy evidence
   exists for the relevant open item.
+- [x] Latest no-secret public drift and source-authority refresh is mirrored in the analytics ledger:
+  [Public drift and source refresh](../reports/2026-06-30-public-drift-source-refresh.md) records
+  fresh public DEX/CNT, mempool, and source-authority artifacts at `20260629T230557Z`. The UI still
+  has no new production DEX breadth, deterministic mempool rows, live pending/filled browser proof,
+  or source-authority evidence to accept.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `310b34b96`. This UI plan only mirrors the request; live

@@ -206,6 +206,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-post-mempool-parallel-batch.md](reports/2026-06-30-post-mempool-parallel-batch.md) — Post-mempool parallel backlog batch - 2026-06-30
 - [reports/2026-06-30-post-pending-worker-batch.md](reports/2026-06-30-post-pending-worker-batch.md) — Post-pending DEX worker batch - 2026-06-30
 - [reports/2026-06-30-public-dex-cnt-recheck.md](reports/2026-06-30-public-dex-cnt-recheck.md) — Public DEX/CNT route recheck
+- [reports/2026-06-30-public-drift-source-refresh.md](reports/2026-06-30-public-drift-source-refresh.md) — Public drift and source refresh - 2026-06-30
 - [reports/2026-06-30-public-mempool-recheck.md](reports/2026-06-30-public-mempool-recheck.md) — Public mempool route recheck
 - [reports/2026-06-30-public-recheck-wrapper-fix.md](reports/2026-06-30-public-recheck-wrapper-fix.md) — Public DEX/CNT recheck wrapper fix
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30

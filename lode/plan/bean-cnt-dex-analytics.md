@@ -2245,6 +2245,13 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   Worker/static deploy evidence, deterministic mainnet mempool/live pending proof, full-index
   protocol audits, Splash/Spectrum and VyFinance source authority, and final linear landing. The
   batch is intentionally parked on named external inputs; planning does not close the unchecked gates.
+- [x] Latest no-secret public drift and source-authority refresh is archived:
+  [Public drift and source refresh](../reports/2026-06-30-public-drift-source-refresh.md) records
+  `public-dex-cnt-recheck-20260629T230557Z/`,
+  `public-mempool-recheck-20260629T230557Z/`, and
+  `source-authority-recheck-20260629T230557Z/`. Public DEX/CNT label evidence still passes for the
+  current public set, mainnet mempool rows remain zero, and Splash/Spectrum plus VyFinance still have
+  no primary source-authority artifact.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

@@ -70,6 +70,7 @@ title: "reports/ index"
 - [Post-mempool parallel backlog batch - 2026-06-30](2026-06-30-post-mempool-parallel-batch.md)
 - [Post-pending DEX worker batch - 2026-06-30](2026-06-30-post-pending-worker-batch.md)
 - [Public DEX/CNT route recheck](2026-06-30-public-dex-cnt-recheck.md)
+- [Public drift and source refresh - 2026-06-30](2026-06-30-public-drift-source-refresh.md)
 - [Public mempool route recheck](2026-06-30-public-mempool-recheck.md)
 - [Public DEX/CNT recheck wrapper fix](2026-06-30-public-recheck-wrapper-fix.md)
 - [DEX source-authority refresh - 2026-06-30](2026-06-30-source-authority-refresh.md)
