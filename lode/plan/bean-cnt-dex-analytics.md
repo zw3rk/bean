@@ -2001,6 +2001,12 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   `status.json`, `dex-coverage.json`, `cip26-public-evidence`, `dex-pair-label-audit`, and
   `cnt-label-audit`. This refreshes current public evidence only; it does not close future
   Worker/static, CNT/CIP-26, label-quality, or new-protocol gates.
+- [x] Current no-secret public DEX/CNT artifact bundle is refreshed in
+  [Public DEX/CNT route recheck - 2026-06-29](../reports/2026-06-29-public-dex-cnt-recheck.md):
+  `public-dex-cnt-recheck-20260629T142347Z/` archives `status.json`, `dex-coverage.json`,
+  `cip26-public-evidence.txt`, `dex-pair-label-audit.{json,txt}`, and
+  `cnt-label-audit.{json,txt}` for Worker `0.1.0+220462deb1f7`. This is a drift check for the
+  already-public row set only.
 - [x] Protocol/source/full-index auditor `Linnaeus the 4th`
   (`019f13b5-14ef-7940-b06b-4af12b3b9bb8`) confirmed the protocol split: WingRiders local decoder
   readiness exists but public coverage is operator-gated; Splash/Spectrum and VyFinance remain
