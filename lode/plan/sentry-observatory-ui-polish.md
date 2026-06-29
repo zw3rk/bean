@@ -187,6 +187,16 @@ schemas.
   parked as WingRiders production coverage, CNT/CIP-26 reload evidence, Worker/static deploy evidence,
   deterministic mainnet mempool proof, live pending/filled proof, full-index protocol scans,
   Splash/Spectrum authority evidence, VyFinance authority evidence, and linear-only landing.
+- [x] 2026-06-29 fresh parallel backlog batch is mirrored in the analytics ledger:
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#next-backlog-worker-batch-while-muesli-waits-2026-06-29)
+  records the active WingRiders, CNT/CIP-26, Worker/static deploy-evidence, and deterministic
+  mempool/live-order audit agents while keeping the actual production/public gates unchecked until
+  route, label, status, body, stream, browser, and linear-history evidence is archived.
+- [x] 2026-06-29 fresh parallel backlog outcomes are mirrored in the analytics ledger: WingRiders stays
+  operator-gated, CNT/CIP-26 reloads now write durable provenance artifacts locally, future deploy
+  evidence now checks the global `/v1/dex/trades` route, and the JDK coordinator has local public
+  body-GET parity. Public deploy, deterministic mempool, live pending/filled, and linear-history gates
+  remain unchecked there.
 - [x] 2026-06-29 VyFinance parallel authority recheck is mirrored in the analytics ledger:
   [2026-06-29-vyfinance-authority-recheck.md](../reports/2026-06-29-vyfinance-authority-recheck.md)
   records that public docs/GitHub/API/app/audit checks still found no deployable source/hash

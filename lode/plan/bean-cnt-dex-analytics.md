@@ -1855,6 +1855,37 @@ available.
   `cloud/sentry-api-cf/test/worker-cnt-dex-label.test.ts`. This does not close the future
   Worker/static deploy evidence gate until the bundle is deployed and public route evidence is
   archived.
+- [x] Fresh parallel backlog batch started while the Muesli worker is pending: spawned read-only
+  auditors for WingRiders production coverage (`Leibniz the 4th`), recurring CNT/CIP-26 reload health
+  (`Kuhn the 4th`), Worker/static deploy evidence including the local global-trades route fix
+  (`Bohr the 4th`), and deterministic mainnet mempool/live pending-filled proof (`Plato the 4th`).
+  These agents must not edit files or close production gates; their output feeds the worker prompts
+  below.
+- [x] Reconcile `Leibniz the 4th` into a WingRiders operator handoff: no remaining safe local public
+  coverage change exists. WingRiders stays blocked on `scripts/wingriders-v2-backfill-load.sh`,
+  guarded Box B/Box A export/load, Worker/static coverage-copy update, `public_row_dexes=WINGRIDERS_V2`,
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2`, public route samples, label
+  evidence, and dashboard evidence.
+- [x] Reconcile `Kuhn the 4th` into a local CNT/CIP-26 hardening slice plus recurring operator gate:
+  `scripts/cip26-cnt-reload.sh` now writes first-class `cip26-source.properties` and
+  `cnt-reload-evidence.properties` artifacts for successful export-only and full reload runs, and
+  cleans stale success artifacts before failed validations. The recurring production gate remains on
+  registry refresh, `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion,
+  `/v1/cnt/{tokens,token}`, `cnt-label-audit`, and UI evidence.
+- [x] Reconcile `Bohr the 4th` into the Worker/static deploy-evidence hardening slice:
+  `scripts/dex-cnt-operational-evidence.sh` now archives `public-dex-trades-global.json` from
+  `/v1/dex/trades?network=<net>&limit=5` without a `pair` filter and fails closed on non-array, empty,
+  wrong-network, or malformed trade rows. This proves the local no-pair route fix before the next
+  Worker/static deploy; public deploy evidence remains open.
+- [x] Reconcile `Plato the 4th` into a local coordinator hardening slice plus live-proof handoff:
+  the JDK coordinator now has public `GET /v1/bodies/<network>/<kind>/<idhex>` parity for local replay
+  and portable deployments, with 200/404/400 route coverage. Deterministic mainnet body capture and
+  live pending/filled proof remain blocked on controlled-node traffic, captured CBOR bodies,
+  timestamps, stream frames, consumed-output reconciliation, and browser evidence.
+- [x] Close the fresh audit batch and integrate its local slices: WingRiders remains operator-gated,
+  CNT/CIP-26 reload provenance is locally hardened, Worker/static deploy evidence now covers the global
+  trades route, and coordinator body retrieval parity is locally hardened. Keep the still-open
+  production/public gates unchecked below until their evidence exists.
 
 ### Open missing-item todo ledger (2026-06-27)
 
