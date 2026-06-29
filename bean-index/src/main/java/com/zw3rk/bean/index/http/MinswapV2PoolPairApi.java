@@ -24,6 +24,7 @@ import com.zw3rk.bean.index.dex.MinswapV2PoolPairContext;
 import com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolver;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 
 /** Internal resolver surface for Minswap V2 pending-order LP asset context. */
@@ -45,6 +46,18 @@ final class MinswapV2PoolPairApi {
     index.tip().ifPresent(tip -> out.raw("tip", tipJson(tip)));
     context.poolPair().ifPresent(pair -> out.raw("pool_pair", poolPairJson(pair)));
     return out.build();
+  }
+
+  String snapshot() {
+    var resolver = new MinswapV2QueryIndexPoolPairResolver(index);
+    List<MinswapV2PoolPair> currentPairs = resolver.currentPairs();
+    Json.Arr pairs = Json.arr();
+    for (MinswapV2PoolPair pair : currentPairs) {
+      pairs.raw(poolPairJson(pair));
+    }
+    Json.Obj out = Json.obj().num("pair_count", currentPairs.size());
+    index.tip().ifPresent(tip -> out.raw("tip", tipJson(tip)));
+    return out.raw("pairs", pairs.build()).build();
   }
 
   private static String tipJson(IndexPoint tip) {

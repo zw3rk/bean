@@ -1687,16 +1687,17 @@ new external evidence.
   com.zw3rk.bean.index.dex.MinswapV2PendingOrderContextTest --tests
   com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
   com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
-- [ ] Minswap V2 runtime endpoint/cache wiring remains open: expose a tip-tagged bean-index
-  LP-asset-to-pair snapshot/lookup endpoint backed by the QueryIndex resolver, add an ingest-side
-  cached HTTP resolver that never calls HTTP on the mempool hot path, fail closed on stale/malformed/
-  duplicate/missing resolver data, configure it only for mainnet, and archive live pending plus
-  filled/reconciled evidence before closing production decoding.
-- [x] Bean-index Minswap V2 resolver endpoint is implemented without closing ingest/deploy proof:
+- [ ] Minswap V2 runtime cache/deploy wiring remains open: add an ingest-side cached HTTP resolver
+  that never calls HTTP on the mempool hot path, fail closed on stale/malformed/duplicate/missing
+  resolver data, configure it only for mainnet, and archive live pending plus filled/reconciled
+  evidence before closing production decoding.
+- [x] Bean-index Minswap V2 resolver snapshot/lookup endpoints are implemented without closing
+  ingest/deploy proof: `GET /dex/minswap-v2/pool-pairs` returns a tip-tagged snapshot with
+  `pair_count` and current unambiguous pool-pair rows, while
   `GET /dex/minswap-v2/pool-pair/{policy.asset_name}` returns resolver status, the index tip, and
   decoded pool-pair assets when the QueryIndex resolver is current/unambiguous. `RichHttpServerTest`
-  proves the endpoint works without enabling the broader Dex API and returns `MISSING` without a
-  `pool_pair` payload for unknown LP assets. Focused verification: `nix develop
+  proves the endpoints work without enabling the broader Dex API and the lookup route returns
+  `MISSING` without a `pool_pair` payload for unknown LP assets. Focused verification: `nix develop
   --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
   com.zw3rk.bean.index.http.RichHttpServerTest --tests
   com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolverTest --rerun-tasks`.

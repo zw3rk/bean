@@ -206,6 +206,13 @@ final class RichHttpServerTest {
       assertTrue(body.contains("\"asset_a\":{\"ada\":true}"), body);
       assertTrue(body.contains("\"asset_id\":\"" + assetId(min) + "\""), body);
 
+      String snapshot = getAt(bu, "/dex/minswap-v2/pool-pairs").body();
+      assertTrue(snapshot.contains("\"pair_count\":1"), snapshot);
+      assertTrue(snapshot.contains("\"slot\":123"), snapshot);
+      assertTrue(snapshot.contains("\"pairs\":[{"), snapshot);
+      assertTrue(snapshot.contains("\"pool_id\":\"01020304\""), snapshot);
+      assertTrue(snapshot.contains("\"lp_asset\":\"" + assetId(lp) + "\""), snapshot);
+
       AssetId unknown = new AssetId(MINSWAP_V2_AUTHEN_POLICY, HEX.parseHex("01020305"));
       String missing = getAt(bu, "/dex/minswap-v2/pool-pair/" + assetId(unknown)).body();
       assertTrue(missing.contains("\"status\":\"MISSING\""), missing);

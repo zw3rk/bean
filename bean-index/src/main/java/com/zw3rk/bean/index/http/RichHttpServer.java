@@ -186,6 +186,8 @@ public final class RichHttpServer implements AutoCloseable {
       respond(ex, 200, readIndex(() -> api.tokens(tokenRanking(ex), tokenLimit(ex))));
     } else if ("/dex/pools".equals(path)) {
       respond(ex, 200, readIndex(() -> requireDex().pools()));
+    } else if ("/dex/minswap-v2/pool-pairs".equals(path)) {
+      respond(ex, 200, readIndex(minswapV2PoolPairApi::snapshot));
     } else if (path.startsWith("/dex/minswap-v2/pool-pair/")) {
       respond(
           ex,

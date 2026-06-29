@@ -20,10 +20,13 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -44,6 +47,24 @@ public final class MinswapV2QueryIndexPoolPairResolver implements MinswapV2PoolP
 
   public MinswapV2QueryIndexPoolPairResolver(QueryIndex index) {
     this.index = Objects.requireNonNull(index, "index");
+  }
+
+  /** Returns the current, unambiguous Minswap V2 pool pairs visible in the live UTxO view. */
+  public List<MinswapV2PoolPair> currentPairs() {
+    Map<String, AssetId> candidateLpAssets = new LinkedHashMap<>();
+    for (Match match : index.matchesByPolicy(MinswapV2.AUTHEN_POLICY)) {
+      if (!match.isUnspent()) {
+        continue;
+      }
+      poolLpAsset(match.assets())
+          .ifPresent(lp -> candidateLpAssets.putIfAbsent(HEX.formatHex(lp.assetName()), lp));
+    }
+    return candidateLpAssets.values().stream()
+        .map(this::resolve)
+        .filter(MinswapV2PoolPairContext::isCurrentUnambiguous)
+        .map(context -> context.poolPair().orElseThrow())
+        .sorted(Comparator.comparing(MinswapV2PoolPair::poolId))
+        .toList();
   }
 
   @Override
@@ -119,5 +140,25 @@ public final class MinswapV2QueryIndexPoolPairResolver implements MinswapV2PoolP
         && !Arrays.equals(name, MinswapV2.MSP)
         && !Arrays.equals(name, MinswapV2.MSF)
         && !Arrays.equals(name, MinswapV2.MSGS);
+  }
+
+  private static Optional<AssetId> poolLpAsset(MultiAsset value) {
+    boolean hasPoolNft = false;
+    AssetId lpAsset = null;
+    for (Map.Entry<AssetId, java.math.BigInteger> e : value.quantities().entrySet()) {
+      AssetId asset = e.getKey();
+      if (e.getValue().signum() <= 0 || !Arrays.equals(asset.policyId(), MinswapV2.AUTHEN_POLICY)) {
+        continue;
+      }
+      if (Arrays.equals(asset.assetName(), MinswapV2.MSP)) {
+        hasPoolNft = true;
+      } else if (isMinswapV2LpAsset(asset)) {
+        if (lpAsset != null) {
+          return Optional.empty();
+        }
+        lpAsset = asset;
+      }
+    }
+    return hasPoolNft && lpAsset != null ? Optional.of(lpAsset) : Optional.empty();
   }
 }

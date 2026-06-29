@@ -58,6 +58,29 @@ final class MinswapV2QueryIndexPoolPairResolverTest {
   }
 
   @Test
+  void currentPairsReturnsOnlyCurrentUnambiguousPools() {
+    AssetId other = lp("05060708");
+    AssetId ambiguous = lp("0a0b0c0d");
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(
+        block(
+            100,
+            0xA1,
+            0x10,
+            poolOutput(other, true),
+            poolOutput(LP, true),
+            poolOutput(ambiguous, true),
+            poolOutput(ambiguous, true, Fixtures.baseAddress(0x09, 0x09))));
+
+    List<String> poolIds =
+        new MinswapV2QueryIndexPoolPairResolver(index).currentPairs().stream()
+            .map(MinswapV2PoolPair::poolId)
+            .toList();
+
+    assertEquals(List.of("01020304", "05060708"), poolIds);
+  }
+
+  @Test
   void returnsMissingForUnknownOrNonMinswapLpAssets() {
     InMemoryIndex index = new InMemoryIndex();
     MinswapV2QueryIndexPoolPairResolver resolver = new MinswapV2QueryIndexPoolPairResolver(index);
