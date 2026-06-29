@@ -33,8 +33,11 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
+import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
+import com.zw3rk.bean.network.protocols.peerselection.PeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionAction;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionTargets;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
@@ -508,6 +511,25 @@ public final class MultiPeerFollower {
   // on peer teardown. Multi-writer across peer threads ⇒ ConcurrentHashMap.
   private final Map<String, Long> lastServedAtMillis = new ConcurrentHashMap<>();
 
+  // #64: the canonical per-peer quality metric the FLAG/ENFORCE governor ranks by — bean's REAL
+  // signal, replacing the freshness/RTT/recency proxy. Fed from the live follow events: an ADOPT
+  // marks the winning peer served (upstreamyness) + fetched (its run's block count,
+  // fetchynessBlocks);
+  // a fast-evict marks the dropped peer a failure. MutablePeerMetrics is already concurrent
+  // (ConcurrentHashMap-backed), so the peer threads + reconcile loop update it without extra
+  // locking.
+  // Keyed by ShadowGovernor.addressFor(peerString) — the same content-addressed identity the
+  // governor's forward map uses — so the metric overload resolves the governor's addresses
+  // directly.
+  private final MutablePeerMetrics peerMetrics = new MutablePeerMetrics();
+
+  // #59/#64: the current big-ledger backbone (top-90%-stake pools' relays) the FLAG/ENFORCE trim
+  // must NEVER shed — they are the fast-propagating core a forged block must reach. Supplied by the
+  // node wiring (FullNodeMain caches the per-cycle GovernorPeers.bigLedger()); folded into the
+  // governor's protected localRoots in governorAct. Volatile holder, default empty (no protection
+  // beyond the configured roots). Irrelevant on the OFF/SHADOW path (no trim).
+  private volatile Supplier<Set<String>> bigLedgerView = Set::of;
+
   /**
    * A peer validator's (epoch, η), captured in the peer's own thread for safe cross-thread publish.
    */
@@ -549,6 +571,19 @@ public final class MultiPeerFollower {
     this.peerGovernorMode = mode == null ? PeerGovernorMode.OFF : mode;
     this.rttView = rttView == null ? RttView.NONE : rttView;
     this.shadowLocalRoots = localRoots == null ? Set.of() : Set.copyOf(localRoots);
+  }
+
+  /**
+   * #59/#64: wire the live big-ledger backbone view — the top-90%-stake pools' relays the
+   * FLAG/ENFORCE trim must never shed (they are the fast-propagating core a forged block must
+   * reach). {@code governorAct} folds {@code view.get()} into the governor's protected local roots
+   * each cycle, so the over-active demotion can never pick a backbone peer even when it ranks
+   * lowest. The supplier is read fresh each cycle so the protected set tracks the current sample;
+   * pass {@link java.util.Set#of()} (the default) for no extra protection. Irrelevant while the
+   * governor is OFF/SHADOW (no trim). Must be called before {@code follow(...)}.
+   */
+  public void setBigLedgerView(Supplier<Set<String>> view) {
+    this.bigLedgerView = view == null ? Set::of : view;
   }
 
   /**
@@ -718,6 +753,10 @@ public final class MultiPeerFollower {
       long now = System.currentTimeMillis();
       Set<String> evict = healthTick(health, peerTipHeights(), wanted, now);
       for (String peer : evict) {
+        // #64: a fast-evicted peer fell behind the field / went silent — record it as a failure in
+        // the canonical quality metric the FLAG/ENFORCE governor ranks by, so a repeatedly-evicted
+        // peer ranks below healthy ones and is the first the trim sheds.
+        peerMetrics.recordFailure(ShadowGovernor.addressFor(peer));
         PeerSession s = sessions.get(peer); // unblock its in-flight read so it exits this tick
         if (s != null) {
           try {
@@ -742,8 +781,10 @@ public final class MultiPeerFollower {
           }
         }
         // peer-governor FLAG/ENFORCE: let the governor TRIM the connect-all `desired` toward the
-        // active target by quality (protecting roots + big-ledger) BEFORE reconcile applies it — the
-        // live behaviour change. SHADOW only logs (below); OFF connects-all. governorAct swallows any
+        // active target by quality (protecting roots + big-ledger) BEFORE reconcile applies it —
+        // the
+        // live behaviour change. SHADOW only logs (below); OFF connects-all. governorAct swallows
+        // any
         // failure and returns `desired` unchanged, so a governor bug falls back to connect-all.
         if (peerGovernorMode == PeerGovernorMode.FLAG
             || peerGovernorMode == PeerGovernorMode.ENFORCE) {
@@ -752,7 +793,8 @@ public final class MultiPeerFollower {
         reconcile(desired, wanted, threads, running);
         lastReconcileAtMillis = now;
         // SHADOW: the live reconcile above has ALREADY made its decision and is unaffected. Only in
-        // SHADOW do we compute + log the governor's would-be action over a snapshot of the live loop.
+        // SHADOW do we compute + log the governor's would-be action over a snapshot of the live
+        // loop.
         // shadowTick is self-guarded and touches no live set, so it can never alter peer selection.
         if (peerGovernorMode == PeerGovernorMode.SHADOW) {
           shadowTick(desired, shadowLocalRoots, threads.size(), evict.size(), now);
@@ -965,31 +1007,83 @@ public final class MultiPeerFollower {
       Map<String, Long> servedAtMillis,
       RttView rtt) {
     if (mode == PeerGovernorMode.OFF) {
-      return Optional.empty(); // OFF: no compute, no log, zero overhead. SHADOW/FLAG/ENFORCE compute.
+      return Optional
+          .empty(); // OFF: no compute, no log, zero overhead. SHADOW/FLAG/ENFORCE compute.
     }
     try {
-      // Materialise the RTT signal into a plain map over a copy of the peer universe, so a throwing
-      // RttView is caught HERE (defence in depth) and the snapshot is fully detached from live
-      // state. Only peers we actually have are queried.
-      Map<String, Double> rttNanos = new HashMap<>();
-      for (String p : connected) {
-        OptionalDouble v = rtt.smoothedNanos(p);
-        if (v.isPresent()) {
-          rttNanos.put(p, v.getAsDouble());
-        }
-      }
-      ShadowGovernor.Snapshot snapshot =
-          new ShadowGovernor.Snapshot(
-              desired, connected, localRoots, tipBlockNo, rttNanos, servedAtMillis);
-      return Optional.of(ShadowGovernor.shadow(snapshot, shadowTargets(desired.size())));
+      return Optional.of(
+          ShadowGovernor.shadow(
+              snapshotOf(desired, connected, localRoots, tipBlockNo, servedAtMillis, rtt),
+              shadowTargets(desired.size())));
     } catch (RuntimeException shadowFailure) {
-      // The shadow is advisory + best-effort: a snapshot/policy bug must never reach the follow
-      // loop. Log loudly so the failure is not silent, then swallow.
-      System.err.printf(
-          "[peer-governor] shadow computation failed (swallowed, live selection unaffected): %s%n",
-          shadowFailure);
+      logShadowFailure(shadowFailure);
       return Optional.empty();
     }
+  }
+
+  /**
+   * #64: as {@link #shadowDecision(PeerGovernorMode, Set, Set, Set, Map, Map, RttView)} but rank by
+   * the supplied {@link PeerMetrics} (bean's REAL {@link MutablePeerMetrics}: failures +
+   * delivery/fetch recency) instead of the freshness/RTT proxy. The production FLAG/ENFORCE trim
+   * ({@code governorAct}) and the SHADOW log ({@code shadowTick}) use this so the decision reflects
+   * which peers actually serve/fetch us the chain, not just their momentary tip lag. The {@code
+   * tipBlockNo}/{@code servedAtMillis}/{@code rtt} inputs still populate the snapshot (for the
+   * mapped state) but no longer drive the ranking — {@code quality} does.
+   */
+  static Optional<ShadowGovernor.Decision> shadowDecision(
+      PeerGovernorMode mode,
+      Set<String> desired,
+      Set<String> connected,
+      Set<String> localRoots,
+      Map<String, Long> tipBlockNo,
+      Map<String, Long> servedAtMillis,
+      RttView rtt,
+      PeerMetrics quality) {
+    if (mode == PeerGovernorMode.OFF) {
+      return Optional
+          .empty(); // OFF: no compute, no log, zero overhead. SHADOW/FLAG/ENFORCE compute.
+    }
+    try {
+      return Optional.of(
+          ShadowGovernor.shadow(
+              snapshotOf(desired, connected, localRoots, tipBlockNo, servedAtMillis, rtt),
+              shadowTargets(desired.size()),
+              quality));
+    } catch (RuntimeException shadowFailure) {
+      logShadowFailure(shadowFailure);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Build the detached governor snapshot, materialising the RTT signal into a plain map (so a
+   * throwing {@link RttView} surfaces inside the caller's guard) over a copy of the peer universe —
+   * only peers we actually have are queried. All inputs are copied by the {@link
+   * ShadowGovernor.Snapshot} record, so the result shares no live state.
+   */
+  private static ShadowGovernor.Snapshot snapshotOf(
+      Set<String> desired,
+      Set<String> connected,
+      Set<String> localRoots,
+      Map<String, Long> tipBlockNo,
+      Map<String, Long> servedAtMillis,
+      RttView rtt) {
+    Map<String, Double> rttNanos = new HashMap<>();
+    for (String p : connected) {
+      OptionalDouble v = rtt.smoothedNanos(p);
+      if (v.isPresent()) {
+        rttNanos.put(p, v.getAsDouble());
+      }
+    }
+    return new ShadowGovernor.Snapshot(
+        desired, connected, localRoots, tipBlockNo, rttNanos, servedAtMillis);
+  }
+
+  /** Log a swallowed shadow-compute failure (advisory + best-effort; never reaches the loop). */
+  private static void logShadowFailure(RuntimeException shadowFailure) {
+    System.err.printf(
+        "[peer-governor] shadow computation failed (swallowed, live selection unaffected): %s%n",
+        shadowFailure);
   }
 
   /**
@@ -1018,9 +1112,18 @@ public final class MultiPeerFollower {
       Set<String> connected = Set.copyOf(sessions.keySet());
       Map<String, Long> tipBlockNo = peerTipHeights();
       Map<String, Long> served = new HashMap<>(lastServedAtMillis);
+      // #64: log what the REAL-metric-driven governor would do (the same ranking FLAG/ENFORCE acts
+      // on), not the proxy — so SHADOW previews the production decision faithfully.
       Optional<ShadowGovernor.Decision> decision =
           shadowDecision(
-              PeerGovernorMode.SHADOW, desired, connected, localRoots, tipBlockNo, served, rttView);
+              PeerGovernorMode.SHADOW,
+              desired,
+              connected,
+              localRoots,
+              tipBlockNo,
+              served,
+              rttView,
+              peerMetrics);
       if (decision.isEmpty()) {
         return; // a swallowed shadow failure (already logged) — nothing to report
       }
@@ -1045,22 +1148,36 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * peer-governor FLAG/ENFORCE: compute the governor's decision over the live snapshot and APPLY its
-   * over-target demotion to {@code desired} — trim the connect-all set toward the active target,
-   * shedding the lowest-quality peers (the governor never demotes local roots, nor — once wired —
-   * big-ledger backbone peers). This is the live behaviour change vs SHADOW (which only logs). FLAG
-   * runs alongside the independent health-evict (a backstop); ENFORCE treats the governor as
-   * authoritative (evict stays as a hard safety net). A governor failure is swallowed → falls back
-   * to connect-all (returns {@code desired} unchanged), so a governor bug can never strand the loop.
+   * peer-governor FLAG/ENFORCE: compute the governor's decision over the live snapshot and APPLY
+   * its over-target demotion to {@code desired} — trim the connect-all set toward the active
+   * target, shedding the lowest-quality peers (the governor never demotes local roots, nor — once
+   * wired — big-ledger backbone peers). This is the live behaviour change vs SHADOW (which only
+   * logs). FLAG runs alongside the independent health-evict (a backstop); ENFORCE treats the
+   * governor as authoritative (evict stays as a hard safety net). A governor failure is swallowed →
+   * falls back to connect-all (returns {@code desired} unchanged), so a governor bug can never
+   * strand the loop.
    */
   private Set<String> governorAct(Set<String> desired) {
     try {
       Set<String> connected = Set.copyOf(sessions.keySet());
       Map<String, Long> tipBlockNo = peerTipHeights();
       Map<String, Long> served = new HashMap<>(lastServedAtMillis);
+      // #59: the trim must never shed the configured roots OR the big-ledger backbone — fold both
+      // into the governor's protected localRoots (the governor never demotes a local root). #64:
+      // rank
+      // by the REAL metric (peerMetrics) so the shed picks the genuinely worst by failures +
+      // recency.
+      Set<String> protectedRoots = protectedRoots(shadowLocalRoots, bigLedgerView.get());
       Optional<ShadowGovernor.Decision> decision =
           shadowDecision(
-              peerGovernorMode, desired, connected, shadowLocalRoots, tipBlockNo, served, rttView);
+              peerGovernorMode,
+              desired,
+              connected,
+              protectedRoots,
+              tipBlockNo,
+              served,
+              rttView,
+              peerMetrics);
       Set<String> trimmed = governorTrim(desired, decision);
       if (trimmed.size() != desired.size()) {
         System.out.printf(
@@ -1082,11 +1199,25 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * #59: the set the FLAG/ENFORCE trim must never shed — the configured local roots ∪ the current
+   * big-ledger backbone. Passed as the governor's {@code localRoots} (which {@link
+   * PeerSelectionGovernor} excludes from the over-active {@code DemoteHot} candidates), so the
+   * backbone survives the trim even when it ranks lowest by quality. Package-visible + pure so the
+   * union is testable without the loop.
+   */
+  static Set<String> protectedRoots(Set<String> localRoots, Set<String> bigLedger) {
+    Set<String> out = new LinkedHashSet<>(localRoots);
+    out.addAll(bigLedger);
+    return out;
+  }
+
+  /**
    * Pure: apply the governor's would-be {@code DemoteHot} to a desired set — return {@code desired}
-   * minus the shed peers (the lowest-quality over-target peers the governor chose). Any other action
-   * (PromoteCold / quiescent / empty / a swallowed failure) leaves {@code desired} unchanged: in
-   * bean's flat connect-all model the sampled set already provides promotion, so the governor's net
-   * live effect IS the over-target trim. Package-visible + pure so a test drives it without the loop.
+   * minus the shed peers (the lowest-quality over-target peers the governor chose). Any other
+   * action (PromoteCold / quiescent / empty / a swallowed failure) leaves {@code desired}
+   * unchanged: in bean's flat connect-all model the sampled set already provides promotion, so the
+   * governor's net live effect IS the over-target trim. Package-visible + pure so a test drives it
+   * without the loop.
    */
   static Set<String> governorTrim(Set<String> desired, Optional<ShadowGovernor.Decision> decision) {
     if (decision.isEmpty() || decision.get().action().isEmpty()) {
@@ -1488,6 +1619,13 @@ public final class MultiPeerFollower {
         // #76: this peer just delivered the freshest chain (its fragment won + we fetched the run
         // from it) — record it as a tip-server so the stickiness governor protects it from churn.
         lastServedAtMillis.put(peer, System.currentTimeMillis());
+        // #64: feed the canonical peer-quality metric the FLAG/ENFORCE governor ranks by. This peer
+        // served the winning chain (markServed = upstreamyness) and we BlockFetch'd its run
+        // (markFetched = fetchynessBlocks; the adopted batch's header count). Keyed by the same
+        // content-addressed identity the governor's forward map uses (ShadowGovernor.addressFor).
+        PeerAddress qualityId = ShadowGovernor.addressFor(peer);
+        peerMetrics.markServed(qualityId);
+        peerMetrics.markFetched(qualityId, fragment.headers().size());
         // Publish the selected chain's η to the producer (multi-peer η feed): the winner's
         // validator
         // — captured in its own thread — folded every block of the now-selected chain, so its η IS

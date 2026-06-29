@@ -32,12 +32,13 @@ import java.util.Set;
 /**
  * The SHADOW-stage peer-selection-governor computation: build a {@link PeerSelectionState} from a
  * snapshot of the live follow loop, rank peer quality from the live signals, and ask bean's pure
- * {@link PeerSelectionGovernor} what it <em>would</em> do — <b>without changing live peer
- * selection</b>. This is the data-gathering / de-risking stage of the staged rollout
- * (lode/plan/peer-governor-rollout.md): the loop logs this would-be action beside what the live
- * curation path ({@code MultiPeerFollower} reconcile + {@code PeerHealth} + {@code StickyPeers})
- * actually did. The flag/flip stages — where the decision would feed the followed set — are
- * reserved and not implemented here.
+ * {@link PeerSelectionGovernor} what it <em>would</em> do. Two entry points: {@link
+ * #shadow(Snapshot, PeerSelectionTargets)} ranks quality by the freshness/RTT/recency <b>proxy</b>
+ * (the SHADOW de-risking stage — logs the would-be action beside what the live curation path did,
+ * <b>without changing live peer selection</b>); {@link #shadow(Snapshot, PeerSelectionTargets,
+ * PeerMetrics)} ranks by a supplied {@link PeerMetrics} — bean's REAL {@code MutablePeerMetrics}
+ * (failures + delivery/fetch recency) — which the FLAG/ENFORCE trim in {@code MultiPeerFollower}
+ * applies (lode/plan/peer-governor-rollout.md).
  *
  * <p><b>Live ↔ governor state mapping</b> (the documented bridge; see {@link #mapState}). The live
  * follow loop tracks peers as {@code host:port} <em>strings</em> with a single connected/serving
@@ -60,19 +61,24 @@ import java.util.Set;
  *       governor does not double-count a transition the live path is already making.
  * </ul>
  *
- * <p><b>Quality ranking</b> ({@link #metrics}) collapses the live signals into one score (higher =
- * healthier, the {@link PeerMetrics} contract) with a strict lexicographic priority encoded into
- * the magnitude: <b>primary</b> candidate-tip freshness (a peer at the best cross-peer tip scores
- * highest; each block behind costs a whole unit), <b>secondary</b> RTT EWMA (lower is better),
- * <b>tertiary</b> last-served recency (more recent is better). The RTT and recency terms live in
- * fractional sub-bands below one freshness unit, so a fresher peer always outranks a faster one,
- * and RTT only matters among equally-fresh peers. {@link PeerSelectionPolicy#byQuality} then takes
- * the highest-quality peers to add (promote) and the lowest to remove (demote/forget).
+ * <p><b>Proxy quality ranking</b> ({@link #metrics}, used by the 2-arg {@code shadow}) collapses the
+ * live signals into one score (higher = healthier, the {@link PeerMetrics} contract) with a strict
+ * lexicographic priority encoded into the magnitude: <b>primary</b> candidate-tip freshness (a peer
+ * at the best cross-peer tip scores highest; each block behind costs a whole unit), <b>secondary</b>
+ * RTT EWMA (lower is better), <b>tertiary</b> last-served recency (more recent is better). The RTT
+ * and recency terms live in fractional sub-bands below one freshness unit, so a fresher peer always
+ * outranks a faster one, and RTT only matters among equally-fresh peers. The 3-arg {@code shadow}
+ * bypasses this proxy and ranks by the supplied real metric instead. {@link
+ * PeerSelectionPolicy#byQuality} then takes the highest-quality peers to add (promote) and the
+ * lowest to remove (demote/forget).
  *
- * <p>The String ↔ {@link PeerAddress} bridge is per-snapshot: each live peer string is assigned a
- * unique synthetic address (the governor's typed identity), and {@link Decision#peers} reverse-maps
- * the action's addresses back to the live strings for logging. Since the shadow output is only
- * logged, the synthetic identity need only be unique + reversible within a cycle.
+ * <p>The String ↔ {@link PeerAddress} bridge ({@link #addressFor}) is a deterministic,
+ * content-addressed map: each live peer string maps to a stable synthetic {@link PeerAddress} that
+ * is purely a function of the string (the governor's typed identity), and {@link Decision#peers}
+ * reverse-maps the action's addresses back to the live strings. Determinism is what lets the metric
+ * overload work: the follow loop keys {@code MutablePeerMetrics} by {@link #addressFor} too, so the
+ * governor's typed addresses resolve directly against the real metric without a shared per-cycle
+ * table. The address value is opaque (never connected to).
  */
 public final class ShadowGovernor {
 
@@ -184,25 +190,49 @@ public final class ShadowGovernor {
   }
 
   /**
-   * Compute the governor's would-be action for this live snapshot. Pure and total over any sane
-   * snapshot (an empty snapshot is quiescent, never a throw) so the caller's shadow block can rely
-   * on it; the loop still wraps the whole call in a swallow-everything guard for defence in depth.
+   * Compute the governor's would-be action for this live snapshot, ranking peer quality by the
+   * freshness/RTT/recency <b>proxy</b> ({@link #metrics}). Retained for back-compat (the SHADOW
+   * comparison + the proxy-driven tests); it simply defers to the metric overload with the proxy as
+   * the quality function. Pure and total over any sane snapshot (an empty snapshot is quiescent,
+   * never a throw) so the caller's shadow block can rely on it; the loop still wraps the whole call
+   * in a swallow-everything guard for defence in depth.
    */
   public static Decision shadow(Snapshot s, PeerSelectionTargets targets) {
-    // Per-snapshot String ↔ PeerAddress bridge over the union of every peer mentioned, in a stable
-    // order (desired first, then any extra connected) so the synthetic addresses — and thus the
-    // policy's stable tiebreak — are deterministic.
-    Map<String, PeerAddress> forward = new LinkedHashMap<>();
+    return shadow(s, targets, metrics(s, buildForward(s)));
+  }
+
+  /**
+   * As {@link #shadow(Snapshot, PeerSelectionTargets)} but rank peer quality by the supplied {@link
+   * PeerMetrics} <b>directly</b> — bean's REAL per-peer quality (the follow loop's {@code
+   * MutablePeerMetrics}: connection failures + delivery/fetch recency) instead of the
+   * freshness/RTT/recency proxy. The metric must be keyed by {@link #addressFor} addresses (the
+   * governor's typed identity for each live peer string); the follow loop's hooks
+   * (markServed/markFetched/recordFailure) key it the same way, so {@link
+   * PeerSelectionPolicy#byQuality} resolves each governor address back to its live quality. The
+   * proxy overload above is the special case where {@code quality} is {@link #metrics}.
+   */
+  public static Decision shadow(Snapshot s, PeerSelectionTargets targets, PeerMetrics quality) {
+    Map<String, PeerAddress> forward = buildForward(s);
     Map<PeerAddress, String> reverse = new LinkedHashMap<>();
-    assignAll(s.desired(), forward, reverse);
-    assignAll(s.connected(), forward, reverse);
-    assignAll(s.localRoots(), forward, reverse);
+    forward.forEach((str, addr) -> reverse.put(addr, str));
 
     PeerSelectionState state = mapState(s, forward);
-    PeerMetrics metrics = metrics(s, forward);
     Optional<PeerSelectionAction> action =
-        PeerSelectionGovernor.decide(state, targets, PeerSelectionPolicy.byQuality(metrics));
+        PeerSelectionGovernor.decide(state, targets, PeerSelectionPolicy.byQuality(quality));
     return new Decision(action, state, reverse);
+  }
+
+  /**
+   * The per-snapshot String → {@link PeerAddress} bridge over the union of every peer mentioned
+   * (desired ∪ connected ∪ localRoots), deterministic via {@link #addressFor}. Insertion order
+   * (desired first) is preserved so the policy's stable tiebreak is reproducible.
+   */
+  private static Map<String, PeerAddress> buildForward(Snapshot s) {
+    Map<String, PeerAddress> forward = new LinkedHashMap<>();
+    s.desired().forEach(p -> forward.putIfAbsent(p, addressFor(p)));
+    s.connected().forEach(p -> forward.putIfAbsent(p, addressFor(p)));
+    s.localRoots().forEach(p -> forward.putIfAbsent(p, addressFor(p)));
+    return forward;
   }
 
   /**
@@ -335,19 +365,7 @@ public final class ShadowGovernor {
 
   // --- the String ↔ PeerAddress bridge ---------------------------------------
 
-  /** Assign a fresh synthetic address to each not-yet-seen peer string (stable insertion order). */
-  private static void assignAll(
-      Set<String> peers, Map<String, PeerAddress> forward, Map<PeerAddress, String> reverse) {
-    for (String p : peers) {
-      if (!forward.containsKey(p)) {
-        PeerAddress a = synthetic(forward.size());
-        forward.put(p, a);
-        reverse.put(a, p);
-      }
-    }
-  }
-
-  /** Map a set of peer strings to their assigned synthetic addresses (insertion-ordered). */
+  /** Map a set of peer strings to their content-addressed identities (insertion-ordered). */
   private static Set<PeerAddress> addrs(Set<String> peers, Map<String, PeerAddress> forward) {
     Set<PeerAddress> out = new LinkedHashSet<>();
     for (String p : peers) {
@@ -360,11 +378,31 @@ public final class ShadowGovernor {
   }
 
   /**
-   * The {@code n}-th synthetic address: a unique IPv4 in the {@code 10.0.0.0/8} block (TEST-NET-ish
-   * private space; never connected to — the shadow only logs). Unique for distinct {@code n}, so
-   * distinct live peers get distinct governor identities within a snapshot.
+   * The governor identity for a live {@code host:port} peer string: a deterministic,
+   * content-addressed {@link PeerAddress} — a pure function of the string, stable across calls and
+   * processes. It is an <b>opaque key only</b>: the shadow/governor never connects to it ({@link
+   * Decision#peers} reverse-maps it back to the live string), so any 32-bit value serves. Being a
+   * pure function of the string is the crux of the metric feed (#64): the follow loop's quality
+   * hooks key {@code MutablePeerMetrics} by this same address ({@code markServed}/{@code
+   * markFetched}/{@code recordFailure}), and this class's {@code forward} map maps each peer to the
+   * same address — so {@link #shadow(Snapshot, PeerSelectionTargets, PeerMetrics)} can rank the
+   * governor's typed addresses against the real metric <em>without</em> sharing a per-cycle
+   * assignment table. Distinct peer strings collide only with ~2^-32 probability over the tens of
+   * live peers — an advisory, flag-gated mis-attribution at worst, never a correctness issue on the
+   * default OFF path.
    */
-  private static PeerAddress synthetic(int n) {
-    return new PeerAddress.Ipv4(0x0A000000L + (n & 0x00FF_FFFF), 0);
+  public static PeerAddress addressFor(String peer) {
+    return new PeerAddress.Ipv4(mix(peer) & PeerAddress.MAX_WORD32, 0);
+  }
+
+  /**
+   * A stable avalanche of {@link String#hashCode()} (itself spec-stable) so distinct peer strings
+   * spread across the whole 32-bit address word, minimising collisions among the live peers.
+   */
+  private static long mix(String peer) {
+    long x = peer.hashCode() & 0xFFFF_FFFFL;
+    x = (x ^ (x >>> 16)) * 0x7feb_352dL & 0xFFFF_FFFFL;
+    x = (x ^ (x >>> 15)) * 0x846c_a68bL & 0xFFFF_FFFFL;
+    return (x ^ (x >>> 16)) & 0xFFFF_FFFFL;
   }
 }

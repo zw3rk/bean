@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionAction;
 import com.zw3rk.bean.node.MultiPeerFollower.Delta;
 import com.zw3rk.bean.node.MultiPeerFollower.RttView;
@@ -240,7 +241,8 @@ final class MultiPeerFollowerShadowTest {
     for (PeerGovernorMode m :
         List.of(PeerGovernorMode.SHADOW, PeerGovernorMode.FLAG, PeerGovernorMode.ENFORCE)) {
       assertTrue(
-          MultiPeerFollower.shadowDecision(m, desired, connected, Set.of(), tips, Map.of(), rtt(Map.of()))
+          MultiPeerFollower.shadowDecision(
+                  m, desired, connected, Set.of(), tips, Map.of(), rtt(Map.of()))
               .isPresent(),
           m + " computes a decision");
     }
@@ -249,5 +251,109 @@ final class MultiPeerFollowerShadowTest {
                 PeerGovernorMode.OFF, desired, connected, Set.of(), tips, Map.of(), rtt(Map.of()))
             .isEmpty(),
         "OFF stays empty");
+  }
+
+  // --- #64: the FED real metric (MutablePeerMetrics) drives the decision, not the proxy ---
+
+  @Test
+  void theMutablePeerMetricsQualityDrivesTheGovernorsDecision() {
+    // The metric overload ranks by MutablePeerMetrics directly (not the freshness/RTT/recency
+    // proxy). b:2 just failed (worst quality); a:1 and c:3 each recently served. desired={a,b}
+    // (active target 2), connected={a,b,c} (3 > 2) ⇒ the over-active DemoteHot must shed the
+    // metric-worst peer b:2 — note the tip map is empty, so a freshness proxy could NOT single out
+    // b:2; only the real metric does. Keyed by ShadowGovernor.addressFor (the same
+    // content-addressed
+    // identity the follow loop's hooks use), so the metric resolves against the governor's
+    // addresses.
+    MutablePeerMetrics metrics = new MutablePeerMetrics();
+    metrics.markServed(ShadowGovernor.addressFor("a:1"));
+    metrics.markServed(ShadowGovernor.addressFor("c:3"));
+    metrics.recordFailure(ShadowGovernor.addressFor("b:2"));
+
+    Optional<ShadowGovernor.Decision> decision =
+        MultiPeerFollower.shadowDecision(
+            PeerGovernorMode.FLAG,
+            set("a:1", "b:2"),
+            set("a:1", "b:2", "c:3"),
+            Set.of(),
+            Map.of(), // no tips: the proxy would be freshness-blind here — only the metric ranks
+            Map.of(),
+            rtt(Map.of()),
+            metrics);
+    assertTrue(
+        decision.isPresent()
+            && decision.get().action().get() instanceof PeerSelectionAction.DemoteHot,
+        "the metric overload computes a DemoteHot");
+    assertEquals(
+        set("b:2"),
+        decision.get().actionPeers(),
+        "the failing peer (worst by MutablePeerMetrics) is shed");
+  }
+
+  @Test
+  void theMetricOverloadOffModeStillStaysEmpty() {
+    // OFF short-circuits on the metric overload too — no compute regardless of the metric.
+    MutablePeerMetrics metrics = new MutablePeerMetrics();
+    assertTrue(
+        MultiPeerFollower.shadowDecision(
+                PeerGovernorMode.OFF,
+                set("a:1"),
+                set("a:1", "b:2", "c:3"),
+                Set.of(),
+                Map.of(),
+                Map.of(),
+                rtt(Map.of()),
+                metrics)
+            .isEmpty(),
+        "OFF stays empty on the metric overload");
+  }
+
+  // --- #59: big-ledger backbone trim-protection (the governor never demotes a protected root) ---
+
+  @Test
+  void governorNeverShedsAProtectedBigLedgerPeerEvenWhenWorst() {
+    // a:1 is the worst by freshness (tip 90 vs 100) AND a protected big-ledger backbone peer (in
+    // the
+    // governor's localRoots). The over-active DemoteHot (active 3 > target 2) must skip a:1 and
+    // shed
+    // a non-protected peer instead — so the backbone survives the FLAG/ENFORCE trim. Contrast
+    // governorTrimDropsADesiredPeerTheGovernorWouldDemote (same tips, empty roots) where a:1 IS
+    // shed.
+    Map<String, Long> tips = new LinkedHashMap<>();
+    tips.put("a:1", 90L); // worst by freshness
+    tips.put("b:2", 100L);
+    tips.put("c:3", 100L);
+    Set<String> desired = set("a:1", "b:2");
+    Optional<ShadowGovernor.Decision> decision =
+        MultiPeerFollower.shadowDecision(
+            PeerGovernorMode.FLAG,
+            desired,
+            set("a:1", "b:2", "c:3"),
+            set("a:1"), // a:1 is a protected big-ledger root
+            tips,
+            Map.of(),
+            rtt(Map.of()));
+    assertTrue(
+        decision.isPresent()
+            && decision.get().action().get() instanceof PeerSelectionAction.DemoteHot,
+        "the over-active trim still fires");
+    assertFalse(
+        decision.get().actionPeers().contains("a:1"),
+        "the protected big-ledger peer is never in the demotion set");
+    assertTrue(
+        MultiPeerFollower.governorTrim(desired, decision).contains("a:1"),
+        "the protected big-ledger peer survives the trim despite ranking worst");
+  }
+
+  @Test
+  void protectedRootsUnionsConfiguredRootsAndBigLedger() {
+    assertEquals(
+        set("r1:1", "r2:2", "big1:1", "big2:2"),
+        MultiPeerFollower.protectedRoots(set("r1:1", "r2:2"), set("big1:1", "big2:2")),
+        "the protected set is the configured roots ∪ the big-ledger backbone");
+    assertEquals(
+        set("r1:1"),
+        MultiPeerFollower.protectedRoots(set("r1:1"), Set.of()),
+        "an empty big-ledger view leaves the configured roots untouched");
   }
 }
