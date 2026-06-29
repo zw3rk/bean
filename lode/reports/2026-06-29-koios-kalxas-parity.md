@@ -10,11 +10,18 @@ title: "Koios ↔ Kalxas API parity — coverage gap analysis + conformance suit
 **Question:** Which Koios API endpoints does Kalxas already cover, which are still missing, and how
 do we keep proving parity as it grows?
 
-**Answer in one line:** of Koios's **102** endpoints (OpenAPI v1.4.0), Kalxas's deployed Worker
-([sentry-api.kalxas.com](https://sentry-api.kalxas.com), `cloud/sentry-api-cf/src/worker.ts`) **serves
-19** (1 full + 18 shape-different), another **59 are implementable** from the indexer's existing data
-but not yet routed, and **24 are out of substrate or out of product scope**. A machine-checkable
-conformance suite (`make koios-parity`) pins this and turns each implementable gap into a tracked TODO.
+**Answer in one line:** of Koios's **102** endpoints (OpenAPI v1.4.0), the deployed Worker alone
+([sentry-api.kalxas.com](https://sentry-api.kalxas.com)) serves **19** — but the **whole stack serves
+47** once you count the bean-index interop servers (Kupo / Ogmios / UtxoRPC / Rich), which already
+answer the UTxO / datum / script / asset / tip families the Worker does not. The true remaining backlog
+(feasible, served by **no** surface) is **33**, concentrated in pool-registry detail, governance, and
+list/enumeration endpoints; the rest need ledger epoch/reward state or are out of product scope. A
+machine-checkable conformance suite (`make koios-parity`) pins both scorecards.
+
+> **Two parity targets.** Kalxas is not just the Worker. The bean-index node component ships four
+> first-class interop servers, and the product rule is: **if any surface serves a Koios endpoint, the
+> stack HAS it — the Worker need not re-implement or proxy it.** The scorecard below therefore credits
+> Worker ∪ bean-index. See "Second parity target" further down.
 
 This reconciles three independently-built catalogs (multi-agent research, rule 11):
 
@@ -30,6 +37,8 @@ This reconciles three independently-built catalogs (multi-agent research, rule 1
 > `/ogmios` write methods) are deliberately **excluded** by the read-only, non-custodial boundary.
 
 ## Scorecard
+
+*Worker surface alone — the combined Worker ∪ bean-index stack scorecard is in "Second parity target".*
 
 | Bucket | Count | Meaning |
 |---|---:|---|
@@ -76,6 +85,55 @@ has no equivalent for, and these are the product's actual differentiators:
 - **DEX market data:** `/v1/dex/coverage|pools|pairs|volume|trades|ohlc|orderbook/fills`.
 - **CNT token analytics:** `/v1/cnt/tokens`, `/v1/cnt/token` (supply, holders, CIP-26 registry).
 - **Live streaming:** SSE `/v1/stream` (panels / block / reorg / fork events).
+
+## Second parity target: the bean-index interop servers
+
+The Worker is the *market-intelligence* surface. The **`bean-index` node component** (`make node`,
+`BeanIndexMain`) additionally serves four standard interop surfaces on their own ports — and between
+them they already answer the chain-data families the Worker omits:
+
+| Server | Port | Serves (Koios-relevant) |
+|---|---|---|
+| **Kupo HTTP** | `--kupo-port 1442` | `/matches[/{pattern}]` (UTxOs by address / payment-cred / stake-cred / policy / asset / output-ref), `/datums/{hash}`, `/scripts/{hash}`, `/metadata/{slot}`, `/checkpoints`, `/health` |
+| **Ogmios JSON-RPC + WS** | `--ogmios-port 1337` / `--ogmios-ws-port 1338` | `queryNetwork/tip`, `queryLedgerState/utxo`, `submitTransaction`, `findIntersection`/`nextBlock` (chain-sync firehose) — a read+submit **subset** of Ogmios |
+| **UtxoRPC (Connect)** | `--utxorpc-port 50051` | `ReadUtxos` (by ref), `SearchUtxos` (by address/asset/policy), `ReadData` (datum by hash), `ReadTip`, `FetchBlock`, `DumpHistory`, `WatchTx` |
+| **Rich entity HTTP** | `--rich-port 1443` | `/address/{addr}`, `/transaction/{txid}`, `/asset/{policy.name}`, `/policy/{policyId}`, `/output/{ix@txid}`, `/handle/{name}`, `/tokens`, `/dex/*` |
+
+These surfaces are themselves tested in the Java module (`KupoHttpServerTest`, `OgmiosServerTest`,
+`OgmiosConformanceTest`, `UtxoRpcServerTest`, `UtxoRpcServiceTest`).
+
+**Combined stack scorecard (Worker ∪ bean-index):**
+
+| | Worker alone | **Whole stack** |
+|---|---:|---:|
+| served (covered + partial) | 19 | **47** |
+| └ only via bean-index | — | 28 |
+| true backlog (feasible, no surface) | 59 | **33** |
+| needs ledger/epoch state, or out-of-scope | 24 | 22 |
+
+Per-category, **stack** served / total: Network 1/8 · Epoch 0/3 · **Block 5/5 ✓** · Transactions 7/10 ·
+**Address 7/8** · Stake 5/13 · **Asset 11/13** · Pool 3/16 · **Script 7/7 ✓** · Governance 0/18 ·
+**Ogmios 1/1 ✓**.
+
+**What the bean-index servers absorb that the Worker lacked (28 endpoints, the reclassification):**
+`utxo_info`/`tx_utxos` (UtxoRPC ReadUtxos), `tx_info`/`block_tx_info`/`tx_status` (Rich `/transaction`),
+the whole **Address** family `address_info`/`address_utxos`/`address_outputs`/`credential_utxos`/
+`address_txs`/`credential_txs`/`address_assets` (Kupo `/matches` + Rich `/address`), the **stake-account**
+UTxO/assets/addresses/txs (Kupo resolves `stake1…` patterns), `policy_asset_list`/`asset_info`/
+`asset_utxos`/`asset_addresses`/`asset_nft_address`/`policy_asset_addresses`/`policy_asset_info`/
+`asset_summary`/`asset_txs` (Kupo by-policy/asset + Rich `/asset`,`/policy`), `script_info`/`script_utxos`/
+`datum_info`/`script_redeemers`/`reference_script_utxos` (Kupo `/scripts`,`/datums`,`/matches`),
+`tip` (Ogmios `queryNetwork/tip` — the **real** tip, fuller than the Worker's windowed `/v1/chain`),
+`/ogmios` (bean-index **is** an Ogmios server), and `submittx` (node write op, served by the node but
+outside the read-only Worker boundary).
+
+**The true remaining backlog (33)** — feasible but served by *no* surface — is concentrated in:
+**Pool registry** (`pool_info`/`relays`/`updates`/`registrations`/`retirements`/`delegators`/
+`owner-history`), **Governance** (`drep_list`/`info`/`metadata`/`updates`/`votes`, `proposal_*`,
+`vote_list`, `committee_votes`), **list/enumeration** (`address_list`, `account_list`,
+`tx_metalabels`/`tx_by_metalabel`), **mint history** (`asset_history`, `policy_asset_mints`), and
+account update events. Notably the pool/governance data already exists in `LedgerProjection` — it just
+has no serving route on any surface yet, so that is the highest-leverage work.
 
 ## Coverage matrix (per Koios category)
 
@@ -246,56 +304,65 @@ drives:
 - **`cloud/sentry-api-cf/test/koios-parity-manifest.ts`** — the single source of truth: all 102 Koios
   endpoints with status, target Kalxas route, feasibility, and (for served ones) a concrete sample
   request. `KOIOS_ENDPOINT_COUNT = 102` is pinned.
-- **`cloud/sentry-api-cf/test/koios-parity.test.ts`** — five gates, all driven off the manifest:
-  1. **Completeness** — count pinned, no duplicate paths, all 11 categories present, every entry
-     well-formed (served ⇒ has a sample; missing ⇒ has a proposed target route).
-  2. **Served-route gate** — every covered/partial endpoint is *invoked against the real Worker*
-     (stubbed ClickHouse) and **must 200**. This is the regression guard: break a parity route → CI red.
-  3. **Backlog (TODO)** — every feasible-but-unrouted endpoint is a `node:test` `todo` asserting its
-     target route is wired (not 404). Fails today (non-blocking); implement the route → it goes green.
-  4. **Out-of-substrate / out-of-scope** — `skip` with the reason, so the gap is documented.
-  5. **Scorecard** — prints the table above and pins regression floors (served ≥ 19).
+- **`cloud/sentry-api-cf/test/koios-parity.test.ts`** — the **Worker** target: completeness gate
+  (count pinned, no dup paths, all 11 categories, entries well-formed); **served-route gate** (every
+  covered/partial endpoint *invoked against the real Worker* with stubbed ClickHouse, **must 200** —
+  the regression guard); **true-stack-backlog TODOs** (feasible endpoints served by *neither* the
+  Worker nor a bean-index server); **out-of-substrate/out-of-scope** skips; and the Worker scorecard.
+- **`cloud/sentry-api-cf/test/bean-index-parity-manifest.ts`** — the **second target**: each
+  bean-index server's real route set + the Koios→server mapping.
+- **`cloud/sentry-api-cf/test/koios-parity-stack.test.ts`** — the **combined** target: validates the
+  bean-index mapping (every cited route is a real server route; no over-claiming endpoints that need
+  ledger state), lists the reclassified endpoints, and pins the combined scorecard (stack served ≥ 47,
+  strictly > Worker, true backlog ≤ 34).
 
 Run it:
 
 ```bash
-make koios-parity        # offline conformance + scorecard (node --test, no Cloudflare)
-make koios-parity-live   # smoke the 19 served routes vs DEPLOYED kalxas (KALXAS_BASE=, opt KOIOS_BASE=)
+make koios-parity                    # offline: Worker + combined-stack scorecards (node --test)
+make koios-parity-live               # smoke the Worker's served routes vs DEPLOYED kalxas (KALXAS_BASE=, opt KOIOS_BASE=)
+make koios-parity-bean-index-live    # smoke the bean-index surfaces vs a RUNNING node (KUPO_BASE/RICH_BASE/OGMIOS_BASE/UTXORPC_BASE=)
 ```
 
-Latest run: **107 sub-tests — 24 pass, 0 fail, 59 todo, 24 skip**; live smoke **19/19 ok** against
+Latest run: **85 sub-tests — 28 pass, 0 fail, 33 todo, 24 skip**; Worker live smoke **19/19 ok** against
 `sentry-api.kalxas.com` with the Koios oracle reachable (epoch 640).
 
-**Graduating a backlog item (the TDD loop):** implement the route in `worker.ts` → flip its manifest
-entry from `missing` to `covered`/`partial` and add a `sample` → it moves out of the TODO list into the
-served-route gate and must now stay green. The scorecard floor ratchets up.
+**Graduating a backlog item (the TDD loop):** serve the endpoint on *any* surface — a Worker route, or
+a bean-index server route — then record it (flip the Worker manifest entry, or add a `BEAN_INDEX_COVERAGE`
+mapping) → it leaves the TODO backlog and the combined floor ratchets up. The Worker does **not** need a
+route for anything a bean-index server already serves.
 
 ## Recommended next steps (by leverage)
 
-The **59 feasible-but-missing** endpoints are the real backlog. Highest-leverage clusters, all
-buildable on the *existing* indexer with no new ledger state:
+The UTxO / address / account / asset / script / datum / tip families are **already served** by the
+bean-index Kupo / Ogmios / UtxoRPC / Rich servers — they are not work, just not on the Worker. The
+**true backlog is 33** feasible endpoints served by *no* surface. Highest leverage:
 
-1. **Address family (8/8 feasible)** — `address_info/utxos/txs/assets` + `credential_*`. One
-   by-address/by-credential read model unlocks the most endpoints per unit work, and underpins the
-   roadmap's wallet-profiler (M5).
-2. **Asset detail (per-asset utxos/holders/history/addresses)** — `AssetAnalytics` already computes
-   holders & supply; expose them. Feeds the token-page holders/distribution work (M4).
-3. **UTxO + datum + script detail** — `/v1/utxo`, `/v1/datum`, script-utxos/redeemers. Small, pure
-   lookups already in `QueryIndex`.
-4. **Pool detail from `pool_dim`** — `pool_info/relays/updates/registrations/retirements`. Params are
-   already projected; this is mostly SQL + a route.
-5. **Governance raw surface** — `proposal_list`, `vote_list`, `drep_list/info/metadata` from
-   `LedgerProjection.governance()`. Voting-power/committee/delegators stay out (need stake state).
+1. **Pool registry routes** — `pool_info`, `pool_relays`, `pool_updates`, `pool_registrations`,
+   `pool_retirements`, `pool_delegators`. The data is **already in `LedgerProjection` / `pool_dim`**;
+   this is purely "add a serving route" (Rich HTTP `/pool/{id}` or a Worker `/v1/pool/*`). Biggest
+   cluster with data-in-hand.
+2. **Governance routes** — `proposal_list`, `vote_list`, `drep_list/info/metadata/updates`,
+   `committee_votes`, `proposal_votes`. `LedgerProjection.governance()` already holds tabled proposals,
+   votes, and DRep/anchor sets; again just unexposed. (Stake-weighted voting power, `drep_delegators`,
+   `committee_info` stay out — they need ledger stake state.)
+3. **Mint history** — `asset_history`, `policy_asset_mints` from the indexed `ApplyMint` mutations.
+4. **List/enumeration + paging** — `address_list`, `account_list`, `tx_metalabels`/`tx_by_metalabel`,
+   `account_updates`. Mostly unbounded scans that need a paging design first.
 
 The **22 not-feasible** endpoints (rewards, totals, epoch params, stake snapshots, pool history,
-committee, voting power) all need ledger epoch-boundary / reward state the indexer deliberately drops
-([ADR-0011](../decisions/0011-bean-index-component.md)). Serving those would mean either a node LSQ
-passthrough or persisting epoch-boundary snapshots — a separate decision, not a routing gap.
+committee membership, voting power) all need ledger epoch-boundary / reward state the indexer
+deliberately drops ([ADR-0011](../decisions/0011-bean-index-component.md)). Serving those means either
+extending the Ogmios bridge with the `queryLedgerState` methods bean already has state for (protocol
+params, stake pools, stake distribution) or persisting epoch-boundary snapshots — a separate decision,
+not a routing gap.
 
 ## Sources
 
-- Kalxas API: `cloud/sentry-api-cf/src/worker.ts`, `config/sentry-clickhouse/schema.sql`.
+- Worker API: `cloud/sentry-api-cf/src/worker.ts`, `config/sentry-clickhouse/schema.sql`.
+- bean-index interop servers: `bean-index/src/main/java/com/zw3rk/bean/index/http/{KupoHttpServer,OgmiosServer,OgmiosRpc,RichHttpServer}.java`, `…/utxorpc/{UtxoRpcServer,UtxoRpcService}.java`; wired in `BeanIndexMain`.
 - Koios spec: `api.koios.rest/koiosapi.yaml` v1.4.0.
 - Substrate: `bean-index/src/main/java/com/zw3rk/bean/index/{QueryIndex,LedgerProjection,AssetAnalytics,HandleResolver}.java`.
+- Conformance: `cloud/sentry-api-cf/test/koios-parity*.ts` (`make koios-parity`).
 - Product boundary: [kalxas-taptools-plus-roadmap.md](../plan/kalxas-taptools-plus-roadmap.md);
   public baseline [2026-06-27-kalxas-market-api-baseline.md](2026-06-27-kalxas-market-api-baseline.md).
