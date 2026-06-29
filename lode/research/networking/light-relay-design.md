@@ -22,6 +22,16 @@ title: "Light fan-out relay for a NAT'd producer — design spec"
 > (`RelayServer` + `N2nResponders` + the `ChainReader` seam) behind a new bounded
 > window/cache reader; estimated **~1–2 weeks**.
 
+> **Status — IMPLEMENTED (#58).** Option (a) is built and tested: `WindowedChainReader`
+> (header ring + body LRU + on-demand refetch hook), `RelayFollower` (single-upstream
+> pipelined follow, no fork choice/ledger/validation), `RelayTxForwarder` (inbound-tx
+> conduit), composed by `RelayService` / `RelayMain` — all in `node-app/.../node/relay/`.
+> Run with `bean --relay-mode` / `make relay RELAY_UPSTREAM=…`. Tests prove a downstream
+> peer chain-syncs + block-fetches **from the relay** (fan-out) byte-exact and an inbound tx
+> reaches the upstream; the relay loads **no native crypto** (it validates nothing). Deploy +
+> cutover: the [light-relay-deploy runbook](../../runbooks/light-relay-deploy.md) (the live
+> cutover at x is owner-gated).
+
 ---
 
 ## 1. Problem statement — why the pure forwarder fails

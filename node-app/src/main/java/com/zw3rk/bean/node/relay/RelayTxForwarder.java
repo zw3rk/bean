@@ -45,9 +45,9 @@ import java.util.Set;
  * is into a current snapshot, so a drain can skip an entry — acceptable for diffusion (bean
  * de-duplicates), exactly as {@link MempoolTxProvider} documents.
  *
- * <p><b>Thread-safety:</b> every method is {@code synchronized}; an add bumps a monotone version and
- * {@code notifyAll()} so {@link #awaitChange} is event-driven (a submitted tx is offered upstream
- * with no poll latency).
+ * <p><b>Thread-safety:</b> every method is {@code synchronized}; an add bumps a monotone version
+ * and {@code notifyAll()} so {@link #awaitChange} is event-driven (a submitted tx is offered
+ * upstream with no poll latency).
  */
 public final class RelayTxForwarder implements TxConsumer, TxProvider {
 
@@ -135,7 +135,9 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
     return queue.size();
   }
 
-  /** txid = Blake2b256(transaction_body), the first element of a standalone {@code [body, …]} tx. */
+  /**
+   * txid = Blake2b256(transaction_body), the first element of a standalone {@code [body, …]} tx.
+   */
   static byte[] txIdOf(byte[] standaloneTx) {
     CborReader reader = new CborReader(MemorySegment.ofArray(standaloneTx));
     reader.readArrayHeader(); // transaction = [body, witness_set, is_valid, auxiliary_data]

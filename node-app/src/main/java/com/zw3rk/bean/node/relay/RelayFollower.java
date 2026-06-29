@@ -39,12 +39,12 @@ import java.util.function.BooleanSupplier;
 
 /**
  * The light relay's single-upstream follow loop (the M58 light-relay): it dials <b>one</b> upstream
- * (bean) and mirrors its chain into a {@link WindowedChainReader} — <b>no fork choice, no ledger, no
- * validation, no mempool</b>. The relay is just one inbound peer to bean (bean uploads each block
- * once to the relay; the relay fans it out to N public peers from its datacenter uplink).
+ * (bean) and mirrors its chain into a {@link WindowedChainReader} — <b>no fork choice, no ledger,
+ * no validation, no mempool</b>. The relay is just one inbound peer to bean (bean uploads each
+ * block once to the relay; the relay fans it out to N public peers from its datacenter uplink).
  *
- * <p>It is modelled on {@code NodeFollower.follow} (the proven single-peer follow shape) but stripped
- * to the chain-mirror essentials: the pipelined ChainSync (up to {@link #PIPELINE_DEPTH}
+ * <p>It is modelled on {@code NodeFollower.follow} (the proven single-peer follow shape) but
+ * stripped to the chain-mirror essentials: the pipelined ChainSync (up to {@link #PIPELINE_DEPTH}
  * MsgRequestNext in flight, so a catch-up window costs ~one RTT instead of one round-trip per
  * header) → batched BlockFetch → {@code window.addBlock} loop, with the <b>critical AwaitReply
  * accounting preserved</b> (a request that reaches the tip stays counted in-flight). Unlike
@@ -78,9 +78,9 @@ public final class RelayFollower {
   }
 
   /**
-   * Dial {@code host:port}, handshake (initiator-only — the relay never serves its chain back to its
-   * upstream), keep the connection alive, and follow it into {@code window}, reconnecting after a
-   * drop until {@code running} goes false. Blocks for the caller's lifetime (run it on its own
+   * Dial {@code host:port}, handshake (initiator-only — the relay never serves its chain back to
+   * its upstream), keep the connection alive, and follow it into {@code window}, reconnecting after
+   * a drop until {@code running} goes false. Blocks for the caller's lifetime (run it on its own
    * thread).
    */
   public static void follow(
@@ -151,18 +151,20 @@ public final class RelayFollower {
 
   /**
    * The core pipelined follow over an already-handshaked pair of initiator clients (package-private
-   * so a test can drive it against a fake upstream). Fills/advances {@code window} until the upstream
-   * says Done, the connection drops (the channel ops throw), or {@code running} goes false. Returns
-   * the number of blocks added this run.
+   * so a test can drive it against a fake upstream). Fills/advances {@code window} until the
+   * upstream says Done, the connection drops (the channel ops throw), or {@code running} goes
+   * false. Returns the number of blocks added this run.
    */
   static int syncInto(
       ChainSyncClient chainSync,
       BlockFetchClient blockFetch,
       WindowedChainReader window,
       BooleanSupplier running) {
-    // Resume from our window tip (ORIGIN when empty). A non-archival upstream (snapshot/pruned bean,
+    // Resume from our window tip (ORIGIN when empty). A non-archival upstream (snapshot/pruned
+    // bean,
     // ADR-0020) refuses an origin intersect; the window is ephemeral, so on a not-found we clear it
-    // and re-anchor at the upstream's current tip, following forward (it refills to depth k — design
+    // and re-anchor at the upstream's current tip, following forward (it refills to depth k —
+    // design
     // edge case 7).
     Point start = window.tip().point();
     ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
@@ -319,7 +321,8 @@ public final class RelayFollower {
         keepAlive.probe(KEEP_ALIVE_COOKIE);
       }
     } catch (RuntimeException ended) {
-      // the connection dropped — the main follow loop handles the reconnect; end this prober quietly
+      // the connection dropped — the main follow loop handles the reconnect; end this prober
+      // quietly
     }
   }
 

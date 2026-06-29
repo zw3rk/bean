@@ -23,16 +23,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The composed light relay (the M58 light-relay): a single-upstream {@link RelayFollower} filling a
- * {@link WindowedChainReader}, and a public {@link RelayServer} fanning that window out to N peers —
- * plus an optional inbound-tx conduit ({@link RelayTxForwarder}) that the relay pushes up to its
+ * {@link WindowedChainReader}, and a public {@link RelayServer} fanning that window out to N peers
+ * — plus an optional inbound-tx conduit ({@link RelayTxForwarder}) that the relay pushes up to its
  * upstream. <b>No ledger, no validation, no fork choice, no block production</b>: bean uploads each
  * block once to the relay, the relay serves it to all public peers from its datacenter uplink, and
  * public peers terminate at the relay (so the relay's listener logs <b>real source IPs</b>, unlike
  * the loopback splice of the socat/SSH forwarder it replaces).
  *
  * <p>Wiring is split out of {@link RelayMain} so it is testable without a process: construct it
- * against a fake upstream and a downstream peer, {@link #start()} it, and assert the peer syncs from
- * the relay.
+ * against a fake upstream and a downstream peer, {@link #start()} it, and assert the peer syncs
+ * from the relay.
  */
 public final class RelayService implements AutoCloseable {
 
@@ -69,8 +69,10 @@ public final class RelayService implements AutoCloseable {
     this.config = config;
     this.window = new WindowedChainReader(config.windowHeaders(), config.bodyCacheBlocks());
     this.txForwarder = config.txBuffer() > 0 ? new RelayTxForwarder(config.txBuffer()) : null;
-    // The public fan-out listener. The per-peer reader is the identity (the `peer` label IS the real
-    // IP); the connect/disconnect callbacks log it — the observability the forwarder could not give.
+    // The public fan-out listener. The per-peer reader is the identity (the `peer` label IS the
+    // real
+    // IP); the connect/disconnect callbacks log it — the observability the forwarder could not
+    // give.
     this.relay =
         new RelayServer(
             config.listenPort(),

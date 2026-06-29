@@ -26,11 +26,11 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Builds a <b>linked, decode-valid</b> Conway chain for the relay-follow tests: each block is a real
- * {@code ns8}-tagged Conway header ({@code [6, [header_body, kes_sig]]}) whose {@code prev_hash}
- * links the previous block's header hash, so {@link BlockHeader#decode} parses it and the
- * upstream/relay agree on the chain identity. The body is a minimal era-tagged Conway block; the
- * relay never decodes it (it validates nothing) — it round-trips the bytes verbatim.
+ * Builds a <b>linked, decode-valid</b> Conway chain for the relay-follow tests: each block is a
+ * real {@code ns8}-tagged Conway header ({@code [6, [header_body, kes_sig]]}) whose {@code
+ * prev_hash} links the previous block's header hash, so {@link BlockHeader#decode} parses it and
+ * the upstream/relay agree on the chain identity. The body is a minimal era-tagged Conway block;
+ * the relay never decodes it (it validates nothing) — it round-trips the bytes verbatim.
  */
 final class RelayChainFixtures {
 
@@ -47,7 +47,8 @@ final class RelayChainFixtures {
           new byte[] {(byte) 0x80});
 
   /** A block in the fixture chain: its identity + the verbatim bytes the upstream stores/serves. */
-  record Blk(long blockNo, long slot, byte[] headerHash, byte[] prevHash, byte[] ns8Header, byte[] body) {
+  record Blk(
+      long blockNo, long slot, byte[] headerHash, byte[] prevHash, byte[] ns8Header, byte[] body) {
     Point point() {
       return Point.at(slot, headerHash);
     }
@@ -91,7 +92,10 @@ final class RelayChainFixtures {
 
   // ---- header / block synthesis -----------------------------------------------------------------
 
-  /** A Conway header [header_body(10 fields), body_signature]; prev_hash null when {@code prev} empty. */
+  /**
+   * A Conway header [header_body(10 fields), body_signature]; prev_hash null when {@code prev}
+   * empty.
+   */
   private static byte[] conwayHeader(long blockNo, long slot, byte[] prev, byte[] bodyHash) {
     CborWriter w =
         new CborWriter()

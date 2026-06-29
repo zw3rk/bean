@@ -36,14 +36,14 @@ import org.junit.jupiter.api.Timeout;
  * <p><b>The bug.</b> {@code close()} set {@code closed} and {@code notifyAll()}, which woke the
  * inner {@code awaitTipChange} — but {@code awaitNextHeader}'s outer loop did not check {@code
  * closed}: it re-checked {@code nextHeader} (still empty at the tip), re-entered {@code
- * awaitTipChange} (which returned immediately because {@code closed} is set), and busy-spun that way
- * until the caller's full timeout elapsed. A peer with a long ChainSync await would therefore hang
- * for up to its whole timeout after the relay closed.
+ * awaitTipChange} (which returned immediately because {@code closed} is set), and busy-spun that
+ * way until the caller's full timeout elapsed. A peer with a long ChainSync await would therefore
+ * hang for up to its whole timeout after the relay closed.
  *
  * <p><b>The fix.</b> {@code awaitNextHeader} checks {@code isClosed()} after {@code awaitTipChange}
  * and returns empty at once. This test parks an awaiter with a deliberately long (30 s) timeout and
- * asserts it returns within ~2 s of {@code close()} — the buggy version would not complete until the
- * 30 s deadline.
+ * asserts it returns within ~2 s of {@code close()} — the buggy version would not complete until
+ * the 30 s deadline.
  */
 final class Regression_58_relay_close_releases_awaiters {
 
@@ -55,7 +55,8 @@ final class Regression_58_relay_close_releases_awaiters {
 
   private static ChainDb.Block block(int i) {
     byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
-    return new ChainDb.Block(i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
+    return new ChainDb.Block(
+        i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
   }
 
   @Test

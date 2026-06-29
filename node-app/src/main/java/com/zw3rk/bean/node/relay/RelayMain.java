@@ -19,13 +19,13 @@ package com.zw3rk.bean.node.relay;
 import java.util.concurrent.CountDownLatch;
 
 /**
- * Entry point for the light fan-out relay ({@code bean --relay-mode}, or {@code make relay}): follow
- * ONE upstream (a NAT'd bean producer, reached over its WireGuard/loopback link) and fan its chain
- * out to public peers from this datacenter host — <b>no ledger, no validation, no block
+ * Entry point for the light fan-out relay ({@code bean --relay-mode}, or {@code make relay}):
+ * follow ONE upstream (a NAT'd bean producer, reached over its WireGuard/loopback link) and fan its
+ * chain out to public peers from this datacenter host — <b>no ledger, no validation, no block
  * production</b>, so it needs <b>no native crypto</b> (which keeps the Linux packaging trivial). It
  * is bean's datacenter amplifier, the proper successor to the per-port socat/SSH forwarder: bean
- * uploads each block once, the relay serves N peers from a fast uplink, and the relay logs real peer
- * IPs.
+ * uploads each block once, the relay serves N peers from a fast uplink, and the relay logs real
+ * peer IPs.
  *
  * <p>See {@code lode/research/networking/light-relay-design.md} (design) and {@code
  * lode/plan/light-relay-build-handoff.md} (deploy).
@@ -41,8 +41,40 @@ public final class RelayMain {
     run(args);
   }
 
-  /** Parse args, build the {@link RelayService}, run until SIGTERM. Package-visible for delegation. */
+  /**
+   * Parse args, build the {@link RelayService}, run until SIGTERM. Package-visible for delegation.
+   */
   public static void run(String[] args) throws Exception {
+    RelayService.Config config = parseConfig(args);
+    RelayService service = new RelayService(config);
+
+    CountDownLatch shutdown = new CountDownLatch(1);
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  service.close();
+                  shutdown.countDown();
+                },
+                "relay-shutdown"));
+
+    service.start();
+    System.out.printf(
+        "🛰  bean light relay: following magic %d at %s:%d; fanning out on :%d%n",
+        config.networkMagic(), config.upstreamHost(), config.upstreamPort(), service.listenPort());
+    System.out.printf(
+        "    window %d headers, body cache %d blocks, tx-buffer %d%n",
+        config.windowHeaders(), config.bodyCacheBlocks(), config.txBuffer());
+    shutdown.await();
+  }
+
+  /**
+   * Parse the relay CLI args into a resolved {@link RelayService.Config}: {@code --network} derives
+   * the magic + k (window default = k + margin), {@code --upstream host:port} is required, and the
+   * body cache defaults to the full window (no upstream refetch). Package-visible +
+   * side-effect-free so it is unit-testable.
+   */
+  static RelayService.Config parseConfig(String[] args) {
     String network = "preview";
     String upstream = null; // required: host:port of the bean producer to follow
     int listenPort = 3001;
@@ -76,29 +108,8 @@ public final class RelayMain {
     String host = colon > 0 ? upstream.substring(0, colon) : upstream;
     int port = colon > 0 ? Integer.parseInt(upstream.substring(colon + 1)) : 3001;
 
-    RelayService.Config config =
-        new RelayService.Config(
-            magic, host, port, listenPort, window, bodyCache, txBuffer, reconnectBackoffMillis);
-    RelayService service = new RelayService(config);
-
-    CountDownLatch shutdown = new CountDownLatch(1);
-    Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () -> {
-                  service.close();
-                  shutdown.countDown();
-                },
-                "relay-shutdown"));
-
-    service.start();
-    System.out.printf(
-        "🛰  bean light relay: following %s (magic %d) at %s:%d; fanning out on :%d%n",
-        network, magic, host, port, service.listenPort());
-    System.out.printf(
-        "    window %d headers, body cache %d blocks, tx-buffer %d%n",
-        window, bodyCache, txBuffer);
-    shutdown.await();
+    return new RelayService.Config(
+        magic, host, port, listenPort, window, bodyCache, txBuffer, reconnectBackoffMillis);
   }
 
   /** Network magic from a network name (no crypto/genesis needed — the relay validates nothing). */

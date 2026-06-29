@@ -37,7 +37,9 @@ import org.junit.jupiter.api.Timeout;
  */
 final class RelayTxForwarderTest {
 
-  /** A minimal, decode-valid standalone tx [body, witnesses, is_valid, aux]; body {0:n} varies it. */
+  /**
+   * A minimal, decode-valid standalone tx [body, witnesses, is_valid, aux]; body {0:n} varies it.
+   */
   private static byte[] tx(int n) {
     byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
     return new CborWriter()

@@ -60,8 +60,8 @@ import java.util.Optional;
  * from an archival/full node.
  *
  * <p><b>Thread-safety:</b> every method is {@code synchronized} on the instance; tip growth and
- * rollback bump a monotone {@code tipVersion} and {@code notifyAll()} so {@link #awaitNextHeader} is
- * event-driven (a freshly followed block is rolled forward to a parked peer with ~zero added
+ * rollback bump a monotone {@code tipVersion} and {@code notifyAll()} so {@link #awaitNextHeader}
+ * is event-driven (a freshly followed block is rolled forward to a parked peer with ~zero added
  * latency — the diffusion-critical path). The one exception is the upstream refetch in {@link
  * #block}, which runs <b>outside</b> the lock (it may do network I/O) so it never stalls the
  * follow-loop's {@link #addBlock}.
@@ -165,8 +165,8 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
 
   /**
    * Roll the window back so {@code point} becomes the tip, dropping every later block (and its
-   * body). {@link Point#ORIGIN} clears the window. Returns {@code false} when {@code point} is not a
-   * (non-origin) block we still hold.
+   * body). {@link Point#ORIGIN} clears the window. Returns {@code false} when {@code point} is not
+   * a (non-origin) block we still hold.
    */
   public synchronized boolean rollbackTo(Point point) {
     if (point.isOrigin()) {
@@ -285,7 +285,8 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
         return Optional.empty();
       }
     }
-    // The upstream refetch may do network I/O — run it OUTSIDE the lock so it never stalls addBlock.
+    // The upstream refetch may do network I/O — run it OUTSIDE the lock so it never stalls
+    // addBlock.
     Optional<byte[]> fetched = refetch.fetch(point);
     if (fetched.isEmpty()) {
       return Optional.empty();
@@ -307,7 +308,8 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     // Off-chain cursor: roll the peer back to the deepest point we still hold (the window anchor).
     // The window (>= k + margin) is deeper than any legitimate rollback (<= k), so the anchor is an
     // ancestor of any chain the peer could have synced from us. This mirrors ChainDbChainReader,
-    // whose analog of the anchor is the settled (immutable) tip — conservative on the rare rollback,
+    // whose analog of the anchor is the settled (immutable) tip — conservative on the rare
+    // rollback,
     // but correct; the steady-state diffusion path never reaches it.
     Entry anchor = window.peekFirst();
     return Optional.of(anchor == null ? Point.ORIGIN : anchor.point());
@@ -339,7 +341,9 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
 
   // ---- internals -------------------------------------------------------------------------------
 
-  /** Block until {@code tipVersion} differs from {@code lastVersion}, we close, or time runs out. */
+  /**
+   * Block until {@code tipVersion} differs from {@code lastVersion}, we close, or time runs out.
+   */
   private synchronized void awaitTipChange(long lastVersion, long remainingNanos) {
     long deadline = System.nanoTime() + remainingNanos;
     while (tipVersion == lastVersion && !closed) {

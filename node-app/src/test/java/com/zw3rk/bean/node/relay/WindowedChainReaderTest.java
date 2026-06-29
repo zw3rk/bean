@@ -39,15 +39,16 @@ import org.junit.jupiter.api.Timeout;
 /**
  * Unit tests for {@link WindowedChainReader} — the light relay's bounded, ledger-free chain view: a
  * header ring (≥ k) + a recent-body LRU + an on-demand upstream refetch hook. Drives it with a fake
- * upstream (hand-built blocks with deterministic hashes) — no networking. Covers the Phase-1 gate of
- * {@code lode/plan/light-relay-build-handoff.md}: window holds the last ≥k headers, serves
+ * upstream (hand-built blocks with deterministic hashes) — no networking. Covers the Phase-1 gate
+ * of {@code lode/plan/light-relay-build-handoff.md}: window holds the last ≥k headers, serves
  * findIntersect/nextHeader/block, LRU evicts oldest bodies, cache-miss → refetch, rollback within
  * the window, a consumer that falls off the window → re-intersect, and the ADR-0020 origin-only
  * refusal.
  */
 final class WindowedChainReaderTest {
 
-  // ---- synthetic chain helpers (no real CBOR — the window never decodes) -------------------------
+  // ---- synthetic chain helpers (no real CBOR — the window never decodes)
+  // -------------------------
 
   private static byte[] hash(int i) {
     byte[] h = new byte[32];
@@ -201,7 +202,8 @@ final class WindowedChainReaderTest {
     assertTrue(reader.block(point(3)).isEmpty(), "rolled-back block dropped");
 
     // A fresh fork links the rollback point and is accepted.
-    ChainDb.Block fork3 = new ChainDb.Block(3, slot(3) + 1, hash(33), hash(2), header(33), body(33));
+    ChainDb.Block fork3 =
+        new ChainDb.Block(3, slot(3) + 1, hash(33), hash(2), header(33), body(33));
     assertTrue(reader.addBlock(fork3), "a new block on the fork extends the rolled-back tip");
     assertEquals(3L, reader.tip().blockNo());
     assertEquals(Point.at(slot(3) + 1, hash(33)), reader.tip().point());
@@ -277,7 +279,8 @@ final class WindowedChainReaderTest {
   void addBlockThatDoesNotLinkTheTipIsRejected() {
     WindowedChainReader reader = new WindowedChainReader(10, 10);
     assertTrue(reader.addBlock(block(0)));
-    // Block 2 does not link the tip (block 0) — refused (relaxed ingest still keeps the chain linked).
+    // Block 2 does not link the tip (block 0) — refused (relaxed ingest still keeps the chain
+    // linked).
     assertFalse(reader.addBlock(block(2)));
     assertEquals(1, reader.headerCount());
     assertEquals(new Tip(point(0), 0), reader.tip());
@@ -311,7 +314,8 @@ final class WindowedChainReaderTest {
     addRange(reader, 0, 2);
 
     CompletableFuture<Optional<ServedHeader>> parked =
-        CompletableFuture.supplyAsync(() -> reader.awaitNextHeader(point(2), Duration.ofSeconds(4)));
+        CompletableFuture.supplyAsync(
+            () -> reader.awaitNextHeader(point(2), Duration.ofSeconds(4)));
     // Give the awaiter a moment to park, then grow the chain.
     Thread.sleep(100);
     reader.addBlock(block(3));
@@ -326,7 +330,8 @@ final class WindowedChainReaderTest {
     WindowedChainReader reader = new WindowedChainReader(10, 10);
     addRange(reader, 0, 2);
     CompletableFuture<Optional<ServedHeader>> parked =
-        CompletableFuture.supplyAsync(() -> reader.awaitNextHeader(point(2), Duration.ofSeconds(4)));
+        CompletableFuture.supplyAsync(
+            () -> reader.awaitNextHeader(point(2), Duration.ofSeconds(4)));
     Thread.sleep(100);
     reader.close();
     assertTrue(parked.get(2, TimeUnit.SECONDS).isEmpty(), "close releases the awaiter");

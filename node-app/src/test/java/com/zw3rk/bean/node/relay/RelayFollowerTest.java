@@ -59,7 +59,9 @@ final class RelayFollowerTest {
 
   // ---- harness ----------------------------------------------------------------------------------
 
-  /** A test-owned upstream connection: the mux (closed to stop a follower) + the initiator clients. */
+  /**
+   * A test-owned upstream connection: the mux (closed to stop a follower) + the initiator clients.
+   */
   private record Conn(Mux mux, ChainSyncClient chainSync, BlockFetchClient blockFetch) {}
 
   private static Conn connect(int port) {
@@ -137,7 +139,8 @@ final class RelayFollowerTest {
       Blk tip = chain.get(k - 1);
       assertEquals(new Tip(tip.point(), tip.blockNo()), window.tip());
       assertTrue(window.holdsGenesis(), "the upstream holds genesis, so the relay does too");
-      assertEquals(java.util.Optional.of(Point.ORIGIN), window.findIntersect(List.of(Point.ORIGIN)));
+      assertEquals(
+          java.util.Optional.of(Point.ORIGIN), window.findIntersect(List.of(Point.ORIGIN)));
       for (Blk b : chain) {
         assertArrayEquals(
             b.body(), window.block(b.point()).orElseThrow(), "byte-exact body " + b.blockNo());
@@ -172,8 +175,10 @@ final class RelayFollowerTest {
       await(() -> window.tip().point().equals(newTip.point()), 20_000);
 
       assertEquals(6L, window.tip().blockNo());
-      assertTrue(window.findIntersect(List.of(base.get(5).point())).isEmpty(), "old block 5 dropped");
-      assertTrue(window.findIntersect(List.of(base.get(3).point())).isEmpty(), "old block 3 dropped");
+      assertTrue(
+          window.findIntersect(List.of(base.get(5).point())).isEmpty(), "old block 5 dropped");
+      assertTrue(
+          window.findIntersect(List.of(base.get(3).point())).isEmpty(), "old block 3 dropped");
       assertEquals(
           java.util.Optional.of(base.get(2).point()),
           window.findIntersect(List.of(base.get(2).point())),
@@ -204,9 +209,12 @@ final class RelayFollowerTest {
       Thread follower = runSync(conn, window, running);
 
       // The relay cannot intersect at origin; it re-anchors at the upstream's tip (block 7) and
-      // follows FORWARD — the anchor block itself is not served (ChainSync only streams forward), so
-      // the window starts empty and fills with post-anchor blocks (design edge case 7). Let the relay
-      // anchor at block 7 first (otherwise it would anchor at whatever the tip is when it intersects),
+      // follows FORWARD — the anchor block itself is not served (ChainSync only streams forward),
+      // so
+      // the window starts empty and fills with post-anchor blocks (design edge case 7). Let the
+      // relay
+      // anchor at block 7 first (otherwise it would anchor at whatever the tip is when it
+      // intersects),
       // then produce block 8 and assert the relay follows it.
       await(() -> upstream.activeConnections() >= 1, 10_000);
       Thread.sleep(300); // let the intersect/re-anchor complete and the relay park at block 7
@@ -246,7 +254,8 @@ final class RelayFollowerTest {
       stop(running1, conn1, f1);
 
       // The upstream grows while the relay is disconnected.
-      List<Blk> more = RelayChainFixtures.chainFrom(5, 3, first.get(4).headerHash(), 9_000); // 5,6,7
+      List<Blk> more =
+          RelayChainFixtures.chainFrom(5, 3, first.get(4).headerHash(), 9_000); // 5,6,7
       RelayChainFixtures.seed(upstreamDb, more);
 
       // Connection 2 (fresh) resumes from the window tip (block 4) and catches up 5..7.
@@ -273,7 +282,9 @@ final class RelayFollowerTest {
     AtomicBoolean running = new AtomicBoolean(true);
     Thread follower =
         Thread.ofVirtual()
-            .start(() -> RelayFollower.follow("localhost", deadPort, MAGIC, window, running::get, 100));
+            .start(
+                () ->
+                    RelayFollower.follow("localhost", deadPort, MAGIC, window, running::get, 100));
 
     Thread.sleep(500); // several connect-fail / backoff cycles
     assertTrue(follower.isAlive(), "the follower keeps retrying an unreachable upstream");

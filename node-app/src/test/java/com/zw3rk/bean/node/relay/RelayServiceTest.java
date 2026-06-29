@@ -49,10 +49,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * End-to-end tests for {@link RelayService} — the composed light relay. They prove the headline
- * Phase-3 properties of {@code lode/plan/light-relay-build-handoff.md}: a downstream peer chain-syncs
- * + block-fetches the chain <b>from the relay</b> (fan-out: bean uploads once, the relay serves the
- * peer), and an inbound tx submitted to the relay reaches the upstream (bean) byte-exact. The
- * "upstream bean" is a {@link RelayServer} serving a {@link RelayChainFixtures} chain.
+ * Phase-3 properties of {@code lode/plan/light-relay-build-handoff.md}: a downstream peer
+ * chain-syncs + block-fetches the chain <b>from the relay</b> (fan-out: bean uploads once, the
+ * relay serves the peer), and an inbound tx submitted to the relay reaches the upstream (bean)
+ * byte-exact. The "upstream bean" is a {@link RelayServer} serving a {@link RelayChainFixtures}
+ * chain.
  */
 final class RelayServiceTest {
 
@@ -69,7 +70,9 @@ final class RelayServiceTest {
     }
   }
 
-  /** A minimal, decode-valid standalone tx [body, witnesses, is_valid, aux]; body {0:n} varies it. */
+  /**
+   * A minimal, decode-valid standalone tx [body, witnesses, is_valid, aux]; body {0:n} varies it.
+   */
   private static byte[] tx(int n) {
     byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
     return new CborWriter()
@@ -81,13 +84,13 @@ final class RelayServiceTest {
         .toByteArray();
   }
 
-  /** A TxSubmission2 provider that offers exactly one tx (the downstream peer pushing to the relay). */
+  /**
+   * A TxSubmission2 provider that offers exactly one tx (the downstream peer pushing to the relay).
+   */
   private static TxProvider singleTxProvider(byte[] tx) {
     byte[] id = RelayTxForwarder.txIdOf(tx);
     return (fromIndex, max) ->
-        fromIndex == 0 && max > 0
-            ? List.of(new TxProvider.Entry(id, tx.length, tx))
-            : List.of();
+        fromIndex == 0 && max > 0 ? List.of(new TxProvider.Entry(id, tx.length, tx)) : List.of();
   }
 
   /** A TxConsumer that records the txs the upstream (bean) is asked to admit. */
@@ -135,10 +138,12 @@ final class RelayServiceTest {
         for (Blk b : chain) {
           ChainSyncMessage.RollForward forward =
               assertInstanceOf(ChainSyncMessage.RollForward.class, chainSync.requestNext());
-          assertArrayEquals(b.ns8Header(), forward.header(), "header " + b.blockNo() + " from relay");
+          assertArrayEquals(
+              b.ns8Header(), forward.header(), "header " + b.blockNo() + " from relay");
         }
 
-        BlockFetchClient blockFetch = new BlockFetchClient(peer.channel(MiniProtocolId.BLOCK_FETCH));
+        BlockFetchClient blockFetch =
+            new BlockFetchClient(peer.channel(MiniProtocolId.BLOCK_FETCH));
         List<byte[]> blocks =
             blockFetch.fetchRange(chain.get(0).point(), chain.get(kBlocks - 1).point());
         assertEquals(kBlocks, blocks.size(), "the peer fetched the whole chain from the relay");
@@ -167,7 +172,8 @@ final class RelayServiceTest {
           new RelayService.Config(MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 1024, 100);
       try (RelayService relay = new RelayService(cfg)) {
         relay.start();
-        await(() -> relay.window().headerCount() == 2, 20_000); // the relay is connected + following
+        await(
+            () -> relay.window().headerCount() == 2, 20_000); // the relay is connected + following
 
         // A downstream peer submits a tx to the RELAY (peer = TxSubmission2 provider).
         byte[] tx = tx(7);
