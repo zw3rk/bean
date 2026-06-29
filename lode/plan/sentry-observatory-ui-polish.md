@@ -667,6 +667,11 @@ schemas.
   MuesliSwap/GeniusYield order-book coverage, DEX breadth, DEX labels, CNT/CIP-26 reload health,
   mempool proof, deploy/status evidence, and linear-only integration stay unchecked until production
   evidence exists.
+- [x] Latest 2026-06-29 missing-item tracking sync is mirrored in the analytics ledger: the new
+  explicit unchecked todos cover future DEX pair-label quality, recurring CNT/CIP-26 registry health,
+  deterministic pending-order evidence, future deploy/status UI evidence, and GeniusYield order-book
+  execution decoding. This UI plan keeps the analytics ledger as the source of truth for those open
+  production and local-hardening gates.
 - [x] Splash/Spectrum local hardening progress is mirrored in the analytics plan: weighted-v2
   negative-accounting, same-asset fail-closed, and broad pool-id boundary tests are complete locally,
   while public Splash/Spectrum coverage and UI/status acceptance remain gated on production evidence.
