@@ -1,0 +1,101 @@
+{
+  "source": "official_sundae_graphql",
+  "endpoint": "https://api.sundae.fi/graphql",
+  "app": "https://app.sundae.fi",
+  "network": "mainnet",
+  "captured_at": "2026-06-29T05:55:54Z",
+  "capture_caveats": [
+    "pools.byId.current is the official API current state, not an arbitrary historical-state query",
+    "protocolFees in this response is not the same field as the on-chain Sundae V3 pool datum protocol_fees used to derive ADA reserve",
+    "transactionOutput only confirms the consumed order output's spent transaction hash, not a decoded historical gross-output trade row"
+  ],
+  "query": "query($id: ID!, $ids: [ID!]!) { pools { byId(id: $id) { id version bidFee askFee protocolBidFee protocolAskFee assetA { id policyId assetNameHex decimals ticker name } assetB { id policyId assetNameHex decimals ticker name } current { asOf { slot unixMilli format } quantityA { quantity asset { id } } quantityB { quantity asset { id } } quantityLP { quantity asset { id } } protocolFees { quantity asset { id } } price { ratio } } } } transactionOutput(ids: $ids) { id spentTxHash } }",
+  "variables": {
+    "id": "c330233b694b8729a4bf95c796aaad91603a4fa0498bb90e68547c0f",
+    "ids": [
+      "8eeea4ec79d9a7c8386d42a06f2e4a21b33030d9a5d141d146df136e08084adf#0"
+    ]
+  },
+  "response": {
+    "data": {
+      "pools": {
+        "byId": {
+          "id": "c330233b694b8729a4bf95c796aaad91603a4fa0498bb90e68547c0f",
+          "version": "V3",
+          "bidFee": [
+            100,
+            10000
+          ],
+          "askFee": [
+            30,
+            10000
+          ],
+          "protocolBidFee": [
+            0,
+            10000
+          ],
+          "protocolAskFee": [
+            0,
+            10000
+          ],
+          "assetA": {
+            "id": "ada.lovelace",
+            "policyId": "ada",
+            "assetNameHex": "lovelace",
+            "decimals": 6,
+            "ticker": "ADA",
+            "name": "lovelace"
+          },
+          "assetB": {
+            "id": "86166251bee577f98171f8a067a0b7807a9a73c5a78d26076609ccc1.526f626572744b656e6e656479",
+            "policyId": "86166251bee577f98171f8a067a0b7807a9a73c5a78d26076609ccc1",
+            "assetNameHex": "526f626572744b656e6e656479",
+            "decimals": 0,
+            "ticker": "RobertKennedy",
+            "name": "RobertKennedy"
+          },
+          "current": {
+            "asOf": {
+              "slot": 191146224,
+              "unixMilli": "1782712515261",
+              "format": "2026-06-29T05:55:15Z"
+            },
+            "quantityA": {
+              "quantity": "3025",
+              "asset": {
+                "id": "ada.lovelace"
+              }
+            },
+            "quantityB": {
+              "quantity": "20405",
+              "asset": {
+                "id": "86166251bee577f98171f8a067a0b7807a9a73c5a78d26076609ccc1.526f626572744b656e6e656479"
+              }
+            },
+            "quantityLP": {
+              "quantity": "7740",
+              "asset": {
+                "id": "e0302560ced2fdcbfcb2602697df970cd0d6a38f94b32703f51c312b.0014df10c330233b694b8729a4bf95c796aaad91603a4fa0498bb90e68547c0f"
+              }
+            },
+            "protocolFees": {
+              "quantity": "0",
+              "asset": {
+                "id": "ada.lovelace"
+              }
+            },
+            "price": {
+              "ratio": 0.14824797843665768
+            }
+          }
+        }
+      },
+      "transactionOutput": [
+        {
+          "id": "8eeea4ec79d9a7c8386d42a06f2e4a21b33030d9a5d141d146df136e08084adf#0",
+          "spentTxHash": "8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20"
+        }
+      ]
+    }
+  }
+}

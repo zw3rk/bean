@@ -132,9 +132,10 @@ The active `dex` regression now loads the same pool data from the durable fixtur
 [`ada-chairman-meow.properties`](../../../bean-index/src/test/resources/dex/sundae-v3/pools/ada-chairman-meow.properties).
 This began as the pool-state fixture slice. The current `dex` resources also pin real swap order
 datums, scoop transaction contexts, real non-swap order datums, `Deposit`/`Withdrawal` non-swap
-pool-spend fixtures, and one official historical gross-output oracle row; `Record` orders, remaining
-non-swap pool-spend variants, broader stake-address variants, and fuller oracle breakdown rows remain
-open golden-vector work.
+pool-spend fixtures, one official historical gross-output oracle row, and a bounded official app/API
+comparison for the ADA/RobertKennedy current pool row and consumed-order spend link. `Record` orders,
+remaining non-swap pool-spend variants, broader stake-address variants, and fuller oracle breakdown
+rows remain open golden-vector work.
 
 The legacy `defi` fixture comment now correctly identifies `000de140` as label 222. Keep
 the durable `dex` resource above as the source for future decoder work instead of adding
@@ -170,6 +171,14 @@ Concrete candidates now pinned in durable test resources:
   `8eeea4ec79d9a7c8386d42a06f2e4a21b33030d9a5d141d146df136e08084adf#0`: slot `130028382`,
   offer `20205` RobertKennedy, minimum `148573` lovelace, and decoded received `297168` lovelace.
   The source row does not include an explicit external fee-side/protocol-fee/payout-output breakdown.
+- Official app/API current-state comparison for the ADA/RobertKennedy pool id
+  `c330233b694b8729a4bf95c796aaad91603a4fa0498bb90e68547c0f` is pinned in
+  [`sundae-robertkennedy-official-2026-06-29.json`](oracle-fixtures/sundae-robertkennedy-official-2026-06-29.json).
+  [`SundaeSwapV3OfficialOracleTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3OfficialOracleTest.java)
+  compares the official V3 fee fields, current reserves, RobertKennedy asset identity, LP asset id,
+  and `transactionOutput` spent hash against the durable pool/order/scoop fixtures. This is not a
+  historical decoded trade oracle: `pools.byId.current` is a current-state row, and the API
+  `protocolFees` value is not the on-chain pool datum `protocol_fees` field used by the decoder.
 
 Remaining fixture gaps:
 
@@ -222,11 +231,14 @@ Remaining fixture gaps:
 
 - Full directional-fee oracle data for a real scoop, including external selected bid-vs-ask fee side,
   payout output, and protocol-fee breakdown. The ADA/RobertKennedy fixture pins an official gross
-  received amount but not that full breakdown.
+  received amount and the current-state oracle fixture pins official pool fields, but neither provides
+  that full historical fee/payout breakdown.
 - Non-swap pool spends: fee withdrawal, fee update, donation, record, and any additional variants
   beyond the pinned deposit/withdrawal fixtures.
 - Order UTxO datum samples for `Record` and additional stake-address variants. `Swap`, `Deposit`,
   `Withdrawal`, `Donation`, and `Strategy` fixtures are present.
+- Broader external oracle comparison rows from a Sundae/Cardano primary source or an already
+  approved repository fixture for historical swaps and future non-swap effects.
 - Additional negative fixtures where current tests do not already cover the case: malformed spend
   redeemers and any future order/pool datum variant discovered during fixture collection.
 

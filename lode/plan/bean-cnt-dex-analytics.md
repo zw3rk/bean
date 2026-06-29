@@ -1424,6 +1424,10 @@ integration gate is actually complete.
 - [x] WingRiders local native-offer companion-ADA hardening is complete without closing public coverage:
   native-token swap requests require exactly the pinned oil plus batcher-fee coin amount, while
   underpaid, overpaid, missing/zero native offer, and extra-native-value cases fail closed.
+- [x] SundaeSwap V3 bounded official app/API oracle comparison is pinned without closing broader
+  golden-vector gaps: the official Sundae GraphQL response for the ADA/RobertKennedy pool confirms
+  current V3 fees/reserves/asset identity and the consumed order's spent transaction hash, while
+  historical decoded gross-output oracle rows, non-swap pool spends, and `Record` orders remain open.
 - [ ] MuesliSwap AMM public coverage remains open until the real `OneSideDeposit` vector, external
   oracle/app comparison, production backfill/load, `/v1/dex/coverage`, and dashboard evidence pass.
 - [ ] MuesliSwap and GeniusYield order-book public coverage remains open until real fill/cancel/payout/
@@ -1975,14 +1979,14 @@ integration gate is actually complete.
   addresses without emitting swap intent.
 - [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
   are pinned below, and the first real non-swap pool-spend plus gross-output oracle rows are now
-  pinned, but `Record` order datums, remaining non-swap pool-spend variants, and full external
-  fee/payout breakdown rows remain missing.
+  pinned. The official current-state app/API comparison row is also pinned, but `Record` order datums,
+  remaining non-swap pool-spend variants, and full external fee/payout breakdown rows remain missing.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
   tests: remaining gaps are `Record` order datums, fee-withdraw/update/donation/record pool spends,
   and full oracle fee/payout comparison metadata. Real asymmetric pool-state, asymmetric trade
-  fee-side, gross-output oracle, non-swap order, and deposit/withdrawal pool-spend fixture slices are
-  now checked.
+  fee-side, gross-output oracle, official current-state comparison, non-swap order, and
+  deposit/withdrawal pool-spend fixture slices are now checked.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -2738,6 +2742,12 @@ integration gate is actually complete.
   `lode/research/dex/minswap.md` now records the trusted resolver boundary for turning a V2 order
   datum's LP asset into labeled offer/receive assets. `PendingOrderDetectorTest` proves a V2 inline
   order with native value stays visible but emits no guessed intent without that pool-pair context.
+- [x] 2026-06-29 SundaeSwap V3 official current-state oracle comparison:
+  `sundae-robertkennedy-official-2026-06-29.json` pins the official Sundae GraphQL response for the
+  ADA/RobertKennedy pool. `SundaeSwapV3OfficialOracleTest` compares the official V3 fee fields,
+  current reserves, RobertKennedy asset identity, LP asset id, and consumed-order spent transaction
+  hash against the durable pool/order/scoop fixtures, while keeping historical gross-output oracle
+  coverage open.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request
