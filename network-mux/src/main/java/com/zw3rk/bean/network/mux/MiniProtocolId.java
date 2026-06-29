@@ -31,7 +31,12 @@ public enum MiniProtocolId {
   // 7 = LocalStateQuery (Node-to-Client)
   KEEP_ALIVE(8),
   // 9 = LocalTxMonitor (Node-to-Client)
-  PEER_SHARING(10);
+  PEER_SHARING(10),
+
+  // bean-custom (NOT a standard N2N id): the light relay's upstream-auth challenge-response (#58),
+  // run ONLY on the authenticated producer↔relay duplex link (both ends are bean). 0x5241 = "RA"
+  // (Relay Auth), a high id well clear of the standard N2N range (and within the 15-bit SDU limit).
+  RELAY_UPSTREAM_AUTH(0x5241);
 
   private final int number;
 

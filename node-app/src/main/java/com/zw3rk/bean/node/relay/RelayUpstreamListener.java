@@ -1,0 +1,214 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The light relay's <b>topology-(i)</b> upstream side (the M58 NAT answer): instead of dialing the
+ * producer, the relay <b>listens</b> and the NAT'd producer <b>dials out</b> to it (NAT-clean) and
+ * serves its chain back over that one connection. Per accepted connection the relay is the
+ * <em>accepter</em> but runs the chain <b>initiators</b> (it follows) — the serve-on-outbound
+ * inversion (ADR-0017): handshake responder, then the {@link RelayAuth} challenge (it must
+ * authenticate the dialer as our genuine producer before trusting a byte — option (1): the dialer
+ * presents a {@link RelayAuthCert} cold-signed by the pool the relay is configured for), then
+ * {@link RelayFollower#syncInto} over the accepted mux into the shared window, plus the inbound-tx
+ * provider.
+ *
+ * <p>An impostor that dials this port but cannot answer the challenge for the configured pool cold
+ * vkey is dropped — so a hijack (which would DoS the producer's diffusion) is refused. The relay
+ * has no fork choice, so it can never <em>adopt</em> a foreign chain regardless (#52-immune).
+ */
+final class RelayUpstreamListener implements AutoCloseable {
+
+  /**
+   * N2N protocols + the bean-custom relay-auth id — what an upstream connection may address. Both
+   * ends must enable the custom id: the relay's accept mux (here) and the producer's dial mux (via
+   * {@code Mux.connectTcp(.., UPSTREAM_PROTOCOLS)}); the permissive default rejects ids above
+   * {@code MAX_KNOWN_PROTOCOL}.
+   */
+  static final Set<Integer> UPSTREAM_PROTOCOLS =
+      Set.of(
+          MiniProtocolId.HANDSHAKE.number(),
+          MiniProtocolId.CHAIN_SYNC.number(),
+          MiniProtocolId.BLOCK_FETCH.number(),
+          MiniProtocolId.TX_SUBMISSION2.number(),
+          MiniProtocolId.KEEP_ALIVE.number(),
+          MiniProtocolId.RELAY_UPSTREAM_AUTH.number());
+
+  private static final int HANDSHAKE_AUTH_TIMEOUT_MILLIS = 10_000;
+  private static final int KEEP_ALIVE_COOKIE = 0x1234;
+  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
+  private final ServerSocket serverSocket;
+  private final long networkMagic;
+  private final byte[] coldVKey; // the pool cold vkey this relay accepts a producer for
+  private final WindowedChainReader window;
+  private final RelayTxForwarder txForwarder; // nullable ⇒ chain follow only
+  private final BooleanSupplier running;
+  private volatile boolean accepting = true;
+
+  RelayUpstreamListener(
+      int port,
+      long networkMagic,
+      byte[] coldVKey,
+      WindowedChainReader window,
+      RelayTxForwarder txForwarder,
+      BooleanSupplier running)
+      throws IOException {
+    if (coldVKey == null || coldVKey.length != 32) {
+      throw new IllegalArgumentException("pool cold vkey must be 32 bytes");
+    }
+    this.serverSocket = new ServerSocket(port);
+    this.networkMagic = networkMagic;
+    this.coldVKey = coldVKey.clone();
+    this.window = window;
+    this.txForwarder = txForwarder;
+    this.running = running;
+  }
+
+  /** The bound port (useful when constructed with port 0). */
+  int port() {
+    return serverSocket.getLocalPort();
+  }
+
+  /** Begin accepting producer dial-ins on a virtual thread. */
+  void start() {
+    Thread.ofVirtual().name("relay-upstream-accept").start(this::acceptLoop);
+  }
+
+  @Override
+  public void close() {
+    accepting = false;
+    try {
+      serverSocket.close();
+    } catch (IOException ignored) {
+      // best-effort
+    }
+  }
+
+  private void acceptLoop() {
+    while (accepting && running.getAsBoolean()) {
+      try {
+        Socket socket = serverSocket.accept();
+        Thread.ofVirtual().name("relay-upstream-serve").start(() -> serve(socket));
+      } catch (IOException closed) {
+        return; // server socket closed — stop accepting
+      }
+    }
+  }
+
+  private void serve(Socket socket) {
+    Mux mux = null;
+    try {
+      socket.setTcpNoDelay(true);
+      socket.setKeepAlive(true);
+      socket.setSoTimeout(HANDSHAKE_AUTH_TIMEOUT_MILLIS); // slow-loris bound for handshake + auth
+      mux =
+          new Mux(
+              new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
+              Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
+              UPSTREAM_PROTOCOLS);
+      mux.peerLabel("upstream " + socket.getRemoteSocketAddress());
+      mux.start();
+
+      // We are the handshake RESPONDER (the producer dialed us).
+      HandshakeResult handshake =
+          HandshakeServer.respond(mux.responderChannel(MiniProtocolId.HANDSHAKE), networkMagic);
+      if (!(handshake instanceof HandshakeResult.Accepted)) {
+        return;
+      }
+      // Authenticate the dialer as our genuine producer BEFORE trusting any chain bytes (the relay
+      // is the auth initiator: it sends the fresh challenge). An impostor is dropped here.
+      if (!RelayAuth.challengeAndVerify(
+          mux.channel(MiniProtocolId.RELAY_UPSTREAM_AUTH), coldVKey, networkMagic)) {
+        System.err.printf(
+            "🛑 relay: upstream %s failed auth (not our pool's producer) — dropped%n",
+            socket.getRemoteSocketAddress());
+        return;
+      }
+      socket.setSoTimeout(
+          0); // steady-state: the follow parks at the tip; OS keepalive guards death
+      System.out.printf(
+          "🔗 relay: authenticated producer dialed in (%s) — following%n",
+          socket.getRemoteSocketAddress());
+
+      final Mux liveMux = mux; // effectively-final capture for the responder threads
+      // Keep the connection alive while we park at the tip (the producer answers KeepAlive).
+      KeepAliveClient keepAlive = new KeepAliveClient(liveMux.channel(MiniProtocolId.KEEP_ALIVE));
+      Thread.ofVirtual().name("relay-upstream-keepalive").start(() -> periodicKeepAlive(keepAlive));
+      // Push inbound peer txs up to the producer over this same connection (initiator/provider).
+      if (txForwarder != null) {
+        Thread.ofVirtual()
+            .name("relay-upstream-tx")
+            .start(
+                () -> {
+                  try {
+                    new TxSubmission2Client(
+                            liveMux.channel(MiniProtocolId.TX_SUBMISSION2), txForwarder)
+                        .run();
+                  } catch (RuntimeException ended) {
+                    // connection dropped — the accept loop handles the next dial-in
+                  }
+                });
+      }
+      // Follow the producer's chain into the shared window (relay = chain initiator).
+      RelayFollower.syncInto(
+          new ChainSyncClient(liveMux.channel(MiniProtocolId.CHAIN_SYNC)),
+          new BlockFetchClient(liveMux.channel(MiniProtocolId.BLOCK_FETCH)),
+          window,
+          running);
+    } catch (IOException | RuntimeException ended) {
+      // connection setup/serve failed or dropped — quiet; the accept loop continues
+    } finally {
+      if (mux != null) {
+        mux.close();
+      }
+      try {
+        socket.close();
+      } catch (IOException ignored) {
+        // best-effort
+      }
+    }
+  }
+
+  private void periodicKeepAlive(KeepAliveClient keepAlive) {
+    try {
+      while (running.getAsBoolean() && accepting) {
+        Thread.sleep(KEEP_ALIVE_INTERVAL_MILLIS);
+        keepAlive.probe(KEEP_ALIVE_COOKIE);
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } catch (RuntimeException ended) {
+      // connection dropped — end the prober quietly
+    }
+  }
+}

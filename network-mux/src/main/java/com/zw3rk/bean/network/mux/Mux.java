@@ -218,6 +218,22 @@ public final class Mux implements AutoCloseable {
    */
   public static Mux connectTcp(
       String host, int port, int connectTimeoutMillis, int readTimeoutMillis) {
+    return connectTcp(host, port, connectTimeoutMillis, readTimeoutMillis, null);
+  }
+
+  /**
+   * As {@link #connectTcp(String, int, int, int)} but with an explicit {@code allowedProtocols} set
+   * (see {@link #Mux(MuxBearer, int, Set)}). {@code null} keeps the permissive default (every
+   * assigned id ≤ {@link #MAX_KNOWN_PROTOCOL}); pass a set to dial a bearer carrying a bean-custom
+   * id (e.g. the light relay's {@code RELAY_UPSTREAM_AUTH}), which both ends must explicitly
+   * enable.
+   */
+  public static Mux connectTcp(
+      String host,
+      int port,
+      int connectTimeoutMillis,
+      int readTimeoutMillis,
+      Set<Integer> allowedProtocols) {
     Socket socket = new Socket();
     try {
       socket.connect(new InetSocketAddress(host, port), connectTimeoutMillis);
@@ -234,7 +250,11 @@ public final class Mux implements AutoCloseable {
       if (readTimeoutMillis > 0) {
         socket.setSoTimeout(readTimeoutMillis);
       }
-      Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+      MuxBearer bearer = new StreamBearer(socket.getInputStream(), socket.getOutputStream());
+      Mux mux =
+          allowedProtocols == null
+              ? new Mux(bearer)
+              : new Mux(bearer, DEFAULT_WRITE_TIMEOUT_MILLIS, allowedProtocols);
       mux.peerLabel("out " + host + ":" + port);
       mux.socket(
           socket); // so the read timeout can be retuned after the handshake (readTimeoutMillis)

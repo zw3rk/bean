@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
@@ -67,10 +68,12 @@ public final class RelayAuth {
     }
 
     public static Challenge decode(byte[] cbor) {
-      return new Challenge(
-          new CborReader(MemorySegment.ofArray(cbor))
-              .readByteString()
-              .toArray(ValueLayout.JAVA_BYTE));
+      return decodeFrom(new CborReader(MemorySegment.ofArray(cbor)));
+    }
+
+    /** Decode from a mux {@code receive} reader (a {@code CborDecoder}). */
+    public static Challenge decodeFrom(CborReader r) {
+      return new Challenge(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
     }
   }
 
@@ -89,7 +92,11 @@ public final class RelayAuth {
     }
 
     public static Response decode(byte[] cbor) {
-      CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+      return decodeFrom(new CborReader(MemorySegment.ofArray(cbor)));
+    }
+
+    /** Decode from a mux {@code receive} reader (a {@code CborDecoder}). */
+    public static Response decodeFrom(CborReader r) {
       long arity = r.readArrayHeader();
       if (arity != 2) {
         throw new IllegalArgumentException(
@@ -136,5 +143,28 @@ public final class RelayAuth {
             response.cert().authVKey(),
             challengeSignable(networkMagic, nonce),
             response.challengeSignature());
+  }
+
+  /**
+   * The RELAY side over the mux: send a fresh challenge on {@code authChannel}, read the producer's
+   * response, and verify it under {@code coldVKey}. Returns true iff the dialer is our genuine
+   * producer.
+   */
+  public static boolean challengeAndVerify(
+      MuxChannel authChannel, byte[] coldVKey, long networkMagic) {
+    Challenge challenge = newChallenge();
+    authChannel.send(challenge.encode());
+    Response response = authChannel.receive(Response::decodeFrom);
+    return verify(coldVKey, networkMagic, challenge.nonce(), response);
+  }
+
+  /**
+   * The PRODUCER side over the mux: read the relay's challenge on {@code authChannel}, sign it with
+   * the relay-auth key, and send back the {@link Response} ({@code cert} + signature).
+   */
+  public static void respond(
+      MuxChannel authChannel, byte[] authSecretKey, RelayAuthCert cert, long networkMagic) {
+    Challenge challenge = authChannel.receive(Challenge::decodeFrom);
+    authChannel.send(sign(authSecretKey, cert, networkMagic, challenge.nonce()).encode());
   }
 }
