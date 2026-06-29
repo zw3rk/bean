@@ -135,6 +135,10 @@ schemas.
   analytics ledger: the checked hardening slices are recorded there, and all remaining public
   coverage, metadata, mempool, deploy/status, and linear-history gates stay unchecked in the open
   todo set rather than living only in chat.
+- [x] 2026-06-29 latest todo audit is mirrored in the analytics ledger: current missing items remain
+  explicit unchecked work for future DEX protocol breadth, DEX/CNT label-quality gates, recurring
+  CIP-26 production-health evidence, deterministic mempool bodies, live pending/filled order proof,
+  deployment/status evidence, and linear-only integration.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
@@ -712,6 +716,11 @@ schemas.
   pending/filled `pending_order` payloads now carry capture-time UTC `last_seen`, the browser overlay
   renders that timestamp instead of only browser receipt time, and local evidence rejects missing or
   drifted overlay timestamps. Deterministic mainnet mempool and live browser proof remain unchecked.
+- [x] Synthetic pending-order UI replay acceptance is mirrored in the analytics plan:
+  the observatory mempool table now renders stream overlays through tested pure helpers, including
+  active-network filtering, pending-to-filled replacement, decoded intent text, row ordering, and
+  ordinary mempool body-status rows. Deterministic mainnet mempool and live browser proof remain
+  unchecked.
 - [x] Synthetic pending-order summary correlation is mirrored in the analytics plan:
   local evidence now requires `summary.properties` network and tx ids to agree with body-capture and
   pending-order POST artifacts, while deterministic mainnet mempool and live browser proof remain

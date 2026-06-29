@@ -42,6 +42,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   rendering, and `pending_order` stream rendering.
 - [x] Known-mempool body/timestamp UI questions are tracked: public rows now expose `last_seen`,
   relative-age rendering, and body-availability state. Deterministic body capture remains open below.
+- [x] 2026-06-29 todo audit: the latest "track all missing items" request is recorded here. Remaining
+  user-facing gaps stay unchecked below: future DEX protocol breadth, recurring DEX/CNT label quality,
+  recurring CIP-26 production-health evidence, deterministic mainnet mempool body capture,
+  live pending/filled order proof, deploy/status evidence, and linear-only branch integration.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.
@@ -1240,6 +1244,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `cd cloud/sentry-api-cf && npm test`, and
   `nix develop --accept-flake-config -c bash scripts/pending-order-local-evidence.sh
   --run-id=timestamp_payload_e2e --out-dir=/tmp/pending-order-evidence-timestamp-payload`.
+- [x] Local pending-order UI replay acceptance is covered without closing live mainnet proof:
+  the observatory now uses pure `updatePendingOrderOverlay(...)` and `renderMempoolPanelHtml(...)`
+  helpers for the same mempool table that renders stream overlays; tests replay synthetic pending and
+  filled events, reject cross-network overlay input, prove filled events replace the matching
+  `tx_id#output_index`, preserve newest-first overlay ordering ahead of ordinary mempool rows, and
+  assert decoded intent/body-status text. Verification: `cd cloud/sentry-api-cf && npm test`.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.
@@ -1306,6 +1316,10 @@ integration gate is actually complete.
   pending/filled `pending_order` stream payloads now carry UTC `last_seen` values from the captured
   body events, the browser renders that stream timestamp, and local evidence rejects missing or drifted
   overlay timestamps.
+- [x] Local pending-order UI replay acceptance is complete without closing the mainnet gate:
+  the browser-facing mempool table renderer is now a pure tested helper, and synthetic replay tests
+  cover pending-to-filled replacement, active-network filtering, decoded intent text, row order, and
+  ordinary mempool body-status rows.
 - [x] Worker pending-order/mempool boundary regression coverage is now explicit:
   `worker-pending-order.test.ts` covers malformed pending-order JSON, structurally invalid
   pending-order payloads, and `/v1/mempool?network=MAINNET` bad-network rejection without hitting

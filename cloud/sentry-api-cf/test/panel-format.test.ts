@@ -22,8 +22,10 @@ import {
   formatMempoolSize,
   formatOutputValueHtml,
   formatPendingOrderIntent,
+  renderMempoolPanelHtml,
   pairDisplayLabel,
   shortHash,
+  updatePendingOrderOverlay,
 } from "../public/panel-format.js";
 
 test("shortHash uses an ASCII middle elision with configurable head/tail", () => {
@@ -67,8 +69,70 @@ test("pending-order helper renders decoded swap intent with asset labels", () =>
 
 test("observatory pending-order rows prefer stream timestamps over browser receipt time", () => {
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  assert.match(html, /last_seen: order\.last_seen \|\| new Date\(\)\.toISOString\(\)/);
-  assert.match(html, /formatAge\(o\.last_seen\)/);
+  assert.match(html, /renderMempoolPanelHtml\(pendingOrders, latestMempool, \{ esc \}\)/);
+  assert.match(html, /updatePendingOrderOverlay\(pendingOrders, order, window\.__activeNetwork\)/);
+});
+
+test("pending-order overlay replay replaces filled orders and renders before mempool rows", () => {
+  const pending = {
+    network: "mainnet",
+    status: "pending",
+    dex: "MINSWAP_V1",
+    tx_id: "aa".repeat(32),
+    output_index: 0,
+    coin: 9000000,
+    last_seen: "2026-06-29T00:00:00Z",
+    intent: {
+      kind: "swap_exact_in",
+      offer: { asset: "lovelace", amount: "5000000" },
+      minimum_receive: {
+        asset: "7ccb5f1c63bd022ba06327c55f48877a1c594a1f162e5af52b1ab742.504157",
+        amount: "42000000",
+      },
+    },
+  };
+  const newer = {
+    ...pending,
+    tx_id: "bb".repeat(32),
+    output_index: 1,
+    last_seen: "2026-06-29T00:00:05Z",
+  };
+  const filled = { ...pending, status: "filled", last_seen: "2026-06-29T00:00:10Z" };
+
+  let orders = updatePendingOrderOverlay([], pending, "mainnet", "2026-06-29T00:00:30Z");
+  orders = updatePendingOrderOverlay(orders, { ...newer, network: "preview" }, "mainnet");
+  assert.deepEqual(orders.map((order) => order.tx_id), [pending.tx_id]);
+
+  orders = updatePendingOrderOverlay(orders, filled, "mainnet");
+  assert.equal(orders.length, 1);
+  assert.equal(orders[0].status, "filled");
+  assert.equal(orders[0].last_seen, "2026-06-29T00:00:10Z");
+
+  orders = updatePendingOrderOverlay(orders, newer, "mainnet");
+  assert.deepEqual(orders.map((order) => `${order.tx_id}#${order.output_index}`), [
+    `${newer.tx_id}#1`,
+    `${pending.tx_id}#0`,
+  ]);
+
+  const html = renderMempoolPanelHtml(
+    orders,
+    [
+      {
+        tx_id: "cc".repeat(32),
+        last_seen: "2026-06-29T00:00:03Z",
+        have_body: 0,
+        size_bytes: 0,
+        sensors: 2,
+      },
+    ],
+    { nowMs: Date.parse("2026-06-29T00:00:20Z") },
+  );
+  assert.ok(html.indexOf("bbbbbbbb...bbbbbb#1") < html.indexOf("aaaaaaaa...aaaaaa#0"));
+  assert.ok(html.indexOf("aaaaaaaa...aaaaaa#0") < html.indexOf("cccccccc...cccccc"));
+  assert.match(html, /<span class="kind filled">filled<\/span>/);
+  assert.match(html, /swap exact in: 5 ₳ -&gt; min 42,000,000 PAW/);
+  assert.match(html, /10s ago/);
+  assert.match(html, /<span class="l">id only<\/span>/);
 });
 
 test("DEX order-detail helper renders exact order rows and aggregate fallback", () => {

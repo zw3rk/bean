@@ -177,6 +177,48 @@ export function formatPendingOrderIntent(order) {
   return `${kind}: ${formatPendingOrderAmount(intent.offer)} -> min ${formatPendingOrderAmount(intent.minimum_receive)}${pool}`;
 }
 
+export function pendingOrderKey(order) {
+  return `${order?.tx_id || "unknown"}#${Number(order?.output_index || 0)}`;
+}
+
+export function pendingOrderStatusClass(status) {
+  return ["pending", "filled", "expired"].includes(String(status)) ? String(status) : "pending";
+}
+
+export function updatePendingOrderOverlay(orders, order, activeNetwork, nowIso = new Date().toISOString(), limit = 12) {
+  const current = Array.isArray(orders) ? orders : [];
+  if (!order || !order.tx_id) return current.slice(0, limit);
+  if (order.network && activeNetwork && order.network !== activeNetwork) return current.slice(0, limit);
+  const row = { ...order, last_seen: order.last_seen || nowIso };
+  const key = pendingOrderKey(row);
+  return [row, ...current.filter((existing) => pendingOrderKey(existing) !== key)].slice(0, limit);
+}
+
+export function renderMempoolPanelHtml(pendingOrders, mempoolRows, options = {}) {
+  const esc = typeof options.esc === "function" ? options.esc : escapeHtml;
+  const nowMs = options.nowMs ?? Date.now();
+  const overlayLimit = Number.isInteger(options.overlayLimit) ? options.overlayLimit : 8;
+  const overlays = (Array.isArray(pendingOrders) ? pendingOrders : []).slice(0, overlayLimit);
+  const mempool = Array.isArray(mempoolRows) ? mempoolRows : [];
+  if (!overlays.length && !mempool.length) {
+    return `<tbody><tr><td class="l">no recently observed unconfirmed txs outside captured blocks</td></tr></tbody>`;
+  }
+  const head = "<thead><tr><th>tx id</th><th>last seen</th><th>size</th><th>sensors / DEX</th><th>body / order</th></tr></thead>";
+  const orderRows = overlays.map(
+    (order) =>
+      `<tr><td class="hash">${esc(shortHash(order.tx_id))}#${Number(order.output_index)}</td>` +
+      `<td>${formatAge(order.last_seen, nowMs)}</td><td class="num">-</td><td>${esc(order.dex)}</td>` +
+      `<td><span class="kind ${pendingOrderStatusClass(order.status)}">${esc(order.status)}</span> ${esc(formatPendingOrderIntent(order))}</td></tr>`,
+  );
+  const memRows = mempool.map(
+    (row) =>
+      `<tr><td class="hash">${esc(shortHash(row.tx_id))}</td><td>${formatAge(row.last_seen, nowMs)}</td>` +
+      `<td class="num">${formatMempoolSize(row)}</td><td class="num">${esc(row.sensors)}</td>` +
+      `<td>${formatMempoolBodyHtml(row)}</td></tr>`,
+  );
+  return head + "<tbody>" + orderRows.concat(memRows).join("") + "</tbody>";
+}
+
 function formatPendingOrderAmount(amount) {
   const asset = String(amount?.asset ?? "");
   const raw = integerString(amount?.amount);

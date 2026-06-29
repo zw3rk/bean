@@ -176,11 +176,9 @@
 
     <script type="module">
       import {
-        formatAge,
-        formatMempoolBodyHtml,
-        formatMempoolSize,
-        formatPendingOrderIntent,
+        renderMempoolPanelHtml,
         shortHash,
+        updatePendingOrderOverlay,
       } from "./panel-format.js";
 
       // fly region → [lat, lon] for the sensor world-map.
@@ -221,47 +219,25 @@
       }
 
       let latestMempool = [];
-      const pendingOrders = [];
-      const pendingOrderKey = (o) => `${o && o.tx_id ? o.tx_id : "unknown"}#${Number(o && o.output_index || 0)}`;
-      const pendingOrderStatusClass = (status) =>
-        ["pending", "filled", "expired"].includes(String(status)) ? String(status) : "pending";
+      let pendingOrders = [];
 
       function renderMempoolPanel(mem) {
         latestMempool = Array.isArray(mem) ? mem : [];
-        const overlays = pendingOrders.slice(0, 8);
         const node = document.getElementById("mempool");
-        if (overlays.length || latestMempool.length) {
-          const head = "<thead><tr><th>tx id</th><th>last seen</th><th>size</th><th>sensors / DEX</th><th>body / order</th></tr></thead>";
-          const orderRows = overlays.map((o) =>
-            `<tr><td class="hash">${short(o.tx_id)}#${Number(o.output_index)}</td>` +
-            `<td>${formatAge(o.last_seen)}</td><td class="num">-</td><td>${esc(o.dex)}</td>` +
-            `<td><span class="kind ${pendingOrderStatusClass(o.status)}">${esc(o.status)}</span> ${esc(formatPendingOrderIntent(o))}</td></tr>`);
-          const memRows = latestMempool.map((m) =>
-            `<tr><td class="hash">${short(m.tx_id)}</td><td>${formatAge(m.last_seen)}</td>` +
-            `<td class="num">${formatMempoolSize(m)}</td><td class="num">${m.sensors}</td>` +
-            `<td>${formatMempoolBodyHtml(m)}</td></tr>`);
-          node.innerHTML = head + "<tbody>" + orderRows.concat(memRows).join("") + "</tbody>";
-          flashPanel(node);
-        } else {
-          node.innerHTML = `<tbody><tr><td class="l">no recently observed unconfirmed txs outside captured blocks</td></tr></tbody>`;
-        }
+        node.innerHTML = renderMempoolPanelHtml(pendingOrders, latestMempool, { esc });
+        if (pendingOrders.length || latestMempool.length) flashPanel(node);
       }
 
       function renderPendingOrder(order) {
-        if (!order || !order.tx_id) return;
-        if (order.network && window.__activeNetwork && order.network !== window.__activeNetwork) return;
-        const row = { ...order, last_seen: order.last_seen || new Date().toISOString() };
-        const key = pendingOrderKey(row);
-        const i = pendingOrders.findIndex((o) => pendingOrderKey(o) === key);
-        if (i >= 0) pendingOrders.splice(i, 1);
-        pendingOrders.unshift(row);
-        pendingOrders.splice(12);
+        const next = updatePendingOrderOverlay(pendingOrders, order, window.__activeNetwork);
+        if (next.length === pendingOrders.length && next.every((row, index) => row === pendingOrders[index])) return;
+        pendingOrders = next;
         renderMempoolPanel(latestMempool);
       }
 
       window.renderPendingOrder = renderPendingOrder;
       window.clearPendingOrders = () => {
-        pendingOrders.splice(0);
+        pendingOrders = [];
         latestMempool = [];
         renderMempoolPanel([]);
       };
