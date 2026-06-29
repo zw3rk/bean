@@ -34,11 +34,27 @@ and runs the chain **initiators** over the accepted mux while the producer runs 
   existing `RelayFollower.syncInto` with `ChainSyncClient`/`BlockFetchClient` on the **initiator**
   channels (`mux.channel(...)`, not `responderChannel`). Reuse `HandshakeServer` + `syncInto`
   unchanged. *Accept: a fake producer that DIALS the relay is followed into the window.*
-- [ ] **W1.2 Authenticate the dial-in** (load-bearing for #52-safety — an unauthenticated upstream
-  port lets an impostor feed a fake chain to fan out). First cut: a **source-IP allowlist**
-  (`--upstream-allow <ip,…>`). Stronger: an **HMAC handshake reusing the sentry's `PeerHmac` /
-  `PeerContext`**. Decide + implement. *Accept: a dial-in from an un-allowlisted / unauthenticated
-  source is refused; only the pinned producer is followed.*
+- [ ] **W1.2 Authenticate the dial-in cryptographically** so the relay follows the *genuine* producer.
+  Threat: an impostor that dials the upstream port could hijack the relay onto a foreign chain — the
+  relay would fan out garbage that peers *reject* (the relay has **no fork choice**, so this is a
+  diffusion **DoS** on the producer, NOT a #52 chain-adoption). **Preferred: a key challenge-response**
+  — the relay holds only the producer's **public** key; on dial-in it sends a fresh random nonce and the
+  producer signs `nonce ‖ networkMagic` with its key; the relay verifies (reuses bean's existing
+  **pure-JVM Ed25519** in the `crypto` module — already on node-app's classpath, **no native dep, no fly
+  image change**). Key options, best hygiene first:
+    1. **Op-cert-style (recommended): a dedicated online relay-auth Ed25519 key certified offline by the
+       pool COLD key.** The relay is configured with the pool's **cold vkey / pool-id (public, on-chain)**;
+       the producer presents a cold-signed cert (hot pubkey + counter, like a KES op-cert) and signs the
+       nonce with the hot key. Binds the relay to a specific on-chain pool; the cold key stays OFFLINE;
+       the relay holds only public material (a compromised relay leaks no secret).
+    2. **Bare dedicated Ed25519 key** — relay configured with the hot pubkey directly; no cert/cold key.
+       Simplest first cut.
+    3. **KES (reuse the exact online block-signing key)** — producer signs with the KES key, relay
+       verifies via the op-cert chain. Most reuse, but KES verify (evolving key + period) is more code.
+    Avoid signing with the cold key online (bad SPO hygiene). Weaker fallbacks if no key auth: a
+    source-IP allowlist (`--upstream-allow`) or the sentry's symmetric `PeerHmac` (a shared secret the
+    relay must also hold). *Accept: a dial-in that can't produce a valid signature for the configured
+    pool/auth key is refused; only the authenticated producer is followed.*
 - [ ] **W1.3 Config + mode select.** `--upstream-listen <port>` (accept-and-follow) vs the existing
   `--upstream <host:port>` (dial); mutually exclusive in `RelayMain`/`RelayService`. *Accept:
   `parseConfig` rejects setting both; both modes start a working relay.*
