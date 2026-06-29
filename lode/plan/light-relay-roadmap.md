@@ -51,6 +51,21 @@ and runs the chain **initiators** over the accepted mux while the producer runs 
        Simplest first cut.
     3. **KES (reuse the exact online block-signing key)** — producer signs with the KES key, relay
        verifies via the op-cert chain. Most reuse, but KES verify (evolving key + period) is more code.
+
+    **Durability — what the relay embeds, and redeploys:** for (1) and (3) the relay embeds **only the
+    pool's cold vkey / pool-id** — public, on-chain, **stable for the pool's life**. The rotating
+    material (the relay-auth cert for (1); the op-cert for (3), which is already in every block header)
+    is **presented over the wire** and verified against that stable anchor — so **no relay redeploy on
+    key rotation, and none on KES evolution.** KES evolution doesn't even change the KES *vkey* (only
+    op-cert renewal ~90 d does, and that new op-cert just arrives over the wire). Only the **bare key
+    (2)** embeds the rotating pubkey ⇒ it alone needs a redeploy/config-reload on rotation. (3)
+    additionally needs the relay to track the **KES period** — derivable from the chain slot once
+    following, but at cold-start it must compute it from **genesis timing** (extra embedded params +
+    clock dependence) — and **strict domain separation** of the auth nonce from a block header (else a
+    malicious relay could trick the producer into KES-signing a crafted header = a forged block).
+    **Recommend (1):** same no-redeploy durability, simpler (plain Ed25519 — no period/clock, no
+    cold-start chicken-and-egg), and safer (a dedicated key never signs blocks). Minting/rotating its
+    cert reuses bean's existing op-cert tooling (cold key signs pubkey ‖ counter), offline + rare.
     Avoid signing with the cold key online (bad SPO hygiene). Weaker fallbacks if no key auth: a
     source-IP allowlist (`--upstream-allow`) or the sentry's symmetric `PeerHmac` (a shared secret the
     relay must also hold). *Accept: a dial-in that can't produce a valid signature for the configured
