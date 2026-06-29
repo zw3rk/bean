@@ -1,0 +1,1 @@
+✓ DEX pair-label audit: network=mainnet pools=200 pairs=200 volume=100 orderbook_fills=0 trades=5754 labels=30216 shortened_raw_fallbacks=25

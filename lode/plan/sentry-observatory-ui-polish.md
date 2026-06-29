@@ -819,6 +819,11 @@ schemas.
   [Parallel worker assignments - 2026-06-30](../reports/2026-06-30-parallel-worker-assignments.md)
   keeps the Worker/static deploy evidence lane parked until a real deploy/reload target exists, while
   the recurring UI/status acceptance gate above remains unchecked.
+- [x] Current no-secret public DEX/CNT drift evidence is mirrored in the analytics ledger:
+  [Public DEX/CNT route recheck](../reports/2026-06-30-public-dex-cnt-recheck.md) now includes
+  `public-dex-cnt-recheck-20260629T174704Z/`, with status/coverage, DEX/CNT label, and CIP-26
+  evidence still passing for the existing public row set. Future deploy/status UI evidence remains
+  recurring and unchecked.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-28)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,

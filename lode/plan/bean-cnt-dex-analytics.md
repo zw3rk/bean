@@ -2134,6 +2134,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
 - [x] Source-authority validator Dewey the 4th (`019f146a-1ae7-7f73-90b7-34551af0456c`) confirmed
   Splash/Spectrum and VyFinance remain blocked on primary deployed-source/hash authority or signed
   operator evidence, with no local fixture/test task left in that lane.
+- [x] No-secret public DEX/CNT drift evidence was refreshed again in
+  [Public DEX/CNT route recheck](../reports/2026-06-30-public-dex-cnt-recheck.md):
+  `public-dex-cnt-recheck-20260629T174704Z/` archives current status, coverage, CIP-26,
+  DEX-label, and CNT-label artifacts. The public row set remains
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; `WINGRIDERS_V2` remains implemented-only, and this drift
+  check does not close future protocol, reload, deploy, mempool, or landing gates.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

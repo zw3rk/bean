@@ -11,10 +11,13 @@ Date: 2026-06-30 KST / 2026-06-29 UTC
 
 No public DEX/CNT drift was found in this no-secret recheck.
 
-The evidence bundle is archived under
-[`public-dex-cnt-recheck-20260629T150700Z/`](public-dex-cnt-recheck-20260629T150700Z/). This is a
-drift check for the already-public row set only. It does not close future DEX protocol coverage,
-future CNT/CIP-26 reload health, deterministic mempool, live pending/filled proof, or
+Evidence bundles are archived under:
+
+- [`public-dex-cnt-recheck-20260629T150700Z/`](public-dex-cnt-recheck-20260629T150700Z/)
+- [`public-dex-cnt-recheck-20260629T174704Z/`](public-dex-cnt-recheck-20260629T174704Z/)
+
+These are drift checks for the already-public row set only. They do not close future DEX protocol
+coverage, future CNT/CIP-26 reload health, deterministic mempool, live pending/filled proof, or
 fast-forward-only landing gates.
 
 ## Public status
@@ -57,6 +60,22 @@ expected artifacts are non-empty. It is intentionally scoped to no-secret public
 - Required DEX samples were present for `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3`.
 - `cnt-label-audit.sh` checked 100 token rows and 25 detail rows; it found 102 registry-enriched rows,
   50 decimal-adjusted supply rows, zero shortened raw fallbacks, and no errors.
+
+## Continuation Recheck
+
+The later `20260629T174704Z` run used the same wrapper command and again passed. It reported:
+
+- Worker version `0.1.0+220462deb1f7`, git SHA
+  `220462deb1f71741458cdcc3059b05b0a7d7da18`, deployed at `2026-06-29T13:12:20Z`.
+- Implemented DEXes: `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, `WINGRIDERS_V2`.
+- Public row DEXes: `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`.
+- `cip26-public-evidence.sh` passed with 100 CNT rows and 80 CIP-26 rows.
+- Public global DEX trades evidence returned 5 rows and order-detail evidence returned 3 rows.
+- HOSKY still renders as `HOSKY` on list and detail routes.
+- `dex-pair-label-audit.sh` checked 200 pools, 200 pairs, 100 volume rows, 0 order-book fills, 5,754
+  sampled trades, and 30,216 labels; it found 25 explicit shortened raw fallbacks and no errors.
+- `cnt-label-audit.sh` checked 100 token rows and 25 detail rows; it found 102 registry-enriched rows
+  and no errors.
 
 ## Open gates
 
