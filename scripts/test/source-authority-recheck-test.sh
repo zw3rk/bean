@@ -45,7 +45,7 @@ case "${FAKE_SOURCE_AUTH_FAIL_URL:-}" in
 esac
 
 if [ -n "$headers" ]; then
-  printf 'HTTP/2 200\r\netag: W/"test"\r\n\r\n' >"$headers"
+  printf 'HTTP/2 200 \r\netag: W/"test" \r\n\r\n' >"$headers"
 fi
 
 case "$url" in
@@ -120,6 +120,27 @@ done
 
 grep -F 'https://api.github.com/repos/splashprotocol/splash-core/commits/main' "$TMP/curl.log" >/dev/null
 grep -F 'https://docs.vyfi.io/vy-finance-products/dex.md' "$TMP/curl.log" >/dev/null
+grep -F 'etag: W/"test"' "$out_dir/spectrum-settings.headers" >/dev/null
+if node - "$out_dir/spectrum-settings.headers" <<'NODE'
+const fs = require("node:fs");
+process.exit(fs.readFileSync(process.argv[2]).includes(13) ? 0 : 1);
+NODE
+then
+  echo "expected normalized header artifact without carriage returns" >&2
+  exit 1
+fi
+if node - "$out_dir/spectrum-settings.headers" <<'NODE'
+const fs = require("node:fs");
+process.exit(/[ \t]\n/.test(fs.readFileSync(process.argv[2], "utf8")) ? 0 : 1);
+NODE
+then
+  echo "expected normalized header artifact without trailing blanks" >&2
+  exit 1
+fi
+if [ -z "$(tail -n 1 "$out_dir/spectrum-settings.headers")" ]; then
+  echo "expected normalized header artifact without a trailing blank line" >&2
+  exit 1
+fi
 jq -e '.operation_like_keys == 2' "$out_dir/spectrum-settings-summary.json" >/dev/null
 jq -e '.row_count == 3 and .family_counts["cfmm:v1"] == 2 and .family_counts["weighted:v2"] == 1' \
   "$out_dir/splash-pools-overview-summary.json" >/dev/null

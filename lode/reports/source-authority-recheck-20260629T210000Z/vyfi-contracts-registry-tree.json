@@ -1,0 +1,38 @@
+{
+  "sha": "5daae2ebd878ec90e48f4ddb51bf519a958acf60",
+  "url": "https://api.github.com/repos/VYFI/cardano-contracts-registry/git/trees/5daae2ebd878ec90e48f4ddb51bf519a958acf60",
+  "tree": [
+    {
+      "path": "LICENSE",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+      "size": 11357,
+      "url": "https://api.github.com/repos/VYFI/cardano-contracts-registry/git/blobs/261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64"
+    },
+    {
+      "path": "README.md",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "862dd3aaf0c6911f24e66d5c11851c9ecfb3150c",
+      "size": 4249,
+      "url": "https://api.github.com/repos/VYFI/cardano-contracts-registry/git/blobs/862dd3aaf0c6911f24e66d5c11851c9ecfb3150c"
+    },
+    {
+      "path": "projects",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "91b640cca0047f3806bb4f31cc9c04311a8973ec",
+      "url": "https://api.github.com/repos/VYFI/cardano-contracts-registry/git/trees/91b640cca0047f3806bb4f31cc9c04311a8973ec"
+    },
+    {
+      "path": "projects/minswap.json",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "d8942d6243e2e18c8f2c67af3c3bf854d5ce1b49",
+      "size": 407,
+      "url": "https://api.github.com/repos/VYFI/cardano-contracts-registry/git/blobs/d8942d6243e2e18c8f2c67af3c3bf854d5ce1b49"
+    }
+  ],
+  "truncated": false
+}

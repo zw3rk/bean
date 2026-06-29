@@ -11,13 +11,24 @@ Date: 2026-06-30 KST / 2026-06-29 UTC
 
 No new public DEX coverage is authorized by this pass.
 
-The refreshed no-secret source snapshot is archived under
-[`source-authority-recheck-20260629T175549Z/`](source-authority-recheck-20260629T175549Z/). It keeps
-Splash/Spectrum and VyFinance blocked on primary deployed-source/hash authority or signed operator
-evidence.
+The refreshed no-secret source snapshots are archived under:
+
+- [`source-authority-recheck-20260629T175549Z/`](source-authority-recheck-20260629T175549Z/)
+- [`source-authority-recheck-20260629T210000Z/`](source-authority-recheck-20260629T210000Z/)
+
+They keep Splash/Spectrum and VyFinance blocked on primary deployed-source/hash authority or signed
+operator evidence.
 
 This is a source-evidence refresh only. It does not register protocols, backfill ClickHouse, update
 `/v1/dex/coverage`, or close any production route/UI evidence gate.
+
+## Evidence command
+
+The latest bundle was produced with the reusable no-secret wrapper:
+
+```sh
+bash scripts/source-authority-recheck.sh --run-id=20260629T210000Z
+```
 
 ## Splash/Spectrum
 
@@ -69,6 +80,27 @@ The public-source blockers also remain unchanged:
 The VyFinance DEX docs response SHA changed, but the archived keyword scan for authority terms found
 only generic `contract` and `source` mentions. It did not expose validator hashes, deployed script
 manifests, contract source repositories, audit hash appendices, or policy lists.
+
+## Latest script-generated recheck
+
+The later `20260629T210000Z` run used `scripts/source-authority-recheck.sh` and found no authority
+change that would unblock public coverage.
+
+- Splash/Spectrum repo heads remain:
+  `f10d67840c62ef302cba1984c99ccc726a6456ae`,
+  `ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56`, and
+  `c25c8ab7daf52871d29efd00d3dac236cc9d6a36`.
+- `spectrum.fi/settings.json` SHA-256 remains
+  `c1368ac76db49a769626ec6f9d9029f6d1f651c3f344266da5950c12d400b64c`, with 20 operation-like
+  entries.
+- The Splash pools overview response SHA changed to
+  `5382be70f2e45c26937d721534e26501e0d8e3c178d78bc9442be7864601b356`, but decoded family counts
+  stayed unchanged: 1,217 rows across `cfmm:v1`, `cfmm:v2`, `cfmm:v4`, `cfmm:v5`, `cfmm:v6`,
+  `stable:v1`, `weighted:v1`, and `weighted:v2`.
+- The VyFinance public GitHub org still has no non-fork deployed-contract source repo, the
+  `VYFI/cardano-contracts-registry` tree SHA remains
+  `5daae2ebd878ec90e48f4ddb51bf519a958acf60`, `/lp` remains 307 rows, and the docs keyword scan still
+  finds only generic `contract`/`source` mentions.
 
 ## Decision
 

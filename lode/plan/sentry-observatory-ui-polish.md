@@ -828,6 +828,12 @@ schemas.
   [DEX source-authority refresh - 2026-06-30](../reports/2026-06-30-source-authority-refresh.md)
   keeps Splash/Spectrum and VyFinance blocked from public UI/status claims until primary
   deployed-source/hash authority and production route evidence exist.
+- [x] Latest script-generated source-authority refresh is mirrored in the analytics ledger:
+  `scripts/source-authority-recheck.sh --run-id=20260629T210000Z` archived
+  `source-authority-recheck-20260629T210000Z/` with unchanged Splash/Spectrum source/settings facts
+  and unchanged VyFinance source-authority blockers. Splash/Spectrum and VyFinance remain blocked
+  from public UI/status claims until primary deployed-source/hash authority and production route
+  evidence exist.
 - [x] Current synthetic pending-order local evidence is mirrored in the analytics ledger:
   [Pending-order local evidence bundle - 2026-06-30](../reports/2026-06-30-pending-order-local-evidence.md)
   archives local pending/filled stream-frame and browser replay evidence, while deterministic mainnet

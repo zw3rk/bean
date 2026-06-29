@@ -1,0 +1,17 @@
+HTTP/2 200
+date: Mon, 29 Jun 2026 20:32:08 GMT
+content-type: application/json
+server: cloudflare
+last-modified: Wed, 20 May 2026 18:02:17 GMT
+vary: Accept-Encoding
+etag: W/"6a0df729-14b31"
+access-control-allow-origin: *
+access-control-allow-methods: GET, POST, OPTIONS
+access-control-allow-headers: DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range
+access-control-expose-headers: Content-Length,Content-Range
+cache-control: no-cache
+nel: {"report_to":"cf-nel","success_fraction":0.0,"max_age":604800}
+cf-cache-status: DYNAMIC
+report-to: {"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s=iVyr5T8b7eHWqDv2z9EkkPStQzwGLdu6VLVyiThlTDKUEelUW%2B%2FgeqdShRHYH9Snjgvs4DfKK6p74%2FQeWR%2FpknGlM4zD9%2Bb2sIGCIeCg9ECZt1I%2FgGZBkRRw8IQAbw%3D%3D"}]}
+cf-ray: a137b2e03f51dec3-LAX
+alt-svc: h3=":443"; ma=86400

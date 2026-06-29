@@ -2158,6 +2158,13 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   heads, settings/API summaries, GitHub/app/API summaries, and a VyFinance docs keyword scan. The
   refresh found no new primary deployed-source/hash authority, so Splash/Spectrum and VyFinance remain
   blocked and local-only.
+- [x] Source-authority refresh is now repeatable and re-run after the latest public drift evidence:
+  `scripts/source-authority-recheck.sh` archives the Splash/Spectrum/VyFinance source snapshots with
+  a focused fake-curl regression test, and
+  [DEX source-authority refresh - 2026-06-30](../reports/2026-06-30-source-authority-refresh.md) now
+  includes `source-authority-recheck-20260629T210000Z/`. The script-generated run still found no
+  primary deployed-source/hash authority, so Splash/Spectrum and VyFinance remain blocked and
+  local-only.
 - [x] Synthetic pending-order local evidence is archived in
   [Pending-order local evidence bundle - 2026-06-30](../reports/2026-06-30-pending-order-local-evidence.md):
   `pending-order-local-20260629T181421Z/` records captured-body rows, coordinator fetches,
@@ -2206,6 +2213,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   sample, DEX label audit passes across 30,216 labels, and CNT label audit passes with 102
   registry-enriched rows. This is drift-only evidence; it does not close WingRiders, future DEX/CNT
   reload, deploy, mempool, live pending/filled, source-authority, full-index, or landing gates.
+- [x] Fresh no-secret source-authority drift evidence is archived after the public DEX/CNT refresh:
+  `scripts/source-authority-recheck.sh --run-id=20260629T210000Z` passed and wrote
+  `source-authority-recheck-20260629T210000Z/`. Splash/Spectrum source heads and settings hash remain
+  unchanged, Splash family counts remain 1,217 rows with the same family split, and VyFinance still
+  lacks a public deployed-contract source/hash manifest or signed operator evidence. This does not
+  close the source-authority or public-coverage gates.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

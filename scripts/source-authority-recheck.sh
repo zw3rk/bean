@@ -110,6 +110,10 @@ fetch "$VYFI_APP_VERSION_URL" "$OUT_DIR/vyfi-app-version.json"
 
 "$CURL_BIN" -fsS --max-time "$TIMEOUT" -D "$OUT_DIR/spectrum-settings.headers" \
   "$SPECTRUM_SETTINGS_URL" -o "$TMP/spectrum-settings.json"
+tr -d '\r' <"$OUT_DIR/spectrum-settings.headers" \
+  | sed 's/[[:blank:]]*$//' \
+  | sed '${/^$/d;}' >"$TMP/spectrum-settings.headers"
+mv "$TMP/spectrum-settings.headers" "$OUT_DIR/spectrum-settings.headers"
 sha256_file "$TMP/spectrum-settings.json" >"$OUT_DIR/spectrum-settings.sha256"
 
 "$NODE_BIN" - "$TMP/spectrum-settings.json" "$OUT_DIR/spectrum-settings-summary.json" <<'NODE'
