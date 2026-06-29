@@ -1896,6 +1896,13 @@ available.
   `bash scripts/test/pending-order-local-evidence-test.sh`, and
   `nix develop --accept-flake-config -c bash scripts/pending-order-local-evidence.sh
   --run-id=minswap-v2-local --out-dir=/tmp/bean-pending-order-minswap-v2-local`.
+- [x] Local Minswap V2 NixOS module option rendering is guarded without closing production proof:
+  `scripts/test/bean-sentry-module-test.sh` evaluates `nix/bean-sentry-module.nix` with a fake
+  `bean-sentry` package and proves `services.bean-sentry.ingest.minswapV2PoolPairsUrl`,
+  `minswapV2PoolPairsRefreshMillis`, and `minswapV2PoolPairsStaleMillis` render into
+  `SENTRY_INGEST_OPTS`; the default empty URL stays omitted. The regression is wired into
+  `make lint`. Production still needs the released bundle, deployed config, cache freshness, and live
+  decoded pending plus filled/reconciled evidence.
 - [ ] Full-index protocol-discovery worker prompts are ready but blocked on a complete mainnet index:
   run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`,
   `geniusYieldOrderBookAudit`, and `splashSpectrumConsumedOrderAudit` with their fail-closed

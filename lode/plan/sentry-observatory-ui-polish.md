@@ -837,6 +837,10 @@ schemas.
   records the successor worker split from `9194f3282`. This UI plan only mirrors the request; live
   mainnet pending/filled browser proof and future deploy/status UI evidence remain unchecked until
   real public stream/browser evidence is archived.
+- [x] Local Minswap V2 NixOS deploy-option regression is mirrored in the analytics ledger:
+  `scripts/test/bean-sentry-module-test.sh` now proves the ingest pool-pair cache URL and freshness
+  options render into the service JVM properties, while production pending-intent UI proof remains
+  gated on a real deploy, mainnet cache freshness, live pending/filled events, and browser evidence.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-28)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,

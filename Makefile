@@ -195,6 +195,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/dex-pair-label-audit-test.sh
 	$(NIX) bash scripts/test/dex-cnt-operational-evidence-test.sh
 	$(NIX) bash scripts/test/sentry-api-cf-deploy-test.sh
+	$(NIX) bash scripts/test/bean-sentry-module-test.sh
 	$(NIX) bash scripts/test/pending-order-local-evidence-test.sh
 	$(NIX) bash scripts/test/lode-index-check-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
