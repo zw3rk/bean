@@ -1563,9 +1563,15 @@ new external evidence.
 - [ ] Active worker slice: harden `MuesliSwapAmmOneSideDepositAudit` output so the eventual mainnet
   LSM run returns bounded candidate refs/datum hashes/redeemer step examples, not only aggregate
   counts. This does not close Muesli AMM public coverage without a real vector or full-index evidence.
-- [ ] Active read-only slice: reconcile Sundae public-source findings for `Record` orders, non-swap
-  pool spends, and historical gross-output oracle rows into the lode ledger or fixtures if the audit
-  finds concrete candidates.
+- [x] Read-only Sundae public-source slice: public Koios current order UTxOs and recent credential
+  transactions still found no `Record` datum, with Koios capped at 1000 rows and the Sundae GraphQL
+  order union not exposing `Record`. `Record` evidence therefore remains blocked on an uncapped
+  historical index, db-sync/Kupo/Koios mirror, or Sundae backend export.
+- [ ] Active worker slice: pin newly found SundaeSwap V3 non-swap pool-spend candidates and the
+  official RobertKennedy historical received-output oracle row. Acceptance: durable fixtures or
+  oracle resources, focused tests proving non-swap pool spends stay out of swap rows and official
+  received output matches the existing scoop, fixture inventory/lode updates, while `Record` and
+  broader oracle coverage remain open if no further evidence is added.
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2 --require-observatory-screenshot`
