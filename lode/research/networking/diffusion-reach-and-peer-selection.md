@@ -88,11 +88,31 @@ excludes own pool), `GovernorPeerProvider.java` ("stake-weighted, oversample→t
 - **#58 relay** is worth it for the *one* reach gain it touches (upstreamyness — be first-to-deliver
   via a well-connected serve point) + real IPs + big-block fan-out. It is NOT the silver bullet; do
   not over-scope its expected landed-rate impact.
-- **#50/#59 governor** is a *documented approximation* of cardano-node, shadow-only. If we tighten it
-  later, the faithful moves are: (i) `sqrt`-flatten + a big-ledger set in sampling; (ii) track real
-  **upstreamyness** (per-peer first-to-deliver count, follower-fed) and **fetchyness** instead of the
-  freshness/RTT/recency proxy. Both are secondary — they improve *our* peer quality/diversity, not
-  directly *our* reach (which is others' selection of us).
-- Right-size expectations: serving faster (relay, forge-spin) and the WG transport help us *win the
-  window for the followers we have*; they do **not** grow the follower set. Reach growth = stake +
-  being a consistently-first deliverer.
+- **#50/#59 governor** is a *documented approximation* of cardano-node, shadow-only. Fold the faithful
+  moves into #59: **big-ledger peers**, **`sqrt`-flatten** sampling, and **real upstreamyness/fetchyness**
+  (replacing the freshness/RTT/recency proxy). One of these — big-ledger peering — is **not** secondary;
+  see §5.
+- Right-size expectations: serving faster (relay, forge-spin) + the WG transport help us *win the window
+  for the followers we have*; they do not, by themselves, grow the follower set.
+
+## 5. Where to focus — stake is impractical, so chase the non-stake reach levers
+Stake (#42) is the first-order reach lever **but practically very hard** (~1M ADA × 20 pools), so it is
+**deprioritised, not blocked on**. The actionable, stake-free path to better diffusion, in priority order:
+
+1. **Reach the backbone directly — big-ledger peering (#59) + fast delivery (relay #58).** The key
+   insight: a small pool can't have *many* followers, but it can connect its relay to the **top-90%-stake
+   backbone** (the well-connected core every node maintains via `activeBig`/`establishedBig`). Then a
+   forged block enters the core **directly**, propagates through it fast, and reaches the next block
+   producer in the window — **winning the race despite low stake**. The same link keeps us *receiving*
+   fresh blocks fast → higher upstreamyness → kept hot + gossiped (peer-sharing) → more followers over
+   time, stake-free. bean has **no** big-ledger set today (linear sampling) — this is the highest-value
+   non-stake change.
+2. **Be a consistently-first deliverer (upstreamyness).** Relay (#58) + forge-spin (#43-45) + well-chosen
+   peers (#59). First-to-deliver keeps us in others' hot sets and grows our peer-sharing footprint — the
+   only stake-free way the follower set grows.
+3. **Transport/serving polish** — WG (#62, done), per-IP cap (#63), the ~40 ms tunnel. Real but small.
+
+Honest ceiling: without stake, absolute reach stays below a high-stake pool's — but **backbone peering +
+fast first-delivery let a small pool win a far larger share of its races** than its raw follower count
+suggests, because what wins is *the block reaching the fast-propagating core within the window*, not the
+size of the direct follower set.
