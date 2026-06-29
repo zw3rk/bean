@@ -838,6 +838,12 @@ schemas.
   [Pending-order local evidence bundle - 2026-06-30](../reports/2026-06-30-pending-order-local-evidence.md)
   archives local pending/filled stream-frame and browser replay evidence, while deterministic mainnet
   mempool and live pending/filled UI proof remain unchecked.
+- [x] Latest no-secret public mempool route evidence is mirrored in the analytics ledger:
+  [Public mempool route recheck](../reports/2026-06-30-public-mempool-recheck.md) archives
+  `public-mempool-recheck-20260629T211525Z/`; the public mainnet route is reachable and
+  schema-validated but currently returns zero rows. Deterministic mainnet body capture and live
+  pending/filled browser proof remain unchecked until controlled-feed rows and stream/UI evidence
+  exist.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `9194f3282`. This UI plan only mirrors the request; live

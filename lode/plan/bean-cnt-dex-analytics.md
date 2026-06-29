@@ -2219,6 +2219,15 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   unchanged, Splash family counts remain 1,217 rows with the same family split, and VyFinance still
   lacks a public deployed-contract source/hash manifest or signed operator evidence. This does not
   close the source-authority or public-coverage gates.
+- [x] Public mempool route evidence is now repeatable for future controlled-feed runs:
+  `scripts/public-mempool-recheck.sh` archives `/v1/status`, `/v1/mempool`, and a validated summary
+  with focused fake-curl regression coverage for empty current-state evidence, populated/body rows,
+  stale rows, malformed rows, bad JSON, and curl failures.
+- [x] Fresh no-secret public mempool route evidence is archived:
+  [Public mempool route recheck](../reports/2026-06-30-public-mempool-recheck.md) records
+  `public-mempool-recheck-20260629T211525Z/`; the current public mainnet route is reachable but
+  returned zero rows and zero body rows. This does not close deterministic mainnet body capture,
+  live pending/filled proof, or Minswap V2 production pending-intent proof.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
