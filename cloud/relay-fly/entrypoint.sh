@@ -27,8 +27,8 @@ fi
 # --- optional on-disk body store (mainnet) ---------------------------------
 # Default (BODY_STORE unset/"ram"): bodies live in the in-RAM LRU — fits preview/preprod in 512 MB.
 # BODY_STORE=disk spills the body window to the machine's EPHEMERAL fs (/data; re-synced on restart, no
-# paid volume) so RAM stays bounded on mainnet. The --body-store flag is forthcoming; this stays OFF by
-# default so today's relay runs unchanged.
+# paid volume) so RAM stays bounded on mainnet. Default OFF (RAM) so the relay stays disk-free unless
+# you opt in.
 BODY_OPTS=""
 if [ "${BODY_STORE:-ram}" = "disk" ]; then
   : "${BODY_DIR:=/data/bodies}"

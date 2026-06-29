@@ -120,3 +120,52 @@ on-chain relay address (`x.zw3rkpool.com:3001`) is unchanged either way.
 
 - #62 (socat interim) and #63 (per-IP cap waiver — moot once peers terminate at the relay and
   the per-exact-IP cap sees real IPs). Tracking task: **#58**.
+
+## 7. Deploying on fly.io
+
+For a fly-hosted relay (the datacenter amplifier without a NixOS host on `x`, and/or **multi-region**
+spread), the package lives in [`cloud/relay-fly/`](../../cloud/relay-fly/) and mirrors the proven
+`cloud/sentry-fly/` setup. The relay is **crypto-free** (it validates nothing), so the image is a plain
+`eclipse-temurin:25-jre` + `libjemalloc2` and the artifact is `gradle :node-app:installDist` (a
+`bin/node-app` launcher + `lib/`) — NOT the full self-contained node bundle. `bin/node-app --relay-mode`
+routes to `RelayMain` before any native-crypto load.
+
+**One relay app == one network** (single upstream, single fan-out port): preview → `:3001`,
+preprod → `:3002`. Deploy a second app for a second network.
+
+### Reaching the NAT'd producer (set `UPSTREAM` in fly.toml)
+- **(i) WireGuard peer fly↔producer** — `UPSTREAM = "10.2.0.4:3001"` (the producer's WG IP:port); the
+  relay dials the producer.
+- **(ii) Producer-dials-relay (ADR-0017 topology (i))** — bean serves N2N responders on its outbound
+  connection, so the producer dials the fly relay and the relay follows back over that conn; `UPSTREAM`
+  then points wherever the relay can reach bean.
+
+Both are commented placeholders in `cloud/relay-fly/fly.toml`; `make relay-fly-deploy` refuses the
+`BEAN-UPSTREAM-HOST` placeholder and the entrypoint fails clearly if `UPSTREAM` is unset.
+
+### Deploy
+```bash
+fly apps create bean-relay-preview                 # then set the same name in fly.toml [app]
+# edit fly.toml: primary_region, NETWORK, LISTEN, UPSTREAM
+nix develop .#sentry-fly -c fly ips allocate-v6 -a bean-relay-preview   # free anycast IP (v4: $2/mo)
+make relay-fly-deploy                              # builds dist-relay → image → fly deploy
+```
+
+### Operate
+```bash
+make relay-fly-logs    # "🛰  bean light relay …" + "📡 relay peer connected: <REAL-IP>" (not 127.0.0.1)
+make relay-fly-mem     # VmHWM/VmRSS in kB (÷1024 = MB) — should stay bounded
+make relay-fly-status  # fleet machines + regions
+make relay-fly-scale   # one relay per region (RELAY_REGIONS=…); the anycast IP routes peers nearest
+```
+
+### Memory / disk
+- JVM tuned for a small VM in `entrypoint.sh` (same RCA as the sentry): SerialGC, explicit `-Xmx`
+  (`JVM_XMX`, default `256m`), aggressive free-ratios, capped metaspace/code-cache, `-Xss512k`,
+  jemalloc preload, `-XX:+ExitOnOutOfMemoryError`. A fly `512mb` microVM exposes ~460 MiB.
+- **Preview/preprod** fit `512mb` with bodies in RAM (default).
+- **Mainnet** (`k=2160`) wants `memory = "1gb"` OR `BODY_STORE = "disk"` (+ optional `BODY_DIR`) so the
+  block-body window spills to `/data` — the machine's **ephemeral** fs (re-synced on restart, **no paid
+  volume**); the relay is otherwise disk-free.
+- A relay must stay up for peers to keep their long-lived connections — the `[[services]]` disables
+  auto-stop (`auto_stop_machines = "off"`, `min_machines_running = 1`).

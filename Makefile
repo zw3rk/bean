@@ -89,7 +89,8 @@ C_CY  := \033[36m
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
         sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy sentry-api-cf-smoke \
         koios-parity koios-parity-live koios-parity-bean-index-live \
-        sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status
+        sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status \
+        dist-relay relay-fly-deploy relay-fly-logs relay-fly-mem relay-fly-scale relay-fly-status
 
 help: ## ✦ Show this help (default target)
 	@printf "$(C_B)🫘 cardano-bean$(C_RST) — a Cardano node in Java 25\n\n"
@@ -118,6 +119,12 @@ dist-index: ## 📇 Build a self-contained, unzip-and-run bean-index bundle (jar
 
 dist-linux-aarch64: ## 🥧 Cross-build a Raspberry-Pi/RockPi (linux/aarch64) bundle from this host (needs an aarch64-linux nix builder)
 	$(NIX) bash scripts/make-dist-cross.sh
+
+dist-relay: ## 🛰  Build the crypto-free relay bundle (installDist) → cloud/relay-fly/node-app
+	$(GRADLE) :node-app:installDist
+	@rm -rf cloud/relay-fly/node-app
+	@cp -r node-app/build/install/node-app cloud/relay-fly/node-app
+	@printf "$(C_B)✓ relay bundle in cloud/relay-fly/node-app$(C_RST) — bin/node-app + lib/ (pure JDK; --relay-mode loads no native crypto)\n"
 
 #=== Tests (rules 0 / 4 / 8) ===================================================
 test: ## ✅ Run the full suite (unit + property) for all / one MODULE
@@ -295,6 +302,25 @@ sentry-fly-scale: ## ✈  One 256MB sentry per region — clones into any MISSIN
 
 sentry-fly-status: ## ✈  Show the fleet's machines + regions
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly status'
+
+relay-fly-deploy: ## ✈  Build the relay image + deploy ONE light relay to fly.io (512MB; cloud/relay-fly)
+	@grep -q BEAN-UPSTREAM-HOST cloud/relay-fly/fly.toml && { printf "$(C_B)✗ cloud/relay-fly/fly.toml UPSTREAM still has the BEAN-UPSTREAM-HOST placeholder$(C_RST) — set the producer's reachable host:port.\n"; exit 1; } || true
+	$(MAKE) dist-relay
+	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly deploy'
+
+relay-fly-logs: ## ✈  Tail the fly relay's logs (watch for "📡 relay peer connected" + any OOM restart)
+	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly logs'
+
+relay-fly-mem: ## ✈  Peak (VmHWM) + current (VmRSS) RSS of the relay JVM — kB; ÷1024 = MB
+	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly ssh console -C /mem.sh'
+
+relay-fly-status: ## ✈  Show the relay fleet's machines + regions
+	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly status'
+
+# One relay per region; the anycast dedicated IP routes each downstream peer to its nearest relay.
+RELAY_REGIONS ?= fra,ams,lhr,ord,iad,sjc,gru,jnb,bom,sin,nrt,syd
+relay-fly-scale: ## ✈  One 512MB relay per region — clones into any MISSING region (RELAY_REGIONS=…)
+	$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash scale.sh $(RELAY_REGIONS)'
 
 # self-contained distributions (bin/ + lib/) for deployment — pure JDK, no native
 SENTRY_APPS  := sentry-ingest sentry-enricher sentry-forktracker sentry-agent sentry-validator

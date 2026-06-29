@@ -37,16 +37,21 @@ UPSTREAM = "BEAN-UPSTREAM-HOST:3001"
 # Default (unset / "ram"): block bodies live in the in-RAM LRU — fits preview/preprod in this 512 MB VM.
 # For MAINNET (k=2160 ⇒ a much larger body window) either bump [[vm]] memory to 1gb, OR set BODY_STORE
 # to disk so bodies spill to /data (the machine's EPHEMERAL fs — re-synced on restart, NO paid volume):
-#   BODY_STORE = "disk"        # forthcoming --body-store flag; entrypoint passes --body-store disk --body-dir
+#   BODY_STORE = "disk"        # entrypoint passes --body-store disk --body-dir $BODY_DIR
 #   BODY_DIR   = "/data/bodies"
-# (Keyed off these env vars in entrypoint.sh; default OFF, so today's relay runs unchanged.)
+# (Keyed off these env vars in entrypoint.sh; default OFF, so the relay stays disk-free unless opted in.)
 
 # Raw-TCP inbound (no handlers ⇒ passthrough). The dedicated IP is anycast, so a downstream peer reaches
 # the nearest relay and the long-lived chain-sync/block-fetch connection pins there.
 # Allocate IPs for this app: `fly ips allocate-v6` (free) and/or `fly ips allocate-v4` ($2/mo).
+# A relay must stay UP so peers keep their long-lived connections — never auto-stop on idle. (The
+# auto_stop_machines syntax is fly-version-specific; on an older flyctl use `auto_stop_machines = false`.)
 [[services]]
 protocol = "tcp"
 internal_port = 3001
+auto_stop_machines = "off"
+auto_start_machines = false
+min_machines_running = 1
 [[services.ports]]
 port = 3001
 
