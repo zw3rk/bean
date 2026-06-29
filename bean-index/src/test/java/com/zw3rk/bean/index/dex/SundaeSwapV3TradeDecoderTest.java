@@ -60,6 +60,8 @@ final class SundaeSwapV3TradeDecoderTest {
           "/dex/sundae-v3/scoops/ada-robertkennedy-8b48.properties");
   private static final PoolFixture ADA_ROBERT_KENNEDY_AFTER =
       loadPoolFixture("/dex/sundae-v3/pools/ada-robertkennedy-asymmetric.properties");
+  private static final BigInteger ROBERT_KENNEDY_PAYOUT_OUTPUT_MIN_ADA =
+      BigInteger.valueOf(2_000_000L);
 
   @Test
   void decodesRealNightUsdmScoopWhenConsumedOrderMatchesPoolDelta() {
@@ -137,6 +139,34 @@ final class SundaeSwapV3TradeDecoderTest {
     assertEquals(oracle.oracleReceivedAmount().orElseThrow(), detail.grossOutputAmount());
     assertEquals(oracle.oracleReceivedAmount().orElseThrow(), detail.payoutAmount());
     assertEquals(oracle.oracleReceivedAmount().orElseThrow(), trade.amountOut());
+  }
+
+  @Test
+  void pinsOnChainPayoutOutputAnatomyForAdaRobertKennedyOracleRow() {
+    DexTrade trade =
+        decode(ADA_ROBERT_KENNEDY, List.of(ADA_ROBERT_KENNEDY.order().inlineDatum())).orElseThrow();
+    ScoopFixture oracle = ADA_ROBERT_KENNEDY.scoop();
+    Transaction tx = ADA_ROBERT_KENNEDY.tx();
+
+    assertEquals(3, tx.outputs().size(), "fixture pins the full raw transaction output set");
+    Transaction.Output payout = tx.outputs().get(1);
+    BigInteger payoutCoin = BigInteger.valueOf(payout.value().coin());
+    BigInteger returnedOfferRemainder =
+        ADA_ROBERT_KENNEDY.order().offerAmount().subtract(trade.amountIn());
+
+    assertEquals(
+        oracle.oracleReceivedAmount().orElseThrow(),
+        payoutCoin.subtract(ROBERT_KENNEDY_PAYOUT_OUTPUT_MIN_ADA),
+        "official gross received amount is the lovelace above the returned payout min-ADA");
+    assertEquals(
+        returnedOfferRemainder,
+        payout.value()
+            .multiAsset()
+            .quantities()
+            .get(ADA_ROBERT_KENNEDY.order().offerAsset().orElseThrow()),
+        "payout output returns the offer remainder not consumed by the pool");
+    assertEquals(1, payout.value().multiAsset().quantities().size(), "no other payout assets");
+    assertEquals(trade.amountOut(), oracle.oracleReceivedAmount().orElseThrow());
   }
 
   @Test

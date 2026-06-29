@@ -2633,6 +2633,10 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, slot `130028382`, offer
   `20205` RobertKennedy, minimum `148573` lovelace, and official decoded received `297168`
   lovelace.
+- [x] Pin local on-chain payout-output anatomy for the same ADA/RobertKennedy oracle row without
+  closing the external breakdown gate: the raw `tx_cbor` regression asserts output `#1` carries
+  `297168` lovelace above the returned 2 ADA payout minimum and returns the 5 RobertKennedy tokens
+  not consumed by the pool.
 - [ ] Obtain fuller external decoded oracle/comparison rows for SundaeSwap V3 that include explicit
   fee-side, protocol-fee, and payout-output breakdowns. The pinned RobertKennedy oracle row is a
   gross-output comparison only.
