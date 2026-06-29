@@ -102,6 +102,12 @@ Captured fixture seeds:
   `bean-index/src/test/resources/dex/wingriders-v2/`: tx
   `8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26` covers WRT-to-ADA, and tx
   `9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181` covers ADA-to-WRT.
+- Official WingRiders API oracle evidence for those two ADA/WRT swaps is pinned in
+  [WingRiders official oracle comparison](../../reports/2026-06-29-wingriders-official-oracle.md)
+  with the captured GraphQL response under `lode/research/dex/oracle-fixtures/`. It verifies the
+  request refs, output tx hashes, locked/minimum/swapped quantities, combined volume window, and the
+  `qtyPoolA + 3000000` reserve normalization caveat. The official app labels the pool version `V1`;
+  local code keeps the source/deployment family name `WINGRIDERS_V2`.
 - One constant-product ADA/WRT add-liquidity pool update is pinned from tx
   `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71`; it proves same-sign reserve
   deltas and the real add-liquidity request action remain non-swap rows.
@@ -120,7 +126,8 @@ Still to capture before production backfill/public coverage:
 - Further real negative fixtures for treasury/reward path transactions. Local fail-closed regression
   coverage already covers wrong policy/stableswap, malformed/no inline datum, extra value assets,
   wrong request-validator hashes, invalid datum asset pairs, and reserve/treasury accounting failures.
-- External adapter/app/API comparison row for reserves, price, and trade reconstruction.
+- External adapter/app/API comparison is captured for the two ADA/WRT swap fixtures; any future
+  treasury/reward vectors still need their own comparison rows.
 
 ## Datum and model notes
 
@@ -174,7 +181,8 @@ Implemented local decoder scope:
   paths.
 - Negative fixtures for wrong policy, malformed/no inline datum, extra value assets, and unsupported
   stableswap if deferred.
-- External oracle row for reserves/price/trade comparison.
+- Additional external oracle rows only for future fixture families not covered by the pinned ADA/WRT
+  official comparison.
 
 ## Code seams
 

@@ -1,0 +1,146 @@
+{
+  "captured_at": "2026-06-29T05:35:48Z",
+  "source": "official_wingriders_graphql",
+  "app_source": "https://app.wingriders.com",
+  "endpoint": "https://api.mainnet.wingriders.com/graphql",
+  "network": "mainnet",
+  "notes": [
+    "Official API labels this constant-product pool as poolVersion=V1; local code names the registered decoder WINGRIDERS_V2.",
+    "poolState.qtyPoolA excludes 3000000 lovelace of pool minimum ADA compared with the local on-chain reserve fixture."
+  ],
+  "variables": {
+    "pool_asset": {
+      "policy_id": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+      "asset_name": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+    },
+    "interaction_types": ["SWAP"],
+    "status": "ALL",
+    "limit": 3,
+    "volume_start_slot": 190838711,
+    "volume_end_slot": 190840644,
+    "volume_interval_length": 1933,
+    "state_slot": 190840643
+  },
+  "query": "query($input: PoolInteractionsInput!, $volume: PoolVolumeHistoryInput!, $state: PoolStateInput!) { poolInteractions(input: $input) { __typename ... on IInteraction { type status txHash outputTxHash lastUpdate utxoId } ... on SwapInteraction { poolType poolVersion requestOilLovelace lockedToken { policyId assetName quantity } minWantedToken { policyId assetName quantity } swappedQuantity paidAgentFee { policyId assetName quantity } } } poolVolumeHistory(input: $volume) { poolId startSlot endSlot volumeA outputVolumeA volumeB outputVolumeB } poolState(input: $state) { asset { policyId assetName } slot qtyPoolA qtyPoolB qtyTreasuryA qtyTreasuryB qtyIssuedShares } }",
+  "response": {
+    "data": {
+      "poolInteractions": [
+        {
+          "__typename": "SwapInteraction",
+          "lastUpdate": 1782684270000,
+          "lockedToken": {
+            "assetName": "57696e67526964657273",
+            "policyId": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073",
+            "quantity": "259721567"
+          },
+          "minWantedToken": {
+            "assetName": "",
+            "policyId": "",
+            "quantity": "5338234"
+          },
+          "outputTxHash": "404f54434a684b02f1694510be932bdb60bdf17bad0859143733e49e5e6367a1",
+          "paidAgentFee": [
+            {
+              "assetName": "",
+              "policyId": "",
+              "quantity": "850000"
+            }
+          ],
+          "poolType": "CONSTANT_PRODUCT",
+          "poolVersion": "V1",
+          "requestOilLovelace": "3150000",
+          "status": "APPLIED",
+          "swappedQuantity": "5619194",
+          "txHash": "032135dcf9b2d9ac0215cffb57e20af57bd6b3a41114a4d947d54d2d419f3320",
+          "type": "SWAP",
+          "utxoId": "032135dcf9b2d9ac0215cffb57e20af57bd6b3a41114a4d947d54d2d419f3320#0"
+        },
+        {
+          "__typename": "SwapInteraction",
+          "lastUpdate": 1782406934000,
+          "lockedToken": {
+            "assetName": "57696e67526964657273",
+            "policyId": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073",
+            "quantity": "10077742525"
+          },
+          "minWantedToken": {
+            "assetName": "",
+            "policyId": "",
+            "quantity": "208224150"
+          },
+          "outputTxHash": "8c09b2e42b3e335cefe9fb28682960a0a474b008b538f511ea6db27c58f12c26",
+          "paidAgentFee": [
+            {
+              "assetName": "",
+              "policyId": "",
+              "quantity": "850000"
+            }
+          ],
+          "poolType": "CONSTANT_PRODUCT",
+          "poolVersion": "V1",
+          "requestOilLovelace": "3150000",
+          "status": "APPLIED",
+          "swappedQuantity": "219183316",
+          "txHash": "d9c4bf390966cb6e58834669150e75213250548166623e0a0895092d8e3ea1ab",
+          "type": "SWAP",
+          "utxoId": "d9c4bf390966cb6e58834669150e75213250548166623e0a0895092d8e3ea1ab#1"
+        },
+        {
+          "__typename": "SwapInteraction",
+          "lastUpdate": 1782405002000,
+          "lockedToken": {
+            "assetName": "",
+            "policyId": "",
+            "quantity": "559425224"
+          },
+          "minWantedToken": {
+            "assetName": "57696e67526964657273",
+            "policyId": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073",
+            "quantity": "24458707820"
+          },
+          "outputTxHash": "9ab50ddc1addefa998e89e9961baf26a248e40dc71607f22d0834d377ac0e181",
+          "paidAgentFee": [
+            {
+              "assetName": "",
+              "policyId": "",
+              "quantity": "2000000"
+            }
+          ],
+          "poolType": "CONSTANT_PRODUCT",
+          "poolVersion": "V1",
+          "requestOilLovelace": "2000000",
+          "status": "APPLIED",
+          "swappedQuantity": "25746008232",
+          "txHash": "5b3f2eddab7f8fb01ec7973ed5a9b2da3b74d7ee4f22b287db3c26470d81048c",
+          "type": "SWAP",
+          "utxoId": "5b3f2eddab7f8fb01ec7973ed5a9b2da3b74d7ee4f22b287db3c26470d81048c#0"
+        }
+      ],
+      "poolState": [
+        {
+          "asset": {
+            "assetName": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f",
+            "policyId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570"
+          },
+          "qtyIssuedShares": "264137654777",
+          "qtyPoolA": "42872771403",
+          "qtyPoolB": "1974403497013",
+          "qtyTreasuryA": "1718855",
+          "qtyTreasuryB": "95543286",
+          "slot": 0
+        }
+      ],
+      "poolVolumeHistory": [
+        {
+          "endSlot": 190840644,
+          "outputVolumeA": "219183316",
+          "outputVolumeB": "25746008232",
+          "poolId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f",
+          "startSlot": 190838711,
+          "volumeA": "559425224",
+          "volumeB": "10077742525"
+        }
+      ]
+    }
+  }
+}

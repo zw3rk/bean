@@ -2140,15 +2140,15 @@ integration gate is actually complete.
 - [x] Capture initial WingRiders fixture seeds: live constant-product and stableswap pool/request datum
   bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
 - [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, any still-missing
-  non-swap pool spends or request variants beyond the checked local fixtures, negative fixtures beyond
-  unsupported stableswap, and an external adapter/app/API comparison row. Synthetic compact request
-  action negatives now cover
+  non-swap pool spends or request variants beyond the checked local fixtures, and negative fixtures
+  beyond unsupported stableswap. Synthetic compact request action negatives now cover
   alternatives `1..6` plus a generic high alternative through pending-order detection, and hash-only
   request/pool outputs now fail closed without losing order-address visibility. ADA-side and native
   asset-side treasury overflow negatives are covered locally; synthetic treasury extraction and
   reward-accrual no-trade movements are covered locally; real enterprise/base request-address
-  variants are covered locally; remaining gaps are real treasury/reward vectors, additional real
-  non-swap/request variants if found, and external comparison evidence.
+  variants are covered locally; official app/API comparison is captured for the two committed ADA/WRT
+  swap fixtures; remaining gaps are real treasury/reward vectors, additional real non-swap/request
+  variants if found, and comparison rows for those future families.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -2727,6 +2727,11 @@ integration gate is actually complete.
   mainnet refs that resolve only on preprod as explicit exclusion gates. `SplashSpectrumFixtureSeedTest`
   proves these rows stay parseable, bounded, and non-public until upstream API filtering or corrected
   mainnet refs exist.
+- [x] 2026-06-29 WingRiders official app/API oracle comparison:
+  `wingriders-ada-wrt-official-2026-06-29.json` pins the official mainnet GraphQL response for the
+  ADA/WRT pool. `WingRidersV2FixtureSeedTest` compares the two committed swap request refs, output
+  tx hashes, locked/minimum/swapped quantities, combined volume window, and the
+  `qtyPoolA + 3000000` reserve normalization caveat against local fixtures.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request
