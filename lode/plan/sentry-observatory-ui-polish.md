@@ -693,6 +693,10 @@ schemas.
 - [x] Local GeniusYield order-NFT boundary hardening is mirrored in the analytics plan: synthetic V2
   fills now require an exact singleton under the pinned order-mint policy, while public GeniusYield
   coverage remains gated on real vectors and production evidence.
+- [x] Local GeniusYield config/reference context hardening is mirrored in the analytics plan:
+  synthetic V2 fills now reject normal-input config/reference misuse, malformed config datums, and
+  wrong reference credentials, while public GeniusYield coverage remains gated on real vectors and
+  production evidence.
 - [x] Local MuesliSwap/GeniusYield order-book audit locator hardening is mirrored in the analytics
   plan: future mainnet audit JSON artifacts now include bounded candidate refs, spend refs,
   config/reference surfaces, datum shape, and redeemer/outcome examples, while public order-book

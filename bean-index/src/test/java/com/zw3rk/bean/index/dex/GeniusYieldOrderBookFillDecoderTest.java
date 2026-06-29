@@ -544,6 +544,67 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   @Test
+  void configAndReferenceMustBeReferenceInputs() {
+    Scenario s = scenario();
+    Transaction normalInputContext =
+        tx(
+            List.of(
+                new Transaction.Input(s.orderRef().txId(), s.orderRef().index()),
+                new Transaction.Input(s.configRef().txId(), s.configRef().index()),
+                new Transaction.Input(s.referenceRef().txId(), s.referenceRef().index())),
+            List.of(),
+            s.tx().outputs());
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), normalInputContext, s.index()).isEmpty(),
+        "config and reference context must come from reference inputs, not spent inputs");
+  }
+
+  @Test
+  void malformedConfigOrWrongReferenceCredentialFailsClosed() {
+    Scenario s = scenario();
+    Map<OutputRef, Match> malformedConfigMatches = new LinkedHashMap<>(s.index().matches());
+    malformedConfigMatches.put(
+        s.configRef(),
+        unspent(
+            s.configRef(),
+            scriptAddress(HEX.parseHex(GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)),
+            Match.DatumRef.ofInline(Fixtures.hash32(0xC5), new byte[] {0x01, 0x02}),
+            MultiAsset.EMPTY,
+            0));
+
+    assertTrue(
+        DECODER
+            .decode(
+                s.slot(),
+                s.blockNo(),
+                s.tx(),
+                new FixedIndex(malformedConfigMatches, s.index().datums()))
+            .isEmpty(),
+        "malformed config reference input must not produce fill rows");
+
+    Map<OutputRef, Match> wrongReferenceMatches = new LinkedHashMap<>(s.index().matches());
+    wrongReferenceMatches.put(
+        s.referenceRef(),
+        unspent(
+            s.referenceRef(),
+            scriptAddress(Fixtures.hash28(0xC5)),
+            Match.DatumRef.NONE,
+            MultiAsset.EMPTY,
+            0));
+
+    assertTrue(
+        DECODER
+            .decode(
+                s.slot(),
+                s.blockNo(),
+                s.tx(),
+                new FixedIndex(wrongReferenceMatches, s.index().datums()))
+            .isEmpty(),
+        "reference input must use the pinned GeniusYield reference credential");
+  }
+
+  @Test
   void duplicateConfigOrReferenceContextFailsClosed() {
     Scenario s = scenario();
     OutputRef duplicateConfigRef = new OutputRef(Fixtures.txId(0xC3), 2);

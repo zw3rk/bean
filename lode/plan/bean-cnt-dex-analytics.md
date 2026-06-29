@@ -1121,6 +1121,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `pending_order` frames, so a frame cannot drift in coin, intent, or any other event field while
   keeping the same order key. Regression coverage rejects pending frame payload drift and filled
   intent drift.
+- [x] Harden local GeniusYield order-book config/reference context checks without claiming public
+  coverage: `GeniusYieldOrderBookFillDecoderTest` now proves synthetic fill rows fail closed when
+  config/reference UTxOs are spent as normal inputs instead of supplied as reference inputs, when the
+  config datum is malformed, or when the reference input does not use the pinned GeniusYield reference
+  credential. Real GY order vectors and production evidence remain unchecked below.
 - [x] Harden future DEX label evidence against decoded-label drift without claiming new public
   protocol coverage: `scripts/dex-pair-label-audit.sh` and `scripts/cip26-public-evidence.sh` now
   fail closed when a row exposes decoded `asset_a_label`/`asset_b_label` values but `pair_label`
@@ -2078,6 +2083,12 @@ integration gate is actually complete.
   coverage now exercises native/native, ADA/native, native/ADA, multi-order fills, and duplicate
   config/reference fail-closed behavior; this remains open for real order vectors, versioned pending
   order parsing, partial/oracle-priced fills, and production evidence.
+- [x] Strengthen the local GeniusYield fixed-price config/reference boundary:
+  `GeniusYieldOrderBookFillDecoderTest` now rejects synthetic contexts where config/reference UTxOs are
+  spent as normal inputs, where the config reference datum is malformed, or where the required
+  reference credential is wrong. This advances the local config/reference-check portion of the todo
+  above while keeping real order vectors, versioned pending parsing, partial/oracle fills, and
+  production evidence open.
 - [ ] Register/backfill GeniusYield public coverage only after real golden vectors, implementation
   tests, ClickHouse/API order-book schema, export/backfill artifacts, staged ClickHouse load,
   Worker/static route copy, `/v1/dex/coverage`, and public route/UI evidence all pass.
