@@ -256,10 +256,14 @@ linked implementation, production load, public API evidence, and UI evidence are
   [muesliswap.md](../research/dex/muesliswap.md) now maps V1/V1.1 `FullMatch` inputs, datums,
   redeemers, creator payouts, row fields, cancel behavior, fail-closed cases, and the no-volume-rollup
   caveat onto `Dex.MUESLISWAP_ORDERBOOK`/`dex_orderbook_fill`.
-- [ ] Order-book decoder/export/backfill work remains missing: future MuesliSwap/GeniusYield decoders
-  still need real fixtures, transaction-context decoding, protocol-specific fill decoder wiring,
-  ClickHouse load evidence, Worker/static deploy evidence, and public UI evidence before they count
-  as coverage.
+- [x] Local order-book decoder/export capability exists without claiming public coverage:
+  transaction-context fill decoder wiring, MuesliSwap and GeniusYield package-local synthetic decoder
+  slices, `dex_orderbook_fill.jsonl` export, DEX-filtered order-book fills, and local fail-closed tests
+  are in place.
+- [ ] Public order-book backfill coverage remains missing: MuesliSwap/GeniusYield still need real
+  matched/cancelled order fixtures, resolved datums, redeemers, payout/config context, production
+  ClickHouse load evidence, Worker/static deploy evidence, public route evidence, and UI evidence
+  before they count as coverage.
 - [ ] DEX pair label quality stays open for every new protocol load. Rows that look like
   `7ccb5f1c63/be18c25cdb`, pool-NFT labels, CIP-67/CIP-68-prefixed raw labels, or nameless policy
   fragments must be classified and fixed through registry metadata, printable asset-name decoding,
