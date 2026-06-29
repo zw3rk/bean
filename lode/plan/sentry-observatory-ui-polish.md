@@ -496,6 +496,10 @@ schemas.
   route tests now prove valid coordinator block-body fetch URLs for `/v1/block-contents` and
   block-hash-indexed `/v1/tx-detail`, 404-to-unavailable handling, malformed-hash no-fetch behavior,
   and rejection of body-route-incompatible hyphenated networks before coordinator fetch.
+- [x] Current filtered DEX aggregate SQL hardening is mirrored in the analytics ledger:
+  filtered `/v1/dex/pairs` and `/v1/dex/volume` no longer select `any(dex) AS dex` while filtering
+  `WHERE dex = ...`, preventing ClickHouse alias substitution from breaking required-DEX public label
+  audits after deploy. Public evidence remains open until the fixed Worker is deployed.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
   `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.

@@ -1872,6 +1872,13 @@ available.
   `cloud/sentry-api-cf/test/worker-cnt-dex-label.test.ts`. This does not close the future
   Worker/static deploy evidence gate until the bundle is deployed and public route evidence is
   archived.
+- [x] Local filtered DEX aggregate SQL regression is fixed after public no-credential evidence exposed
+  it: filtered `/v1/dex/pairs` and `/v1/dex/volume` now emit the validated filtered DEX as a literal
+  result column instead of `any(dex) AS dex`, avoiding ClickHouse alias substitution into
+  `WHERE dex = ...`. Regression coverage in `panels.test.ts` and `worker-cnt-dex-label.test.ts`
+  rejects the old aggregate alias. The public failure and current deployment gap are recorded in
+  [Public DEX filtered aggregate regression - 2026-06-29](../reports/2026-06-29-public-dex-filtered-aggregate-regression.md).
+  Public evidence remains open until the Worker is deployed and route checks pass.
 - [x] Fresh parallel backlog batch started while the Muesli worker is pending: spawned read-only
   auditors for WingRiders production coverage (`Leibniz the 4th`), recurring CNT/CIP-26 reload health
   (`Kuhn the 4th`), Worker/static deploy evidence including the local global-trades route fix

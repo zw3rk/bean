@@ -335,7 +335,8 @@ test("dexVolumeSql uses dex_swap when scoped by DEX because the daily MV is pair
   assert.match(sql, /toDate\(observed_at\) >= today\(\) - 7/);
   assert.match(sql, /AND network = 'mainnet'/);
   assert.match(sql, /AND dex = 'WINGRIDERS_V2'/);
-  assert.match(sql, /any\(dex\) AS dex/);
+  assert.match(sql, /'WINGRIDERS_V2' AS dex/);
+  assert.doesNotMatch(sql, /any\(dex\) AS dex/);
   assert.match(sql, /GROUP BY network, pair/);
 });
 
@@ -348,7 +349,8 @@ test("dexPairsSql aggregates latest pool states per pair", () => {
 
 test("dexPairsSql can scope by DEX and expose the filtered protocol", () => {
   const sql = dexPairsSql("mainnet", "WINGRIDERS_V2");
-  assert.match(sql, /any\(dex\) AS dex/);
+  assert.match(sql, /'WINGRIDERS_V2' AS dex/);
+  assert.doesNotMatch(sql, /any\(dex\) AS dex/);
   assert.match(sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
 });
 

@@ -215,10 +215,11 @@ export function dexPoolsSql(net?: string, dex?: string): string {
 /** 7-day ADA volume + trade count per pair (the `/v1/dex/volume` panel). */
 export function dexVolumeSql(net?: string, dex?: string): string {
   if (dex) {
+    const validatedDex = validateDex(dex);
     return (
-      `SELECT network, pair, any(dex) AS dex, toString(sum(ada_volume)) AS ada_volume, count() AS trades
+      `SELECT network, pair, '${validatedDex}' AS dex, toString(sum(ada_volume)) AS ada_volume, count() AS trades
        FROM sentry.dex_swap
-       WHERE toDate(observed_at) >= today() - 7${netClause(net, "AND")}${dexClause(dex, "AND")}
+       WHERE toDate(observed_at) >= today() - 7${netClause(net, "AND")} AND dex = '${validatedDex}'
        GROUP BY network, pair
        ORDER BY sum(ada_volume) DESC LIMIT 100`
     );
@@ -235,7 +236,7 @@ export function dexVolumeSql(net?: string, dex?: string): string {
 
 /** Latest DEX pairs aggregated from pool state (the `/v1/dex/pairs` endpoint). */
 export function dexPairsSql(net?: string, dex?: string): string {
-  const dexSelect = dex ? ", any(dex) AS dex" : "";
+  const dexSelect = dex ? `, '${validateDex(dex)}' AS dex` : "";
   return (
     `SELECT network, asset_a, asset_b, count() AS pool_count,
             toString(sum(reserve_a)) AS reserve_a, toString(sum(reserve_b)) AS reserve_b${dexSelect}

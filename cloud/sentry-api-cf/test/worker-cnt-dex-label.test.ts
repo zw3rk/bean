@@ -222,12 +222,15 @@ test("DEX routes accept a dex filter and pass it into ClickHouse SQL", async () 
 
   const pairs = await routeSql("/v1/dex/pairs?network=mainnet&dex=WINGRIDERS_V2");
   assert.equal(pairs.status, 200);
-  assert.match(pairs.sql, /any\(dex\) AS dex/);
+  assert.match(pairs.sql, /'WINGRIDERS_V2' AS dex/);
+  assert.doesNotMatch(pairs.sql, /any\(dex\) AS dex/);
   assert.match(pairs.sql, /WHERE network = 'mainnet' AND dex = 'WINGRIDERS_V2'/);
 
   const volume = await routeSql("/v1/dex/volume?network=mainnet&dex=WINGRIDERS_V2");
   assert.equal(volume.status, 200);
   assert.match(volume.sql, /FROM sentry\.dex_swap/);
+  assert.match(volume.sql, /'WINGRIDERS_V2' AS dex/);
+  assert.doesNotMatch(volume.sql, /any\(dex\) AS dex/);
   assert.match(volume.sql, /AND network = 'mainnet'/);
   assert.match(volume.sql, /AND dex = 'WINGRIDERS_V2'/);
 
