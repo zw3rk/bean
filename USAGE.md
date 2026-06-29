@@ -171,9 +171,11 @@ ONCE, offline, where the pool cold key lives (the cold key signs a dedicated rel
 stays offline; rotation bumps the counter, no relay redeploy):
 
 ```sh
-# Offline ceremony — outputs the relay-auth secret (kept on the producer), the cert (presented over
-# the wire), and the auth vkey. <coldSecretHex> is the raw 32-byte pool cold secret (64 hex).
-nix develop -c gradle :node-app:relayAuthKeygen -PkeygenArgs="<coldSecretHex> [counter]"
+# Offline ceremony (full runbook: lode/runbooks/relay-auth-keygen.md). Reads the pool cold signing
+# key FROM A FILE (cardano cold.skey envelope or raw hex — secret never on the command line) and
+# prints the relay-auth secret (→ producer --relay-auth-skey), the cert (→ producer
+# --relay-auth-cert), and the pool cold vkey (→ relay --pool-cold-vkey).
+nix develop -c gradle :node-app:relayAuthKeygen -PkeygenArgs="/path/to/cold.skey [counter]"
 ```
 
 The relay runs with `--upstream-listen <port> --pool-cold-vkey <poolColdVKeyHex>` (the cold vkey is
