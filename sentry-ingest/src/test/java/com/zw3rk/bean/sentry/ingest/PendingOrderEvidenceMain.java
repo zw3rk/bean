@@ -33,6 +33,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -51,6 +52,20 @@ public final class PendingOrderEvidenceMain {
   private static final String NETWORK = "mainnet";
   private static final String MINSWAP_V1_ORDER_ADDRESS =
       "addr1zxn9efv2f6w82hagxqtn62ju4m293tqvw0uhmdl64ch8uw6j2c79gy9l76sdg0xwhd7r0c0kna0tycz4y5s6mlenh8pq6s3z70";
+  private static final String MINSWAP_V2_ORDER_ADDRESS =
+      "addr1w8p79rpkcdz8x9d6tft0x0dx5mwuzac2sa4gm8cvkw5hcnqst2ctf";
+  private static final byte[] MINSWAP_V2_AUTHEN_POLICY =
+      HEX.parseHex("f5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c");
+  private static final byte[] MINSWAP_V2_POOL_ID =
+      HEX.parseHex("544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1a");
+  private static final byte[] MINSWAP_V2_OFFER_POLICY =
+      HEX.parseHex("b3ba7e8d2e3fa5246d8389ec69470236b8de44fa1aa0dc42a40cfde0");
+  private static final byte[] MINSWAP_V2_OFFER_NAME = HEX.parseHex("457468657265756d");
+  private static final long MINSWAP_V2_OFFER_AMOUNT = 1_155_755_147_264L;
+  private static final long MINSWAP_V2_MINIMUM_RECEIVE = 94_852_714L;
+  private static final byte[] MINSWAP_V2_INLINE_DATUM =
+      HEX.parseHex(
+          "d8799fd8799f581cbf5388668cee5e24dbfd049ad09817c2e84319f4e560d724669353b1ffd8799fd8799f581cbf5388668cee5e24dbfd049ad09817c2e84319f4e560d724669353b1ffd8799fd8799fd8799f581ce6c3ad32fd94027c79fe3de516503ee17ebc012e08b75ca2eafa683fffffffffd87980d8799fd8799f581cbf5388668cee5e24dbfd049ad09817c2e84319f4e560d724669353b1ffd8799fd8799fd8799f581ce6c3ad32fd94027c79fe3de516503ee17ebc012e08b75ca2eafa683fffffffffd87980d8799f581cf5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c5820544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1affd8799fd87980d8799f1b0000010d18600000ff1a05a7566ad87980ff1a000aae60d87a80ff");
   private static final byte[] TOKEN_POLICY =
       HEX.parseHex("25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2");
   private static final byte[] TOKEN_NAME = "TOKEN".getBytes(StandardCharsets.UTF_8);
@@ -111,6 +126,53 @@ public final class PendingOrderEvidenceMain {
           "expected both pending and filled posts, got " + evidence.posts());
     }
 
+    byte[] minswapV2Tx = minswapV2OrderTransaction();
+    String minswapV2TxId = txId(minswapV2Tx);
+    String minswapV2Key = "raw/" + NETWORK + "/tx/" + minswapV2TxId;
+    Instant minswapV2ObservedAt = Instant.now();
+    String minswapV2PoolPairs = minswapV2PoolPairsSnapshot();
+    EvidenceServer minswapV2Evidence =
+        new EvidenceServer(
+            Map.of(PendingDexOrderPushSink.keySuffix(minswapV2Key).orElseThrow(), minswapV2Tx),
+            minswapV2PoolPairs);
+    minswapV2Evidence.start();
+    try {
+      CachedMinswapV2PoolPairResolver resolver =
+          new CachedMinswapV2PoolPairResolver(
+              minswapV2Evidence.url() + "/dex/minswap-v2/pool-pairs",
+              Duration.ofMinutes(1),
+              Duration.ofMinutes(5));
+      if (!resolver.refreshNow()) {
+        throw new IllegalStateException("expected local Minswap V2 pool-pair snapshot refresh");
+      }
+      try (PendingDexOrderPushSink sink =
+          new PendingDexOrderPushSink(
+              minswapV2Evidence.url(), minswapV2Evidence.url(), "local-evidence-token", resolver)) {
+        sink.accept(
+            txBodyEvent(
+                "minswap-v2-pending-body", minswapV2TxId, minswapV2Key, minswapV2ObservedAt));
+        minswapV2Evidence.awaitCoordinatorFetches(1);
+        minswapV2Evidence.awaitPosts(1);
+      }
+    } finally {
+      minswapV2Evidence.stop();
+    }
+
+    String minswapV2Post =
+        minswapV2Evidence.posts().stream()
+            .filter(p -> p.contains("\"dex\":\"MINSWAP_V2\""))
+            .findFirst()
+            .orElseThrow(() -> new IllegalStateException("expected Minswap V2 pending post"));
+    if (!minswapV2Post.contains("\"intent\":{")
+        || !minswapV2Post.contains("\"pool_id\":\"" + HEX.formatHex(MINSWAP_V2_POOL_ID) + "\"")
+        || !minswapV2Post.contains(
+            "\"minimum_receive\":{\"asset\":\"lovelace\",\"amount\":\""
+                + MINSWAP_V2_MINIMUM_RECEIVE
+                + "\"}")) {
+      throw new IllegalStateException(
+          "expected decoded Minswap V2 pending intent, got " + minswapV2Post);
+    }
+
     writeTxBodySeen(
         out.resolve("tx-body-seen.jsonl"),
         pendingTxId,
@@ -121,7 +183,20 @@ public final class PendingOrderEvidenceMain {
         spendingObservedAt.toString());
     writeBodyArtifact(out.resolve("bodies"), pendingTxId, pendingTx);
     writeBodyArtifact(out.resolve("bodies"), spendingTxId, spendingTx);
+    writeBodyArtifact(out.resolve("bodies"), minswapV2TxId, minswapV2Tx);
     writeCoordinatorFetches(out.resolve("coordinator-fetches.tsv"), evidence.fetches());
+    writeSingleTxBodySeen(
+        out.resolve("minswap-v2-tx-body-seen.jsonl"),
+        minswapV2TxId,
+        minswapV2Key,
+        minswapV2ObservedAt.toString());
+    writeCoordinatorFetches(
+        out.resolve("minswap-v2-coordinator-fetches.tsv"), minswapV2Evidence.fetches());
+    writePosts(out.resolve("minswap-v2-pending-order-post.jsonl"), List.of(minswapV2Post));
+    Files.writeString(
+        out.resolve("minswap-v2-pool-pairs.json"),
+        minswapV2PoolPairs + "\n",
+        StandardCharsets.UTF_8);
     writePosts(out.resolve("pending-order-posts.jsonl"), evidence.posts());
     writeFrames(out.resolve("stream-frames.txt"), streamFrames);
     writeSummary(
@@ -133,7 +208,8 @@ public final class PendingOrderEvidenceMain {
         countPendingOrderFrames(streamFrames),
         decodedIntents,
         pendingSeen,
-        filledSeen);
+        filledSeen,
+        minswapV2TxId);
 
     System.out.println("pending_order_evidence_dir=" + out.toAbsolutePath());
     System.out.println("pending_tx_id=" + pendingTxId);
@@ -205,6 +281,27 @@ public final class PendingOrderEvidenceMain {
     return standaloneTransaction(rawBody);
   }
 
+  private static byte[] minswapV2OrderTransaction() {
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x44))
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(minswapV2OrderOutput())
+            .writeUInt(2)
+            .writeUInt(170_000L)
+            .writeUInt(15)
+            .writeUInt(1)
+            .toByteArray();
+    return standaloneTransaction(rawBody);
+  }
+
   private static byte[] spendingTransaction(String consumedTxId, long consumedOutputIndex) {
     byte[] rawBody =
         new CborWriter()
@@ -247,6 +344,26 @@ public final class PendingOrderEvidenceMain {
         .toByteArray();
   }
 
+  private static byte[] minswapV2OrderOutput() {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeBytes(Bech32.decode(MINSWAP_V2_ORDER_ADDRESS).data())
+        .writeUInt(1)
+        .writeArrayHeader(2)
+        .writeUInt(2_700_000L)
+        .writeMapHeader(1)
+        .writeBytes(MINSWAP_V2_OFFER_POLICY)
+        .writeMapHeader(1)
+        .writeBytes(MINSWAP_V2_OFFER_NAME)
+        .writeUInt(MINSWAP_V2_OFFER_AMOUNT)
+        .writeUInt(2)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeCborInCbor(MINSWAP_V2_INLINE_DATUM)
+        .toByteArray();
+  }
+
   private static byte[] orderDatum(
       long stepAlt,
       byte[] desiredAsset,
@@ -273,6 +390,32 @@ public final class PendingOrderEvidenceMain {
         .writeBytes(TOKEN_POLICY)
         .writeBytes(TOKEN_NAME)
         .toByteArray();
+  }
+
+  private static String minswapV2PoolPairsSnapshot() {
+    return "{\"tip\":{\"slot\":123,\"hash\":\""
+        + "aa".repeat(32)
+        + "\"},\"pair_count\":1,\"pairs\":["
+        + minswapV2PoolPairJson()
+        + "]}";
+  }
+
+  private static String minswapV2PoolPairJson() {
+    String lpAsset =
+        HEX.formatHex(MINSWAP_V2_AUTHEN_POLICY) + "." + HEX.formatHex(MINSWAP_V2_POOL_ID);
+    String offerAsset =
+        HEX.formatHex(MINSWAP_V2_OFFER_POLICY) + "." + HEX.formatHex(MINSWAP_V2_OFFER_NAME);
+    return "{\"lp_asset\":\""
+        + lpAsset
+        + "\",\"pool_id\":\""
+        + HEX.formatHex(MINSWAP_V2_POOL_ID)
+        + "\",\"asset_a\":{\"ada\":true},\"asset_b\":{\"policy_id\":\""
+        + HEX.formatHex(MINSWAP_V2_OFFER_POLICY)
+        + "\",\"asset_name\":\""
+        + HEX.formatHex(MINSWAP_V2_OFFER_NAME)
+        + "\",\"asset_id\":\""
+        + offerAsset
+        + "\"}}";
   }
 
   private static void writeConstr(CborWriter w, long alternative, long fields) {
@@ -327,6 +470,22 @@ public final class PendingOrderEvidenceMain {
         StandardCharsets.UTF_8);
   }
 
+  private static void writeSingleTxBodySeen(
+      Path file, String txId, String rawObjectKey, String observedAt) throws IOException {
+    Files.writeString(
+        file,
+        "{\"network\":\""
+            + NETWORK
+            + "\",\"tx_id\":\""
+            + txId
+            + "\",\"raw_object_key\":\""
+            + rawObjectKey
+            + "\",\"observed_at\":\""
+            + observedAt
+            + "\"}\n",
+        StandardCharsets.UTF_8);
+  }
+
   private static void writeCoordinatorFetches(Path file, List<Fetch> fetches) throws IOException {
     StringBuilder out =
         new StringBuilder("method\tpath\tstatus\tbody_bytes\tbody_sha256\tfetched_at\n");
@@ -370,7 +529,8 @@ public final class PendingOrderEvidenceMain {
       int streamFrames,
       long decodedIntents,
       boolean pendingSeen,
-      boolean filledSeen)
+      boolean filledSeen,
+      String minswapV2TxId)
       throws IOException {
     Files.writeString(
         file,
@@ -401,6 +561,12 @@ public final class PendingOrderEvidenceMain {
             + "\n"
             + "filled_seen="
             + filledSeen
+            + "\n"
+            + "minswap_v2_pending_tx_id="
+            + minswapV2TxId
+            + "\n"
+            + "minswap_v2_pending_seen=true\n"
+            + "minswap_v2_decoded_intents=1"
             + "\n",
         StandardCharsets.UTF_8);
   }
@@ -428,6 +594,7 @@ public final class PendingOrderEvidenceMain {
 
   private static final class EvidenceServer {
     private final Map<String, byte[]> bodies;
+    private final String minswapV2PoolPairs;
     private final List<Fetch> fetches = new CopyOnWriteArrayList<>();
     private final List<String> posts = new CopyOnWriteArrayList<>();
     private final List<Subscriber> subscribers = new CopyOnWriteArrayList<>();
@@ -436,7 +603,12 @@ public final class PendingOrderEvidenceMain {
     private HttpServer server;
 
     EvidenceServer(Map<String, byte[]> bodies) {
+      this(bodies, null);
+    }
+
+    EvidenceServer(Map<String, byte[]> bodies, String minswapV2PoolPairs) {
       this.bodies = new LinkedHashMap<>(bodies);
+      this.minswapV2PoolPairs = minswapV2PoolPairs;
     }
 
     void start() throws IOException {
@@ -477,6 +649,11 @@ public final class PendingOrderEvidenceMain {
               subscribers.add(new Subscriber(exchange.getResponseBody()));
               streamConnected.countDown();
               return;
+            } else if (path.equals("/dex/minswap-v2/pool-pairs")
+                && minswapV2PoolPairs != null) {
+              byte[] response = minswapV2PoolPairs.getBytes(StandardCharsets.UTF_8);
+              exchange.sendResponseHeaders(200, response.length);
+              exchange.getResponseBody().write(response);
             } else {
               exchange.sendResponseHeaders(404, -1);
             }

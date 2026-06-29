@@ -930,6 +930,10 @@ schemas.
 - [x] Synthetic pending-order positive-value hardening is mirrored in the analytics plan:
   the Worker stream route and local evidence wrapper now reject zero `coin` values and zero decoded
   intent amounts, while deterministic mainnet mempool and live browser proof remain unchecked.
+- [x] Local Minswap V2 pending-order evidence hardening is mirrored in the analytics plan:
+  the portable pending-order evidence bundle now includes a separate cached pool-pair resolver proof
+  for one decoded `MINSWAP_V2` pending intent, while live mainnet pending/filled proof remains an
+  unchecked production gate.
 - [x] CNT-only CIP-26 reload side-effect hardening is mirrored in the analytics plan: metadata-only
   refreshes now fail closed if the operator wrapper sees unexpected `dex_orderbook_fill.jsonl(.tmp)`
   artifacts, preserving the recurring DEX/order-book evidence gates.

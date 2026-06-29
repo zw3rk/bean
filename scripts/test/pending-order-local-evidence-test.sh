@@ -29,11 +29,14 @@ done
 mkdir -p "$out"
 pending_tx_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 spending_tx_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+minswap_v2_tx_id=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 other_tx_id=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 pending_observed_at=2026-06-29T00:00:00Z
 spending_observed_at=2026-06-29T00:00:01Z
+minswap_v2_observed_at=2026-06-29T00:00:01Z
 pending_fetched_at=2026-06-29T00:00:02Z
 spending_fetched_at=2026-06-29T00:00:03Z
+minswap_v2_fetched_at=2026-06-29T00:00:03Z
 
 sha256_file() {
   node -e 'const crypto = require("node:crypto"); const fs = require("node:fs"); console.log(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$1"
@@ -92,10 +95,13 @@ NODE
 mkdir -p "$out/bodies/mainnet"
 printf 'pending-body-cbor' >"$out/bodies/mainnet/$pending_tx_id.cbor"
 write_spending_body_consuming "$pending_tx_id" 0 "$out/bodies/mainnet/$spending_tx_id.cbor"
+printf 'minswap-v2-pending-body-cbor' >"$out/bodies/mainnet/$minswap_v2_tx_id.cbor"
 pending_body_bytes="$(body_bytes "$out/bodies/mainnet/$pending_tx_id.cbor")"
 spending_body_bytes="$(body_bytes "$out/bodies/mainnet/$spending_tx_id.cbor")"
+minswap_v2_body_bytes="$(body_bytes "$out/bodies/mainnet/$minswap_v2_tx_id.cbor")"
 pending_body_sha="$(sha256_file "$out/bodies/mainnet/$pending_tx_id.cbor")"
 spending_body_sha="$(sha256_file "$out/bodies/mainnet/$spending_tx_id.cbor")"
+minswap_v2_body_sha="$(sha256_file "$out/bodies/mainnet/$minswap_v2_tx_id.cbor")"
 
 write_fetches() {
   local first_tx="${1:-$pending_tx_id}"
@@ -112,17 +118,34 @@ write_fetches() {
     >"$out/coordinator-fetches.tsv"
 }
 
+write_minswap_v2_evidence() {
+  local post="${1:-}"
+  if [ -z "$post" ]; then
+    post='{"network":"mainnet","status":"pending","dex":"MINSWAP_V2","tx_id":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","output_index":0,"coin":2700000,"last_seen":"2026-06-29T00:00:01Z","intent":{"kind":"swap_exact_in","pool_id":"544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1a","offer":{"asset":"b3ba7e8d2e3fa5246d8389ec69470236b8de44fa1aa0dc42a40cfde0.457468657265756d","amount":"1155755147264"},"minimum_receive":{"asset":"lovelace","amount":"94852714"}}}'
+  fi
+  printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n' \
+    "$minswap_v2_tx_id" "$minswap_v2_tx_id" "$minswap_v2_observed_at" \
+    >"$out/minswap-v2-tx-body-seen.jsonl"
+  printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\tfetched_at\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\t%s\n' \
+    "$minswap_v2_tx_id" "$minswap_v2_body_bytes" "$minswap_v2_body_sha" "$minswap_v2_fetched_at" \
+    >"$out/minswap-v2-coordinator-fetches.tsv"
+  printf '%s\n' "$post" >"$out/minswap-v2-pending-order-post.jsonl"
+  printf '{"tip":{"slot":123,"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"pair_count":1,"pairs":[{"lp_asset":"f5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c.544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1a","pool_id":"544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1a","asset_a":{"ada":true},"asset_b":{"policy_id":"b3ba7e8d2e3fa5246d8389ec69470236b8de44fa1aa0dc42a40cfde0","asset_name":"457468657265756d","asset_id":"b3ba7e8d2e3fa5246d8389ec69470236b8de44fa1aa0dc42a40cfde0.457468657265756d"}}]}\n' \
+    >"$out/minswap-v2-pool-pairs.json"
+}
+
 printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s","observed_at":"%s"}\n' \
   "$pending_tx_id" "$pending_tx_id" "$pending_observed_at" \
   "$spending_tx_id" "$spending_tx_id" "$spending_observed_at" \
   >"$out/tx-body-seen.jsonl"
 write_fetches
+write_minswap_v2_evidence
 
 pending_post='{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"last_seen":"2026-06-29T00:00:00Z","intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
 filled_post='{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"last_seen":"2026-06-29T00:00:01Z","intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
 preview_pending_post="${pending_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
 preview_filled_post="${filled_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
-good_summary="network=mainnet\npending_tx_id=$pending_tx_id\nspending_tx_id=$spending_tx_id\ncoordinator_fetches=2\npending_order_posts=2\nstream_source=local_sse\nstream_frames=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n"
+good_summary="network=mainnet\npending_tx_id=$pending_tx_id\nspending_tx_id=$spending_tx_id\ncoordinator_fetches=2\npending_order_posts=2\nstream_source=local_sse\nstream_frames=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\nminswap_v2_pending_tx_id=$minswap_v2_tx_id\nminswap_v2_pending_seen=true\nminswap_v2_decoded_intents=1\n"
 
 write_posts_and_frames() {
   local pending="$1"
@@ -292,6 +315,12 @@ case "${FAKE_GRADLE_MODE:-good}" in
       '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000}'
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
+  minswap_v2_missing_intent)
+    write_minswap_v2_evidence \
+      '{"network":"mainnet","status":"pending","dex":"MINSWAP_V2","tx_id":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","output_index":0,"coin":2700000,"last_seen":"2026-06-29T00:00:01Z"}'
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
   malformed_tx_body_json)
     printf '{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"}\n{"network":"mainnet","tx_id":"%s","raw_object_key":"raw/mainnet/tx/%s"\n' \
       "$pending_tx_id" "$pending_tx_id" "$spending_tx_id" "$spending_tx_id" \
@@ -450,6 +479,13 @@ grep -F '✓ pending-order local evidence:' "$TMP/good.out" >/dev/null
 grep -F 'pending_seen=true' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'filled_seen=true' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'decoded_intents=2' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'minswap_v2_pending_seen=true' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'minswap_v2_decoded_intents=1' "$TMP/evidence/summary.properties" >/dev/null
+grep -F '"dex":"MINSWAP_V2"' "$TMP/evidence/minswap-v2-pending-order-post.jsonl" >/dev/null
+grep -F '"pool_id":"544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1a"' \
+  "$TMP/evidence/minswap-v2-pending-order-post.jsonl" >/dev/null
+grep -F '"minimum_receive":{"asset":"lovelace","amount":"94852714"}' \
+  "$TMP/evidence/minswap-v2-pending-order-post.jsonl" >/dev/null
 grep -F 'coordinator_fetches=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'pending_order_posts=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'stream_source=local_sse' "$TMP/evidence/summary.properties" >/dev/null
@@ -475,6 +511,8 @@ grep -F 'spending_body_fetch_age_ms=2000' "$TMP/evidence/timestamp-age.propertie
 grep -F 'replays generated pending-order local evidence bundle' \
   "$TMP/evidence/browser-ui-replay.log" >/dev/null
 grep -F -- '- [x] Captured body bytes, SHA-256 digests, and UTC timestamps validated against body artifacts and coordinator fetches.' \
+  "$TMP/evidence/production-evidence-checklist.md" >/dev/null
+grep -F -- '- [x] Minswap V2 cached pool-pair resolver path validated with a decoded local pending intent.' \
   "$TMP/evidence/production-evidence-checklist.md" >/dev/null
 grep -F -- '- [x] Consumed-output filled reconciliation validated: spending tx consumes the pending order output.' \
   "$TMP/evidence/production-evidence-checklist.md" >/dev/null
@@ -522,6 +560,16 @@ if FAKE_GRADLE_MODE=missing_stream_source GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'summary.properties does not record stream_source=local_sse' \
   "$TMP/missing-stream-source.err" >/dev/null
+
+if FAKE_GRADLE_MODE=minswap_v2_missing_intent GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=minswap_v2_missing_intent \
+  --out-dir="$TMP/minswap-v2-missing-intent" >/dev/null 2>"$TMP/minswap-v2-missing-intent.err"; then
+  echo "expected missing Minswap V2 intent to fail" >&2
+  exit 1
+fi
+grep -F 'Minswap V2 pending-order post lacks decoded intent' \
+  "$TMP/minswap-v2-missing-intent.err" >/dev/null
 
 if FAKE_GRADLE_MODE=wrong_stream_source GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
@@ -706,7 +754,9 @@ if FAKE_GRADLE_MODE=summary_network_drift GRADLE_BIN="$fake_gradle" \
   exit 1
 fi
 grep -F 'tx-body-seen.jsonl row 1 network "mainnet" does not match summary network "preview"' \
-  "$TMP/summary-network-drift.err" >/dev/null
+  "$TMP/summary-network-drift.err" >/dev/null \
+  || grep -F 'Minswap V2 tx-body network does not match summary network' \
+    "$TMP/summary-network-drift.err" >/dev/null
 
 if FAKE_GRADLE_MODE=summary_pending_tx_drift GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \

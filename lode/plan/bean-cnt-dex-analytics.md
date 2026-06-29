@@ -1842,6 +1842,16 @@ available.
   `/dex/minswap-v2/pool-pairs` snapshot source, verify cache freshness on mainnet, then archive at least
   one real decoded pending intent plus consumed-output filled/reconciled event before closing the
   production decoding gate.
+- [x] Local Minswap V2 pending-order evidence hardening is complete without closing production proof:
+  `PendingOrderEvidenceMain` and `scripts/pending-order-local-evidence.sh` now produce and validate a
+  separate `MINSWAP_V2` decoded pending-intent artifact through the cached pool-pair resolver, while
+  preserving the exact Minswap V1 pending/filled consumed-output reconciliation proof. Verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest --tests
+  com.zw3rk.bean.sentry.ingest.CachedMinswapV2PoolPairResolverTest --rerun-tasks`,
+  `bash scripts/test/pending-order-local-evidence-test.sh`, and
+  `nix develop --accept-flake-config -c bash scripts/pending-order-local-evidence.sh
+  --run-id=minswap-v2-local --out-dir=/tmp/bean-pending-order-minswap-v2-local`.
 - [ ] Full-index protocol-discovery worker prompts are ready but blocked on a complete mainnet index:
   run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`,
   `geniusYieldOrderBookAudit`, and `splashSpectrumConsumedOrderAudit` with their fail-closed

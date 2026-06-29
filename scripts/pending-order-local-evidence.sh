@@ -495,6 +495,164 @@ if (spendingBody.indexOf(consumedInputNeedle) === -1) {
 NODE
 }
 
+require_minswap_v2_evidence() {
+  local summary_file="$1"
+  local tx_file="$2"
+  local fetch_file="$3"
+  local post_file="$4"
+  local pool_pairs_file="$5"
+  local body_dir="$6"
+  node - "$summary_file" "$tx_file" "$fetch_file" "$post_file" "$pool_pairs_file" "$body_dir" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [summaryPath, txPath, fetchPath, postPath, poolPairsPath, bodyDir] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function parseSummary(file) {
+  const summary = {};
+  for (const [index, line] of fs.readFileSync(file, "utf8").split(/\r?\n/).entries()) {
+    if (line.trim().length === 0) continue;
+    const equals = line.indexOf("=");
+    if (equals <= 0) fail(`summary.properties line ${index + 1} is not key=value`);
+    summary[line.slice(0, equals)] = line.slice(equals + 1);
+  }
+  return summary;
+}
+
+function parseJson(value, label) {
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      fail(`${label} is not a JSON object`);
+    }
+    return parsed;
+  } catch (error) {
+    fail(`${label} is not valid JSON: ${error.message}`);
+  }
+}
+
+function jsonLines(file, label) {
+  return fs
+    .readFileSync(file, "utf8")
+    .split(/\r?\n/)
+    .map((line, index) => ({ line, lineNo: index + 1 }))
+    .filter(({ line }) => line.trim().length > 0)
+    .map(({ line, lineNo }) => parseJson(line, `${label} line ${lineNo}`));
+}
+
+function requireTxId(value, label) {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) {
+    fail(`${label} is not a 64-byte hex transaction id`);
+  }
+}
+
+function requirePositiveAmount(value, label) {
+  if (!(typeof value === "string" && /^[1-9][0-9]*$/.test(value))) {
+    fail(`${label} is not a positive string amount`);
+  }
+}
+
+function requireAsset(value, label) {
+  if (!(typeof value === "string" && (value === "lovelace" || /^[0-9a-f]{56}\.[0-9a-f]{0,64}$/.test(value)))) {
+    fail(`${label} is not a valid asset id`);
+  }
+}
+
+function requireUtcTimestamp(value, label) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    fail(`${label} has invalid UTC timestamp`);
+  }
+}
+
+const summary = parseSummary(summaryPath);
+const network = summary.network;
+const minswapTxId = summary.minswap_v2_pending_tx_id;
+requireTxId(minswapTxId, "summary.properties minswap_v2_pending_tx_id");
+if (summary.minswap_v2_pending_seen !== "true") {
+  fail("summary.properties does not prove Minswap V2 pending visibility");
+}
+if (summary.minswap_v2_decoded_intents !== "1") {
+  fail("summary.properties does not prove one Minswap V2 decoded intent");
+}
+
+const txRows = jsonLines(txPath, "minswap-v2-tx-body-seen.jsonl");
+if (txRows.length !== 1) fail("minswap-v2-tx-body-seen.jsonl must contain exactly one row");
+const tx = txRows[0];
+if (tx.network !== network) fail("Minswap V2 tx-body network does not match summary network");
+if (tx.tx_id !== minswapTxId) fail("Minswap V2 tx-body tx_id does not match summary");
+if (tx.raw_object_key !== `raw/${network}/tx/${minswapTxId}`) {
+  fail("Minswap V2 raw_object_key does not match network/tx_id");
+}
+requireUtcTimestamp(tx.observed_at, "minswap-v2-tx-body-seen.jsonl observed_at");
+
+const fetchLines = fs.readFileSync(fetchPath, "utf8").split(/\r?\n/).filter((line) => line.length > 0);
+if (fetchLines.length !== 2) fail("minswap-v2-coordinator-fetches.tsv must contain header plus one fetch");
+const fetchHeader = fetchLines[0].split("\t");
+const fetchValues = fetchLines[1].split("\t");
+const fetch = Object.fromEntries(fetchHeader.map((name, index) => [name, fetchValues[index] ?? ""]));
+if (
+  fetch.method !== "GET" ||
+  fetch.path !== `/v1/bodies/${network}/tx/${minswapTxId}` ||
+  fetch.status !== "200"
+) {
+  fail("minswap-v2-coordinator-fetches.tsv does not prove a successful body fetch");
+}
+if (!/^[1-9][0-9]*$/.test(fetch.body_bytes) || !/^[0-9a-f]{64}$/.test(fetch.body_sha256)) {
+  fail("minswap-v2-coordinator-fetches.tsv has invalid body size or digest");
+}
+requireUtcTimestamp(fetch.fetched_at, "minswap-v2-coordinator-fetches.tsv fetched_at");
+
+const bodyPath = path.join(bodyDir, network, `${minswapTxId}.cbor`);
+if (!fs.existsSync(bodyPath)) fail(`missing Minswap V2 body artifact: ${bodyPath}`);
+if (String(fs.statSync(bodyPath).size) !== fetch.body_bytes) {
+  fail("Minswap V2 body artifact size does not match coordinator fetch");
+}
+
+const poolPairs = parseJson(fs.readFileSync(poolPairsPath, "utf8"), "minswap-v2-pool-pairs.json");
+if (!poolPairs.tip || typeof poolPairs.tip !== "object" || !Array.isArray(poolPairs.pairs)) {
+  fail("minswap-v2-pool-pairs.json must contain tip and pairs");
+}
+if (poolPairs.pair_count !== 1 || poolPairs.pairs.length !== 1) {
+  fail("minswap-v2-pool-pairs.json must contain exactly one pair");
+}
+const pair = poolPairs.pairs[0];
+if (typeof pair.pool_id !== "string" || !/^[0-9a-f]{64}$/.test(pair.pool_id)) {
+  fail("minswap-v2-pool-pairs.json pair has invalid pool_id");
+}
+
+const posts = jsonLines(postPath, "minswap-v2-pending-order-post.jsonl");
+if (posts.length !== 1) fail("minswap-v2-pending-order-post.jsonl must contain exactly one row");
+const post = posts[0];
+if (post.network !== network || post.status !== "pending" || post.dex !== "MINSWAP_V2") {
+  fail("Minswap V2 pending-order post has wrong network/status/dex");
+}
+if (post.tx_id !== minswapTxId || post.last_seen !== tx.observed_at) {
+  fail("Minswap V2 pending-order post does not match tx-body evidence");
+}
+if (!post.intent || typeof post.intent !== "object" || Array.isArray(post.intent)) {
+  fail("Minswap V2 pending-order post lacks decoded intent");
+}
+if (post.intent.pool_id !== pair.pool_id) {
+  fail("Minswap V2 decoded intent pool_id does not match pool-pair snapshot");
+}
+requireAsset(post.intent.offer && post.intent.offer.asset, "Minswap V2 decoded intent offer asset");
+requirePositiveAmount(post.intent.offer && post.intent.offer.amount, "Minswap V2 decoded intent offer amount");
+if (!post.intent.minimum_receive || post.intent.minimum_receive.asset !== "lovelace") {
+  fail("Minswap V2 decoded intent minimum_receive must be lovelace for this fixture");
+}
+requirePositiveAmount(post.intent.minimum_receive.amount, "Minswap V2 decoded intent minimum_receive amount");
+NODE
+}
+
 write_timestamp_age_evidence() {
   local tx_file="$1"
   local fetch_file="$2"
@@ -939,6 +1097,7 @@ This bundle proves local evidence readiness only. It does not close the producti
 - [x] Body-route evidence validated with successful GET /v1/bodies/$network/tx/<tx_id> fetches.
 - [x] pending_order stream frames validated against pending-order posts.
 - [x] Decoded pending and filled order intents validated.
+- [x] Minswap V2 cached pool-pair resolver path validated with a decoded local pending intent.
 - [x] Consumed-output filled reconciliation validated: spending tx consumes the pending order output.
 - [x] Browser/UI replay validated through cloud/sentry-api-cf/test/pending-order-evidence-replay.test.ts; see browser-ui-replay.log.
 
@@ -966,6 +1125,8 @@ require_production_evidence_checklist() {
     || fail "production checklist lacks local pending_order stream readiness"
   grep -Fx -- "- [x] Decoded pending and filled order intents validated." "$checklist" >/dev/null \
     || fail "production checklist lacks local decoded-order readiness"
+  grep -Fx -- "- [x] Minswap V2 cached pool-pair resolver path validated with a decoded local pending intent." "$checklist" >/dev/null \
+    || fail "production checklist lacks local Minswap V2 resolver readiness"
   grep -Fx -- "- [x] Consumed-output filled reconciliation validated: spending tx consumes the pending order output." "$checklist" >/dev/null \
     || fail "production checklist lacks local consumed-output readiness"
   grep -Fx -- "- [x] Browser/UI replay validated through cloud/sentry-api-cf/test/pending-order-evidence-replay.test.ts; see browser-ui-replay.log." "$checklist" >/dev/null \
@@ -1026,6 +1187,10 @@ mkdir -p "$OUT_DIR"
 for file in \
   tx-body-seen.jsonl \
   coordinator-fetches.tsv \
+  minswap-v2-coordinator-fetches.tsv \
+  minswap-v2-pending-order-post.jsonl \
+  minswap-v2-pool-pairs.json \
+  minswap-v2-tx-body-seen.jsonl \
   pending-order-posts.jsonl \
   stream-frames.txt \
   summary.properties; do
@@ -1038,6 +1203,8 @@ grep -F 'filled_seen=true' "$OUT_DIR/summary.properties" >/dev/null \
   || fail "summary.properties does not prove a filled event"
 grep -F 'decoded_intents=2' "$OUT_DIR/summary.properties" >/dev/null \
   || fail "summary.properties does not prove decoded pending/filled intents"
+require_summary_value "minswap_v2_pending_seen" "true"
+require_summary_value "minswap_v2_decoded_intents" "1"
 require_summary_value "coordinator_fetches" "2"
 require_summary_value "pending_order_posts" "2"
 require_summary_value "stream_source" "local_sse"
@@ -1054,6 +1221,28 @@ require_announced_body_fetches "$OUT_DIR/tx-body-seen.jsonl" "$OUT_DIR/coordinat
 require_announced_body_artifacts \
   "$OUT_DIR/tx-body-seen.jsonl" \
   "$OUT_DIR/coordinator-fetches.tsv" \
+  "$OUT_DIR/bodies"
+require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/minswap-v2-tx-body-seen.jsonl")" "1" \
+  "minswap-v2-tx-body-seen.jsonl row count mismatch"
+require_tx_body_raw_object_keys "$OUT_DIR/minswap-v2-tx-body-seen.jsonl"
+require_count \
+  "$(awk -F '\t' 'NR > 1 && $1 == "GET" && $2 ~ /^\/v1\/bodies\// && $3 == "200" { count++ }
+                  END { print count + 0 }' "$OUT_DIR/minswap-v2-coordinator-fetches.tsv")" \
+  "1" \
+  "minswap-v2-coordinator-fetches.tsv successful body-fetch count mismatch"
+require_announced_body_fetches \
+  "$OUT_DIR/minswap-v2-tx-body-seen.jsonl" \
+  "$OUT_DIR/minswap-v2-coordinator-fetches.tsv"
+require_announced_body_artifacts \
+  "$OUT_DIR/minswap-v2-tx-body-seen.jsonl" \
+  "$OUT_DIR/minswap-v2-coordinator-fetches.tsv" \
+  "$OUT_DIR/bodies"
+require_minswap_v2_evidence \
+  "$OUT_DIR/summary.properties" \
+  "$OUT_DIR/minswap-v2-tx-body-seen.jsonl" \
+  "$OUT_DIR/minswap-v2-coordinator-fetches.tsv" \
+  "$OUT_DIR/minswap-v2-pending-order-post.jsonl" \
+  "$OUT_DIR/minswap-v2-pool-pairs.json" \
   "$OUT_DIR/bodies"
 require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/pending-order-posts.jsonl")" "2" \
   "pending-order-posts.jsonl row count mismatch"
