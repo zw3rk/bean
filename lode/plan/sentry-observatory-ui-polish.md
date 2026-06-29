@@ -801,6 +801,11 @@ schemas.
   Splash/Spectrum, VyFinance, label/CIP-26 health, deterministic mempool bodies, live pending/filled
   proof, deploy/status/browser evidence, and linear-only integration remain unchecked there until
   public evidence exists.
+- [x] VyFinance official-source recheck is mirrored in the analytics plan: the fresh docs/GitHub/app/API
+  pass is recorded under
+  [2026-06-29-vyfinance-official-source-recheck.md](../reports/2026-06-29-vyfinance-official-source-recheck.md),
+  and VyFinance remains excluded from public coverage until primary deployed-source/hash authority and
+  golden vectors exist.
 - [x] Latest Worker-route audit follow-up is mirrored in the analytics todo list: pending-order
   malformed-body tests and `/v1/mempool` bad-network no-ClickHouse coverage are now checked locally,
   while live mainnet mempool and pending/filled proof remain unchecked there.

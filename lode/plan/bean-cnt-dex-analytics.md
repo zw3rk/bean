@@ -2191,7 +2191,9 @@ integration gate is actually complete.
 - [ ] Research VyFinance identifiers, pool datum, order datum, fees, and script credentials; record the
   result under [`vyfinance.md`](../research/dex/vyfinance.md). The
   [VyFinance official-source pass](../reports/2026-06-28-vyfinance-official-source-pass.md) found the
-  audit commit and official app/API live pool identifiers, but no public contract source,
+  audit commit and official app/API live pool identifiers, and the
+  [2026-06-29 recheck](../reports/2026-06-29-vyfinance-official-source-recheck.md) confirmed the docs,
+  GitHub org, app version, and official API still do not provide a public contract source,
   reproducible build artifact, deployed hash appendix, signed hash list, or static script manifest
   tying deployed scripts to the audited commit. Use the mutable official API only for provisional
   golden-vector discovery unless project policy explicitly accepts it as authoritative.
@@ -3168,6 +3170,12 @@ integration gate is actually complete.
   and an ADA/VYFI seed vector. It keeps VyFinance registration blocked because no public source/build
   artifact, deployed hash appendix, signed hash list, or static script manifest ties deployed scripts
   to the audited commit.
+- [x] 2026-06-29 VyFinance official-source recheck:
+  `lode/reports/2026-06-29-vyfinance-official-source-recheck.md` records the fresh official docs,
+  GitHub org, app version, and `/lp` API pass. The docs still publish no DEX validator hashes or
+  deployed script manifest, the official GitHub org still exposes only fork repositories, the app
+  static version remains `1.0.159`, and the mutable `/lp` API still reports 307 live pool/order script
+  pairs. VyFinance decoder registration remains blocked.
 - [x] 2026-06-28 SundaeSwap V3 asymmetric pool-state fixture:
   `bean-index/src/test/resources/dex/sundae-v3/pools/ada-robertkennedy-asymmetric.properties` pins a
   live Koios ADA/RobertKennedy pool with bid fee `100`, ask fee `30`, pool NFT, token reserve,

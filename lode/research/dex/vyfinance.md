@@ -19,6 +19,8 @@ primary deployed contract identifiers.
 - Official API base observed from the app: <https://api-v3.vyfi.io>
 - Official-source pass:
   [VyFinance official-source pass](../../reports/2026-06-28-vyfinance-official-source-pass.md)
+- Official-source recheck:
+  [VyFinance official-source recheck](../../reports/2026-06-29-vyfinance-official-source-recheck.md)
 
 The docs confirm DEX/AMM/LP behavior, but the completed read-only research pass did not find a
 public primary contract repository or deployed hash list under the official GitHub org. Do not
@@ -43,6 +45,20 @@ register VyFinance from secondary/app-observed identifiers alone.
   - both script hashes were reported as live `plutusV1` by the official Blockfrost proxy.
 - Use official API rows only for provisional golden-vector discovery until a static/signed deployed
   hash list or source/build artifact exists.
+
+2026-06-29 official-source recheck:
+
+- The official GitBook docs answer for validator hashes/source/manifests explicitly reported that the
+  docs do not publish Cardano DEX validator hashes or deployed script manifests, and only link to the
+  GitHub organization rather than a DEX validator/script repository.
+- The official GitHub org API still exposed only seven public fork repositories and no VyFinance
+  Cardano DEX contract source repository.
+- `VYFI/cardano-contracts-registry` still contained only `LICENSE`, `README.md`, `projects/`, and
+  `projects/minswap.json`.
+- App static version remained `1.0.159`.
+- Official `/lp` still returned 307 live rows with 307 unique pool validator UTxO addresses and 307
+  unique order validator UTxO addresses. The current first API row was ADA/USDA rather than the
+  previous ADA/VYFI sample, reinforcing that the API is mutable fixture-discovery evidence only.
 
 ## Identifiers still required
 
