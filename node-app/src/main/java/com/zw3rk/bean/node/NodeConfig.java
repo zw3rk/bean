@@ -50,7 +50,8 @@ public record NodeConfig(
     String immutableChunk,
     ForgeVetoMode forgeVetoMode,
     long forgeMaxSlotsBehind,
-    long forgeLateSpinMillis) {
+    long forgeLateSpinMillis,
+    PeerGovernorMode peerGovernorMode) {
 
   /**
    * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
@@ -74,6 +75,43 @@ public record NodeConfig(
         case "enforce" -> ENFORCE;
         default ->
             throw new IllegalArgumentException("--forge-veto: off|monitor|enforce, got: " + s);
+      };
+    }
+  }
+
+  /**
+   * Peer-selection-governor rollout mode (staged, mirrors {@link ForgeVetoMode}): OFF = the live
+   * curation path ({@code MultiPeerFollower} reconcile + {@code PeerHealth} fast-evict + {@code
+   * StickyPeers}) is the sole authority over which peers are followed — no governor, no behaviour
+   * change (default); SHADOW = the {@link
+   * com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor}'s would-be peer
+   * decision is COMPUTED and LOGGED each reconcile cycle, side by side with what the live path did,
+   * but it changes <b>nothing</b> about live peer selection (de-risk, data-gathering).
+   *
+   * <p>{@code flag} and {@code enforce} are <b>reserved</b> — the later stages where the governor's
+   * decision would feed the followed set (flag: gate it behind a kill-switch; enforce: act on it).
+   * They are <b>not yet implemented</b>; {@link #parse} throws on them so an operator cannot select
+   * an unimplemented mode and silently get shadow/off semantics. See
+   * lode/plan/peer-governor-rollout.md.
+   */
+  public enum PeerGovernorMode {
+    OFF,
+    SHADOW,
+    FLAG,
+    ENFORCE;
+
+    static PeerGovernorMode parse(String s) {
+      if (s == null || s.isBlank()) {
+        return OFF;
+      }
+      return switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
+        case "off" -> OFF;
+        case "shadow" -> SHADOW;
+        case "flag", "enforce" ->
+            throw new IllegalArgumentException(
+                "--peer-governor: flag/enforce reserved — not yet implemented (shadow stage only)");
+        default ->
+            throw new IllegalArgumentException("--peer-governor: off|shadow, got: " + s);
       };
     }
   }
@@ -183,6 +221,12 @@ public record NodeConfig(
     ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO"));
     long forgeMaxSlotsBehind = parseIntEnv(System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
     long forgeLateSpinMillis = parseIntEnv(System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
+    // --peer-governor <off|shadow> (peer-selection-governor rollout, SHADOW stage): OFF (default,
+    // no behaviour change) ⇒ the live curation path is the sole peer-selection authority; SHADOW ⇒
+    // the PeerSelectionGovernor's would-be decision is computed + LOGGED each reconcile cycle but
+    // changes nothing about which peers are followed. flag/enforce are reserved (parse throws). See
+    // lode/plan/peer-governor-rollout.md. Settable via BEAN_PEER_GOVERNOR.
+    PeerGovernorMode peerGovernorMode = PeerGovernorMode.parse(System.getenv("BEAN_PEER_GOVERNOR"));
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -216,6 +260,7 @@ public record NodeConfig(
         case "--forge-veto" -> forgeVetoMode = ForgeVetoMode.parse(args[++i]);
         case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
+        case "--peer-governor" -> peerGovernorMode = PeerGovernorMode.parse(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -242,7 +287,8 @@ public record NodeConfig(
         immutableChunk,
         forgeVetoMode,
         forgeMaxSlotsBehind,
-        forgeLateSpinMillis);
+        forgeLateSpinMillis,
+        peerGovernorMode);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

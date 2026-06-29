@@ -155,4 +155,68 @@ final class NodeConfigTest {
         () -> NodeConfig.parse(new String[] {"--forge-veto", "loud"}),
         "an unknown mode fails fast rather than silently defaulting");
   }
+
+  // --- peer-selection-governor rollout flag (SHADOW stage) ---
+
+  @Test
+  void peerGovernorDefaultsOff() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertEquals(
+        NodeConfig.PeerGovernorMode.OFF,
+        c.peerGovernorMode(),
+        "the governor is OFF by default ⇒ zero change to live peer selection");
+  }
+
+  @Test
+  void peerGovernorParseMapsOffAndShadow() {
+    assertEquals(NodeConfig.PeerGovernorMode.OFF, NodeConfig.PeerGovernorMode.parse("off"));
+    assertEquals(NodeConfig.PeerGovernorMode.SHADOW, NodeConfig.PeerGovernorMode.parse("shadow"));
+    // case-insensitive, like ForgeVetoMode
+    assertEquals(NodeConfig.PeerGovernorMode.SHADOW, NodeConfig.PeerGovernorMode.parse("SHADOW"));
+    assertEquals(NodeConfig.PeerGovernorMode.OFF, NodeConfig.PeerGovernorMode.parse("OFF"));
+  }
+
+  @Test
+  void peerGovernorParseTreatsNullAndBlankAsOff() {
+    assertEquals(NodeConfig.PeerGovernorMode.OFF, NodeConfig.PeerGovernorMode.parse(null));
+    assertEquals(NodeConfig.PeerGovernorMode.OFF, NodeConfig.PeerGovernorMode.parse(""));
+    assertEquals(NodeConfig.PeerGovernorMode.OFF, NodeConfig.PeerGovernorMode.parse("   "));
+  }
+
+  @Test
+  void peerGovernorFlagAndEnforceAreReserved() {
+    // flag/enforce are not yet implemented (shadow stage only): an operator MUST NOT be able to
+    // select an unimplemented mode — it fails fast rather than silently behaving like shadow/off.
+    IllegalArgumentException flag =
+        assertThrows(
+            IllegalArgumentException.class, () -> NodeConfig.PeerGovernorMode.parse("flag"));
+    assertTrue(flag.getMessage().contains("reserved"), "the message names it as reserved");
+    assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.PeerGovernorMode.parse("enforce"));
+    // and the same through the full CLI parse
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--peer-governor", "flag"}),
+        "--peer-governor flag is reserved");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--peer-governor", "enforce"}));
+  }
+
+  @Test
+  void peerGovernorRejectsAnUnknownMode() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.PeerGovernorMode.parse("loud"),
+        "an unknown mode fails fast rather than silently defaulting");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--peer-governor", "loud"}));
+  }
+
+  @Test
+  void parsesThePeerGovernorShadowFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--peer-governor", "shadow"});
+    assertEquals(NodeConfig.PeerGovernorMode.SHADOW, c.peerGovernorMode());
+  }
 }
