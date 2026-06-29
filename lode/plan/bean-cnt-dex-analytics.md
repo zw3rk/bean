@@ -2182,6 +2182,14 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   the UI/source-authority mirrors are current apart from the local cross-link fix recorded in the UI
   plan. This refresh updates the handoff docs only; it does not close any public coverage, reload,
   mempool, deploy, source-authority, or landing gate.
+- [x] Fresh no-secret public DEX/CNT drift evidence is archived after the validator refresh:
+  [Public DEX/CNT route recheck](../reports/2026-06-30-public-dex-cnt-recheck.md) now includes
+  `public-dex-cnt-recheck-20260629T191421Z/`. Worker status remains
+  `0.1.0+220462deb1f7` at git `220462deb1f71741458cdcc3059b05b0a7d7da18`, public row DEXes remain
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, CIP-26 evidence passes with 80 registry rows in the 100-row
+  sample, DEX label audit passes across 30,216 labels, and CNT label audit passes with 102
+  registry-enriched rows. This is drift-only evidence; it does not close WingRiders, future DEX/CNT
+  reload, deploy, mempool, live pending/filled, source-authority, or landing gates.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
