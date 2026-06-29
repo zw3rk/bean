@@ -62,7 +62,7 @@ public final class CachedMinswapV2PoolPairResolver
   private final Duration staleAfter;
   private final Clock clock;
   private final AtomicReference<Snapshot> snapshot =
-      new AtomicReference<>(new Snapshot(Map.of(), Instant.EPOCH, false));
+      new AtomicReference<>(new Snapshot(Map.of(), Instant.EPOCH, false, null));
   private ScheduledExecutorService scheduler;
 
   public CachedMinswapV2PoolPairResolver(
@@ -186,7 +186,7 @@ public final class CachedMinswapV2PoolPairResolver
   }
 
   private void failClosed() {
-    snapshot.updateAndGet(s -> new Snapshot(s.byLpAsset(), s.refreshedAt(), false));
+    snapshot.updateAndGet(s -> new Snapshot(s.byLpAsset(), s.refreshedAt(), false, s.tip()));
   }
 
   private boolean isStale(Snapshot current) {
@@ -207,6 +207,7 @@ public final class CachedMinswapV2PoolPairResolver
     if (!(pairsValue instanceof List<?> pairs)) {
       throw new IllegalArgumentException("Minswap V2 pool-pairs snapshot requires pairs array");
     }
+    Tip tip = parseTip(root.get("tip"));
     Object pairCountValue = root.get("pair_count");
     if (pairCountValue != null) {
       if (!(pairCountValue instanceof Number n) || n.longValue() != pairs.size()) {
@@ -222,7 +223,18 @@ public final class CachedMinswapV2PoolPairResolver
       int count = seen.merge(lpAsset, 1, Integer::sum);
       byLp.put(lpAsset, count > 1 ? Entry.duplicate() : Entry.current(pair));
     }
-    return new Snapshot(Map.copyOf(byLp), refreshedAt, true);
+    return new Snapshot(Map.copyOf(byLp), refreshedAt, true, tip);
+  }
+
+  private static Tip parseTip(Object value) {
+    if (!(value instanceof Map<?, ?> tip)) {
+      throw new IllegalArgumentException("Minswap V2 pool-pairs snapshot requires tip object");
+    }
+    Object slotValue = tip.get("slot");
+    if (!(slotValue instanceof Number slotNumber) || slotNumber.longValue() < 0) {
+      throw new IllegalArgumentException("Minswap V2 pool-pairs tip requires non-negative slot");
+    }
+    return new Tip(slotNumber.longValue(), string(tip, "hash"));
   }
 
   private static MinswapV2PoolPair parsePair(Object value) {
@@ -292,7 +304,10 @@ public final class CachedMinswapV2PoolPairResolver
     return duration;
   }
 
-  private record Snapshot(Map<String, Entry> byLpAsset, Instant refreshedAt, boolean trusted) {}
+  private record Snapshot(
+      Map<String, Entry> byLpAsset, Instant refreshedAt, boolean trusted, Tip tip) {}
+
+  private record Tip(long slot, String hashHex) {}
 
   private record Entry(Optional<MinswapV2PoolPair> pair, boolean ambiguous) {
     static Entry current(MinswapV2PoolPair pair) {

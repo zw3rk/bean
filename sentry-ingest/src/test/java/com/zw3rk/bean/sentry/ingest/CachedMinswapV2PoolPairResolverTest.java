@@ -144,6 +144,34 @@ final class CachedMinswapV2PoolPairResolverTest {
   }
 
   @Test
+  void missingTipFailsClosedAndDoesNotKeepPairCurrent() {
+    try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
+      assertTrue(resolver.refreshNow(), "initial good refresh");
+      body = "{\"pair_count\":1,\"pairs\":[" + pairJson() + "]}";
+
+      assertFalse(resolver.refreshNow(), "untagged endpoint is not a usable refresh");
+
+      MinswapV2PoolPairContext context = assertDoesNotThrow(() -> resolver.resolve(LP_ASSET));
+      assertEquals(STALE, context.status(), "last good pair is retained only as non-current");
+    }
+  }
+
+  @Test
+  void malformedTipFailsClosedWithoutPriorCache() {
+    body =
+        "{\"tip\":{\"slot\":\"123\",\"hash\":\"aa\"},\"pair_count\":1,\"pairs\":["
+            + pairJson()
+            + "]}";
+
+    try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
+      assertFalse(resolver.refreshNow(), "malformed tip is not a usable refresh");
+
+      MinswapV2PoolPairContext context = assertDoesNotThrow(() -> resolver.resolve(LP_ASSET));
+      assertEquals(MISSING, context.status());
+    }
+  }
+
+  @Test
   void staleCacheResolvesKnownPairAsNonCurrent() {
     try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
       assertTrue(resolver.refreshNow(), "snapshot refresh");

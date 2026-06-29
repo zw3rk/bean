@@ -1711,6 +1711,11 @@ new external evidence.
   `nix develop --accept-flake-config -c gradle --no-daemon :sentry-ingest:test --tests
   com.zw3rk.bean.sentry.ingest.CachedMinswapV2PoolPairResolverTest --tests
   com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest --rerun-tasks`.
+- [x] Minswap V2 ingest cache tip-tag regression guard is implemented without closing deploy/live
+  proof: snapshots without a `tip` object, or with malformed `tip.slot`/`tip.hash`, fail closed and do
+  not keep pair context current. Focused verification: `nix develop --accept-flake-config -c gradle
+  --no-daemon :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.CachedMinswapV2PoolPairResolverTest --rerun-tasks`.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.
@@ -1738,6 +1743,10 @@ spawn prompts or operator handoffs; do not collapse blocked evidence gates into 
 - [x] Next unblocked code-review/integration task: Laplace's `sentry-ingest`/config/nix diff was
   reviewed, focused resolver and pending sink tests were rerun, and the cache slice is represented as
   a separate meaningful commit.
+- [x] Read-only local-backlog audit `Pauli the 3rd` (`019f12cd-b045-7541-a096-b76a10c710c6`) found no
+  clean unchecked local implementation item after filtering out Box A/B/Cloudflare, full-index,
+  operator, recurring, and external-authority gates. The best local-enablement candidate was Minswap
+  V2 ingest-cache deploy-prep hardening, which this turn advances with a tip-tag fail-closed guard.
 - [ ] WingRiders production coverage worker prompt is ready but blocked on Box B/Box A/Cloudflare
   access: own `scripts/wingriders-v2-backfill-load.sh`, `CntDexExportMain`, `WingRidersV2`,
   ClickHouse promotion, Worker/static coverage copy, and evidence archive until

@@ -169,6 +169,11 @@ schemas.
 - [x] 2026-06-29 Minswap V2 ingest-cache local slice is mirrored in the analytics ledger:
   `CachedMinswapV2PoolPairResolver` and `PendingDexOrderPushSink` cache wiring are checked as local
   work, while production configuration and live pending/filled evidence remain unchecked.
+- [x] 2026-06-29 Minswap V2 ingest-cache tip guard is mirrored in the analytics ledger: untagged or
+  malformed pool-pair snapshots now fail closed instead of keeping pair context current.
+- [x] 2026-06-29 local-backlog audit is mirrored in the analytics ledger: after excluding operator,
+  full-index, recurring, and external-authority gates, no clean unchecked local implementation item
+  remains beyond hardening slices such as the Minswap ingest-cache tip guard.
 - [x] 2026-06-29 VyFinance parallel authority recheck is mirrored in the analytics ledger:
   [2026-06-29-vyfinance-authority-recheck.md](../reports/2026-06-29-vyfinance-authority-recheck.md)
   records that public docs/GitHub/API/app/audit checks still found no deployable source/hash
