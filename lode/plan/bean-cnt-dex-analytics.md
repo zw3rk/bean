@@ -68,9 +68,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Live pending/filled order proof remains open until real inbound mainnet traffic produces at
   least one decoded pending order and one consumed-output reconciliation event.
 - [ ] Minswap V2 pending-order production intent decode remains open even though V2 order outputs are
-  detected and the trusted resolver seam is tested locally: the default runtime still has no live
-  LP-asset-to-current-pool-pair resolver source, so public pending streams must keep V2 orders visible
-  without guessed offer/receive labels until that source and mainnet evidence are wired.
+  detected and local resolver/runtime wiring exists: bean-index exposes the live pool-pair snapshot,
+  sentry-ingest has the cached HTTP resolver, Nix/config exposes the properties, and regression tests
+  cover the seam. The remaining production gate is to deploy a bundle containing those changes,
+  configure `dex.minswap.v2.pool.pairs.url`, prove mainnet cache freshness, and archive real decoded
+  pending plus filled/reconciled evidence.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
   `master` with no merge commits; re-check `master...HEAD` immediately before landing.
 - [x] 2026-06-29 linear-history refresh after the DEX guard batch: `work/cnt-dex-followups` was
@@ -1723,11 +1725,14 @@ new external evidence.
 - [ ] VyFinance remains blocked on primary deployed-contract source, official validator/policy hashes,
   audit appendix/hash list, or signed operator manifest. Existing mutable API/Koios rows stay
   provisional fixtures only.
-- [ ] Minswap V2 production pending-intent decoding remains blocked on providing a trusted live
-  LP-asset-to-current-pool-pair resolver source to the runtime. A real V2 order plus decoded
-  ADA/Ethereum pool-context fixture now proves the positive local context contract through the
-  resolver seam, but the default runtime still uses the fail-closed resolver and missing, ambiguous,
-  stale, or hash-only context must continue to emit a visible pending order with empty intent.
+- [ ] Minswap V2 production pending-intent decoding remains blocked on deploy/evidence, not on missing
+  local resolver source. A real V2 order plus decoded ADA/Ethereum pool-context fixture proves the
+  positive local context contract; bean-index exposes the live pool-pair snapshot/lookup routes;
+  sentry-ingest has the cached HTTP resolver; Nix/config exposes the production properties; and
+  missing, ambiguous, stale, or hash-only context still emits a visible pending order with empty
+  intent. Do not close production decoding until a released/deployed bundle contains this code, the
+  runtime points at `/dex/minswap-v2/pool-pairs`, cache freshness is verified on mainnet, and decoded
+  pending plus filled/reconciled evidence is archived.
 - [x] Local Minswap V2 QueryIndex resolver source is implemented without closing production proof:
   `MinswapV2QueryIndexPoolPairResolver` uses the live UTxO view (`matchesByAsset` + unspent state)
   to resolve an LP asset only when exactly one current pool UTxO can be decoded, while missing,
@@ -1739,6 +1744,10 @@ new external evidence.
   com.zw3rk.bean.index.dex.MinswapV2PendingOrderContextTest --tests
   com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
   com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
+- [ ] Minswap V2 deploy-package gate remains open if production consumes the flake's
+  `packages.bean-sentry`: build and publish a current `make sentry-release` bundle, then bump
+  `flake.nix` `packages.bean-sentry` `version` and `hash` from the released tarball before relying on
+  the NixOS module for resolver-equipped production ingest.
 - [ ] Minswap V2 runtime deploy/evidence remains open: configure the bean-index pool-pair snapshot
   endpoint in production sentry-ingest, verify the cache is fresh on mainnet, and archive live pending
   plus filled/reconciled evidence before closing production decoding.
@@ -1767,6 +1776,12 @@ new external evidence.
   pair context current. Focused verification: `nix develop --accept-flake-config -c gradle
   --no-daemon :sentry-ingest:test --tests
   com.zw3rk.bean.sentry.ingest.CachedMinswapV2PoolPairResolverTest --rerun-tasks`.
+- [x] Harden sentry-ingest shutdown fanout for the Minswap V2 cached resolver path:
+  `CompositeMetadataSink.close()` now attempts every sink close even when an earlier sink throws, so a
+  preceding sink failure cannot skip the pending-order sink that owns the resolver cache thread. The
+  first unchecked failure is still reported with later failures suppressed. Focused verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.MetadataSinkTest --rerun-tasks`.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.

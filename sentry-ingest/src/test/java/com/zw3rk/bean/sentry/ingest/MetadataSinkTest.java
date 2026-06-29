@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.event.CborEventLog;
@@ -71,6 +72,46 @@ final class MetadataSinkTest {
       assertEquals(2, CborEventLog.replay(cborLog, replayed::add), "machine CBOR feed");
       assertEquals("ev-0", replayed.get(0).eventId());
       assertEquals(1, replayed.get(1).eventSeq());
+    }
+  }
+
+  @Test
+  void compositeCloseAttemptsAllSinksWhenOneCloseFails() {
+    RecordingSink first = new RecordingSink(true);
+    RecordingSink second = new RecordingSink(false);
+    RecordingSink third = new RecordingSink(true);
+    CompositeMetadataSink sink = new CompositeMetadataSink(first, second, third);
+
+    RuntimeException failure = assertThrows(RuntimeException.class, sink::close);
+
+    assertEquals("close-failed", failure.getMessage());
+    assertEquals(1, failure.getSuppressed().length);
+    assertEquals("close-failed", failure.getSuppressed()[0].getMessage());
+    assertTrue(first.closed, "first sink closed");
+    assertTrue(second.closed, "later sink still closed after earlier failure");
+    assertTrue(third.closed, "all sinks attempted");
+  }
+
+  private static final class RecordingSink implements MetadataSink {
+    private final boolean failClose;
+    private boolean closed;
+
+    private RecordingSink(boolean failClose) {
+      this.failClose = failClose;
+    }
+
+    @Override
+    public void accept(SentryEvent event) {}
+
+    @Override
+    public void flush() {}
+
+    @Override
+    public void close() {
+      closed = true;
+      if (failClose) {
+        throw new RuntimeException("close-failed");
+      }
     }
   }
 }

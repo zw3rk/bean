@@ -48,8 +48,20 @@ public final class CompositeMetadataSink implements MetadataSink {
 
   @Override
   public void close() {
+    RuntimeException first = null;
     for (MetadataSink sink : sinks) {
-      sink.close();
+      try {
+        sink.close();
+      } catch (RuntimeException e) {
+        if (first == null) {
+          first = e;
+        } else {
+          first.addSuppressed(e);
+        }
+      }
+    }
+    if (first != null) {
+      throw first;
     }
   }
 }
