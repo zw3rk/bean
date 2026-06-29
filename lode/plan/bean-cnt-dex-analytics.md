@@ -2190,6 +2190,14 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   sample, DEX label audit passes across 30,216 labels, and CNT label audit passes with 102
   registry-enriched rows. This is drift-only evidence; it does not close WingRiders, future DEX/CNT
   reload, deploy, mempool, live pending/filled, source-authority, or landing gates.
+- [x] Latest parallel worker batch while Muesli waits is assigned and reconciled after the
+  `92860c169` local Worker/static gate: Hypatia, Huygens, Peirce, Lorentz, and Hume rechecked
+  local actionability, operator/deploy commands, full-index audit flags, source-authority blockers,
+  and todo-ledger coherence. The only handoff corrections were to keep WingRiders
+  `--claim-public-coverage` tied to `public-route-evidence.txt`, keep dashboard evidence under
+  `dex-cnt-operational-evidence.sh`, and keep `CLICKHOUSE_HTTP_URL` limited to scripts that support
+  it. No public coverage, reload, deploy, mempool, live pending/filled, source-authority, full-index,
+  or landing gate is closed by this planning batch.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

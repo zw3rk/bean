@@ -14,8 +14,9 @@ proof, live pending/filled order proof, deploy/status evidence, or final branch 
 
 > Branch-state note after pending-order evidence: the bullets below are the opening snapshot for this
 > assignment report, not the current HEAD. After later commits through `9194f3282`, `master...HEAD =
-> 0 107` and `master..HEAD` still has zero merge commits. Treat this report as the parked-lane
-> handoff together with
+> 0 107` and `master..HEAD` still has zero merge commits; after the local Worker/static gate at
+> `92860c169`, the refresh state is `master...HEAD = 0 114` with zero merge commits. Treat this report
+> as the parked-lane handoff together with
 > [Post-pending DEX worker batch - 2026-06-30](2026-06-30-post-pending-worker-batch.md).
 
 - Branch: `work/cnt-dex-followups`.

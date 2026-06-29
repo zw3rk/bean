@@ -858,6 +858,11 @@ schemas.
   259 tests: 235 pass, 24 skipped, 0 fail, 0 todo. Future Worker/static deploy evidence,
   production reload evidence, deterministic mempool, live pending/filled browser proof,
   source-authority, and landing gates remain unchecked.
+- [x] Latest parallel worker batch while Muesli waits is mirrored in the analytics ledger:
+  local-actionability, operator/deploy, full-index, source-authority, and todo-ledger validators
+  rechecked the remaining work after `92860c169`; the Worker/static UI/deploy lane remains parked
+  until a concrete deploy or reload target exists with route samples, label audits, Worker metadata,
+  and HTML or screenshot evidence.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-29)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,

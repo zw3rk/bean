@@ -10,10 +10,10 @@ bundle. This is a planning and handoff report only. It does not close public DEX
 reload health, deterministic mainnet mempool capture, live pending/filled order proof, source
 authority, deploy/status evidence, or final branch landing.
 
-## Current State
+## Opening State
 
 - Branch: `work/cnt-dex-followups`.
-- Current HEAD for this batch: `9194f3282`.
+- Opening HEAD for this batch: `9194f3282`.
 - Branch relation: `master...HEAD = 0 107`.
 - Merge commits in `master..HEAD`: `0`.
 - Public API base for no-secret checks: `https://sentry-api.kalxas.com`.
@@ -70,6 +70,34 @@ cardano-cli: missing
   plans. The missing item was a current successor-batch note from `9194f3282`, plus clarification that
   older branch-state numbers are historical snapshots.
 
+## Validator Refresh After Local Worker/Static Gate
+
+- [x] Branch/input preflight after `92860c169`: `master...HEAD = 0 114`, merge count `0`, all
+  production input environment variables remain unset, the known `/srv/bean-index/...` mainnet index
+  and CIP-26 registry paths are missing, and only `jq`, `curl`, `node`, and `nix` are present outside
+  `nix develop`.
+- [x] Local-actionability validator Hypatia the 4th
+  (`019f14fc-cb54-7420-8f4a-8e19a4bdbe48`) found no bounded local implementation, regression-test,
+  or docs task that can run without production ClickHouse/Cloudflare access, a complete mainnet
+  off-heap/LSM index, controlled mainnet mempool input, or new primary source-authority evidence.
+- [x] Operator/deploy validator Huygens the 4th
+  (`019f14fc-e215-7f50-9e76-6176d8c3864f`) confirmed the script option surfaces and focused shell
+  tests are current. Corrections recorded here: `--claim-public-coverage` validates only the
+  `public-route-evidence.txt` transcript from the operational evidence bundle; dashboard evidence
+  belongs to `dex-cnt-operational-evidence.sh`, not to `cip26-cnt-reload.sh`; and `CLICKHOUSE_HTTP_URL`
+  should be used only with scripts that support it.
+- [x] Full-index validator Peirce the 4th (`019f14fc-f488-7770-b8dc-ebb7ce53cc49`) confirmed the
+  Gradle task names, `-P...Args` properties, and `--require-*` flags below still match the code and
+  tests. It found no complete mainnet `OffHeapIndex`/LSM manifests locally, so no full-index worker can
+  run in this checkout.
+- [x] Source-authority validator Lorentz the 4th (`019f14fd-0e91-7772-9dda-ab1b88eee5dc`) confirmed
+  Splash/Spectrum and VyFinance still need primary deployed-source/hash authority or signed operator
+  evidence before any public-coverage worker is safe. The only Splash/Spectrum exception is the parked
+  consumed-order audit, which still requires the missing complete mainnet index.
+- [x] Todo-ledger validator Hume the 4th (`019f14fd-2269-7260-a738-694fb51bb633`) confirmed the
+  analytics and UI ledgers already mirror the local Worker/static test gate and the parked worker
+  lanes; no unchecked item from the batch reports is missing from the todo list.
+
 ## Step-by-step Todo List
 
 - [x] Reconfirm current branch state after the pending-order local evidence bundle.
@@ -79,12 +107,18 @@ cardano-cli: missing
   full-index/real-vector, source-authority, and lode-drift tracking.
 - [x] Record the post-pending successor worker batch in this report and mirror it into the analytics
   and UI todo ledgers.
+- [x] Launch the latest no-secret validator batch after the local Worker/static test gate:
+  local-actionability, operator/deploy, full-index, source-authority, and todo-ledger coherence lanes
+  ran in parallel and returned the refresh recorded above.
+- [x] Apply the latest validator handoff corrections: keep WingRiders public-coverage claiming tied to
+  `public-route-evidence.txt`, keep dashboard evidence under the operational evidence command, and keep
+  all public/operator gates parked until their named inputs exist.
 - [ ] WingRiders production coverage worker stays parked until Box B mainnet export or raw
   `cntDexExport`, Box A ClickHouse, Cloudflare deploy credentials if needed, concrete
   `WORKER_VERSION`, and public `--require-dex=WINGRIDERS_V2` evidence exist.
 - [ ] CNT/CIP-26 recurring reload worker stays parked until the Box B registry mirror, complete
   mainnet index, Box A ClickHouse, staged promotion window, public `/v1/cnt/*` evidence, HOSKY/top-CNT
-  label proof, `cnt-label-audit`, and dashboard evidence exist.
+  label proof, `cnt-label-audit`, and separate operational dashboard evidence exist.
 - [ ] Worker/static deploy evidence worker stays parked until there is a concrete deploy or reload
   target with deployed git/build metadata, public route samples, label audits, and HTML or screenshot
   evidence.
