@@ -125,6 +125,11 @@ public final class Mux implements AutoCloseable {
     return this;
   }
 
+  /** The current peer label ({@code "?"} until {@link #peerLabel(String)} is set). */
+  public String peerLabel() {
+    return peerLabel;
+  }
+
   /** Remember the owning socket so {@link #readTimeoutMillis} can retune its read timeout. */
   Mux socket(Socket s) {
     this.socket = s;

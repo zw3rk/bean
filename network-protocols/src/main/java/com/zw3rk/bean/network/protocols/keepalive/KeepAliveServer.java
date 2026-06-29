@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.keepalive;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 
 /**
@@ -29,9 +30,22 @@ import com.zw3rk.bean.network.protocols.Responders;
 public final class KeepAliveServer {
 
   private final MuxChannel channel;
+  private final String peer; // the connection label, for attributing a violation
+  private final ProtocolViolationLog violations;
 
   public KeepAliveServer(MuxChannel channel) {
+    this(channel, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations} (so a malformed / out-of-protocol KeepAlive message from this peer is logged with
+   * its identity and counted).
+   */
+  public KeepAliveServer(MuxChannel channel, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
+    this.peer = peer;
+    this.violations = violations;
   }
 
   /** Answer probes until the peer is done or the channel closes. */
@@ -49,8 +63,9 @@ public final class KeepAliveServer {
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (RuntimeException violation) {
-      // F1: malformed / out-of-protocol message from the untrusted peer — end cleanly (MUX-W2).
-      Responders.endOnViolation("keep-alive", violation);
+      // F1: malformed / out-of-protocol message from the untrusted peer — end cleanly (MUX-W2),
+      // attributing the violation to the peer so it is logged + counted (peer de-peerable).
+      Responders.endOnViolation(violations, peer, "keep-alive", violation);
     }
   }
 }

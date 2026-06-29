@@ -20,6 +20,10 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.ProtocolViolation;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.ProtocolViolationType;
+import com.zw3rk.bean.network.protocols.Responders;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
@@ -130,6 +134,12 @@ public final class RelayServer implements AutoCloseable {
   // null ⇒ peer-sharing off (advertise Disabled, no responder) — the prior behaviour.
   private volatile IntFunction<List<PeerAddress>> peerSource;
 
+  // Where inbound peer protocol violations are logged + counted (the owner directive: every
+  // adversarial action attributable to the peer). Defaults to the process-wide stderr-emitting
+  // counting sink; a caller can swap it (e.g. to share one tally across the whole node, or NOOP in
+  // a test). Volatile-immutable reference, not mutable global state.
+  private volatile ProtocolViolationLog violations = ProtocolViolationLog.shared();
+
   /**
    * #131: advertise PeerSharing + serve the responder, sharing up to {@code n} of {@code
    * peerSource}'s peers. The caller is responsible for the PS-1 public-only filter on what it
@@ -137,6 +147,15 @@ public final class RelayServer implements AutoCloseable {
    */
   public void servePeerSharing(IntFunction<List<PeerAddress>> peerSource) {
     this.peerSource = peerSource;
+  }
+
+  /**
+   * Route inbound peer protocol violations through {@code violations} (handshake refusals, malformed
+   * / out-of-protocol messages from the served responders). The default is {@link
+   * ProtocolViolationLog#shared()}; the node passes its own log so all violation counts aggregate.
+   */
+  public void violationLog(ProtocolViolationLog violations) {
+    this.violations = violations;
   }
 
   /** Shorten the handshake read timeout (ms) — package-private, for tests. */
@@ -326,22 +345,28 @@ public final class RelayServer implements AutoCloseable {
         // unblocks every sibling parked in receive() — rather than leaving a half-alive connection
         // with the serving thread stuck in an unbounded join() and the slot held.
         final Mux liveMux = mux;
+        // Captured once per connection so every served responder attributes a peer violation to this
+        // peer through the same sink (the owner directive: adversary actions attributable).
+        final ProtocolViolationLog vlog = this.violations;
         Thread chainSync =
             startResponder(
                 liveMux,
-                new ChainSyncServer(liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader)
+                new ChainSyncServer(
+                        liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader, peer, vlog)
                     ::run);
         Thread blockFetch =
             startResponder(
                 liveMux,
                 new BlockFetchServer(
-                        liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH), peerReader)
+                        liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH), peerReader, peer, vlog)
                     ::run);
         // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
         Thread keepAlive =
             startResponder(
                 liveMux,
-                new KeepAliveServer(liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
+                new KeepAliveServer(
+                        liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
+                    ::run);
         // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
         // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
         Thread txSubmission =
@@ -350,7 +375,10 @@ public final class RelayServer implements AutoCloseable {
                 : startResponder(
                     liveMux,
                     new TxSubmission2Server(
-                            liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2), txConsumer)
+                            liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                            txConsumer,
+                            peer,
+                            vlog)
                         ::run);
         // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
         // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
@@ -360,7 +388,10 @@ public final class RelayServer implements AutoCloseable {
                 : startResponder(
                     liveMux,
                     new PeerSharingServer(
-                            liveMux.responderChannel(MiniProtocolId.PEER_SHARING), sharing)
+                            liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
+                            sharing,
+                            peer,
+                            vlog)
                         ::run);
         chainSync.join(); // all return once any responder closes the mux (MUX-W2)
         blockFetch.join();
@@ -373,7 +404,10 @@ public final class RelayServer implements AutoCloseable {
         }
         System.out.printf("📥 %s disconnected (was syncing our chain)%n", peer);
       } else if (handshake instanceof HandshakeResult.Refused refused) {
-        System.out.printf("inbound peer %s handshake refused: %s%n", peer, refused.reason());
+        // The peer's handshake was refused (wrong network magic / no common version / a probe).
+        // Attribute it to the peer so it is logged + counted (HE — adversary attributable).
+        this.violations.record(
+            new ProtocolViolation(peer, ProtocolViolationType.HANDSHAKE_REFUSED, refused.reason()));
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt(); // shutdown signal: preserve the interrupt status
@@ -388,11 +422,13 @@ public final class RelayServer implements AutoCloseable {
       // The handshake/serve threw unchecked — almost always the peer closing channel 0 before it
       // sent a proposal: a port probe / HTTP scanner on the public relay endpoint (the mux already
       // classified + quietly dropped its non-protocol SDU). Stay silent for that expected junk
-      // symptom; surface anything else (so a genuine inbound fault still shows, without a stack
-      // trace). This catch is what stops an uncaught MuxException spamming the virtual thread.
+      // symptom; surface anything else as a structured, peer-attributable violation (a malformed
+      // handshake / oversized SDU / out-of-protocol message that surfaced before a server's own
+      // catch) so it is logged + counted. This catch also stops an uncaught MuxException spamming
+      // the virtual thread.
       String msg = e.getMessage() != null ? e.getMessage() : e.toString();
       if (!msg.contains("channel 0 closed")) {
-        System.out.printf("inbound peer %s: handshake/serve failed (%s)%n", peer, msg);
+        Responders.endOnViolation(this.violations, peer, "handshake/serve", e);
       }
     } finally {
       if (mux != null) {

@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.util.Optional;
 
@@ -36,10 +37,24 @@ public final class BlockFetchServer {
 
   private final MuxChannel channel;
   private final ChainReader reader;
+  private final String peer; // the connection label, for attributing a violation
+  private final ProtocolViolationLog violations;
 
   public BlockFetchServer(MuxChannel channel, ChainReader reader) {
+    this(channel, reader, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations} (so a malformed / out-of-protocol BlockFetch request from this peer is logged with
+   * its identity and counted).
+   */
+  public BlockFetchServer(
+      MuxChannel channel, ChainReader reader, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.reader = reader;
+    this.peer = peer;
+    this.violations = violations;
   }
 
   /** Serve range requests until the peer is done or the channel closes. */
@@ -57,8 +72,9 @@ public final class BlockFetchServer {
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (RuntimeException violation) {
-      // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2).
-      Responders.endOnViolation("block-fetch", violation);
+      // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2),
+      // attributing the violation to the peer so it is logged + counted (peer de-peerable).
+      Responders.endOnViolation(violations, peer, "block-fetch", violation);
     }
   }
 

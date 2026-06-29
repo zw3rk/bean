@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.time.Duration;
 import java.util.Optional;
@@ -61,13 +62,31 @@ public final class ChainSyncResponder {
   private final MuxChannel channel;
   private final ChainReader reader;
   private final RollForwardPayload payload;
+  private final String peer; // the connection label, for attributing a violation
+  private final ProtocolViolationLog violations;
   private Point cursor = Point.ORIGIN;
   private boolean rollbackPending;
 
   public ChainSyncResponder(MuxChannel channel, ChainReader reader, RollForwardPayload payload) {
+    this(channel, reader, payload, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations} (so an adversarial peer's out-of-protocol / malformed ChainSync message is logged
+   * with its identity and counted).
+   */
+  public ChainSyncResponder(
+      MuxChannel channel,
+      ChainReader reader,
+      RollForwardPayload payload,
+      String peer,
+      ProtocolViolationLog violations) {
     this.channel = channel;
     this.reader = reader;
     this.payload = payload;
+    this.peer = peer;
+    this.violations = violations;
   }
 
   /** Serve requests until the peer is done or the channel closes. */
@@ -87,8 +106,9 @@ public final class ChainSyncResponder {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (RuntimeException violation) {
       // F1: a malformed / out-of-protocol message from the untrusted peer. End cleanly instead of
-      // dying silently on a bare thread; the supervisor closes the mux on exit (MUX-W2).
-      Responders.endOnViolation("chain-sync", violation);
+      // dying silently on a bare thread; the supervisor closes the mux on exit (MUX-W2). Attribute
+      // the violation to the peer so it is logged + counted (and the peer de-peerable).
+      Responders.endOnViolation(violations, peer, "chain-sync", violation);
     }
   }
 

@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -47,12 +48,26 @@ public final class TxSubmission2Server {
 
   private final MuxChannel channel;
   private final TxConsumer consumer;
+  private final String peer; // the connection label, for attributing a violation
+  private final ProtocolViolationLog violations;
   private final Deque<byte[]> outstanding =
       new ArrayDeque<>(); // announced txids not yet acknowledged
 
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
+    this(channel, consumer, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations} — the N2N-5 over-window / over-reply / wrong-type cases, and any malformed message,
+   * are logged with the peer's identity and counted (so the peer is de-peerable).
+   */
+  public TxSubmission2Server(
+      MuxChannel channel, TxConsumer consumer, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.consumer = consumer;
+    this.peer = peer;
+    this.violations = violations;
   }
 
   /** Pull the peer's transactions until it is done or the channel closes. */
@@ -65,7 +80,8 @@ public final class TxSubmission2Server {
       // F1: a malformed message, or a window-violation we raised against the untrusted peer (the
       // N2N-5 over-window / over-reply / wrong-type cases) — end cleanly; the supervisor closes the
       // mux on our exit (MUX-W2), tearing the connection down, instead of dying on a bare thread.
-      Responders.endOnViolation("tx-submission2", violation);
+      // Attribute the violation to the peer so it is logged + counted (peer de-peerable).
+      Responders.endOnViolation(violations, peer, "tx-submission2", violation);
     }
   }
 

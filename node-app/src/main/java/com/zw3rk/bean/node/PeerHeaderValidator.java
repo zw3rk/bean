@@ -23,6 +23,9 @@ import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.ProtocolViolation;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -128,6 +131,19 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   /** Wire the live per-epoch stake distribution (the ledger-state tracker). Call after seeding. */
   public void setLiveDistribution(PoolDistributionSource source) {
     this.liveDistribution = Optional.ofNullable(source);
+  }
+
+  /**
+   * Where an inbound header that fails crypto validation is logged + counted — attributed to the
+   * issuing pool (the only peer identity at the header layer). The owner directive: a KES / VRF /
+   * op-cert failure on a peer's header is attributable even with the {@code DIAG} trace off, so the
+   * adversary's action is visible and the peer de-peerable. Defaults to the process-wide sink.
+   */
+  private ProtocolViolationLog violations = ProtocolViolationLog.shared();
+
+  /** Route header-crypto rejections through {@code violations} (defaults to the shared sink). */
+  public void setViolationLog(ProtocolViolationLog violations) {
+    this.violations = violations;
   }
 
   PeerHeaderValidator(
@@ -266,6 +282,18 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, checkLeadership);
 
     if (!opcertOk || !cryptoOk) {
+      // Attribute the crypto failure to the issuing pool (the header-layer peer identity) so it is
+      // logged + counted regardless of the DIAG trace — the owner directive. The detail names the
+      // failed check: the operational-cert counter rule, or the KES/VRF/op-cert crypto chain.
+      String failed =
+          !opcertOk && !cryptoOk
+              ? "opcert-counter + crypto-chain"
+              : !opcertOk ? "opcert-counter (CONS-5)" : "KES/VRF/op-cert crypto chain";
+      violations.record(
+          new ProtocolViolation(
+              "issuer:" + issuerHex,
+              ProtocolViolationType.HEADER_CRYPTO,
+              "header slot " + slot + " failed " + failed));
       if (DIAG) {
         byte[] eta = nonces.epoch().value();
         long srcEpoch =

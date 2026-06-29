@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.peersharing;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.util.List;
 import java.util.function.IntFunction;
@@ -38,10 +39,27 @@ public final class PeerSharingServer {
 
   private final MuxChannel channel;
   private final IntFunction<List<PeerAddress>> peerSource;
+  private final String peer; // the connection label, for attributing a violation
+  private final ProtocolViolationLog violations;
 
   public PeerSharingServer(MuxChannel channel, IntFunction<List<PeerAddress>> peerSource) {
+    this(channel, peerSource, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations} (so a malformed / out-of-protocol PeerSharing request from this peer is logged with
+   * its identity and counted).
+   */
+  public PeerSharingServer(
+      MuxChannel channel,
+      IntFunction<List<PeerAddress>> peerSource,
+      String peer,
+      ProtocolViolationLog violations) {
     this.channel = channel;
     this.peerSource = peerSource;
+    this.peer = peer;
+    this.violations = violations;
   }
 
   /** Answer share-requests until the peer is done or the channel closes. */
@@ -59,8 +77,9 @@ public final class PeerSharingServer {
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (RuntimeException violation) {
-      // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2).
-      Responders.endOnViolation("peer-sharing", violation);
+      // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2),
+      // attributing the violation to the peer so it is logged + counted (peer de-peerable).
+      Responders.endOnViolation(violations, peer, "peer-sharing", violation);
     }
   }
 

@@ -25,6 +25,9 @@ import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
+import com.zw3rk.bean.network.protocols.ProtocolViolation;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -33,6 +36,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -119,6 +123,26 @@ final class PeerHeaderValidatorTest {
     assertFalse(v.verify(header(5, ISSUER_A, 0, 0x20, 1)));
     assertEquals(0L, v.currentEpoch());
     assertArrayEquals(nonceBefore, v.epochNonce(), "a rejected header must not advance the nonce");
+  }
+
+  @Test
+  void emitsAStructuredHeaderCryptoViolationAttributedToTheIssuerOnReject() {
+    // The owner directive: a KES/VRF/op-cert failure on a peer's header is attributable — logged
+    // with the issuing pool (the header-layer peer identity) and counted — even with DIAG off.
+    StubCrypto crypto = new StubCrypto();
+    crypto.accept = false;
+    PeerHeaderValidator v = validator(crypto, -1L, Map.of());
+    AtomicReference<ProtocolViolation> seen = new AtomicReference<>();
+    ProtocolViolationLog log = ProtocolViolationLog.counting(seen::set);
+    v.setViolationLog(log);
+
+    assertFalse(v.verify(header(5, ISSUER_A, 0, 0x20, 1)));
+
+    ProtocolViolation violation = seen.get();
+    assertEquals(ProtocolViolationType.HEADER_CRYPTO, violation.type());
+    assertEquals("issuer:" + HexFormat.of().formatHex(ISSUER_A), violation.peer());
+    assertTrue(violation.detail().contains("slot 5"), "the detail names the offending slot");
+    assertEquals(1, log.count(ProtocolViolationType.HEADER_CRYPTO));
   }
 
   @Test

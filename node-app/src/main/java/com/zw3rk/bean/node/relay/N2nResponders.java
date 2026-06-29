@@ -20,6 +20,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
@@ -50,23 +51,44 @@ public final class N2nResponders {
    * the tx-consumer is not started (chain diffusion only).
    */
   public static void start(Mux mux, ChainReader reader, Mempool mempool) {
+    start(mux, reader, mempool, ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, attributing any peer protocol violation on this duplex connection to the mux's peer
+   * label and routing it through {@code violations} (so an upstream relay that sends us something
+   * out-of-protocol over the responder bundle is logged with its identity and counted).
+   */
+  public static void start(
+      Mux mux, ChainReader reader, Mempool mempool, ProtocolViolationLog violations) {
+    String peer = mux.peerLabel();
     Thread.ofVirtual()
         .name("serve-chainsync")
-        .start(new ChainSyncServer(mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader)::run);
+        .start(
+            new ChainSyncServer(
+                    mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader, peer, violations)
+                ::run);
     Thread.ofVirtual()
         .name("serve-blockfetch")
-        .start(new BlockFetchServer(mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader)::run);
+        .start(
+            new BlockFetchServer(
+                    mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader, peer, violations)
+                ::run);
     // Always answer the peer's KeepAlive probes so it does not drop us as dead.
     Thread.ofVirtual()
         .name("serve-keepalive")
-        .start(new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
+        .start(
+            new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, violations)
+                ::run);
     if (mempool != null) {
       Thread.ofVirtual()
           .name("serve-txsub")
           .start(
               new TxSubmission2Server(
                       mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                      new MempoolTxConsumer(mempool))
+                      new MempoolTxConsumer(mempool),
+                      peer,
+                      violations)
                   ::run);
     }
   }

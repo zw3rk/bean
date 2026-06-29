@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 
 /**
  * Responder side of N2N ChainSync (we serve our chain to a peer, acting as a relay). A thin adapter
@@ -32,6 +33,18 @@ public final class ChainSyncServer {
   public ChainSyncServer(MuxChannel channel, ChainReader reader) {
     // N2N RollForward carries the header bytes directly.
     this.responder = new ChainSyncResponder(channel, reader, ChainReader.ServedHeader::header);
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations} (so an out-of-protocol / malformed ChainSync message from this peer is logged with
+   * its identity and counted).
+   */
+  public ChainSyncServer(
+      MuxChannel channel, ChainReader reader, String peer, ProtocolViolationLog violations) {
+    this.responder =
+        new ChainSyncResponder(
+            channel, reader, ChainReader.ServedHeader::header, peer, violations);
   }
 
   /** Serve requests until the peer is done or the channel closes. */
