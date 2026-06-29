@@ -1,0 +1,6 @@
+✓ CIP-26 registry mirror refreshed
+  root: /tmp/bean-cip26-registry-refresh-20260629T143400Z/mirror
+  cip26-dir: /tmp/bean-cip26-registry-refresh-20260629T143400Z/mirror/mappings
+  commit: f4de24c909a870fd8f29cdb60833c2dac8a0eba6
+  mappings: 7966
+  mappings-sha256: 09da4aec74d08a889b9f3244356244964717079dde228309e02f54e47af051eb

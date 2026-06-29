@@ -251,6 +251,10 @@ schemas.
   records the latest local preflight, the completed read-only auditors, and the next handoff-ready
   worker prompts while leaving public DEX breadth, production reloads, mempool proof, live
   pending/filled proof, source-authority, deploy evidence, and linear landing unchecked.
+- [x] Current no-secret CIP-26 registry refresh smoke is mirrored in the analytics ledger:
+  [CIP-26 registry refresh smoke - 2026-06-29](../reports/2026-06-29-cip26-registry-refresh-smoke.md)
+  records a public token-registry refresh with deterministic `mappings_sha256` provenance while
+  leaving the recurring production CNT reload gate unchecked.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.

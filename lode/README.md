@@ -177,6 +177,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-28-tech-debt-sweep.md](reports/2026-06-28-tech-debt-sweep.md) — Tech-debt sweep — baseline 2148
 - [reports/2026-06-28-vyfinance-official-source-pass.md](reports/2026-06-28-vyfinance-official-source-pass.md) — VyFinance official-source pass
 - [reports/2026-06-28-wingriders-live-identifier-audit.md](reports/2026-06-28-wingriders-live-identifier-audit.md) — WingRiders live identifier audit
+- [reports/2026-06-29-cip26-registry-refresh-smoke.md](reports/2026-06-29-cip26-registry-refresh-smoke.md) — CIP-26 registry refresh smoke - 2026-06-29
 - [reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md](reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md) — CNT/DEX continuation audit and lode index gate - 2026-06-29
 - [reports/2026-06-29-cnt-dex-gate-preflight.md](reports/2026-06-29-cnt-dex-gate-preflight.md) — CNT/DEX gate preflight - 2026-06-29
 - [reports/2026-06-29-dex-parallel-batch-plan.md](reports/2026-06-29-dex-parallel-batch-plan.md) — DEX parallel backlog batch - 2026-06-29

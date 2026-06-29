@@ -2007,6 +2007,12 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   `cip26-public-evidence.txt`, `dex-pair-label-audit.{json,txt}`, and
   `cnt-label-audit.{json,txt}` for Worker `0.1.0+220462deb1f7`. This is a drift check for the
   already-public row set only.
+- [x] Current no-secret CIP-26 registry refresh smoke is archived in
+  [CIP-26 registry refresh smoke - 2026-06-29](../reports/2026-06-29-cip26-registry-refresh-smoke.md):
+  `scripts/cip26-registry-refresh.sh` refreshed the public token-registry mirror into `/tmp`, wrote
+  `source.properties`, validated `7966` mapping JSON files, and recorded
+  `mappings_sha256=09da4aec74d08a889b9f3244356244964717079dde228309e02f54e47af051eb`. This proves
+  the refresh path still works but does not close the production CNT reload gate.
 - [x] Protocol/source/full-index auditor `Linnaeus the 4th`
   (`019f13b5-14ef-7940-b06b-4af12b3b9bb8`) confirmed the protocol split: WingRiders local decoder
   readiness exists but public coverage is operator-gated; Splash/Spectrum and VyFinance remain
