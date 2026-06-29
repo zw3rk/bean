@@ -1620,9 +1620,14 @@ new external evidence.
   `0c9399d60 test: pin splash spectrum operation manifest`; verification:
   `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
   com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
-- [ ] Local worker slice: add a consumed-order audit command for Splash order credentials to locate
+- [x] Local worker slice: add a consumed-order audit command for Splash order credentials to locate
   spent order refs, redeemers, consumed transactions, and before/after pool context for future swap
   and non-swap vectors. Running it to completion still requires a mainnet index/operator data path.
+  Completed by `6d478e649 Add Splash Spectrum consumed-order audit`; the new
+  `splashSpectrumConsumedOrderAudit` Gradle task emits bounded candidate/spent order, consumed tx,
+  redeemer, and pool-context locator examples and has fail-closed `--require-*` gates. Focused
+  verification: `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumConsumedOrderAuditTest --rerun-tasks`.
 - [ ] External evidence slice: obtain Splash/Spectrum source-to-deployed closure for `cfmm:v2`,
   `cfmm:v4`, `stable:v1`, both `weighted:v1` credentials, and the authoritative instant/order/beacon
   artifact choice from primary source or a signed operator manifest.

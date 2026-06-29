@@ -157,6 +157,10 @@ schemas.
   seam, pending-order evidence-age checks, WingRiders public-coverage guard, Splash/Spectrum local
   fixture seeds and operation manifest, and the provisional VyFinance ADA/USDA seed are checked as
   local slices, while production/public gates remain unchecked.
+- [x] 2026-06-29 follow-up local DEX tooling is mirrored in the analytics ledger: the Minswap V2
+  QueryIndex resolver plus bean-index resolver endpoint and the Splash/Spectrum consumed-order audit
+  command are checked as local slices, while ingest-cache/live-evidence and Splash public coverage
+  remain unchecked.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
