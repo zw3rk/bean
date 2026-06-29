@@ -880,6 +880,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   MuesliSwap/GeniusYield order-book proof, Splash/Spectrum, VyFinance, recurring DEX pair labels,
   recurring CNT/CIP-26 registry health, deterministic mainnet mempool bodies, live pending/filled-order
   proof, deploy/status/browser evidence, and linear-only branch integration.
+- [x] Current 2026-06-29 missing-item follow-up is re-audited here after the CIP-26/VyFinance thread:
+  the current CIP-26 load remains recorded as present evidence, recurring CNT/CIP-26 reload health stays
+  unchecked, and the next VyFinance local fixture-seed step is tracked explicitly below without claiming
+  public coverage or deployed-contract authority.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
@@ -1018,6 +1022,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] VyFinance public coverage is still open and remains blocked on primary deployed-contract sources,
   validator hashes or audit appendices, golden vectors, decoder implementation, backfill/load, public
   route evidence, and UI evidence.
+- [ ] VyFinance provisional local fixture seed is still missing: capture one official-API-discovered
+  pool/order seed with independent ledger evidence, verify address credentials, datum hash/shape,
+  source/API provenance, and `DexRegistry.mainnet()` absence, and keep it explicitly non-authoritative
+  until primary deployed-source or hash authority exists.
 - [ ] Local-only hardening remains useful but must not close public coverage by itself: additional
   WingRiders request/no-trade tests, Splash/Spectrum negative/export/API tests, synthetic raw-label audit
   fixtures, CNT/CIP-26 fail-closed tests, and synthetic pending-order evidence may advance readiness while
@@ -2200,6 +2208,10 @@ integration gate is actually complete.
 - [ ] Obtain primary VyFinance deployed contract sources, validator hashes, audit appendix, or official
   hash list before implementation; do not register VyFinance from secondary/app-observed identifiers
   alone.
+- [ ] Add a provisional VyFinance local fixture seed from official API discovery plus independent ledger
+  evidence. The test must verify address credentials, datum hash/shape, mutable API provenance, and
+  default-mainnet registry absence, and must not add `Dex.VYFINANCE`, a decoder, public coverage, or any
+  claim that the official API is deployed-contract authority.
 - [ ] Capture VyFinance golden vectors for pool states, swaps, non-swap spends, pending orders, and an
   external oracle row.
 - [ ] Implement, test, and register VyFinance decoder(s), then backfill ClickHouse and verify public

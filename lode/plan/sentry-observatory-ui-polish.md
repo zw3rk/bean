@@ -143,6 +143,9 @@ schemas.
   nothing from the current user-facing missing-item thread is tracked only in chat; still-open items
   remain unchecked in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29).
+- [x] Current 2026-06-29 missing-item follow-up is mirrored in the analytics ledger: the CIP-26
+  production load is recorded as present evidence, recurring CNT/CIP-26 health remains unchecked, and
+  the next VyFinance provisional local fixture-seed task is explicit without claiming public DEX coverage.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
