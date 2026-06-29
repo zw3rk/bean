@@ -1883,11 +1883,23 @@ available.
   empty, wrong-network, missing-field, positive-amount, and raw-label regressions. Durable archival
   remains owned by `scripts/dex-cnt-operational-evidence.sh`; this local smoke guard does not close
   the future Worker/static deploy or production reload evidence gates.
+- [x] Reconcile `Schrodinger the 4th` into a coordinator parity hardening slice:
+  the JDK coordinator and Cloudflare Worker now share the same public body-key contract
+  (`raw/<network>/<tx|block>/<64-lowercase-hex>`), body `HEAD` parity is explicit, exact control
+  routes are not treated as retrievable body keys, malformed claim/PUT keys fail closed before storage
+  or unusable capability URLs, and JDK bloom rebuild ignores malformed stored keys instead of throwing.
+  This is local route parity only; deterministic mainnet body-capture proof remains open.
 - [x] Reconcile `Plato the 4th` into a local coordinator hardening slice plus live-proof handoff:
   the JDK coordinator now has public `GET /v1/bodies/<network>/<kind>/<idhex>` parity for local replay
   and portable deployments, with 200/404/400 route coverage. Deterministic mainnet body capture and
   live pending/filled proof remain blocked on controlled-node traffic, captured CBOR bodies,
   timestamps, stream frames, consumed-output reconciliation, and browser evidence.
+- [x] Reconcile `Bacon the 4th` into the operator/deploy preflight ledger: no safe local deploy/load
+  closure exists in this worktree because ClickHouse credentials/client, mainnet LSM/off-heap inputs,
+  controlled-node inputs, and Cloudflare deploy credentials remain unavailable. `wrangler` is available
+  through the `.#coordinator-cf` nix shell for dry-run/local checks, but public Worker/static deploy
+  evidence stays unchecked until an operator deploy/reload window exists and the public no-pair trades
+  route is live.
 - [x] Close the fresh audit batch and integrate its local slices: WingRiders remains operator-gated,
   CNT/CIP-26 reload provenance is locally hardened, Worker/static deploy evidence now covers the global
   trades route, and coordinator body retrieval parity is locally hardened. Keep the still-open

@@ -105,6 +105,40 @@ final class CoordinatorServerTest {
   }
 
   @Test
+  void publicBodyHeadMirrorsGetHeadersWithoutBody(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    byte[] body = new byte[] {1, 2, 3, 4};
+    store.put("raw/preview/tx/" + idHex(0x12), body);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+
+      HttpResponse<byte[]> resp =
+          HttpClient.newHttpClient()
+              .send(
+                  HttpRequest.newBuilder(
+                          URI.create(
+                              "http://127.0.0.1:"
+                                  + server.port()
+                                  + "/v1/bodies/preview/tx/"
+                                  + idHex(0x12)))
+                      .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                      .build(),
+                  HttpResponse.BodyHandlers.ofByteArray());
+
+      assertEquals(200, resp.statusCode());
+      assertEquals(0, resp.body().length);
+      assertEquals(
+          "application/octet-stream", resp.headers().firstValue("Content-Type").orElse(""));
+      assertEquals(
+          "public, max-age=31536000, immutable",
+          resp.headers().firstValue("Cache-Control").orElse(""));
+    }
+  }
+
+  @Test
   void publicBodyGetReturnsNotFoundForMissingBody(@TempDir Path dir) throws Exception {
     BodyStore store = new LocalFsBodyStore(dir);
     KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
@@ -141,7 +175,9 @@ final class CoordinatorServerTest {
             "/v1/bodies/pre-view/tx/" + idHex(0x33),
             "/v1/bodies/Preview/tx/" + idHex(0x33),
             "/v1/bodies/preview/swap/" + idHex(0x33),
+            "/v1/bodies/preview/header/" + idHex(0x33),
             "/v1/bodies/preview/tx/" + "zz".repeat(32),
+            "/v1/bodies/preview/tx/" + "AA".repeat(32),
             "/v1/bodies/preview/tx/" + "33".repeat(31),
             "/v1/bodies/preview/tx/" + idHex(0x33) + "/extra",
             "/v1/bodies/preview//" + idHex(0x33),
@@ -159,6 +195,44 @@ final class CoordinatorServerTest {
                 HttpResponse.BodyHandlers.discarding());
         assertEquals(400, resp.statusCode(), path);
       }
+    }
+  }
+
+  @Test
+  void bodyControlRoutesAreNotTreatedAsBodyKeys(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+      HttpClient http = HttpClient.newHttpClient();
+
+      HttpResponse<Void> claim =
+          http.send(
+              HttpRequest.newBuilder(
+                      URI.create("http://127.0.0.1:" + server.port() + "/v1/bodies/claim"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.discarding());
+      HttpResponse<Void> put =
+          http.send(
+              HttpRequest.newBuilder(
+                      URI.create("http://127.0.0.1:" + server.port() + "/v1/bodies/put"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.discarding());
+      HttpResponse<Void> claimSubpath =
+          http.send(
+              HttpRequest.newBuilder(
+                      URI.create("http://127.0.0.1:" + server.port() + "/v1/bodies/claim/extra"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.discarding());
+
+      assertEquals(405, claim.statusCode());
+      assertEquals(405, put.statusCode());
+      assertEquals(400, claimSubpath.statusCode());
     }
   }
 
@@ -206,6 +280,91 @@ final class CoordinatorServerTest {
       assertEquals(200, bloomResp.statusCode());
       assertTrue(BloomFilter.fromBytes(bloomResp.body()).mightContain(id(0xAA)));
     }
+  }
+
+  @Test
+  void claimRejectsKeysOutsideBodyContract(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+      HttpClient http = HttpClient.newHttpClient();
+      List<ClaimRequest> badClaims =
+          List.of(
+              new ClaimRequest(
+                  "pre-view", List.of(new ClaimRequest.ClaimItem(RawObject.Kind.TX, id(0x51)))),
+              new ClaimRequest(
+                  "preview", List.of(new ClaimRequest.ClaimItem(RawObject.Kind.HEADER, id(0x52)))),
+              new ClaimRequest(
+                  "preview",
+                  List.of(new ClaimRequest.ClaimItem(RawObject.Kind.TX, new byte[] {0x53}))));
+
+      for (ClaimRequest request : badClaims) {
+        HttpResponse<Void> resp =
+            http.send(
+                HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + server.port() + "/v1/bodies/claim"))
+                    .header("Authorization", "Bearer s3cr3t")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(ClaimCodec.encodeRequest(request)))
+                    .build(),
+                HttpResponse.BodyHandlers.discarding());
+        assertEquals(400, resp.statusCode(), request.toString());
+      }
+    }
+  }
+
+  @Test
+  void putRejectsMalformedBodyKeysBeforeStore(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+      HttpClient http = HttpClient.newHttpClient();
+      List<String> badKeys =
+          List.of(
+              "raw/preview/tx/" + "zz".repeat(32),
+              "raw/preview/tx/" + "AA".repeat(32),
+              "raw/preview/header/" + idHex(0x44),
+              "raw/pre-view/tx/" + idHex(0x44),
+              "raw/preview/tx/" + idHex(0x44) + "/extra");
+
+      for (String key : badKeys) {
+        HttpResponse<Void> put =
+            http.send(
+                HttpRequest.newBuilder(
+                        URI.create(
+                            "http://127.0.0.1:"
+                                + server.port()
+                                + "/v1/bodies/put?key="
+                                + key
+                                + "&exp=0&sig=dev"))
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(new byte[] {9}))
+                    .build(),
+                HttpResponse.BodyHandlers.discarding());
+        assertEquals(400, put.statusCode(), key);
+        assertFalse(store.has(key), key);
+      }
+    }
+  }
+
+  @Test
+  void bloomRebuildIgnoresMalformedStoredKeys(@TempDir Path dir) {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    store.put("raw/preview/tx/" + "zz".repeat(32), new byte[] {2});
+    store.put("raw/preview/header/" + idHex(0x46), new byte[] {3});
+
+    blooms.rebuild();
+
+    assertTrue(blooms.get("preview").isEmpty());
+    store.put("raw/preview/tx/" + idHex(0x45), new byte[] {1});
+    blooms.rebuild();
+    BloomFilter bloom = blooms.get("preview").orElseThrow();
+    assertTrue(bloom.mightContain(id(0x45)));
   }
 
   @Test

@@ -17,7 +17,8 @@
 // GET reads, edge-cached.
 
 import { BloomFilter } from "./bloom.ts";
-import { decodeClaimRequest, encodeClaimResponse, kindName, ClaimResult, SKIP, UPLOAD } from "./claim.ts";
+import { decodeClaimRequest, encodeClaimResponse, BLOCK, SKIP, TX, UPLOAD } from "./claim.ts";
+import type { ClaimResult } from "./claim.ts";
 
 // The Durable Object class must be exported from the Worker entrypoint for its binding.
 export { BloomDO } from "./bloom-do.ts";
@@ -42,14 +43,25 @@ export default {
       if (method === "GET" && url.pathname === "/v1/health") {
         return head(req, json({ status: "ok" }));
       }
-      if (method === "PUT" && url.pathname === "/v1/bodies/put") {
+      if (url.pathname === "/v1/bodies/put") {
+        if (method !== "PUT") return new Response(null, { status: 405 });
         return await putBody(url, req, env, ctx); // capability-checked, not bearer
+      }
+      if (url.pathname === "/v1/bodies/claim") {
+        if (
+          env.AUTH_TOKEN &&
+          !(await safeEqual(req.headers.get("Authorization") ?? "", `Bearer ${env.AUTH_TOKEN}`))
+        ) {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (method !== "POST") return new Response(null, { status: 405 });
+        return await claim(req, url, env);
       }
       // GET /v1/bodies/<network>/<kind>/<idhex> → the raw block/tx CBOR from R2. PUBLIC + edge-cached:
       // the bytes are public on-chain data, content-addressed + immutable; the central enricher fetches
       // them without a bearer (the protected intelligence is the ClickHouse analytics, not raw bodies).
       if (method === "GET" && url.pathname.startsWith("/v1/bodies/"))
-        return await getBody(url, env);
+        return head(req, await getBody(url, env));
       if (
         env.AUTH_TOKEN &&
         !(await safeEqual(req.headers.get("Authorization") ?? "", `Bearer ${env.AUTH_TOKEN}`))
@@ -58,7 +70,6 @@ export default {
       }
       if (method === "GET" && url.pathname === "/v1/known.bloom")
         return head(req, await serveBloom(url, env));
-      if (method === "POST" && url.pathname === "/v1/bodies/claim") return await claim(req, url, env);
       return new Response("not found", { status: 404 });
     } catch (e) {
       return new Response("error: " + (e as Error).message, { status: 500 });
@@ -95,7 +106,8 @@ async function claim(req: Request, url: URL, env: Env): Promise<Response> {
   const exp = Math.floor(Date.now() / 1000) + ttl;
   const results: ClaimResult[] = [];
   for (const item of request.items) {
-    const key = `raw/${request.network}/${kindName(item.kind)}/${hex(item.id)}`;
+    const key = bodyStoreKeyForClaim(request.network, item.kind, item.id);
+    if (!key) return new Response("bad body key", { status: 400 });
     const head = await env.BUCKET.head(key); // R2 is the authority
     if (head) {
       results.push({ id: item.id, decision: SKIP, putUrl: "", expires: 0 });
@@ -112,16 +124,17 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
   const key = url.searchParams.get("key") ?? "";
   const exp = parseInt(url.searchParams.get("exp") ?? "0", 10);
   const sig = url.searchParams.get("sig") ?? "";
-  if (!key.startsWith("raw/")) return new Response("bad key", { status: 400 });
+  const parsed = parseBodyStoreKey(key);
+  if (!parsed) return new Response("bad key", { status: 400 });
   if (env.AUTH_TOKEN) {
     if (exp < Math.floor(Date.now() / 1000)) return new Response("expired", { status: 403 });
     if (!(await safeEqual(sig, await sign(env, key, exp))))
       return new Response("bad signature", { status: 403 });
   }
   // Content-addressed key ⇒ a racing double-PUT just overwrites identical bytes.
-  await env.BUCKET.put(key, req.body);
+  await env.BUCKET.put(parsed.key, req.body);
   // Fold the id into the per-network bloom (incremental, O(1)) without delaying the PUT response.
-  ctx.waitUntil(notifyBloom(env, key));
+  ctx.waitUntil(notifyBloom(env, parsed.key));
   return new Response(null, { status: 200 });
 }
 
@@ -131,10 +144,9 @@ async function putBody(url: URL, req: Request, env: Env, ctx: ExecutionContext):
  * captured block/tx bodies by their key here instead of re-receiving them through the event stream.
  */
 async function getBody(url: URL, env: Env): Promise<Response> {
-  const suffix = url.pathname.slice("/v1/bodies/".length);
-  if (!/^[0-9a-z_]+\/[0-9a-z_]+\/[0-9a-f]{8,128}$/i.test(suffix))
-    return new Response("bad body key", { status: 400 });
-  const obj = await env.BUCKET.get(`raw/${suffix}`);
+  const key = bodyStoreKeyFromPublicPath(url.pathname);
+  if (!key) return new Response("bad body key", { status: 400 });
+  const obj = await env.BUCKET.get(key);
   if (!obj) return new Response("not found", { status: 404 });
   return new Response(obj.body, {
     headers: {
@@ -146,14 +158,47 @@ async function getBody(url: URL, env: Env): Promise<Response> {
 
 /** Tell the network's BloomDO about a freshly-stored body. Key = `raw/<network>/<kind>/<idhex>`. */
 async function notifyBloom(env: Env, key: string): Promise<void> {
-  const parts = key.split("/");
-  if (parts.length !== 4) return;
-  const [, network, , idHex] = parts;
-  const stub = env.BLOOM_DO.get(env.BLOOM_DO.idFromName(network));
+  const parsed = parseBodyStoreKey(key);
+  if (!parsed) return;
+  const stub = env.BLOOM_DO.get(env.BLOOM_DO.idFromName(parsed.network));
   await stub.fetch("https://bloom-do/add", {
     method: "POST",
-    body: JSON.stringify({ network, ids: [idHex] }),
+    body: JSON.stringify({ network: parsed.network, ids: [parsed.idHex] }),
   });
+}
+
+function bodyStoreKeyFromPublicPath(pathname: string): string | null {
+  const prefix = "/v1/bodies/";
+  if (!pathname.startsWith(prefix)) return null;
+  const [network, kind, idHex, ...extra] = pathname.slice(prefix.length).split("/");
+  if (extra.length > 0 || !validNetwork(network) || !validKind(kind) || !validIdHex(idHex))
+    return null;
+  return `raw/${network}/${kind}/${idHex}`;
+}
+
+function bodyStoreKeyForClaim(network: string, kind: number, id: Uint8Array): string | null {
+  const kindSegment = kind === TX ? "tx" : kind === BLOCK ? "block" : "";
+  if (!validNetwork(network) || !kindSegment || id.length !== 32) return null;
+  return `raw/${network}/${kindSegment}/${hex(id)}`;
+}
+
+function parseBodyStoreKey(key: string): { key: string; network: string; kind: string; idHex: string } | null {
+  const [raw, network, kind, idHex, ...extra] = key.split("/");
+  if (extra.length > 0 || raw !== "raw" || !validNetwork(network) || !validKind(kind) || !validIdHex(idHex))
+    return null;
+  return { key: `raw/${network}/${kind}/${idHex}`, network, kind, idHex };
+}
+
+function validNetwork(value: string | undefined): boolean {
+  return /^[a-z0-9_]+$/.test(value ?? "");
+}
+
+function validKind(value: string | undefined): boolean {
+  return value === "tx" || value === "block";
+}
+
+function validIdHex(value: string | undefined): boolean {
+  return /^[0-9a-f]{64}$/.test(value ?? "");
 }
 
 /** HMAC-SHA256(AUTH_TOKEN, key|exp) → hex; the PUT capability. */

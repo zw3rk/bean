@@ -18,7 +18,6 @@ package com.zw3rk.bean.sentry.coordinator;
 
 import com.zw3rk.bean.sentry.event.BloomFilter;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -60,13 +59,12 @@ public final class KnownBloomCache {
     try (Stream<String> keys = store.keys()) {
       keys.forEach(
           key -> {
-            String[] parts = key.split("/"); // raw / <network> / <kind> / <idhex>
-            if (parts.length != 4) {
-              return;
-            }
-            rebuilt
-                .computeIfAbsent(parts[1], n -> BloomFilter.builder(m, k, 0))
-                .add(HexFormat.of().parseHex(parts[3]));
+            BodyKeys.parseStoreKey(key)
+                .ifPresent(
+                    parsed ->
+                        rebuilt
+                            .computeIfAbsent(parsed.network(), n -> BloomFilter.builder(m, k, 0))
+                            .add(parsed.idBytes()));
           });
     }
     builders.clear();

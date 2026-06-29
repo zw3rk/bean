@@ -24,7 +24,6 @@ import com.zw3rk.bean.sentry.event.ClaimRequest;
 import com.zw3rk.bean.sentry.event.ClaimResponse;
 import com.zw3rk.bean.sentry.event.ClaimResponse.ClaimResult;
 import com.zw3rk.bean.sentry.event.ClaimResponse.Decision;
-import com.zw3rk.bean.sentry.event.RawObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,10 +45,10 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * The JDK body-dedup coordinator (lode/plan/bean-sentry-coordinator.md §3) — the CF Worker's
  * portable twin, serving the identical §1 wire over a {@link BodyStore}. Routes: {@code GET
- * /v1/known.bloom}, {@code GET /v1/bodies/<network>/<kind>/<idhex>}, {@code POST
- * /v1/bodies/claim}, {@code PUT /v1/bodies/put}, {@code GET /v1/health}. Bloom/claim take a bearer
- * token; the PUT URL is a short-lived HMAC capability so sentries hold no store creds. Pure JDK
- * ({@code HttpServer} + {@code javax.crypto} HMAC).
+ * /v1/known.bloom}, {@code GET /v1/bodies/<network>/<kind>/<idhex>}, {@code POST /v1/bodies/claim},
+ * {@code PUT /v1/bodies/put}, {@code GET /v1/health}. Bloom/claim take a bearer token; the PUT URL
+ * is a short-lived HMAC capability so sentries hold no store creds. Pure JDK ({@code HttpServer} +
+ * {@code javax.crypto} HMAC).
  */
 public final class CoordinatorServer implements AutoCloseable {
 
@@ -135,13 +134,12 @@ public final class CoordinatorServer implements AutoCloseable {
     long exp = System.currentTimeMillis() / 1000 + config.putTtlSeconds();
     List<ClaimResult> results = new ArrayList<>(req.items().size());
     for (ClaimRequest.ClaimItem item : req.items()) {
-      String key =
-          "raw/"
-              + req.network()
-              + "/"
-              + item.kind().name().toLowerCase()
-              + "/"
-              + HexFormat.of().formatHex(item.id());
+      Optional<BodyKeys.Key> parsed = BodyKeys.forClaim(req.network(), item.kind(), item.id());
+      if (parsed.isEmpty()) {
+        respond(ex, 400, "text/plain", "bad body key".getBytes(StandardCharsets.UTF_8));
+        return;
+      }
+      String key = parsed.get().storeKey();
       if (store.has(key) || !pending.tryClaim(key, config.putTtlSeconds() * 1000)) {
         // already stored, OR another sentry holds a live pending claim → don't upload it twice
         results.add(new ClaimResult(item.id(), Decision.SKIP, "", 0));
@@ -177,7 +175,8 @@ public final class CoordinatorServer implements AutoCloseable {
     String key = q.getOrDefault("key", "");
     long exp = parseLong(q.get("exp"), 0);
     String sig = q.getOrDefault("sig", "");
-    if (!key.startsWith("raw/")) {
+    Optional<BodyKeys.Key> parsed = BodyKeys.parseStoreKey(key);
+    if (parsed.isEmpty()) {
       respond(ex, 400, "text/plain", "bad key".getBytes(StandardCharsets.UTF_8));
       return;
     }
@@ -192,18 +191,17 @@ public final class CoordinatorServer implements AutoCloseable {
       respond(ex, 413, "text/plain", "body too large".getBytes(StandardCharsets.UTF_8));
       return;
     }
-    store.put(key, body.get());
-    pending.clear(key); // stored — release the pending guard
+    String storeKey = parsed.get().storeKey();
+    store.put(storeKey, body.get());
+    pending.clear(storeKey); // stored — release the pending guard
     // C2: fold the id into the live bloom incrementally (mirrors the CF BloomDO) — no O(N) re-walk.
-    String[] parts = key.split("/"); // raw / <network> / <kind> / <idhex>
-    if (parts.length == 4) {
-      blooms.add(parts[1], HexFormat.of().parseHex(parts[3]));
-    }
+    blooms.add(parsed.get().network(), parsed.get().idBytes());
     respond(ex, 200, "text/plain", new byte[0]);
   }
 
   private void handleGetBody(HttpExchange ex) throws IOException {
-    if (!ex.getRequestMethod().equals("GET")) {
+    String method = ex.getRequestMethod();
+    if (!method.equals("GET") && !method.equals("HEAD")) {
       respond(ex, 405, "text/plain", new byte[0]);
       return;
     }
@@ -247,49 +245,7 @@ public final class CoordinatorServer implements AutoCloseable {
       return Optional.empty();
     }
     String suffix = rawPath.substring(BODY_GET_PREFIX.length());
-    String[] parts = suffix.split("/", -1);
-    if (parts.length != 3
-        || !validNetwork(parts[0])
-        || !validKind(parts[1])
-        || !validIdHex(parts[2])) {
-      return Optional.empty();
-    }
-    return Optional.of("raw/" + suffix);
-  }
-
-  private static boolean validNetwork(String s) {
-    if (s.isEmpty()) {
-      return false;
-    }
-    for (int i = 0; i < s.length(); i++) {
-      char c = s.charAt(i);
-      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private static boolean validKind(String s) {
-    for (RawObject.Kind kind : RawObject.Kind.values()) {
-      if (kind.name().equalsIgnoreCase(s) && kind.name().toLowerCase().equals(s)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean validIdHex(String s) {
-    if (s.length() != 64) {
-      return false;
-    }
-    for (int i = 0; i < s.length(); i++) {
-      char c = s.charAt(i);
-      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-        return false;
-      }
-    }
-    return true;
+    return BodyKeys.parsePublicSuffix(suffix).map(BodyKeys.Key::storeKey);
   }
 
   /** Read the request body capped at {@code maxBodyBytes}; empty ⇒ over the cap (caller → 413). */
@@ -353,8 +309,9 @@ public final class CoordinatorServer implements AutoCloseable {
   private static void respond(HttpExchange ex, int status, String contentType, byte[] body)
       throws IOException {
     ex.getResponseHeaders().set("Content-Type", contentType);
-    ex.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
-    if (body.length > 0) {
+    boolean head = ex.getRequestMethod().equals("HEAD");
+    ex.sendResponseHeaders(status, head || body.length == 0 ? -1 : body.length);
+    if (!head && body.length > 0) {
       try (OutputStream os = ex.getResponseBody()) {
         os.write(body);
       }

@@ -201,6 +201,14 @@ schemas.
   no-pair `/v1/dex/trades?network=<net>&limit=5` is now checked by both the durable operational
   evidence path and the lightweight public evidence path, with negative fixtures for malformed,
   empty, wrong-network, missing-field, and raw-label responses. This does not claim a public deploy.
+- [x] 2026-06-29 coordinator body-route parity hardening is mirrored in the analytics ledger:
+  `BodyKeys` is now the JDK key contract for claim, PUT, public GET/HEAD, and bloom rebuild, while
+  the Cloudflare Worker uses matching validation and route tests for GET, HEAD, claim, PUT, exact
+  control routes, and malformed keys. Deterministic mainnet capture evidence remains unchecked.
+- [x] 2026-06-29 deploy/load preflight recheck is mirrored in the analytics ledger: local `wrangler`
+  is available through nix for dry-run/local Worker checks, but ClickHouse, mainnet index inputs,
+  Cloudflare credentials, and controlled-node inputs are still absent, so production deploy/reload,
+  WingRiders public rows, and public no-pair trades evidence remain operator-gated.
 - [x] 2026-06-29 VyFinance parallel authority recheck is mirrored in the analytics ledger:
   [2026-06-29-vyfinance-authority-recheck.md](../reports/2026-06-29-vyfinance-authority-recheck.md)
   records that public docs/GitHub/API/app/audit checks still found no deployable source/hash
