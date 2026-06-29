@@ -228,4 +228,34 @@ final class NodeConfigTest {
     NodeConfig c = NodeConfig.parse(new String[] {"--peer-governor", "shadow"});
     assertEquals(NodeConfig.PeerGovernorMode.SHADOW, c.peerGovernorMode());
   }
+
+  // --- #64 warm/hot follow-loop split + #63 forwarded-inbound flags (both default OFF) ---
+
+  @Test
+  void warmPoolDefaultsOff() {
+    // The warm/hot split is opt-in: OFF ⇒ every connected peer consumes (Stage-1 hot=wanted),
+    // byte-identical to today's flat connect-all follow.
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertFalse(c.warmPool(), "the warm pool is off unless asked");
+  }
+
+  @Test
+  void parsesTheWarmPoolFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--warm-pool"});
+    assertTrue(c.warmPool(), "--warm-pool enables the oversample + deterministic hot ceiling");
+  }
+
+  @Test
+  void inboundForwardedDefaultsOff() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertFalse(c.inboundForwarded(), "the per-IP cap waiver is off unless asked");
+  }
+
+  @Test
+  void parsesTheInboundForwardedFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--inbound-forwarded"});
+    assertTrue(
+        c.inboundForwarded(),
+        "--inbound-forwarded waives the per-IP cap (producer behind a forwarder)");
+  }
 }

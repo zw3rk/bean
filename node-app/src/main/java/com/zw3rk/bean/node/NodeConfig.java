@@ -52,7 +52,9 @@ public record NodeConfig(
     long forgeMaxSlotsBehind,
     long forgeLateSpinMillis,
     PeerGovernorMode peerGovernorMode,
-    boolean peerSharingDiscovery) {
+    boolean peerSharingDiscovery,
+    boolean warmPool,
+    boolean inboundForwarded) {
 
   /**
    * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
@@ -111,7 +113,8 @@ public record NodeConfig(
         case "flag" -> FLAG;
         case "enforce" -> ENFORCE;
         default ->
-            throw new IllegalArgumentException("--peer-governor: off|shadow|flag|enforce, got: " + s);
+            throw new IllegalArgumentException(
+                "--peer-governor: off|shadow|flag|enforce, got: " + s);
       };
     }
   }
@@ -231,6 +234,17 @@ public record NodeConfig(
     // blend the routable results into the follow set. Opt-in (default off) so the default follow
     // path is unchanged; only meaningful with --ledger-peers (it blends into that follow set).
     boolean peerSharingDiscovery = false;
+    // #64 --warm-pool (env BEAN_WARM_POOL): the warm/hot follow-loop split. OFF (default) ⇒ every
+    // connected peer consumes the chain (Stage-1 hot=wanted) — byte-identical to today's flat
+    // connect-all follow. ON ⇒ oversample the ledger-peer set to ~1.5× and only promote the best
+    // HOT_TARGET to a consuming "hot" peer; the rest stay "warm" (connected + diffusing our chain,
+    // not consuming theirs). See lode/plan/peer-governor-rollout.md.
+    boolean warmPool = isEnvTrue(System.getenv("BEAN_WARM_POOL"));
+    // #63 --inbound-forwarded: the producer's inbound peers arrive behind a WG/SSH forwarder that
+    // collapses every remote peer to one source IP, so the per-IP eclipse cap would throttle the
+    // whole legitimate surface. When set, RelayServer waives the per-IP cap (as it does for the
+    // reverse-SSH loopback tunnel). OFF (default) keeps the eclipse cap for direct inbound.
+    boolean inboundForwarded = false;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -266,6 +280,8 @@ public record NodeConfig(
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
         case "--peer-governor" -> peerGovernorMode = PeerGovernorMode.parse(args[++i]);
         case "--peer-sharing-discovery" -> peerSharingDiscovery = true;
+        case "--warm-pool" -> warmPool = true;
+        case "--inbound-forwarded" -> inboundForwarded = true;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -294,7 +310,9 @@ public record NodeConfig(
         forgeMaxSlotsBehind,
         forgeLateSpinMillis,
         peerGovernorMode,
-        peerSharingDiscovery);
+        peerSharingDiscovery,
+        warmPool,
+        inboundForwarded);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
