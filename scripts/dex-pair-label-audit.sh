@@ -307,10 +307,12 @@ function auditPairLabel(row, source, rowIndex, errors, stats) {
 }
 
 function auditPairSideConsistency(row, source, rowIndex, errors) {
-  if (!("asset_a_label" in row) || !("asset_b_label" in row)) return;
+  const hasPoolSides = "asset_a_label" in row && "asset_b_label" in row;
+  const hasFlowSides = "asset_in_label" in row && "asset_out_label" in row;
+  if (!hasPoolSides && !hasFlowSides) return;
   const pair = text(row.pair_label);
-  const sideA = text(row.asset_a_label);
-  const sideB = text(row.asset_b_label);
+  const sideA = hasPoolSides ? text(row.asset_a_label) : text(row.asset_in_label);
+  const sideB = hasPoolSides ? text(row.asset_b_label) : text(row.asset_out_label);
   if (!pair || !sideA || !sideB) return;
   const parts = splitPair(pair);
   if (parts.length !== 2) return;

@@ -79,6 +79,14 @@ const tradeRow = {
   asset_out_label: "USDM",
   pair_label: "NIGHT/USDM",
 };
+const reversedTradeRow = {
+  ...tradeRow,
+  asset_in: "bb.5553444d",
+  asset_in_label: "USDM",
+  asset_out: "aa.4e49474854",
+  asset_out_label: "NIGHT",
+  pair_label: "NIGHT/USDM",
+};
 const orderbookFill = {
   network: "mainnet",
   dex: "GENIUSYIELD",
@@ -219,6 +227,7 @@ function rows(url) {
     }
     if (dex === "WINGRIDERS_V2") {
       if (mode === "wing-raw-trade-label") return [{ ...wingTrade, asset_out_label: "575254", pair_label: "ADA/WRT" }];
+      if (mode === "wing-trade-pair-side-mismatch") return [{ ...wingTrade, pair_label: "ADA/MIN" }];
       return [wingTrade];
     }
     if (mode === "trades-raw-side-label") {
@@ -230,13 +239,16 @@ function rows(url) {
     if (mode === "trades-raw-pair-label") {
       return [{ ...tradeRow, pair_label: "4e49474854/USDM" }];
     }
+    if (mode === "trades-pair-side-mismatch") {
+      return [{ ...tradeRow, pair_label: "NIGHT/MIN" }];
+    }
     if (mode === "wrong-network-trade") {
       return [{ ...tradeRow, network: "preview" }];
     }
     if (mode === "shortened-cross-route") {
       return [{ ...tradeRow, asset_out_label: "asset1abcd…00wxyz", pair_label: "NIGHT/asset1abcd…00wxyz" }];
     }
-    return [tradeRow];
+    return [tradeRow, reversedTradeRow];
   }
   if (pathname === "/v1/dex/orderbook/fills") {
     if (dex && dex !== "GENIUSYIELD") return [];
@@ -244,6 +256,7 @@ function rows(url) {
     if (mode === "orderbook-object-response") return { rows: [orderbookFill] };
     if (mode === "orderbook-raw-label") return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
     if (mode === "orderbook-raw-pair-label") return [{ ...orderbookFill, pair_label: "4e49474854/USDA" }];
+    if (mode === "orderbook-pair-side-mismatch") return [{ ...orderbookFill, pair_label: "NIGHT/MIN" }];
     if (mode === "wrong-network-orderbook") return [{ ...orderbookFill, network: "preview" }];
     if (mode === "geniusyield-raw-orderbook-label") return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
     if (mode === "shortened-cross-route") {
@@ -289,7 +302,7 @@ const summary = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 if (summary.status !== "ok") throw new Error(`unexpected status ${summary.status}`);
 if (summary.volume_rows !== 1) throw new Error(`expected one volume row, got ${summary.volume_rows}`);
 if (summary.orderbook_fill_rows !== 1) throw new Error(`expected one orderbook fill row, got ${summary.orderbook_fill_rows}`);
-if (summary.trade_rows === 0) throw new Error("expected at least one sampled trade row");
+if (summary.trade_rows < 2) throw new Error(`expected reversed-direction sampled trade rows, got ${summary.trade_rows}`);
 if (summary.dex_samples.SUNDAESWAP_V3 === undefined) throw new Error("expected SUNDAESWAP_V3 sample count");
 if (summary.dex_samples.GENIUSYIELD === undefined) throw new Error("expected GENIUSYIELD orderbook fill sample count");
 if (summary.shortened_raw_fallbacks !== 4) {
@@ -298,7 +311,7 @@ if (summary.shortened_raw_fallbacks !== 4) {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pair-side-mismatch wrong-network-pool pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label trades-raw-label trades-raw-pair-label wrong-network-trade orderbook-raw-label orderbook-raw-pair-label wrong-network-orderbook shortened-too-short shortened-too-long missing-pair-label malformed-pair-label object-response orderbook-object-response; do
+for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pair-side-mismatch wrong-network-pool pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label trades-raw-label trades-raw-pair-label trades-pair-side-mismatch wrong-network-trade orderbook-raw-label orderbook-raw-pair-label orderbook-pair-side-mismatch wrong-network-orderbook shortened-too-short shortened-too-long missing-pair-label malformed-pair-label object-response orderbook-object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -324,9 +337,11 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
     trades-raw-side-label) grep -F 'dex_trades row 0 asset_out_label bare raw hex fragment: "5553444d"' "$TMP/${mode}.err" >/dev/null ;;
     trades-raw-label) grep -F 'dex_trades row 0 asset_in_label bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
     trades-raw-pair-label) grep -F 'dex_trades row 0 pair_label[0] bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
+    trades-pair-side-mismatch) grep -F 'dex_trades row 0 pair_label pair_label sides differ from decoded side labels: "NIGHT/MIN" expected "NIGHT/USDM"' "$TMP/${mode}.err" >/dev/null ;;
     wrong-network-trade) grep -F 'dex_trades row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
     orderbook-raw-label) grep -F 'dex_orderbook_fills row 0 asset_in_label bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
     orderbook-raw-pair-label) grep -F 'dex_orderbook_fills row 0 pair_label[0] bare raw hex fragment: "4e49474854"' "$TMP/${mode}.err" >/dev/null ;;
+    orderbook-pair-side-mismatch) grep -F 'dex_orderbook_fills row 0 pair_label pair_label sides differ from decoded side labels: "NIGHT/MIN" expected "NIGHT/USDA"' "$TMP/${mode}.err" >/dev/null ;;
     wrong-network-orderbook) grep -F 'dex_orderbook_fills row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
     shortened-too-short) grep -F 'dex_pools row 0 pair_label[1] malformed shortened raw fallback: "000de...7f057"' "$TMP/${mode}.err" >/dev/null ;;
     shortened-too-long) grep -F 'dex_pools row 0 pair_label[1] malformed shortened raw fallback: "000de1406b3f5...479dfa167f05752b1"' "$TMP/${mode}.err" >/dev/null ;;
@@ -453,7 +468,7 @@ if (summary.required_dex_samples.WINGRIDERS_V2 !== 0) {
 }
 NODE
 
-for mode in wing-raw-pool-label wing-raw-volume-label wing-raw-trade-label; do
+for mode in wing-raw-pool-label wing-raw-volume-label wing-raw-trade-label wing-trade-pair-side-mismatch; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -466,6 +481,7 @@ for mode in wing-raw-pool-label wing-raw-volume-label wing-raw-trade-label; do
     wing-raw-pool-label) grep -F 'dex_pools:WINGRIDERS_V2 row 0 asset_b_label bare raw hex fragment: "575254"' "$TMP/${mode}.err" >/dev/null ;;
     wing-raw-volume-label) grep -F 'dex_volume:WINGRIDERS_V2 row 0 pair_label[1] bare raw hex fragment: "575254"' "$TMP/${mode}.err" >/dev/null ;;
     wing-raw-trade-label) grep -F 'dex_trades:WINGRIDERS_V2 row 0 asset_out_label bare raw hex fragment: "575254"' "$TMP/${mode}.err" >/dev/null ;;
+    wing-trade-pair-side-mismatch) grep -F 'dex_trades:WINGRIDERS_V2 row 0 pair_label pair_label sides differ from decoded side labels: "ADA/MIN" expected "ADA/WRT"' "$TMP/${mode}.err" >/dev/null ;;
   esac
 done
 

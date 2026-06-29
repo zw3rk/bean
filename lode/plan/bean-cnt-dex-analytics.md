@@ -933,9 +933,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   [2026-06-29-tech-debt-sweep.md](../reports/2026-06-29-tech-debt-sweep.md), the stale
   `cip26-cnt-reload` fake coverage fixture was fixed, and `.tech-debt-baseline` now records the
   verified pre-sweep branch count `2326`.
-- [ ] Add the next local DEX pair-label hardening slice before accepting future protocol rollout:
-  extend the label-audit/Worker fixtures so decoded labels pass, explicit shortened fallbacks pass,
-  and raw fragments, fingerprints, full asset ids, and wrong-network rows fail closed.
+- [x] Add the next local DEX pair-label hardening slice before accepting future protocol rollout:
+  existing fixtures already covered decoded labels, shortened fallbacks, raw fragments, fingerprints,
+  full asset ids, and wrong-network rows; this slice adds stale decoded `pair_label` rejection for
+  trades and order-book fills, including filtered required-DEX regressions.
 - [x] Add the next recurring CNT/CIP-26 health hardening slice before accepting future registry reloads:
   stale or missing source metadata, zero registry rows, missing count fields, wrong-network route rows,
   wrong-network reload artifact rows, and detail-route drift now have local reload/audit fixture
@@ -944,9 +945,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `cip26-cnt-reload` export artifact before ClickHouse promotion, and extend `cnt-label-audit`
   detail-route drift checks so `first_mint_slot` and `asset_name_label` cannot diverge between
   `/v1/cnt/tokens` and `/v1/cnt/token`, with positive, negative, and regression fixture coverage.
-- [ ] Next DEX pair-label hardening slice: extend pair-side consistency checks from pool/pair rows to
+- [x] DEX pair-label hardening slice: extend pair-side consistency checks from pool/pair rows to
   trade and order-book fill rows, including reversed-direction positives and filtered required-DEX
   regressions.
+- [x] DEX pair-label slice: reject stale decoded `pair_label` values on `/v1/dex/trades`
+  and `/v1/dex/orderbook/fills` when they no longer match `asset_in_label`/`asset_out_label`, while
+  preserving reversed-direction trade positives.
 - [ ] Tighten deterministic pending-order evidence before claiming mainnet body capture is complete:
   require body-key correlation, timestamp provenance, stream-frame/post matching, network consistency,
   and browser replay regressions in the local evidence bundle.
