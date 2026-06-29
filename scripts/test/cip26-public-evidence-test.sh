@@ -330,7 +330,12 @@ function responseRows(url) {
     if (mode === "wing" || mode === "coverage-wing" || mode.startsWith("wing-")) {
       return dexCoverageWithWing;
     }
-    if (mode === "orderbook" || mode === "coverage-orderbook" || mode === "orderbook-raw-label") {
+    if (
+      mode === "orderbook" ||
+      mode === "coverage-orderbook" ||
+      mode === "orderbook-raw-label" ||
+      mode === "orderbook-pair-side-mismatch"
+    ) {
       return dexCoverageWithOrderBook;
     }
     if (mode === "missing-minswap-v2") {
@@ -371,11 +376,17 @@ function responseRows(url) {
     if (mode === "raw-order-detail-fingerprint-label") {
       return [{ ...exactSundaeTrade, asset_out_label: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9" }];
     }
+    if (mode === "order-detail-pair-side-mismatch") {
+      return [{ ...exactSundaeTrade, pair_label: "NIGHT/MIN" }];
+    }
     return [exactSundaeTrade];
   }
   if (pathname === "/v1/dex/orderbook/fills") {
     if (dex === "GENIUSYIELD" && mode === "orderbook-raw-label") {
       return [{ ...orderbookFill, asset_in_label: "4e49474854" }];
+    }
+    if (dex === "GENIUSYIELD" && mode === "orderbook-pair-side-mismatch") {
+      return [{ ...orderbookFill, pair_label: "NIGHT/MIN" }];
     }
     if (dex === "GENIUSYIELD" && mode === "orderbook") {
       return [orderbookFill];
@@ -544,6 +555,18 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
 fi
 grep -F 'DEX orderbook fills for GENIUSYIELD row 0 asset_in_label bare raw hex fragment' \
   "$TMP/orderbook-raw-label.err" >/dev/null
+
+printf 'orderbook-pair-side-mismatch\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-orderbook-dex=GENIUSYIELD >"$TMP/orderbook-pair-side-mismatch.out" 2>"$TMP/orderbook-pair-side-mismatch.err"; then
+  echo "expected public evidence to fail with required GENIUSYIELD stale order-book pair label" >&2
+  exit 1
+fi
+grep -F 'DEX orderbook fills for GENIUSYIELD row 0 pair_label sides differ from decoded side labels' \
+  "$TMP/orderbook-pair-side-mismatch.err" >/dev/null
 
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
@@ -890,5 +913,17 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   exit 1
 fi
 grep -F 'DEX trades order-detail row 0 asset_out_label raw asset fingerprint' "$TMP/raw-order-detail-fingerprint-label.err" >/dev/null
+
+printf 'order-detail-pair-side-mismatch\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples \
+  --require-dex-order-detail >"$TMP/order-detail-pair-side-mismatch.out" 2>"$TMP/order-detail-pair-side-mismatch.err"; then
+  echo "expected public evidence to fail with stale order-detail pair label" >&2
+  exit 1
+fi
+grep -F 'DEX trades order-detail row 0 pair_label sides differ from decoded side labels' \
+  "$TMP/order-detail-pair-side-mismatch.err" >/dev/null
 
 echo "✓ cip26-public-evidence smoke"

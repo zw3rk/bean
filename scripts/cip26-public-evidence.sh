@@ -381,10 +381,12 @@ function assertNoLeakedDexSideLabels(rows, label) {
 
 function assertPairLabelMatchesSideLabels(rows, label) {
   rows.forEach((row, index) => {
-    if (!("asset_a_label" in row) || !("asset_b_label" in row)) return;
+    const hasPoolSides = "asset_a_label" in row && "asset_b_label" in row;
+    const hasFlowSides = "asset_in_label" in row && "asset_out_label" in row;
+    if (!hasPoolSides && !hasFlowSides) return;
     const primary = pairLabel(row);
-    const sideA = String(row?.asset_a_label ?? "").trim();
-    const sideB = String(row?.asset_b_label ?? "").trim();
+    const sideA = String(row?.[hasPoolSides ? "asset_a_label" : "asset_in_label"] ?? "").trim();
+    const sideB = String(row?.[hasPoolSides ? "asset_b_label" : "asset_out_label"] ?? "").trim();
     if (!primary || !sideA || !sideB) return;
     const parts = splitPair(primary);
     if (parts.length !== 2) return;
@@ -562,6 +564,24 @@ function dexOrderDetailEvidence(rows) {
           error: `DEX trades order-detail row ${index} pair_label[${partIndex}] ${reason}: ${JSON.stringify(row)}`,
         };
       }
+    }
+    const pairSides = splitPair(pair).map((part) => part.toLowerCase()).sort();
+    const decodedSides = [
+      String(row?.asset_in_label ?? "").trim().toLowerCase(),
+      String(row?.asset_out_label ?? "").trim().toLowerCase(),
+    ].sort();
+    if (pairSides[0] !== decodedSides[0] || pairSides[1] !== decodedSides[1]) {
+      return {
+        rows: 0,
+        error:
+          `DEX trades order-detail row ${index} pair_label sides differ from decoded side labels: `
+          + JSON.stringify({
+            pair_label: pair,
+            asset_in_label: row?.asset_in_label,
+            asset_out_label: row?.asset_out_label,
+            row,
+          }),
+      };
     }
   }
   return { rows: detailRows.length, error: "" };

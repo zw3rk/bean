@@ -959,6 +959,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [x] DEX pair-label slice: reject stale decoded `pair_label` values on `/v1/dex/trades`
   and `/v1/dex/orderbook/fills` when they no longer match `asset_in_label`/`asset_out_label`, while
   preserving reversed-direction trade positives.
+- [x] Public CIP-26/DEX evidence slice: `scripts/cip26-public-evidence.sh` now rejects stale decoded
+  `pair_label` values on flow-shaped public rows as well as pool/pair rows. Regression coverage
+  covers order-detail trade rows and required order-book DEX fills whose `pair_label` no longer
+  matches `asset_in_label`/`asset_out_label`.
 - [x] Tighten deterministic pending-order evidence before claiming mainnet body capture is complete:
   the local evidence bundle now requires body-key correlation, timestamp provenance,
   stream-frame/post matching, network consistency, and browser replay regressions. This closes the

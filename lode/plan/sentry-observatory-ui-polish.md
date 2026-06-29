@@ -380,6 +380,10 @@ schemas.
   rejects decoded `pair_label` values that drift away from decoded `asset_a_label`/`asset_b_label`
   sides. This is a local guard for future protocol loads and does not close the recurring DEX
   label-quality gate above.
+- [x] Latest flow-shaped DEX label-evidence hardening is mirrored in the analytics ledger:
+  `scripts/cip26-public-evidence.sh` now rejects stale decoded `pair_label` values on public
+  order-detail trade rows and required order-book fill rows when they no longer match
+  `asset_in_label`/`asset_out_label`.
 - [x] Current required-DEX volume-label evidence hardening is mirrored in the analytics ledger:
   `scripts/cip26-public-evidence.sh --require-dex=<DEX>` now audits filtered `/v1/dex/volume`
   rows when present, rejects wrong-DEX volume rows and raw pair fragments, and keeps future
