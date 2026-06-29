@@ -1272,6 +1272,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   optional volume side labels, sampled trades, and order-book fills, and proves both shortened raw
   hex and shortened raw fingerprint fallbacks remain explicitly accepted and counted. Public DEX
   label quality remains a release gate for every future protocol load.
+- [x] Harden DEX/CNT label evidence against medium-length raw hex fragments:
+  `dex-pair-label-audit`, `cip26-public-evidence`, and `cnt-label-audit` now reject bare 17-31
+  character hex labels instead of treating them as decoded text, with regression coverage for DEX
+  pair labels and CNT primary labels while preserving explicit shortened raw fallbacks.
 - [x] Harden public label-audit evidence against cross-network rows:
   `scripts/cnt-label-audit.sh` and `scripts/dex-pair-label-audit.sh` now fail closed when any sampled
   row carries a `network` field that differs from the requested network. Regression coverage rejects

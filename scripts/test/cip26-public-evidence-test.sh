@@ -205,6 +205,9 @@ function responseRows(url) {
     if (mode === "raw-cnt-label-with-metadata") {
       return [{ ...registryToken, label: registryToken.fingerprint }];
     }
+    if (mode === "raw-cnt-long-hex-label-with-metadata") {
+      return [{ ...registryToken, label: "0123456789abcdef012345" }];
+    }
     if (mode === "raw-cnt-asset-name-label-with-metadata") {
       return [{ ...registryToken, asset_name_label: "000de140" }];
     }
@@ -259,6 +262,9 @@ function responseRows(url) {
     }
     if (mode === "raw-dex-pools") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
+    }
+    if (mode === "raw-long-dex-pools") {
+      return [{ ...pawChicoin, asset_a_label: "0123456789abcdef012345", pair_label: "0123456789abcdef012345/CHICOIN" }];
     }
     if (mode === "malformed-shortened-pools") {
       return [{ ...pawChicoin, asset_b_label: "000de...7f057", pair_label: "PAW/000de...7f057" }];
@@ -635,6 +641,16 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
 fi
 grep -F 'CNT row 0 label raw asset fingerprint' "$TMP/raw-cnt-label-with-metadata.err" >/dev/null
 
+printf 'raw-cnt-long-hex-label-with-metadata\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/raw-cnt-long-hex-label-with-metadata.out" 2>"$TMP/raw-cnt-long-hex-label-with-metadata.err"; then
+  echo "expected public evidence to fail with long raw CNT hex label despite registry metadata" >&2
+  exit 1
+fi
+grep -F 'CNT row 0 label bare raw hex fragment' "$TMP/raw-cnt-long-hex-label-with-metadata.err" >/dev/null
+
 printf 'raw-cnt-asset-name-label-with-metadata\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=preview \
@@ -749,6 +765,16 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   exit 1
 fi
 grep -F 'DEX pools row 0 leaked the reported raw PAW/CHICOIN label class' "$TMP/raw-dex-pools.err" >/dev/null
+
+printf 'raw-long-dex-pools\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/raw-long-dex-pools.out" 2>"$TMP/raw-long-dex-pools.err"; then
+  echo "expected public evidence to fail with long raw DEX pools pair label" >&2
+  exit 1
+fi
+grep -F 'DEX pools row 0 pair_label[0] bare raw hex fragment' "$TMP/raw-long-dex-pools.err" >/dev/null
 
 printf 'malformed-shortened-pools\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

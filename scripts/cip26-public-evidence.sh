@@ -283,7 +283,7 @@ function rawPairLabelReason(label) {
   if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
   if (/^[0-9a-f]{40,}\.[0-9a-f]*$/.test(value)) return "full raw asset id";
   if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
-  if (/^[0-9a-f]{6,16}$/.test(value)) return "bare raw hex fragment";
+  if (/^[0-9a-f]{6,31}$/.test(value)) return "bare raw hex fragment";
   return "";
 }
 
@@ -318,8 +318,8 @@ function rawCntLabelReason(row, label) {
   }
   if (/^asset1[0-9a-z]{20,}$/.test(value)) return "raw asset fingerprint";
   if (/^[0-9a-f]{56}\.[0-9a-f]{0,64}$/.test(value)) return "full raw asset id";
-  if (/^[0-9a-f]{56,120}$/.test(value)) return "full raw hex id";
-  if (/^[0-9a-f]{6,16}$/.test(value)) return "bare raw hex fragment";
+  if (/^[0-9a-f]{32,}$/.test(value)) return "full raw hex id";
+  if (/^[0-9a-f]{6,31}$/.test(value)) return "bare raw hex fragment";
   return "";
 }
 

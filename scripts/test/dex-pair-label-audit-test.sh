@@ -149,6 +149,9 @@ function rows(url) {
     if (mode === "raw-fragment") {
       return [{ ...pawChicoin, asset_a_label: "7ccb5f1c63", asset_b_label: "be18c25cdb", pair_label: "7ccb5f1c63/be18c25cdb" }];
     }
+    if (mode === "raw-long-fragment") {
+      return [{ ...pawChicoin, asset_a_label: "0123456789abcdef012345", pair_label: "0123456789abcdef012345/CHICOIN" }];
+    }
     if (mode === "cip67-prefix") {
       return [{ ...pawChicoin, asset_a_label: "000de140", asset_b_label: "0014df10", pair_label: "000de140/0014df10" }];
     }
@@ -311,7 +314,7 @@ if (summary.shortened_raw_fallbacks !== 4) {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pair-side-mismatch wrong-network-pool pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label trades-raw-label trades-raw-pair-label trades-pair-side-mismatch wrong-network-trade orderbook-raw-label orderbook-raw-pair-label orderbook-pair-side-mismatch wrong-network-orderbook shortened-too-short shortened-too-long missing-pair-label malformed-pair-label object-response orderbook-object-response; do
+for mode in raw-fragment raw-long-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-label pair-side-mismatch wrong-network-pool pairs-raw-side-label volume-raw-fragment volume-raw-side-label trades-raw-side-label trades-raw-label trades-raw-pair-label trades-pair-side-mismatch wrong-network-trade orderbook-raw-label orderbook-raw-pair-label orderbook-pair-side-mismatch wrong-network-orderbook shortened-too-short shortened-too-long missing-pair-label malformed-pair-label object-response orderbook-object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/dex-pair-label-audit.sh" \
     --network=mainnet \
@@ -325,6 +328,7 @@ for mode in raw-fragment cip67-prefix full-asset-id raw-fingerprint raw-side-lab
   fi
   case "$mode" in
     raw-fragment) grep -F 'bare raw hex fragment' "$TMP/${mode}.err" >/dev/null ;;
+    raw-long-fragment) grep -F 'dex_pools row 0 pair_label[0] bare raw hex fragment: "0123456789abcdef012345"' "$TMP/${mode}.err" >/dev/null ;;
     cip67-prefix) grep -F 'naked pool-NFT/CIP-67 prefix' "$TMP/${mode}.err" >/dev/null ;;
     full-asset-id) grep -F 'full raw asset id' "$TMP/${mode}.err" >/dev/null ;;
     raw-fingerprint) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;

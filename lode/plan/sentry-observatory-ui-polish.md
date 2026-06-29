@@ -384,6 +384,9 @@ schemas.
   `scripts/cip26-public-evidence.sh` now rejects stale decoded `pair_label` values on public
   order-detail trade rows and required order-book fill rows when they no longer match
   `asset_in_label`/`asset_out_label`.
+- [x] Latest medium-length raw-hex label hardening is mirrored in the analytics ledger:
+  public DEX/CNT evidence scripts now reject bare 17-31 character hex labels across DEX pair
+  samples and CNT primary labels, while continuing to allow explicit shortened raw fallbacks.
 - [x] Current required-DEX volume-label evidence hardening is mirrored in the analytics ledger:
   `scripts/cip26-public-evidence.sh --require-dex=<DEX>` now audits filtered `/v1/dex/volume`
   rows when present, rejects wrong-DEX volume rows and raw pair fragments, and keeps future
