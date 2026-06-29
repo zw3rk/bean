@@ -292,9 +292,10 @@ done
 
 command -v node >/dev/null || fail "node is required for CNT export JSON validation"
 read -r file_rows metadata_rows < <(
-  node - "$cnt_file" <<'NODE'
+  node - "$cnt_file" "$NETWORK" <<'NODE'
 const fs = require("node:fs");
 const file = process.argv[2];
+const expectedNetwork = process.argv[3];
 let rows = 0;
 let metadata = 0;
 for (const [index, line] of fs.readFileSync(file, "utf8").split(/\r?\n/).entries()) {
@@ -307,6 +308,13 @@ for (const [index, line] of fs.readFileSync(file, "utf8").split(/\r?\n/).entries
     process.exit(1);
   }
   rows += 1;
+  const rowNetwork = String(row?.network ?? "").trim();
+  if (rowNetwork !== expectedNetwork) {
+    console.error(
+      `error: CNT export row ${index + 1} network ${JSON.stringify(rowNetwork)} differs from requested network ${JSON.stringify(expectedNetwork)}`,
+    );
+    process.exit(1);
+  }
   const ticker = String(row?.ticker ?? "").trim();
   const name = String(row?.name ?? "").trim();
   const decimals = Number(row?.decimals ?? 0);

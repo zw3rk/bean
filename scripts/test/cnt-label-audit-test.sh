@@ -109,6 +109,12 @@ function detailRows(mode, url) {
   if (mode === "detail-mismatch" && row.fingerprint === hosky.fingerprint) {
     return [{ ...row, supply: "999" }];
   }
+  if (mode === "detail-first-mint-slot-mismatch" && row.fingerprint === hosky.fingerprint) {
+    return [{ ...row, first_mint_slot: "44584299" }];
+  }
+  if (mode === "detail-asset-name-label-mismatch" && row.fingerprint === hosky.fingerprint) {
+    return [{ ...row, asset_name_label: "HOSKY_RAW" }];
+  }
   if (mode === "detail-wrong-network" && row.fingerprint === hosky.fingerprint) {
     return [{ ...row, network: "preview" }];
   }
@@ -179,7 +185,7 @@ if (hosky.adjusted_supply !== "1,000,000,000.000001") {
 if (summary.errors.length !== 0) throw new Error(`unexpected errors ${JSON.stringify(summary.errors)}`);
 NODE
 
-for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network missing-holder-count missing-first-mint-slot duplicate-token detail-raw-label detail-mismatch detail-wrong-network duplicate-detail no-registry object-response; do
+for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network missing-holder-count missing-first-mint-slot duplicate-token detail-raw-label detail-mismatch detail-first-mint-slot-mismatch detail-asset-name-label-mismatch detail-wrong-network duplicate-detail no-registry object-response; do
   printf '%s\n' "$mode" >"$mode_file"
   if "$ROOT/scripts/cnt-label-audit.sh" \
     --network=mainnet \
@@ -201,6 +207,8 @@ for mode in raw-fingerprint full-asset-id raw-hex-label wrong-network missing-ho
     duplicate-token) grep -F 'cnt_tokens row 1 fingerprint duplicate token identity in route sample' "$TMP/${mode}.err" >/dev/null ;;
     detail-raw-label) grep -F 'raw asset fingerprint' "$TMP/${mode}.err" >/dev/null ;;
     detail-mismatch) grep -F 'detail route differs from leaderboard row' "$TMP/${mode}.err" >/dev/null ;;
+    detail-first-mint-slot-mismatch) grep -F 'cnt_token row 0 first_mint_slot detail route differs from leaderboard row' "$TMP/${mode}.err" >/dev/null ;;
+    detail-asset-name-label-mismatch) grep -F 'cnt_token row 0 asset_name_label detail route differs from leaderboard row' "$TMP/${mode}.err" >/dev/null ;;
     detail-wrong-network) grep -F 'cnt_token row 0 network row network differs from requested network: "preview" expected "mainnet"' "$TMP/${mode}.err" >/dev/null ;;
     duplicate-detail) grep -F 'cnt_token row 0 rows detail route returned multiple rows for leaderboard asset' "$TMP/${mode}.err" >/dev/null ;;
     no-registry) grep -F 'public CNT routes have no registry-enriched rows' "$TMP/${mode}.err" >/dev/null ;;

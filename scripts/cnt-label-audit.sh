@@ -468,7 +468,18 @@ function fetchDetail(row, index) {
 }
 
 function compareDetailRow(summaryRow, detailRow, rowIndex, errors) {
-  for (const field of ["policy_id", "asset_name", "fingerprint", "supply", "holder_count", "ticker", "name", "label"]) {
+  for (const field of [
+    "policy_id",
+    "asset_name",
+    "fingerprint",
+    "supply",
+    "holder_count",
+    "first_mint_slot",
+    "ticker",
+    "name",
+    "asset_name_label",
+    "label",
+  ]) {
     if (text(summaryRow?.[field]) !== text(detailRow?.[field])) {
       errors.push({
         source: "cnt_token",

@@ -42,6 +42,13 @@ case "$mode" in
   whitespace_metadata)
     printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"   ","decimals":0,"name":"   "}\n' >"$out/cnt_asset.jsonl"
     ;;
+  wrong_network)
+    printf '{"network":"preview","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"ABCD","decimals":0,"name":"ABCD Token"}\n' >"$out/cnt_asset.jsonl"
+    ;;
+  mixed_network)
+    printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"ABCD","decimals":0,"name":"ABCD Token"}\n' >"$out/cnt_asset.jsonl"
+    printf '{"network":"preview","policy_id":"cc","asset_name":"dd","fingerprint":"asset1y","supply":2,"holder_count":2,"first_mint_slot":2,"ticker":"WXYZ","decimals":0,"name":"WXYZ Token"}\n' >>"$out/cnt_asset.jsonl"
+    ;;
   dex_file)
     printf '{"network":"mainnet","policy_id":"aa","asset_name":"bb","fingerprint":"asset1x","supply":1,"holder_count":1,"first_mint_slot":1,"ticker":"ABCD","decimals":0,"name":"ABCD Token"}\n' >"$out/cnt_asset.jsonl"
     printf 'bad\n' >"$out/dex_swap.jsonl"
@@ -356,6 +363,34 @@ grep -F 'CIP-26 CNT reload complete' "$TMP/reload.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY' "$TMP/out-reload/public-route-evidence.txt" >/dev/null
 grep -F 'CNT label audit: network=mainnet' "$TMP/out-reload/cnt-label-audit.txt" >/dev/null
 test -s "$TMP/out-reload/cnt-label-audit.json"
+
+if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=wrong_network \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$TMP/mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-wrong-network" \
+    --run-id=test_wrong_network \
+    --export-only >"$TMP/wrong-network.out" 2>"$TMP/wrong-network.err"; then
+  echo "expected wrong-network CNT export row to fail" >&2
+  exit 1
+fi
+grep -F 'CNT export row 1 network "preview" differs from requested network "mainnet"' "$TMP/wrong-network.err" >/dev/null
+
+if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=mixed_network EXPECTED_CNT_ROWS=2 \
+  "$ROOT/scripts/cip26-cnt-reload.sh" \
+    --network=mainnet \
+    --registry-mirror="$TMP/mirror" \
+    --skip-registry-refresh \
+    --off-heap-index="$off_heap" \
+    --out-dir="$TMP/out-mixed-network" \
+    --run-id=test_mixed_network \
+    --export-only >"$TMP/mixed-network.out" 2>"$TMP/mixed-network.err"; then
+  echo "expected mixed-network CNT export rows to fail" >&2
+  exit 1
+fi
+grep -F 'CNT export row 2 network "preview" differs from requested network "mainnet"' "$TMP/mixed-network.err" >/dev/null
 
 if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=no_metadata \
   "$ROOT/scripts/cip26-cnt-reload.sh" \

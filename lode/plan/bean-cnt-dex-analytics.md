@@ -936,9 +936,17 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] Add the next local DEX pair-label hardening slice before accepting future protocol rollout:
   extend the label-audit/Worker fixtures so decoded labels pass, explicit shortened fallbacks pass,
   and raw fragments, fingerprints, full asset ids, and wrong-network rows fail closed.
-- [ ] Add the next recurring CNT/CIP-26 health hardening slice before accepting future registry reloads:
-  cover stale or missing source metadata, zero registry rows, detail drift, missing count fields, and
-  wrong-network rows in the reload/audit fixtures.
+- [x] Add the next recurring CNT/CIP-26 health hardening slice before accepting future registry reloads:
+  stale or missing source metadata, zero registry rows, missing count fields, wrong-network route rows,
+  wrong-network reload artifact rows, and detail-route drift now have local reload/audit fixture
+  coverage. The recurring production gate below remains open for every future CNT refresh.
+- [x] CNT/CIP-26 health slice: reject wrong-network rows in the
+  `cip26-cnt-reload` export artifact before ClickHouse promotion, and extend `cnt-label-audit`
+  detail-route drift checks so `first_mint_slot` and `asset_name_label` cannot diverge between
+  `/v1/cnt/tokens` and `/v1/cnt/token`, with positive, negative, and regression fixture coverage.
+- [ ] Next DEX pair-label hardening slice: extend pair-side consistency checks from pool/pair rows to
+  trade and order-book fill rows, including reversed-direction positives and filtered required-DEX
+  regressions.
 - [ ] Tighten deterministic pending-order evidence before claiming mainnet body capture is complete:
   require body-key correlation, timestamp provenance, stream-frame/post matching, network consistency,
   and browser replay regressions in the local evidence bundle.
