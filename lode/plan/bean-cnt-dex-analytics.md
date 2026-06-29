@@ -2141,8 +2141,10 @@ new external evidence.
   `Donation`, and `Strategy` order fixtures are already pinned below; base-address and
   enterprise-address detection is regression-tested through every pinned real non-swap fixture
   address. Public Koios current-UTxO plus bounded historical scans found no `Record` datum, so finish
-  that item from Box B indexed chain data or a local db-sync/Koios mirror rather than public offset
-  pagination.
+  that item from Box B indexed chain data, a local db-sync/Koios mirror, or the repeatable
+  `:bean-index:sundaeV3OrderAudit` full-index scan rather than public offset pagination. The audit
+  writes a JSON artifact before failing `--require-record-order` or
+  `--require-additional-stake-variant`, so missing evidence remains reviewable.
 - [x] Add explicit SundaeSwap V3 order-kind classification for structurally valid synthetic order
   datums so readiness tests distinguish recognized non-swap variants from malformed data:
   `Strategy`, `Swap`, `Deposit`, `Withdrawal`, `Donation`, `Record`, and unknown detail
@@ -2866,6 +2868,13 @@ new external evidence.
   plus the deliberate open gaps. `SundaeSwapV3FixtureInventoryTest` proves all pinned resources exist
   and that `Record` orders, non-swap pool spends, historical gross-output oracle coverage, and
   additional order-address variants remain the only manifest-level gaps.
+- [x] 2026-06-29 SundaeSwap V3 order-audit tooling:
+  `SundaeSwapV3OrderAuditMain` and the `:bean-index:sundaeV3OrderAudit` Gradle task provide a
+  repeatable off-heap scan for `Record` order and address-variant candidates. The command writes
+  JSON evidence with order-kind counts, datum-resolution state, spend/redeemer state, address forms,
+  and sample refs before any fail-closed requirement exits. Verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SundaeSwapV3OrderAuditTest --rerun-tasks`.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

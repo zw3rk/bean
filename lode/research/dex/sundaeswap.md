@@ -145,6 +145,13 @@ Fixture acquisition path: use Koios `utxo_info`, `datum_info`, and `tx_cbor` for
 UTxO/datum/transaction bytes, and optionally the public coordinator block-body route for
 the containing block. Cardanoscan is not a no-secret machine source for these fixtures at
 the moment: its API requires credentials and explorer pages are not reliable curl inputs.
+For full-index runs, `:bean-index:sundaeV3OrderAudit` scans the order payment credential in an
+off-heap index, classifies resolved order datums by kind, records address variants, and writes the
+JSON evidence before any fail-closed requirement exits. Example:
+`nix develop --accept-flake-config -c gradle :bean-index:sundaeV3OrderAudit
+-PsundaeV3OrderAuditArgs="--off-heap-index=<mainnet-lsm-dir>
+--out=lode/reports/<run>.json --require-record-order"`. Use
+`--require-additional-stake-variant` when the run is meant to prove new address-variant coverage.
 
 Concrete candidates now pinned in durable test resources:
 
@@ -189,7 +196,8 @@ Concrete candidates now pinned in durable test resources:
 Remaining fixture gaps:
 
 - Real `Record` order datum and any additional stake-address variants not represented by the current
-  order fixtures.
+  order fixtures. Use the full-index `sundaeV3OrderAudit` command above before accepting that the
+  fixture is unavailable in a local/offline data source.
 - Non-swap pool spend/redeemer fixtures: fee withdrawal/update, donation, record, and any additional
   variants not represented by the pinned deposit/withdrawal pool spends.
 - Full external oracle/comparison rows that include fee-side, protocol-fee, and payout-output
