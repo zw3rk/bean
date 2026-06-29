@@ -1548,6 +1548,24 @@ new external evidence.
   public order-book coverage claim. Completed by making the fill decoder accept only the documented
   nested V1 datum shape, adding the real Cardogeo seed-backed local fill regression, and rejecting the
   old flat synthetic shape plus malformed source-shaped datums.
+- [x] Local worker slice: add repeatable SundaeSwap V3 order-audit tooling before spending more
+  operator time looking for the remaining `Record` fixture. `SundaeSwapV3OrderAuditMain` and
+  `:bean-index:sundaeV3OrderAudit` now scan off-heap order-script outputs, write JSON examples, and
+  fail closed on requested `Record`/spent/address-variant evidence after archiving the artifact.
+- [ ] Active worker slice: pin the real MuesliSwap V1 `FullMatch` order-book fill candidate from tx
+  `c15cae1ad6b31018e3eb3de4865dea727034cd2cb5c6dd0d740c9e56bcbed04d`, add durable datums/redeemers/
+  payouts, prove the local decoder/export path with a positive test, add any needed fail-closed
+  coverage, and keep public order-book coverage/backfill unchecked.
+- [ ] Active worker slice: advance Minswap V2 positive pending-intent context evidence. If a real
+  order plus trusted pool-pair context can be pinned, add the positive fixture/test; otherwise harden
+  the executable no-guess guard and write the concrete acquisition command while keeping decoded
+  intent public evidence unchecked.
+- [ ] Active worker slice: harden `MuesliSwapAmmOneSideDepositAudit` output so the eventual mainnet
+  LSM run returns bounded candidate refs/datum hashes/redeemer step examples, not only aggregate
+  counts. This does not close Muesli AMM public coverage without a real vector or full-index evidence.
+- [ ] Active read-only slice: reconcile Sundae public-source findings for `Record` orders, non-swap
+  pool spends, and historical gross-output oracle rows into the lode ledger or fixtures if the audit
+  finds concrete candidates.
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2 --require-observatory-screenshot`
