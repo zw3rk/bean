@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,12 +27,15 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /** Durable Splash/Spectrum live pool seeds for the future decoder cycle. */
@@ -46,6 +50,8 @@ final class SplashSpectrumFixtureSeedTest {
       "/dex/splash-spectrum/cfmm-v6/pool-89bb.properties";
   private static final String WEIGHTED_V2_POOL =
       "/dex/splash-spectrum/weighted-v2/pool-2435.properties";
+  private static final String UNRESOLVED_LIVE_FAMILIES =
+      "/dex/splash-spectrum/unresolved-live-families.tsv";
   private static final List<String> POOL_RESOURCES =
       List.of(CFMM_V1_POOL, CFMM_V5_POOL, CFMM_V6_POOL, WEIGHTED_V2_POOL);
 
@@ -139,6 +145,42 @@ final class SplashSpectrumFixtureSeedTest {
                     return name.contains("splash") || name.contains("spectrum");
                   }),
           resource);
+    }
+  }
+
+  @Test
+  void unresolvedLiveFamilySeedsStayTrackedButUnregistered() {
+    List<UnresolvedFamily> families = loadUnresolvedFamilies();
+
+    assertEquals(5, families.size(), "audit pins five unresolved live credentials");
+    assertEquals(
+        Set.of("cfmm:v2", "cfmm:v4", "stable:v1", "weighted:v1"),
+        families.stream().map(UnresolvedFamily::family).collect(java.util.stream.Collectors.toSet()));
+    assertEquals(
+        2,
+        families.stream().filter(f -> f.family().equals("weighted:v1")).count(),
+        "weighted:v1 has two live credentials");
+    assertFalse(
+        DexRegistry.mainnet().defs().stream()
+            .anyMatch(
+                d -> {
+                  String name = d.displayName().toLowerCase();
+                  return name.contains("splash") || name.contains("spectrum");
+                }));
+
+    for (UnresolvedFamily family : families) {
+      assertTrue(
+          List.of("cfmm_v2_pool", "cfmm_v4_pool", "stable_v1_pool", "weighted_v1_pool")
+              .contains(family.surface()),
+          family.family());
+      assertEquals(28, family.paymentCredential().length, family.family());
+      assertTrue(family.sampleRef().matches("[0-9a-f]{64}#[0-9]+"), family.family());
+      assertTrue(family.apiRows() > 0, family.family());
+      assertEquals(0, family.spentRows(), family.family());
+      assertEquals(family.apiRows(), family.inlineDatumRows(), family.family());
+      assertFalse(family.sourceArtifactResolved(), family.family());
+      assertFalse(family.decoderRegistered(), family.family());
+      assertFalse(family.publicCoverageVerified(), family.family());
     }
   }
 
@@ -375,6 +417,24 @@ final class SplashSpectrumFixtureSeedTest {
     return p;
   }
 
+  private static List<UnresolvedFamily> loadUnresolvedFamilies() {
+    InputStream in = SplashSpectrumFixtureSeedTest.class.getResourceAsStream(UNRESOLVED_LIVE_FAMILIES);
+    if (in == null) {
+      throw new IllegalStateException("missing resource " + UNRESOLVED_LIVE_FAMILIES);
+    }
+    try (in; BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8))) {
+      return reader
+          .lines()
+          .filter(line -> !line.isBlank())
+          .filter(line -> !line.startsWith("#"))
+          .skip(1)
+          .map(UnresolvedFamily::parse)
+          .toList();
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + UNRESOLVED_LIVE_FAMILIES, e);
+    }
+  }
+
   private static byte[] hex(Properties p, String key) {
     return HEX.parseHex(required(p, key));
   }
@@ -397,6 +457,45 @@ final class SplashSpectrumFixtureSeedTest {
   }
 
   private record AssetKey(String policy, String name) {}
+
+  private record UnresolvedFamily(
+      String family,
+      String surface,
+      byte[] paymentCredential,
+      long apiRows,
+      long spentRows,
+      long inlineDatumRows,
+      String sampleRef,
+      boolean sourceArtifactResolved,
+      boolean decoderRegistered,
+      boolean publicCoverageVerified) {
+    private static UnresolvedFamily parse(String line) {
+      String[] fields = line.split("\\t", -1);
+      if (fields.length != 10) {
+        throw new IllegalStateException("bad unresolved family row: " + line);
+      }
+      return new UnresolvedFamily(
+          fields[0],
+          fields[1],
+          HEX.parseHex(fields[2]),
+          Long.parseLong(fields[3]),
+          Long.parseLong(fields[4]),
+          Long.parseLong(fields[5]),
+          fields[6],
+          Boolean.parseBoolean(fields[7]),
+          Boolean.parseBoolean(fields[8]),
+          Boolean.parseBoolean(fields[9]));
+    }
+
+    UnresolvedFamily {
+      paymentCredential = paymentCredential.clone();
+    }
+
+    @Override
+    public byte[] paymentCredential() {
+      return paymentCredential.clone();
+    }
+  }
 
   private record PoolFixture(
       String ref,

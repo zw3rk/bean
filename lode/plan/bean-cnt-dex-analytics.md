@@ -2330,6 +2330,8 @@ integration gate is actually complete.
 - [ ] Capture Splash/Spectrum golden vectors for pool states, swaps, non-swap spends, pending orders,
   and an external oracle row. Source-mapped Spectrum legacy `cfmm:v1`, Splash/Spectrum `cfmm:v5`,
   Splash/Spectrum `cfmm:v6`, and Splash/Spectrum `weighted:v2` pool seeds are now pinned and tested;
+  unresolved live-family locator seeds are pinned for `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both
+  `weighted:v1` credentials with explicit non-authority flags;
   Spectrum legacy `cfmm:v1` has one unregistered local pool-state decoder for the pinned ADA/native
   pool, and Splash current `cfmm:v5`/`cfmm:v6` datum parsing is pinned locally without registry
   coverage. Unresolved live families, old/new swap pairs, non-swap spends, pending orders, and oracle
@@ -2704,6 +2706,12 @@ integration gate is actually complete.
   and `DexCntEnricherTest` exercise all three committed scoop fixtures, including directional fee
   side and ADA-volume row assertions. External oracle rows, real `Record` datums, and non-swap
   pool-spend fixtures remain open.
+- [x] 2026-06-29 Splash/Spectrum unresolved live-family locator seeds:
+  `unresolved-live-families.tsv` records the live `cfmm:v2`, `cfmm:v4`, `stable:v1`, and two
+  `weighted:v1` pool credentials from the Splash/Spectrum audit with sample refs, API row counts,
+  inline-datum counts, and explicit `source_artifact_resolved=false`, `decoder_registered=false`, and
+  `public_coverage_verified=false` flags. `SplashSpectrumFixtureSeedTest` proves those families stay
+  tracked but absent from `DexRegistry.mainnet()`.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request
