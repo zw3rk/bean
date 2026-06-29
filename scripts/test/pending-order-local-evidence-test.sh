@@ -43,9 +43,55 @@ body_bytes() {
   wc -c <"$1" | tr -d ' '
 }
 
+write_spending_body_consuming() {
+  local consumed_tx_id="$1"
+  local consumed_output_index="$2"
+  local out_file="$3"
+  node - "$consumed_tx_id" "$consumed_output_index" "$out_file" <<'NODE'
+const fs = require("node:fs");
+
+const [txId, outputIndexText, outFile] = process.argv.slice(2);
+const outputIndex = Number(outputIndexText);
+
+function cborUint(value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`invalid output index: ${value}`);
+  }
+  if (value < 24) return Buffer.from([value]);
+  if (value <= 0xff) return Buffer.from([0x18, value]);
+  if (value <= 0xffff) {
+    const out = Buffer.alloc(3);
+    out[0] = 0x19;
+    out.writeUInt16BE(value, 1);
+    return out;
+  }
+  if (value <= 0xffffffff) {
+    const out = Buffer.alloc(5);
+    out[0] = 0x1a;
+    out.writeUInt32BE(value, 1);
+    return out;
+  }
+  const out = Buffer.alloc(9);
+  out[0] = 0x1b;
+  out.writeBigUInt64BE(BigInt(value), 1);
+  return out;
+}
+
+fs.writeFileSync(
+  outFile,
+  Buffer.concat([
+    Buffer.from("synthetic-spending-body:", "utf8"),
+    Buffer.from([0x82, 0x58, 0x20]),
+    Buffer.from(txId, "hex"),
+    cborUint(outputIndex),
+  ])
+);
+NODE
+}
+
 mkdir -p "$out/bodies/mainnet"
 printf 'pending-body-cbor' >"$out/bodies/mainnet/$pending_tx_id.cbor"
-printf 'spending-body-cbor' >"$out/bodies/mainnet/$spending_tx_id.cbor"
+write_spending_body_consuming "$pending_tx_id" 0 "$out/bodies/mainnet/$spending_tx_id.cbor"
 pending_body_bytes="$(body_bytes "$out/bodies/mainnet/$pending_tx_id.cbor")"
 spending_body_bytes="$(body_bytes "$out/bodies/mainnet/$spending_tx_id.cbor")"
 pending_body_sha="$(sha256_file "$out/bodies/mainnet/$pending_tx_id.cbor")"
@@ -137,6 +183,17 @@ case "${FAKE_GRADLE_MODE:-good}" in
     ;;
   body_digest_mismatch)
     write_fetches "$pending_tx_id" "$spending_tx_id" "$pending_body_bytes" "$spending_body_bytes" "$pending_body_sha" "0000000000000000000000000000000000000000000000000000000000000000"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  spending_body_does_not_consume_pending_output)
+    write_spending_body_consuming "$other_tx_id" 0 "$out/bodies/mainnet/$spending_tx_id.cbor"
+    spending_body_bytes="$(body_bytes "$out/bodies/mainnet/$spending_tx_id.cbor")"
+    spending_body_sha="$(sha256_file "$out/bodies/mainnet/$spending_tx_id.cbor")"
+    write_fetches \
+      "$pending_tx_id" "$spending_tx_id" \
+      "$pending_body_bytes" "$spending_body_bytes" \
+      "$pending_body_sha" "$spending_body_sha"
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
@@ -415,11 +472,18 @@ grep -F 'stream_pending_last_seen_age_ms=3000' "$TMP/evidence/timestamp-age.prop
 grep -F 'stream_filled_last_seen_age_ms=2000' "$TMP/evidence/timestamp-age.properties" >/dev/null
 grep -F 'pending_body_fetch_age_ms=2000' "$TMP/evidence/timestamp-age.properties" >/dev/null
 grep -F 'spending_body_fetch_age_ms=2000' "$TMP/evidence/timestamp-age.properties" >/dev/null
-(
-  cd "$ROOT/cloud/sentry-api-cf"
-  PENDING_ORDER_EVIDENCE_DIR="$TMP/evidence" \
-    node --test --experimental-transform-types test/pending-order-evidence-replay.test.ts
-)
+grep -F 'replays generated pending-order local evidence bundle' \
+  "$TMP/evidence/browser-ui-replay.log" >/dev/null
+grep -F -- '- [x] Captured body bytes, SHA-256 digests, and UTC timestamps validated against body artifacts and coordinator fetches.' \
+  "$TMP/evidence/production-evidence-checklist.md" >/dev/null
+grep -F -- '- [x] Consumed-output filled reconciliation validated: spending tx consumes the pending order output.' \
+  "$TMP/evidence/production-evidence-checklist.md" >/dev/null
+grep -F -- '- [x] Browser/UI replay validated through cloud/sentry-api-cf/test/pending-order-evidence-replay.test.ts; see browser-ui-replay.log.' \
+  "$TMP/evidence/production-evidence-checklist.md" >/dev/null
+grep -F -- '- [ ] Deterministic mainnet body-capture proof from a controlled mainnet cardano-node peered to the sentry inbound port.' \
+  "$TMP/evidence/production-evidence-checklist.md" >/dev/null
+grep -F -- '- [ ] Live pending/filled proof for a real mainnet DEX order captured end-to-end.' \
+  "$TMP/evidence/production-evidence-checklist.md" >/dev/null
 
 GRADLE_BIN="$fake_gradle" "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=dry_run \
@@ -543,6 +607,16 @@ if FAKE_GRADLE_MODE=body_digest_mismatch GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'does not match coordinator fetch 0000000000000000000000000000000000000000000000000000000000000000' \
   "$TMP/body-digest-mismatch.err" >/dev/null
+
+if FAKE_GRADLE_MODE=spending_body_does_not_consume_pending_output GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=spending_body_does_not_consume_pending_output \
+  --out-dir="$TMP/spending-body-does-not-consume-pending-output" >/dev/null 2>"$TMP/spending-body-does-not-consume-pending-output.err"; then
+  echo "expected missing consumed-output proof to fail" >&2
+  exit 1
+fi
+grep -F 'does not consume pending order output aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#0' \
+  "$TMP/spending-body-does-not-consume-pending-output.err" >/dev/null
 
 if FAKE_GRADLE_MODE=missing_raw_object_key GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \

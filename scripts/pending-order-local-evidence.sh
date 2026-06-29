@@ -56,6 +56,13 @@ require_summary_value() {
     || fail "summary.properties does not record $key=$expected"
 }
 
+summary_value() {
+  local key="$1"
+  awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); found = 1; exit }
+                         END { exit found ? 0 : 1 }' \
+    "$OUT_DIR/summary.properties" || fail "summary.properties missing $key"
+}
+
 require_count() {
   local actual="$1"
   local expected="$2"
@@ -324,10 +331,12 @@ require_summary_evidence_correlation() {
   local summary_file="$1"
   local tx_file="$2"
   local posts_file="$3"
-  node - "$summary_file" "$tx_file" "$posts_file" <<'NODE'
+  local body_dir="$4"
+  node - "$summary_file" "$tx_file" "$posts_file" "$body_dir" <<'NODE'
 const fs = require("node:fs");
+const path = require("node:path");
 
-const [summaryPath, txPath, postsPath] = process.argv.slice(2);
+const [summaryPath, txPath, postsPath, bodyDir] = process.argv.slice(2);
 
 function fail(message) {
   console.error(`error: ${message}`);
@@ -382,6 +391,34 @@ function requireTxId(value, label) {
   }
 }
 
+function cborUint(value, label) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    fail(`${label} is not a non-negative safe integer`);
+  }
+  if (value < 24) {
+    return Buffer.from([value]);
+  }
+  if (value <= 0xff) {
+    return Buffer.from([0x18, value]);
+  }
+  if (value <= 0xffff) {
+    const out = Buffer.alloc(3);
+    out[0] = 0x19;
+    out.writeUInt16BE(value, 1);
+    return out;
+  }
+  if (value <= 0xffffffff) {
+    const out = Buffer.alloc(5);
+    out[0] = 0x1a;
+    out.writeUInt32BE(value, 1);
+    return out;
+  }
+  const out = Buffer.alloc(9);
+  out[0] = 0x1b;
+  out.writeBigUInt64BE(BigInt(value), 1);
+  return out;
+}
+
 const summary = parseSummary(summaryPath);
 const network = requireSummaryString(summary, "network");
 const pendingTxId = requireSummaryString(summary, "pending_tx_id");
@@ -414,6 +451,8 @@ if (txIds.size !== 2 || !txIds.has(pendingTxId) || !txIds.has(spendingTxId)) {
 }
 
 const posts = jsonLines(postsPath, "pending-order-posts.jsonl");
+let pendingPost = null;
+let filledPost = null;
 for (const [index, row] of posts.entries()) {
   const label = `pending-order-posts.jsonl row ${index + 1}`;
   if (row.network !== network) {
@@ -426,6 +465,32 @@ for (const [index, row] of posts.entries()) {
   if (row.last_seen !== expectedLastSeen) {
     fail(`${label} last_seen ${JSON.stringify(row.last_seen)} does not match ${row.status === "filled" ? "spending" : "pending"} tx-body observed_at ${JSON.stringify(expectedLastSeen)}`);
   }
+  if (row.status === "pending") {
+    pendingPost = row;
+  }
+  if (row.status === "filled") {
+    filledPost = row;
+  }
+}
+if (pendingPost === null || filledPost === null) {
+  fail("pending-order-posts.jsonl must contain pending and filled rows");
+}
+if (pendingPost.output_index !== filledPost.output_index) {
+  fail("pending and filled rows disagree on output_index");
+}
+const outputIndex = pendingPost.output_index;
+const spendingBodyPath = path.join(bodyDir, network, `${spendingTxId}.cbor`);
+if (!fs.existsSync(spendingBodyPath)) {
+  fail(`missing spending body artifact for consumed-output proof: ${spendingBodyPath}`);
+}
+const spendingBody = fs.readFileSync(spendingBodyPath);
+const consumedInputNeedle = Buffer.concat([
+  Buffer.from([0x82, 0x58, 0x20]),
+  Buffer.from(pendingTxId, "hex"),
+  cborUint(outputIndex, "pending-order output_index"),
+]);
+if (spendingBody.indexOf(consumedInputNeedle) === -1) {
+  fail(`${spendingBodyPath} does not consume pending order output ${pendingTxId}#${outputIndex}`);
 }
 NODE
 }
@@ -827,6 +892,90 @@ requireMatchingFramePayloads(postEvents, frameEvents);
 NODE
 }
 
+run_browser_ui_replay() {
+  local replay_dir="$ROOT/cloud/sentry-api-cf"
+  local replay_test="$replay_dir/test/pending-order-evidence-replay.test.ts"
+  local log="$OUT_DIR/browser-ui-replay.log"
+
+  [ -f "$replay_test" ] || fail "missing browser/UI replay test: $replay_test"
+  (
+    cd "$replay_dir"
+    PENDING_ORDER_EVIDENCE_DIR="$OUT_DIR" \
+      node --test --experimental-transform-types test/pending-order-evidence-replay.test.ts
+  ) >"$log" 2>&1 || {
+    sed -n '1,200p' "$log" >&2
+    fail "browser/UI evidence replay failed; see $log"
+  }
+  grep -F 'replays generated pending-order local evidence bundle' "$log" >/dev/null \
+    || fail "browser-ui-replay.log does not prove the generated evidence bundle was replayed"
+}
+
+write_production_evidence_checklist() {
+  local checklist="$OUT_DIR/production-evidence-checklist.md"
+  local network
+  local pending_tx_id
+  local spending_tx_id
+  local generated_at
+  network="$(summary_value network)"
+  pending_tx_id="$(summary_value pending_tx_id)"
+  spending_tx_id="$(summary_value spending_tx_id)"
+  generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  cat >"$checklist" <<EOF
+# Pending-Order Production Evidence Checklist
+
+Run id: $RUN_ID
+Evidence directory: $OUT_DIR
+Generated at: $generated_at
+Local fixture network: $network
+Pending tx id: $pending_tx_id
+Spending tx id: $spending_tx_id
+
+This bundle proves local evidence readiness only. It does not close the production gates below.
+
+## Local Readiness
+
+- [x] Captured body bytes, SHA-256 digests, and UTC timestamps validated against body artifacts and coordinator fetches.
+- [x] Body-route evidence validated with successful GET /v1/bodies/$network/tx/<tx_id> fetches.
+- [x] pending_order stream frames validated against pending-order posts.
+- [x] Decoded pending and filled order intents validated.
+- [x] Consumed-output filled reconciliation validated: spending tx consumes the pending order output.
+- [x] Browser/UI replay validated through cloud/sentry-api-cf/test/pending-order-evidence-replay.test.ts; see browser-ui-replay.log.
+
+## Production Mainnet Gates
+
+- [ ] Deterministic mainnet body-capture proof from a controlled mainnet cardano-node peered to the sentry inbound port.
+- [ ] Captured production body bytes, SHA-256 digests, and UTC timestamps archived for the pending and spending transactions.
+- [ ] Production body-route evidence archived for GET /v1/bodies/mainnet/tx/<tx_id> with status, byte count, digest, and fetched_at.
+- [ ] Live mainnet pending_order stream frames archived for the pending and filled events.
+- [ ] Live mainnet decoded pending order archived with dex, tx_id, output_index, coin, and intent fields.
+- [ ] Live mainnet consumed-output filled reconciliation archived: filled event tied to the tx that spends the pending order output.
+- [ ] Browser/UI proof archived for mainnet showing the pending/filled overlay, decoded intent, body captured state, and timestamps.
+- [ ] Live pending/filled proof for a real mainnet DEX order captured end-to-end.
+EOF
+}
+
+require_production_evidence_checklist() {
+  local checklist="$OUT_DIR/production-evidence-checklist.md"
+  [ -s "$checklist" ] || fail "missing or empty production evidence checklist: $checklist"
+  grep -Fx -- "- [x] Captured body bytes, SHA-256 digests, and UTC timestamps validated against body artifacts and coordinator fetches." "$checklist" >/dev/null \
+    || fail "production checklist lacks local body byte/digest/timestamp readiness"
+  grep -Fx -- "- [x] Body-route evidence validated with successful GET /v1/bodies/$(summary_value network)/tx/<tx_id> fetches." "$checklist" >/dev/null \
+    || fail "production checklist lacks local body-route readiness"
+  grep -Fx -- "- [x] pending_order stream frames validated against pending-order posts." "$checklist" >/dev/null \
+    || fail "production checklist lacks local pending_order stream readiness"
+  grep -Fx -- "- [x] Decoded pending and filled order intents validated." "$checklist" >/dev/null \
+    || fail "production checklist lacks local decoded-order readiness"
+  grep -Fx -- "- [x] Consumed-output filled reconciliation validated: spending tx consumes the pending order output." "$checklist" >/dev/null \
+    || fail "production checklist lacks local consumed-output readiness"
+  grep -Fx -- "- [x] Browser/UI replay validated through cloud/sentry-api-cf/test/pending-order-evidence-replay.test.ts; see browser-ui-replay.log." "$checklist" >/dev/null \
+    || fail "production checklist lacks local browser/UI replay readiness"
+  grep -Fx -- "- [ ] Deterministic mainnet body-capture proof from a controlled mainnet cardano-node peered to the sentry inbound port." "$checklist" >/dev/null \
+    || fail "production checklist must leave deterministic mainnet body-capture proof unchecked"
+  grep -Fx -- "- [ ] Live pending/filled proof for a real mainnet DEX order captured end-to-end." "$checklist" >/dev/null \
+    || fail "production checklist must leave live pending/filled proof unchecked"
+}
+
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 OUT_DIR="${OUT_DIR:-}"
 DRY_RUN=0
@@ -940,12 +1089,18 @@ require_json_evidence_shapes \
 require_summary_evidence_correlation \
   "$OUT_DIR/summary.properties" \
   "$OUT_DIR/tx-body-seen.jsonl" \
-  "$OUT_DIR/pending-order-posts.jsonl"
+  "$OUT_DIR/pending-order-posts.jsonl" \
+  "$OUT_DIR/bodies"
 write_timestamp_age_evidence \
   "$OUT_DIR/tx-body-seen.jsonl" \
   "$OUT_DIR/coordinator-fetches.tsv" \
   "$OUT_DIR/pending-order-posts.jsonl" \
   "$OUT_DIR/stream-frames.txt" \
   "$OUT_DIR/timestamp-age.properties"
+run_browser_ui_replay
+write_production_evidence_checklist
+require_production_evidence_checklist
 
 echo "✓ pending-order local evidence: $OUT_DIR"
+echo "  browser_ui_replay=$OUT_DIR/browser-ui-replay.log"
+echo "  production_checklist=$OUT_DIR/production-evidence-checklist.md"

@@ -49,6 +49,50 @@ different places also catch the fleeting/conflicting txs that never reach a bloc
    ```
    In R2, `raw/<net>/tx/…` then fills with the pushed mempool.
 
+4. **Run the local evidence readiness wrapper before the mainnet proof.** This does not use real
+   mainnet traffic; it proves the evidence bundle shape, local body route replay, pending/filled
+   stream replay, consumed-output reconciliation, and UI renderer replay are wired together.
+   ```
+   scripts/pending-order-local-evidence.sh --run-id=<operator-run-id>
+   ```
+   The wrapper writes `lode/reports/pending-order-local-<run-id>/` by default, including:
+   - `tx-body-seen.jsonl` — pending tx body and spending tx body announcements with UTC
+     `observed_at` timestamps and `raw/<network>/tx/<tx_id>` object keys.
+   - `bodies/<network>/<tx_id>.cbor` — captured body bytes for both transactions.
+   - `coordinator-fetches.tsv` — body-route GET evidence with status, byte count, SHA-256 digest,
+     and UTC `fetched_at`.
+   - `pending-order-posts.jsonl` — pushed pending/filled order events with decoded `intent`.
+   - `stream-frames.txt` — captured `event: pending_order` SSE frames.
+   - `browser-ui-replay.log` — public mempool-panel replay against the generated evidence.
+   - `production-evidence-checklist.md` — local readiness checks plus unchecked production gates.
+
+5. **Attach the production proof package.** For a real controlled-node mainnet run, copy the local
+   evidence bundle shape, but replace the synthetic fixture with live mainnet artifacts from the
+   controlled-node feed and public/UI routes. Do not mark either mainnet gate complete until the
+   corresponding live artifact is archived.
+
+## Production evidence checklist
+
+Keep this checklist with the dated production evidence report. The local wrapper may check the local
+readiness items in its generated `production-evidence-checklist.md`; the items below stay unchecked
+until the controlled-node mainnet run is complete.
+
+- [ ] Deterministic mainnet body-capture proof from a controlled mainnet cardano-node peered to
+  `137.66.56.242:3000` (or the current mainnet sentry endpoint), with timestamped sentry logs showing
+  `in=1+` and `tx_id_seen`, `tx_body_seen`, and body uploads increasing.
+- [ ] Captured production body bytes, SHA-256 digests, and UTC timestamps archived for the pending
+  order transaction and the later spending transaction.
+- [ ] Production body-route evidence archived for `GET /v1/bodies/mainnet/tx/<tx_id>` with status,
+  byte count, digest, and `fetched_at`, matching the captured body artifacts.
+- [ ] Live mainnet `pending_order` stream frames archived for the pending event and the filled event.
+- [ ] Live mainnet decoded pending order archived with `dex`, `tx_id`, `output_index`, `coin`, and
+  non-empty `intent` fields.
+- [ ] Live mainnet consumed-output filled reconciliation archived: the filled event is tied to the
+  transaction that spends `<pending_tx_id>#<output_index>`.
+- [ ] Browser/UI proof archived for mainnet showing the pending/filled overlay, decoded intent, body
+  captured state, and timestamps.
+- [ ] Live pending/filled proof for a real mainnet DEX order captured end-to-end.
+
 ## Notes / gotchas
 
 - **The node pushes *its* mempool**, so its view depends on how well it is connected — use a node that
@@ -59,3 +103,5 @@ different places also catch the fleeting/conflicting txs that never reach a bloc
 - This is also the **only** way to exercise inbound capture *now*; the organic `in=` from PeerSharing
   self-advertisement is the slow bonus. The fully-reliable long-term path is registering the sentry's
   IP as a pool relay (ledger peers dial it, stake-weighted).
+- The local readiness wrapper is intentionally synthetic. It must not be cited as deterministic
+  mainnet body-capture proof or live pending/filled proof.
