@@ -243,6 +243,14 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
   }
 
   @Override
+  public List<QueryIndex.AccountUpdate> accountUpdates(Credential stake) {
+    List<QueryIndex.AccountUpdate> events = new ArrayList<>(base.accountUpdates(stake));
+    events.addAll(overlay.accountUpdates(stake));
+    events.sort(Comparator.comparingLong(QueryIndex.AccountUpdate::slot));
+    return events;
+  }
+
+  @Override
   public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
     return mergeDistinct(
         base.pageDistinctAddresses(after, limit), overlay.pageDistinctAddresses(after, limit), limit);

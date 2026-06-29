@@ -19,8 +19,10 @@ package com.zw3rk.bean.index;
 import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
 import static com.zw3rk.bean.index.IndexCodecs.assetKey;
 import static com.zw3rk.bean.index.IndexCodecs.credKey;
+import static com.zw3rk.bean.index.IndexCodecs.decodeAccountUpdate;
 import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
 import static com.zw3rk.bean.index.IndexCodecs.decodeMintEvent;
+import static com.zw3rk.bean.index.IndexCodecs.encodeAccountUpdate;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeScript;
@@ -32,6 +34,7 @@ import static com.zw3rk.bean.index.IndexCodecs.refKey;
 import static com.zw3rk.bean.index.IndexCodecs.slotKey;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -70,7 +73,8 @@ import org.rocksdb.WriteOptions;
  */
 public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
-  public static final int SCHEMA_VERSION = 2; // 2: + mintHistory CF (Koios asset_history, WS-3)
+  // 2: + mintHistory CF (asset_history, WS-3); 3: + accountUpdates CF (account_updates, increment C)
+  public static final int SCHEMA_VERSION = 3;
 
   private static final byte[] EMPTY = new byte[0];
   private static final byte[] META_SCHEMA = utf8("schema");
@@ -97,6 +101,7 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     ASSET_SUPPLY("assetSupply"),
     ASSET_FIRST_MINT("assetFirstMint"),
     MINT_HISTORY("mintHistory"),
+    ACCOUNT_UPDATES("accountUpdates"),
     ROLLBACK_JOURNAL("rollbackJournal");
 
     private final byte[] name;
@@ -246,6 +251,13 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
               batch, undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
       case IndexMutation.ApplyMint m ->
           applyMint(batch, undo, m.asset(), m.quantity(), m.slot(), m.txId());
+      case IndexMutation.PutAccountUpdate m ->
+          put(
+              batch,
+              undo,
+              Cf.ACCOUNT_UPDATES,
+              accountUpdateKey(m.stake(), m.slot(), m.txId(), m.type()),
+              encodeAccountUpdate(new AccountUpdate(m.type(), m.slot(), m.txId(), m.target())));
     }
   }
 
@@ -505,6 +517,16 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   }
 
   @Override
+  public List<AccountUpdate> accountUpdates(Credential stake) {
+    List<AccountUpdate> out = new ArrayList<>();
+    for (byte[] value : scanValues(Cf.ACCOUNT_UPDATES, variablePrefix(credKey(stake)))) {
+      out.add(decodeAccountUpdate(value));
+    }
+    out.sort(Comparator.comparingLong(AccountUpdate::slot));
+    return out;
+  }
+
+  @Override
   public void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {
     for (byte[] value : scanValues(Cf.METADATA_BY_SLOT)) {
       consumer.accept(decodeMetadata(value));
@@ -676,6 +698,17 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
         .put(prefix)
         .putLong(slot)
         .put(txId)
+        .array();
+  }
+
+  /** Account-update key: length-prefixed credKey ++ slot ++ txId ++ type (type disambiguates RegDeleg). */
+  private static byte[] accountUpdateKey(Credential stake, long slot, byte[] txId, byte type) {
+    byte[] prefix = variablePrefix(credKey(stake));
+    return ByteBuffer.allocate(prefix.length + Long.BYTES + txId.length + 1)
+        .put(prefix)
+        .putLong(slot)
+        .put(txId)
+        .put(type)
         .array();
   }
 

@@ -166,6 +166,12 @@ public final class RichHttpServer implements AutoCloseable {
     } else if ("/accounts".equals(path)) {
       Page p = Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
       respond(ex, 200, api.accountList(p.after(), p.limit()));
+    } else if (path.startsWith("/account/") && path.endsWith("/updates")) {
+      String seg = segment(path, "/account/");
+      respond(
+          ex,
+          200,
+          api.accountUpdates(stakeCred(seg.substring(0, seg.length() - "/updates".length()))));
     } else if ("/pools".equals(path)) {
       respond(ex, 200, requireLedger().pools());
     } else if ("/pools/retired".equals(path)) {
@@ -230,6 +236,19 @@ public final class RichHttpServer implements AutoCloseable {
   /** A pool-id path segment: CIP-5 bech32 ({@code pool1…}) or raw hex (28-byte operator key hash). */
   private static byte[] poolIdBytes(String s) {
     return s.startsWith("pool") ? Bech32.decode(s).data() : HEX.parseHex(s);
+  }
+
+  /** A stake-account path segment: bech32 reward address ({@code stake…}) or raw 29-byte hex. */
+  private static com.zw3rk.bean.ledger.conway.Credential stakeCred(String s) {
+    byte[] addr = s.startsWith("stake") ? Bech32.decode(s).data() : HEX.parseHex(s);
+    if (addr.length < 29) {
+      throw new IllegalArgumentException("not a stake/reward address: " + s);
+    }
+    byte[] hash = java.util.Arrays.copyOfRange(addr, 1, 29);
+    boolean isScript = (addr[0] & 0xF0) == 0xF0; // 0xE_ = key, 0xF_ = script reward address
+    return isScript
+        ? com.zw3rk.bean.ledger.conway.Credential.scriptHash(hash)
+        : com.zw3rk.bean.ledger.conway.Credential.keyHash(hash);
   }
 
   /** A path address: bech32 ({@code addr…}/{@code stake…}) or raw hex. */

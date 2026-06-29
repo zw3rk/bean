@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -78,6 +79,7 @@ public final class BlockProjector {
           .quantities()
           .forEach(
               (asset, qty) -> out.add(new IndexMutation.ApplyMint(asset, qty, point.slot(), txId)));
+      projectAccountUpdates(out, tx, point.slot(), txId);
     } else {
       Transaction.Collateral coll = tx.collateral();
       List<Transaction.Input> cin = coll.inputs();
@@ -89,6 +91,45 @@ public final class BlockProjector {
             out, new OutputRef(txId, tx.outputs().size()), blockIndex, coll.returnOutput(), point);
       }
     }
+  }
+
+  /**
+   * Emit a {@link IndexMutation.PutAccountUpdate} per stake-account certificate (Koios {@code
+   * account_updates}): registration / deregistration / delegation. A combined {@code RegDeleg} emits
+   * both a registration and a delegation. Pool/DRep/committee certs are not account updates.
+   */
+  private static void projectAccountUpdates(
+      List<IndexMutation> out, Transaction tx, long slot, byte[] txId) {
+    for (Cert cert : tx.certificates().certs()) {
+      switch (cert) {
+        case Cert.RegStaking r ->
+            out.add(new IndexMutation.PutAccountUpdate(r.stake(), (byte) 0, slot, txId, new byte[0]));
+        case Cert.UnRegStaking u ->
+            out.add(new IndexMutation.PutAccountUpdate(u.stake(), (byte) 1, slot, txId, new byte[0]));
+        case Cert.DelegStaking d ->
+            out.add(
+                new IndexMutation.PutAccountUpdate(
+                    d.stake(), (byte) 2, slot, txId, poolTarget(d.delegatee())));
+        case Cert.RegDeleg rd -> {
+          out.add(new IndexMutation.PutAccountUpdate(rd.stake(), (byte) 0, slot, txId, new byte[0]));
+          out.add(
+              new IndexMutation.PutAccountUpdate(
+                  rd.stake(), (byte) 2, slot, txId, poolTarget(rd.delegatee())));
+        }
+        default -> {
+          // pool / DRep / committee certs are not stake-account updates
+        }
+      }
+    }
+  }
+
+  /** The pool id a {@code delegatee} delegates stake to, or empty for a vote-only delegation. */
+  private static byte[] poolTarget(Cert.Delegatee delegatee) {
+    return switch (delegatee) {
+      case Cert.Delegatee.Stake s -> s.poolId();
+      case Cert.Delegatee.StakeVote sv -> sv.poolId();
+      case Cert.Delegatee.Vote ignored -> new byte[0];
+    };
   }
 
   private static void projectCreateOutput(

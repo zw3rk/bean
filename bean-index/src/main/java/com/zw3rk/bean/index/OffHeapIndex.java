@@ -20,7 +20,9 @@ import static com.zw3rk.bean.index.IndexCodecs.assetIdFromKey;
 import static com.zw3rk.bean.index.IndexCodecs.assetKey;
 import static com.zw3rk.bean.index.IndexCodecs.credKey;
 import static com.zw3rk.bean.index.IndexCodecs.decodeMetadata;
+import static com.zw3rk.bean.index.IndexCodecs.decodeAccountUpdate;
 import static com.zw3rk.bean.index.IndexCodecs.decodeMintEvent;
+import static com.zw3rk.bean.index.IndexCodecs.encodeAccountUpdate;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMetadata;
 import static com.zw3rk.bean.index.IndexCodecs.encodeMintEvent;
 import static com.zw3rk.bean.index.IndexCodecs.encodeScript;
@@ -30,6 +32,7 @@ import static com.zw3rk.bean.index.IndexCodecs.refKey;
 import static com.zw3rk.bean.index.IndexCodecs.slotKey;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -92,6 +95,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
   private final LsmSortedStore assetSupply; // assetKey -> BigInteger
   private final LsmSortedStore assetFirstMint; // assetKey -> slot (u64)
   private final LsmSortedStore mintHistory; // assetKey -> MintEvent* (multimap, oldest first)
+  private final LsmSortedStore accountUpdates; // credKey -> AccountUpdate* (multimap, oldest first)
   private final List<LsmSortedStore> all = new ArrayList<>();
 
   private IndexPoint tip; // null == origin
@@ -165,6 +169,7 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     this.assetSupply = open(dir, "assetSupply", new MergePolicy.Accumulate(SUM_SUPPLY));
     this.assetFirstMint = open(dir, "assetFirstMint", new MergePolicy.Accumulate(MIN_SLOT));
     this.mintHistory = open(dir, "mintHistory", new MergePolicy.KeepAll());
+    this.accountUpdates = open(dir, "accountUpdates", new MergePolicy.KeepAll());
     if (reopen) {
       this.tip = readTip(dir); // restore the built height so queries don't report origin (#157)
     }
@@ -249,6 +254,10 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
       case IndexMutation.SpendOutput m ->
           spendOutput(m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
       case IndexMutation.ApplyMint m -> applyMint(m.asset(), m.quantity(), m.slot(), m.txId());
+      case IndexMutation.PutAccountUpdate m ->
+          accountUpdates.add(
+              credKey(m.stake()),
+              encodeAccountUpdate(new AccountUpdate(m.type(), m.slot(), m.txId(), m.target())));
     }
   }
 
@@ -482,6 +491,16 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     }
     // KeepAll preserves append order within a run; sort by slot so merged runs read oldest-first.
     events.sort(Comparator.comparingLong(MintEvent::slot));
+    return events;
+  }
+
+  @Override
+  public List<AccountUpdate> accountUpdates(Credential stake) {
+    List<AccountUpdate> events = new ArrayList<>();
+    for (byte[] enc : accountUpdates.getAll(credKey(stake))) {
+      events.add(decodeAccountUpdate(enc));
+    }
+    events.sort(Comparator.comparingLong(AccountUpdate::slot));
     return events;
   }
 

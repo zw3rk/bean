@@ -411,6 +411,26 @@ public final class EntityApi {
     return Page.envelope(items, cursor);
   }
 
+  /**
+   * Stake-account update history (Koios {@code account_updates} / {@code account_update_history}) —
+   * the registration / deregistration / delegation events for a stake credential, oldest first.
+   */
+  public String accountUpdates(Credential stake) {
+    Json.Arr arr = Json.arr();
+    for (QueryIndex.AccountUpdate u : index.accountUpdates(stake)) {
+      Json.Obj o =
+          Json.obj()
+              .str("action", u.typeName())
+              .num("slot", u.slot())
+              .str("tx_hash", HEX.formatHex(u.txId()));
+      if (u.target().length > 0) {
+        o.str("pool_id", HEX.formatHex(u.target()));
+      }
+      arr.raw(o.build());
+    }
+    return arr.build();
+  }
+
   /** Policy entity: the distinct assets minted/seen under a policy and their supplies. */
   public String policy(byte[] policyId) {
     Set<AssetId> assets = new LinkedHashSet<>();

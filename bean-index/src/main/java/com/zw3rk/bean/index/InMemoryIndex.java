@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -80,6 +81,7 @@ public final class InMemoryIndex implements LiveIndex {
   private final Map<AssetId, BigInteger> assetSupply = new HashMap<>();
   private final Map<AssetId, Long> assetFirstMint = new HashMap<>();
   private final Map<AssetId, List<MintEvent>> mintHistory = new HashMap<>(); // asset -> events, oldest first
+  private final Map<Credential, List<AccountUpdate>> accountUpdates = new HashMap<>(); // stake -> updates
 
   // --- rollback journal -------------------------------------------------------------------------
   private final Deque<BlockUndo> undoLog = new ArrayDeque<>();
@@ -131,6 +133,9 @@ public final class InMemoryIndex implements LiveIndex {
           spendOutput(
               undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
       case IndexMutation.ApplyMint m -> applyMint(undo, m.asset(), m.quantity(), m.slot(), m.txId());
+      case IndexMutation.PutAccountUpdate m ->
+          applyAccountUpdate(
+              undo, m.stake(), new AccountUpdate(m.type(), m.slot(), m.txId(), m.target()));
     }
   }
 
@@ -474,6 +479,27 @@ public final class InMemoryIndex implements LiveIndex {
   @Override
   public List<MintEvent> assetMintHistory(AssetId asset) {
     List<MintEvent> events = mintHistory.get(asset);
+    return events == null ? List.of() : List.copyOf(events);
+  }
+
+  private void applyAccountUpdate(BlockUndo undo, Credential stake, AccountUpdate update) {
+    List<AccountUpdate> events = accountUpdates.computeIfAbsent(stake, s -> new ArrayList<>());
+    events.add(update);
+    undo.add(
+        () -> {
+          List<AccountUpdate> evs = accountUpdates.get(stake);
+          if (evs != null && !evs.isEmpty()) {
+            evs.remove(evs.size() - 1);
+            if (evs.isEmpty()) {
+              accountUpdates.remove(stake);
+            }
+          }
+        });
+  }
+
+  @Override
+  public List<AccountUpdate> accountUpdates(Credential stake) {
+    List<AccountUpdate> events = accountUpdates.get(stake);
     return events == null ? List.of() : List.copyOf(events);
   }
 

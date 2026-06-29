@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
 import java.util.Objects;
 
@@ -29,7 +30,8 @@ public sealed interface IndexMutation
         IndexMutation.PutScript,
         IndexMutation.CreateOutput,
         IndexMutation.SpendOutput,
-        IndexMutation.ApplyMint {
+        IndexMutation.ApplyMint,
+        IndexMutation.PutAccountUpdate {
 
   record PutTx(byte[] txId, TxRecord record) implements IndexMutation {
     public PutTx {
@@ -130,6 +132,32 @@ public sealed interface IndexMutation
     @Override
     public byte[] txId() {
       return txId.clone();
+    }
+  }
+
+  /**
+   * One stake-account update event (Koios {@code account_updates}) from a certificate: {@code type}
+   * (0 registration, 1 deregistration, 2 delegation), the slot, the tx, and the {@code target} pool
+   * id for a delegation (empty otherwise). byte[]s are defensively copied.
+   */
+  record PutAccountUpdate(Credential stake, byte type, long slot, byte[] txId, byte[] target)
+      implements IndexMutation {
+    public PutAccountUpdate {
+      Objects.requireNonNull(stake, "stake");
+      txId = txId == null ? new byte[0] : txId.clone();
+      target = target == null ? new byte[0] : target.clone();
+    }
+
+    /** The tx id. <b>Returns a copy.</b> */
+    @Override
+    public byte[] txId() {
+      return txId.clone();
+    }
+
+    /** The delegation target pool id (empty for non-delegation). <b>Returns a copy.</b> */
+    @Override
+    public byte[] target() {
+      return target.clone();
     }
   }
 }

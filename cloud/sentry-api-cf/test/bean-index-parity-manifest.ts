@@ -87,6 +87,7 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/tx/by-metalabel/{label}",
     "/addresses",
     "/accounts",
+    "/account/{stake}/updates",
     "/dex/pools",
     "/dex/pool/{id}",
     "/dex/pairs",
@@ -252,6 +253,14 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/account_list": {
     server: "rich", route: "/accounts", level: "partial",
     note: "Paged distinct stake credentials (Rich /accounts, increment B) — bech32 stake addresses + raw credential.",
+  },
+  "/account_updates": {
+    server: "rich", route: "/account/{stake}/updates", level: "partial",
+    note: "Reg/dereg/deleg event index per stake credential (Rich /account/{stake}/updates, increment C); withdrawals excluded (need reward state).",
+  },
+  "/account_update_history": {
+    server: "rich", route: "/account/{stake}/updates", level: "partial",
+    note: "Koios's non-deprecated successor to account_updates; same event index (increment C).",
   },
   "/account_utxos": {
     server: "kupo", route: "/matches/{pattern}", level: "covered",

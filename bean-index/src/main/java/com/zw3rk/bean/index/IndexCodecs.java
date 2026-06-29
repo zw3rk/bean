@@ -146,6 +146,30 @@ final class IndexCodecs {
     return new QueryIndex.MintEvent(slot, tx, new java.math.BigInteger(qty));
   }
 
+  static byte[] encodeAccountUpdate(QueryIndex.AccountUpdate e) {
+    byte[] tx = e.txId();
+    byte[] target = e.target();
+    return ByteBuffer.allocate(1 + Long.BYTES + Integer.BYTES + tx.length + Integer.BYTES + target.length)
+        .put(e.type())
+        .putLong(e.slot())
+        .putInt(tx.length)
+        .put(tx)
+        .putInt(target.length)
+        .put(target)
+        .array();
+  }
+
+  static QueryIndex.AccountUpdate decodeAccountUpdate(byte[] b) {
+    ByteBuffer buf = ByteBuffer.wrap(b);
+    byte type = buf.get();
+    long slot = buf.getLong();
+    byte[] tx = new byte[buf.getInt()];
+    buf.get(tx);
+    byte[] target = new byte[buf.getInt()];
+    buf.get(target);
+    return new QueryIndex.AccountUpdate(type, slot, tx, target);
+  }
+
   static byte[] encodeMetadata(MetadataEntry e) {
     byte[] id = e.txId().getBytes(StandardCharsets.UTF_8);
     return ByteBuffer.allocate(Integer.BYTES + id.length + Integer.BYTES + e.bytes().length)

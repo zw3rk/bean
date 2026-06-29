@@ -292,13 +292,13 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_updates", status: "missing",
-    kalxas: "/v1/account/updates", sample: null, feasible: "no",
-    note: "OUT-OF-SCOPE for the current substrate: the per-account reg/dereg/deleg EVENT log needs a dedicated heap-safe cert-event index (a scoped future increment, ADR-0031 addendum). Current delegation STATE is served via account_info; withdrawals need reward state.",
+    kalxas: "/v1/account/updates", sample: null, feasible: "partial",
+    note: "Served by bean-index Rich /account/{stake}/updates — the reg/dereg/deleg event index (increment C). Withdrawals need reward state and are not included.",
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_update_history", status: "missing",
-    kalxas: "/v1/account/updates", sample: null, feasible: "no",
-    note: "Non-deprecated successor to account_updates; same out-of-scope disposition (needs a cert-event index).",
+    kalxas: "/v1/account/updates", sample: null, feasible: "partial",
+    note: "Non-deprecated successor to account_updates; same Rich /account/{stake}/updates event index (increment C).",
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_addresses", status: "missing",

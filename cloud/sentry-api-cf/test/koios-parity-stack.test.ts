@@ -126,7 +126,7 @@ test("combined stack scorecard + regression floors", () => {
   // Floors ratchet up only. Worker alone serves 19; the stack serves far more, and each landed
   // roadmap workstream bumps these. WS-1 (pool) 47→52, WS-2 (governance) 52→64, pool/account
   // aliases →67; backlog 33→13.
-  assert.ok(served >= 77, `combined stack coverage regressed: ${served} < 77`);
+  assert.ok(served >= 79, `combined stack coverage regressed: ${served} < 79`);
   assert.ok(served > workerServed, "the stack must serve strictly more than the Worker alone");
   // The true feasible backlog is CLEARED: every Koios endpoint the substrate can serve is served
   // (Worker ∪ Kupo/Ogmios/UtxoRPC/Rich/N2C-LSQ); the rest are out-of-scope (boundary) or out-of-

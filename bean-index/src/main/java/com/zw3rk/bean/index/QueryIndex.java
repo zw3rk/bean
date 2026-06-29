@@ -96,6 +96,43 @@ public interface QueryIndex {
     return List.of();
   }
 
+  /** One stake-account update event (Koios {@code account_updates}): a reg/dereg/delegation. */
+  record AccountUpdate(byte type, long slot, byte[] txId, byte[] target) {
+    public AccountUpdate {
+      txId = txId == null ? new byte[0] : txId.clone();
+      target = target == null ? new byte[0] : target.clone();
+    }
+
+    /** The tx id. <b>Returns a copy.</b> */
+    public byte[] txId() {
+      return txId.clone();
+    }
+
+    /** The delegation target pool id (empty otherwise). <b>Returns a copy.</b> */
+    public byte[] target() {
+      return target.clone();
+    }
+
+    /** The Koios action name for the {@code type} byte (0 registration, 1 deregistration, 2 delegation). */
+    public String typeName() {
+      return switch (type) {
+        case 0 -> "registration";
+        case 1 -> "deregistration";
+        case 2 -> "delegation";
+        default -> "unknown";
+      };
+    }
+  }
+
+  /**
+   * The update history of a stake account (Koios {@code account_updates} / {@code
+   * account_update_history}), oldest first — each registration/deregistration/delegation event.
+   * Defaults to empty; the four backends override it. (Withdrawals need reward state, not here.)
+   */
+  default List<AccountUpdate> accountUpdates(Credential stake) {
+    return List.of();
+  }
+
   /**
    * All assets the index has minted/seen — the incremental asset registry (the {@code assetSupply}
    * keys), O(assets) with no UTxO scan. May include fully-burned (supply 0) assets; rank/filter
