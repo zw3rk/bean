@@ -234,7 +234,12 @@ public final class CachedMinswapV2PoolPairResolver
     if (!(slotValue instanceof Number slotNumber) || slotNumber.longValue() < 0) {
       throw new IllegalArgumentException("Minswap V2 pool-pairs tip requires non-negative slot");
     }
-    return new Tip(slotNumber.longValue(), string(tip, "hash"));
+    String hashHex = string(tip, "hash");
+    byte[] hash = HEX.parseHex(hashHex);
+    if (hash.length != 32) {
+      throw new IllegalArgumentException("Minswap V2 pool-pairs tip hash must be 32 bytes");
+    }
+    return new Tip(slotNumber.longValue(), hashHex);
   }
 
   private static MinswapV2PoolPair parsePair(Object value) {
@@ -243,8 +248,12 @@ public final class CachedMinswapV2PoolPairResolver
     }
     String lpAsset = string(pair, "lp_asset");
     String poolId = string(pair, "pool_id");
+    AssetId lp = asset(lpAsset);
+    if (!HEX.formatHex(lp.assetName()).equals(poolId)) {
+      throw new IllegalArgumentException("Minswap V2 pool_id must match LP asset name");
+    }
     return new MinswapV2PoolPair(
-        poolId, asset(lpAsset), parseAsset(pair.get("asset_a")), parseAsset(pair.get("asset_b")));
+        poolId, lp, parseAsset(pair.get("asset_a")), parseAsset(pair.get("asset_b")));
   }
 
   private static Optional<AssetId> parseAsset(Object value) {

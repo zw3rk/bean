@@ -54,6 +54,8 @@ final class CachedMinswapV2PoolPairResolverTest {
   private static final String TOKEN_POLICY =
       "b3ba7e8d2e3fa5246d8389ec69470236b8de44fa1aa0dc42a40cfde0";
   private static final String TOKEN_NAME = "457468657265756d";
+  private static final String TIP_HASH =
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   private static final AssetId LP_ASSET =
       new AssetId(HEX.parseHex(AUTHEN_POLICY), HEX.parseHex(POOL_ID));
   private static final AssetId TOKEN =
@@ -172,6 +174,50 @@ final class CachedMinswapV2PoolPairResolverTest {
   }
 
   @Test
+  void malformedTipHashFailsClosedWithoutPriorCache() {
+    body =
+        "{\"tip\":{\"slot\":123,\"hash\":\"not-hex\"},\"pair_count\":1,\"pairs\":["
+            + pairJson()
+            + "]}";
+
+    try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
+      assertFalse(resolver.refreshNow(), "malformed tip hash is not a usable refresh");
+
+      MinswapV2PoolPairContext context = assertDoesNotThrow(() -> resolver.resolve(LP_ASSET));
+      assertEquals(MISSING, context.status());
+    }
+  }
+
+  @Test
+  void shortTipHashFailsClosedAfterPriorCache() {
+    try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
+      assertTrue(resolver.refreshNow(), "initial good refresh");
+      body =
+          "{\"tip\":{\"slot\":123,\"hash\":\"aa\"},\"pair_count\":1,\"pairs\":["
+              + pairJson()
+              + "]}";
+
+      assertFalse(resolver.refreshNow(), "short tip hash is not a usable refresh");
+
+      MinswapV2PoolPairContext context = assertDoesNotThrow(() -> resolver.resolve(LP_ASSET));
+      assertEquals(STALE, context.status(), "last good pair is retained only as non-current");
+    }
+  }
+
+  @Test
+  void mismatchedPoolIdFailsClosedAfterPriorCache() {
+    try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
+      assertTrue(resolver.refreshNow(), "initial good refresh");
+      body = snapshot(pairJsonWithPoolId("01020304"));
+
+      assertFalse(resolver.refreshNow(), "mismatched pool id is not a usable refresh");
+
+      MinswapV2PoolPairContext context = assertDoesNotThrow(() -> resolver.resolve(LP_ASSET));
+      assertEquals(STALE, context.status(), "last good pair is retained only as non-current");
+    }
+  }
+
+  @Test
   void staleCacheResolvesKnownPairAsNonCurrent() {
     try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
       assertTrue(resolver.refreshNow(), "snapshot refresh");
@@ -230,7 +276,9 @@ final class CachedMinswapV2PoolPairResolverTest {
   }
 
   private static String snapshot(String... pairs) {
-    return "{\"tip\":{\"slot\":123,\"hash\":\"aa\"},\"pair_count\":"
+    return "{\"tip\":{\"slot\":123,\"hash\":\""
+        + TIP_HASH
+        + "\"},\"pair_count\":"
         + pairs.length
         + ",\"pairs\":["
         + String.join(",", pairs)
@@ -238,12 +286,16 @@ final class CachedMinswapV2PoolPairResolverTest {
   }
 
   private static String pairJson() {
+    return pairJsonWithPoolId(POOL_ID);
+  }
+
+  private static String pairJsonWithPoolId(String poolId) {
     String lpAsset = AUTHEN_POLICY + "." + POOL_ID;
     String token = TOKEN_POLICY + "." + TOKEN_NAME;
     return "{\"lp_asset\":\""
         + lpAsset
         + "\",\"pool_id\":\""
-        + POOL_ID
+        + poolId
         + "\",\"asset_a\":{\"ada\":true},\"asset_b\":{\"policy_id\":\""
         + TOKEN_POLICY
         + "\",\"asset_name\":\""

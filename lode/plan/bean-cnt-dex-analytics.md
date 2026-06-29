@@ -1712,8 +1712,9 @@ new external evidence.
   com.zw3rk.bean.sentry.ingest.CachedMinswapV2PoolPairResolverTest --tests
   com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest --rerun-tasks`.
 - [x] Minswap V2 ingest cache tip-tag regression guard is implemented without closing deploy/live
-  proof: snapshots without a `tip` object, or with malformed `tip.slot`/`tip.hash`, fail closed and do
-  not keep pair context current. Focused verification: `nix develop --accept-flake-config -c gradle
+  proof: snapshots without a `tip` object, with malformed `tip.slot`, with a non-32-byte/non-hex
+  `tip.hash`, or with a `pool_id` that does not match the LP asset name fail closed and do not keep
+  pair context current. Focused verification: `nix develop --accept-flake-config -c gradle
   --no-daemon :sentry-ingest:test --tests
   com.zw3rk.bean.sentry.ingest.CachedMinswapV2PoolPairResolverTest --rerun-tasks`.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence

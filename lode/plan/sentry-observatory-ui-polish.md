@@ -170,7 +170,8 @@ schemas.
   `CachedMinswapV2PoolPairResolver` and `PendingDexOrderPushSink` cache wiring are checked as local
   work, while production configuration and live pending/filled evidence remain unchecked.
 - [x] 2026-06-29 Minswap V2 ingest-cache tip guard is mirrored in the analytics ledger: untagged or
-  malformed pool-pair snapshots now fail closed instead of keeping pair context current.
+  malformed pool-pair snapshots, including non-32-byte tip hashes and LP/pool-id mismatches, now fail
+  closed instead of keeping pair context current.
 - [x] 2026-06-29 local-backlog audit is mirrored in the analytics ledger: after excluding operator,
   full-index, recurring, and external-authority gates, no clean unchecked local implementation item
   remains beyond hardening slices such as the Minswap ingest-cache tip guard.
