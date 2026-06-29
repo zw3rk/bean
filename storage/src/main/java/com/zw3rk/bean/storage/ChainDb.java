@@ -34,10 +34,40 @@ import java.util.Optional;
  *
  * <p>Blocks extend the chain only if they link to the current tip (their {@code prevHash} matches
  * it); a rollback may rewind within the volatile fragment but never into the settled chain. The
- * volatile fragment is held under the instance lock (it is at most {@code k} blocks); the settled
- * bulk is served from the {@link ImmutableDb}'s own concurrent indices.
+ * volatile fragment is held under the instance lock; the settled bulk is served from the {@link
+ * ImmutableDb}'s own concurrent indices.
+ *
+ * <p><b>Asynchronous settling (announce ⊥ settle).</b> {@link #addBlock} links the new block into
+ * the volatile fragment, bumps {@link #tipVersion}, signals waiters and <em>returns</em> — it does
+ * <em>not</em> perform the settling disk write. A single daemon <em>settler</em> thread drains the
+ * beyond-{@code k} backlog into the {@link ImmutableDb} <em>off</em> the instance monitor, in
+ * parallel with adoption and serving. So a freshly forged/adopted block is announced to parked
+ * ChainSync peers immediately, never waiting on the ~ms append of the block it pushed past {@code
+ * k}. Settling is therefore <em>eventually consistent</em>: just after a burst the volatile
+ * fragment may transiently hold more than {@code k} blocks until the settler catches up (it runs at
+ * disk speed and outpaces the block rate; a high-watermark valve, {@link #MAX_SETTLE_BACKLOG},
+ * bounds the heap should a sustained catch-up ever outrun it — it never gates a normal
+ * forge/follow).
+ *
+ * <p><b>The consistency hinge — APPEND-THEN-REMOVE.</b> A settling block leaves the volatile maps
+ * <em>only after</em> it is durable in the {@link ImmutableDb}. So every on-chain block is always
+ * findable: in {@code recent} until durable, then in {@code immutable} (briefly in <em>both</em>).
+ * The unified reads place the durability frontier at {@link ImmutableDb#tipNumber()} — a block at
+ * or below it is served from the settled store, strictly above it from the volatile fragment — so
+ * the overlap block is served from exactly one side and the cross-store walk never gaps nor
+ * duplicates (see {@link #atNumber} and {@link #size}).
  */
 public final class ChainDb implements AutoCloseable {
+
+  /**
+   * Test seam for the settling disk write. Production is {@code immutable::append} (fsync'd); a
+   * test may inject a slow/latched appender to widen the settle window and prove
+   * announce-before-settle.
+   */
+  @FunctionalInterface
+  interface SettleAppender {
+    void append(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body);
+  }
 
   /**
    * A block extending the chain: its position, hashes, the verbatim ns8 header, and the whole-block
@@ -53,11 +83,27 @@ public final class ChainDb implements AutoCloseable {
     }
   }
 
+  /**
+   * Upper bound on how far the volatile backlog may outgrow {@code k} before {@link #addBlock}
+   * parks the producer to let the settler catch up. A safety valve only: the settler drains at disk
+   * speed and outpaces block arrival on the validation-bound follow path, so in normal operation
+   * the backlog hovers at ~{@code k} and this never engages. Set far above any single reorg's
+   * suffix (which is &lt; {@code k}), so {@code switchToFork}'s bulk re-append never trips it.
+   */
+  static final int MAX_SETTLE_BACKLOG = 4096;
+
   private final ImmutableDb immutable;
   private final int k;
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
   private final Map<String, StoredBlock> recentByHash = new HashMap<>();
   private final Map<Long, StoredBlock> recentByNumber = new HashMap<>();
+
+  // How a settled block reaches the immutable store. Production: immutable::append. Guarded only by
+  // being final; invoked off the instance monitor by the settler thread.
+  private final SettleAppender settleAppender;
+
+  // The single daemon thread that drains the beyond-k backlog into the ImmutableDb off the monitor.
+  private final Thread settler;
 
   // Tip-change event source. A monotone counter, bumped under the instance monitor on every forward
   // append, lets a reader BLOCK until the chain grows instead of polling: ChainSync serves a forged
@@ -66,9 +112,33 @@ public final class ChainDb implements AutoCloseable {
   private long tipVersion;
   private boolean closed;
 
+  // True while the settler is appending the oldest volatile block into the immutable store OFF the
+  // monitor (set/cleared under `this`). A structural rollback to the settled tip — which would drop
+  // that becoming-immutable block, a >k roll into settled history — is refused while it is set.
+  private boolean settleInFlight;
+
+  // Count of producers parked in addBlock on the backlog high-watermark; the settler only fires its
+  // post-settle notifyAll when this is > 0, so heavy settling never spuriously wakes ChainSync
+  // waiters (they key on tipVersion, which the settler does not change). Guarded by `this`.
+  private int backpressureWaiters;
+
   public ChainDb(ImmutableDb immutable, int k) {
+    this(immutable, k, null);
+  }
+
+  /**
+   * Package-private constructor with an injectable {@link SettleAppender} (test seam). A {@code
+   * null} appender selects the production {@code immutable::append}. Starts the daemon settler
+   * thread as the final construction step, after every field is initialised (so {@code this} is
+   * fully built before it is published to the settler).
+   */
+  ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender) {
     this.immutable = immutable;
     this.k = k;
+    this.settleAppender = settleAppender != null ? settleAppender : immutable::append;
+    this.settler =
+        Thread.ofPlatform().name("chaindb-settler").daemon(true).unstarted(this::settleLoop);
+    this.settler.start();
   }
 
   /** The settled-chain store (exposed for inspection / promotion checks). */
@@ -78,10 +148,13 @@ public final class ChainDb implements AutoCloseable {
 
   /**
    * Extend the chain with {@code block}. Returns {@code false} (without changing anything) if the
-   * block does not link to the current tip. Once the volatile fragment exceeds {@code k}, its
-   * oldest block settles into the ImmutableDb.
+   * block does not link to the current tip. The block is linked into the volatile fragment and the
+   * new tip <em>announced</em> immediately; the settling disk write for whatever fell past {@code
+   * k} is done asynchronously by the settler thread (announce ⊥ settle), so this never blocks on
+   * disk.
    */
   public synchronized boolean addBlock(Block block) {
+    awaitBacklogRoom(); // safety valve only; a no-op in normal operation (see MAX_SETTLE_BACKLOG)
     StoredBlock currentTip = volatileTip();
     byte[] tipHash =
         currentTip != null
@@ -96,16 +169,32 @@ public final class ChainDb implements AutoCloseable {
     recent.addLast(stored);
     recentByHash.put(key(stored.hash()), stored);
     recentByNumber.put(stored.blockNo(), stored);
-    while (recent.size() > k) {
-      StoredBlock settled = recent.removeFirst();
-      recentByHash.remove(key(settled.hash()));
-      recentByNumber.remove(settled.blockNo());
-      immutable.append(
-          settled.blockNo(), settled.slotNo(), settled.hash(), settled.header(), settled.body());
-    }
     tipVersion++;
-    notifyAll(); // wake ChainSync servers parked in awaitTipChange — announce the new tip at once
+    // Wake (a) ChainSync servers parked in awaitTipChange — announce the new tip at once — and (b)
+    // the settler, in case this push took the fragment past k. NOT settling inline is the whole
+    // point: the announce above does not wait on the ~ms disk append.
+    notifyAll();
     return true;
+  }
+
+  /**
+   * Park the producer while the volatile backlog sits above the high-watermark, releasing the
+   * monitor so the settler can drain. Caller holds {@code this}. A pure safety valve: it never
+   * engages in normal operation (the settler outpaces arrival), and the watermark is far above any
+   * reorg suffix, so {@code switchToFork}'s nested {@code addBlock} calls never trip it.
+   */
+  private void awaitBacklogRoom() {
+    while (recent.size() > k + MAX_SETTLE_BACKLOG && !closed) {
+      backpressureWaiters++;
+      try {
+        wait();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        backpressureWaiters--;
+        return; // proceed; the cap is soft
+      }
+      backpressureWaiters--;
+    }
   }
 
   /**
@@ -140,6 +229,94 @@ public final class ChainDb implements AutoCloseable {
     }
   }
 
+  // ---- async settler ----------------------------------------------------------------------------
+
+  /**
+   * The settler's run loop: wait until the volatile fragment exceeds {@code k}, settle its oldest
+   * block, repeat — draining a backlog at disk speed without waiting between blocks. On {@link
+   * #close}, drain the whole beyond-{@code k} backlog so it is durable, then exit; the ≤{@code k}
+   * fragment is intentionally left volatile (re-folded from the snapshot on restart).
+   */
+  private void settleLoop() {
+    while (true) {
+      synchronized (this) {
+        while (recent.size() <= k && !closed) {
+          try {
+            wait();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return;
+          }
+        }
+        if (closed) {
+          break; // fall through to the close drain below, off the monitor
+        }
+      }
+      settleOldestBeyondK();
+    }
+    // Close drain: settle every block past k so it is durable on disk, then the thread exits.
+    while (settleOldestBeyondK()) {
+      // keep draining until recent.size() <= k
+    }
+  }
+
+  /**
+   * Settle the oldest volatile block into the immutable store — the APPEND-THEN-REMOVE step, with
+   * the disk append done OFF the monitor so it runs in parallel with adoption and serving. Returns
+   * {@code false} when there is nothing past {@code k} to settle.
+   *
+   * <p>Correctness: the append happens before the removal, so the block is durable in {@code
+   * immutable} the instant it leaves {@code recent} — a reader never sees a gap (see {@link
+   * #atNumber}). The settler is the <em>sole</em> remover of the fragment's front; a structural
+   * rollback that would also drop the front (a &gt;k roll to the settled tip) is refused while
+   * {@link #settleInFlight} is set, so the {@code front == oldest} guard below effectively always
+   * holds — it is kept as defence-in-depth.
+   */
+  private boolean settleOldestBeyondK() {
+    StoredBlock oldest;
+    synchronized (this) {
+      if (recent.size() <= k) {
+        return false;
+      }
+      oldest = recent.peekFirst();
+      settleInFlight = true;
+    }
+    // OFF the monitor: the disk write. addBlock, reads and rollbacks proceed unblocked meanwhile.
+    settleAppender.append(
+        oldest.blockNo(), oldest.slotNo(), oldest.hash(), oldest.header(), oldest.body());
+    synchronized (this) {
+      StoredBlock front = recent.peekFirst();
+      if (front != null && java.util.Arrays.equals(front.hash(), oldest.hash())) {
+        recent.removeFirst();
+        recentByHash.remove(key(oldest.hash()));
+        recentByNumber.remove(oldest.blockNo());
+      }
+      settleInFlight = false;
+      if (backpressureWaiters > 0) {
+        notifyAll(); // release a producer parked on the backlog high-watermark
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Block until the settler has drained the whole beyond-{@code k} backlog — i.e. the volatile
+   * fragment is back to ≤{@code k} blocks and no settle is in flight, so everything past {@code k}
+   * is durable in the {@link ImmutableDb}. A barrier for tests and graceful operations that need to
+   * observe the settled store; it is <em>not</em> on any hot path. Returns promptly once quiescent
+   * or the db is closed.
+   */
+  public synchronized void awaitSettled() {
+    while ((recent.size() > k || settleInFlight) && !closed) {
+      try {
+        wait(1); // re-poll: the settler does not signal quiescence (it is not a hot-path event)
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
   /**
    * Roll the chain back so {@code hash} becomes the tip, dropping every later block. Returns {@code
    * false} if {@code hash} is unknown or already settled (rolling into the immutable chain is
@@ -154,9 +331,15 @@ public final class ChainDb implements AutoCloseable {
       }
       return true;
     }
-    // Rolling back exactly to the settled tip (dropping the whole volatile
-    // fragment) is fine; rolling into the settled chain is not.
-    if (immutable.tip().map(t -> java.util.Arrays.equals(t.hash(), hash)).orElse(false)) {
+    // Rolling back exactly to the settled tip (dropping the whole volatile fragment) is fine;
+    // rolling into the settled chain is not. REFUSE while a settle is in flight: the oldest
+    // volatile
+    // block is mid-append into the immutable store (becoming canonical), so clearing the fragment
+    // would drop a becoming-immutable block — a >k roll into settled history. The caller (a reorg)
+    // treats the refusal as REJECTED_TOO_DEEP and retries; by the retry the settle has completed.
+    // (settleInFlight is stable here: the settler can only flip it under `this`, which we hold.)
+    if (!settleInFlight
+        && immutable.tip().map(t -> java.util.Arrays.equals(t.hash(), hash)).orElse(false)) {
       recent.clear();
       recentByHash.clear();
       recentByNumber.clear();
@@ -199,11 +382,18 @@ public final class ChainDb implements AutoCloseable {
     // Otherwise the ancestor must be a valid rollback target within the volatile fragment (or the
     // settled tip). A deeper ancestor is a >k reorg — refuse.
     boolean ancestorInVolatile = recentByHash.containsKey(key(commonAncestorHash));
+    // The settled-tip path clears the whole volatile fragment, so it is unsafe while a settle is in
+    // flight (the immutable tip is transitioning off the monitor); treat it as not-yet-usable,
+    // which
+    // refuses the switch. The caller retries; by then the settle has drained. An in-volatile
+    // ancestor
+    // is unaffected (its rollback only trims the fragment's tail, never the settling front).
     boolean ancestorIsSettledTip =
-        immutable
-            .tip()
-            .map(t -> java.util.Arrays.equals(t.hash(), commonAncestorHash))
-            .orElse(false);
+        !settleInFlight
+            && immutable
+                .tip()
+                .map(t -> java.util.Arrays.equals(t.hash(), commonAncestorHash))
+                .orElse(false);
     if (!empty && !ancestorInVolatile && !ancestorIsSettledTip) {
       return false;
     }
@@ -276,14 +466,19 @@ public final class ChainDb implements AutoCloseable {
     }
   }
 
-  // STOR-6: the read methods hold the instance monitor ONLY for the in-memory volatile-fragment
-  // lookup (the non-thread-safe recent* maps), then do the settled-chain read on the lock-free
-  // ImmutableDb OUTSIDE the monitor. So a query's disk I/O no longer blocks addBlock (block
-  // adoption), restoring ImmutableDb's concurrent-read design that the old blanket synchronized
-  // wrappers defeated. Correctness across the settle boundary: addBlock holds the monitor across
-  // recent.removeFirst()+immutable.append(), so a fragment miss here is followed by an immutable
-  // hit
-  // (the block has fully settled) — never a false miss.
+  // STOR-6 + async settle: the read methods hold the instance monitor ONLY for the in-memory
+  // volatile-fragment lookup (the non-thread-safe recent* maps), then do the settled-chain read on
+  // the lock-free ImmutableDb OUTSIDE the monitor — so a query's disk I/O never blocks block
+  // adoption. Correctness across the (now ASYNC) settle boundary rests on APPEND-THEN-REMOVE: the
+  // settler appends a block to the ImmutableDb BEFORE removing it from recent, so a block is
+  // durable
+  // the instant it leaves the fragment — a fragment miss is always covered by an immutable hit,
+  // never a gap. During the brief window a settling block lives in BOTH stores, the number-keyed
+  // reads place the durability frontier at immutable.tipNumber(): at/below it the settled store is
+  // authoritative, strictly above it the volatile fragment is — so the overlap block is served from
+  // exactly one side (never double-counted, never skipped). The point lookups
+  // (tip/get/findIntersect)
+  // serve the same bytes from either side, so they stay recent-first (memory before disk).
 
   /** The current chain tip across both stores. */
   public Optional<StoredBlock> tip() {
@@ -364,13 +559,27 @@ public final class ChainDb implements AutoCloseable {
     return best == null ? Optional.empty() : Optional.of(best.hash());
   }
 
-  /** Total blocks across both stores. */
+  /**
+   * Total blocks across both stores. Counts only volatile blocks strictly above the durable tip, so
+   * a block transiently present in BOTH stores mid-settle (APPEND-THEN-REMOVE) is counted once —
+   * making the total exact at every point in a settle, not just at quiescence.
+   */
   public long size() {
-    long recentSize;
+    long durableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+    long volatileAboveTip;
     synchronized (this) {
-      recentSize = recent.size();
+      long overlap = 0;
+      for (StoredBlock sb :
+          recent) { // ascending blockNo (chain order); the overlap is at the front
+        if (sb.blockNo() <= durableTip) {
+          overlap++;
+        } else {
+          break;
+        }
+      }
+      volatileAboveTip = recent.size() - overlap;
     }
-    return immutable.size() + recentSize;
+    return immutable.size() + volatileAboveTip;
   }
 
   /** The slot of the oldest retained block across both stores, or empty when empty (ADR-0020). */
@@ -405,14 +614,45 @@ public final class ChainDb implements AutoCloseable {
     return immutable.pruneBelow(horizonSlot);
   }
 
+  /**
+   * Signal shutdown, drain the settler, then close the settled store. {@code closed} + {@code
+   * notifyAll} release any ChainSync server parked in {@link #awaitTipChange}, any producer parked
+   * on the backlog valve, and the settler. The settler then settles the whole beyond-{@code k}
+   * backlog (so it is durable) and exits; we {@code join} it BEFORE closing the {@link ImmutableDb}
+   * — it may be mid-append off the monitor, and closing the store under it would crash. The ≤{@code
+   * k} volatile fragment stays volatile (re-folded from the snapshot on restart).
+   *
+   * <p>Not {@code synchronized}: it sets the flag under the monitor, then joins the settler OUTSIDE
+   * it — the settler needs the monitor to drain, so holding it across the join would deadlock.
+   */
   @Override
-  public synchronized void close() {
-    closed = true;
-    notifyAll(); // release any ChainSync server parked in awaitTipChange so it can shut down
+  public void close() {
+    synchronized (this) {
+      closed = true;
+      notifyAll();
+    }
+    try {
+      settler.join();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
     immutable.close();
   }
 
+  /**
+   * The block at chain number {@code blockNo} across both stores, gapless across the async-settle
+   * overlap. The durable tip ({@link ImmutableDb#tipNumber()}) is the frontier: at or below it the
+   * settled store holds the canonical copy (so the overlap block — durable but not yet removed from
+   * recent — is served from immutable, never double-served); strictly above it the volatile
+   * fragment is authoritative. A volatile miss above the frontier means the block settled since we
+   * sampled the tip, in which case APPEND-THEN-REMOVE guarantees the immutable read below finds it
+   * — no gap.
+   */
   private Optional<StoredBlock> atNumber(long blockNo) {
+    long durableTip = immutable.tipNumber().orElse(Long.MIN_VALUE); // lock-free, monotone, no disk
+    if (blockNo <= durableTip) {
+      return immutable.atNumber(blockNo);
+    }
     StoredBlock v;
     synchronized (this) {
       v = recentByNumber.get(blockNo);
@@ -422,6 +662,13 @@ public final class ChainDb implements AutoCloseable {
 
   private StoredBlock volatileTip() {
     return recent.peekLast();
+  }
+
+  /**
+   * Test-support: whether the daemon settler thread is still running (asserts no leak after close).
+   */
+  boolean isSettlerAlive() {
+    return settler.isAlive();
   }
 
   private static final java.util.HexFormat HEX = java.util.HexFormat.of();

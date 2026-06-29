@@ -79,7 +79,8 @@ final class ChainDbTest {
       for (int i = 0; i < 5; i++) {
         db.addBlock(block(i));
       }
-      // k = 2: the last two blocks (3,4) stay volatile; 0,1,2 have settled.
+      // k = 2: the last two blocks (3,4) stay volatile; 0,1,2 settle ASYNC — wait for the settler.
+      db.awaitSettled();
       assertEquals(2, db.immutable().tip().orElseThrow().blockNo());
       assertEquals(5, db.size(), "size spans both stores");
       assertEquals(4, db.tip().orElseThrow().blockNo());
@@ -130,6 +131,7 @@ final class ChainDbTest {
       for (int i = 0; i < 5; i++) {
         db.addBlock(block(i));
       }
+      db.awaitSettled(); // 0,1,2 must reach the immutable store before the rollback is refused
       // 0,1,2 settled; rolling back to block 1 would rewrite immutable history.
       assertFalse(db.rollbackTo(hash(1)), "cannot roll back into the settled chain");
       assertEquals(4, db.tip().orElseThrow().blockNo(), "tip unchanged after a refused rollback");
@@ -164,6 +166,7 @@ final class ChainDbTest {
       for (int i = 0; i < 4; i++) {
         db.addBlock(block(i));
       }
+      db.awaitSettled(); // quiesce so hash(1) is the durable tip (exercises the settled-tip path)
       // Volatile: 2,3 (k=2, blocks 0,1 settled). Roll back to hash(1), which is the settled tip.
       assertTrue(db.rollbackTo(hash(1)), "rollback to settled tip clears volatile");
       assertEquals(1, db.tip().orElseThrow().blockNo());
@@ -380,6 +383,7 @@ final class ChainDbTest {
       for (int i = 0; i < 6; i++) {
         db.addBlock(block(i)); // slots 0..500; 0..4 settle, 5 volatile
       }
+      db.awaitSettled(); // pruning touches only the settled store — wait for 0..4 to settle
       assertEquals(3, db.pruneBelow(300), "settled blocks with slot < 300 (0,1,2) are dropped");
       assertTrue(db.get(hash(0)).isEmpty());
       assertTrue(db.get(hash(5)).isPresent(), "the tip is retained");

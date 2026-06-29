@@ -107,6 +107,7 @@ final class ChainDbForkTest {
       for (int i = 0; i <= 4; i++) {
         db.addBlock(block(i)); // 0,1,2 settle; recent = {3,4}
       }
+      db.awaitSettled(); // quiesce so hash(2) is the durable tip (the settled-tip switch path)
       // hash(2) is the settled tip — a valid rollback target; switch to a fresh branch off it.
       assertTrue(
           db.switchToFork(
@@ -122,6 +123,7 @@ final class ChainDbForkTest {
       for (int i = 0; i <= 4; i++) {
         db.addBlock(block(i)); // 0,1,2 settle into the immutable chain
       }
+      db.awaitSettled(); // hash(1) must be settled-but-not-tip for this to be a >k reorg
       // hash(1) is settled and NOT the settled tip — a >k reorg; must be refused, chain untouched.
       assertFalse(db.switchToFork(hash(1), List.of(forkBlock(2, 3, hash(1)))));
       assertEquals(4, db.tip().orElseThrow().blockNo());
