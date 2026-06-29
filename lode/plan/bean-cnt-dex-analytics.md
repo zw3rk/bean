@@ -60,7 +60,9 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   pool-pair context lookup plus live datum fixtures instead of guessing from the order output alone.
   The no-guess guard and trusted-context contract are now documented and tested locally; the positive
   decoder path still needs live V2 order/pool context fixtures.
-- [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, never a merge
+- [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
+  `master` with no merge commits; after the rebase `master...HEAD` is `0 behind / 27 ahead`.
+- [ ] Final fast-forward landing to `master` remains pending; use fast-forward only, never a merge
   commit.
 
 ### Current user-facing missing-item ledger (2026-06-27)
@@ -1496,8 +1498,10 @@ integration gate is actually complete.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring. Every deploy or reload
   must archive `/v1/status`, route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows, and
   UI evidence before it is accepted as healthy.
-- [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward; do not
-  create or accept a merge commit.
+- [x] Linear branch refresh from `master` is current as of 2026-06-29: the branch was rebased onto
+  local `master`, `master...HEAD` is `0 behind / 27 ahead`, and `master..HEAD` has no merge commits.
+- [ ] Final branch landing remains open. Land only by fast-forward; do not create or accept a merge
+  commit.
 
 ### Open missing-item todo ledger (2026-06-27)
 
