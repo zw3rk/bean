@@ -663,11 +663,18 @@ applicable.
 - [x] Harden MuesliSwap AMM `OneSideDeposit` local parser coverage against the pinned source arity:
   source-shaped constructor `2` datums classify as `OneSideDeposit`, while wrong-arity constructor
   `2` datums fail closed and are not treated as valid batch-order steps.
-- [ ] MuesliSwap and GeniusYield order-book coverage remains missing. Real matched/cancelled/redeemer/
-  payout/fill fixtures, production-safe protocol decoders, `dex_orderbook_fill` export rows,
-  ClickHouse load, Worker deploy, public routes, and UI evidence are still required before they count
-  as public coverage. Local synthetic MuesliSwap and GeniusYield decoder slices do not close this
-  public gate.
+- [x] MuesliSwap order-book first real V1 `FullMatch` local slice is complete without public coverage:
+  the `fullmatch-v1-cardogeo-c15c.properties` fixture pins resolved order datums, redeemers, payout
+  context, and expected fill rows; `MuesliSwapFixtureSeedTest` verifies the durable seed;
+  `MuesliSwapOrderBookFillDecoderTest` decodes the real Koios V1 `FullMatch`, proves local
+  `dex_orderbook_fill` export rows, and keeps AMM aggregates silent.
+- [ ] MuesliSwap and GeniusYield order-book public coverage remains missing. MuesliSwap still needs
+  cancel transactions, V1.1 or broader matched-fill evidence, hash-only datum cases, full-index
+  artifacts, external app/API comparison, production-safe protocol registration, ClickHouse load,
+  Worker deploy, public routes, and UI evidence. GeniusYield still needs real order UTxOs/order NFTs,
+  V2 deployment/config refs, real fill/cancel redeemers, payout/config context, pending-order
+  candidates, and external comparison evidence. Local MuesliSwap V1 `FullMatch` and synthetic
+  GeniusYield decoder slices do not close this public gate.
 - [x] Public `/v1/dex/orderbook/fills` placeholder route availability is fixed without claiming
   order-book coverage: the Worker returns `[]` when the optional `sentry.dex_orderbook_fill`
   ClickHouse table is absent, still returns enriched rows when the table exists, and still preserves
@@ -1106,9 +1113,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   order-book rows, and prove `CntDexExportMain.exportDexRows` writes pool rows only. The real
   mainnet `OneSideDeposit` vector, external comparison, backfill/load, and public evidence remain
   open above.
-- [ ] MuesliSwap order-book public coverage is still open. Real fill/cancel transactions, redeemers,
-  resolved datums for hash-only orders, payout context, decoder/export/load work, route evidence, and UI
-  evidence are still required.
+- [ ] MuesliSwap order-book public coverage is still open. The first real V1 `FullMatch` local fixture
+  is pinned and exported locally, but cancel transactions, V1.1 or broader matched-fill evidence,
+  resolved datums for hash-only orders, external app/API comparison, production registration,
+  export/load work, route evidence, and UI evidence are still required.
 - [ ] GeniusYield order-book public coverage is still open. Local config/reference/V2-hash fixtures and
   `geniusYieldOrderBookAudit` exist, but real live order UTxOs, order NFTs, V2 deployment/config refs,
   fill/cancel redeemers, payout/config context, decoder/export/load work, route evidence, and UI evidence
@@ -2741,16 +2749,20 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   any treasury/reserve subtraction in the current symmetric `PoolState`/ClickHouse model.
 - [x] Capture initial WingRiders fixture seeds: live constant-product and stableswap pool/request datum
   bytes plus one constant-product ADA/WRT old/new swap pair with consumed WRT-to-ADA request.
-- [ ] Capture remaining WingRiders golden vectors: treasury/reward extraction, any still-missing
-  non-swap pool spends or request variants beyond the checked local fixtures, and negative fixtures
-  beyond unsupported stableswap. Synthetic compact request action negatives now cover
-  alternatives `1..6` plus a generic high alternative through pending-order detection, and hash-only
-  request/pool outputs now fail closed without losing order-address visibility. ADA-side and native
-  asset-side treasury overflow negatives are covered locally; synthetic treasury extraction and
-  reward-accrual no-trade movements are covered locally; real enterprise/base request-address
-  variants are covered locally; official app/API comparison is captured for the committed ADA/WRT
-  swap, add-liquidity/withdraw-liquidity, and real treasury/reward fixtures. Remaining gaps are
-  additional real non-swap/request variants if found and comparison rows for those future families.
+- [x] WingRiders local golden-vector coverage is complete for the currently pinned constant-product
+  families: real WRT-to-ADA, ADA-to-WRT, ADA-to-DJED, add-liquidity, withdraw-liquidity,
+  treasury-extraction, and staking-reward fixtures are durable resources; synthetic compact request
+  action negatives cover alternatives `1..6` plus a generic high alternative; hash-only request/pool
+  outputs fail closed without losing order-address visibility; ADA-side and native asset-side treasury
+  overflow negatives are covered; real enterprise/base request-address variants are covered; and
+  official app/API comparison is captured for the committed ADA/WRT swap, add-liquidity,
+  withdraw-liquidity, and real treasury/reward fixtures. This closes the local fixture/vector portion
+  only; it does not close public WingRiders coverage.
+- [ ] Capture any future WingRiders golden vectors not represented by the current fixture families:
+  additional real non-swap pool spends or request variants if found, comparison rows for those future
+  families, and any new negative fixtures beyond the existing unsupported-stableswap, compact-action,
+  hash-only, treasury-overflow, and treasury/reward no-trade coverage. Public WingRiders coverage
+  still requires the production backfill/load/deploy gate below.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -2846,11 +2858,14 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
 - [x] Model MuesliSwap order-book analytics against the new order-book fill contract before decoder
   code: map consumed order datums, redeemers, payout outputs, maker/taker/creator semantics, fills,
   cancels, and partial matches explicitly instead of forcing rows through reserve-delta `dex_swap`.
-- [ ] Capture MuesliSwap order-book golden vectors after the schema decision: V1 and V1.1 open order
-  UTxO seeds now have durable coverage, and a repeatable order-credential audit command exists for
-  full-index discovery; matched two-order transactions, cancellations, pending-order candidates, datum
-  bytes for hash-only orders, redeemers, payouts, malformed/wrong-address negatives, and an external
-  oracle/app/API comparison row remain missing.
+- [x] Capture the first real MuesliSwap order-book `FullMatch` golden vector after the schema decision:
+  the V1 Cardogeo fixture now records matched two-order transaction context, redeemers, payout
+  evidence, and local order-book fill rows without emitting AMM pool/swap rows.
+- [ ] Capture the remaining MuesliSwap order-book golden vectors after the schema decision: V1.1 open
+  order UTxO seeds have durable coverage and a repeatable order-credential audit command exists for
+  full-index discovery, but cancel transactions, V1.1 or broader matched-fill transactions,
+  pending-order candidates, datum bytes for hash-only orders, malformed/wrong-address negatives, and an
+  external oracle/app/API comparison row remain missing.
 - [x] Extend the repeatable MuesliSwap order-book audit to classify redeemer actions before the next
   full-index run: spent order candidates now report `cancel`, `full_match`, `unknown`, and malformed
   redeemer counts, with optional `--require-full-match-redeemer` and `--require-cancel-redeemer`
