@@ -155,8 +155,7 @@ final class DexGoldenVectorsTest {
   @TestFactory
   java.util.stream.Stream<DynamicTest> sundaePoolVectors() {
     DexRegistry registry = DexRegistry.mainnet();
-    return java.util.stream.Stream.of(
-            SundaeSwapV3FixtureSupport.nightUsdm(), SundaeSwapV3FixtureSupport.nightUsda())
+    return SundaeSwapV3FixtureSupport.scoopCases().stream()
         .map(
             c ->
                 DynamicTest.dynamicTest(
@@ -229,8 +228,13 @@ final class DexGoldenVectorsTest {
     assertEquals(c.pool().expectedReserveA(), p.reserveA(), "reserve A");
     assertEquals(c.pool().assetB(), p.assetB(), "asset B");
     assertEquals(c.pool().expectedReserveB(), p.reserveB(), "reserve B");
-    assertEquals(c.pool().bidFee(), c.pool().askFee(), "fixture stays inside symmetric-fee gate");
-    assertEquals(c.pool().bidFee(), p.feeNumerator(), "fee numerator");
+    assertEquals(c.pool().bidFee(), p.bidFeeNumerator(), "bid fee numerator");
+    assertEquals(c.pool().askFee(), p.askFeeNumerator(), "ask fee numerator");
+    if (c.pool().bidFee() == c.pool().askFee()) {
+      assertEquals(c.pool().bidFee(), p.feeNumerator(), "fee numerator");
+    } else {
+      assertTrue(p.hasDirectionalFees(), "fixture carries directional fees");
+    }
     assertEquals(10_000, p.feeDenominator(), "fee denominator");
   }
 

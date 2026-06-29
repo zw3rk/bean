@@ -231,6 +231,41 @@ final class DexCntEnricherTest {
   }
 
   @Test
+  void registeredContextOnlySundaeExportsAllDurableScoopFixtures() {
+    for (SundaeSwapV3FixtureSupport.Case c : SundaeSwapV3FixtureSupport.scoopCases()) {
+      DexCntEnricher enricher =
+          new DexCntEnricher(
+              registryWithSundae(), c.index(), DexTransactionContextTradeDecoders.sundaeSwapV3());
+
+      DexCntEnricher.BlockDexRows seedRows = enricher.enrich(previousSundaePoolBlock(c));
+      assertEquals(1, seedRows.pools().size(), c.pool().poolId());
+      assertTrue(seedRows.swaps().isEmpty(), c.pool().poolId());
+
+      DexCntEnricher.BlockDexRows rows = enricher.enrich(c.block());
+
+      assertEquals(1, rows.pools().size(), c.pool().poolId());
+      assertEquals(1, rows.swaps().size(), c.pool().poolId());
+      PoolState pool = rows.pools().getFirst();
+      DexTrade trade = rows.swaps().getFirst();
+      DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+
+      assertEquals(c.pool().poolId(), pool.poolId(), c.pool().poolId());
+      assertEquals(c.order().offerAsset(), trade.assetIn(), c.pool().poolId());
+      assertEquals(c.order().minimumReceiveAsset(), trade.assetOut(), c.pool().poolId());
+      assertEquals(c.order().offerAmount(), detail.grossInputAmount(), c.pool().poolId());
+      assertEquals(c.order().minimumReceiveAmount(), detail.minimumOutputAmount(), c.pool().poolId());
+      assertEquals(expectedFeeSide(c, trade), detail.feeSide(), c.pool().poolId());
+
+      String row = DexCntEnricher.swapRow("mainnet", trade);
+      assertTrue(row.contains("\"dex\":\"SUNDAESWAP_V3\""), row);
+      assertTrue(row.contains("\"pool_id\":\"" + c.pool().poolId() + "\""), row);
+      assertTrue(row.contains("\"order_ref\":\"" + detail.orderRef() + "\""), row);
+      assertTrue(row.contains("\"order_fee_side\":\"" + detail.feeSide() + "\""), row);
+      assertTrue(row.contains("\"ada_volume\":" + expectedAdaVolume(trade)), row);
+    }
+  }
+
+  @Test
   void registeredContextOnlySundaeDoesNotExportReserveDeltaWithoutContextDecoder() {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
     DexCntEnricher enricher = new DexCntEnricher(registryWithSundae());
@@ -242,6 +277,29 @@ final class DexCntEnricherTest {
     assertTrue(
         rows.swaps().isEmpty(),
         "registered context-only DEXs must fail closed instead of exporting reserve-delta swaps");
+  }
+
+  private static BigInteger expectedAdaVolume(DexTrade trade) {
+    if (trade.assetIn().isEmpty()) {
+      return trade.amountIn();
+    }
+    if (trade.assetOut().isEmpty()) {
+      return trade.amountOut();
+    }
+    return BigInteger.ZERO;
+  }
+
+  private static String expectedFeeSide(SundaeSwapV3FixtureSupport.Case c, DexTrade trade) {
+    if (c.pool().bidFee() == c.pool().askFee()) {
+      return "symmetric";
+    }
+    if (trade.assetIn().equals(c.pool().assetA()) && trade.assetOut().equals(c.pool().assetB())) {
+      return "bid";
+    }
+    if (trade.assetIn().equals(c.pool().assetB()) && trade.assetOut().equals(c.pool().assetA())) {
+      return "ask";
+    }
+    return "directional";
   }
 
   @Test

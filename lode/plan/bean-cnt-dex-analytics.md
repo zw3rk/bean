@@ -2698,6 +2698,12 @@ integration gate is actually complete.
   `PendingOrderDetectorTest` now proves V2 order-script outputs with inline datum bytes remain visible
   to the pending-order overlay, retain the datum, and still expose empty normalized intent until a
   pool-pair context lookup plus live datum fixtures make V2 decoding production-safe.
+- [x] 2026-06-29 SundaeSwap V3 durable scoop fixture integration:
+  the shared fixture support now exposes the existing ADA/RobertKennedy asymmetric-fee scoop alongside
+  the NIGHT/USDM and NIGHT/USDA token/token scoops. `DexGoldenVectorsTest`, `DexTradeTrackerTest`,
+  and `DexCntEnricherTest` exercise all three committed scoop fixtures, including directional fee
+  side and ADA-volume row assertions. External oracle rows, real `Record` datums, and non-swap
+  pool-spend fixtures remain open.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

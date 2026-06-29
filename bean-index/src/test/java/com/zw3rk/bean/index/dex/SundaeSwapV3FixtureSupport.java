@@ -65,6 +65,17 @@ public final class SundaeSwapV3FixtureSupport {
         "/dex/sundae-v3/scoops/night-usda-9ecf.properties");
   }
 
+  public static Case adaRobertKennedy() {
+    return load(
+        "/dex/sundae-v3/pools/ada-robertkennedy-before-8b48.properties",
+        "/dex/sundae-v3/orders/swap-robertkennedy-8eee.properties",
+        "/dex/sundae-v3/scoops/ada-robertkennedy-8b48.properties");
+  }
+
+  public static List<Case> scoopCases() {
+    return List.of(nightUsdm(), nightUsda(), adaRobertKennedy());
+  }
+
   private static Case load(String poolResource, String orderResource, String scoopResource) {
     PoolFixture pool = loadPool(poolResource);
     OrderFixture order = loadOrder(orderResource);

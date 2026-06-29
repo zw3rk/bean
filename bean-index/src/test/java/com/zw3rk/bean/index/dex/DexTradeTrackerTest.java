@@ -230,6 +230,30 @@ final class DexTradeTrackerTest {
   }
 
   @Test
+  void registeredContextOnlySundaeHandlesAllDurableScoopFixtures() {
+    for (SundaeSwapV3FixtureSupport.Case c : SundaeSwapV3FixtureSupport.scoopCases()) {
+      DexTradeTracker tracker =
+          new DexTradeTracker(
+              registryWithSundae(),
+              InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
+              c.index(),
+              DexTransactionContextTradeDecoders.sundaeSwapV3());
+
+      tracker.apply(previousSundaePoolBlock(c));
+      tracker.apply(c.block());
+
+      assertEquals(1, tracker.pairs().size(), c.pool().poolId());
+      String key = tracker.pairs().iterator().next();
+      assertEquals(1, tracker.recentTrades(key).size(), c.pool().poolId());
+      DexTrade trade = tracker.recentTrades(key).getFirst();
+      assertSundaeTradeMatchesFixture(c, trade);
+      assertEquals(1, tracker.volume(key).orElseThrow().tradeCount(), c.pool().poolId());
+      assertEquals(
+          expectedAdaVolume(trade), tracker.volume(key).orElseThrow().adaVolume(), c.pool().poolId());
+    }
+  }
+
+  @Test
   void registeredContextOnlySundaeDoesNotUseReserveDeltaWithoutContextDecoder() {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
     DexTradeTracker tracker =
@@ -241,6 +265,47 @@ final class DexTradeTrackerTest {
     assertTrue(
         tracker.pairs().isEmpty(),
         "registered context-only DEXs must fail closed instead of emitting reserve-delta trades");
+  }
+
+  private static void assertSundaeTradeMatchesFixture(
+      SundaeSwapV3FixtureSupport.Case c, DexTrade trade) {
+    assertEquals(Dex.SUNDAESWAP_V3, trade.dex(), c.pool().poolId());
+    assertEquals(c.pool().poolId(), trade.poolId(), c.pool().poolId());
+    assertEquals(c.order().offerAsset(), trade.assetIn(), c.pool().poolId());
+    assertEquals(c.order().minimumReceiveAsset(), trade.assetOut(), c.pool().poolId());
+    assertEquals(c.scoop().slot(), trade.slot(), c.pool().poolId());
+    assertEquals(c.scoop().blockNo(), trade.blockNo(), c.pool().poolId());
+    assertEquals(c.scoop().txId(), trade.txId(), c.pool().poolId());
+    DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+    assertEquals(c.order().ref().txIdHex() + "#" + c.order().ref().index(), detail.orderRef());
+    assertEquals(c.order().offerAmount(), detail.grossInputAmount());
+    assertEquals(c.order().minimumReceiveAmount(), detail.minimumOutputAmount());
+    assertEquals(trade.amountOut(), detail.grossOutputAmount());
+    assertEquals(trade.amountOut(), detail.payoutAmount());
+    assertEquals(expectedFeeSide(c, trade), detail.feeSide(), c.pool().poolId());
+  }
+
+  private static BigInteger expectedAdaVolume(DexTrade trade) {
+    if (trade.assetIn().isEmpty()) {
+      return trade.amountIn();
+    }
+    if (trade.assetOut().isEmpty()) {
+      return trade.amountOut();
+    }
+    return BigInteger.ZERO;
+  }
+
+  private static String expectedFeeSide(SundaeSwapV3FixtureSupport.Case c, DexTrade trade) {
+    if (c.pool().bidFee() == c.pool().askFee()) {
+      return "symmetric";
+    }
+    if (trade.assetIn().equals(c.pool().assetA()) && trade.assetOut().equals(c.pool().assetB())) {
+      return "bid";
+    }
+    if (trade.assetIn().equals(c.pool().assetB()) && trade.assetOut().equals(c.pool().assetA())) {
+      return "ask";
+    }
+    return "directional";
   }
 
   @Test
