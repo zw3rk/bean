@@ -5,7 +5,17 @@ title: "Koios parity — the 6 out-of-substrate endpoint increments"
 
 # Koios parity — the 6 out-of-substrate endpoint increments
 
-**Status:** Scoped plan, code-grounded. Derived from the
+> **STATUS — ALL IMPLEMENTED (2026-06-29).** A, B, C, D, E are landed, tested, and on master. The six
+> endpoints (`address_list`, `account_list`, `account_updates`, `account_update_history`,
+> `epoch_block_protocols`, `tx_outs_epoch`) are served by bean-index Rich routes and flipped to served
+> in the parity manifest — combined stack **75→81**, feasible backlog stays **0**. Full bean-index
+> suite **842 green**; parity suite **0 fail / 0 todo**. The per-increment checklists below are the
+> record of what shipped. As-built scope notes: `epoch_block_protocols` (D) captures the header
+> version only on the **live-follow** path (from-genesis blocks carry none); the `EpochSlots` epoch→slot
+> map is accurate for **Shelley+** epochs; the optional RocksDb backend's `address_list`/`account_list`
+> sorts in memory (the production OffHeap path streams). These are documented limitations, not gaps.
+
+**Status:** Implemented. Code-grounded plan, derived from the
 [Koios parity roadmap](koios-parity-roadmap.md) and the
 [ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md) (which classified these
 six as `feasible: no` — chain-derivable in principle, but each needing a **new** index/iterator the

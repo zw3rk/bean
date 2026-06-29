@@ -189,22 +189,23 @@ Implementation closed the feasible backlog to **0/102**. Two findings refined th
    endpoints are **served today**, no Ogmios-bridge extension required. (The Ogmios `queryLedgerState`
    wiring in KP-5.x remains a nice-to-have second route to the same data, not a prerequisite.)
 
-2. **A handful of endpoints are out-of-substrate-by-design** — chain-derivable in principle but needing
-   a **new** index/iterator the current substrate does not have. They are classified `feasible: "no"`
-   in the parity manifest (out of the feasible backlog), each a discrete, scoped future increment:
+2. **Six endpoints were out-of-substrate, now IMPLEMENTED (2026-06-29).** Each was chain-derivable in
+   principle but needed a **new** index/iterator the substrate lacked. They were scoped in
+   [koios-parity-out-of-substrate-increments.md](../plan/koios-parity-out-of-substrate-increments.md)
+   and have all landed (increments A–E); the manifest entries are flipped from `feasible: "no"` to
+   served:
 
-   | Endpoint(s) | What it would take |
+   | Endpoint(s) | Built (Rich route) |
    |---|---|
-   | `address_list`, `account_list` | A **paged distinct-key iterator** over the by-address / by-stake stores (whole-chain enumeration via `allMatches()` would OOM); low value. |
-   | `account_updates`, `account_update_history` | A **heap-safe per-account cert-event index** (reg/dereg/deleg event log) — `LedgerProjection` holds current delegation *state* (served via `account_info`), not the event *log*. |
-   | `epoch_block_protocols` | The **per-block header protocol-version** indexed + an epoch→slot map; not retained. |
-   | `tx_outs_epoch` | An **epoch-scoped output scan** + epoch→slot genesis mapping; unbounded, low value. |
+   | `address_list`, `account_list` | A **paged distinct-key iterator** over the by-address / by-stake stores (heap-safe streaming on OffHeap), cursor-paged — `GET /addresses`, `/accounts` (increment B). |
+   | `account_updates`, `account_update_history` | A **per-account cert-event index** (reg/dereg/deleg) fed by the first `BlockProjector` cert hook — `GET /account/{stake}/updates` (increment C). |
+   | `epoch_block_protocols` | The **header protocol version** captured at the live-follow ingest source + per-epoch aggregation — `GET /epoch/{e}/block-protocols` (increment D). From-genesis blocks carry no version. |
+   | `tx_outs_epoch` | A **by-slot output index** + epoch→slot range, cursor-paged — `GET /epoch/{e}/tx-outs` (increment E). |
 
-   These follow the same principle as the deep-history C set: build the dedicated index only if a
-   concrete product need appears, under its own follow-up decision. They are **not** TODO backlog.
-   Each is fully scoped, with a step-by-step todo list, in
-   [koios-parity-out-of-substrate-increments.md](../plan/koios-parity-out-of-substrate-increments.md).
+   The epoch→slot map (`EpochSlots`) uses fixed per-network constants, accurate for Shelley+ epochs.
+   The optional RocksDb backend sorts `address_list`/`account_list` in memory (the production OffHeap
+   path streams). These are documented as-built limitations, not gaps.
 
-Net: of 102 Koios endpoints, **75 served** (Worker ∪ Kupo/Ogmios/UtxoRPC/Rich/N2C-LSQ), the remainder
+Net: of 102 Koios endpoints, **81 served** (Worker ∪ Kupo/Ogmios/UtxoRPC/Rich/N2C-LSQ), the remainder
 either out-of-scope by the read-only product boundary (`submittx`, `ogmios` write methods) or
-out-of-substrate-by-design (the table above + the C deep-history set). Feasible backlog: **0**.
+out-of-substrate-by-design (the C deep-history reward-state set). Feasible backlog: **0**.

@@ -13,9 +13,13 @@ machine-checkable manifest `cloud/sentry-api-cf/test/koios-parity*.ts`.
 
 ## Implementation status (updated 2026-06-29)
 
-Combined stack coverage **47 → 75 / 102**; true feasible backlog **33 → 0** (cleared). Every Koios
-endpoint the substrate can serve is served; the remainder are out-of-scope (read-only product
-boundary) or out-of-substrate-by-design (feasible=no, with per-endpoint rationale —
+Combined stack coverage **47 → 81 / 102**; true feasible backlog **33 → 0** (cleared). The six
+out-of-substrate endpoints (`address_list`, `account_list`, `account_updates`,
+`account_update_history`, `epoch_block_protocols`, `tx_outs_epoch`) are now **implemented** —
+increments A–E in
+[koios-parity-out-of-substrate-increments.md](koios-parity-out-of-substrate-increments.md). Every
+Koios endpoint the substrate can serve is served; the remainder are out-of-scope (read-only product
+boundary) or out-of-substrate-by-design (the C deep-history reward-state set —
 [ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md#addendum-2026-06-29--disposition-of-the-residual-feasible-backlog)).
 Landed (all with +/- and regression tests; `make koios-parity` ratchets the floor each time):
 
