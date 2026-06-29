@@ -38,6 +38,16 @@ public final class PendingOrderDetector {
     this(DexRegistry.mainnet());
   }
 
+  public PendingOrderDetector(MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
+    this(
+        new DexRegistry(
+            List.of(
+                new MinswapV1(),
+                new MinswapV2(minswapV2PoolPairResolver),
+                new SundaeSwapV3(),
+                new WingRidersV2())));
+  }
+
   public PendingOrderDetector(DexRegistry registry) {
     this.registry = Objects.requireNonNull(registry, "registry");
   }
