@@ -24,8 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
@@ -52,10 +52,14 @@ import java.util.OptionalLong;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
-/** Local synthetic MuesliSwap legacy order-book fill decoder coverage without public registration. */
+/**
+ * Local synthetic MuesliSwap legacy order-book fill decoder coverage without public registration.
+ */
 final class MuesliSwapOrderBookFillDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final String CARDOGEO_V1_ORDER_RESOURCE =
+      "/dex/muesliswap/orderbook/order-v1-cardogeo-2adf.properties";
   private static final String REAL_FULL_MATCH_RESOURCE =
       "/dex/muesliswap/orderbook/fullmatch-v1-cardogeo-c15c.properties";
   private static final MuesliSwapOrderBookFillDecoder DECODER =
@@ -69,8 +73,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   private static final byte[] CREATOR_A = Fixtures.baseAddress(0x31, 0x41);
   private static final byte[] CREATOR_B = Fixtures.baseAddress(0x32, 0x42);
   private static final byte[] ORDER_A_DATUM = orderDatum(CREATOR_A, Optional.empty(), ADA_AMOUNT);
-  private static final byte[] ORDER_B_DATUM =
-      orderDatum(CREATOR_B, Optional.of(MILK), MILK_AMOUNT);
+  private static final byte[] ORDER_B_DATUM = orderDatum(CREATOR_B, Optional.of(MILK), MILK_AMOUNT);
   private static final byte[] ORDER_B_DATUM_HASH = Blake2b.hash256(ORDER_B_DATUM);
 
   @Test
@@ -102,7 +105,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertEquals(ADA_AMOUNT, adaOffer.amountIn());
     assertEquals(Optional.of(MILK), adaOffer.assetOut());
     assertEquals(MILK_AMOUNT, adaOffer.amountOut());
-    assertEquals(BigInteger.ZERO, adaOffer.containedFee(), "required payout ADA is not fill volume");
+    assertEquals(
+        BigInteger.ZERO, adaOffer.containedFee(), "required payout ADA is not fill volume");
     assertEquals(HEX.formatHex(CREATOR_B), adaOffer.payoutAddress());
     assertEquals(HEX.formatHex(s.tx().txId()) + "#1", adaOffer.payoutRef());
     assertEquals(s.slot(), adaOffer.slot());
@@ -110,6 +114,135 @@ final class MuesliSwapOrderBookFillDecoderTest {
 
     assertFalse(
         DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
+  }
+
+  @Test
+  void decodesSourceShapedV1DatumFromRealSeedInLocalFullMatchContext() {
+    Properties seed = loadProperties(CARDOGEO_V1_ORDER_RESOURCE);
+    byte[] orderADatum = HEX.parseHex(required(seed, "inline_datum"));
+    byte[] creator = HEX.parseHex(required(seed, "expected_creator"));
+    AssetId cardogeo =
+        new AssetId(
+            HEX.parseHex(required(seed, "expected_buy_policy")),
+            HEX.parseHex(required(seed, "expected_buy_token_name")));
+    BigInteger cardogeoAmount = new BigInteger(required(seed, "expected_buy_amount"));
+    BigInteger adaAmount = BigInteger.valueOf(Long.parseLong(required(seed, "coin")));
+    OutputRef orderA =
+        new OutputRef(
+            HEX.parseHex(required(seed, "tx_id")), Long.parseLong(required(seed, "output_index")));
+    OutputRef orderB = new OutputRef(Fixtures.txId(0xB2), 1);
+    byte[] orderBDatum = orderDatum(CREATOR_B, Optional.empty(), adaAmount);
+    byte[] orderBDatumHash = Blake2b.hash256(orderBDatum);
+    Transaction tx =
+        new Transaction(
+            Fixtures.txId(0xD2),
+            List.of(
+                new Transaction.Input(orderA.txId(), orderA.index()),
+                new Transaction.Input(orderB.txId(), orderB.index())),
+            List.of(
+                new Transaction.Output(
+                    creator,
+                    new Transaction.Value(
+                        NATIVE_PAYOUT_ADA, new MultiAsset(Map.of(cardogeo, cardogeoAmount)))),
+                new Transaction.Output(
+                    CREATOR_B,
+                    new Transaction.Value(
+                        adaAmount.add(BigInteger.valueOf(NATIVE_PAYOUT_ADA)).longValueExact(),
+                        MultiAsset.EMPTY))),
+            0L);
+    Match orderAMatch =
+        spentOrder(
+            orderA,
+            orderAddress("v1"),
+            adaAmount.longValueExact(),
+            MultiAsset.EMPTY,
+            orderADatum,
+            tx,
+            0,
+            Redeemer.FULL_MATCH);
+    Match orderBMatch =
+        spentOrderHashOnly(
+            orderB,
+            orderAddress("v1"),
+            NATIVE_OFFER_MIN_ADA,
+            new MultiAsset(Map.of(cardogeo, cardogeoAmount)),
+            orderBDatumHash,
+            tx,
+            1,
+            Redeemer.FULL_MATCH);
+    FixedIndex index =
+        new FixedIndex(
+            Map.of(orderA, orderAMatch, orderB, orderBMatch),
+            Map.of(HEX.formatHex(orderBDatumHash), orderBDatum));
+
+    assertEquals(required(seed, "datum_hash"), HEX.formatHex(Blake2b.hash256(orderADatum)));
+    List<DexOrderBookFill> fills = DECODER.decode(13_598_081L, 11_223_345L, tx, index);
+
+    assertEquals(2, fills.size());
+    DexOrderBookFill adaOffer = fills.get(0);
+    assertEquals(orderA.txIdHex() + "#" + orderA.index(), adaOffer.orderRef());
+    assertEquals("v1", adaOffer.orderVersion());
+    assertTrue(adaOffer.assetIn().isEmpty());
+    assertEquals(adaAmount, adaOffer.amountIn());
+    assertEquals(Optional.of(cardogeo), adaOffer.assetOut());
+    assertEquals(cardogeoAmount, adaOffer.amountOut());
+    assertEquals(HEX.formatHex(creator), adaOffer.payoutAddress());
+
+    DexOrderBookFill tokenOffer = fills.get(1);
+    assertEquals(Optional.of(cardogeo), tokenOffer.assetIn());
+    assertEquals(cardogeoAmount, tokenOffer.amountIn());
+    assertTrue(tokenOffer.assetOut().isEmpty());
+    assertEquals(adaAmount, tokenOffer.amountOut());
+    assertEquals(HEX.formatHex(CREATOR_B), tokenOffer.payoutAddress());
+  }
+
+  @Test
+  void legacyFlatSyntheticDatumShapeFailsClosed() {
+    Scenario s = fullMatchScenario();
+
+    FixedIndex index = withOrderADatum(s, flatOrderDatum(CREATOR_A, Optional.empty(), ADA_AMOUNT));
+
+    assertTrue(
+        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        "old flat synthetic order datum shape must not be accepted as V1 source shape");
+  }
+
+  @Test
+  void malformedSourceShapedV1DatumsFailClosed() {
+    List<NamedDatum> malformed =
+        List.of(
+            new NamedDatum("malformed cbor", new byte[] {1}),
+            new NamedDatum("wrong top constructor", datumWithTopAlternative(1)),
+            new NamedDatum("missing nested order", datumWithNoTopFields()),
+            new NamedDatum("extra top field", datumWithExtraTopField()),
+            new NamedDatum("wrong nested order constructor", datumWithOrderAlternative(1)),
+            new NamedDatum("truncated nested order", datumWithTruncatedOrder()),
+            new NamedDatum("non-bytes buy policy", datumWithNonBytesBuyPolicy()),
+            new NamedDatum("non-int buy amount", datumWithNonIntBuyAmount()),
+            new NamedDatum("empty creator", orderDatum(new byte[0], Optional.empty(), ADA_AMOUNT)),
+            new NamedDatum(
+                "empty policy with non-empty name",
+                orderDatumRaw(CREATOR_A, new byte[0], new byte[] {1}, ADA_AMOUNT)),
+            new NamedDatum(
+                "short policy", orderDatumRaw(CREATOR_A, new byte[27], new byte[0], ADA_AMOUNT)),
+            new NamedDatum(
+                "long token name",
+                orderDatumRaw(CREATOR_A, MILK.policyId(), new byte[33], ADA_AMOUNT)),
+            new NamedDatum(
+                "zero buy amount",
+                orderDatumRaw(CREATOR_A, new byte[0], new byte[0], BigInteger.ZERO)),
+            new NamedDatum(
+                "negative buy amount",
+                orderDatumRaw(CREATOR_A, new byte[0], new byte[0], BigInteger.valueOf(-1))));
+
+    for (NamedDatum datum : malformed) {
+      Scenario s = fullMatchScenario();
+      FixedIndex index = withOrderADatum(s, datum.bytes());
+
+      assertTrue(
+          DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+          "malformed V1 source datum must fail closed: " + datum.name());
+    }
   }
 
   @Test
@@ -234,7 +367,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertEquals(bigInt(p, "order_a_request_quantity"), adaOffer.amountOut());
     assertEquals(bigInt(p, "order_b_request_quantity"), adaOffer.adaVolume().orElseThrow());
     assertEquals(BigInteger.ZERO, adaOffer.containedFee());
-    assertEquals(payoutAddressHex(p, "order_a"), adaOffer.payoutAddress());
+    assertEquals(required(p, "order_a_creator_credential"), adaOffer.payoutAddress());
     assertEquals(required(p, "tx_id") + "#1", adaOffer.payoutRef());
 
     DexOrderBookFill tokenOffer = fills.get(1);
@@ -245,7 +378,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertTrue(tokenOffer.assetOut().isEmpty());
     assertEquals(bigInt(p, "order_b_request_quantity"), tokenOffer.amountOut());
     assertEquals(bigInt(p, "order_b_request_quantity"), tokenOffer.adaVolume().orElseThrow());
-    assertEquals(payoutAddressHex(p, "order_b"), tokenOffer.payoutAddress());
+    assertEquals(required(p, "order_b_creator_credential"), tokenOffer.payoutAddress());
     assertEquals(required(p, "tx_id") + "#2", tokenOffer.payoutRef());
     assertEquals(Long.parseLong(required(p, "slot")), tokenOffer.slot());
     assertEquals(Long.parseLong(required(p, "block_no")), tokenOffer.blockNo());
@@ -304,7 +437,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
             original.referenceScriptHash(),
             original.datum(),
             original.refScriptSize()));
-    Transaction wrongPayoutTx = new Transaction(s.tx().txId(), s.tx().inputs(), outputs, s.tx().fee());
+    Transaction wrongPayoutTx =
+        new Transaction(s.tx().txId(), s.tx().inputs(), outputs, s.tx().fee());
 
     assertTrue(DECODER.decode(s.slot(), s.blockNo(), wrongPayoutTx, s.index()).isEmpty());
   }
@@ -327,10 +461,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   void underpaidCreatorPayoutFailsClosed() {
     Scenario s =
         fullMatchScenario(
-            Redeemer.FULL_MATCH,
-            Redeemer.FULL_MATCH,
-            "v1",
-            ADA_AMOUNT.subtract(BigInteger.ONE));
+            Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT.subtract(BigInteger.ONE));
 
     assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
@@ -338,8 +469,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   @Test
   void nativeCreatorPayoutMissingRequiredAdaFailsClosed() {
     Scenario s =
-        fullMatchScenario(
-            Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT, 0, 1, 0L);
+        fullMatchScenario(Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT, 0, 1, 0L);
 
     assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
@@ -481,7 +611,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
   void malformedHashDatumFailsClosed() {
     Scenario s = fullMatchScenario();
     FixedIndex index =
-        new FixedIndex(s.index().matches(), Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), new byte[] {1}));
+        new FixedIndex(
+            s.index().matches(), Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), new byte[] {1}));
 
     assertTrue(
         DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
@@ -493,7 +624,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
     Scenario s = fullMatchScenario();
     FixedIndex index =
         new FixedIndex(
-            s.index().matches(), Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), withTrailingByte(ORDER_B_DATUM)));
+            s.index().matches(),
+            Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), withTrailingByte(ORDER_B_DATUM)));
 
     assertTrue(
         DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
@@ -503,8 +635,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   @Test
   void spentRedeemerIndexDoesNotNeedToMatchRawInputPosition() {
     Scenario s =
-        fullMatchScenario(
-            Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT, 1, 0);
+        fullMatchScenario(Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT, 1, 0);
 
     assertEquals(2, DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).size());
   }
@@ -604,8 +735,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
                 Redeemer.FULL_MATCH));
 
     assertTrue(
-        DECODER.decode(
-                base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()))
+        DECODER
+            .decode(base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()))
             .isEmpty());
   }
 
@@ -694,7 +825,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
   private static Transaction.Output output(Properties p, String prefix) {
     return new Transaction.Output(
         address(p, prefix + "_address"),
-        new Transaction.Value(Long.parseLong(required(p, prefix + "_coin")), outputAssets(p, prefix)));
+        new Transaction.Value(
+            Long.parseLong(required(p, prefix + "_coin")), outputAssets(p, prefix)));
   }
 
   private static MultiAsset outputAssets(Properties p, String prefix) {
@@ -715,13 +847,11 @@ final class MuesliSwapOrderBookFillDecoderTest {
 
   private static void assertRedeemerConstructor(Properties p, String prefix) {
     PlutusData.Constr redeemer =
-        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(hex(p, prefix + "_redeemer_cbor")));
-    assertEquals(Long.parseLong(required(p, prefix + "_redeemer_constructor")), redeemer.alternative());
+        assertInstanceOf(
+            PlutusData.Constr.class, PlutusData.decode(hex(p, prefix + "_redeemer_cbor")));
+    assertEquals(
+        Long.parseLong(required(p, prefix + "_redeemer_constructor")), redeemer.alternative());
     assertTrue(redeemer.fields().isEmpty());
-  }
-
-  private static String payoutAddressHex(Properties p, String prefix) {
-    return HEX.formatHex(address(p, prefix + "_payout_address"));
   }
 
   private static AssetId asset(Properties p, String policyKey, String nameKey) {
@@ -737,29 +867,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
     return Bech32.decode(required(p, key)).data();
   }
 
-  private static Properties loadProperties(String resource) {
-    Properties p = new Properties();
-    try (InputStream in = MuesliSwapOrderBookFillDecoderTest.class.getResourceAsStream(resource)) {
-      if (in == null) {
-        throw new IllegalStateException("missing resource " + resource);
-      }
-      p.load(in);
-    } catch (IOException e) {
-      throw new IllegalStateException("failed to read " + resource, e);
-    }
-    return p;
-  }
-
   private static byte[] hex(Properties p, String key) {
     return HEX.parseHex(required(p, key));
-  }
-
-  private static String required(Properties p, String key) {
-    String value = p.getProperty(key);
-    if (value == null || value.isBlank()) {
-      throw new IllegalStateException("missing " + key);
-    }
-    return value.trim();
   }
 
   private static BigInteger bigInt(Properties p, String key) {
@@ -771,7 +880,10 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   private static Scenario fullMatchScenario(
-      Redeemer orderARedeemer, Redeemer orderBRedeemer, String orderBVersion, BigInteger adaPayout) {
+      Redeemer orderARedeemer,
+      Redeemer orderBRedeemer,
+      String orderBVersion,
+      BigInteger adaPayout) {
     return fullMatchScenario(orderARedeemer, orderBRedeemer, orderBVersion, adaPayout, 0, 1);
   }
 
@@ -839,9 +951,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
                         adaPayout.add(BigInteger.valueOf(NATIVE_PAYOUT_ADA)).longValueExact(),
                         MultiAsset.EMPTY)),
                 new Transaction.Output(
-                    CREATOR_B,
-                    new Transaction.Value(
-                        nativePayoutAda, nativePayoutAssets))),
+                    CREATOR_B, new Transaction.Value(nativePayoutAda, nativePayoutAssets))),
             0L);
     Match orderAMatch =
         spentOrder(
@@ -870,6 +980,24 @@ final class MuesliSwapOrderBookFillDecoderTest {
     return new Scenario(13_598_080L, 11_223_344L, orderA, orderB, tx, index);
   }
 
+  private static FixedIndex withOrderADatum(Scenario s, byte[] inlineDatum) {
+    Match original = s.index().getMatch(s.orderA()).orElseThrow();
+    Map<OutputRef, Match> matches = new LinkedHashMap<>(s.index().matches());
+    matches.put(
+        s.orderA(),
+        Match.created(
+                original.ref(),
+                original.transactionIndex(),
+                original.address(),
+                original.coin(),
+                original.assets(),
+                Match.DatumRef.ofInline(Blake2b.hash256(inlineDatum), inlineDatum),
+                original.scriptHash(),
+                original.createdAt())
+            .withSpend(original.spent().orElseThrow()));
+    return new FixedIndex(matches, s.index().datums());
+  }
+
   private static Match spentOrder(
       OutputRef ref,
       byte[] address,
@@ -885,7 +1013,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             address,
             coin,
             assets,
-            Match.DatumRef.ofInline(Fixtures.hash32((int) ref.index() + 0x20), inlineDatum),
+            Match.DatumRef.ofInline(Blake2b.hash256(inlineDatum), inlineDatum),
             null,
             Fixtures.point(100 + ref.index(), 0xA0 + (int) ref.index()))
         .withSpend(
@@ -922,13 +1050,115 @@ final class MuesliSwapOrderBookFillDecoderTest {
                 redeemerDatum(redeemer)));
   }
 
-  private static byte[] orderDatum(byte[] creator, Optional<AssetId> requestedAsset, BigInteger amount) {
+  private static byte[] orderDatum(
+      byte[] creator, Optional<AssetId> requestedAsset, BigInteger amount) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 1);
+    writeOrder(w, 0, creator, requestedAsset, amount);
+    return w.toByteArray();
+  }
+
+  private static byte[] orderDatumRaw(
+      byte[] creator, byte[] buyPolicy, byte[] buyTokenName, BigInteger amount) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 1);
+    writeOrderRaw(w, 0, creator, buyPolicy, buyTokenName, amount);
+    return w.toByteArray();
+  }
+
+  private static byte[] flatOrderDatum(
+      byte[] creator, Optional<AssetId> requestedAsset, BigInteger amount) {
     CborWriter w = new CborWriter();
     writeConstr(w, 0, 3);
     w.writeBytes(creator);
     writeAsset(w, requestedAsset);
     w.writeInteger(amount);
     return w.toByteArray();
+  }
+
+  private static byte[] datumWithTopAlternative(long alternative) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, alternative, 1);
+    writeOrder(w, 0, CREATOR_A, Optional.empty(), ADA_AMOUNT);
+    return w.toByteArray();
+  }
+
+  private static byte[] datumWithNoTopFields() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 0);
+    return w.toByteArray();
+  }
+
+  private static byte[] datumWithExtraTopField() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 2);
+    writeOrder(w, 0, CREATOR_A, Optional.empty(), ADA_AMOUNT);
+    writeOrder(w, 0, CREATOR_A, Optional.empty(), ADA_AMOUNT);
+    return w.toByteArray();
+  }
+
+  private static byte[] datumWithOrderAlternative(long alternative) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 1);
+    writeOrder(w, alternative, CREATOR_A, Optional.empty(), ADA_AMOUNT);
+    return w.toByteArray();
+  }
+
+  private static byte[] datumWithTruncatedOrder() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 1);
+    writeConstr(w, 0, 3);
+    w.writeBytes(CREATOR_A);
+    w.writeBytes(new byte[0]);
+    w.writeBytes(new byte[0]);
+    return w.toByteArray();
+  }
+
+  private static byte[] datumWithNonBytesBuyPolicy() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 1);
+    writeConstr(w, 0, 4);
+    w.writeBytes(CREATOR_A);
+    writeConstr(w, 0, 0);
+    w.writeBytes(new byte[0]);
+    w.writeInteger(ADA_AMOUNT);
+    return w.toByteArray();
+  }
+
+  private static byte[] datumWithNonIntBuyAmount() {
+    CborWriter w = new CborWriter();
+    writeConstr(w, 0, 1);
+    writeConstr(w, 0, 4);
+    w.writeBytes(CREATOR_A);
+    w.writeBytes(new byte[0]);
+    w.writeBytes(new byte[0]);
+    w.writeBytes(new byte[0]);
+    return w.toByteArray();
+  }
+
+  private static void writeOrder(
+      CborWriter w,
+      long alternative,
+      byte[] creator,
+      Optional<AssetId> requestedAsset,
+      BigInteger amount) {
+    byte[] policy = requestedAsset.map(AssetId::policyId).orElseGet(() -> new byte[0]);
+    byte[] name = requestedAsset.map(AssetId::assetName).orElseGet(() -> new byte[0]);
+    writeOrderRaw(w, alternative, creator, policy, name, amount);
+  }
+
+  private static void writeOrderRaw(
+      CborWriter w,
+      long alternative,
+      byte[] creator,
+      byte[] buyPolicy,
+      byte[] buyTokenName,
+      BigInteger amount) {
+    writeConstr(w, alternative, 4);
+    w.writeBytes(creator);
+    w.writeBytes(buyPolicy);
+    w.writeBytes(buyTokenName);
+    w.writeInteger(amount);
   }
 
   private static byte[] redeemerDatum(Redeemer redeemer) {
@@ -960,6 +1190,27 @@ final class MuesliSwapOrderBookFillDecoderTest {
     }
   }
 
+  private static Properties loadProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = MuesliSwapOrderBookFillDecoderTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
   private static byte[] orderAddress(String version) {
     return switch (version) {
       case "v1" -> scriptAddress(HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_CRED_HEX));
@@ -979,6 +1230,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
     CANCEL,
     FULL_MATCH
   }
+
+  private record NamedDatum(String name, byte[] bytes) {}
 
   private record Scenario(
       long slot,

@@ -1530,11 +1530,13 @@ new external evidence.
 - [x] Reconcile the read-only parallel-agent audit into the todo ledger: protocol gaps, ops/evidence
   gates, UI/mempool proof gates, and linear-history landing are now represented as discrete tasks
   below instead of living only in chat.
-- [ ] Local worker slice: harden MuesliSwap order-book V1 datum-shape parsing with the real
+- [x] Local worker slice: harden MuesliSwap order-book V1 datum-shape parsing with the real
   `order-v1-cardogeo-2adf.properties` seed. Required acceptance: positive source-shaped
   `OrderDatum = Constr(0, [Order])` / `Order = Constr(0, [creator, buyPolicy, buyTokenName,
   buyAmount])` parsing, malformed/wrong-shape fail-closed tests, focused Gradle verification, and no
-  public order-book coverage claim.
+  public order-book coverage claim. Completed by making the fill decoder accept only the documented
+  nested V1 datum shape, adding the real Cardogeo seed-backed local fill regression, and rejecting the
+  old flat synthetic shape plus malformed source-shaped datums.
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` output showing

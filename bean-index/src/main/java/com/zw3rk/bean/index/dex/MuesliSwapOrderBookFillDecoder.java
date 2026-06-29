@@ -36,9 +36,9 @@ import java.util.Optional;
 /**
  * Local MuesliSwap legacy order-book fill decoder for the strict two-order {@code FullMatch} model.
  *
- * <p>This decoder is intentionally package-private and is not returned by
- * {@link DexTransactionContextOrderBookFillDecoders#none()}. It proves the transaction-context row
- * model without registering public MuesliSwap coverage.
+ * <p>This decoder is intentionally package-private and is not returned by {@link
+ * DexTransactionContextOrderBookFillDecoders#none()}. It proves the transaction-context row model
+ * without registering public MuesliSwap coverage.
  */
 final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrderBookFillDecoder {
 
@@ -132,48 +132,27 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     }
     try {
       PlutusData data = PlutusData.decode(inline);
-      if (!(data instanceof PlutusData.Constr c)
-          || c.alternative() != 0
-          || c.fields().isEmpty()) {
+      if (!(data instanceof PlutusData.Constr top)
+          || top.alternative() != 0
+          || top.fields().size() != 1
+          || !(top.fields().getFirst() instanceof PlutusData.Constr order)
+          || order.alternative() != 0
+          || order.fields().size() != 4
+          || !(order.fields().get(0) instanceof PlutusData.DataBytes creator)
+          || creator.bytes().length == 0
+          || !(order.fields().get(1) instanceof PlutusData.DataBytes policy)
+          || !(order.fields().get(2) instanceof PlutusData.DataBytes name)
+          || !(order.fields().get(3) instanceof PlutusData.DataInt amount)
+          || amount.value().signum() <= 0) {
         return Optional.empty();
       }
-      Optional<OrderDatum> flat = flatDatum(c);
-      if (flat.isPresent()) {
-        return flat;
-      }
-      return legacyNestedDatum(c);
+      return assetRef(policy.bytes(), name.bytes())
+          .map(
+              asset ->
+                  new OrderDatum(creator.bytes(), new AssetAmount(asset.asset(), amount.value())));
     } catch (RuntimeException e) {
       return Optional.empty();
     }
-  }
-
-  private Optional<OrderDatum> flatDatum(PlutusData.Constr c) {
-    if (c.fields().size() != 3
-        || !(c.fields().get(0) instanceof PlutusData.DataBytes creator)
-        || creator.bytes().length == 0
-        || !(c.fields().get(2) instanceof PlutusData.DataInt amount)
-        || amount.value().signum() <= 0) {
-      return Optional.empty();
-    }
-    return assetRef(c.fields().get(1))
-        .map(asset -> new OrderDatum(creator.bytes(), new AssetAmount(asset.asset(), amount.value())));
-  }
-
-  private Optional<OrderDatum> legacyNestedDatum(PlutusData.Constr c) {
-    if (c.fields().size() != 1
-        || !(c.fields().getFirst() instanceof PlutusData.Constr order)
-        || order.alternative() != 0
-        || order.fields().size() != 4
-        || !(order.fields().get(0) instanceof PlutusData.DataBytes creator)
-        || creator.bytes().length == 0
-        || !(order.fields().get(1) instanceof PlutusData.DataBytes policy)
-        || !(order.fields().get(2) instanceof PlutusData.DataBytes name)
-        || !(order.fields().get(3) instanceof PlutusData.DataInt amount)
-        || amount.value().signum() <= 0) {
-      return Optional.empty();
-    }
-    return assetRef(policy.bytes(), name.bytes())
-        .map(asset -> new OrderDatum(creator.bytes(), new AssetAmount(asset.asset(), amount.value())));
   }
 
   private Optional<AssetAmount> offer(Match match) {
@@ -216,20 +195,6 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     }
   }
 
-  private static Optional<AssetAmount> assetRef(PlutusData data) {
-    if (!(data instanceof PlutusData.Constr c)
-        || c.alternative() != 0
-        || c.fields().size() != 2
-        || !(c.fields().get(0) instanceof PlutusData.DataBytes policy)
-        || !(c.fields().get(1) instanceof PlutusData.DataBytes name)) {
-      return Optional.empty();
-    }
-    if (policy.bytes().length == 0 && name.bytes().length == 0) {
-      return Optional.of(new AssetAmount(Optional.empty(), BigInteger.ZERO));
-    }
-    return assetRef(policy.bytes(), name.bytes());
-  }
-
   private static Optional<AssetAmount> assetRef(byte[] policy, byte[] name) {
     if (policy.length == 0 && name.length == 0) {
       return Optional.of(new AssetAmount(Optional.empty(), BigInteger.ZERO));
@@ -265,7 +230,8 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
             new OrderInput(b.ref(), b.version(), b.datum(), bOffer.get(), b.redeemer())));
   }
 
-  private static Optional<AssetAmount> resolvedOffer(AssetAmount rawOffer, AssetAmount peerRequest) {
+  private static Optional<AssetAmount> resolvedOffer(
+      AssetAmount rawOffer, AssetAmount peerRequest) {
     if (!sameAsset(rawOffer.asset(), peerRequest.asset())) {
       return Optional.empty();
     }
@@ -311,7 +277,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     }
     if (expected.asset().isEmpty()) {
       return BigInteger.valueOf(value.coin())
-          .equals(expected.amount().add(BigInteger.valueOf(CREATOR_NATIVE_PAYOUT_ADA)))
+              .equals(expected.amount().add(BigInteger.valueOf(CREATOR_NATIVE_PAYOUT_ADA)))
           && positiveAssets(value).isEmpty();
     }
     if (value.coin() != CREATOR_NATIVE_PAYOUT_ADA) {
@@ -356,7 +322,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
         BigInteger.ZERO,
         BigInteger.ZERO,
         BigInteger.ZERO,
-        HEX.formatHex(tx.outputs().get(payoutIndex).address()),
+        HEX.formatHex(order.datum().creator()),
         txId + "#" + payoutIndex,
         "",
         "",
