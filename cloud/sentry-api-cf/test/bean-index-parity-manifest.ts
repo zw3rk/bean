@@ -200,6 +200,10 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
     server: "kupo", route: "/matches/{pattern}", level: "partial",
     note: "Controlled UTxO + assets under the stake credential (Kupo stake pattern); delegation/rewards not on these servers.",
   },
+  "/account_info_cached": {
+    server: "kupo", route: "/matches/{pattern}", level: "partial",
+    note: "Koios's cached account_info; same data (controlled UTxO + assets under the stake credential).",
+  },
   "/account_utxos": {
     server: "kupo", route: "/matches/{pattern}", level: "covered",
     note: "Stake-credential pattern (stake1…) → UTxOs (Kupo); also UtxoRPC SearchUtxos.",
@@ -313,6 +317,14 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/pool_updates": {
     server: "rich", route: "/pool/{id}/updates", level: "partial",
     note: "Current folded params as the latest update; per-epoch update history needs ledger state.",
+  },
+  "/pool_owner_history": {
+    server: "rich", route: "/pool/{id}", level: "partial",
+    note: "Current pool owners on the Rich pool entity; per-epoch owner-stake history needs ledger state.",
+  },
+  "/pool_registrations": {
+    server: "rich", route: "/pools", level: "partial",
+    note: "Current active pool registrations (Rich /pools); per-epoch registration history needs ledger state.",
   },
 
   // --- Governance (Rich /gov/*, from LedgerProjection.governance() — WS-2) ---
