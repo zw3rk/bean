@@ -9,12 +9,17 @@ title: "research/plutus/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - [Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)](builtin-flat-tags.md)
+- [RCA — V3 SPEND `unConstrData (tag 2)` is a `chooseData` bignum misclassification (NOT a ScriptContext bug)](choosedata-bignum-misclassify.md)
 - [On-chain `cost_models` flat list ↔ named cost-model params](cost-model-param-order.md)
 - [Plutus UPLC cost model (execution budget)](cost-model.md)
+- [Authoritative non-koios sources for the 7 historical pre-vanRossem cost models](historical-costmodel-sources.md)
 - [On-chain script differential (real Plutus validators)](onchain-differential.md)
 - [Oracle divergences — bean vs PluC vs canonical Haskell `uplc`](oracle-divergences.md)
 - [Plutus phase-2 (M5) — research scaffold](phase-2.md)
 - [Phase-2 live differential — first measurement (2026-06-14)](phase2-live-differential.md)
+- [Pre-Conway V1/V2 phase-2 budget over-count — RESOLVED (the `txInfoValidRange` upper-bound closure)](preconway-v1v2-budget-no-evaluator-drift.md)
+- [Pre-Conway V1/V2 phase-2 budget over-count — RCA (SUPERSEDED)](preconway-v1v2-budget-overcount.md)
 - [ScriptContext encoding — byte-exact reference (V1 / V2 / V3)](scriptcontext-encoding.md)
+- [RCA — phase-2 "Encountered error term" = `unConstrData` truncates a `Constr 2^64-1` index to `-1`](unconstrdata-word64-tag.md)
 - [UPLC/CEK evaluator — attack surface, resource runaway & test hardening](uplc-evaluator-resilience.md)
 - [VanRossum (PV11) — UPLC deliverables (source-verified)](vanrossum-uplc.md)

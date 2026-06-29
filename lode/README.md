@@ -81,6 +81,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0026-observatory-streaming-transport.md](decisions/0026-observatory-streaming-transport.md) — ADR-0026: Observatory streaming transport — SSE over a Durable Object hub
 - [decisions/0027-from-genesis-phase2-soak.md](decisions/0027-from-genesis-phase2-soak.md) — ADR-0027: From-genesis phase-2 validation soak
 - [decisions/0028-dex-cnt-analytics-architecture.md](decisions/0028-dex-cnt-analytics-architecture.md) — ADR-0028: DEX/CNT analytics architecture — bean-index authoritative, sentry public
+- [decisions/0029-parallel-phase2-soak-evaluation.md](decisions/0029-parallel-phase2-soak-evaluation.md) — ADR-0029: Parallel phase-2 evaluation for the from-genesis soak
+- [decisions/0030-analytics-index-lsm.md](decisions/0030-analytics-index-lsm.md) — ADR-0030 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
 - [glossary.md](glossary.md) — Glossary
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -113,15 +115,20 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/history-truncation.md](plan/history-truncation.md) — Configurable history truncation — implementation record
 - [plan/honest-enforcing-node.md](plan/honest-enforcing-node.md) — Honest enforcing node — the umbrella plan
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
+- [plan/kalxas-taptools-plus-roadmap.md](plan/kalxas-taptools-plus-roadmap.md) — Kalxas TapTools-plus comprehensive roadmap
+- [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/multi-fork-leios-handoff.md](plan/multi-fork-leios-handoff.md) — Handoff: multi-fork ledger (C1–C2) + Leios speculative handles (D0–D5)
+- [plan/n2c-staking-queries.md](plan/n2c-staking-queries.md) — Expose the staking / pool / delegation / reward ledger state over N2C LSQ
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
 - [plan/ogmios-conformance.md](plan/ogmios-conformance.md) — Ogmios conformance remediation
 - [plan/p2p-node-wiring-handoff.md](plan/p2p-node-wiring-handoff.md) — P2P go-live handoff — ledger-peer source + node wiring
+- [plan/parallel-phase2-soak.md](plan/parallel-phase2-soak.md) — Plan — parallel phase-2 soak evaluation
 - [plan/peer-fast-eviction.md](plan/peer-fast-eviction.md) — Fast peer-quality eviction + scoring (where #76 left off)
 - [plan/peer-generational-curation.md](plan/peer-generational-curation.md) — Generational peer curation (#135)
+- [plan/peer-governor-rollout.md](plan/peer-governor-rollout.md) — Peer-selection-governor rollout (shadow → flag → flip)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
 - [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish
@@ -134,6 +141,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/vanrossum-uplc-support.md](plan/vanrossum-uplc-support.md) — VanRossum (PV11) UPLC support — implementation plan
 - [plan/wallet-next.md](plan/wallet-next.md) — bean-wallet — checkpoint & next design
 - [postmortem/2026-06-12-node-restart-overlay-gap.md](postmortem/2026-06-12-node-restart-overlay-gap.md) — Postmortem: a node restart silently dropped post-snapshot UTxOs from `query utxo`
+- [postmortem/2026-06-29-preview-follows-cross-network-chain.md](postmortem/2026-06-29-preview-follows-cross-network-chain.md) — Postmortem: a Preview producer followed the Preprod chain on catch-up (incident #52)
 - [rca-tools/permit-ledger-wedge-diagnostics.md](rca-tools/permit-ledger-wedge-diagnostics.md) — RCA tool — permit-ledger diagnostics
 - [reports/2026-06-16-oracle-match-validation.md](reports/2026-06-16-oracle-match-validation.md) — Oracle-match validation — phase-1, phase-2, and G1 cross-boundary
 - [reports/2026-06-18-principles-architecture-review.md](reports/2026-06-18-principles-architecture-review.md) — Principles & architecture review — SOLID/CLEAN + the 4 core principles
@@ -149,6 +157,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-25-tech-debt-sweep.md](reports/2026-06-25-tech-debt-sweep.md) — Tech-debt sweep — baseline 1896
 - [reports/2026-06-26-bean-index-lsm-infra.md](reports/2026-06-26-bean-index-lsm-infra.md) — bean-index LSM Infra Module Update
 - [reports/2026-06-26-preview-lsm-smoke.md](reports/2026-06-26-preview-lsm-smoke.md) — Preview bean-index LSM Smoke
+- [reports/2026-06-27-kalxas-market-api-baseline.md](reports/2026-06-27-kalxas-market-api-baseline.md) — Kalxas market API public baseline - 2026-06-27
+- [reports/2026-06-27-phase2-enforce-flip-hec6.md](reports/2026-06-27-phase2-enforce-flip-hec6.md) — Phase-2 block-path enforce flip (HE-C6)
 - [reports/2026-06-28-dex-palm-label-deploy.md](reports/2026-06-28-dex-palm-label-deploy.md) — DEX PALM Label Fix Deploy - 2026-06-28
 - [reports/2026-06-28-geniusyield-live-reference-audit.md](reports/2026-06-28-geniusyield-live-reference-audit.md) — GeniusYield live reference audit
 - [reports/2026-06-28-muesliswap-amm-swap-vector.md](reports/2026-06-28-muesliswap-amm-swap-vector.md) — MuesliSwap AMM old/new pool vectors
@@ -163,12 +173,14 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-28-tech-debt-sweep.md](reports/2026-06-28-tech-debt-sweep.md) — Tech-debt sweep — baseline 2148
 - [reports/2026-06-28-vyfinance-official-source-pass.md](reports/2026-06-28-vyfinance-official-source-pass.md) — VyFinance official-source pass
 - [reports/2026-06-28-wingriders-live-identifier-audit.md](reports/2026-06-28-wingriders-live-identifier-audit.md) — WingRiders live identifier audit
+- [reports/2026-06-29-koios-kalxas-parity.md](reports/2026-06-29-koios-kalxas-parity.md) — Koios ↔ Kalxas API parity — coverage gap analysis + conformance suite
 - [reports/2026-06-29-sentry-api-ui-replay-deploy.md](reports/2026-06-29-sentry-api-ui-replay-deploy.md) — Sentry API pending-order UI replay deploy
+- [reports/2026-06-29-tech-debt-sweep.md](reports/2026-06-29-tech-debt-sweep.md) — 2026-06-29 Rule 7 tech-debt sweep
 - [reports/2026-06-29-vyfinance-official-source-recheck.md](reports/2026-06-29-vyfinance-official-source-recheck.md) — VyFinance official-source recheck
 - [reports/2026-06-29-vyfinance-provisional-fixture-seed.md](reports/2026-06-29-vyfinance-provisional-fixture-seed.md) — VyFinance provisional fixture seed
+- [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md](reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md) — Preview Public Cutover Preflight
-- [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/remote-generation/README.md](reports/preview-lsm-smoke/20260625T202241Z/remote-generation/README.md) — Preview Remote ImmutableDB Generation
 - [reports/preview-lsm-smoke/20260625T202241Z/remote-lsm-generation/README.md](reports/preview-lsm-smoke/20260625T202241Z/remote-lsm-generation/README.md) — Preview Remote LSM Generation
 - [reports/preview-lsm-smoke/20260625T202241Z/todo-evidence.md](reports/preview-lsm-smoke/20260625T202241Z/todo-evidence.md) — Preview LSM Todo Evidence
@@ -184,6 +196,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/cbor-cddl/cbor-notes.md](research/cbor-cddl/cbor-notes.md) — CBOR — the subset we implement
 - [research/cbor-cddl/cddl-sources.md](research/cbor-cddl/cddl-sources.md) — Where the CDDL lives (our conformance oracle)
 - [research/cbor/non-canonical-integer-leniency.md](research/cbor/non-canonical-integer-leniency.md) — CBOR integer decode leniency — bean accepts non-canonical integers (the chain does)
+- [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/consensus/block-producer-identity.md](research/consensus/block-producer-identity.md) — Block-producer identity — how a forged block reveals (or hides) its implementation
 - [research/consensus/chain-order-tiebreak.md](research/consensus/chain-order-tiebreak.md) — Praos chain-order tiebreak — slot vs height battle
 - [research/consensus/chain-selection.md](research/consensus/chain-selection.md) — Praos chain selection — the exact, source-grounded order
@@ -197,8 +210,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/consensus/header-and-forge.md](research/consensus/header-and-forge.md) — Praos header: forge & validation (M3.5)
 - [research/consensus/leadership-settled-frontier.md](research/consensus/leadership-settled-frontier.md) — Multi-peer follow wedge: leadership false-reject + the σ-settled frontier (#149)
 - [research/consensus/restart-refold-fork.md](research/consensus/restart-refold-fork.md) — Restart "stuck on a fork": TWO distinct hazards (stale ChainDb vs #37 nonce-resumption)
-- [research/consensus/REVIEW.md](research/consensus/REVIEW.md) — REVIEW — Praos chain selection (rule 11 reconciliation)
 - [research/consensus/sigma-drift-saga.md](research/consensus/sigma-drift-saga.md) — The leadership-drift saga — one symptom, several distinct root causes
+- [research/crypto/ecdsa-verify-zero-sig-rca.md](research/crypto/ecdsa-verify-zero-sig-rca.md) — RCA — `verifyEcdsaSecp256k1Signature` false-rejects an in-range non-verifying signature
 - [research/crypto/hashing-signing.md](research/crypto/hashing-signing.md) — Hashing & signing (pure-JVM via BouncyCastle)
 - [research/crypto/praos-nonce.md](research/crypto/praos-nonce.md) — Praos nonce evolution + snapshot headerState (source-verified)
 - [research/crypto/vrf-kes.md](research/crypto/vrf-kes.md) — VRF & KES (rule 10 reference trail)
@@ -206,19 +219,22 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/devnet/conway-devnet-and-crosscheck.md](research/devnet/conway-devnet-and-crosscheck.md) — Conway devnet & the M3 interop cross-check
 - [research/dex/differential-harness.md](research/dex/differential-harness.md) — DEX decoder — golden vectors & differential oracle
 - [research/dex/geniusyield.md](research/dex/geniusyield.md) — GeniusYield - decoder research checklist
+- [research/dex/llm-protocol-discovery.md](research/dex/llm-protocol-discovery.md) — LLM-assisted DEX and protocol discovery
 - [research/dex/minswap.md](research/dex/minswap.md) — Minswap — on-chain identifiers & datum schemas (mainnet)
 - [research/dex/muesliswap.md](research/dex/muesliswap.md) — MuesliSwap - decoder research checklist
 - [research/dex/oracle-fixtures/README.md](research/dex/oracle-fixtures/README.md) — DEX Oracle Fixture Format
 - [research/dex/splash-spectrum.md](research/dex/splash-spectrum.md) — Splash/Spectrum - decoder research checklist
 - [research/dex/sundaeswap.md](research/dex/sundaeswap.md) — SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps
+- [research/dex/taptools-plus-kalxas-comparison.md](research/dex/taptools-plus-kalxas-comparison.md) — TapTools-plus vs Kalxas capability comparison
 - [research/dex/vyfinance.md](research/dex/vyfinance.md) — VyFinance - decoder research checklist
 - [research/dex/wingriders.md](research/dex/wingriders.md) — WingRiders - decoder research checklist
-- [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
+- [research/dijkstra/block-body-formats.md](research/dijkstra/block-body-formats.md) — Dijkstra block-body — two wire formats, two body hashes
 - [research/fuzzing/README.md](research/fuzzing/README.md) — Transaction fuzzing — hardening N2C/N2N tx admission
+- [research/fuzzing/conway-tx-surface.md](research/fuzzing/conway-tx-surface.md) — Conway transaction construction surface — the fuzzer mutation catalog
 - [research/fuzzing/uplc-attack-surface.md](research/fuzzing/uplc-attack-surface.md) — UPLC engine attack surface — DoS / robustness hardening + fuzzer
+- [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/genesis-sync/disconnect-rca.md](research/genesis-sync/disconnect-rca.md) — RCA — from-genesis disconnect churn
 - [research/genesis-sync/index-build-performance.md](research/genesis-sync/index-build-performance.md) — From-genesis off-heap index — build performance & time estimates
-- [research/genesis-sync/README.md](research/genesis-sync/README.md) — Genesis sync — what it would take, and what it buys
 - [research/genesis-sync/sync-and-fold-paths.md](research/genesis-sync/sync-and-fold-paths.md) — From-genesis: sync paths and fold paths
 - [research/indexer/adapter-dsl.md](research/indexer/adapter-dsl.md) — DEX/NFT adapters — can they be data-driven?
 - [research/indexer/bean-index.md](research/indexer/bean-index.md) — bean-index — research grounding
@@ -232,6 +248,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
+- [research/networking/light-relay-design.md](research/networking/light-relay-design.md) — Light fan-out relay for a NAT'd producer — design spec
+- [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
 - [research/ouroboros-network/block-diffusion-and-pull-trigger.md](research/ouroboros-network/block-diffusion-and-pull-trigger.md) — Block diffusion: how a forged block reaches the network, and what *exactly* triggers a pull
 - [research/ouroboros-network/handshake.md](research/ouroboros-network/handshake.md) — Handshake (N2N, mini-protocol 0)
 - [research/ouroboros-network/localtxsubmission-reject-reason.md](research/ouroboros-network/localtxsubmission-reject-reason.md) — LocalTxSubmission: reject-reason encoding + a UTxO-view mismatch (#42)
@@ -241,14 +259,16 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ouroboros-network/node-to-client.md](research/ouroboros-network/node-to-client.md) — Node-to-client (N2C)
 - [research/ouroboros-network/peer-selection-governor.md](research/ouroboros-network/peer-selection-governor.md) — Peer-selection governor + ledger peers (P2P slices 2–3)
 - [research/ouroboros-network/peer-sharing.md](research/ouroboros-network/peer-sharing.md) — PeerSharing mini-protocol (N2N id 10)
-- [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
 - [research/ouroboros-network/spec-digest.md](research/ouroboros-network/spec-digest.md) — Ouroboros network — spec digest
 - [research/ouroboros-network/tx-submission2.md](research/ouroboros-network/tx-submission2.md) — TxSubmission2 (N2N mini-protocol 4) — implementation digest
 - [research/performance/baselines/README.md](research/performance/baselines/README.md) — Replay-benchmark baselines
+- [research/performance/catchup-oom-rca.md](research/performance/catchup-oom-rca.md) — Catch-up OOM + fastForward walk-storm — RCA, fix, recovery (#174)
+- [research/performance/cek-tuning-corpus.md](research/performance/cek-tuning-corpus.md) — Idea — real-world CEK tuning corpus + measurement harness
 - [research/performance/chain-sync-and-block-adoption.md](research/performance/chain-sync-and-block-adoption.md) — Chain sync & block adoption — where the time goes, and how to get it back
 - [research/performance/ed25519-batch-experiment/README.md](research/performance/ed25519-batch-experiment/README.md) — Ed25519 batch-verify experiment (curve25519-dalek)
 - [research/performance/ed25519-batch.md](research/performance/ed25519-batch.md) — Ed25519 batch verification — settled-history replay only
 - [research/performance/forge-adopt-latency.md](research/performance/forge-adopt-latency.md) — Forge → adopt latency — cutting a stake pool's block from ~123 ms to ~7 ms, and killing the orphan→wedge cascade
+- [research/performance/forge-path.md](research/performance/forge-path.md) — Forge path: timing, block diffusion, and the mempool
 - [research/performance/from-genesis-network-sync.md](research/performance/from-genesis-network-sync.md) — From-genesis network sync — turbo-over-P2P levers, results, and safety
 - [research/performance/from-genesis-sync-timing.md](research/performance/from-genesis-sync-timing.md) — From-genesis sync + bean-index fold — hard timing (Preview & mainnet)
 - [research/performance/from-genesis-tail-wedge-rca.md](research/performance/from-genesis-tail-wedge-rca.md) — RCA — from-genesis sync tail-wedge
@@ -256,13 +276,18 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
 - [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?
 - [research/plutus/builtin-flat-tags.md](research/plutus/builtin-flat-tags.md) — Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
+- [research/plutus/choosedata-bignum-misclassify.md](research/plutus/choosedata-bignum-misclassify.md) — RCA — V3 SPEND `unConstrData (tag 2)` is a `chooseData` bignum misclassification (NOT a ScriptContext bug)
 - [research/plutus/cost-model-param-order.md](research/plutus/cost-model-param-order.md) — On-chain `cost_models` flat list ↔ named cost-model params
 - [research/plutus/cost-model.md](research/plutus/cost-model.md) — Plutus UPLC cost model (execution budget)
+- [research/plutus/historical-costmodel-sources.md](research/plutus/historical-costmodel-sources.md) — Authoritative non-koios sources for the 7 historical pre-vanRossem cost models
 - [research/plutus/onchain-differential.md](research/plutus/onchain-differential.md) — On-chain script differential (real Plutus validators)
 - [research/plutus/oracle-divergences.md](research/plutus/oracle-divergences.md) — Oracle divergences — bean vs PluC vs canonical Haskell `uplc`
 - [research/plutus/phase-2.md](research/plutus/phase-2.md) — Plutus phase-2 (M5) — research scaffold
 - [research/plutus/phase2-live-differential.md](research/plutus/phase2-live-differential.md) — Phase-2 live differential — first measurement (2026-06-14)
+- [research/plutus/preconway-v1v2-budget-no-evaluator-drift.md](research/plutus/preconway-v1v2-budget-no-evaluator-drift.md) — Pre-Conway V1/V2 phase-2 budget over-count — RESOLVED (the `txInfoValidRange` upper-bound closure)
+- [research/plutus/preconway-v1v2-budget-overcount.md](research/plutus/preconway-v1v2-budget-overcount.md) — Pre-Conway V1/V2 phase-2 budget over-count — RCA (SUPERSEDED)
 - [research/plutus/scriptcontext-encoding.md](research/plutus/scriptcontext-encoding.md) — ScriptContext encoding — byte-exact reference (V1 / V2 / V3)
+- [research/plutus/unconstrdata-word64-tag.md](research/plutus/unconstrdata-word64-tag.md) — RCA — phase-2 "Encountered error term" = `unConstrData` truncates a `Constr 2^64-1` index to `-1`
 - [research/plutus/uplc-evaluator-resilience.md](research/plutus/uplc-evaluator-resilience.md) — UPLC/CEK evaluator — attack surface, resource runaway & test hardening
 - [research/plutus/vanrossum-uplc.md](research/plutus/vanrossum-uplc.md) — VanRossum (PV11) — UPLC deliverables (source-verified)
 - [research/pooltool/tip-notification.md](research/pooltool/tip-notification.md) — Native pooltool.io tip notification for cardano-bean — research
@@ -271,15 +296,15 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/reference-nodes/client-diversity-and-ai-engineering.md](research/reference-nodes/client-diversity-and-ai-engineering.md) — Cardano client diversity & AI-assisted node engineering
 - [research/reference-nodes/comparison.md](research/reference-nodes/comparison.md) — Reference node comparison
 - [research/reference-nodes/dingo-gouroboros-go.md](research/reference-nodes/dingo-gouroboros-go.md) — Dingo / gouroboros (Go, Blink Labs)
-- [research/specs/cardano-blueprint.md](research/specs/cardano-blueprint.md) — Cardano Blueprint — spec digest
 - [research/specs/REVIEW.md](research/specs/REVIEW.md) — Review — external specs research (rule 11)
+- [research/specs/cardano-blueprint.md](research/specs/cardano-blueprint.md) — Cardano Blueprint — spec digest
 - [research/storage/chaindb-and-relay.md](research/storage/chaindb-and-relay.md) — ChainDB + relay (M2.7)
 - [research/storage/lsm-utxo-live-verification.md](research/storage/lsm-utxo-live-verification.md) — Off-heap LSM UTxO — live verification (2026-06-23)
 - [research/storage/utxo-offloading.md](research/storage/utxo-offloading.md) — UTxO offloading across Cardano nodes — why LSM, and what it means for bean
+- [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — SOURCES.md — Test Fixture Provenance
 - [research/test-fixtures/adversarial-contracts.md](research/test-fixtures/adversarial-contracts.md) — Adversarial smart-contract corpus (phase-2)
 - [research/test-fixtures/cross-client-test-inventory.md](research/test-fixtures/cross-client-test-inventory.md) — Cross-client test/golden/conformance inventory — what bean can port
 - [research/test-fixtures/fixture-sources.md](research/test-fixtures/fixture-sources.md) — Reusable test fixtures — port, don't reinvent
-- [research/test-fixtures/SOURCES.md](research/test-fixtures/SOURCES.md) — SOURCES.md — Test Fixture Provenance
 - [research/tooling/java-hardening-toolchain.md](research/tooling/java-hardening-toolchain.md) — Java code-hardening toolchain — the ASan/UBSan analogues, and what to deploy
 - [research/wallet/bean-wallet.md](research/wallet/bean-wallet.md) — Native bean-wallet — Java HD wallet for cardano-bean
 - [review/2026-06-08_1_full-codebase-review.md](review/2026-06-08_1_full-codebase-review.md) — Full codebase review — cardano-bean (M3.5 state)
@@ -303,6 +328,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
 - [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)
 - [runbooks/sentry-mempool-feed.md](runbooks/sentry-mempool-feed.md) — Feed the bean-sentry mempool
+- [runbooks/staking-crosscheck.md](runbooks/staking-crosscheck.md) — N2C staking-query byte-exact cross-check (I6)
 - [runbooks/sundae-v3-backfill.md](runbooks/sundae-v3-backfill.md) — SundaeSwap V3 DEX backfill
 - [runbooks/tech-debt-ritual.md](runbooks/tech-debt-ritual.md) — Runbook — the 50-commit tech-debt ritual (rule 7)
 - [session-report/2026-06-22-from-genesis-turbo-sync.md](session-report/2026-06-22-from-genesis-turbo-sync.md) — Session report — from-genesis turbo sync (2026-06-20 → 06-22)

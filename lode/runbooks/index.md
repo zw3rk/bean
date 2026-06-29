@@ -25,5 +25,6 @@ title: "runbooks/ index"
 - [Runbook — register a Preview stake pool → hand off to the forge](preview-spo-production.md)
 - [Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)](sbc-deployment.md)
 - [Feed the bean-sentry mempool](sentry-mempool-feed.md)
-- [Runbook - SundaeSwap V3 DEX backfill](sundae-v3-backfill.md)
+- [N2C staking-query byte-exact cross-check (I6)](staking-crosscheck.md)
+- [SundaeSwap V3 DEX backfill](sundae-v3-backfill.md)
 - [Runbook — the 50-commit tech-debt ritual (rule 7)](tech-debt-ritual.md)
