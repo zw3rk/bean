@@ -16,6 +16,7 @@ Evidence bundles are archived under:
 - [`public-dex-cnt-recheck-20260629T150700Z/`](public-dex-cnt-recheck-20260629T150700Z/)
 - [`public-dex-cnt-recheck-20260629T174704Z/`](public-dex-cnt-recheck-20260629T174704Z/)
 - [`public-dex-cnt-recheck-20260629T191421Z/`](public-dex-cnt-recheck-20260629T191421Z/)
+- [`public-dex-cnt-recheck-20260629T200735Z/`](public-dex-cnt-recheck-20260629T200735Z/)
 
 These are drift checks for the already-public row set only. They do not close future DEX protocol
 coverage, future CNT/CIP-26 reload health, deterministic mempool, live pending/filled proof, or
@@ -89,6 +90,24 @@ The later `20260629T191421Z` run used the same wrapper command and again passed.
 - `cip26-public-evidence.sh` passed with 100 CNT rows and 80 CIP-26 rows.
 - Public global DEX trades evidence returned 5 rows and order-detail evidence returned 3 rows.
 - HOSKY still renders as `HOSKY` on list and detail routes.
+- `dex-pair-label-audit.sh` checked 200 pools, 200 pairs, 100 volume rows, 0 order-book fills, 5,754
+  sampled trades, and 30,216 labels; it found 25 explicit shortened raw fallbacks and no errors.
+- `cnt-label-audit.sh` checked 100 token rows and 25 detail rows; it found 102 registry-enriched rows
+  and no errors.
+
+## Post-worker-refresh Recheck
+
+The later `20260629T200735Z` run used the same wrapper command after the parallel worker refresh and
+again passed. It reported:
+
+- Worker version `0.1.0+220462deb1f7`, git SHA
+  `220462deb1f71741458cdcc3059b05b0a7d7da18`, deployed at `2026-06-29T13:12:20Z`.
+- Implemented DEXes: `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`, `WINGRIDERS_V2`.
+- Public row DEXes: `MINSWAP_V1`, `MINSWAP_V2`, `SUNDAESWAP_V3`.
+- `cip26-public-evidence.sh` passed with 100 CNT rows and 80 CIP-26 rows.
+- Public global DEX trades evidence returned 5 rows and order-detail evidence returned 3 rows.
+- HOSKY still renders as `HOSKY` on list and detail routes.
+- The public DEX pool sample still renders `PAW/CHICOIN`.
 - `dex-pair-label-audit.sh` checked 200 pools, 200 pairs, 100 volume rows, 0 order-book fills, 5,754
   sampled trades, and 30,216 labels; it found 25 explicit shortened raw fallbacks and no errors.
 - `cnt-label-audit.sh` checked 100 token rows and 25 detail rows; it found 102 registry-enriched rows

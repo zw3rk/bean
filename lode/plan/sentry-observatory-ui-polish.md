@@ -863,6 +863,14 @@ schemas.
   rechecked the remaining work after `92860c169`; the Worker/static UI/deploy lane remains parked
   until a concrete deploy or reload target exists with route samples, label audits, Worker metadata,
   and HTML or screenshot evidence.
+- [x] Fresh no-secret public DEX/CNT drift evidence after that worker refresh is mirrored in the
+  analytics ledger:
+  [Public DEX/CNT route recheck](../reports/2026-06-30-public-dex-cnt-recheck.md) now includes
+  `public-dex-cnt-recheck-20260629T200735Z/`; public row DEXes remain
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, CIP-26/CNT evidence and label audits still pass, and
+  `WINGRIDERS_V2` remains implemented-only. Future protocol coverage, production reload/deploy
+  evidence, deterministic mempool, live pending/filled browser proof, source-authority, and landing
+  gates remain unchecked.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-29)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,
