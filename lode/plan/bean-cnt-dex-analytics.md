@@ -955,9 +955,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [x] DEX pair-label slice: reject stale decoded `pair_label` values on `/v1/dex/trades`
   and `/v1/dex/orderbook/fills` when they no longer match `asset_in_label`/`asset_out_label`, while
   preserving reversed-direction trade positives.
-- [ ] Tighten deterministic pending-order evidence before claiming mainnet body capture is complete:
-  require body-key correlation, timestamp provenance, stream-frame/post matching, network consistency,
-  and browser replay regressions in the local evidence bundle.
+- [x] Tighten deterministic pending-order evidence before claiming mainnet body capture is complete:
+  the local evidence bundle now requires body-key correlation, timestamp provenance,
+  stream-frame/post matching, network consistency, and browser replay regressions. This closes the
+  local synthetic evidence hardening item only; deterministic mainnet body capture and live
+  pending/filled proof remain open below.
 - [ ] Harden future deploy/status UI evidence before claiming a new Worker/static deploy is healthy:
   reject status/coverage drift, missing Worker metadata, invalid screenshots, empty route samples, and
   required-DEX evidence gaps in the operational evidence bundle.
