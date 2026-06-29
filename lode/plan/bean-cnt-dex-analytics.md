@@ -480,6 +480,11 @@ applicable.
   receiver-shaped JSON with 64-hex tx ids, non-negative output indexes/coin, decoded swap intent
   amounts, and matching pending/filled order identity. This closes only the synthetic local evidence
   shape gap; deterministic mainnet body capture and live browser proof remain unchecked below.
+- [x] Current pending-order DEX-label boundary hardening is recorded here: the Worker
+  `pending_order` guard and the local evidence wrapper now accept only the bounded DEX identifiers
+  from the current `Dex` enum and reject invented labels before Durable Object routing or evidence
+  acceptance. This closes only the local label-contract gap; deterministic mainnet body capture and
+  live pending/filled UI proof remain unchecked below.
 - [x] Current CNT/CIP-26 public label-leak guard is recorded here: `scripts/cip26-public-evidence.sh`
   now fails if registry-enriched `/v1/cnt/tokens` rows still expose raw fingerprints, full raw asset
   ids, full raw hex ids, bare raw hex fragments, or shortened raw fallbacks in `label` or
@@ -903,6 +908,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   the current CIP-26 load remains recorded as present evidence, recurring CNT/CIP-26 reload health stays
   unchecked, and the next VyFinance local fixture-seed step is tracked explicitly below without claiming
   public coverage or deployed-contract authority.
+- [x] Current "make sure we track all of these missing items in the todo list" follow-up is mirrored
+  here after pending-order DEX-label hardening: the checked local boundary slice is recorded above,
+  while the unchecked todo set below still covers public protocol breadth, recurring DEX/CNT label
+  health, deterministic mainnet mempool bodies, live pending/filled-order UI proof, deploy/status
+  evidence, and linear-only branch integration.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
@@ -2524,6 +2534,17 @@ integration gate is actually complete.
   com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest`,
   `nix develop -c make lint`, and `git diff --check`. The live mainnet
   controlled-node/body-capture/browser proof remains open.
+- [x] 2026-06-29 pending-order DEX-label boundary:
+  `cloud/sentry-api-cf/src/chain-hub-do.ts` now shares a bounded `PendingOrderDex` allow-list with
+  the current `Dex` enum names, so `/v1/stream/pending-order` rejects unknown protocol labels before
+  Durable Object routing. `scripts/pending-order-local-evidence.sh` uses the same allow-list for
+  archived local `pending-order-posts.jsonl` and `stream-frames.txt` evidence. Regression coverage
+  proves unknown labels fail at the pure Worker guard, the public Worker route, and the local evidence
+  wrapper. Verification: `node --test --experimental-transform-types
+  test/chain-hub.test.ts test/worker-pending-order.test.ts`, `bash
+  scripts/test/pending-order-local-evidence-test.sh`, `shellcheck
+  scripts/pending-order-local-evidence.sh scripts/test/pending-order-local-evidence-test.sh`,
+  `make sentry-api-cf-test`, `make docs-check`, and `git diff --check`.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

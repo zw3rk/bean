@@ -439,6 +439,19 @@ const fs = require("node:fs");
 
 const [txPath, postsPath, framesPath] = process.argv.slice(2);
 
+const pendingOrderDexes = new Set([
+  "MINSWAP_V1",
+  "MINSWAP_V2",
+  "SUNDAESWAP_V3",
+  "WINGRIDERS_V2",
+  "MUESLISWAP_AMM",
+  "MUESLISWAP_ORDERBOOK",
+  "GENIUSYIELD",
+  "SPECTRUM_LEGACY_CFMM",
+  "SPLASH_CURRENT_CFMM",
+  "SPLASH_WEIGHTED_V2",
+]);
+
 function fail(message) {
   console.error(`error: ${message}`);
   process.exit(1);
@@ -470,6 +483,14 @@ function requireString(row, field, label) {
     fail(`${label} missing string ${field}`);
   }
   return row[field];
+}
+
+function requireDex(row, label) {
+  const dex = requireString(row, "dex", label);
+  if (!pendingOrderDexes.has(dex)) {
+    fail(`${label} has invalid dex`);
+  }
+  return dex;
 }
 
 function isNonNegativeInteger(value) {
@@ -517,7 +538,7 @@ function requirePendingOrderEvent(row, label) {
   if (row.status !== "pending" && row.status !== "filled") {
     fail(`${label} has invalid status`);
   }
-  const dex = requireString(row, "dex", label);
+  const dex = requireDex(row, label);
   const txId = requireString(row, "tx_id", label);
   if (!/^[0-9a-f]{64}$/.test(txId)) {
     fail(`${label} has invalid tx_id`);

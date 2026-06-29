@@ -119,10 +119,31 @@ export function authMatches(header: string | null, token: string | undefined): b
   return diff === 0;
 }
 
+export const PENDING_ORDER_DEXES = [
+  "MINSWAP_V1",
+  "MINSWAP_V2",
+  "SUNDAESWAP_V3",
+  "WINGRIDERS_V2",
+  "MUESLISWAP_AMM",
+  "MUESLISWAP_ORDERBOOK",
+  "GENIUSYIELD",
+  "SPECTRUM_LEGACY_CFMM",
+  "SPLASH_CURRENT_CFMM",
+  "SPLASH_WEIGHTED_V2",
+] as const;
+
+export type PendingOrderDex = (typeof PENDING_ORDER_DEXES)[number];
+
+const pendingOrderDexSet = new Set<string>(PENDING_ORDER_DEXES);
+
+function isPendingOrderDex(v: unknown): v is PendingOrderDex {
+  return typeof v === "string" && pendingOrderDexSet.has(v);
+}
+
 export type PendingOrderEvent = {
   network: string;
   status: "pending" | "filled" | "expired";
-  dex: string;
+  dex: PendingOrderDex;
   tx_id: string;
   output_index: number;
   coin: number | string;
@@ -190,7 +211,7 @@ export function isPendingOrderEvent(v: unknown): v is PendingOrderEvent {
   return (
     typeof o.network === "string" &&
     (o.status === "pending" || o.status === "filled" || o.status === "expired") &&
-    typeof o.dex === "string" &&
+    isPendingOrderDex(o.dex) &&
     typeof o.tx_id === "string" &&
     /^[0-9a-f]{64}$/.test(o.tx_id) &&
     Number.isSafeInteger(o.output_index) &&

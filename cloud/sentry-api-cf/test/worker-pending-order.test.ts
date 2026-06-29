@@ -114,6 +114,32 @@ test("POST /v1/stream/pending-order rejects invalid payload before DO routing", 
   assert.equal(calls.length, 0);
 });
 
+test("POST /v1/stream/pending-order rejects unknown DEX labels before DO routing", async () => {
+  const { env, calls } = fakeEnv();
+  const resp = await worker.fetch(
+    new Request("https://sentry.example/v1/stream/pending-order?network=mainnet", {
+      method: "POST",
+      headers: { Authorization: "Bearer stream-token" },
+      body: JSON.stringify({
+        order: {
+          network: "mainnet",
+          status: "pending",
+          dex: "NOT_A_DEX",
+          tx_id: "ab".repeat(32),
+          output_index: 0,
+          coin: "2500000",
+        },
+      }),
+    }),
+    env as any,
+    ctx as any,
+  );
+
+  assert.equal(resp.status, 400);
+  assert.deepEqual(await resp.json(), { error: "bad pending order" });
+  assert.equal(calls.length, 0);
+});
+
 test("POST /v1/stream/pending-order rejects body/query network mismatch before DO routing", async () => {
   const { env, calls } = fakeEnv();
   const resp = await worker.fetch(

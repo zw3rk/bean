@@ -183,6 +183,17 @@ test("isPendingOrderEvent: rejects malformed pending order payloads", () => {
     isPendingOrderEvent({
       network: "mainnet",
       status: "pending",
+      dex: "NOT_A_DEX",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "2500000",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
       dex: "MINSWAP_V2",
       tx_id: "not-hex",
       output_index: 1,

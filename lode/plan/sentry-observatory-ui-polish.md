@@ -304,6 +304,9 @@ schemas.
   generated local evidence now captures `pending_order` frames from a local SSE subscriber, records
   `stream_source=local_sse` and `stream_frames=2`, and keeps deterministic mainnet/live browser proof
   open until real public evidence exists.
+- [x] Local pending-order DEX-label validation is mirrored in the analytics ledger:
+  Worker and evidence validators now reject unknown `dex` labels instead of accepting arbitrary
+  strings, while live mainnet pending/filled proof remains open until real captured orders exist.
 - [ ] Live pending/filled DEX order UI proof remains open until mainnet evidence includes captured
   bodies, decoded order intents, `pending_order` stream frames, consumed-output reconciliation, and
   visible browser rendering.
