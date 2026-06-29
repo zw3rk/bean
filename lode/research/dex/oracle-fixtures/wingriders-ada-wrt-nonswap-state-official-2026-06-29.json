@@ -1,0 +1,154 @@
+{
+  "captured_at": "2026-06-29T06:20:57Z",
+  "source": "official_wingriders_graphql",
+  "app_source": "https://app.wingriders.com",
+  "endpoint": "https://api.mainnet.wingriders.com/graphql",
+  "network": "mainnet",
+  "response_subset": true,
+  "notes": [
+    "This fixture pins official interaction and pool-state comparisons for the committed ADA/WRT add-liquidity and withdraw-liquidity state transitions.",
+    "poolInteractions was queried with limit=500 and then trimmed to the two exact committed fixture refs before pinning.",
+    "PoolInteractionsInput has no transaction, UTxO, slot, or pagination cursor filter; these exact historical rows may eventually age out of the live response, so tests must use this pinned JSON only.",
+    "poolState.qtyPoolA excludes 3000000 lovelace of pool minimum ADA compared with the local on-chain reserve fixtures.",
+    "poolState returns slot=0 in the response even when a slot is supplied in the input."
+  ],
+  "variables": {
+    "pool_asset": {
+      "policy_id": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+      "asset_name": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+    },
+    "interaction_types": ["ADD_LIQUIDITY", "WITHDRAW_LIQUIDITY"],
+    "status": "ALL",
+    "limit": 500,
+    "after_add_slot": 146272786,
+    "after_withdraw_slot": 146380438
+  },
+  "query": "query WingRidersLiquidityOracle($interactions: PoolInteractionsInput!, $addState: PoolStateInput!, $withdrawState: PoolStateInput!) { poolInteractions(input: $interactions) { __typename ... on IInteraction { type status txHash outputTxHash lastUpdate utxoId } ... on AddLiquidityInteraction { poolType poolVersion requestOilLovelace paidAgentFee { policyId assetName quantity } tokenA { policyId assetName quantity } tokenB { policyId assetName quantity } minWantedShares receivedShares } ... on WithdrawLiquidityInteraction { poolType poolVersion requestOilLovelace paidAgentFee { policyId assetName quantity } withdrawnShares minWantedTokenA { policyId assetName quantity } minWantedTokenB { policyId assetName quantity } receivedA receivedB } } addState: poolState(input: $addState) { asset { policyId assetName } slot qtyPoolA qtyPoolB qtyTreasuryA qtyTreasuryB qtyIssuedShares } withdrawState: poolState(input: $withdrawState) { asset { policyId assetName } slot qtyPoolA qtyPoolB qtyTreasuryA qtyTreasuryB qtyIssuedShares } }",
+  "request_variables": {
+    "interactions": {
+      "poolAsset": {
+        "policyId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+        "assetName": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+      },
+      "interactionTypes": ["ADD_LIQUIDITY", "WITHDRAW_LIQUIDITY"],
+      "status": "ALL",
+      "limit": 500
+    },
+    "addState": {
+      "poolAssets": [
+        {
+          "policyId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+          "assetName": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+        }
+      ],
+      "slot": 146272786
+    },
+    "withdrawState": {
+      "poolAssets": [
+        {
+          "policyId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+          "assetName": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+        }
+      ],
+      "slot": 146380438
+    }
+  },
+  "response": {
+    "data": {
+      "poolInteractions": [
+        {
+          "__typename": "WithdrawLiquidityInteraction",
+          "type": "WITHDRAW_LIQUIDITY",
+          "status": "APPLIED",
+          "txHash": "260b6a88ed647e8303739845381f659752e63967f02ac25e69dcea743084b890",
+          "outputTxHash": "1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d",
+          "lastUpdate": 1737946729000,
+          "utxoId": "260b6a88ed647e8303739845381f659752e63967f02ac25e69dcea743084b890#0",
+          "poolType": "CONSTANT_PRODUCT",
+          "poolVersion": "V1",
+          "requestOilLovelace": "2000000",
+          "paidAgentFee": [
+            {
+              "policyId": "",
+              "assetName": "",
+              "quantity": "2000000"
+            }
+          ],
+          "withdrawnShares": "11116688682",
+          "minWantedTokenA": {
+            "policyId": "",
+            "assetName": "",
+            "quantity": "2210606103"
+          },
+          "minWantedTokenB": {
+            "policyId": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073",
+            "assetName": "57696e67526964657273",
+            "quantity": "62747756051"
+          },
+          "receivedA": "2255720513",
+          "receivedB": "64028322501"
+        },
+        {
+          "__typename": "AddLiquidityInteraction",
+          "type": "ADD_LIQUIDITY",
+          "status": "APPLIED",
+          "txHash": "c1757c89eecb1fa0380a662c555e96d90b80aaea20e095db4d081bb5ef3ec794",
+          "outputTxHash": "61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71",
+          "lastUpdate": 1737839077000,
+          "utxoId": "c1757c89eecb1fa0380a662c555e96d90b80aaea20e095db4d081bb5ef3ec794#0",
+          "poolType": "CONSTANT_PRODUCT",
+          "poolVersion": "V1",
+          "requestOilLovelace": "2000000",
+          "paidAgentFee": [
+            {
+              "policyId": "",
+              "assetName": "",
+              "quantity": "2000000"
+            }
+          ],
+          "tokenA": {
+            "policyId": "",
+            "assetName": "",
+            "quantity": "438940977"
+          },
+          "tokenB": {
+            "policyId": "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073",
+            "assetName": "57696e67526964657273",
+            "quantity": "12459280419"
+          },
+          "minWantedShares": "2157783266",
+          "receivedShares": "2163198038"
+        }
+      ],
+      "addState": [
+        {
+          "asset": {
+            "policyId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+            "assetName": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+          },
+          "slot": 0,
+          "qtyPoolA": "67103494662",
+          "qtyPoolB": "1904723643966",
+          "qtyTreasuryA": "12151230",
+          "qtyTreasuryB": "429375599",
+          "qtyIssuedShares": "330700835943"
+        }
+      ],
+      "withdrawState": [
+        {
+          "asset": {
+            "policyId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+            "assetName": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+          },
+          "slot": 0,
+          "qtyPoolA": "64847774149",
+          "qtyPoolB": "1840695321465",
+          "qtyTreasuryA": "12151230",
+          "qtyTreasuryB": "429375599",
+          "qtyIssuedShares": "319584147261"
+        }
+      ]
+    },
+    "errors": null
+  }
+}

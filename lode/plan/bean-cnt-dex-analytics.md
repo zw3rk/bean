@@ -1421,11 +1421,17 @@ integration gate is actually complete.
   local-only readiness such as `WINGRIDERS_V2`. Evidence gates now fail if those two meanings drift or
   if a future required protocol is not present in `public_row_dexes`.
 - [ ] WingRiders public coverage remains open despite local decoder/export/API readiness. Close only
-  after real treasury/reward/non-swap/request vectors, external comparison rows, guarded production
+  after real treasury/reward vectors, any future fixture-family comparison rows, guarded production
   backfill/load, required-DEX public evidence, and dashboard evidence are archived.
 - [x] WingRiders local native-offer companion-ADA hardening is complete without closing public coverage:
   native-token swap requests require exactly the pinned oil plus batcher-fee coin amount, while
   underpaid, overpaid, missing/zero native offer, and extra-native-value cases fail closed.
+- [x] WingRiders committed add-liquidity and withdraw-liquidity external oracle evidence is pinned
+  without closing public coverage: the official WingRiders GraphQL response verifies request refs,
+  output tx hashes, token deposits, minimum/received LP shares, withdraw minimums, received ADA/WRT,
+  issued-share delta, and post-transition pool states with the known `qtyPoolA + 3000000`
+  normalization caveat. The live endpoint has no transaction/UTxO/slot cursor for historical
+  interactions, so this remains pinned JSON evidence rather than a live-query dependency.
 - [x] SundaeSwap V3 bounded official app/API oracle comparison is pinned without closing broader
   golden-vector gaps: the official Sundae GraphQL response for the ADA/RobertKennedy pool confirms
   current V3 fees/reserves/asset identity and the consumed order's spent transaction hash, while
@@ -2162,9 +2168,9 @@ integration gate is actually complete.
   request/pool outputs now fail closed without losing order-address visibility. ADA-side and native
   asset-side treasury overflow negatives are covered locally; synthetic treasury extraction and
   reward-accrual no-trade movements are covered locally; real enterprise/base request-address
-  variants are covered locally; official app/API comparison is captured for the two committed ADA/WRT
-  swap fixtures; remaining gaps are real treasury/reward vectors, additional real non-swap/request
-  variants if found, and comparison rows for those future families.
+  variants are covered locally; official app/API comparison is captured for the committed ADA/WRT
+  swap and add-liquidity/withdraw-liquidity fixtures; remaining gaps are real treasury/reward vectors,
+  additional real non-swap/request variants if found, and comparison rows for those future families.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -2748,6 +2754,14 @@ integration gate is actually complete.
   ADA/WRT pool. `WingRidersV2FixtureSeedTest` compares the two committed swap request refs, output
   tx hashes, locked/minimum/swapped quantities, combined volume window, and the
   `qtyPoolA + 3000000` reserve normalization caveat against local fixtures.
+- [x] 2026-06-29 WingRiders add/withdraw official oracle comparison:
+  `wingriders-ada-wrt-nonswap-state-official-2026-06-29.json` pins the official mainnet GraphQL
+  interaction/state response subset for the committed ADA/WRT add-liquidity and withdraw-liquidity
+  fixtures. `WingRidersV2FixtureSeedTest` compares request refs, output tx hashes, token deposits,
+  minimum/received LP shares, withdraw minimums, received ADA/WRT, issued-share delta, and
+  post-transition pool states with the known `qtyPoolA + 3000000` normalization caveat. The live API
+  has no transaction/UTxO/slot cursor for historical interactions, so this remains pinned evidence
+  rather than a live-query dependency.
 - [x] 2026-06-29 Minswap V2 pending-intent context contract:
   `lode/research/dex/minswap.md` now records the trusted resolver boundary for turning a V2 order
   datum's LP asset into labeled offer/receive assets. `PendingOrderDetectorTest` proves a V2 inline

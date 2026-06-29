@@ -42,6 +42,10 @@ final class WingRidersV2FixtureSeedTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final Path OFFICIAL_ORACLE_FIXTURE =
       Path.of("lode/research/dex/oracle-fixtures/wingriders-ada-wrt-official-2026-06-29.json");
+  private static final Path OFFICIAL_NON_SWAP_STATE_FIXTURE =
+      Path.of(
+          "lode/research/dex/oracle-fixtures/"
+              + "wingriders-ada-wrt-nonswap-state-official-2026-06-29.json");
 
   @Test
   void livePoolAndRequestDatumSeedsDecodeAndHashToRecordedDatumHash() {
@@ -187,7 +191,7 @@ final class WingRidersV2FixtureSeedTest {
   @Test
   void officialWingRidersOracleMatchesPinnedAdaWrtSwapFixtures() throws IOException {
     Map<String, Object> root =
-        asMap(JsonParser.parse(readOfficialOracleFixture()));
+        asMap(JsonParser.parse(readOfficialOracleFixture(OFFICIAL_ORACLE_FIXTURE)));
     assertEquals("official_wingriders_graphql", root.get("source"));
     assertEquals("https://api.mainnet.wingriders.com/graphql", root.get("endpoint"));
     assertEquals("mainnet", root.get("network"));
@@ -238,6 +242,50 @@ final class WingRidersV2FixtureSeedTest {
     assertEquals(finalPool.treasuryB().orElseThrow().toString(), state.get("qtyTreasuryB"));
   }
 
+  @Test
+  void officialWingRidersNonSwapStateOracleMatchesPinnedAdaWrtFixtures() throws IOException {
+    Map<String, Object> root =
+        asMap(JsonParser.parse(readOfficialOracleFixture(OFFICIAL_NON_SWAP_STATE_FIXTURE)));
+    assertEquals("official_wingriders_graphql", root.get("source"));
+    assertEquals("https://api.mainnet.wingriders.com/graphql", root.get("endpoint"));
+    assertEquals("mainnet", root.get("network"));
+
+    Map<String, Object> data = asMap(asMap(root.get("response")).get("data"));
+    List<Object> interactions = asList(data.get("poolInteractions"));
+    Map<String, Object> afterAdd = singleState(data, "addState");
+    Map<String, Object> afterWithdraw = singleState(data, "withdrawState");
+
+    Fixture addRequest = load("/dex/wingriders-v2/requests/add-liquidity-ada-wrt-c175.properties");
+    AddLiquidityScoopFixture addScoop =
+        loadAddLiquidityScoop("/dex/wingriders-v2/scoops/add-liquidity-ada-wrt-61d6.properties");
+    Fixture addPool = load("/dex/wingriders-v2/pools/constant-product-ada-wrt-61d6.properties");
+    Map<String, Object> addOracle = interactionByUtxo(interactions, addRequest.ref());
+    assertOfficialAddLiquidityMatchesFixture(addOracle, addRequest, addScoop);
+
+    Fixture withdrawRequest =
+        load("/dex/wingriders-v2/requests/withdraw-liquidity-ada-wrt-260b.properties");
+    Fixture withdrawPool = load("/dex/wingriders-v2/pools/constant-product-ada-wrt-1e39.properties");
+    WithdrawLiquidityScoopFixture withdrawScoop =
+        loadWithdrawLiquidityScoop(
+            "/dex/wingriders-v2/scoops/withdraw-liquidity-ada-wrt-1e39.properties");
+    Map<String, Object> withdrawOracle = interactionByUtxo(interactions, withdrawRequest.ref());
+    assertOfficialWithdrawLiquidityMatchesFixture(withdrawOracle, withdrawRequest, withdrawScoop);
+
+    assertOfficialPoolStateMatchesFixture(afterAdd, addPool);
+    assertOfficialPoolStateMatchesFixture(afterWithdraw, withdrawPool);
+    assertEquals(
+        withdrawScoop.expectedDeltaReserveA(),
+        normalizedOfficialReserveA(afterWithdraw).subtract(normalizedOfficialReserveA(afterAdd)));
+    assertEquals(
+        withdrawScoop.expectedDeltaReserveB(),
+        new BigInteger(string(afterWithdraw, "qtyPoolB"))
+            .subtract(new BigInteger(string(afterAdd, "qtyPoolB"))));
+    assertEquals(
+        withdrawScoop.requestLpQuantity().negate(),
+        new BigInteger(string(afterWithdraw, "qtyIssuedShares"))
+            .subtract(new BigInteger(string(afterAdd, "qtyIssuedShares"))));
+  }
+
   private static Fixture load(String resource) {
     Properties p = new Properties();
     try (InputStream in = WingRidersV2FixtureSeedTest.class.getResourceAsStream(resource)) {
@@ -266,7 +314,8 @@ final class WingRidersV2FixtureSeedTest {
         optionalBigInt(p, "expected_reserve_a"),
         optionalBigInt(p, "expected_reserve_b"),
         optionalBigInt(p, "treasury_a"),
-        optionalBigInt(p, "treasury_b"));
+        optionalBigInt(p, "treasury_b"),
+        optionalBigInt(p, "requested_lp_quantity"));
   }
 
   private static ScoopFixture loadScoop(String resource) {
@@ -363,13 +412,13 @@ final class WingRidersV2FixtureSeedTest {
     return value.isEmpty() ? Optional.empty() : Optional.of(Long.parseLong(value));
   }
 
-  private static String readOfficialOracleFixture() throws IOException {
-    for (Path path : List.of(OFFICIAL_ORACLE_FIXTURE, Path.of("..").resolve(OFFICIAL_ORACLE_FIXTURE))) {
+  private static String readOfficialOracleFixture(Path fixture) throws IOException {
+    for (Path path : List.of(fixture, Path.of("..").resolve(fixture))) {
       if (Files.exists(path)) {
         return Files.readString(path, StandardCharsets.UTF_8);
       }
     }
-    throw new IOException("missing " + OFFICIAL_ORACLE_FIXTURE);
+    throw new IOException("missing " + fixture);
   }
 
   @SuppressWarnings("unchecked")
@@ -388,6 +437,34 @@ final class WingRidersV2FixtureSeedTest {
       throw new IllegalStateException("missing string " + key);
     }
     return s;
+  }
+
+  private static Map<String, Object> singleState(Map<String, Object> data, String key) {
+    List<Object> states = asList(data.get(key));
+    assertEquals(1, states.size(), key);
+    return asMap(states.getFirst());
+  }
+
+  private static void assertOfficialPoolStateMatchesFixture(
+      Map<String, Object> state, Fixture fixture) {
+    Map<String, Object> asset = asMap(state.get("asset"));
+    assertEquals(
+        "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+        asset.get("policyId"));
+    assertEquals(
+        "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f",
+        asset.get("assetName"));
+    assertEquals(
+        fixture.expectedReserveA().orElseThrow(),
+        normalizedOfficialReserveA(state),
+        "official state excludes 3 ADA of pool minimum value from qtyPoolA");
+    assertEquals(fixture.expectedReserveB().orElseThrow(), new BigInteger(string(state, "qtyPoolB")));
+    assertEquals(fixture.treasuryA().orElseThrow().toString(), state.get("qtyTreasuryA"));
+    assertEquals(fixture.treasuryB().orElseThrow().toString(), state.get("qtyTreasuryB"));
+  }
+
+  private static BigInteger normalizedOfficialReserveA(Map<String, Object> state) {
+    return new BigInteger(string(state, "qtyPoolA")).add(BigInteger.valueOf(3_000_000L));
   }
 
   private static Map<String, Object> interactionByUtxo(List<Object> interactions, String utxoId) {
@@ -434,6 +511,85 @@ final class WingRidersV2FixtureSeedTest {
     }
   }
 
+  private static void assertOfficialAddLiquidityMatchesFixture(
+      Map<String, Object> oracle, Fixture request, AddLiquidityScoopFixture scoop) {
+    assertEquals("AddLiquidityInteraction", oracle.get("__typename"));
+    assertEquals("ADD_LIQUIDITY", oracle.get("type"));
+    assertEquals("APPLIED", oracle.get("status"));
+    assertEquals("CONSTANT_PRODUCT", oracle.get("poolType"));
+    assertEquals("V1", oracle.get("poolVersion"), "official app version label differs from local Dex enum");
+    assertEquals(request.ref(), oracle.get("utxoId"));
+    assertEquals(request.ref().substring(0, request.ref().indexOf('#')), oracle.get("txHash"));
+    assertEquals(scoop.newPoolRef().substring(0, scoop.newPoolRef().indexOf('#')), oracle.get("outputTxHash"));
+
+    Map<String, Object> tokenA = asMap(oracle.get("tokenA"));
+    Map<String, Object> tokenB = asMap(oracle.get("tokenB"));
+    assertAssetQuantity(tokenA, "", "", scoop.expectedDeltaReserveA());
+    assertAssetQuantity(
+        tokenB,
+        "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073",
+        "57696e67526964657273",
+        scoop.expectedDeltaReserveB());
+    assertEquals(request.assetBQuantity().orElseThrow(), new BigInteger(string(tokenB, "quantity")));
+    assertEquals(request.requestedLpQuantity().orElseThrow().toString(), oracle.get("minWantedShares"));
+    assertEquals(scoop.observedPayoutLpQuantity().toString(), oracle.get("receivedShares"));
+
+    BigInteger requestOil = new BigInteger(string(oracle, "requestOilLovelace"));
+    BigInteger agentFee = singlePaidAgentFee(oracle);
+    assertEquals(
+        BigInteger.valueOf(request.coin()),
+        new BigInteger(string(tokenA, "quantity")).add(requestOil).add(agentFee));
+  }
+
+  private static void assertOfficialWithdrawLiquidityMatchesFixture(
+      Map<String, Object> oracle, Fixture request, WithdrawLiquidityScoopFixture scoop) {
+    assertEquals("WithdrawLiquidityInteraction", oracle.get("__typename"));
+    assertEquals("WITHDRAW_LIQUIDITY", oracle.get("type"));
+    assertEquals("APPLIED", oracle.get("status"));
+    assertEquals("CONSTANT_PRODUCT", oracle.get("poolType"));
+    assertEquals("V1", oracle.get("poolVersion"), "official app version label differs from local Dex enum");
+    assertEquals(request.ref(), oracle.get("utxoId"));
+    assertEquals(request.ref().substring(0, request.ref().indexOf('#')), oracle.get("txHash"));
+    assertEquals(scoop.newPoolRef().substring(0, scoop.newPoolRef().indexOf('#')), oracle.get("outputTxHash"));
+
+    assertEquals(scoop.requestLpQuantity().toString(), oracle.get("withdrawnShares"));
+    assertAssetQuantity(
+        asMap(oracle.get("minWantedTokenA")),
+        "",
+        "",
+        BigInteger.valueOf(scoop.minimumReceiveCoin()));
+    assertAssetQuantity(
+        asMap(oracle.get("minWantedTokenB")),
+        "c0ee29a85b13209423b10447d3c2e6a50641a15c57770e27cb9d5073",
+        "57696e67526964657273",
+        scoop.minimumReceiveAssetBQuantity());
+    assertEquals(scoop.expectedDeltaReserveA().negate().toString(), oracle.get("receivedA"));
+    assertEquals(scoop.observedPayoutAssetB().toString(), oracle.get("receivedB"));
+
+    BigInteger requestOil = new BigInteger(string(oracle, "requestOilLovelace"));
+    BigInteger agentFee = singlePaidAgentFee(oracle);
+    assertEquals(BigInteger.valueOf(request.coin()), requestOil.add(agentFee));
+    assertEquals(
+        BigInteger.valueOf(scoop.observedPayoutCoin()),
+        new BigInteger(string(oracle, "receivedA")).add(requestOil));
+  }
+
+  private static void assertAssetQuantity(
+      Map<String, Object> token, String policyId, String assetName, BigInteger quantity) {
+    assertEquals(policyId, token.get("policyId"));
+    assertEquals(assetName, token.get("assetName"));
+    assertEquals(quantity.toString(), token.get("quantity"));
+  }
+
+  private static BigInteger singlePaidAgentFee(Map<String, Object> oracle) {
+    List<Object> paidAgentFee = asList(oracle.get("paidAgentFee"));
+    assertEquals(1, paidAgentFee.size());
+    Map<String, Object> fee = asMap(paidAgentFee.getFirst());
+    assertEquals("", fee.get("policyId"));
+    assertEquals("", fee.get("assetName"));
+    return new BigInteger(string(fee, "quantity"));
+  }
+
   private record Fixture(
       String ref,
       String address,
@@ -450,7 +606,8 @@ final class WingRidersV2FixtureSeedTest {
       Optional<BigInteger> expectedReserveA,
       Optional<BigInteger> expectedReserveB,
       Optional<BigInteger> treasuryA,
-      Optional<BigInteger> treasuryB) {}
+      Optional<BigInteger> treasuryB,
+      Optional<BigInteger> requestedLpQuantity) {}
 
   private record ScoopFixture(
       String oldPoolRef,

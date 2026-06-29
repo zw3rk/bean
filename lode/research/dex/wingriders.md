@@ -108,6 +108,14 @@ Captured fixture seeds:
   request refs, output tx hashes, locked/minimum/swapped quantities, combined volume window, and the
   `qtyPoolA + 3000000` reserve normalization caveat. The official app labels the pool version `V1`;
   local code keeps the source/deployment family name `WINGRIDERS_V2`.
+- Official WingRiders API oracle evidence for the committed ADA/WRT add-liquidity and
+  withdraw-liquidity fixtures is pinned in
+  [WingRiders non-swap oracle comparison](../../reports/2026-06-29-wingriders-nonswap-state-oracle.md).
+  It verifies the request refs, output tx hashes, add-liquidity token deposits, minimum/received LP
+  shares, withdraw minimums, received ADA/WRT, issued-share delta, and the same `qtyPoolA + 3000000`
+  reserve normalization caveat. The API exposes no transaction/UTxO/slot cursor for historical
+  `poolInteractions`, so the captured response is a pinned subset and must not become a live-query
+  test dependency.
 - One constant-product ADA/WRT add-liquidity pool update is pinned from tx
   `61d685eadf7f52db4602b19c52f3c95ce5797593fa7194b340ee4f21a8d2bc71`; it proves same-sign reserve
   deltas and the real add-liquidity request action remain non-swap rows.
@@ -126,8 +134,9 @@ Still to capture before production backfill/public coverage:
 - Further real negative fixtures for treasury/reward path transactions. Local fail-closed regression
   coverage already covers wrong policy/stableswap, malformed/no inline datum, extra value assets,
   wrong request-validator hashes, invalid datum asset pairs, and reserve/treasury accounting failures.
-- External adapter/app/API comparison is captured for the two ADA/WRT swap fixtures; any future
-  treasury/reward vectors still need their own comparison rows.
+- External adapter/app/API comparison is captured for the two ADA/WRT swap fixtures and the committed
+  ADA/WRT add-liquidity/withdraw-liquidity fixtures; any future treasury/reward vectors still need
+  their own comparison rows.
 
 ## Datum and model notes
 
