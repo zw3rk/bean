@@ -61,10 +61,13 @@ public final class ProducerService {
   private ProducerService() {}
 
   // --- forge-metrics CSV (perf D9; R-loadable, one row per forged block) ---
-  // All constants (no mutable static field): the file on disk is the only state. Path overridable
-  // with -Dbean.forge.csv; default is relative to the node's working directory.
-  private static final Path FORGE_CSV =
-      Path.of(System.getProperty("bean.forge.csv", "forge-metrics.csv"));
+  // No mutable static field: the file on disk is the only state. The path is NETWORK-SCOPED by
+  // default — forge-metrics-<network>.csv — so a preview and a preprod producer on the same host
+  // write SEPARATE files instead of intermixing into one; an explicit -Dbean.forge.csv overrides it
+  // verbatim. Resolved per-run inside start() (the network is a runtime arg), then threaded to the
+  // appender, so there is no class-load-time global path.
+  static final String FORGE_CSV_PROPERTY = "bean.forge.csv";
+  static final String FORGE_CSV_BASE = "forge-metrics.csv";
   private static final String FORGE_CSV_HEADER =
       "ts_iso,slot,block_no,pool,total_ms,wake_ms,work_ms,sigma_ms,vrf_ms,kes_ms,enc_ms,"
           + "append_ms,residual_ms,hash\n";
@@ -106,10 +109,11 @@ public final class ProducerService {
   }
 
   /**
-   * Append one row of forge-stage timing to {@link #FORGE_CSV} (writing the header to a fresh
-   * file). Best effort: a CSV failure logs and is swallowed — telemetry must never break a forge.
+   * Append one row of forge-stage timing to {@code forgeCsv} (writing the header to a fresh file).
+   * Best effort: a CSV failure logs and is swallowed — telemetry must never break a forge.
    */
   private static void appendForgeCsv(
+      Path forgeCsv,
       String poolId,
       ForgeLoop.Forged b,
       long totalMs,
@@ -131,11 +135,11 @@ public final class ProducerService {
             residualNanos);
     synchronized (FORGE_CSV_LOCK) {
       try {
-        if (!Files.exists(FORGE_CSV) || Files.size(FORGE_CSV) == 0) {
+        if (!Files.exists(forgeCsv) || Files.size(forgeCsv) == 0) {
           Files.writeString(
-              FORGE_CSV, FORGE_CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+              forgeCsv, FORGE_CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
-        Files.writeString(FORGE_CSV, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        Files.writeString(forgeCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
         System.err.println("forge-metrics csv: append failed: " + e);
       }
@@ -154,9 +158,14 @@ public final class ProducerService {
    * validation rejected the current tip (G3 enforce-prep), so the producer never builds on a tip
    * bean considers illegitimately produced; null ⇒ always forge.
    *
+   * <p>{@code network} (preview/preprod/mainnet) scopes the forge-metrics CSV by default —
+   * forge-metrics-&lt;network&gt;.csv — so co-hosted producers don't intermix; {@code
+   * -Dbean.forge.csv} still overrides verbatim.
+   *
    * @return the producer thread (already started)
    */
   public static Thread start(
+      String network,
       ChainDb chainDb,
       PoolKeys keys,
       EpochSchedule epochs,
@@ -178,6 +187,11 @@ public final class ProducerService {
       long spinPreBoundaryMillis,
       com.zw3rk.bean.node.LatencyStats latency,
       BooleanSupplier running) {
+    // Network-scoped forge-metrics path (forge-metrics-<network>.csv unless -Dbean.forge.csv is
+    // set). Resolved once per run and captured by the producer thread below.
+    final Path forgeCsv =
+        com.zw3rk.bean.node.MetricsCsvPath.fromProperty(
+            FORGE_CSV_PROPERTY, network, FORGE_CSV_BASE);
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
         new ForgeLoop(
@@ -320,6 +334,7 @@ public final class ProducerService {
                                   "forge.append", st.appendNanos() / 1_000_000, b.slot());
                               latency.record("forge.residual", residualNanos / 1_000_000, b.slot());
                               appendForgeCsv(
+                                  forgeCsv,
                                   poolId,
                                   b,
                                   totalMs,

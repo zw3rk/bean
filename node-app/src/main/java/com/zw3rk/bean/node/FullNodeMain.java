@@ -456,7 +456,7 @@ public final class FullNodeMain {
     // (RelayServer inbound + MultiPeerFollower outbound duplex) feed it announce/pull timings via
     // LoggingChainReader → it writes forge-diffusion.csv. #48: also sample the registry's
     // parked-at-tip count at each forge for the trailing ready_consumers column. A shared instance.
-    DiffusionTracker diffusion = new DiffusionTracker(consumers::parkedAtTipCount);
+    DiffusionTracker diffusion = new DiffusionTracker(consumers::parkedAtTipCount, network);
     // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
     // RequestNext interval=… — observability only, throttled, no behaviour change.
     ConsumerSummaryLogger.start(consumers, running::get);

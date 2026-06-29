@@ -434,6 +434,7 @@ final class ProducerWiring {
               }
             };
         ProducerService.start(
+            network,
             chainDb,
             keys,
             EpochSchedule.forNetwork(network),

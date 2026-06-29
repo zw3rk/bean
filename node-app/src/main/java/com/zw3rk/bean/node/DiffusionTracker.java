@@ -59,8 +59,12 @@ public final class DiffusionTracker implements DiffusionObserver {
   // serves that are never registered, so cap it and evict oldest-first.
   private static final int MAX_PENDING_ANNOUNCE = 512;
   private static final long DEFAULT_FLUSH_MS = 30_000;
-  private static final Path DIFFUSION_CSV =
-      Path.of(System.getProperty("bean.diffusion.csv", "forge-diffusion.csv"));
+  // Network-scoped default so a preview and a preprod producer on the same host write SEPARATE
+  // files (forge-diffusion-<network>.csv) instead of intermixing into one — overridable verbatim
+  // with -Dbean.diffusion.csv. Resolved per-instance (the network is only known at construction),
+  // not in a static field, so two trackers in one JVM could even target different files.
+  static final String DIFFUSION_CSV_PROPERTY = "bean.diffusion.csv";
+  static final String DIFFUSION_CSV_BASE = "forge-diffusion.csv";
   // #48: ready_consumers is a TRAILING column (appended at the end, after pull10_ms) so older rows
   // written before this build — and the live producer until it is redeployed — still parse: a
   // reader that selects by column name simply ignores it, and a positional reader of the first 16
@@ -79,6 +83,9 @@ public final class DiffusionTracker implements DiffusionObserver {
   private final LongSupplier nowNanos;
   private final Consumer<String> csvSink;
   private final long flushAfterMillis;
+  // The resolved CSV path this tracker's default file-appender writes to (network-scoped unless a
+  // -D override is set). Unused when an explicit csvSink is injected (the test seam).
+  private final Path csvPath;
   private final boolean autoFlush;
   // #48: samples the count of consumers parked at our tip, read at the forge instant (register) so
   // ready_consumers reflects readiness WHEN we forged, not seconds later at flush. Default returns
@@ -86,27 +93,31 @@ public final class DiffusionTracker implements DiffusionObserver {
   // from ConsumerRegistry (it only needs an int) and an un-wired tracker behaves as before.
   private final IntSupplier readyConsumers;
 
-  /** Production: nanoTime clock, append to {@code forge-diffusion.csv}, 30s settle window. */
-  public DiffusionTracker() {
-    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, () -> -1);
+  /**
+   * Production: nanoTime clock, append to the network-scoped {@code forge-diffusion-<network>.csv}
+   * (overridable with {@code -Dbean.diffusion.csv}), 30s settle window.
+   */
+  public DiffusionTracker(String network) {
+    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, () -> -1, network);
   }
 
   /**
-   * Production with consumer-readiness wired: as {@link #DiffusionTracker()} but {@code
+   * Production with consumer-readiness wired: as {@link #DiffusionTracker(String)} but {@code
    * readyConsumers} (e.g. {@code registry::parkedAtTipCount}) is sampled at each forge to populate
    * the {@code ready_consumers} column (#48).
    */
-  public DiffusionTracker(IntSupplier readyConsumers) {
-    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, readyConsumers);
+  public DiffusionTracker(IntSupplier readyConsumers, String network) {
+    this(System::nanoTime, null, DEFAULT_FLUSH_MS, true, readyConsumers, network);
   }
 
   /**
    * Test seam: inject the clock and the row sink, and disable the timer so flushes are explicit. A
-   * null {@code csvSink} uses the default file appender. Readiness is unknown (blank column).
+   * null {@code csvSink} uses the default file appender. Readiness is unknown (blank column). With
+   * an injected sink the on-disk path is never used, so the network is irrelevant here.
    */
   DiffusionTracker(
       LongSupplier nowNanos, Consumer<String> csvSink, long flushAfterMillis, boolean autoFlush) {
-    this(nowNanos, csvSink, flushAfterMillis, autoFlush, () -> -1);
+    this(nowNanos, csvSink, flushAfterMillis, autoFlush, () -> -1, null);
   }
 
   /** As above, plus the readiness sampler (for the {@code ready_consumers} column, #48). */
@@ -116,8 +127,20 @@ public final class DiffusionTracker implements DiffusionObserver {
       long flushAfterMillis,
       boolean autoFlush,
       IntSupplier readyConsumers) {
+    this(nowNanos, csvSink, flushAfterMillis, autoFlush, readyConsumers, null);
+  }
+
+  /** Full constructor: as above plus the {@code --network} used to scope the default CSV path. */
+  DiffusionTracker(
+      LongSupplier nowNanos,
+      Consumer<String> csvSink,
+      long flushAfterMillis,
+      boolean autoFlush,
+      IntSupplier readyConsumers,
+      String network) {
     this.nowNanos = nowNanos;
-    this.csvSink = csvSink != null ? csvSink : DiffusionTracker::appendToFile;
+    this.csvPath = MetricsCsvPath.fromProperty(DIFFUSION_CSV_PROPERTY, network, DIFFUSION_CSV_BASE);
+    this.csvSink = csvSink != null ? csvSink : this::appendToFile;
     this.flushAfterMillis = flushAfterMillis;
     this.autoFlush = autoFlush;
     this.readyConsumers = readyConsumers;
@@ -128,7 +151,9 @@ public final class DiffusionTracker implements DiffusionObserver {
     String key = HexFormat.of().formatHex(hash);
     // #48: sample the parked-at-tip consumer count NOW (the forge instant), freezing it on the
     // entry — readiness at the moment we forged, not at flush seconds later.
-    Entry e = new Entry(slot, blockNo, key, Instant.now(), nowNanos.getAsLong(), readyConsumers.getAsInt());
+    Entry e =
+        new Entry(
+            slot, blockNo, key, Instant.now(), nowNanos.getAsLong(), readyConsumers.getAsInt());
     // #102 race fix: the block is servable the instant ForgeLoop appends it — BEFORE this register
     // —
     // so a tip-following peer's RollForward can fire onAnnounce first (it stashed the time by
@@ -270,17 +295,16 @@ public final class DiffusionTracker implements DiffusionObserver {
         .ifPresent(oldest -> entries.remove(oldest.getKey()));
   }
 
-  private static void appendToFile(String row) {
-    synchronized (DiffusionTracker.class) {
-      try {
-        if (!Files.exists(DIFFUSION_CSV) || Files.size(DIFFUSION_CSV) == 0) {
-          Files.writeString(
-              DIFFUSION_CSV, CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        }
-        Files.writeString(DIFFUSION_CSV, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-      } catch (IOException e) {
-        System.err.println("forge-diffusion csv: append failed: " + e);
+  // Instance-scoped (each tracker owns its csvPath); flushes are serialized per tracker.
+  private synchronized void appendToFile(String row) {
+    try {
+      if (!Files.exists(csvPath) || Files.size(csvPath) == 0) {
+        Files.writeString(
+            csvPath, CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       }
+      Files.writeString(csvPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    } catch (IOException e) {
+      System.err.println("forge-diffusion csv: append failed: " + e);
     }
   }
 
