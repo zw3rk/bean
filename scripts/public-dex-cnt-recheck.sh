@@ -110,7 +110,14 @@ if [ "$REQUIRE_DEX_ORDER_DETAIL" = "1" ]; then
   CIP26_ARGS+=(--require-dex-order-detail)
 fi
 for dex in "${REQUIRED_DEXES[@]}"; do
-  CIP26_ARGS+=(--require-dex="$dex")
+  # cip26-public-evidence couples --require-dex with --require-dex-order-detail by proving
+  # populated order-context rows for each required DEX. The public drift wrapper's default DEX set
+  # includes AMM protocols that are valid public row coverage without populated order_ref rows, so keep
+  # the order-detail proof global when it is enabled and leave per-DEX route coverage to the DEX label
+  # audit below.
+  if [ "$REQUIRE_DEX_ORDER_DETAIL" != "1" ]; then
+    CIP26_ARGS+=(--require-dex="$dex")
+  fi
 done
 
 DEX_LABEL_ARGS=(--network="$NETWORK" --api-base="$API_BASE" --timeout="$TIMEOUT" "--out=$OUT_DIR/dex-pair-label-audit.json")

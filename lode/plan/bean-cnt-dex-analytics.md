@@ -53,6 +53,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   recurring CNT/CIP-26 plus Worker/static deploy evidence are split into read-only preflight agents
   with step-by-step todos. The actual public coverage, reload, mempool, deploy, source-authority, and
   linear-landing gates remain unchecked until their evidence is archived.
+- [x] 2026-06-30 public recheck wrapper regression is fixed and archived in
+  [Public DEX/CNT recheck wrapper fix](../reports/2026-06-30-public-recheck-wrapper-fix.md):
+  `scripts/public-dex-cnt-recheck.sh` no longer scopes the global order-detail proof to default AMM
+  DEX requirements, `public-dex-cnt-recheck-test.sh` covers the bug, and the corrected no-secret
+  mainnet recheck passes. Public DEX breadth, CNT/CIP-26 reload, mempool, deploy, and linear gates
+  remain unchecked.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.

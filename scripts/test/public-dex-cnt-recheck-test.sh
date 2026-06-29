@@ -49,7 +49,12 @@ fake_cip26="$TMP/cip26-public-evidence.sh"
 cat >"$fake_cip26" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+args="$*"
 printf 'cip26 %s\n' "$*" >>"${FAKE_PUBLIC_RECHECK_ARG_LOG:?}"
+if [[ "$args" == *"--require-dex-order-detail"* && "$args" == *"--require-dex=MINSWAP_V1"* ]]; then
+  echo "cip26 order-detail evidence must not be scoped to default AMM DEXes" >&2
+  exit 14
+fi
 case "${FAKE_PUBLIC_RECHECK_FAIL:-}" in
   cip26) echo "cip26 failed" >&2; exit 11 ;;
 esac
@@ -127,7 +132,11 @@ do
 done
 grep -F 'https://example.test/v1/status' "$TMP/curl.log" >/dev/null
 grep -F 'https://example.test/v1/dex/coverage?network=mainnet' "$TMP/curl.log" >/dev/null
-grep -F 'cip26 --network=mainnet --api-base=https://example.test --timeout=30 --require-dex-order-detail --require-dex=MINSWAP_V1 --require-dex=MINSWAP_V2 --require-dex=SUNDAESWAP_V3' "$TMP/args.log" >/dev/null
+grep -F 'cip26 --network=mainnet --api-base=https://example.test --timeout=30 --require-dex-order-detail' "$TMP/args.log" >/dev/null
+if grep -E '^cip26 .*--require-dex=MINSWAP_V1' "$TMP/args.log" >/dev/null; then
+  echo "did not expect default AMM DEX requirements on the order-detail CIP-26 evidence path" >&2
+  exit 1
+fi
 grep -F 'dex --network=mainnet --api-base=https://example.test --timeout=30 --out='"$out_dir"'/dex-pair-label-audit.json --require-dex=MINSWAP_V1 --require-dex=MINSWAP_V2 --require-dex=SUNDAESWAP_V3' "$TMP/args.log" >/dev/null
 
 : >"$TMP/args.log"

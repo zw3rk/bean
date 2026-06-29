@@ -242,6 +242,11 @@ schemas.
   confirms the same public row set and label/CIP-26 health, and records local hardening so future
   no-secret drift checks use `scripts/public-dex-cnt-recheck.sh`, `pipefail`, required artifact
   checks, and script-owned temp cleanup.
+- [x] Current public recheck wrapper regression is mirrored in the analytics ledger:
+  [Public DEX/CNT recheck wrapper fix](../reports/2026-06-30-public-recheck-wrapper-fix.md)
+  records the fix for over-scoping order-detail evidence to default AMM DEX requirements. The
+  corrected no-secret recheck passes against the public UI/API row set, while future protocol,
+  reload, mempool, deploy, and UI/status acceptance gates remain unchecked.
 - [x] Current local/operator-input preflight is mirrored in the analytics ledger:
   [CNT/DEX gate preflight - 2026-06-29](../reports/2026-06-29-cnt-dex-gate-preflight.md)
   records that no mainnet off-heap/LSM index, ClickHouse endpoint, Wrangler deploy environment,

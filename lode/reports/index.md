@@ -63,3 +63,4 @@ title: "reports/ index"
 - [WingRiders treasury and reward vectors](2026-06-29-wingriders-treasury-reward-vectors.md)
 - [Next DEX worker batch - 2026-06-30](2026-06-30-next-dex-worker-batch.md)
 - [Public DEX/CNT route recheck](2026-06-30-public-dex-cnt-recheck.md)
+- [Public DEX/CNT recheck wrapper fix](2026-06-30-public-recheck-wrapper-fix.md)
