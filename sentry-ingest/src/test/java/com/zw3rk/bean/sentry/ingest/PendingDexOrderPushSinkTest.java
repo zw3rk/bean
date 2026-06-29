@@ -114,13 +114,23 @@ final class PendingDexOrderPushSinkTest {
   }
 
   private static SentryEvent txBodyEvent(String network, byte[] txId, String rawObjectKey) {
+    return txBodyEvent(network, txId, rawObjectKey, 1L);
+  }
+
+  private static SentryEvent txBodyEvent(
+      String network, String txIdHex, String rawObjectKey, long observedAtUnixNanos) {
+    return txBodyEvent(network, HEX.parseHex(txIdHex), rawObjectKey, observedAtUnixNanos);
+  }
+
+  private static SentryEvent txBodyEvent(
+      String network, byte[] txId, String rawObjectKey, long observedAtUnixNanos) {
     return new SentryEvent(
         SentryEvent.SCHEMA_VERSION,
         "ev-1",
         "s",
         "b",
         1,
-        1,
+        observedAtUnixNanos,
         1,
         0,
         "c",
@@ -203,7 +213,7 @@ final class PendingDexOrderPushSinkTest {
     String rawObjectKey = "raw/mainnet/tx/" + txId;
 
     try (PendingDexOrderPushSink sink = sink()) {
-      sink.accept(txBodyEvent("mainnet", txId, rawObjectKey));
+      sink.accept(txBodyEvent("mainnet", txId, rawObjectKey, 1_782_691_200_123_456_789L));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
       assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
@@ -222,6 +232,9 @@ final class PendingDexOrderPushSinkTest {
     assertTrue(post.body().contains("\"dex\":\"MINSWAP_V1\""), post.body());
     assertTrue(post.body().contains("\"tx_id\":\"" + txId + "\""), post.body());
     assertTrue(post.body().contains("\"output_index\":0"), post.body());
+    assertTrue(
+        post.body().contains("\"last_seen\":\"2026-06-29T00:00:00.123456789Z\""),
+        post.body());
     assertTrue(post.body().contains("\"intent\":{"), post.body());
     assertTrue(
         post.body().contains("\"offer\":{\"asset\":\"lovelace\",\"amount\":\"5000000\"}"),
@@ -267,7 +280,12 @@ final class PendingDexOrderPushSinkTest {
     coordinatorBody = pendingTx;
 
     try (PendingDexOrderPushSink sink = sink()) {
-      sink.accept(txBodyEvent("mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId));
+      sink.accept(
+          txBodyEvent(
+              "mainnet",
+              pendingTxId,
+              "raw/mainnet/tx/" + pendingTxId,
+              1_782_691_200_000_000_000L));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for pending tx");
       assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
@@ -278,7 +296,12 @@ final class PendingDexOrderPushSinkTest {
       String spendingTxId =
           HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
 
-      sink.accept(txBodyEvent("mainnet", spendingTxId, "raw/mainnet/tx/" + spendingTxId));
+      sink.accept(
+          txBodyEvent(
+              "mainnet",
+              spendingTxId,
+              "raw/mainnet/tx/" + spendingTxId,
+              1_782_691_201_000_000_000L));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for spending tx");
       assertTrue(hubHit.await(5, TimeUnit.SECONDS), "filled-order push happened");
@@ -288,6 +311,9 @@ final class PendingDexOrderPushSinkTest {
         requests.stream().filter(r -> r.path().equals("/v1/stream/pending-order")).toList();
     assertEquals(2, posts.size(), posts.toString());
     assertTrue(posts.get(0).body().contains("\"status\":\"pending\""), posts.get(0).body());
+    assertTrue(
+        posts.get(0).body().contains("\"last_seen\":\"2026-06-29T00:00:00Z\""),
+        posts.get(0).body());
     Recorded filled = posts.get(1);
     assertEquals("POST", filled.method());
     assertEquals("network=mainnet", filled.rawQuery());
@@ -295,6 +321,8 @@ final class PendingDexOrderPushSinkTest {
     assertTrue(filled.body().contains("\"status\":\"filled\""), filled.body());
     assertTrue(filled.body().contains("\"tx_id\":\"" + pendingTxId + "\""), filled.body());
     assertTrue(filled.body().contains("\"output_index\":0"), filled.body());
+    assertTrue(
+        filled.body().contains("\"last_seen\":\"2026-06-29T00:00:01Z\""), filled.body());
     assertTrue(
         filled.body().contains("\"minimum_receive\":{\"asset\":\"" + HEX.formatHex(TOKEN_POLICY)),
         filled.body());
@@ -348,7 +376,12 @@ final class PendingDexOrderPushSinkTest {
     coordinatorBody = spendingTx;
 
     try (PendingDexOrderPushSink sink = sink()) {
-      sink.accept(txBodyEvent("mainnet", spendingTxId, "raw/mainnet/tx/" + spendingTxId));
+      sink.accept(
+          txBodyEvent(
+              "mainnet",
+              spendingTxId,
+              "raw/mainnet/tx/" + spendingTxId,
+              1_782_691_202_000_000_000L));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for spending tx");
       assertNoHubPost();
@@ -356,7 +389,12 @@ final class PendingDexOrderPushSinkTest {
       coordinatorHit = new CountDownLatch(1);
       hubHit = new CountDownLatch(2);
       coordinatorBody = pendingTx;
-      sink.accept(txBodyEvent("mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId));
+      sink.accept(
+          txBodyEvent(
+              "mainnet",
+              pendingTxId,
+              "raw/mainnet/tx/" + pendingTxId,
+              1_782_691_203_000_000_000L));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for pending tx");
       assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending and filled pushes happened");
@@ -365,10 +403,19 @@ final class PendingDexOrderPushSinkTest {
     List<Recorded> posts =
         requests.stream().filter(r -> r.path().equals("/v1/stream/pending-order")).toList();
     assertEquals(2, posts.size(), posts.toString());
-    assertEquals(
-        1, posts.stream().filter(p -> p.body().contains("\"status\":\"pending\"")).count());
-    assertEquals(
-        1, posts.stream().filter(p -> p.body().contains("\"status\":\"filled\"")).count());
+    Recorded pending =
+        posts.stream()
+            .filter(p -> p.body().contains("\"status\":\"pending\""))
+            .findFirst()
+            .orElseThrow();
+    Recorded filled =
+        posts.stream()
+            .filter(p -> p.body().contains("\"status\":\"filled\""))
+            .findFirst()
+            .orElseThrow();
+    assertTrue(
+        pending.body().contains("\"last_seen\":\"2026-06-29T00:00:03Z\""), pending.body());
+    assertTrue(filled.body().contains("\"last_seen\":\"2026-06-29T00:00:02Z\""), filled.body());
     for (Recorded post : posts) {
       assertEquals("network=mainnet", post.rawQuery());
       assertTrue(post.body().contains("\"tx_id\":\"" + pendingTxId + "\""), post.body());

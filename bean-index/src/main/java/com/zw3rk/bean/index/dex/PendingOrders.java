@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -40,8 +41,24 @@ public final class PendingOrders {
     return eventJson(network, order, "pending");
   }
 
+  /** The stream event for a pending order, carrying the capture-time timestamp. */
+  public static String eventJson(String network, PendingDexOrder order, long observedAtUnixNanos) {
+    return eventJson(network, order, "pending", observedAtUnixNanos);
+  }
+
   /** The stream event for an order status update (pending/filled/expired overlay payload). */
   public static String eventJson(String network, PendingDexOrder order, String status) {
+    return eventJson(network, order, status, Optional.empty());
+  }
+
+  /** The stream event for an order status update, carrying the capture-time timestamp. */
+  public static String eventJson(
+      String network, PendingDexOrder order, String status, long observedAtUnixNanos) {
+    return eventJson(network, order, status, observedAt(observedAtUnixNanos));
+  }
+
+  private static String eventJson(
+      String network, PendingDexOrder order, String status, Optional<String> lastSeen) {
     return "{"
         + "\"network\":\""
         + network
@@ -55,8 +72,18 @@ public final class PendingOrders {
         + order.outputIndex()
         + ",\"coin\":"
         + order.coin()
+        + lastSeen.map(t -> ",\"last_seen\":" + quote(t)).orElse("")
         + order.intent().map(i -> ",\"intent\":" + intentJson(i)).orElse("")
         + "}";
+  }
+
+  private static Optional<String> observedAt(long observedAtUnixNanos) {
+    if (observedAtUnixNanos <= 0) {
+      return Optional.empty();
+    }
+    long seconds = Math.floorDiv(observedAtUnixNanos, 1_000_000_000L);
+    int nanos = (int) Math.floorMod(observedAtUnixNanos, 1_000_000_000L);
+    return Optional.of(Instant.ofEpochSecond(seconds, nanos).toString());
   }
 
   private static String intentJson(DexOrderIntent intent) {

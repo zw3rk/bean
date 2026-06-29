@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   assetDisplayName,
   assetIdLabel,
@@ -62,6 +63,12 @@ test("pending-order helper renders decoded swap intent with asset labels", () =>
     "swap exact in: 5 ₳ -> min 42,000,000 PAW · pool abababa...babababab",
   );
   assert.equal(formatPendingOrderIntent({}), "order detected");
+});
+
+test("observatory pending-order rows prefer stream timestamps over browser receipt time", () => {
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /last_seen: order\.last_seen \|\| new Date\(\)\.toISOString\(\)/);
+  assert.match(html, /formatAge\(o\.last_seen\)/);
 });
 
 test("DEX order-detail helper renders exact order rows and aggregate fallback", () => {

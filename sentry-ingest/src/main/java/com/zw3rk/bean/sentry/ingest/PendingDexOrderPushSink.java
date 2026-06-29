@@ -62,10 +62,10 @@ public final class PendingDexOrderPushSink implements MetadataSink {
           return size() > DEDUPE_MAX;
         }
       };
-  private final Map<String, Boolean> consumed =
+  private final Map<String, Long> consumed =
       new LinkedHashMap<>(1024, 0.75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
           return size() > DEDUPE_MAX;
         }
       };
@@ -95,12 +95,15 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       return;
     }
     http.sendAsync(fetchRequest(tx.rawObjectKey()), HttpResponse.BodyHandlers.ofByteArray())
-        .thenAccept(resp -> handleFetched(event.network(), tx, resp))
+        .thenAccept(resp -> handleFetched(event.network(), event.observedAtUnixNanos(), tx, resp))
         .exceptionally(t -> null);
   }
 
   private void handleFetched(
-      String network, SentryPayload.TxBodySeen seenTx, HttpResponse<byte[]> resp) {
+      String network,
+      long observedAtUnixNanos,
+      SentryPayload.TxBodySeen seenTx,
+      HttpResponse<byte[]> resp) {
     try {
       if (resp.statusCode() != 200) {
         return;
@@ -110,7 +113,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       if (seenTx.txId().length > 0 && !txId.equals(HexFormat.of().formatHex(seenTx.txId()))) {
         return; // do not stream an order for a body whose announced id disagrees
       }
-      reconcileConsumed(network, decoded.body());
+      reconcileConsumed(network, decoded.body(), observedAtUnixNanos);
       for (var order :
           new PendingOrderDetector(registryFactory.apply(network)).detect(decoded.body(), txId)) {
         String key = network + ":" + PendingOrders.key(order);
@@ -119,16 +122,16 @@ public final class PendingDexOrderPushSink implements MetadataSink {
             continue;
           }
         }
-        boolean alreadyConsumed;
+        Long consumedAtUnixNanos;
         synchronized (pending) {
-          alreadyConsumed = consumed.containsKey(key);
-          if (!alreadyConsumed) {
+          consumedAtUnixNanos = consumed.get(key);
+          if (consumedAtUnixNanos == null) {
             pending.put(key, order);
           }
         }
-        post(network, PendingOrders.eventJson(network, order));
-        if (alreadyConsumed) {
-          post(network, PendingOrders.eventJson(network, order, "filled"));
+        post(network, PendingOrders.eventJson(network, order, observedAtUnixNanos));
+        if (consumedAtUnixNanos != null) {
+          post(network, PendingOrders.eventJson(network, order, "filled", consumedAtUnixNanos));
         }
       }
     } catch (RuntimeException ignored) {
@@ -137,16 +140,16 @@ public final class PendingDexOrderPushSink implements MetadataSink {
     }
   }
 
-  private void reconcileConsumed(String network, Transaction tx) {
+  private void reconcileConsumed(String network, Transaction tx, long observedAtUnixNanos) {
     for (Transaction.Input input : tx.inputs()) {
       String key = network + ":" + PendingOrders.key(input);
       PendingDexOrder filled;
       synchronized (pending) {
-        consumed.put(key, Boolean.TRUE);
+        consumed.put(key, observedAtUnixNanos);
         filled = pending.remove(key);
       }
       if (filled != null) {
-        post(network, PendingOrders.eventJson(network, filled, "filled"));
+        post(network, PendingOrders.eventJson(network, filled, "filled", observedAtUnixNanos));
       }
     }
   }

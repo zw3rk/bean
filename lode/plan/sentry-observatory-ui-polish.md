@@ -708,6 +708,10 @@ schemas.
   local evidence now requires parseable UTC `observed_at` values for announced tx bodies and `fetched_at`
   values for coordinator body fetches, while deterministic mainnet mempool and live browser proof remain
   unchecked.
+- [x] Synthetic pending-order overlay freshness is mirrored in the analytics plan:
+  pending/filled `pending_order` payloads now carry capture-time UTC `last_seen`, the browser overlay
+  renders that timestamp instead of only browser receipt time, and local evidence rejects missing or
+  drifted overlay timestamps. Deterministic mainnet mempool and live browser proof remain unchecked.
 - [x] Synthetic pending-order summary correlation is mirrored in the analytics plan:
   local evidence now requires `summary.properties` network and tx ids to agree with body-capture and
   pending-order POST artifacts, while deterministic mainnet mempool and live browser proof remain

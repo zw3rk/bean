@@ -60,6 +60,14 @@ final class PendingOrdersTest {
   }
 
   @Test
+  void shapesTimestampedPendingStreamEvent() {
+    String e =
+        PendingOrders.eventJson(
+            "preview", order("tx1", 0, 5_000_000L), 1_782_691_200_123_456_789L);
+    assertTrue(e.contains("\"last_seen\":\"2026-06-29T00:00:00.123456789Z\""));
+  }
+
+  @Test
   void shapesPendingStreamEventWithDecodedIntent() {
     String e = PendingOrders.eventJson("mainnet", orderWithIntent("tx2", 1, 9_000_000L));
     assertTrue(e.contains("\"intent\":{"));

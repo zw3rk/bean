@@ -63,8 +63,8 @@ public final class PendingOrderEvidenceMain {
     String spendingTxId = txId(spendingTx);
     String pendingKey = "raw/" + NETWORK + "/tx/" + pendingTxId;
     String spendingKey = "raw/" + NETWORK + "/tx/" + spendingTxId;
-    String pendingObservedAt = Instant.now().toString();
-    String spendingObservedAt;
+    Instant pendingObservedAt = Instant.now();
+    Instant spendingObservedAt;
 
     EvidenceServer evidence =
         new EvidenceServer(
@@ -74,12 +74,12 @@ public final class PendingOrderEvidenceMain {
     evidence.start();
     try (PendingDexOrderPushSink sink =
         new PendingDexOrderPushSink(evidence.url(), evidence.url(), "local-evidence-token")) {
-      sink.accept(txBodyEvent("pending-body", pendingTxId, pendingKey));
+      sink.accept(txBodyEvent("pending-body", pendingTxId, pendingKey, pendingObservedAt));
       evidence.awaitCoordinatorFetches(1);
       evidence.awaitPosts(1);
 
-      spendingObservedAt = Instant.now().toString();
-      sink.accept(txBodyEvent("spending-body", spendingTxId, spendingKey));
+      spendingObservedAt = Instant.now();
+      sink.accept(txBodyEvent("spending-body", spendingTxId, spendingKey, spendingObservedAt));
       evidence.awaitCoordinatorFetches(2);
       evidence.awaitPosts(2);
     } finally {
@@ -100,10 +100,10 @@ public final class PendingOrderEvidenceMain {
         out.resolve("tx-body-seen.jsonl"),
         pendingTxId,
         pendingKey,
-        pendingObservedAt,
+        pendingObservedAt.toString(),
         spendingTxId,
         spendingKey,
-        spendingObservedAt);
+        spendingObservedAt.toString());
     writeBodyArtifact(out.resolve("bodies"), pendingTxId, pendingTx);
     writeBodyArtifact(out.resolve("bodies"), spendingTxId, spendingTx);
     writeCoordinatorFetches(out.resolve("coordinator-fetches.tsv"), evidence.fetches());
@@ -136,14 +136,15 @@ public final class PendingOrderEvidenceMain {
     throw new IllegalArgumentException("usage: PendingOrderEvidenceMain --out <dir>");
   }
 
-  private static SentryEvent txBodyEvent(String eventId, String txIdHex, String rawObjectKey) {
+  private static SentryEvent txBodyEvent(
+      String eventId, String txIdHex, String rawObjectKey, Instant observedAt) {
     return new SentryEvent(
         SentryEvent.SCHEMA_VERSION,
         eventId,
         "local-sensor",
         "local-batch",
         1,
-        1,
+        unixNanos(observedAt),
         1,
         0,
         "local-peer",
@@ -160,6 +161,11 @@ public final class PendingOrderEvidenceMain {
             SentryPayload.VerifyStatus.UNKNOWN,
             rawObjectKey,
             "local-evidence"));
+  }
+
+  private static long unixNanos(Instant instant) {
+    return Math.addExact(
+        Math.multiplyExact(instant.getEpochSecond(), 1_000_000_000L), instant.getNano());
   }
 
   private static byte[] minswapV1OrderTransaction() {

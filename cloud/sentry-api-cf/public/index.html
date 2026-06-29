@@ -250,7 +250,7 @@
       function renderPendingOrder(order) {
         if (!order || !order.tx_id) return;
         if (order.network && window.__activeNetwork && order.network !== window.__activeNetwork) return;
-        const row = { ...order, last_seen: new Date().toISOString() };
+        const row = { ...order, last_seen: order.last_seen || new Date().toISOString() };
         const key = pendingOrderKey(row);
         const i = pendingOrders.findIndex((o) => pendingOrderKey(o) === key);
         if (i >= 0) pendingOrders.splice(i, 1);

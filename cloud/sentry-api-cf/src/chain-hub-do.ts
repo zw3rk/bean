@@ -126,6 +126,7 @@ export type PendingOrderEvent = {
   tx_id: string;
   output_index: number;
   coin: number | string;
+  last_seen?: string;
   intent?: PendingOrderIntent;
 };
 
@@ -174,6 +175,14 @@ function isPendingOrderIntent(v: unknown): v is PendingOrderIntent {
   );
 }
 
+function isUtcTimestamp(v: unknown): boolean {
+  return (
+    typeof v === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(v) &&
+    !Number.isNaN(Date.parse(v))
+  );
+}
+
 /** Minimal structural guard for the pending-order stream overlay. */
 export function isPendingOrderEvent(v: unknown): v is PendingOrderEvent {
   if (typeof v !== "object" || v === null) return false;
@@ -187,6 +196,7 @@ export function isPendingOrderEvent(v: unknown): v is PendingOrderEvent {
     Number.isSafeInteger(o.output_index) &&
     o.output_index >= 0 &&
     isNonNegativeInteger(o.coin) &&
+    (o.last_seen === undefined || isUtcTimestamp(o.last_seen)) &&
     (o.intent === undefined || isPendingOrderIntent(o.intent))
   );
 }

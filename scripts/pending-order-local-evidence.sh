@@ -394,6 +394,7 @@ if (pendingTxId === spendingTxId) {
 
 const txRows = jsonLines(txPath, "tx-body-seen.jsonl");
 const txIds = new Set();
+const observedAtByTxId = new Map();
 for (const [index, row] of txRows.entries()) {
   const label = `tx-body-seen.jsonl row ${index + 1}`;
   if (row.network !== network) {
@@ -402,7 +403,11 @@ for (const [index, row] of txRows.entries()) {
   if (typeof row.tx_id !== "string") {
     fail(`${label} missing tx_id`);
   }
+  if (typeof row.observed_at !== "string" || row.observed_at.length === 0) {
+    fail(`${label} missing observed_at`);
+  }
   txIds.add(row.tx_id);
+  observedAtByTxId.set(row.tx_id, row.observed_at);
 }
 if (txIds.size !== 2 || !txIds.has(pendingTxId) || !txIds.has(spendingTxId)) {
   fail("summary.properties pending/spending tx ids do not match tx-body-seen.jsonl");
@@ -416,6 +421,10 @@ for (const [index, row] of posts.entries()) {
   }
   if (row.tx_id !== pendingTxId) {
     fail(`${label} tx_id ${JSON.stringify(row.tx_id)} does not match summary pending_tx_id`);
+  }
+  const expectedLastSeen = row.status === "filled" ? observedAtByTxId.get(spendingTxId) : observedAtByTxId.get(pendingTxId);
+  if (row.last_seen !== expectedLastSeen) {
+    fail(`${label} last_seen ${JSON.stringify(row.last_seen)} does not match ${row.status === "filled" ? "spending" : "pending"} tx-body observed_at ${JSON.stringify(expectedLastSeen)}`);
   }
 }
 NODE

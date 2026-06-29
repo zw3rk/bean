@@ -138,6 +138,7 @@ test("isPendingOrderEvent: accepts the minimal pending DEX order payload", () =>
       tx_id: "ab".repeat(32),
       output_index: 1,
       coin: "2500000",
+      last_seen: "2026-06-29T00:00:00.123456789Z",
     }),
     true,
   );
@@ -186,6 +187,18 @@ test("isPendingOrderEvent: rejects malformed pending order payloads", () => {
       tx_id: "not-hex",
       output_index: 1,
       coin: "2500000",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V2",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "2500000",
+      last_seen: "not-a-time",
     }),
     false,
   );

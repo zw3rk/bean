@@ -1227,6 +1227,19 @@ unchecked until the named implementation, evidence, and deployment gates are act
   `bash scripts/test/pending-order-local-evidence-test.sh` and
   `nix develop --accept-flake-config -c bash scripts/pending-order-local-evidence.sh
   --run-id=timestamp_e2e --out-dir=/tmp/pending-order-evidence-timestamp`.
+- [x] Local pending-order stream overlays now carry capture-time freshness without closing live mainnet
+  proof: `PendingDexOrderPushSink` passes `SentryEvent.observedAtUnixNanos` through
+  `PendingOrders.eventJson(...)` as `last_seen`, filled events use the spending-body timestamp, the
+  Worker validates optional UTC `last_seen`, the observatory mempool overlay prefers it over browser
+  receipt time, and `scripts/pending-order-local-evidence.sh` rejects missing/drifted overlay
+  timestamps. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.PendingOrdersTest --rerun-tasks`,
+  `nix develop --accept-flake-config -c gradle :sentry-ingest:test --tests
+  com.zw3rk.bean.sentry.ingest.PendingDexOrderPushSinkTest --rerun-tasks`,
+  `cd cloud/sentry-api-cf && npm test`, and
+  `nix develop --accept-flake-config -c bash scripts/pending-order-local-evidence.sh
+  --run-id=timestamp_payload_e2e --out-dir=/tmp/pending-order-evidence-timestamp-payload`.
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.
@@ -1289,6 +1302,10 @@ integration gate is actually complete.
 - [x] Local pending-order timestamp provenance is complete without closing the mainnet gate:
   synthetic evidence requires UTC `observed_at` and `fetched_at` timestamps for announced and fetched
   bodies, so future controlled-node evidence cannot satisfy the wrapper with timestamp-free artifacts.
+- [x] Local pending-order overlay freshness is complete without closing the mainnet gate:
+  pending/filled `pending_order` stream payloads now carry UTC `last_seen` values from the captured
+  body events, the browser renders that stream timestamp, and local evidence rejects missing or drifted
+  overlay timestamps.
 - [x] Worker pending-order/mempool boundary regression coverage is now explicit:
   `worker-pending-order.test.ts` covers malformed pending-order JSON, structurally invalid
   pending-order payloads, and `/v1/mempool?network=MAINNET` bad-network rejection without hitting
