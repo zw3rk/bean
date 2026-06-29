@@ -3119,6 +3119,11 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
 
 ## Active verification log
 
+- [x] 2026-06-30 local bean-index integration gate: full
+  `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test` passed on
+  `work/cnt-dex-followups` after the public drift evidence and Rule 7 sweep commits. This verifies the
+  current local bean-index DEX/CNT decoder/export/API test surface; it does not close public
+  WingRiders, future DEX/CNT reload, deploy, full-index, mempool, source-authority, or landing gates.
 - [x] 2026-06-28 public status metadata deploy:
   Worker `bean-sentry-api` deployed as Cloudflare version
   `db29b10a-23c1-46c3-b73f-c2af155faedc` from git
