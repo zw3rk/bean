@@ -53,6 +53,7 @@ public final class RichHttpServer implements AutoCloseable {
 
   private final QueryIndex index;
   private final EntityApi api;
+  private final MinswapV2PoolPairApi minswapV2PoolPairApi;
   private final DexApi dexApi;
   private final LedgerEntityApi ledgerApi; // nullable: Tier-2 pool/gov routes (LedgerProjection)
   private HttpServer server;
@@ -93,6 +94,7 @@ public final class RichHttpServer implements AutoCloseable {
       java.util.function.LongUnaryOperator epochToFirstSlot) {
     this.index = Objects.requireNonNull(index, "index");
     this.api = new EntityApi(index, handleIndex, null, networkId, epochToFirstSlot);
+    this.minswapV2PoolPairApi = new MinswapV2PoolPairApi(index);
     this.dexApi = dexApi;
     this.ledgerApi = ledger == null ? null : new LedgerEntityApi(ledger);
   }
@@ -184,6 +186,14 @@ public final class RichHttpServer implements AutoCloseable {
       respond(ex, 200, readIndex(() -> api.tokens(tokenRanking(ex), tokenLimit(ex))));
     } else if ("/dex/pools".equals(path)) {
       respond(ex, 200, readIndex(() -> requireDex().pools()));
+    } else if (path.startsWith("/dex/minswap-v2/pool-pair/")) {
+      respond(
+          ex,
+          200,
+          readIndex(
+              () ->
+                  minswapV2PoolPairApi.resolve(
+                      asset(segment(path, "/dex/minswap-v2/pool-pair/")))));
     } else if (path.startsWith("/dex/pool/")) {
       respondOrNotFound(
           ex, readIndex(() -> requireDex().pool(segment(path, "/dex/pool/"))), "pool");

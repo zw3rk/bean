@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.http;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
@@ -51,6 +52,9 @@ final class RichHttpServerTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final byte[] MINSWAP_V1_POOL_NFT =
       HEX.parseHex("0be55d262b29f564998ff81efe21bdc0022621c12f15af08d0f2ddb1");
+  private static final byte[] MINSWAP_V2_AUTHEN_POLICY =
+      HEX.parseHex("f5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c");
+  private static final byte[] MINSWAP_V2_MSP = HEX.parseHex("4d5350");
   private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
   private final byte[] addrB = Fixtures.baseAddress(0x03, 0x04);
   private final AssetId bean = Fixtures.asset(0x0A, "BEAN");
@@ -170,6 +174,42 @@ final class RichHttpServerTest {
           getAt(bu, "/dex/ohlc/" + encodedPair + "?interval_slots=1000")
               .body()
               .contains("\"trades\":1"));
+    } finally {
+      s.close();
+    }
+  }
+
+  @Test
+  void minswapV2PoolPairResolverRouteUsesLiveIndexTip() throws Exception {
+    InMemoryIndex idx = new InMemoryIndex();
+    AssetId lp = new AssetId(MINSWAP_V2_AUTHEN_POLICY, HEX.parseHex("01020304"));
+    IngestBlock block =
+        new IngestBlock(
+            Fixtures.point(123, 0xA1),
+            7,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x52,
+                        List.of(),
+                        List.of(minswapV2PoolOutput(lp, Fixtures.baseAddress(0x12, 0x13)))))));
+    idx.apply(block);
+
+    RichHttpServer s = new RichHttpServer(idx);
+    try {
+      String bu = "http://127.0.0.1:" + s.start(0);
+      String body = getAt(bu, "/dex/minswap-v2/pool-pair/" + assetId(lp)).body();
+      assertTrue(body.contains("\"status\":\"CURRENT_UNAMBIGUOUS\""), body);
+      assertTrue(body.contains("\"slot\":123"), body);
+      assertTrue(body.contains("\"pool_id\":\"01020304\""), body);
+      assertTrue(body.contains("\"lp_asset\":\"" + assetId(lp) + "\""), body);
+      assertTrue(body.contains("\"asset_a\":{\"ada\":true}"), body);
+      assertTrue(body.contains("\"asset_id\":\"" + assetId(min) + "\""), body);
+
+      AssetId unknown = new AssetId(MINSWAP_V2_AUTHEN_POLICY, HEX.parseHex("01020305"));
+      String missing = getAt(bu, "/dex/minswap-v2/pool-pair/" + assetId(unknown)).body();
+      assertTrue(missing.contains("\"status\":\"MISSING\""), missing);
+      assertFalse(missing.contains("\"pool_pair\""), missing);
     } finally {
       s.close();
     }
@@ -313,5 +353,28 @@ final class RichHttpServerTest {
         Fixtures.point(slot, hashFill),
         blockNo,
         List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+  }
+
+  private Transaction.Output minswapV2PoolOutput(AssetId lp, byte[] address) {
+    return new Transaction.Output(
+        address,
+        new Transaction.Value(
+            2_000_000L,
+            new MultiAsset(
+                Map.of(
+                    new AssetId(MINSWAP_V2_AUTHEN_POLICY, MINSWAP_V2_MSP),
+                    BigInteger.ONE,
+                    lp,
+                    BigInteger.valueOf(500),
+                    min,
+                    BigInteger.valueOf(200)))),
+        0,
+        0,
+        null,
+        new Transaction.Output.OutputDatum(null, new byte[] {(byte) 0xd8, 0x79, (byte) 0x80}));
+  }
+
+  private static String assetId(AssetId asset) {
+    return HEX.formatHex(asset.policyId()) + "." + HEX.formatHex(asset.assetName());
   }
 }

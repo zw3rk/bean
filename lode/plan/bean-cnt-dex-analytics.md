@@ -1687,6 +1687,18 @@ new external evidence.
   cached HTTP resolver that never calls HTTP on the mempool hot path, fail closed on stale/malformed/
   duplicate/missing resolver data, configure it only for mainnet, and archive live pending plus
   filled/reconciled evidence before closing production decoding.
+- [x] Bean-index Minswap V2 resolver endpoint is implemented without closing ingest/deploy proof:
+  `GET /dex/minswap-v2/pool-pair/{policy.asset_name}` returns resolver status, the index tip, and
+  decoded pool-pair assets when the QueryIndex resolver is current/unambiguous. `RichHttpServerTest`
+  proves the endpoint works without enabling the broader Dex API and returns `MISSING` without a
+  `pool_pair` payload for unknown LP assets. Focused verification: `nix develop
+  --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.http.RichHttpServerTest --tests
+  com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolverTest --rerun-tasks`.
+- [ ] Minswap V2 ingest-side cached HTTP resolver remains open: sentry-ingest must refresh the
+  bean-index resolver endpoint into an atomic in-memory cache, reject stale/malformed/duplicate/missing
+  data, avoid HTTP calls on the mempool hot path, wire it only for mainnet, and prove decoded pending
+  plus filled/reconciled V2 events with live evidence.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.
