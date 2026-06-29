@@ -188,6 +188,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/cip26-registry-refresh-test.sh
 	$(NIX) bash scripts/test/cip26-public-evidence-test.sh
 	$(NIX) bash scripts/test/public-dex-cnt-recheck-test.sh
+	$(NIX) bash scripts/test/source-authority-recheck-test.sh
 	$(NIX) bash scripts/test/cnt-label-audit-test.sh
 	$(NIX) bash scripts/test/cip26-cnt-reload-test.sh
 	$(NIX) bash scripts/test/sundae-v3-backfill-load-test.sh
