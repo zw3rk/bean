@@ -24,31 +24,57 @@ import java.util.function.LongSupplier;
 /** Initiator side of KeepAlive: send a cookie and expect it echoed back. */
 public final class KeepAliveClient {
 
+  /**
+   * Default per-probe response deadline: once we have sent {@code MsgKeepAlive} the peer holds
+   * agency and owes us a {@code MsgKeepAliveResponse}; if it does not arrive within this window the
+   * peer is treated as hung and the probe fails (a transport-level {@link
+   * com.zw3rk.bean.network.mux.MuxException}). 60 s matches ouroboros-network's {@code
+   * timeLimitsKeepAlive} — {@code ServerAgency TokServer = Just 60} (KeepAlive/Codec.hs) — i.e. the
+   * response-time limit while the server holds agency. Without a deadline a peer that accepts the
+   * probe but never replies would block the probing (virtual) thread forever.
+   */
+  public static final Duration DEFAULT_RESPONSE_TIMEOUT = Duration.ofSeconds(60);
+
   private final MuxChannel channel;
+
+  /** The per-probe response deadline; see {@link #DEFAULT_RESPONSE_TIMEOUT}. */
+  private final Duration responseTimeout;
 
   /**
    * Nanosecond clock the round-trip is timed against — {@link System#nanoTime} in production, a
    * scripted source in tests so a "known delay" between the send and the validated response is
    * asserted deterministically (without a wall-clock sleep). {@code nanoTime} is the right source:
-   * it is monotonic and unaffected by wall-clock adjustments, so the difference of two readings is a
-   * sound elapsed-time measurement.
+   * it is monotonic and unaffected by wall-clock adjustments, so the difference of two readings is
+   * a sound elapsed-time measurement.
    */
   private final LongSupplier nanoClock;
 
   public KeepAliveClient(MuxChannel channel) {
-    this(channel, System::nanoTime);
+    this(channel, DEFAULT_RESPONSE_TIMEOUT, System::nanoTime);
   }
 
-  /** Test seam: inject the nanosecond clock used to time the round-trip. */
-  KeepAliveClient(MuxChannel channel, LongSupplier nanoClock) {
+  /**
+   * As {@link #KeepAliveClient(MuxChannel)} but with an explicit per-probe response deadline (the
+   * window a peer that holds agency has to answer our probe before it is treated as hung). A
+   * non-positive duration disables the deadline (blocking waits, the prior behaviour).
+   */
+  public KeepAliveClient(MuxChannel channel, Duration responseTimeout) {
+    this(channel, responseTimeout, System::nanoTime);
+  }
+
+  /**
+   * Test seam: inject the response deadline and the nanosecond clock used to time the round-trip.
+   */
+  KeepAliveClient(MuxChannel channel, Duration responseTimeout, LongSupplier nanoClock) {
     this.channel = channel;
+    this.responseTimeout = responseTimeout;
     this.nanoClock = nanoClock;
   }
 
   /**
-   * Send a keep-alive with {@code cookie} and return the cookie the peer echoes.
-   * Also serves as a round-trip-time probe to keep the bearer warm; use {@link #probeRtt} when the
-   * measured RTT is wanted.
+   * Send a keep-alive with {@code cookie} and return the cookie the peer echoes. Also serves as a
+   * round-trip-time probe to keep the bearer warm; use {@link #probeRtt} when the measured RTT is
+   * wanted.
    */
   public int probe(int cookie) {
     return measure(cookie).echoed();
@@ -59,8 +85,7 @@ public final class KeepAliveClient {
    * round-trip time — the interval between handing the probe to the bearer and decoding the
    * validated response. The provers call this on the outbound peers we dial, so it is the direct
    * round-trip to that upstream; it does NOT traverse (or measure) the inbound reverse-SSH-forward
-   * tunnel. The cookie-mismatch contract is unchanged: a
-   * wrong echo is a {@link ProtocolException}.
+   * tunnel. The cookie-mismatch contract is unchanged: a wrong echo is a {@link ProtocolException}.
    *
    * @return the measured RTT
    * @throws ProtocolException if the peer echoes the wrong cookie
@@ -75,7 +100,12 @@ public final class KeepAliveClient {
   private Probe measure(int cookie) {
     long startNanos = nanoClock.getAsLong();
     channel.send(KeepAlive.keepAlive(cookie));
-    int echoed = channel.receive(KeepAlive::decodeResponse);
+    // Bounded wait: once the peer holds agency (it owes us the response) it must answer within the
+    // response deadline, else it is hung and the bounded receive throws a transport-level
+    // MuxException (the dead-peer signal callers — NodeFollower, the relay/sync followers — already
+    // treat as a disconnect). A non-positive deadline disables the bound (prior blocking
+    // behaviour).
+    int echoed = channel.receive(KeepAlive::decodeResponse, responseTimeout.toNanos());
     long elapsedNanos = nanoClock.getAsLong() - startNanos;
     if (echoed != (cookie & 0xFFFF)) {
       throw new ProtocolException("keep-alive cookie mismatch: sent " + cookie + ", got " + echoed);

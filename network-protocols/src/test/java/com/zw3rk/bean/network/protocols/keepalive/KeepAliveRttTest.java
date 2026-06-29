@@ -35,10 +35,10 @@ import org.junit.jupiter.api.Timeout;
 
 /**
  * RTT measurement on the KeepAlive initiator: {@link KeepAliveClient#probeRtt} times the round-trip
- * between sending a probe and validating its echoed cookie. The timing uses an injectable nanosecond
- * clock, so the "known delay" is asserted deterministically (no wall-clock sleep). A real-mux
- * round-trip then confirms a plausible, non-negative RTT end to end, and the cookie-mismatch error
- * behaviour is preserved.
+ * between sending a probe and validating its echoed cookie. The timing uses an injectable
+ * nanosecond clock, so the "known delay" is asserted deterministically (no wall-clock sleep). A
+ * real-mux round-trip then confirms a plausible, non-negative RTT end to end, and the
+ * cookie-mismatch error behaviour is preserved.
  */
 final class KeepAliveRttTest {
 
@@ -76,6 +76,7 @@ final class KeepAliveRttTest {
     KeepAliveClient client =
         new KeepAliveClient(
             clientMux.channel(MiniProtocolId.KEEP_ALIVE),
+            KeepAliveClient.DEFAULT_RESPONSE_TIMEOUT,
             () -> readings[(int) Math.min(tick.getAndIncrement(), readings.length - 1)]);
 
     Duration rtt = client.probeRtt(0x1234);
@@ -94,7 +95,8 @@ final class KeepAliveRttTest {
     Thread.ofVirtual()
         .start(new KeepAliveServer(serverMux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run);
 
-    // Real System.nanoTime clock: a real (tiny) in-process round-trip must yield a non-negative RTT.
+    // Real System.nanoTime clock: a real (tiny) in-process round-trip must yield a non-negative
+    // RTT.
     KeepAliveClient client = new KeepAliveClient(clientMux.channel(MiniProtocolId.KEEP_ALIVE));
     Duration rtt = client.probeRtt(0xabcd);
     assertTrue(!rtt.isNegative(), "a real round-trip never measures a negative RTT");
