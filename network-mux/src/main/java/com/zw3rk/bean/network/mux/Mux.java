@@ -130,6 +130,15 @@ public final class Mux implements AutoCloseable {
     return peerLabel;
   }
 
+  /**
+   * True once this mux has torn down (the ingress loop ended — peer drop/EOF/framing fault — or
+   * {@link #close()} was called). A serve-side caller that started responders (which spawn and
+   * return) can poll this to detect a dropped connection and reconnect.
+   */
+  public boolean isClosed() {
+    return closed;
+  }
+
   /** Remember the owning socket so {@link #readTimeoutMillis} can retune its read timeout. */
   Mux socket(Socket s) {
     this.socket = s;
