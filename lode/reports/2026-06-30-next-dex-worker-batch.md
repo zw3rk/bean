@@ -10,6 +10,13 @@ mainnet-index-dependent MuesliSwap work remains gated. This plan does not claim 
 reload health, deterministic mempool proof, or deployment completion. Those gates stay open until the
 evidence named below is archived.
 
+Reconciliation note: this report remains useful for command shapes and evidence checklists, but the
+newer [Parallel worker assignments - 2026-06-30](2026-06-30-parallel-worker-assignments.md) and
+[Post-pending DEX worker batch - 2026-06-30](2026-06-30-post-pending-worker-batch.md) reports are the
+worker-ownership source of truth. In particular, assign a fresh full-index worker only to the
+SundaeSwap V3 residual plus Splash/Spectrum consumed-order lane; keep MuesliSwap/GeniusYield
+real-vector work resume-only until a complete mainnet index exists.
+
 ## Branch State
 
 - Branch: `work/cnt-dex-followups`.
@@ -51,6 +58,11 @@ evidence named below is archived.
 - [x] Run `make docs` after editing lode reports so generated indexes include this batch.
 - [x] Run `make docs-check`, `git diff --check`, and `git diff --cached --check`.
 - [x] Prepare this batch-planning update separately from any future code or operator-evidence changes.
+- [x] 2026-06-30 validator refresh reconciled the command snippets: `dex-cnt-operational-evidence.sh`
+  examples include the required `--worker-version`, ClickHouse access, and screenshot command when a
+  screenshot is required; the CNT/CIP-26 reload snippet uses `--skip-registry-refresh` after an
+  explicit mirror refresh; and the WingRiders claim step is documented as transcript validation, not a
+  replacement for the full operational evidence bundle.
 
 ## Operator-gated Worker Assignments
 
@@ -141,6 +153,7 @@ evidence named below is archived.
     scripts/cip26-cnt-reload.sh \
       --network=mainnet \
       --registry-mirror="$REGISTRY_MIRROR" \
+      --skip-registry-refresh \
       --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
       --out-dir=/home/angerman/cardano-bean/sentry-cnt-mainnet-cip26-$(date -u +%Y%m%dT%H%M%SZ) \
       --public-api-base="$PUBLIC_API_BASE" \
@@ -167,17 +180,23 @@ evidence named below is archived.
     archived.
 
 - [ ] Worker/static deploy evidence worker.
-  - Inputs needed: concrete deploy target, Worker credentials, public API base, optional screenshot
-    command, and the git SHA/build ID for the deployed bundle.
+  - Inputs needed: concrete deploy target, Worker credentials, public API base, ClickHouse access,
+    `WORKER_VERSION`, optional screenshot command, and the git SHA/build ID for the deployed bundle.
   - Command shape:
     ```sh
+    CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/ \
     scripts/dex-cnt-operational-evidence.sh \
       --network=mainnet \
       --api-base=https://sentry-api.kalxas.com \
       --out-dir=<evidence-dir> \
+      --worker-version=<WORKER_VERSION> \
       --require-observatory-screenshot \
+      --observatory-screenshot-cmd=<screenshot-cmd> \
       <optional --require-dex / --require-orderbook-dex args>
     ```
+    If HTTP ClickHouse is not used, pass the `clickhouse-client` arguments after `--` instead. When
+    `--require-observatory-screenshot` is present, either `--observatory-screenshot-cmd` or
+    `OBSERVATORY_SCREENSHOT_CMD` is required.
   - Acceptance: `/v1/status` and `/v1/dex/coverage` agree, route samples are non-empty where required,
     Worker metadata is parseable, label audits pass, top-CNT/CIP-26 evidence is healthy, and screenshot
     or HTML evidence is archived.

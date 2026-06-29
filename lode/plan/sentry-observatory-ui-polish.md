@@ -841,8 +841,13 @@ schemas.
   `scripts/test/bean-sentry-module-test.sh` now proves the ingest pool-pair cache URL and freshness
   options render into the service JVM properties, while production pending-intent UI proof remains
   gated on a real deploy, mainnet cache freshness, live pending/filled events, and browser evidence.
+- [x] Fresh 2026-06-30 parallel-validator refresh is mirrored in the analytics ledger: local
+  actionability, operator/deploy command snippets, full-index command flags, and source-authority/UI
+  mirrors were rechecked after `3e7588766`; only handoff-doc corrections were needed. Public DEX
+  breadth, recurring CNT/CIP-26 reload, deterministic mempool, live pending/filled browser proof,
+  future deploy/status evidence, source-authority, and linear landing remain unchecked.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
-  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-28)
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-29)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,
   MuesliSwap/GeniusYield order-book, Splash/Spectrum, VyFinance, local-only hardening separation,
   per-protocol label audits, recurring CNT/CIP-26 health, deterministic mempool capture, live
@@ -1027,9 +1032,9 @@ schemas.
   [2026-06-29-vyfinance-official-source-recheck.md](../reports/2026-06-29-vyfinance-official-source-recheck.md),
   and VyFinance remains excluded from public coverage until primary deployed-source/hash authority and
   golden vectors exist.
-- [x] Current source-authority refresh is mirrored in the analytics plan:
+- [x] Earlier source-authority recheck is mirrored in the analytics plan:
   [DEX source-authority recheck - 2026-06-29](../reports/2026-06-29-source-authority-recheck.md)
-  archives current Splash/Spectrum and VyFinance source snapshots, refreshes stale local
+  archives then-current Splash/Spectrum and VyFinance source snapshots, refreshes stale local
   Splash/Spectrum locator refs, and keeps the public UI/status gates blocked until real
   source-authority and production route evidence exist.
 - [x] VyFinance provisional local fixture seed is mirrored in the analytics plan:

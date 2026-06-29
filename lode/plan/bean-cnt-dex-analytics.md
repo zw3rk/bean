@@ -2173,6 +2173,15 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   full-index, source-authority, and lode-drift agents rechecked the backlog; all remaining executable
   worker lanes are parked below until their named inputs exist, and no public/operator gate is closed
   by planning alone.
+- [x] Fresh 2026-06-30 parallel-validator refresh after `3e7588766`: Mendel the 4th found no clean
+  bounded local implementation or regression-test task beyond the parked operator/index/mempool/
+  source-authority gates; Russell the 4th validated operator/deploy option surfaces and corrected the
+  handoff snippets for `--worker-version`, screenshot command, ClickHouse access, and
+  `--skip-registry-refresh`; Herschel the 4th confirmed the full-index Gradle tasks and fail-closed
+  flags match the CLI parsers and that Muesli/GeniusYield stays resume-only; Goodall the 4th confirmed
+  the UI/source-authority mirrors are current apart from the local cross-link fix recorded in the UI
+  plan. This refresh updates the handoff docs only; it does not close any public coverage, reload,
+  mempool, deploy, source-authority, or landing gate.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

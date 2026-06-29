@@ -50,6 +50,31 @@ proof, live pending/filled order proof, deploy/status evidence, or final branch 
   confirmed Splash/Spectrum and VyFinance remain blocked on primary source/deployed-hash authority or
   signed operator evidence, and found no bounded local fixture/test task in that lane.
 
+## Validator Refresh After `3e7588766`
+
+- [x] Local actionability validator `Mendel the 4th` (`019f14c1-0073-7a22-8c47-98b965b62c5e`):
+  confirmed no clean bounded local implementation or regression-test task remains after the Minswap V2
+  NixOS option guard. The remaining unchecked lanes require production access, a complete mainnet
+  off-heap/LSM index, deterministic mainnet mempool input, primary source-authority evidence, or final
+  landing.
+- [x] Operator/deploy command validator `Russell the 4th`
+  (`019f14c1-1a04-7243-8db4-72e7129f94ca`): confirmed the script option surfaces are current and
+  identified handoff-doc corrections only: `dex-cnt-operational-evidence.sh` examples must include
+  `--worker-version`, ClickHouse access, and a screenshot command when screenshots are required; the
+  CNT/CIP-26 reload snippet must use `--skip-registry-refresh` after a manual mirror refresh; and the
+  WingRiders public-coverage claim validates the route transcript, not the full operational evidence
+  bundle.
+- [x] Full-index command validator `Herschel the 4th`
+  (`019f14c1-2f44-7670-88bb-e743781934ee`): confirmed the Gradle tasks and audit CLI flags in the
+  command matrix are current. Fresh worker ownership remains limited to the SundaeSwap V3 residual plus
+  Splash/Spectrum consumed-order audit lane; MuesliSwap/GeniusYield real-vector work remains
+  resume-only until a complete mainnet index exists.
+- [x] Source-authority/UI mirror validator `Goodall the 4th`
+  (`019f14c1-447a-7482-b4b6-8b3929d7b254`): confirmed the UI ledger mirrors the analytics ledger for
+  public DEX breadth, Splash/Spectrum, VyFinance, deterministic mempool, live pending/filled proof,
+  and deploy/status gates. The only local correction was a stale analytics heading anchor in the UI
+  plan.
+
 ## Worker Assignments To Keep Ready
 
 - [ ] WingRiders production coverage worker.
