@@ -199,11 +199,19 @@ own regional public peers.
 - [ ] **W8.2 Periodic re-poll.** Re-resolve every N s to **auto-discover newly-added machines** (start
   following them) and drop departed ones (scale up/down, restarts). *Accept: a machine added after
   start is picked up within one poll.*
-- [ ] **W8.3 Intra-swarm diffusion.** Each machine **multi-source-follows its peer machines** over the
-  6PN net into the **same shared `WindowedChainReader`** — so a block entering at any ingress floods
-  the mesh machine-to-machine, and each machine serves it to its regional peers. No fork choice (one
-  pool ⇒ one chain; dedup by `addBlock` linkage). Reuse the relay follow loop per peer. *Accept: with
-  the producer feeding only machine A, machine B (no producer link) serves the block to its peer.*
+- [ ] **W8.3 Intra-swarm diffusion — HEADERS-ONLY + on-demand body pull (traffic-minimizing).**
+  Intra-swarm bandwidth (machine↔machine over 6PN) is **expensive**, so do NOT flood full blocks. Each
+  machine **header-only-follows its peer machines** (ChainSync headers into the shared
+  `WindowedChainReader`; **no eager BlockFetch**) — headers are tiny, so they flood cheaply. Bodies are
+  pulled **on request**: a machine holds only the header for a block until a downstream public peer (or
+  another machine) actually asks for it, at which point the window's `BodyFetcher` pulls that **one**
+  body via BlockFetch from a peer machine, **caches** it, and serves it — transitively toward whoever
+  has it (ultimately the ingress, which got full blocks from our node), cached at each hop. So a body
+  crosses a swarm link **once, only on real demand**. Needs: a header-only follow variant,
+  `WindowedChainReader.addHeader` (header without body), and a peer-pull `BodyFetcher`. The
+  producer→ingress link stays **full-block** ("the blocks we get from our node"). No fork choice (one
+  pool ⇒ one chain; dedup by linkage). *Accept: machine B header-follows A; a peer's BlockFetch on B
+  pulls exactly one body from A and serves it; no body crosses the link until requested.*
 - [ ] **W8.4 Trust boundary.** Intra-swarm links ride the **private 6PN** (only the app's machines can
   reach `.internal`), so they need no producer-auth (W1) — only the public producer→ingress link does.
   Document + keep the swarm-follow port 6PN-only (not on the public IP). *Accept: the swarm-follow port
