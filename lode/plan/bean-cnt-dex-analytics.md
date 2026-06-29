@@ -2239,6 +2239,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `cntDexExport` unwired-filter fail-closed guard. Fresh public rechecks at `20260629T215752Z` still
   show public row DEXes as `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3` and mainnet mempool rows as zero,
   so production/public gates remain open.
+- [x] Next parallel worker batch is split and recorded:
+  [Next parallel DEX/CNT worker batch](../reports/2026-06-30-next-parallel-dex-cnt-batch.md)
+  records assignment-ready prompts for WingRiders production coverage, CNT/CIP-26 reload,
+  Worker/static deploy evidence, deterministic mainnet mempool/live pending proof, full-index
+  protocol audits, Splash/Spectrum and VyFinance source authority, and final linear landing. The
+  batch is intentionally parked on named external inputs; planning does not close the unchecked gates.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
