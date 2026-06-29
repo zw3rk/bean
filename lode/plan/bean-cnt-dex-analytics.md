@@ -3119,6 +3119,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
 
 ## Active verification log
 
+- [x] 2026-06-30 local Cloudflare Worker/static gate:
+  `nix develop --accept-flake-config .#coordinator-cf -c make sentry-api-cf-test` passed on
+  `work/cnt-dex-followups` with 259 tests: 235 pass, 24 skipped, 0 fail, 0 todo. This verifies the
+  current local Worker/API/panel route and formatter surface; it does not close future Worker/static
+  deploy evidence, production DEX/CNT reload, deterministic mempool, live pending/filled proof,
+  source-authority, full-index, or landing gates.
 - [x] 2026-06-30 local bean-index integration gate: full
   `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test` passed on
   `work/cnt-dex-followups` after the public drift evidence and Rule 7 sweep commits. This verifies the

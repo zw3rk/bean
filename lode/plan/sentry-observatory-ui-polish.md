@@ -853,6 +853,11 @@ schemas.
   `WINGRIDERS_V2` remains implemented-only. Future protocol coverage, production reload/deploy
   evidence, deterministic mempool, live pending/filled browser proof, and linear landing remain
   unchecked.
+- [x] Local 2026-06-30 Worker/static test gate is mirrored in the analytics ledger:
+  `nix develop --accept-flake-config .#coordinator-cf -c make sentry-api-cf-test` passed with
+  259 tests: 235 pass, 24 skipped, 0 fail, 0 todo. Future Worker/static deploy evidence,
+  production reload evidence, deterministic mempool, live pending/filled browser proof,
+  source-authority, and landing gates remain unchecked.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-29)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,
