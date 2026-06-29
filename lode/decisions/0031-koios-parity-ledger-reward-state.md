@@ -202,6 +202,8 @@ Implementation closed the feasible backlog to **0/102**. Two findings refined th
 
    These follow the same principle as the deep-history C set: build the dedicated index only if a
    concrete product need appears, under its own follow-up decision. They are **not** TODO backlog.
+   Each is fully scoped, with a step-by-step todo list, in
+   [koios-parity-out-of-substrate-increments.md](../plan/koios-parity-out-of-substrate-increments.md).
 
 Net: of 102 Koios endpoints, **75 served** (Worker ∪ Kupo/Ogmios/UtxoRPC/Rich/N2C-LSQ), the remainder
 either out-of-scope by the read-only product boundary (`submittx`, `ogmios` write methods) or

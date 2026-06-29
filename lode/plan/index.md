@@ -40,6 +40,7 @@ title: "plan/ index"
 - [Honest enforcing node — the umbrella plan](honest-enforcing-node.md)
 - [Increment 6 (live pparams via governance) — session handoff & continuation](increment-6-handoff.md)
 - [Kalxas TapTools-plus comprehensive roadmap](kalxas-taptools-plus-roadmap.md)
+- [Koios parity — the 6 out-of-substrate endpoint increments](koios-parity-out-of-substrate-increments.md)
 - [Koios parity roadmap — bring Kalxas to full Koios API coverage](koios-parity-roadmap.md)
 - [Live performance & diffusion measurement framework (JFR-native)](live-performance-framework.md)
 - [Plan — in-node Mithril snapshot verification (ADR-0013 track 1)](mithril-in-node-verification.md)
