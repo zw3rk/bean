@@ -29,12 +29,21 @@ The clean NAT answer (design §4(i), ADR-0017): the producer dials out to the re
 and runs the chain **initiators** over the accepted mux while the producer runs the **responders**
 (it already does — `N2nDuplex` on its outbound conns). Value: no WireGuard mesh — especially for fly.
 
-- [ ] **W1.1 Upstream accept-and-follow path.** Add a relay upstream *listener*: bind a port, accept a
+> **STATUS — IMPLEMENTED + tested (W1a–W1d), one owner-gated step left.** Relay side: `RelayAuthCert`
+> + `RelayAuth` (challenge-response) + `RelayUpstreamListener` (accept → handshake → auth → follow) +
+> `--upstream-listen`/`--pool-cold-vkey`. Producer side: `RelayUpstreamClient` (dial → auth → serve →
+> reconnect) + `RelayAuthKeygen` (offline cert ceremony). `MiniProtocolId.RELAY_UPSTREAM_AUTH` (0x5241)
+> + `Mux.connectTcp(..,allowedProtocols)` + `Mux.isClosed()`. 100 relay tests incl. a closed-loop
+> producer↔relay round trip. **Remaining (owner-gated):** wire `RelayUpstreamClient` into
+> `FullNodeMain` startup (one client per configured relay + load the relay-auth key/cert) = W1.5; then
+> deploy (W6).
+
+- [x] **W1.1 Upstream accept-and-follow path.** — `RelayUpstreamListener`. Add a relay upstream *listener*: bind a port, accept a
   connection, `Mux` it, run `HandshakeServer` (respond to the producer's handshake), then run the
   existing `RelayFollower.syncInto` with `ChainSyncClient`/`BlockFetchClient` on the **initiator**
   channels (`mux.channel(...)`, not `responderChannel`). Reuse `HandshakeServer` + `syncInto`
   unchanged. *Accept: a fake producer that DIALS the relay is followed into the window.*
-- [ ] **W1.2 Authenticate the dial-in cryptographically** so the relay follows the *genuine* producer.
+- [x] **W1.2 Authenticate the dial-in cryptographically** so the relay follows the *genuine* producer.
   Threat: an impostor that dials the upstream port could hijack the relay onto a foreign chain — the
   relay would fan out garbage that peers *reject* (the relay has **no fork choice**, so this is a
   diffusion **DoS** on the producer, NOT a #52 chain-adoption). **Preferred: a key challenge-response**
@@ -78,13 +87,15 @@ and runs the chain **initiators** over the accepted mux while the producer runs 
     source-IP allowlist (`--upstream-allow`) or the sentry's symmetric `PeerHmac` (a shared secret the
     relay must also hold). *Accept: a dial-in that can't produce a valid signature for the configured
     pool/auth key is refused; only the authenticated producer is followed.*
-- [ ] **W1.3 Config + mode select.** `--upstream-listen <port>` (accept-and-follow) vs the existing
+- [x] **W1.3 Config + mode select.** `--upstream-listen <port>` (accept-and-follow) vs the existing
   `--upstream <host:port>` (dial); mutually exclusive in `RelayMain`/`RelayService`. *Accept:
   `parseConfig` rejects setting both; both modes start a working relay.*
-- [ ] **W1.4 Tests.** End-to-end: a fake producer dials the relay's upstream-listen port and a
+- [x] **W1.4 Tests.** End-to-end: a fake producer dials the relay's upstream-listen port and a
   downstream peer then chain-syncs + block-fetches byte-exact from the relay (no relay→producer dial,
   no tunnel). Negative: an unauthenticated dial-in is dropped. *Accept: green.*
-- [ ] **W1.5 Producer side.** Confirm bean dials the relay's upstream-listen port and serves over it
+- [~] **W1.5 Producer side.** `RelayUpstreamClient` + `RelayAuthKeygen` done + closed-loop tested;
+  the owner-gated step is wiring it into `FullNodeMain` startup (one client per relay + the key/cert).
+  _(orig:)_ Confirm bean dials the relay's upstream-listen port and serves over it
   (`N2nDuplex`) — likely no code change; add a producer flag for the relay address if needed, and
   document it in the deploy runbook. *Accept: a live bean dial-in is followed (devnet).*
 

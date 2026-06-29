@@ -148,7 +148,11 @@ nix develop -c gradle :node-app:run \
 
 RelayMain flags:
 - `--network <preview|preprod|mainnet>`  derives magic + k (Preview 432, else 2160)
-- `--upstream <host:port>`               the single bean producer to follow (required)
+- `--upstream <host:port>`               dial mode (topology ii): the bean producer to follow
+- `--upstream-listen <port>`             listen mode (topology i, #58): the NAT'd producer dials IN
+                                         here and serves its chain back (no tunnel). XOR --upstream.
+- `--pool-cold-vkey <hex>`               (listen mode, required) the pool cold vkey (64 hex) the relay
+                                         authenticates the dialing producer against (option (1) auth)
 - `--listen <port>`                      public fan-out port (default 3001)
 - `--window-headers <n>`                 header-window cap (default k + 600)
 - `--body-cache-blocks <n>`              RAM body-cache cap when --body-store mem (default = window)
@@ -157,6 +161,20 @@ RelayMain flags:
 - `--body-dir <path>`                    disk body-store dir (default db/relay-bodies; fly: /data/bodies)
 - `--tx-buffer <n>`                      inbound-tx forward buffer (default 1024; 0 = chain only)
 - `--reconnect-backoff-ms <n>`           re-dial backoff after an upstream drop (default 5000)
+
+Topology (i) — the NAT'd producer dials the relay (no WireGuard). Mint the relay-auth credential
+ONCE, offline, where the pool cold key lives (the cold key signs a dedicated relay-auth key, then
+stays offline; rotation bumps the counter, no relay redeploy):
+
+```sh
+# Offline ceremony — outputs the relay-auth secret (kept on the producer), the cert (presented over
+# the wire), and the auth vkey. <coldSecretHex> is the raw 32-byte pool cold secret (64 hex).
+nix develop -c gradle :node-app:relayAuthKeygen -PkeygenArgs="<coldSecretHex> [counter]"
+```
+
+The relay runs with `--upstream-listen <port> --pool-cold-vkey <poolColdVKeyHex>` (the cold vkey is
+public/on-chain). The producer (`FullNodeMain`, wiring owner-gated) runs `RelayUpstreamClient` per
+relay with the minted secret + cert. See `lode/plan/light-relay-roadmap.md` W1.
 
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 

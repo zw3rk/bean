@@ -171,6 +171,19 @@ tasks.register<JavaExec>("relay") {
     }
 }
 
+// Topology-(i) offline ceremony (#58): mint a relay-auth key + cold-signed cert so a NAT'd producer
+// can authenticate to its relay's --upstream-listen port. Run where the pool cold key lives.
+//   gradle :node-app:relayAuthKeygen -PkeygenArgs="<coldSecretHex> [counter]"
+tasks.register<JavaExec>("relayAuthKeygen") {
+    group = "application"
+    description = "Mint a relay-auth key + cold-signed cert (offline) for topology (i) producer auth."
+    mainClass.set("com.zw3rk.bean.node.relay.RelayAuthKeygen")
+    classpath = sourceSets["main"].runtimeClasspath
+    if (project.hasProperty("keygenArgs")) {
+        args((project.property("keygenArgs") as String).split(" "))
+    }
+}
+
 // In-node Mithril snapshot download (ADR-0014): fetch the latest certified snapshot for a network,
 // in-process (no mithril-client binary). The download path is native-free (HTTP + zstd + tar + a
 // pure Merkle-root content check); the full chain-of-trust is re-verified at boot (`make node`).
