@@ -436,9 +436,9 @@ schemas.
   `scripts/pending-order-local-evidence.sh` runs the real ingest sink against local mocks and archives
   fetched body keys, pending/filled posts with decoded intents, stream-frame text, and summary
   counters. The wrapper now also rejects malformed JSON, receiver-incompatible tx ids, missing coin,
-  invalid output indexes, bad intent shape, and mismatched pending/filled identity while accepting
-  reordered JSON fields. This remains synthetic and does not close the live browser/mainnet proof
-  above.
+  zero coin, invalid output indexes, bad/zero intent amounts, bad intent shape, and mismatched
+  pending/filled identity while accepting reordered JSON fields. This remains synthetic and does not
+  close the live browser/mainnet proof above.
 - [x] Latest "track all of these missing items in the todo list" follow-up is mirrored in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live):
   the local pending-order evidence shape gap is now a checked item there, while deterministic mainnet
@@ -796,6 +796,9 @@ schemas.
 - [x] Synthetic pending-order network-correlation hardening is mirrored in the analytics plan:
   local pending/filled evidence now rejects cross-network post/frame/body mixtures, while
   deterministic mainnet mempool and live browser proof remain unchecked.
+- [x] Synthetic pending-order positive-value hardening is mirrored in the analytics plan:
+  the Worker stream route and local evidence wrapper now reject zero `coin` values and zero decoded
+  intent amounts, while deterministic mainnet mempool and live browser proof remain unchecked.
 - [x] CNT-only CIP-26 reload side-effect hardening is mirrored in the analytics plan: metadata-only
   refreshes now fail closed if the operator wrapper sees unexpected `dex_orderbook_fill.jsonl(.tmp)`
   artifacts, preserving the recurring DEX/order-book evidence gates.

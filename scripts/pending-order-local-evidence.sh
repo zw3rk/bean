@@ -668,11 +668,11 @@ function requireDex(row, label) {
   return dex;
 }
 
-function isNonNegativeInteger(value) {
+function isPositiveInteger(value) {
   if (typeof value === "number") {
-    return Number.isSafeInteger(value) && value >= 0;
+    return Number.isSafeInteger(value) && value > 0;
   }
-  return typeof value === "string" && /^[0-9]+$/.test(value);
+  return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
 }
 
 function isAssetId(value) {
@@ -686,7 +686,7 @@ function requireIntentAmount(value, label) {
   if (!isAssetId(value.asset)) {
     fail(`${label} has invalid asset`);
   }
-  if (!isNonNegativeInteger(value.amount)) {
+  if (!isPositiveInteger(value.amount)) {
     fail(`${label} has invalid amount`);
   }
 }
@@ -721,7 +721,7 @@ function requirePendingOrderEvent(row, label) {
   if (!Number.isSafeInteger(row.output_index) || row.output_index < 0) {
     fail(`${label} has invalid output_index`);
   }
-  if (!isNonNegativeInteger(row.coin)) {
+  if (!isPositiveInteger(row.coin)) {
     fail(`${label} has invalid coin`);
   }
   requireIntent(row.intent, label);

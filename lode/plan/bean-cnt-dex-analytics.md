@@ -482,9 +482,10 @@ applicable.
   registry remains silent. Public Splash/Spectrum coverage remains unchecked.
 - [x] Current pending-order local-evidence structural hardening is recorded here: the wrapper now
   validates `tx-body-seen.jsonl`, `pending-order-posts.jsonl`, and `stream-frames.txt` as parseable
-  receiver-shaped JSON with 64-hex tx ids, non-negative output indexes/coin, decoded swap intent
-  amounts, and matching pending/filled order identity. This closes only the synthetic local evidence
-  shape gap; deterministic mainnet body capture and live browser proof remain unchecked below.
+  receiver-shaped JSON with 64-hex tx ids, non-negative output indexes, positive coin and decoded
+  swap intent amounts, and matching pending/filled order identity. This closes only the synthetic
+  local evidence shape gap; deterministic mainnet body capture and live browser proof remain unchecked
+  below.
 - [x] Current pending-order DEX-label boundary hardening is recorded here: the Worker
   `pending_order` guard and the local evidence wrapper now accept only the bounded DEX identifiers
   from the current `Dex` enum and reject invented labels before Durable Object routing or evidence
@@ -2676,6 +2677,14 @@ integration gate is actually complete.
   scripts/test/pending-order-local-evidence-test.sh`, `shellcheck
   scripts/pending-order-local-evidence.sh scripts/test/pending-order-local-evidence-test.sh`,
   `make sentry-api-cf-test`, `make docs-check`, and `git diff --check`.
+- [x] 2026-06-29 pending-order positive-value boundary:
+  the Worker `/v1/stream/pending-order` guard and `scripts/pending-order-local-evidence.sh` now reject
+  zero `coin` values and zero decoded `offer`/`minimum_receive` amounts before accepting synthetic
+  pending-order proof. Regression coverage proves zero values fail before Durable Object routing and
+  before local evidence bundles can pass; live mainnet pending/filled proof remains open until real
+  captured orders and consumed-output reconciliation exist. Verification:
+  `node --test --experimental-transform-types test/worker-pending-order.test.ts` and
+  `bash scripts/test/pending-order-local-evidence-test.sh`.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

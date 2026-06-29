@@ -277,6 +277,12 @@ case "${FAKE_GRADLE_MODE:-good}" in
       '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
+  zero_coin)
+    write_posts_and_frames \
+      '{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":"0","last_seen":"2026-06-29T00:00:00Z","intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
+      "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
   negative_output_index)
     write_posts_and_frames \
       '{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":-1,"coin":9000000,"intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
@@ -287,6 +293,12 @@ case "${FAKE_GRADLE_MODE:-good}" in
     write_posts_and_frames \
       "$pending_post" \
       '{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"intent":{}}'
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
+  zero_intent_amount)
+    write_posts_and_frames \
+      '{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"last_seen":"2026-06-29T00:00:00Z","intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"0"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}' \
+      "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
   reordered_fields_still_passes)
@@ -706,6 +718,16 @@ fi
 grep -F 'pending-order-posts.jsonl row 2 has invalid coin' \
   "$TMP/missing-coin.err" >/dev/null
 
+if FAKE_GRADLE_MODE=zero_coin GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=zero_coin \
+  --out-dir="$TMP/zero-coin" >/dev/null 2>"$TMP/zero-coin.err"; then
+  echo "expected zero coin to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl row 1 has invalid coin' \
+  "$TMP/zero-coin.err" >/dev/null
+
 if FAKE_GRADLE_MODE=negative_output_index GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=negative_output_index \
@@ -725,6 +747,16 @@ if FAKE_GRADLE_MODE=bad_intent_shape GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'pending-order-posts.jsonl row 2 has invalid intent kind' \
   "$TMP/bad-intent-shape.err" >/dev/null
+
+if FAKE_GRADLE_MODE=zero_intent_amount GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=zero_intent_amount \
+  --out-dir="$TMP/zero-intent-amount" >/dev/null 2>"$TMP/zero-intent-amount.err"; then
+  echo "expected zero decoded intent amount to fail" >&2
+  exit 1
+fi
+grep -F 'pending-order-posts.jsonl row 1 offer has invalid amount' \
+  "$TMP/zero-intent-amount.err" >/dev/null
 
 if FAKE_GRADLE_MODE=frame_pending_payload_drift GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \

@@ -164,14 +164,14 @@ export type PendingOrderIntentAmount = {
   amount: number | string;
 };
 
-function isNonNegativeIntegerString(v: string): boolean {
-  return /^(0|[1-9][0-9]*)$/.test(v);
+function isPositiveIntegerString(v: string): boolean {
+  return /^[1-9][0-9]*$/.test(v);
 }
 
-function isNonNegativeInteger(v: unknown): boolean {
+function isPositiveInteger(v: unknown): boolean {
   return typeof v === "number"
-    ? Number.isSafeInteger(v) && v >= 0
-    : typeof v === "string" && isNonNegativeIntegerString(v);
+    ? Number.isSafeInteger(v) && v > 0
+    : typeof v === "string" && isPositiveIntegerString(v);
 }
 
 function isAssetId(v: unknown): boolean {
@@ -181,7 +181,7 @@ function isAssetId(v: unknown): boolean {
 function isPendingOrderIntentAmount(v: unknown): v is PendingOrderIntentAmount {
   if (typeof v !== "object" || v === null) return false;
   const a = v as Record<string, unknown>;
-  return isAssetId(a.asset) && isNonNegativeInteger(a.amount);
+  return isAssetId(a.asset) && isPositiveInteger(a.amount);
 }
 
 function isPendingOrderIntent(v: unknown): v is PendingOrderIntent {
@@ -216,7 +216,7 @@ export function isPendingOrderEvent(v: unknown): v is PendingOrderEvent {
     /^[0-9a-f]{64}$/.test(o.tx_id) &&
     Number.isSafeInteger(o.output_index) &&
     o.output_index >= 0 &&
-    isNonNegativeInteger(o.coin) &&
+    isPositiveInteger(o.coin) &&
     (o.last_seen === undefined || isUtcTimestamp(o.last_seen)) &&
     (o.intent === undefined || isPendingOrderIntent(o.intent))
   );
