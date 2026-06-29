@@ -22,3 +22,4 @@ title: "reports/ index"
 - [Session report — 2026-06-25](2026-06-25-session-report.md)
 - [Tech-debt sweep — baseline 1896](2026-06-25-tech-debt-sweep.md)
 - [bean-index LSM Infra Module Update](2026-06-26-bean-index-lsm-infra.md)
+- [Koios ↔ Kalxas API parity — coverage gap analysis + conformance suite](2026-06-29-koios-kalxas-parity.md)
