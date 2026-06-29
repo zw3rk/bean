@@ -374,6 +374,9 @@ schemas.
   `scripts/cip26-public-evidence.sh --require-dex=<DEX>` now audits filtered `/v1/dex/volume`
   rows when present, rejects wrong-DEX volume rows and raw pair fragments, and keeps future
   protocol/public-coverage gates open until production evidence exists.
+- [x] Current operational archive-evidence hardening is mirrored in the analytics ledger:
+  `scripts/dex-cnt-operational-evidence.sh` now validates the exact archived required-DEX pools,
+  pairs, volume, and order-book fill JSON files before accepting future deploy/backfill evidence.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
   `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.

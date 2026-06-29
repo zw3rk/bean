@@ -518,6 +518,14 @@ applicable.
   evidence slice prevents future protocol-specific volume rows from passing the standalone
   `--require-dex` public proof with raw pair fragments or wrong-DEX rows, while all production
   coverage, CNT/CIP-26, mempool, deploy/status, and linear-history gates below remain unchecked.
+- [x] Current operational evidence archive hardening is tracked in this todo list:
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>` now validates the exact archived
+  `public-dex-pools-<DEX>.json`, `public-dex-pairs-<DEX>.json`, and
+  `public-dex-volume-<DEX>.json` artifacts after ClickHouse/coverage membership checks and before
+  helper-script re-fetches. `--require-orderbook-dex=<DEX>` likewise validates the archived
+  `public-dex-orderbook-fills-<DEX>.json` artifact. This keeps future protocol evidence bundles from
+  preserving empty or wrong-DEX archived files while still leaving production coverage and deploy
+  gates below open.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every new deploy or
   reload must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows,
   `/v1/status`, and UI evidence before it is accepted as healthy.
@@ -2951,6 +2959,14 @@ integration gate is actually complete.
   `--require-dex` guard, without requiring inactive DEXes to have non-empty volume. Regression
   coverage adds positive Sundae/WingRiders filtered volume samples and a negative WingRiders filtered
   volume raw-label leak. Verification: `bash scripts/test/cip26-public-evidence-test.sh`.
+- [x] 2026-06-29 operational required-artifact archive guard:
+  `scripts/dex-cnt-operational-evidence.sh` now validates the archived required-protocol JSON files
+  themselves, not only the helper-script re-fetches: required AMM DEX pools/pairs artifacts must be
+  arrays with at least one matching `dex` row, required volume rows must carry the requested `dex`,
+  and required order-book fill artifacts must be non-empty arrays with matching `dex` rows. The fake
+  public API regression adds archived-only first-response failures for WingRiders and GeniusYield,
+  plus the existing no-sample cases now fail on the saved evidence files. Verification:
+  `bash scripts/test/dex-cnt-operational-evidence-test.sh`.
 - [x] 2026-06-28 generic CNT label audit:
   `scripts/cnt-label-audit.sh` now gives future CNT reloads a reusable public label-quality gate for
   `/v1/cnt/tokens` and sampled `/v1/cnt/token` detail rows. It accepts registry labels, printable

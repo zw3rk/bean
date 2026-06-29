@@ -778,6 +778,67 @@ for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
     || fail "required order-book DEX $dex is missing from public /v1/dex/coverage public_row_dexes: ${PUBLIC_ROW_DEXES:-<empty>}"
 done
 
+node - "$OUT_DIR" "$REQUIRED_DEXES_CSV" "$REQUIRED_ORDERBOOK_DEXES_CSV" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const [outDir, requiredDexesRaw, requiredOrderbookDexesRaw] = process.argv.slice(2);
+const requiredDexes = requiredDexesRaw ? requiredDexesRaw.split(",").filter(Boolean) : [];
+const requiredOrderbookDexes = requiredOrderbookDexesRaw ? requiredOrderbookDexesRaw.split(",").filter(Boolean) : [];
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function artifactDexName(dex) {
+  return String(dex).replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function readRows(file, label) {
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    fail(`${label} artifact is not valid JSON: ${error.message}`);
+  }
+  if (!Array.isArray(parsed)) {
+    fail(`${label} artifact returned ${Array.isArray(parsed) ? "array" : typeof parsed}, expected array`);
+  }
+  return parsed;
+}
+
+for (const dex of requiredDexes) {
+  const artifactDex = artifactDexName(dex);
+  const poolRows = readRows(path.join(outDir, `public-dex-pools-${artifactDex}.json`), `archived required DEX ${dex} pools`);
+  const pairRows = readRows(path.join(outDir, `public-dex-pairs-${artifactDex}.json`), `archived required DEX ${dex} pairs`);
+  const volumeRows = readRows(path.join(outDir, `public-dex-volume-${artifactDex}.json`), `archived required DEX ${dex} volume`);
+  if (poolRows.length + pairRows.length === 0) {
+    fail(`archived required DEX ${dex} pools/pairs artifacts are empty`);
+  }
+  if (![...poolRows, ...pairRows].some((row) => String(row?.dex ?? "") === dex)) {
+    fail(`archived required DEX ${dex} pools/pairs artifacts returned no matching dex rows`);
+  }
+  const wrongVolumeRows = volumeRows.filter((row) => String(row?.dex ?? "") !== dex);
+  if (wrongVolumeRows.length > 0) {
+    fail(`archived required DEX ${dex} volume artifact returned non-matching dex rows: ${JSON.stringify(wrongVolumeRows.slice(0, 3))}`);
+  }
+}
+
+for (const dex of requiredOrderbookDexes) {
+  const artifactDex = artifactDexName(dex);
+  const rows = readRows(
+    path.join(outDir, `public-dex-orderbook-fills-${artifactDex}.json`),
+    `archived required order-book DEX ${dex} fills`,
+  );
+  if (rows.length === 0) {
+    fail(`archived required order-book DEX ${dex} fills artifact is empty`);
+  }
+  if (!rows.some((row) => String(row?.dex ?? "") === dex)) {
+    fail(`archived required order-book DEX ${dex} fills artifact returned no matching dex rows`);
+  }
+}
+NODE
+
 PUBLIC_EVIDENCE_ARGS=(
   "--network=$NETWORK"
   "--api-base=$API_BASE"
