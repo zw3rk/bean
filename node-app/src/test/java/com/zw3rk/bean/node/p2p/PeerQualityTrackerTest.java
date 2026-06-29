@@ -145,10 +145,10 @@ final class PeerQualityTrackerTest {
   // ---- concurrency -----------------------------------------------------------
 
   /**
-   * Many virtual threads record header arrivals for the same set of blocks concurrently, each with a
-   * designated global-minimum-nanos winner. The tracker must, regardless of interleaving: (1) credit
-   * exactly the min-nanos peer per block, and (2) conserve credit — the total across all peers must
-   * equal the number of distinct blocks (no lost or double counting).
+   * Many virtual threads record header arrivals for the same set of blocks concurrently, each with
+   * a designated global-minimum-nanos winner. The tracker must, regardless of interleaving: (1)
+   * credit exactly the min-nanos peer per block, and (2) conserve credit — the total across all
+   * peers must equal the number of distinct blocks (no lost or double counting).
    */
   @Test
   void concurrentRecordsConserveCreditAndPickTheGlobalMinimum() throws Exception {
