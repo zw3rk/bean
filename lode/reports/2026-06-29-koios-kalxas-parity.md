@@ -10,6 +10,11 @@ title: "Koios ↔ Kalxas API parity — coverage gap analysis + conformance suit
 **Question:** Which Koios API endpoints does Kalxas already cover, which are still missing, and how
 do we keep proving parity as it grows?
 
+> **Update (post-implementation, 2026-06-29):** this report is the original gap-analysis *baseline*
+> (the 47-served snapshot). After WS-1..WS-4 + ADR-0031/0032 + crediting the **N2C LocalStateQuery**
+> surface, the stack serves **75/102** and the feasible backlog is **0**. Current status lives in
+> [koios-parity-roadmap.md](../plan/koios-parity-roadmap.md); the numbers below are the starting point.
+
 **Answer in one line:** of Koios's **102** endpoints (OpenAPI v1.4.0), the deployed Worker alone
 ([sentry-api.kalxas.com](https://sentry-api.kalxas.com)) serves **19** — but the **whole stack serves
 47** once you count the bean-index interop servers (Kupo / Ogmios / UtxoRPC / Rich), which already

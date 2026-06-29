@@ -175,3 +175,34 @@ reshaping + conformance golden (Phase 2 / KP-5.x); (2) flip the B endpoints in t
 served-via-bean-index and ratchet the scorecard floor; (3) reclassify the C endpoints as
 out-of-substrate-by-design (not TODO backlog); (4) record the forward-only thin-epoch-capture path as
 the gated future option.
+
+## Addendum (2026-06-29) — disposition of the residual feasible backlog
+
+Implementation closed the feasible backlog to **0/102**. Two findings refined this ADR's scope:
+
+1. **The N2C LocalStateQuery surface already realises Option B's current-state slice.** bean-index is
+   the node `cardano-cli` talks to (M4.3): `LocalStateQueryDispatcher` serves `GetCurrentPParams`
+   (→ `cli_protocol_params`, current `epoch_params`), `GetInterpreter` (→ `era_summaries`),
+   `GetSystemStart` (→ `genesis` system-start), `GetChainPoint`/`GetChainBlockNo` (→ `tip`),
+   `GetCurrentEra`, `GetStakePools` — byte-cross-checked vs a stock cardano-node. The N2C LSQ server is
+   therefore a **fifth bean-index parity surface** (added to the manifest as `n2c-lsq`); these
+   endpoints are **served today**, no Ogmios-bridge extension required. (The Ogmios `queryLedgerState`
+   wiring in KP-5.x remains a nice-to-have second route to the same data, not a prerequisite.)
+
+2. **A handful of endpoints are out-of-substrate-by-design** — chain-derivable in principle but needing
+   a **new** index/iterator the current substrate does not have. They are classified `feasible: "no"`
+   in the parity manifest (out of the feasible backlog), each a discrete, scoped future increment:
+
+   | Endpoint(s) | What it would take |
+   |---|---|
+   | `address_list`, `account_list` | A **paged distinct-key iterator** over the by-address / by-stake stores (whole-chain enumeration via `allMatches()` would OOM); low value. |
+   | `account_updates`, `account_update_history` | A **heap-safe per-account cert-event index** (reg/dereg/deleg event log) — `LedgerProjection` holds current delegation *state* (served via `account_info`), not the event *log*. |
+   | `epoch_block_protocols` | The **per-block header protocol-version** indexed + an epoch→slot map; not retained. |
+   | `tx_outs_epoch` | An **epoch-scoped output scan** + epoch→slot genesis mapping; unbounded, low value. |
+
+   These follow the same principle as the deep-history C set: build the dedicated index only if a
+   concrete product need appears, under its own follow-up decision. They are **not** TODO backlog.
+
+Net: of 102 Koios endpoints, **75 served** (Worker ∪ Kupo/Ogmios/UtxoRPC/Rich/N2C-LSQ), the remainder
+either out-of-scope by the read-only product boundary (`submittx`, `ogmios` write methods) or
+out-of-substrate-by-design (the table above + the C deep-history set). Feasible backlog: **0**.

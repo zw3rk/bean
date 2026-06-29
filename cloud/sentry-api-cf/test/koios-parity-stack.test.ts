@@ -59,12 +59,12 @@ test("every bean-index coverage entry maps a real Koios endpoint to a real serve
 });
 
 test("bean-index does NOT claim to serve endpoints that need ledger epoch/reward state", () => {
-  // Guard against over-claiming: the bean-index servers do not implement protocolParameters,
-  // stakePools, genesis, eraSummaries, rewards, or epoch aggregates. These must stay unmapped.
+  // Guard against over-claiming the DEEP-HISTORY / reward state that no bean surface serves (ADR-0031
+  // C). Current protocol params / era summaries / system-start ARE served by the N2C LSQ surface
+  // (M4.3), so they are NOT in this list — only the per-epoch time series + reward state are.
   const mustNotMap = [
-    "/genesis", "/totals", "/epoch_info", "/epoch_params", "/cli_protocol_params",
-    "/account_rewards", "/account_reward_history", "/pool_stake_snapshot", "/pool_history",
-    "/drep_voting_power_history", "/committee_info",
+    "/totals", "/epoch_info", "/account_rewards", "/account_reward_history",
+    "/pool_stake_snapshot", "/pool_history", "/drep_voting_power_history", "/committee_info",
   ];
   for (const koios of mustNotMap) {
     assert.equal(beanCovers(koios), undefined, `bean-index must not claim ${koios} (needs ledger/epoch state it does not serve)`);
@@ -126,8 +126,10 @@ test("combined stack scorecard + regression floors", () => {
   // Floors ratchet up only. Worker alone serves 19; the stack serves far more, and each landed
   // roadmap workstream bumps these. WS-1 (pool) 47→52, WS-2 (governance) 52→64, pool/account
   // aliases →67; backlog 33→13.
-  assert.ok(served >= 71, `combined stack coverage regressed: ${served} < 71`);
+  assert.ok(served >= 75, `combined stack coverage regressed: ${served} < 75`);
   assert.ok(served > workerServed, "the stack must serve strictly more than the Worker alone");
-  // The true backlog only shrinks as roadmap workstreams land. WS-3 mint→11, WS-4 labels→9.
-  assert.ok(trueBacklog <= 9, `true stack backlog larger than expected: ${trueBacklog} > 9`);
+  // The true feasible backlog is CLEARED: every Koios endpoint the substrate can serve is served
+  // (Worker ∪ Kupo/Ogmios/UtxoRPC/Rich/N2C-LSQ); the rest are out-of-scope (boundary) or out-of-
+  // substrate (feasible=no, with per-endpoint rationale). It must never grow back above 0.
+  assert.equal(trueBacklog, 0, `true stack backlog must stay cleared, got ${trueBacklog}`);
 });

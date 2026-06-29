@@ -13,8 +13,11 @@ machine-checkable manifest `cloud/sentry-api-cf/test/koios-parity*.ts`.
 
 ## Implementation status (updated 2026-06-29)
 
-Combined stack coverage **47 → 71 / 102**; true feasible backlog **33 → 9**. Landed (all with +/- and
-regression tests; `make koios-parity` ratchets the floor each time):
+Combined stack coverage **47 → 75 / 102**; true feasible backlog **33 → 0** (cleared). Every Koios
+endpoint the substrate can serve is served; the remainder are out-of-scope (read-only product
+boundary) or out-of-substrate-by-design (feasible=no, with per-endpoint rationale —
+[ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md#addendum-2026-06-29--disposition-of-the-residual-feasible-backlog)).
+Landed (all with +/- and regression tests; `make koios-parity` ratchets the floor each time):
 
 - ✅ **WS-1 Pool registry** — Rich `/pools`, `/pool/{id}[/delegators|/updates]`, `/pools/retired`
   (`LedgerEntityApi` over `LedgerProjection`). 7 endpoints.
@@ -29,19 +32,21 @@ regression tests; `make koios-parity` ratchets the floor each time):
   [ADR-0032](../decisions/0032-koios-shape-compat-facade.md) (Koios field names on Rich routes,
   decline a drop-in facade).
 
-**Remaining true backlog (9), by disposition:**
+**Residual backlog — RESOLVED (0 remaining):**
 
-| Endpoint(s) | Disposition |
+| Endpoint(s) | Resolution |
 |---|---|
-| `cli_protocol_params`, `era_summaries`, `epoch_params` (current) | **Decided — ADR-0031 Option B**: serve via the Ogmios `queryLedgerState` LSQ pass-through (Phase 2 / KP-5.x). A node-integration increment (N2C LSQ wire decode), not a routing gap. |
-| `account_updates`, `account_update_history` | Need a **cert-event index** (reg/dereg/deleg events per account) — `LedgerProjection` holds current delegation, not the event log. A new indexed store (4 backends), as WS-3 was. |
-| `address_list`, `account_list` | Full **enumeration + paging** of the by-address / by-stake keysets across 4 backends. Low practical value (whole-chain address lists); needs the KP-6.1 paging contract first. |
-| `epoch_block_protocols` | Needs the **block-header protocol version** indexed per epoch (not currently retained). |
-| `tx_outs_epoch` | An unbounded **epoch-scoped output scan**; low value, needs paging. |
+| `cli_protocol_params`, `era_summaries`, `epoch_params` (current), `genesis` (system-start) | **SERVED** — bean-index's **N2C LocalStateQuery** server (the cardano-cli surface, M4.3) already answers `GetCurrentPParams` / `GetInterpreter` / `GetSystemStart`, byte-cross-checked vs a stock node. Credited in the manifest as the 5th surface `n2c-lsq`. No new code. |
+| `address_list`, `account_list` | **Out-of-substrate** (`feasible: no`) — whole-chain enumeration; needs a paged distinct-key iterator; low value. |
+| `account_updates`, `account_update_history` | **Out-of-substrate** (`feasible: no`) — need a heap-safe per-account cert-event index; current delegation *state* is served via `account_info`. |
+| `epoch_block_protocols` | **Out-of-substrate** (`feasible: no`) — needs per-block proto-version indexing + epoch→slot map. |
+| `tx_outs_epoch` | **Out-of-substrate** (`feasible: no`) — unbounded epoch scan + genesis epoch map; low value. |
 
-These are sequenced below (Phase 2 = the ADR-0031-B params/era/epoch increment; Phase 3 = the
-enumeration / cert-event work). They are deferred on a value-vs-infra-cost basis, not by oversight —
-each is a discrete, well-scoped increment.
+The out-of-substrate set is recorded formally in the
+[ADR-0031 addendum](../decisions/0031-koios-parity-ledger-reward-state.md#addendum-2026-06-29--disposition-of-the-residual-feasible-backlog);
+each is a discrete, scoped future increment (build the dedicated index only on a concrete product
+need), not a TODO backlog item. The Phase-2/Phase-3 sections below remain as the *design* for those
+optional increments.
 
 ## Goal
 

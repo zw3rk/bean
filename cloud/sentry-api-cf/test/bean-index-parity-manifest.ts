@@ -30,7 +30,7 @@
 // (every cited route is a real server route) + the combined scorecard; scripts/koios-parity-bean-index-live.sh
 // is the runtime smoke against an actual bean-index instance.
 
-export type BeanServer = "kupo" | "ogmios" | "utxorpc" | "rich";
+export type BeanServer = "kupo" | "ogmios" | "utxorpc" | "rich" | "n2c-lsq";
 
 export interface BeanServe {
   server: BeanServer;
@@ -106,6 +106,17 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/gov/committee/votes",
     "/gov/pool-votes/{id}",
   ],
+  // N2C LocalStateQuery — bean-index IS the node cardano-cli talks to (M4.3); LocalStateQueryDispatcher
+  // answers these ledger-state queries, byte-cross-checked vs a stock cardano-node.
+  "n2c-lsq": [
+    "GetCurrentPParams",
+    "GetSystemStart",
+    "GetInterpreter", // era summaries / era history
+    "GetCurrentEra",
+    "GetChainBlockNo",
+    "GetChainPoint",
+    "GetStakePools",
+  ],
 } as const;
 
 // Koios path -> the bean-index server route that serves it. Only endpoints a bean-index server actually
@@ -114,7 +125,23 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   // --- Network ---
   "/tip": {
     server: "ogmios", route: "queryNetwork/tip", level: "covered",
-    note: "Real chain tip (slot+id) — fuller than the Worker's windowed /v1/chain. Also UtxoRPC ReadTip, Kupo /checkpoints.",
+    note: "Real chain tip (slot+id) — fuller than the Worker's windowed /v1/chain. Also UtxoRPC ReadTip, Kupo /checkpoints, N2C GetChainPoint/BlockNo.",
+  },
+  "/cli_protocol_params": {
+    server: "n2c-lsq", route: "GetCurrentPParams", level: "covered",
+    note: "The full 31-field deployed-Conway protocol parameters, served to cardano-cli via N2C LocalStateQuery (M4.3), byte-cross-checked vs a stock cardano-node.",
+  },
+  "/era_summaries": {
+    server: "n2c-lsq", route: "GetInterpreter", level: "covered",
+    note: "Era summaries / era history via N2C GetInterpreter (the cardano-cli era-history query), per-network bounds.",
+  },
+  "/genesis": {
+    server: "n2c-lsq", route: "GetSystemStart", level: "partial",
+    note: "System-start (the genesis start time) via N2C GetSystemStart; the full genesis config (per-era params) is not a single N2C reply.",
+  },
+  "/epoch_params": {
+    server: "n2c-lsq", route: "GetCurrentPParams", level: "partial",
+    note: "Current-epoch protocol params via N2C GetCurrentPParams; historical per-epoch params are out of parity (ADR-0031 C).",
   },
 
   // --- Block (raw blocks by hash/height; chain-sync firehose) ---

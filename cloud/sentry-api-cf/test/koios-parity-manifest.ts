@@ -121,8 +121,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   },
   {
     category: "Epoch", method: "GET", koios: "/epoch_block_protocols", status: "missing",
-    kalxas: "/v1/epoch/block-protocols", sample: null, feasible: "partial",
-    note: "Block protocol-version distribution is derivable from captured headers, but block_header_seen does not yet store the proto version.",
+    kalxas: "/v1/epoch/block-protocols", sample: null, feasible: "no",
+    note: "OUT-OF-SCOPE for the current substrate: needs the per-block header protocol-version indexed + an epoch→slot map; not retained today (a scoped future increment, ADR-0031 addendum).",
   },
 
   // ----------------------------------------------------------------------------------------------
@@ -199,8 +199,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   },
   {
     category: "Transactions", method: "GET", koios: "/tx_outs_epoch", status: "missing",
-    kalxas: "/v1/tx/outs-epoch", sample: null, feasible: "partial",
-    note: "All tx outputs in an epoch -- derivable from indexed outputs but unbounded; needs paging design.",
+    kalxas: "/v1/tx/outs-epoch", sample: null, feasible: "no",
+    note: "OUT-OF-SCOPE for the current substrate: an unbounded epoch-scoped output scan + an epoch→slot genesis map the index lacks; low value (a scoped future increment, ADR-0031 addendum).",
   },
   {
     category: "Transactions", method: "POST", koios: "/tx_utxos", status: "missing",
@@ -213,8 +213,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   // ----------------------------------------------------------------------------------------------
   {
     category: "Address", method: "GET", koios: "/address_list", status: "missing",
-    kalxas: "/v1/address/list", sample: null, feasible: "partial",
-    note: "All used addresses -- present in the index but an unbounded scan; needs paging design.",
+    kalxas: "/v1/address/list", sample: null, feasible: "no",
+    note: "OUT-OF-SCOPE for the current substrate: whole-chain address enumeration would OOM via allMatches(); needs a paged distinct-key index iterator (a scoped future increment); low value.",
   },
   {
     category: "Address", method: "POST", koios: "/address_info", status: "missing",
@@ -257,8 +257,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   // ----------------------------------------------------------------------------------------------
   {
     category: "Stake Account", method: "GET", koios: "/account_list", status: "missing",
-    kalxas: "/v1/account/list", sample: null, feasible: "partial",
-    note: "Stake addresses with activity -- derivable from delegations + by-stake index; unbounded scan.",
+    kalxas: "/v1/account/list", sample: null, feasible: "no",
+    note: "OUT-OF-SCOPE for the current substrate: whole-chain stake-account enumeration; needs a paged distinct-key iterator over the by-stake index (a scoped future increment); low value.",
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_info", status: "missing",
@@ -292,13 +292,13 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_updates", status: "missing",
-    kalxas: "/v1/account/updates", sample: null, feasible: "partial",
-    note: "Registration/deregistration/delegation events are derivable from indexed certificates; withdrawals need reward state.",
+    kalxas: "/v1/account/updates", sample: null, feasible: "no",
+    note: "OUT-OF-SCOPE for the current substrate: the per-account reg/dereg/deleg EVENT log needs a dedicated heap-safe cert-event index (a scoped future increment, ADR-0031 addendum). Current delegation STATE is served via account_info; withdrawals need reward state.",
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_update_history", status: "missing",
-    kalxas: "/v1/account/updates", sample: null, feasible: "partial",
-    note: "Non-deprecated successor to account_updates; same feasibility.",
+    kalxas: "/v1/account/updates", sample: null, feasible: "no",
+    note: "Non-deprecated successor to account_updates; same out-of-scope disposition (needs a cert-event index).",
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_addresses", status: "missing",
