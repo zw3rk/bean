@@ -923,6 +923,31 @@ unchecked until the named implementation, evidence, and deployment gates are act
   below still covers public protocol breadth, real order/fill vectors, production backfill/load,
   route/UI evidence, deterministic mainnet mempool proof, deploy/status evidence, and linear-only
   branch integration.
+- [x] Latest 2026-06-29 missing-item tracking sync is recorded here: the current gaps from the
+  parallel audit are explicit todo entries rather than chat-only notes. They cover future DEX
+  pair-label quality, recurring CNT/CIP-26 registry health, deterministic mempool body and
+  pending/filled evidence contracts, future deploy/status UI evidence, and GeniusYield order-book
+  execution decoding.
+- [x] Run and record the due Rule 7 tech-debt ritual before claiming the branch is verification-clean:
+  the sweep report is archived in
+  [2026-06-29-tech-debt-sweep.md](../reports/2026-06-29-tech-debt-sweep.md), the stale
+  `cip26-cnt-reload` fake coverage fixture was fixed, and `.tech-debt-baseline` now records the
+  verified pre-sweep branch count `2326`.
+- [ ] Add the next local DEX pair-label hardening slice before accepting future protocol rollout:
+  extend the label-audit/Worker fixtures so decoded labels pass, explicit shortened fallbacks pass,
+  and raw fragments, fingerprints, full asset ids, and wrong-network rows fail closed.
+- [ ] Add the next recurring CNT/CIP-26 health hardening slice before accepting future registry reloads:
+  cover stale or missing source metadata, zero registry rows, detail drift, missing count fields, and
+  wrong-network rows in the reload/audit fixtures.
+- [ ] Tighten deterministic pending-order evidence before claiming mainnet body capture is complete:
+  require body-key correlation, timestamp provenance, stream-frame/post matching, network consistency,
+  and browser replay regressions in the local evidence bundle.
+- [ ] Harden future deploy/status UI evidence before claiming a new Worker/static deploy is healthy:
+  reject status/coverage drift, missing Worker metadata, invalid screenshots, empty route samples, and
+  required-DEX evidence gaps in the operational evidence bundle.
+- [ ] Continue GeniusYield order-book execution decoding locally without claiming public coverage:
+  prove complete fills emit `dex_orderbook_fill`, partial/oracle/cancel shapes fail closed until real
+  vectors are pinned, and no pool/swap rows leak from order-book contexts.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and

@@ -139,6 +139,7 @@ const volumeRow = {
 const coverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
 };
 
 function response(pathname) {
