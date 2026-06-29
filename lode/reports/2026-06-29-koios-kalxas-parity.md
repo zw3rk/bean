@@ -32,7 +32,7 @@ This reconciles three independently-built catalogs (multi-agent research, rule 1
 
 > **Framing caveat.** Koios is a *general chain* read API; Kalxas is a *market-intelligence + network
 > observatory* product whose roadmap target is **TapTools-plus**, not Koios
-> ([kalxas-taptools-plus-roadmap.md](../plan/kalxas-taptools-plus-roadmap.md)). So "Koios parity" is a
+> (`lode/plan/kalxas-taptools-plus-roadmap.md`). So "Koios parity" is a
 > **useful coverage yardstick**, not a committed product goal — and two Koios endpoints (`/submittx`,
 > `/ogmios` write methods) are deliberately **excluded** by the read-only, non-custodial boundary.
 
@@ -364,5 +364,6 @@ not a routing gap.
 - Koios spec: `api.koios.rest/koiosapi.yaml` v1.4.0.
 - Substrate: `bean-index/src/main/java/com/zw3rk/bean/index/{QueryIndex,LedgerProjection,AssetAnalytics,HandleResolver}.java`.
 - Conformance: `cloud/sentry-api-cf/test/koios-parity*.ts` (`make koios-parity`).
-- Product boundary: [kalxas-taptools-plus-roadmap.md](../plan/kalxas-taptools-plus-roadmap.md);
-  public baseline [2026-06-27-kalxas-market-api-baseline.md](2026-06-27-kalxas-market-api-baseline.md).
+- Product boundary: `lode/plan/kalxas-taptools-plus-roadmap.md`; public baseline:
+  `lode/reports/2026-06-27-kalxas-market-api-baseline.md` (companion DEX/TapTools docs, tracked separately).
+- Parity execution plan: [koios-parity-roadmap.md](../plan/koios-parity-roadmap.md).
