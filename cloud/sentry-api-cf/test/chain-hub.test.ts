@@ -239,6 +239,17 @@ test("isPendingOrderEvent: rejects malformed pending order payloads", () => {
     isPendingOrderEvent({
       network: "mainnet",
       status: "pending",
+      dex: "MINSWAP_V2",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "0",
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
       dex: "MINSWAP_V1",
       tx_id: "ab".repeat(32),
       output_index: 1,
@@ -247,6 +258,38 @@ test("isPendingOrderEvent: rejects malformed pending order payloads", () => {
         kind: "swap_exact_in",
         offer: { asset: "lovelace", amount: "-1" },
         minimum_receive: { asset: "00".repeat(28) + ".0102", amount: "42" },
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V1",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "2500000",
+      intent: {
+        kind: "swap_exact_in",
+        offer: { asset: "lovelace", amount: "0" },
+        minimum_receive: { asset: "00".repeat(28) + ".0102", amount: "42" },
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingOrderEvent({
+      network: "mainnet",
+      status: "pending",
+      dex: "MINSWAP_V1",
+      tx_id: "ab".repeat(32),
+      output_index: 1,
+      coin: "2500000",
+      intent: {
+        kind: "swap_exact_in",
+        offer: { asset: "lovelace", amount: "5000000" },
+        minimum_receive: { asset: "00".repeat(28) + ".0102", amount: "0" },
       },
     }),
     false,
