@@ -93,11 +93,18 @@ and runs the chain **initiators** over the accepted mux while the producer runs 
 - [x] **W1.4 Tests.** End-to-end: a fake producer dials the relay's upstream-listen port and a
   downstream peer then chain-syncs + block-fetches byte-exact from the relay (no relay→producer dial,
   no tunnel). Negative: an unauthenticated dial-in is dropped. *Accept: green.*
-- [~] **W1.5 Producer side.** `RelayUpstreamClient` + `RelayAuthKeygen` done + closed-loop tested;
-  the owner-gated step is wiring it into `FullNodeMain` startup (one client per relay + the key/cert).
-  _(orig:)_ Confirm bean dials the relay's upstream-listen port and serves over it
-  (`N2nDuplex`) — likely no code change; add a producer flag for the relay address if needed, and
-  document it in the deploy runbook. *Accept: a live bean dial-in is followed (devnet).*
+- [x] **W1.5 Producer side.** `RelayUpstreamClient` + `RelayAuthKeygen` + `FullNodeMain`
+  `startRelayClients` (`--relay`/`--relay-auth-skey`/`--relay-auth-cert`) — done + closed-loop tested.
+
+  > **Multi-pool node ↔ relay credential model.** The relay-auth key is a *dedicated* key — NOT any
+  > of a multi-pool node's (BEAN1–10 / JAVA0–9) per-pool block-signing KES keys. The node presents
+  > the **same single** relay-auth credential to every relay; it is authorized offline by **one**
+  > pool's cold key (operator's choice), and every relay is configured with that pool's cold vkey.
+  > "Pinned to pool X" only means "trust the producer X's cold key vouched for" — the relay mirrors
+  > the **whole chain** (all pools' blocks; no fork choice/validation), so one pool's authorization
+  > suffices for the whole node. **Open option (not needed for the homogeneous case):** to pin
+  > *different* relays to *different* pools, extend `--relay` to carry a **per-relay credential**
+  > (relay→{skey,cert} map) so the node presents the matching cert per relay.
 
 ## W2 — Follow-path dedup  (see [relay-follow-dedup.md](relay-follow-dedup.md))
 
