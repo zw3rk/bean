@@ -246,6 +246,11 @@ schemas.
   [CNT/DEX continuation audit and lode index gate - 2026-06-29](../reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md)
   records that the UI and protocol audits found no locally closable public DEX/CNT item, while the
   one local tooling gap was closed by adding generated-index freshness to `docs-check`.
+- [x] Current post-Minswap V2 local-evidence worker batch is mirrored in the analytics ledger:
+  [DEX parallel backlog batch - 2026-06-29](../reports/2026-06-29-dex-parallel-batch-plan.md)
+  records the latest local preflight, the completed read-only auditors, and the next handoff-ready
+  worker prompts while leaving public DEX breadth, production reloads, mempool proof, live
+  pending/filled proof, source-authority, deploy evidence, and linear landing unchecked.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.

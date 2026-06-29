@@ -1978,6 +1978,67 @@ available.
   trades route, and coordinator body retrieval parity is locally hardened. Keep the still-open
   production/public gates unchecked below until their evidence exists.
 
+### Current parallel-worker batch after Minswap V2 local evidence (2026-06-29)
+
+This is the active batch after local Minswap V2 pending-intent evidence hardening. Keep these as
+handoff-ready worker prompts, not local completion claims. The full batch plan is recorded in
+[DEX parallel backlog batch - 2026-06-29](../reports/2026-06-29-dex-parallel-batch-plan.md).
+
+- [x] Local input preflight is current after commit `f8a67f0fda`: this worktree has no
+  `MAINNET_LSM_DIR`, no `MAINNET_OFF_HEAP_INDEX`, no `/srv/bean-index/...` mainnet index paths, no
+  `CLICKHOUSE_HTTP_URL`, no local `clickhouse-client`, no deploy credentials, and no controlled-node
+  inputs. Branch state is still linear-only locally: `master...HEAD = 0 89` and merge count is `0`.
+- [x] Backlog classifier `Hooke the 4th` (`019f13b4-f121-78d3-abc8-5e845c1ceafb`) confirms no clean
+  unchecked local implementation/test task remains after excluding operator secrets, full mainnet
+  index/db-sync-equivalent scans, deploy windows, live mempool traffic, and primary source-authority
+  blockers. Final fast-forward landing remains local but is not assignable until all accepted
+  local/operator commits are present.
+- [x] Public/deploy evidence auditor `James the 4th`
+  (`019f13b5-024c-7273-8b0f-7b4f71d2b42f`) reran the no-secret public checks successfully against
+  `https://sentry-api.kalxas.com`: current public Worker remains `0.1.0+220462deb1f7` at git
+  `220462deb1f71741458cdcc3059b05b0a7d7da18`, deployed `2026-06-29T13:12:20Z`, with
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`. The report records archive commands for
+  `status.json`, `dex-coverage.json`, `cip26-public-evidence`, `dex-pair-label-audit`, and
+  `cnt-label-audit`. This refreshes current public evidence only; it does not close future
+  Worker/static, CNT/CIP-26, label-quality, or new-protocol gates.
+- [x] Protocol/source/full-index auditor `Linnaeus the 4th`
+  (`019f13b5-14ef-7940-b06b-4af12b3b9bb8`) confirmed the protocol split: WingRiders local decoder
+  readiness exists but public coverage is operator-gated; Splash/Spectrum and VyFinance remain
+  source-authority-gated; Sundae residual `Record`/non-swap evidence is full-index-gated; Minswap V2
+  production proof is live-mempool-gated; and MuesliSwap/GeniusYield remain real-vector
+  full-index-gated.
+- [ ] Minswap V2 production pending-intent worker prompt remains blocked on production runtime inputs:
+  configure `sentry-ingest` with `dex.minswap.v2.pool.pairs.url` pointing at bean-index
+  `/dex/minswap-v2/pool-pairs`, set the refresh/stale interval properties, verify mainnet cache
+  freshness, and archive at least one real decoded `MINSWAP_V2` pending order plus one
+  consumed-output filled/reconciled event before closing production decoding.
+- [ ] Full-index protocol-discovery worker prompt remains blocked on a complete mainnet off-heap/LSM
+  index or db-sync-equivalent source: run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`,
+  `muesliOrderBookAudit`, `geniusYieldOrderBookAudit`, and `splashSpectrumConsumedOrderAudit` with
+  fail-closed `--require-*` gates, archive JSON output, and only then assign fixture or decoder
+  follow-up workers. Concrete first commands include `splashSpectrumConsumedOrderAudit` with
+  `--require-spent-order --require-consumed-tx --require-before-pool-context
+  --require-after-pool-context`, and `sundaeV3OrderAudit` with `--require-record-order`.
+- [ ] WingRiders production coverage worker prompt remains blocked on Box B/Box A/Cloudflare access:
+  guarded export/load, public `WINGRIDERS_V2` coverage, filtered route samples, label audits, and
+  dashboard evidence must all pass before `WINGRIDERS_V2` is public coverage.
+- [ ] CNT/CIP-26 recurring reload worker prompt remains blocked on a production refresh window:
+  refresh/use the Box B registry mirror, export with `--cip26-dir`, require non-zero registry rows,
+  promote through staging, and archive `/v1/cnt/tokens`, `/v1/cnt/token`, `cnt-label-audit`, HOSKY
+  label proof, and UI evidence.
+- [ ] Worker/static deploy evidence worker prompt remains blocked until there is an actual deploy or
+  reload target: archive `/v1/status`, `/v1/dex/coverage`, representative DEX/CNT routes,
+  no-pair `/v1/dex/trades`, label audits, Worker version metadata, and observatory screenshot/HTML
+  evidence.
+- [ ] Splash/Spectrum and VyFinance source-authority worker prompts remain blocked on primary
+  deployed-contract/source/hash evidence or a signed operator manifest. Existing provisional fixture
+  seeds must stay non-public until that authority exists. Splash/Spectrum unresolved families include
+  `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials; VyFinance must not be
+  registered from app/API-observed identifiers alone.
+- [ ] Do not close the goal or mark the remaining public/operator gates complete from planning alone.
+  Completion still requires the unchecked evidence gates in this ledger and the UI polish ledger to be
+  checked with archived evidence.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public
