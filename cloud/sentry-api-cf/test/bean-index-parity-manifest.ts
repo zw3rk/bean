@@ -87,6 +87,12 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/dex/volume",
     "/dex/trades/{pair}",
     "/dex/ohlc/{pair}",
+    // WS-1 pool registry (LedgerProjection-backed)
+    "/pools",
+    "/pools/retired",
+    "/pool/{id}",
+    "/pool/{id}/delegators",
+    "/pool/{id}/updates",
   ],
 } as const;
 
@@ -269,6 +275,36 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/reference_script_utxos": {
     server: "kupo", route: "/matches/{pattern}", level: "partial",
     note: "Matches carry script_hash (reference script); no direct server-side filter by it.",
+  },
+
+  // --- Pool registry (Rich /pool/*, from LedgerProjection — WS-1) ---
+  "/pool_list": {
+    server: "rich", route: "/pools", level: "covered",
+    note: "All registered/retired pools with core params (Rich /pools).",
+  },
+  "/pool_info": {
+    server: "rich", route: "/pool/{id}", level: "covered",
+    note: "Pool entity: pledge/cost/margin/owners/relays/vrf/metadata/retirement (Rich /pool/{id}). Live stake/rewards omitted (ledger state).",
+  },
+  "/pool_relays": {
+    server: "rich", route: "/pool/{id}", level: "partial",
+    note: "Relays are a field of the Rich pool entity; not a dedicated all-pools relay list.",
+  },
+  "/pool_metadata": {
+    server: "rich", route: "/pool/{id}", level: "covered",
+    note: "On-chain metadata url+hash on the Rich pool entity (off-chain SMASH fetch is separate).",
+  },
+  "/pool_retirements": {
+    server: "rich", route: "/pools/retired", level: "covered",
+    note: "Pools with a scheduled retirement epoch (Rich /pools/retired).",
+  },
+  "/pool_delegators": {
+    server: "rich", route: "/pool/{id}/delegators", level: "partial",
+    note: "Current delegator credentials (reverse delegations index); live stake amount needs ledger state.",
+  },
+  "/pool_updates": {
+    server: "rich", route: "/pool/{id}/updates", level: "partial",
+    note: "Current folded params as the latest update; per-epoch update history needs ledger state.",
   },
 
   // --- Ogmios (bean-index IS an Ogmios server) ---

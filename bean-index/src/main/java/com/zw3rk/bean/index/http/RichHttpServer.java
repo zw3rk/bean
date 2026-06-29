@@ -20,6 +20,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.index.AssetAnalytics;
 import com.zw3rk.bean.index.HandleIndex;
+import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.Bech32;
@@ -51,20 +52,27 @@ public final class RichHttpServer implements AutoCloseable {
   private final QueryIndex index;
   private final EntityApi api;
   private final DexApi dexApi;
+  private final LedgerEntityApi ledgerApi; // nullable: Tier-2 pool/gov routes (LedgerProjection)
   private HttpServer server;
 
   public RichHttpServer(QueryIndex index) {
-    this(index, null, null);
+    this(index, null, null, null);
   }
 
   public RichHttpServer(QueryIndex index, HandleIndex handleIndex) {
-    this(index, handleIndex, null);
+    this(index, handleIndex, null, null);
   }
 
   public RichHttpServer(QueryIndex index, HandleIndex handleIndex, DexApi dexApi) {
+    this(index, handleIndex, dexApi, null);
+  }
+
+  public RichHttpServer(
+      QueryIndex index, HandleIndex handleIndex, DexApi dexApi, LedgerProjection ledger) {
     this.index = Objects.requireNonNull(index, "index");
     this.api = new EntityApi(index, handleIndex);
     this.dexApi = dexApi;
+    this.ledgerApi = ledger == null ? null : new LedgerEntityApi(ledger);
   }
 
   public int start(int port) throws IOException {
@@ -133,8 +141,27 @@ public final class RichHttpServer implements AutoCloseable {
           ex,
           200,
           requireDex().ohlc(segment(path, "/dex/ohlc/"), longQuery(ex, "interval_slots", 3_600L)));
+    } else if ("/pools".equals(path)) {
+      respond(ex, 200, requireLedger().pools());
+    } else if ("/pools/retired".equals(path)) {
+      respond(ex, 200, requireLedger().poolRetirements());
+    } else if (path.startsWith("/pool/")) {
+      routePool(ex, segment(path, "/pool/"));
     } else {
       respond(ex, 404, Json.obj().str("error", "not found").build());
+    }
+  }
+
+  /** Sub-route the {@code /pool/{id}[/delegators|/updates]} family (one path param, optional suffix). */
+  private void routePool(HttpExchange ex, String rest) throws IOException {
+    if (rest.endsWith("/delegators")) {
+      byte[] id = poolIdBytes(rest.substring(0, rest.length() - "/delegators".length()));
+      respondOrNotFound(ex, requireLedger().poolDelegators(id), "pool");
+    } else if (rest.endsWith("/updates")) {
+      byte[] id = poolIdBytes(rest.substring(0, rest.length() - "/updates".length()));
+      respondOrNotFound(ex, requireLedger().poolUpdates(id), "pool");
+    } else {
+      respondOrNotFound(ex, requireLedger().pool(poolIdBytes(rest)), "pool");
     }
   }
 
@@ -143,6 +170,18 @@ public final class RichHttpServer implements AutoCloseable {
       throw new IllegalArgumentException("dex API is not enabled");
     }
     return dexApi;
+  }
+
+  private LedgerEntityApi requireLedger() {
+    if (ledgerApi == null) {
+      throw new IllegalArgumentException("ledger projection is not enabled");
+    }
+    return ledgerApi;
+  }
+
+  /** A pool-id path segment: CIP-5 bech32 ({@code pool1…}) or raw hex (28-byte operator key hash). */
+  private static byte[] poolIdBytes(String s) {
+    return s.startsWith("pool") ? Bech32.decode(s).data() : HEX.parseHex(s);
   }
 
   /** A path address: bech32 ({@code addr…}/{@code stake…}) or raw hex. */

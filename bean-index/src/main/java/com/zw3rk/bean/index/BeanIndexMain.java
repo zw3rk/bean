@@ -650,7 +650,7 @@ public final class BeanIndexMain {
       OgmiosWebSocketServer ogmiosWs =
           new OgmiosWebSocketServer(index, ledgerProjection, submitter, blockStore);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
-      RichHttpServer rich = new RichHttpServer(index, handleIndex, dexApi);
+      RichHttpServer rich = new RichHttpServer(index, handleIndex, dexApi, ledgerProjection);
       return new Servers(
           kupo,
           ogmios,
