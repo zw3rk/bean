@@ -1,0 +1,80 @@
+{
+  "network": "mainnet",
+  "token_rows": 100,
+  "detail_rows": 25,
+  "detail_queries": 25,
+  "rows_checked": 125,
+  "registry_rows": 102,
+  "rows_with_better_label": 125,
+  "decoded_labels": 125,
+  "shortened_raw_fallbacks": 0,
+  "decimal_adjusted_supply_rows": 50,
+  "required_fingerprints": [
+    {
+      "fingerprint": "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+      "expected_label": "HOSKY",
+      "label": "HOSKY",
+      "ticker": "HOSKY",
+      "name": "HOSKY Token",
+      "decimals": 0,
+      "supply": "1000000000000001",
+      "raw_supply_display": "1,000,000,000,000,001",
+      "adjusted_supply": "",
+      "supply_display": "1,000,000,000,000,001"
+    }
+  ],
+  "examples": [
+    {
+      "source": "cnt_tokens",
+      "fingerprint": "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9",
+      "label": "HOSKY",
+      "ticker": "HOSKY",
+      "name": "HOSKY Token",
+      "decimals": 0,
+      "supply": "1000000000000001",
+      "supply_display": "1,000,000,000,000,001"
+    },
+    {
+      "source": "cnt_tokens",
+      "fingerprint": "asset1wd3llgkhsw6etxf2yca6cgk9ssrpva3wf0pq9a",
+      "label": "NIGHT",
+      "ticker": "NIGHT",
+      "name": "NIGHT",
+      "decimals": 6,
+      "supply": "24000000000000000",
+      "supply_display": "24,000,000,000.000000 (raw 24,000,000,000,000,000)"
+    },
+    {
+      "source": "cnt_tokens",
+      "fingerprint": "asset1jkwypn23svhuf9qjl07ck49pg4456rx6042282",
+      "label": "MHLKBANGKO",
+      "ticker": "",
+      "name": "",
+      "decimals": 0,
+      "supply": "8000000000000",
+      "supply_display": "8,000,000,000,000"
+    },
+    {
+      "source": "cnt_tokens",
+      "fingerprint": "asset1m4u92ke6820pkk07m8qmmguye02ewr8g6tezr0",
+      "label": "SUNDAE",
+      "ticker": "SUNDAE",
+      "name": "SUNDAE",
+      "decimals": 6,
+      "supply": "2000000000000000",
+      "supply_display": "2,000,000,000.000000 (raw 2,000,000,000,000,000)"
+    },
+    {
+      "source": "cnt_tokens",
+      "fingerprint": "asset14yqf3pclzx88jjahydyfad8pxw5xhuca6j7k2p",
+      "label": "DRIP",
+      "ticker": "DRIP",
+      "name": "DRIP",
+      "decimals": 6,
+      "supply": "45000000000000000",
+      "supply_display": "45,000,000,000.000000 (raw 45,000,000,000,000,000)"
+    }
+  ],
+  "errors": [],
+  "status": "ok"
+}

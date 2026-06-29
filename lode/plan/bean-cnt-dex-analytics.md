@@ -1887,7 +1887,16 @@ available.
   `volume_raw`; Worker tests reject the old `toString(sum(ada_volume)) AS ada_volume` and
   `ORDER BY sum(ada_volume)` patterns. Evidence is recorded in
   [Sentry API db6014a deploy and filtered volume regression - 2026-06-29](../reports/2026-06-29-sentry-api-db6014a-deploy-volume-regression.md).
-  Public evidence remains open until the follow-up Worker is deployed and route checks pass.
+  The follow-up deploy evidence is archived in
+  [Sentry API filtered volume deploy - 2026-06-29](../reports/2026-06-29-sentry-api-220462d-filtered-volume-deploy.md).
+- [x] Worker/static deploy evidence for the local no-pair trades and filtered DEX aggregate fixes is
+  archived: Worker `0.1.0+220462deb1f7` serves the `220462deb1f7...` bundle; public
+  `/v1/dex/trades?network=mainnet&limit=5`, filtered `/v1/dex/pairs`, and filtered
+  `/v1/dex/volume` routes return rows; `cip26-public-evidence.sh --require-dex-order-detail`,
+  `dex-pair-label-audit.sh --require-dex=MINSWAP_V1 --require-dex=MINSWAP_V2
+  --require-dex=SUNDAESWAP_V3`, and `cnt-label-audit.sh` pass publicly. This closes only this
+  Worker/static deploy route-fix evidence; future DEX/CNT reloads and additional protocol coverage
+  remain unchecked below.
 - [x] Public DEX/CNT recheck report transcript commands are reconciled: the
   [2026-06-29 public route recheck](../reports/2026-06-29-public-dex-cnt-recheck.md) command block now
   shows the `tee` output paths that create `cip26-public-evidence.txt`, `dex-pair-label-audit.txt`,

@@ -46,6 +46,8 @@ title: "reports/ index"
 - [MuesliSwap V1 open-order datum seed](2026-06-29-muesliswap-v1-order-datum-seed.md)
 - [Public DEX/CNT route recheck - 2026-06-29](2026-06-29-public-dex-cnt-recheck.md)
 - [Public DEX filtered aggregate regression - 2026-06-29](2026-06-29-public-dex-filtered-aggregate-regression.md)
+- [Sentry API filtered volume deploy - 2026-06-29](2026-06-29-sentry-api-220462d-filtered-volume-deploy.md)
+- [Sentry API db6014a deploy and filtered volume regression - 2026-06-29](2026-06-29-sentry-api-db6014a-deploy-volume-regression.md)
 - [Sentry API pending-order UI replay deploy](2026-06-29-sentry-api-ui-replay-deploy.md)
 - [Splash/Spectrum authority recheck](2026-06-29-splash-spectrum-authority-recheck.md)
 - [SundaeSwap official oracle comparison](2026-06-29-sundae-official-oracle.md)
