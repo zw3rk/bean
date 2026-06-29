@@ -38,6 +38,7 @@ import {
   feasibleBacklog,
   type KoiosEndpoint,
 } from "./koios-parity-manifest.ts";
+import { beanCovers } from "./bean-index-parity-manifest.ts";
 
 // ----------------------------------------------------------------------------------------------------
 // Worker harness -- identical pattern to worker-cnt-dex-label.test.ts: call worker.fetch with a fake env,
@@ -174,19 +175,21 @@ for (const e of SERVED) {
 }
 
 // ====================================================================================================
-// 3. Backlog -- feasible-but-not-yet-routed Koios endpoints. TODO: fails today (404), passes once wired.
-//    Implementing the route: flip the manifest entry to covered/partial + add a sample, and this drops
-//    out of the backlog into the served-route gate above.
+// 3. TRUE stack backlog -- feasible Koios endpoints served by NEITHER the Worker NOR a bean-index server.
+//    Per the product rule: the Worker does not need to cover an endpoint a bean-index server already
+//    serves (Kupo/Ogmios/UtxoRPC/Rich). So the backlog excludes bean-index-covered endpoints; what
+//    remains is genuinely unserved across the whole stack. TODO: fails today, passes once wired anywhere.
+//    (The combined stack scorecard + the bean-index reclassification live in koios-parity-stack.test.ts.)
 // ====================================================================================================
-const BACKLOG = feasibleBacklog(KOIOS_ENDPOINTS);
+const BACKLOG = feasibleBacklog(KOIOS_ENDPOINTS).filter((e) => !beanCovers(e.koios));
 
 for (const e of BACKLOG) {
   test(
-    `[backlog] Koios ${e.koios} is implementable -> wire ${e.kalxas} (feasible: ${e.feasible})`,
-    { todo: `not yet routed; data is available (${e.note})` },
+    `[backlog] Koios ${e.koios} unserved by the whole stack -> candidate ${e.kalxas} (feasible: ${e.feasible})`,
+    { todo: `served by neither the Worker nor a bean-index server; data is available (${e.note})` },
     async () => {
       const status = await routeStatus(e.kalxas!);
-      assert.notEqual(status, 404, `target Kalxas route ${e.kalxas} for Koios ${e.koios} is not wired yet`);
+      assert.notEqual(status, 404, `no stack surface serves Koios ${e.koios} yet`);
     },
   );
 }
@@ -227,8 +230,9 @@ test("coverage scorecard + regression floors", () => {
   console.log(`  covered (full)        : ${c.covered}`);
   console.log(`  partial (shape diff)  : ${c.partial}`);
   console.log(`  served (cov+partial)  : ${served}`);
-  console.log(`  missing               : ${c.missing}  (of which feasible backlog: ${backlog})`);
+  console.log(`  missing (from Worker) : ${c.missing}  (true stack backlog after bean-index: ${backlog})`);
   console.log(`  out-of-scope          : ${c["out-of-scope"]}`);
+  console.log("  (Worker-only view; combined Worker∪bean-index scorecard → koios-parity-stack.test.ts)");
   console.log("  per-category served/total:");
   for (const cat of KOIOS_CATEGORIES) {
     const r = perCat.get(cat)!;
