@@ -844,6 +844,11 @@ schemas.
   schema-validated but currently returns zero rows. Deterministic mainnet body capture and live
   pending/filled browser proof remain unchecked until controlled-feed rows and stream/UI evidence
   exist.
+- [x] Latest post-mempool parallel backlog batch is mirrored in the analytics ledger:
+  [Post-mempool parallel backlog batch](../reports/2026-06-30-post-mempool-parallel-batch.md)
+  records operator/deploy, full-index, deterministic mempool/live pending, and source-authority lane
+  assignments after `b42dabee8`. No UI/status acceptance gate is closed until production route,
+  stream, browser, source-authority, or deploy evidence exists.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `9194f3282`. This UI plan only mirrors the request; live

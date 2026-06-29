@@ -2228,6 +2228,11 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `public-mempool-recheck-20260629T211525Z/`; the current public mainnet route is reachable but
   returned zero rows and zero body rows. This does not close deterministic mainnet body capture,
   live pending/filled proof, or Minswap V2 production pending-intent proof.
+- [x] Latest post-mempool parallel backlog batch is recorded:
+  [Post-mempool parallel backlog batch](../reports/2026-06-30-post-mempool-parallel-batch.md)
+  records the Carson/Wegener/Erdos/Raman read-only lane refresh at `b42dabee8`. Operator/deploy,
+  full-index, deterministic mempool/live pending, and source-authority lanes have concrete next
+  assignments, but each remains parked until its named external input exists.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
