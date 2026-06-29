@@ -297,9 +297,10 @@ schemas.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
   controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
   evidence.
-- [ ] Local pending-order stream-frame provenance remains open in the analytics ledger: the current
-  local bundle validates `stream-frames.txt`, but still needs a local SSE subscriber capture gate
-  before it proves stream bytes were observed live rather than synthesized from recorded POST bodies.
+- [x] Local pending-order stream-frame provenance is complete in the analytics ledger:
+  generated local evidence now captures `pending_order` frames from a local SSE subscriber, records
+  `stream_source=local_sse` and `stream_frames=2`, and keeps deterministic mainnet/live browser proof
+  open until real public evidence exists.
 - [ ] Live pending/filled DEX order UI proof remains open until mainnet evidence includes captured
   bodies, decoded order intents, `pending_order` stream frames, consumed-output reconciliation, and
   visible browser rendering.

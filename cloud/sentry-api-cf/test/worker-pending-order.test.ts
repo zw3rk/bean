@@ -173,6 +173,39 @@ test("POST /v1/stream/pending-order routes authorized pushes to the per-network 
   assert.equal(calls[0].body, body);
 });
 
+test("POST /v1/stream/pending-order routes filled payloads with intent and last_seen", async () => {
+  const { env, calls } = fakeEnv();
+  const body = JSON.stringify({
+    network: "mainnet",
+    status: "filled",
+    dex: "MINSWAP_V1",
+    tx_id: "cd".repeat(32),
+    output_index: 1,
+    coin: "9000000",
+    last_seen: "2026-06-29T00:00:01Z",
+    intent: {
+      kind: "swap_exact_in",
+      offer: { asset: "lovelace", amount: "5000000" },
+      minimum_receive: { asset: "00".repeat(28) + ".544f4b454e", amount: "1234" },
+    },
+  });
+
+  const resp = await worker.fetch(
+    new Request("https://sentry.example/v1/stream/pending-order?network=mainnet", {
+      method: "POST",
+      headers: { Authorization: "Bearer stream-token" },
+      body,
+    }),
+    env as any,
+    ctx as any,
+  );
+
+  assert.equal(resp.status, 202);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, "mainnet");
+  assert.equal(calls[0].body, body);
+});
+
 test("GET /v1/mempool exposes observed-unconfirmed rows for public verification", async () => {
   const { env } = fakeEnv();
   const origFetch = globalThis.fetch;

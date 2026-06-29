@@ -695,6 +695,8 @@ grep -F 'decoded_intents=2' "$OUT_DIR/summary.properties" >/dev/null \
   || fail "summary.properties does not prove decoded pending/filled intents"
 require_summary_value "coordinator_fetches" "2"
 require_summary_value "pending_order_posts" "2"
+require_summary_value "stream_source" "local_sse"
+require_summary_value "stream_frames" "2"
 require_count "$(awk 'END { print NR + 0 }' "$OUT_DIR/tx-body-seen.jsonl")" "2" \
   "tx-body-seen.jsonl row count mismatch"
 require_tx_body_raw_object_keys "$OUT_DIR/tx-body-seen.jsonl"

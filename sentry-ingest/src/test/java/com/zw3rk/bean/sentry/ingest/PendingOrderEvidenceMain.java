@@ -23,8 +23,11 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -36,6 +39,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /** Deterministic local evidence for the pending/filled DEX-order latency path. */
@@ -72,18 +78,27 @@ public final class PendingOrderEvidenceMain {
                 PendingDexOrderPushSink.keySuffix(pendingKey), pendingTx,
                 PendingDexOrderPushSink.keySuffix(spendingKey), spendingTx));
     evidence.start();
-    try (PendingDexOrderPushSink sink =
-        new PendingDexOrderPushSink(evidence.url(), evidence.url(), "local-evidence-token")) {
-      sink.accept(txBodyEvent("pending-body", pendingTxId, pendingKey, pendingObservedAt));
-      evidence.awaitCoordinatorFetches(1);
-      evidence.awaitPosts(1);
+    String streamFrames;
+    StreamCapture stream = evidence.openStreamSubscriber();
+    try {
+      try (PendingDexOrderPushSink sink =
+          new PendingDexOrderPushSink(evidence.url(), evidence.url(), "local-evidence-token")) {
+        evidence.awaitStreamSubscriber();
 
-      spendingObservedAt = Instant.now();
-      sink.accept(txBodyEvent("spending-body", spendingTxId, spendingKey, spendingObservedAt));
-      evidence.awaitCoordinatorFetches(2);
-      evidence.awaitPosts(2);
+        sink.accept(txBodyEvent("pending-body", pendingTxId, pendingKey, pendingObservedAt));
+        evidence.awaitCoordinatorFetches(1);
+        evidence.awaitPosts(1);
+
+        spendingObservedAt = Instant.now();
+        sink.accept(txBodyEvent("spending-body", spendingTxId, spendingKey, spendingObservedAt));
+        evidence.awaitCoordinatorFetches(2);
+        evidence.awaitPosts(2);
+        stream.awaitPendingOrderFrames(2);
+        streamFrames = stream.frames();
+      }
     } finally {
       evidence.stop();
+      stream.close();
     }
 
     boolean pendingSeen =
@@ -108,13 +123,14 @@ public final class PendingOrderEvidenceMain {
     writeBodyArtifact(out.resolve("bodies"), spendingTxId, spendingTx);
     writeCoordinatorFetches(out.resolve("coordinator-fetches.tsv"), evidence.fetches());
     writePosts(out.resolve("pending-order-posts.jsonl"), evidence.posts());
-    writeFrames(out.resolve("stream-frames.txt"), evidence.posts());
+    writeFrames(out.resolve("stream-frames.txt"), streamFrames);
     writeSummary(
         out.resolve("summary.properties"),
         pendingTxId,
         spendingTxId,
         evidence.fetches().size(),
         evidence.posts().size(),
+        countPendingOrderFrames(streamFrames),
         decodedIntents,
         pendingSeen,
         filledSeen);
@@ -341,13 +357,8 @@ public final class PendingOrderEvidenceMain {
     Files.writeString(file, String.join("\n", posts) + "\n", StandardCharsets.UTF_8);
   }
 
-  private static void writeFrames(Path file, List<String> posts) throws IOException {
-    StringBuilder out = new StringBuilder();
-    for (String post : posts) {
-      out.append("event: pending_order\n");
-      out.append("data: ").append(post).append("\n\n");
-    }
-    Files.writeString(file, out.toString(), StandardCharsets.UTF_8);
+  private static void writeFrames(Path file, String frames) throws IOException {
+    Files.writeString(file, frames, StandardCharsets.UTF_8);
   }
 
   private static void writeSummary(
@@ -356,6 +367,7 @@ public final class PendingOrderEvidenceMain {
       String spendingTxId,
       int coordinatorFetches,
       int posts,
+      int streamFrames,
       long decodedIntents,
       boolean pendingSeen,
       boolean filledSeen)
@@ -377,6 +389,10 @@ public final class PendingOrderEvidenceMain {
             + "pending_order_posts="
             + posts
             + "\n"
+            + "stream_source=local_sse\n"
+            + "stream_frames="
+            + streamFrames
+            + "\n"
             + "decoded_intents="
             + decodedIntents
             + "\n"
@@ -387,6 +403,16 @@ public final class PendingOrderEvidenceMain {
             + filledSeen
             + "\n",
         StandardCharsets.UTF_8);
+  }
+
+  private static int countPendingOrderFrames(String frames) {
+    int count = 0;
+    int from = 0;
+    while ((from = frames.indexOf("event: pending_order", from)) >= 0) {
+      count++;
+      from += "event: pending_order".length();
+    }
+    return count;
   }
 
   private static String sha256Hex(byte[] body) {
@@ -404,6 +430,9 @@ public final class PendingOrderEvidenceMain {
     private final Map<String, byte[]> bodies;
     private final List<Fetch> fetches = new CopyOnWriteArrayList<>();
     private final List<String> posts = new CopyOnWriteArrayList<>();
+    private final List<Subscriber> subscribers = new CopyOnWriteArrayList<>();
+    private final CountDownLatch streamConnected = new CountDownLatch(1);
+    private ExecutorService executor;
     private HttpServer server;
 
     EvidenceServer(Map<String, byte[]> bodies) {
@@ -412,6 +441,8 @@ public final class PendingOrderEvidenceMain {
 
     void start() throws IOException {
       server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+      executor = Executors.newCachedThreadPool();
+      server.setExecutor(executor);
       server.createContext(
           "/",
           exchange -> {
@@ -433,15 +464,31 @@ public final class PendingOrderEvidenceMain {
                 exchange.getResponseBody().write(body);
               }
             } else if (path.equals("/v1/stream/pending-order")) {
-              posts.add(
-                  new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+              String post =
+                  new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+              posts.add(post);
+              broadcastPendingOrder(post);
               exchange.sendResponseHeaders(200, -1);
+            } else if (path.equals("/v1/stream")
+                && ("network=" + NETWORK).equals(exchange.getRequestURI().getRawQuery())) {
+              exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+              exchange.getResponseHeaders().add("Cache-Control", "no-cache");
+              exchange.sendResponseHeaders(200, 0);
+              subscribers.add(new Subscriber(exchange.getResponseBody()));
+              streamConnected.countDown();
+              return;
             } else {
               exchange.sendResponseHeaders(404, -1);
             }
             exchange.close();
           });
       server.start();
+    }
+
+    StreamCapture openStreamSubscriber() {
+      StreamCapture stream = new StreamCapture(url() + "/v1/stream?network=" + NETWORK);
+      stream.start();
+      return stream;
     }
 
     String url() {
@@ -454,6 +501,25 @@ public final class PendingOrderEvidenceMain {
 
     void awaitPosts(int expected) throws InterruptedException {
       awaitSize("pending-order post", posts, expected);
+    }
+
+    void awaitStreamSubscriber() throws InterruptedException {
+      if (!streamConnected.await(5, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("timed out waiting for local SSE subscriber");
+      }
+    }
+
+    private void broadcastPendingOrder(String post) {
+      byte[] frame =
+          ("event: pending_order\n" + "data: " + post + "\n\n").getBytes(StandardCharsets.UTF_8);
+      for (Subscriber subscriber : subscribers) {
+        try {
+          subscriber.write(frame);
+        } catch (IOException e) {
+          subscribers.remove(subscriber);
+          subscriber.close();
+        }
+      }
     }
 
     private static void awaitSize(String label, List<?> values, int expected)
@@ -476,8 +542,106 @@ public final class PendingOrderEvidenceMain {
     }
 
     void stop() {
+      for (Subscriber subscriber : subscribers) {
+        subscriber.close();
+      }
+      subscribers.clear();
       if (server != null) {
         server.stop(0);
+      }
+      if (executor != null) {
+        executor.shutdownNow();
+      }
+    }
+  }
+
+  private record Subscriber(java.io.OutputStream out) {
+    void write(byte[] frame) throws IOException {
+      out.write(frame);
+      out.flush();
+    }
+
+    void close() {
+      try {
+        out.close();
+      } catch (IOException ignored) {
+        // closing local evidence stream
+      }
+    }
+  }
+
+  private static final class StreamCapture implements AutoCloseable {
+    private final String url;
+    private final StringBuilder frames = new StringBuilder();
+    private volatile HttpURLConnection connection;
+    private volatile boolean closed;
+    private volatile Throwable failure;
+    private Thread thread;
+
+    StreamCapture(String url) {
+      this.url = url;
+    }
+
+    void start() {
+      thread = new Thread(this::run, "pending-order-evidence-sse");
+      thread.setDaemon(true);
+      thread.start();
+    }
+
+    private void run() {
+      try {
+        connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("Accept", "text/event-stream");
+        connection.connect();
+        if (connection.getResponseCode() != 200) {
+          throw new IOException("SSE stream returned HTTP " + connection.getResponseCode());
+        }
+        try (InputStream in = connection.getInputStream()) {
+          byte[] buf = new byte[512];
+          int n;
+          while ((n = in.read(buf)) >= 0) {
+            synchronized (frames) {
+              frames.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+            }
+          }
+        }
+      } catch (Throwable t) {
+        if (!closed) {
+          failure = t;
+        }
+      }
+    }
+
+    void awaitPendingOrderFrames(int expected) throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (countPendingOrderFrames(frames()) < expected
+          && failure == null
+          && System.nanoTime() < deadline) {
+        Thread.sleep(25);
+      }
+      if (failure != null) {
+        throw new IllegalStateException("local SSE stream failed", failure);
+      }
+      if (countPendingOrderFrames(frames()) < expected) {
+        throw new IllegalStateException("timed out waiting for local SSE pending_order frames");
+      }
+    }
+
+    String frames() {
+      synchronized (frames) {
+        return frames.toString();
+      }
+    }
+
+    @Override
+    public void close() throws InterruptedException {
+      closed = true;
+      if (connection != null) {
+        connection.disconnect();
+      }
+      if (thread != null) {
+        thread.join(1000);
       }
     }
   }

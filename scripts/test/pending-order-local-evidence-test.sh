@@ -76,7 +76,7 @@ pending_post='{"network":"mainnet","status":"pending","dex":"MINSWAP_V1","tx_id"
 filled_post='{"network":"mainnet","status":"filled","dex":"MINSWAP_V1","tx_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output_index":0,"coin":9000000,"last_seen":"2026-06-29T00:00:01Z","intent":{"kind":"swap_exact_in","offer":{"asset":"lovelace","amount":"5000000"},"minimum_receive":{"asset":"25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2.544f4b454e","amount":"1234"}}}'
 preview_pending_post="${pending_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
 preview_filled_post="${filled_post/\"network\":\"mainnet\"/\"network\":\"preview\"}"
-good_summary="network=mainnet\npending_tx_id=$pending_tx_id\nspending_tx_id=$spending_tx_id\ncoordinator_fetches=2\npending_order_posts=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n"
+good_summary="network=mainnet\npending_tx_id=$pending_tx_id\nspending_tx_id=$spending_tx_id\ncoordinator_fetches=2\npending_order_posts=2\nstream_source=local_sse\nstream_frames=2\npending_seen=true\nfilled_seen=true\ndecoded_intents=2\n"
 
 write_posts_and_frames() {
   local pending="$1"
@@ -91,6 +91,19 @@ case "${FAKE_GRADLE_MODE:-good}" in
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "${good_summary/filled_seen=true/filled_seen=false}" \
       | sed 's/decoded_intents=2/decoded_intents=1/' >"$out/summary.properties"
+    ;;
+  missing_stream_source)
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" | sed '/^stream_source=/d' >"$out/summary.properties"
+    ;;
+  wrong_stream_source)
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "${good_summary/stream_source=local_sse/stream_source=synthetic_posts}" \
+      >"$out/summary.properties"
+    ;;
+  bad_stream_frames_summary)
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "${good_summary/stream_frames=2/stream_frames=1}" >"$out/summary.properties"
     ;;
   bad_fetch_count)
     printf 'method\tpath\tstatus\tbody_bytes\tbody_sha256\nGET\t/v1/bodies/mainnet/tx/%s\t200\t%s\t%s\n' \
@@ -349,6 +362,8 @@ grep -F 'filled_seen=true' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'decoded_intents=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'coordinator_fetches=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'pending_order_posts=2' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'stream_source=local_sse' "$TMP/evidence/summary.properties" >/dev/null
+grep -F 'stream_frames=2' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'network=mainnet' "$TMP/evidence/summary.properties" >/dev/null
 grep -F 'pending_tx_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
   "$TMP/evidence/summary.properties" >/dev/null
@@ -392,6 +407,36 @@ if FAKE_GRADLE_MODE=bad_summary GRADLE_BIN="$fake_gradle" \
   echo "expected missing filled proof to fail" >&2
   exit 1
 fi
+
+if FAKE_GRADLE_MODE=missing_stream_source GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=missing_stream_source \
+  --out-dir="$TMP/missing-stream-source" >/dev/null 2>"$TMP/missing-stream-source.err"; then
+  echo "expected missing stream source to fail" >&2
+  exit 1
+fi
+grep -F 'summary.properties does not record stream_source=local_sse' \
+  "$TMP/missing-stream-source.err" >/dev/null
+
+if FAKE_GRADLE_MODE=wrong_stream_source GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=wrong_stream_source \
+  --out-dir="$TMP/wrong-stream-source" >/dev/null 2>"$TMP/wrong-stream-source.err"; then
+  echo "expected wrong stream source to fail" >&2
+  exit 1
+fi
+grep -F 'summary.properties does not record stream_source=local_sse' \
+  "$TMP/wrong-stream-source.err" >/dev/null
+
+if FAKE_GRADLE_MODE=bad_stream_frames_summary GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=bad_stream_frames_summary \
+  --out-dir="$TMP/bad-stream-frames-summary" >/dev/null 2>"$TMP/bad-stream-frames-summary.err"; then
+  echo "expected bad stream frame summary to fail" >&2
+  exit 1
+fi
+grep -F 'summary.properties does not record stream_frames=2' \
+  "$TMP/bad-stream-frames-summary.err" >/dev/null
 
 if FAKE_GRADLE_MODE=filled_no_intent GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \

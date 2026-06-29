@@ -1321,12 +1321,11 @@ integration gate is actually complete.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node path archives
   real captured body bytes/digests, body timestamps, decoded DEX intents, consumed-output reconciliation,
   stream frames, and browser evidence.
-- [ ] Local pending-order stream-frame provenance still needs a live SSE capture gate: the current
-  local evidence bundle validates `stream-frames.txt`, but the stream file is produced from recorded
-  pending-order POST bodies. Add a local `/v1/stream?network=mainnet` subscriber before the synthetic
-  sink pushes, write `stream-frames.txt` from captured SSE bytes, require summary keys such as
-  `stream_source=local_sse` and `stream_frames=2`, and add positive/negative tests. This remains a
-  local gate and does not close deterministic mainnet mempool or live browser proof.
+- [x] Local pending-order stream-frame provenance is complete without closing the mainnet gate:
+  `PendingOrderEvidenceMain` now opens a local `/v1/stream?network=mainnet` SSE subscriber before the
+  synthetic sink pushes pending/filled events, writes `stream-frames.txt` from captured SSE bytes, and
+  records `stream_source=local_sse` plus `stream_frames=2`. Java, wrapper, replay, and Worker tests
+  cover the positive path plus missing/wrong provenance and stream payload negatives.
 - [x] Local pending-order timestamp provenance is complete without closing the mainnet gate:
   synthetic evidence requires UTC `observed_at` and `fetched_at` timestamps for announced and fetched
   bodies, so future controlled-node evidence cannot satisfy the wrapper with timestamp-free artifacts.
