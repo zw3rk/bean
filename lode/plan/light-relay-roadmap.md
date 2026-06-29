@@ -1,0 +1,135 @@
+---
+type: Plan
+title: "Light relay — remaining-work roadmap (#58)"
+---
+
+# Light relay — remaining-work roadmap (#58)
+
+What's left after the build + cleanup, as discrete, ordered, checkable steps. Each step names its
+acceptance criterion; **(owner-gated)** marks steps that touch live producers / spend / push, or
+rewrite consensus-critical code, and must not be done unprompted.
+
+## Done (context)
+
+- `WindowedChainReader` (header ring + `BodyStore`) · `RelayFollower` (single-upstream pipelined
+  follow) · `RelayTxForwarder` · `RelayService`/`RelayMain` (`--relay-mode`, `make relay`).
+- Off-heap bodies: `BodyStore` seam + `InMemoryBodyStore` (default) + `DiskBodyStore`
+  (`--body-store disk`).
+- fly.io packaging (`cloud/relay-fly/`, `make relay-fly-*`) + deploy/cutover runbook
+  ([light-relay-deploy.md](../runbooks/light-relay-deploy.md)).
+- Reuse audit + dedup backlog ([relay-follow-dedup.md](relay-follow-dedup.md)).
+- **Today the relay DIALS its upstream** (topology (ii)): `--upstream <host:port>`, reachable over the
+  WireGuard link. NAT is solved by WG, not the protocol.
+
+---
+
+## W1 — Topology (i): the NAT'd node dials the relay, the relay follows  *(no tunnel)*
+
+The clean NAT answer (design §4(i), ADR-0017): the producer dials out to the relay; the relay accepts
+and runs the chain **initiators** over the accepted mux while the producer runs the **responders**
+(it already does — `N2nDuplex` on its outbound conns). Value: no WireGuard mesh — especially for fly.
+
+- [ ] **W1.1 Upstream accept-and-follow path.** Add a relay upstream *listener*: bind a port, accept a
+  connection, `Mux` it, run `HandshakeServer` (respond to the producer's handshake), then run the
+  existing `RelayFollower.syncInto` with `ChainSyncClient`/`BlockFetchClient` on the **initiator**
+  channels (`mux.channel(...)`, not `responderChannel`). Reuse `HandshakeServer` + `syncInto`
+  unchanged. *Accept: a fake producer that DIALS the relay is followed into the window.*
+- [ ] **W1.2 Authenticate the dial-in** (load-bearing for #52-safety — an unauthenticated upstream
+  port lets an impostor feed a fake chain to fan out). First cut: a **source-IP allowlist**
+  (`--upstream-allow <ip,…>`). Stronger: an **HMAC handshake reusing the sentry's `PeerHmac` /
+  `PeerContext`**. Decide + implement. *Accept: a dial-in from an un-allowlisted / unauthenticated
+  source is refused; only the pinned producer is followed.*
+- [ ] **W1.3 Config + mode select.** `--upstream-listen <port>` (accept-and-follow) vs the existing
+  `--upstream <host:port>` (dial); mutually exclusive in `RelayMain`/`RelayService`. *Accept:
+  `parseConfig` rejects setting both; both modes start a working relay.*
+- [ ] **W1.4 Tests.** End-to-end: a fake producer dials the relay's upstream-listen port and a
+  downstream peer then chain-syncs + block-fetches byte-exact from the relay (no relay→producer dial,
+  no tunnel). Negative: an unauthenticated dial-in is dropped. *Accept: green.*
+- [ ] **W1.5 Producer side.** Confirm bean dials the relay's upstream-listen port and serves over it
+  (`N2nDuplex`) — likely no code change; add a producer flag for the relay address if needed, and
+  document it in the deploy runbook. *Accept: a live bean dial-in is followed (devnet).*
+
+## W2 — Follow-path dedup  (see [relay-follow-dedup.md](relay-follow-dedup.md))
+
+- [ ] **W2.1 `VersionGate` utility** for the await-change idiom (4 sites: `ChainDb`,
+  `WindowedChainReader`, `RelayTxForwarder`, `Mempool`). *Accept: one tested impl; the four call
+  sites delegate; suites green.*
+- [ ] **W2.2 `TxProvider.entriesFrom` shared default** (dedupes `RelayTxForwarder` vs
+  `MempoolTxProvider`). *Accept: both delegate; green.*
+- [ ] **W2.3 Extract `N2nFollowClient` (owner-gated).** Hoist connect+handshake+keepalive+
+  pipelined-ChainSync+batched-fetch+reconnect into `network-protocols` with a per-block sink
+  callback; migrate `NodeFollower`/`RelayFollower`/`SentryFollower`/`FromGenesisSync`. Rewrites the
+  consensus-critical `NodeFollower`, so land it behind the replay/soak gate. Absorbs W2.4-keepalive.
+  *Accept: the AwaitReply invariant lives once; replay soak shows the identical accept set; all
+  follow paths green.*
+- [ ] **W2.4 Sentry capture-loop dedup (sentry-scoped).** Retire `SentryFollower` once
+  `PeerSelectionOutbound`/`CapturePeerConnection` is proven, or factor a shared `CaptureFollow`.
+- [ ] **W2.5 Factor the volatile-ring into `storage`** (deque + 2 indices + eviction + `tipVersion`
+  + `recentCheckpoints`), shared by `ChainDb` + `WindowedChainReader`; the body store stays
+  relay-specific (different header/body split). Lower priority.
+
+## W3 — Tx diffusion completeness  (depends on W1 for topology (i))
+
+- [ ] **W3.1 Tx-forward over the accept path.** Run the `RelayTxForwarder`'s TxSubmission2 provider on
+  the W1 accepted mux (today it runs on the dialed mux). *Accept: an inbound peer tx reaches the
+  producer over a producer-dialed link.*
+- [ ] **W3.2 PeerSharing responder (optional, good citizen).** `relay.servePeerSharing(...)` so peers
+  discover the relay set. *Accept: a peer's ShareRequest is answered.*
+- [ ] **W3.3 Relay→peer mempool diffusion (optional).** Provide the producer's mempool to downstream
+  peers for full bidirectional tx diffusion (today peers get txs from the wider network). *Accept: a
+  peer pulls a producer-mempool tx from the relay.*
+
+## W4 — Observability / KPI
+
+- [ ] **W4.1 Per-peer real-IP diffusion accounting.** Now that peers terminate at the relay (real
+  IPs), record per-peer pulls/timing via the `📤` `LoggingChainReader` path + a propagation CDF
+  (fraction of peers fetching a forged block within Δt). *Accept: a metrics dump keyed by real IP.*
+- [ ] **W4.2 Relay tip-lag-vs-upstream gauge** (the relay must stay glued to the producer's tip).
+  *Accept: a logged/exported lag metric.*
+- [ ] **W4.3 Orphan-rate before/after harness.** Track the share of the producer's forged blocks that
+  land on the canonical chain (Koios), moving from the measured ~58% toward the achievable ceiling —
+  the relay's headline KPI (design §7.3). *Accept: a repeatable before/after comparison.*
+
+## W5 — Body-store optimizations (optional)
+
+- [ ] **W5.1 2-tier body cache** — a small RAM LRU in front of `DiskBodyStore` so repeated hot-tip
+  fan-out reads don't re-hit the page cache. *Accept: hot reads served from RAM; bench shows fewer
+  disk reads.*
+- [ ] **W5.2 Literal `MemorySegment` mmap** of sealed segments (the LSM pattern, ADR-0022) — avoids
+  the syscall+copy on the read path. *Accept: byte-identical to the FileChannel path; bench.*
+- [ ] **W5.3 Upstream-refetch wiring** — wire `WindowedChainReader.BodyFetcher` to a thread-safe
+  dedicated upstream BlockFetch, the no-disk way to bound body RAM. *Accept: a small RAM cache +
+  cold-body refetch serves a downstream range byte-exact.*
+
+## W6 — Deployment  (OWNER-GATED)
+
+- [ ] **W6.1 Cut over at `x` (owner-gated).** Per-network, during a forge gap, per the deploy runbook:
+  spare port → verify a real peer syncs → move to :3001/:3002 → `systemctl stop bean-wg-fwd-*` → socat
+  is the rollback. *Accept: real public peers served by the relay; real IPs in logs; producer keeps
+  forging.*
+- [ ] **W6.2 fly deploy (owner-gated).** `fly apps create` + IP allocate + set UPSTREAM (W1 or WG) +
+  `make relay-fly-deploy`. *Accept: a public peer syncs from the fly relay.*
+- [ ] **W6.3 Multi-region scale-out (owner-gated).** `make relay-fly-scale RELAY_REGIONS=…`; per-region
+  health. *Accept: relays in ≥3 regions, anycast routing peers to the nearest.*
+- [ ] **W6.4 Retire socat** once the relay is proven on each network. *Accept: forwarders stopped, no
+  regression in adoption.*
+
+## W7 — Integration & housekeeping
+
+- [ ] **W7.1 Rebase + fast-forward to master (owner-gated push/merge).** `git rebase master` →
+  re-verify → `merge --ff-only` in the master worktree.
+- [ ] **W7.2 Triage the pre-existing `network-mux` `MuxLoopbackTest` flake** — a `mux channel 4
+  closed` under concurrent channels; pre-existing on master, NOT the relay. Separate fix.
+
+---
+
+## Sequencing
+
+1. **W1** (topology (i) + auth) — answers NAT cleanly, unblocks tunnel-free fly; highest leverage.
+2. **W2.1/W2.2** (safe quick dedups) alongside W1.
+3. **W3.1** (tx-forward over the accept path) — small, once W1 lands.
+4. **W4** (observability/KPI) — independent; needed to *measure* the relay's value.
+5. **W6.1/W6.2** (deploy, owner-gated) — once W1/W4 give a measurable, authenticated relay.
+6. **W2.3** (`N2nFollowClient`, owner-gated) — deliberate, behind the replay gate; any time.
+7. **W5** (body-store opts) and **W3.2/W3.3** — opportunistic.
+8. **W7.1** integration at each milestone.
