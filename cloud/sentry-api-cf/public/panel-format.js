@@ -113,6 +113,23 @@ export function formatCntSupply(token) {
   return `${adjusted} (raw ${rawDisplay})`;
 }
 
+export function formatDexReserve(amount, asset, label) {
+  const raw = integerString(amount);
+  const side = String(label ?? "").trim() || assetIdLabel(asset);
+  if (!raw) return String(amount ?? "");
+  const display = isAdaAsset(asset) ? trimTrailingDecimalZeros(decimalString(raw, 6)) : groupDigits(raw);
+  return `${display}${NBSP}${side}`;
+}
+
+function isAdaAsset(asset) {
+  const raw = String(asset ?? "").toLowerCase();
+  return raw === "lovelace" || raw === "ada";
+}
+
+function trimTrailingDecimalZeros(value) {
+  return value.replace(/(\.\d*?)0+$/u, "$1").replace(/\.$/u, "");
+}
+
 function integerString(value) {
   const s = String(value ?? "").trim();
   return /^[0-9]+$/.test(s) ? s.replace(/^0+(?=\d)/, "") : "";

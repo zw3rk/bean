@@ -336,6 +336,7 @@
         formatCntSupply,
         formatDexOrderDetailHtml,
         formatDexPoolFee,
+        formatDexReserve,
         formatOutputValueHtml,
         pairDisplayLabel,
       } from "./panel-format.js";
@@ -536,10 +537,6 @@
       async function loadDex(n) {
         const esc = (s) =>
           String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-        const ada = (s) => {
-          const v = Number(s);
-          return Number.isFinite(v) ? (v / 1e6).toLocaleString(undefined, { maximumFractionDigits: 0 }) : esc(s);
-        };
         const sideName = (raw, label) => label || assetIdLabel(raw);
         const sideLabel = (raw, label) => esc(sideName(raw, label));
         const grouped = (s) => String(s ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -554,7 +551,8 @@
             "dexpools",
             (Array.isArray(pools) ? pools : []).slice(0, 25).map((p) =>
               `<tr><td>${esc(p.dex)}</td><td>${sideLabel(p.asset_a, p.asset_a_label)}/${sideLabel(p.asset_b, p.asset_b_label)}</td>` +
-              `<td style="text-align:right">${ada(p.reserve_a)}</td><td style="text-align:right">${esc(p.reserve_b)}</td>` +
+              `<td style="text-align:right">${esc(formatDexReserve(p.reserve_a, p.asset_a, p.asset_a_label))}</td>` +
+              `<td style="text-align:right">${esc(formatDexReserve(p.reserve_b, p.asset_b, p.asset_b_label))}</td>` +
               `<td style="text-align:right">${esc(formatDexPoolFee(p))}</td></tr>`).join(""),
             dexEmptyMessage(n));
         } catch { fill("dexpools", "", "unavailable"); }
@@ -582,7 +580,7 @@
           fill(
             "cnttokens",
             (Array.isArray(toks) ? toks : []).slice(0, 25).map((t) =>
-              `<tr><td>${esc(t.label || cntTokenDisplayName(t))}</td>` +
+              `<tr><td>${esc(cntTokenDisplayName(t))}</td>` +
               `<td style="text-align:right">${esc(t.holder_count)}</td><td style="text-align:right">${esc(formatCntSupply(t))}</td></tr>`).join(""),
             cntEmptyMessage(n));
         } catch { fill("cnttokens", "", "unavailable"); }

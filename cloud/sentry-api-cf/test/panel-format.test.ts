@@ -18,6 +18,7 @@ import {
   formatCntSupply,
   formatDexOrderDetailHtml,
   formatDexPoolFee,
+  formatDexReserve,
   formatMempoolBodyHtml,
   formatMempoolSize,
   formatOutputValueHtml,
@@ -71,6 +72,14 @@ test("observatory pending-order rows prefer stream timestamps over browser recei
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   assert.match(html, /renderMempoolPanelHtml\(pendingOrders, latestMempool, \{ esc \}\)/);
   assert.match(html, /updatePendingOrderOverlay\(pendingOrders, order, window\.__activeNetwork\)/);
+});
+
+test("observatory DEX/CNT rows use shared reserve and label helpers", () => {
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /formatDexReserve\(p\.reserve_a, p\.asset_a, p\.asset_a_label\)/);
+  assert.match(html, /formatDexReserve\(p\.reserve_b, p\.asset_b, p\.asset_b_label\)/);
+  assert.match(html, /<tr><td>\$\{esc\(cntTokenDisplayName\(t\)\)\}<\/td>/);
+  assert.doesNotMatch(html, /t\.label \|\| cntTokenDisplayName\(t\)/);
 });
 
 test("pending-order overlay replay replaces filled orders and renders before mempool rows", () => {
@@ -182,6 +191,16 @@ test("DEX pool fee helper renders symmetric and directional fees", () => {
   assert.equal(formatDexPoolFee({ fee_numerator: 3, fee_denominator: 1000 }), "3/1000");
 });
 
+test("DEX reserve helper scales only ADA and labels both reserve sides", () => {
+  assert.equal(formatDexReserve("6131300006", "lovelace", ""), "6,131.300006\u00a0ADA");
+  assert.equal(formatDexReserve("6000000", "ada", "ADA"), "6\u00a0ADA");
+  assert.equal(formatDexReserve("7219555968259", "aa.4e49474854", "NIGHT"), "7,219,555,968,259\u00a0NIGHT");
+  assert.equal(
+    formatDexReserve("1", "000de1406b3f5bb4fae5dbd157876f649aec5f9d7840fbb479dfa167f05752b1", ""),
+    "1\u00a0000de14...7f05752b1",
+  );
+});
+
 test("formatOutputValueHtml stacks ADA and native assets amount-first", () => {
   const html = formatOutputValueHtml(
     {
@@ -245,6 +264,7 @@ test("CNT token panel helpers prefer registry labels and show decimal-adjusted s
   };
 
   assert.equal(cntTokenDisplayName(hosky), "HOSKY");
+  assert.equal(cntTokenDisplayName({ ...hosky, label: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9" }), "HOSKY");
   assert.equal(formatCntSupply(hosky), "1,000,000,000.000001 (raw 1,000,000,000,000,001)");
   assert.equal(
     cntTokenDisplayName({
