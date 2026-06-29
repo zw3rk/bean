@@ -163,6 +163,9 @@ schemas.
   treasury/reward evidence, any still-missing variant vectors, production backfill/load,
   `/v1/dex/coverage`, and public evidence remain open in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
+- [x] WingRiders production-enablement hardening is mirrored in the analytics ledger:
+  the future filtered backfill/load helper now rejects orphan `dex_swap` rows without matching
+  `dex_pool_state` rows before ClickHouse staging. This does not close public WingRiders coverage.
 - [x] The "only Minswap rows are visible" report is closed for SundaeSwap V3: public non-Minswap rows
   are deployed, `/v1/dex/coverage` names the protocol set, and the observatory copy no longer implies
   broader coverage than the loaded decoder set.
@@ -307,6 +310,10 @@ schemas.
 - [x] Local pending-order DEX-label validation is mirrored in the analytics ledger:
   Worker and evidence validators now reject unknown `dex` labels instead of accepting arbitrary
   strings, while live mainnet pending/filled proof remains open until real captured orders exist.
+- [x] Local GeniusYield config-reference hardening is mirrored in the analytics ledger:
+  expected config ref NFT plus extra-asset pollution now fails closed in local config, fill, and audit
+  tests. Public GeniusYield order-book coverage remains open until real vectors and production
+  evidence exist.
 - [ ] Live pending/filled DEX order UI proof remains open until mainnet evidence includes captured
   bodies, decoded order intents, `pending_order` stream frames, consumed-output reconciliation, and
   visible browser rendering.

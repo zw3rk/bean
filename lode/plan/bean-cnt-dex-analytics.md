@@ -578,6 +578,11 @@ applicable.
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
   partial tmp exports, and stages ClickHouse inserts through guarded tables. Public WingRiders
   coverage remains open until a real production run and public evidence are archived.
+- [x] Harden the WingRiders guarded backfill helper against cross-table orphan swaps:
+  filtered `WINGRIDERS_V2` `dex_swap` rows must now have a matching filtered `dex_pool_state` row on
+  `network/dex/pool_id/slot_no/tx_id` before ClickHouse staging can begin. Regression coverage proves
+  two swaps may share one pool-state key when `order_ref` differs, and an orphan swap fails closed.
+  Public WingRiders coverage remains open until production backfill/load and route/UI evidence exist.
 - [x] Harden protocol backfill/load helpers with final-target reconciliation before a production run
   can be accepted: `scripts/wingriders-v2-backfill-load.sh` and
   `scripts/sundae-v3-backfill-load.sh` now prove every staged pool/swap key exists in the canonical
@@ -913,6 +918,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   while the unchecked todo set below still covers public protocol breadth, recurring DEX/CNT label
   health, deterministic mainnet mempool bodies, live pending/filled-order UI proof, deploy/status
   evidence, and linear-only branch integration.
+- [x] Current continuation after WingRiders/GeniusYield local hardening is mirrored here: the checked
+  local cross-table and singleton-reference guards are recorded above, while the unchecked todo set
+  below still covers public protocol breadth, real order/fill vectors, production backfill/load,
+  route/UI evidence, deterministic mainnet mempool proof, deploy/status evidence, and linear-only
+  branch integration.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
@@ -2203,6 +2213,11 @@ integration gate is actually complete.
   reference credential is wrong. This advances the local config/reference-check portion of the todo
   above while keeping real order vectors, versioned pending parsing, partial/oracle fills, and
   production evidence open.
+- [x] Strengthen the local GeniusYield config-reference NFT singleton boundary:
+  `GeniusYieldConfigDecoder` now requires config reference values to be exactly the expected ref-NFT
+  singleton, not merely to contain that NFT. Config parsing, synthetic fill decoding, and the
+  `geniusYieldOrderBookAudit` path all reject expected-ref-plus-extra-asset pollution. This keeps
+  real order vectors, partial/oracle fills, pending-order parsing, and public coverage unchecked.
 - [ ] Register/backfill GeniusYield public coverage only after real golden vectors, implementation
   tests, ClickHouse/API order-book schema, export/backfill artifacts, staged ClickHouse load,
   Worker/static route copy, `/v1/dex/coverage`, and public route/UI evidence all pass.
@@ -2324,6 +2339,15 @@ integration gate is actually complete.
   `GENIUSYIELD` absent from `DexRegistry.mainnet()` and order-book decoder defaults. Verification:
   focused `GeniusYieldConfigDecoderTest`, `make docs-check`, `make verify-rules`, and full
   `:bean-index:test`.
+- [x] 2026-06-29 GeniusYield config ref-NFT singleton hardening:
+  `GeniusYieldConfigDecoder` now requires the config reference `MultiAsset` to contain exactly one
+  asset: the expected version ref NFT with quantity `1`. Focused regressions prove
+  expected-ref-plus-extra-asset fails in the config decoder, the synthetic fixed-price fill decoder,
+  and `GeniusYieldOrderBookAudit`'s wrong-ref bucket. Verification: `nix develop
+  --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.GeniusYieldConfigDecoderTest --tests
+  com.zw3rk.bean.index.dex.GeniusYieldOrderBookFillDecoderTest --tests
+  com.zw3rk.bean.index.dex.GeniusYieldOrderBookAuditTest --rerun-tasks`.
 - [x] 2026-06-28 MuesliSwap AMM OneSideDeposit audit slice:
   `MuesliSwapAmmOneSideDepositAudit` scans the source-pinned batch-order credential in existing
   indexes, counts parsed `Deposit`/`Withdraw`/`OneSideDeposit` steps by spend status, records
@@ -3438,6 +3462,14 @@ integration gate is actually complete.
   scripts/test/wingriders-v2-backfill-load-test.sh` and `nix develop --accept-flake-config -c bash -c
   'shellcheck scripts/wingriders-v2-backfill-load.sh
   scripts/test/wingriders-v2-backfill-load-test.sh'`.
+- [x] 2026-06-29 WingRiders filtered backfill cross-table guard:
+  `scripts/wingriders-v2-backfill-load.sh` now rejects filtered `WINGRIDERS_V2` `dex_swap` rows
+  unless each row has a matching filtered `dex_pool_state` row on
+  `network/dex/pool_id/slot_no/tx_id`. The shell regression proves a positive shared-pool case with
+  two distinct order refs and a negative orphan-swap case before ClickHouse staging. Verification:
+  `bash scripts/test/wingriders-v2-backfill-load-test.sh`, `nix develop --accept-flake-config -c
+  bash -c 'shellcheck scripts/wingriders-v2-backfill-load.sh
+  scripts/test/wingriders-v2-backfill-load-test.sh'`, and `git diff --check`.
 - [x] 2026-06-28 MuesliSwap order-book pre-decoder model:
   [muesliswap.md](../research/dex/muesliswap.md) now defines the legacy V1/V1.1 order-book fill model
   for `Dex.MUESLISWAP_ORDERBOOK` rows: candidate inputs, datum/redeemer/payout requirements,

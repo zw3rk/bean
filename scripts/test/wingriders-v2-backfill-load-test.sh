@@ -42,6 +42,25 @@ grep -F 'filtered_pool_rows=1' "$filtered/wingriders-v2-backfill.properties" >/d
 grep -F 'filtered_swap_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 
+raw_shared_pool="$TMP/raw-shared-pool"
+filtered_shared_pool="$TMP/filtered-shared-pool"
+write_raw_export "$raw_shared_pool"
+shared_pool_second_swap="$(
+  grep -F '"dex":"WINGRIDERS_V2"' "$raw_shared_pool/dex_swap.jsonl" \
+    | sed 's/"order_ref":""/"order_ref":"second-order"/'
+)"
+printf '%s\n' "$shared_pool_second_swap" >>"$raw_shared_pool/dex_swap.jsonl"
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw_shared_pool" \
+  --filtered-dir="$filtered_shared_pool" \
+  --run-id=test_shared_pool \
+  --filter-only >"$TMP/shared-pool-filter.out"
+grep -F 'OK filtered WingRiders rows: pools=1 swaps=2' \
+  "$TMP/shared-pool-filter.out" >/dev/null
+grep -F 'filtered_swap_rows=2' \
+  "$filtered_shared_pool/wingriders-v2-backfill.properties" >/dev/null
+
 fake_bin="$TMP/fake-bean-index"
 cat >"$fake_bin" <<'EOF'
 #!/usr/bin/env bash
@@ -229,6 +248,23 @@ if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
   echo "expected duplicate WingRiders swap keys to fail" >&2
   exit 1
 fi
+
+raw_orphan_swap="$TMP/raw-orphan-swap"
+write_raw_export "$raw_orphan_swap"
+sed 's/"tx_id":"02","order_ref":""/"tx_id":"03","order_ref":""/g' \
+  "$raw_orphan_swap/dex_swap.jsonl" >"$raw_orphan_swap/dex_swap.jsonl.new"
+mv "$raw_orphan_swap/dex_swap.jsonl.new" "$raw_orphan_swap/dex_swap.jsonl"
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw_orphan_swap" \
+  --filtered-dir="$TMP/filtered-orphan-swap" \
+  --run-id=test_orphan_swap \
+  --filter-only >/dev/null 2>"$TMP/orphan-swap.err"; then
+  echo "expected WingRiders swap without matching pool state to fail" >&2
+  exit 1
+fi
+grep -F 'filtered WingRiders dex_swap rows missing matching dex_pool_state rows: 1' \
+  "$TMP/orphan-swap.err" >/dev/null
 
 raw_tmp="$TMP/raw-tmp"
 write_raw_export "$raw_tmp"

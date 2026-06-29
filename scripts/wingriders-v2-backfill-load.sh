@@ -193,7 +193,7 @@ filter_dex_file() {
 validate_filtered_files() {
   local pool_file="$FILTERED_DIR/dex_pool_state.jsonl"
   local swap_file="$FILTERED_DIR/dex_swap.jsonl"
-  local pool_rows swap_rows pool_leaks swap_leaks wrong_network_rows duplicate_pools duplicate_swaps
+  local pool_rows swap_rows pool_leaks swap_leaks wrong_network_rows duplicate_pools duplicate_swaps orphan_swaps
 
   pool_rows="$(count_rows "$pool_file")"
   swap_rows="$(count_rows "$swap_file")"
@@ -219,6 +219,13 @@ validate_filtered_files() {
       | wc -l \
       | tr -d ' '
   )"
+  orphan_swaps="$(
+    jq -n --slurpfile pools "$pool_file" --slurpfile swaps "$swap_file" '
+      def match_key: [.network, .dex, .pool_id, (.slot_no | tostring), .tx_id] | @tsv;
+      ($pools | map(match_key) | INDEX(.)) as $pool_keys
+      | ($swaps | map(match_key) | map(select($pool_keys[.] == null)) | length)
+    '
+  )"
 
   [ "$pool_rows" != "0" ] || fail "filtered export has zero WingRiders pool rows"
   [ "$swap_rows" != "0" ] || fail "filtered export has zero WingRiders swap rows"
@@ -227,6 +234,7 @@ validate_filtered_files() {
   [ "$wrong_network_rows" = "0" ] || fail "filtered files contain rows outside network=$NETWORK: $wrong_network_rows"
   [ "$duplicate_pools" = "0" ] || fail "filtered WingRiders duplicate pool keys detected: $duplicate_pools"
   [ "$duplicate_swaps" = "0" ] || fail "filtered WingRiders duplicate swap keys detected: $duplicate_swaps"
+  [ "$orphan_swaps" = "0" ] || fail "filtered WingRiders dex_swap rows missing matching dex_pool_state rows: $orphan_swaps"
 
   cat >"$FILTERED_DIR/wingriders-v2-backfill.properties" <<EOF
 network=$NETWORK

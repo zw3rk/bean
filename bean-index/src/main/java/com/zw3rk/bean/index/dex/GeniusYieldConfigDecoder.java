@@ -23,6 +23,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -79,8 +80,8 @@ final class GeniusYieldConfigDecoder {
   Optional<Config> decode(byte[] inlineDatum, MultiAsset value, AssetId expectedRefNft) {
     Objects.requireNonNull(value, "value");
     Objects.requireNonNull(expectedRefNft, "expectedRefNft");
-    BigInteger quantity = value.quantities().get(expectedRefNft);
-    if (!BigInteger.ONE.equals(quantity)) {
+    Map<AssetId, BigInteger> quantities = value.quantities();
+    if (quantities.size() != 1 || !BigInteger.ONE.equals(quantities.get(expectedRefNft))) {
       return Optional.empty();
     }
     return decode(inlineDatum);

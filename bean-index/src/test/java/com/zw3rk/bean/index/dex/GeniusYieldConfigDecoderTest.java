@@ -97,6 +97,14 @@ final class GeniusYieldConfigDecoderTest {
                 new MultiAsset(Map.of(expected, BigInteger.TWO)),
                 expected)
             .isEmpty());
+    assertTrue(
+        DECODER
+            .decode(
+                fixture.inlineDatum(),
+                new MultiAsset(
+                    Map.of(expected, BigInteger.ONE, wrongAsset(0x44), BigInteger.ONE)),
+                expected)
+            .isEmpty());
 
     AssetId wrongName = new AssetId(expected.policyId(), mutated(expected.assetName()));
     assertTrue(
@@ -378,6 +386,10 @@ final class GeniusYieldConfigDecoderTest {
     byte[] bytes = new byte[count];
     Arrays.fill(bytes, (byte) value);
     return bytes;
+  }
+
+  private static AssetId wrongAsset(int value) {
+    return new AssetId(repeated(value, 28), new byte[] {(byte) value});
   }
 
   private static byte[] mutated(byte[] bytes) {

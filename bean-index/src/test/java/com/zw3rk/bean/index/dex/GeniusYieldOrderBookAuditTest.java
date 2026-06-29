@@ -66,7 +66,7 @@ final class GeniusYieldOrderBookAuditTest {
             1,
             GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX,
             Match.DatumRef.ofInline(Fixtures.hash32(0x12), configInline(CONFIG_V1_1)),
-            MultiAsset.EMPTY);
+            pollutedRefNft(refNft(CONFIG_V1_1)));
     Match configV11Hash =
         candidate(
             2,
@@ -433,6 +433,11 @@ final class GeniusYieldOrderBookAuditTest {
 
   private static MultiAsset oneAsset(AssetId asset, BigInteger quantity) {
     return new MultiAsset(Map.of(asset, quantity));
+  }
+
+  private static MultiAsset pollutedRefNft(AssetId refNft) {
+    return new MultiAsset(
+        Map.of(refNft, BigInteger.ONE, Fixtures.asset(0xE5, "EXTRA"), BigInteger.ONE));
   }
 
   private static byte[] configInline(String resource) {

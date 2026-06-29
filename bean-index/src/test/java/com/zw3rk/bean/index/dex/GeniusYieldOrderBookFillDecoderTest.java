@@ -594,6 +594,11 @@ final class GeniusYieldOrderBookFillDecoderTest {
       assertNoFillWithConfigValue(
           s, configValue(CONFIG_REF_NFT_V1, quantity), "non-unit config ref NFT quantity");
     }
+    Map<AssetId, BigInteger> pollutedConfig = new LinkedHashMap<>();
+    pollutedConfig.put(CONFIG_REF_NFT_V1, BigInteger.ONE);
+    pollutedConfig.put(EXTRA, BigInteger.ONE);
+    assertNoFillWithConfigValue(
+        s, new MultiAsset(pollutedConfig), "extra config reference asset");
 
     Scenario v11WithV1Nft =
         withConfig(
