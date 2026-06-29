@@ -1848,6 +1848,13 @@ available.
   one bounded local gap: `docs-check` now fails on stale generated lode indexes through
   `scripts/lode-index.sh --check` and `scripts/test/lode-index-check-test.sh`. The protocol,
   production, mempool, authority, and linear-landing worker prompts above remain open.
+- [x] Local public-route discoverability slice: `/v1/dex/trades?network=<net>` no longer requires a
+  `pair` filter in the Worker code and can list recent global swaps, while malformed direct and route
+  pair inputs remain fail-closed before ClickHouse. Verification is in
+  `cloud/sentry-api-cf/test/panels.test.ts` and
+  `cloud/sentry-api-cf/test/worker-cnt-dex-label.test.ts`. This does not close the future
+  Worker/static deploy evidence gate until the bundle is deployed and public route evidence is
+  archived.
 
 ### Open missing-item todo ledger (2026-06-27)
 

@@ -44,6 +44,21 @@ function dexWhereClause(net?: string, dex?: string): string {
   return clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
 }
 
+function validateDexPair(pair: string): string {
+  if (!/^[0-9a-f.|]+$/.test(pair)) {
+    throw new Error(`invalid dex pair: ${JSON.stringify(pair)}`);
+  }
+  return pair;
+}
+
+function dexSwapWhereClause(pair?: string, net?: string, dex?: string): string {
+  const clauses: string[] = [];
+  if (pair) clauses.push(`pair = '${validateDexPair(pair)}'`);
+  if (net) clauses.push(`network = '${validateNetwork(net)}'`);
+  if (dex) clauses.push(`dex = '${validateDex(dex)}'`);
+  return clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
+}
+
 // ── per-panel SQL builders ─────────────────────────────────────────────────────────────────────────
 
 /** Per-network event/sensor counts + the latest sighting — the GLOBAL overview (drives the selector). */
@@ -229,8 +244,8 @@ export function dexPairsSql(net?: string, dex?: string): string {
   );
 }
 
-/** Recent swaps for a pair (the `/v1/dex/trades` endpoint). */
-export function dexTradesSql(pair: string, limit: number, net?: string, dex?: string): string {
+/** Recent swaps, optionally scoped to a pair (the `/v1/dex/trades` endpoint). */
+export function dexTradesSql(pair: string | undefined, limit: number, net?: string, dex?: string): string {
   return (
     `SELECT network, dex, pool_id, pair, asset_in, toString(amount_in) AS amount_in,
             asset_out, toString(amount_out) AS amount_out, toString(ada_volume) AS ada_volume,
@@ -240,8 +255,7 @@ export function dexTradesSql(pair: string, limit: number, net?: string, dex?: st
             toString(order_min_output) AS order_min_output,
             toString(order_payout) AS order_payout,
             order_fee_side
-     FROM sentry.dex_swap
-     WHERE pair = '${pair}'${netClause(net, "AND")}${dexClause(dex, "AND")}
+     FROM sentry.dex_swap${dexSwapWhereClause(pair, net, dex)}
      ORDER BY slot_no DESC, tx_id DESC LIMIT ${limit}`
   );
 }

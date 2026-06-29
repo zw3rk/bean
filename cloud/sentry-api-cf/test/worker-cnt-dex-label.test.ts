@@ -184,6 +184,15 @@ test("GET /v1/dex/trades preserves additive Sundae order-detail fields", async (
   ]);
 });
 
+test("GET /v1/dex/trades can list recent swaps without a pair filter", async () => {
+  const trades = await routeSql("/v1/dex/trades?network=mainnet&limit=5");
+  assert.equal(trades.status, 200);
+  assert.match(trades.sql, /FROM sentry\.dex_swap/);
+  assert.doesNotMatch(trades.sql, /pair =/);
+  assert.match(trades.sql, /WHERE network = 'mainnet'/);
+  assert.match(trades.sql, /ORDER BY slot_no DESC, tx_id DESC LIMIT 5/);
+});
+
 test("GET /v1/dex/volume decodes printable asset names with trailing control bytes", async () => {
   const rows = await routeJson("/v1/dex/volume?network=mainnet&limit=100", [
     {
@@ -248,6 +257,13 @@ test("DEX routes reject malformed dex filters before querying ClickHouse", async
   assert.equal(orderbookFills.status, 400);
   assert.deepEqual(orderbookFills.body, { error: "bad dex" });
   assert.equal(orderbookFills.queries, 0);
+});
+
+test("GET /v1/dex/trades rejects malformed pair filters before ClickHouse", async () => {
+  const result = await routeSql("/v1/dex/trades?network=mainnet&pair=bad';drop");
+  assert.equal(result.status, 400);
+  assert.deepEqual(result.body, { error: "bad pair" });
+  assert.equal(result.queries, 0);
 });
 
 test("GET /v1/dex/orderbook/fills labels assets while preserving order-book evidence", async () => {

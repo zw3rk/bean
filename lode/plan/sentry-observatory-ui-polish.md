@@ -75,6 +75,11 @@ schemas.
 - [x] Deploy the latest recent-DEX-trades panel and order-detail-capable Worker/static bundle after
   the Box A ClickHouse `dex_swap` schema migration is applied; then capture public route evidence for
   `/v1/dex/trades`, `/v1/dex/pairs`, `/v1/dex/pools`, and `/v1/dex/coverage`.
+- [x] Local `/v1/dex/trades` route discoverability fix: the Worker now accepts
+  `/v1/dex/trades?network=<net>` without a pair filter and returns recent global swaps, while malformed
+  `pair` filters still fail before ClickHouse. This is covered by Worker and SQL-builder regression
+  tests; public deploy/evidence for the updated route remains part of the next Worker/static deploy
+  gate below.
 - [ ] Add and backfill public DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set; a
   protocol can be locally implemented before it is accepted as public coverage, so close this only
   after decoder tests, production export/load evidence, and `/v1/dex/coverage` rows exist. Track

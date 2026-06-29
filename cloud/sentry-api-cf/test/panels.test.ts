@@ -370,6 +370,18 @@ test("dexTradesSql returns recent swaps for a validated pair", () => {
   assert.match(sql, /ORDER BY slot_no DESC, tx_id DESC LIMIT 25/);
 });
 
+test("dexTradesSql can return global recent swaps without a pair filter", () => {
+  const sql = dexTradesSql(undefined, 25, "preview");
+  assert.match(sql, /FROM sentry\.dex_swap/);
+  assert.doesNotMatch(sql, /pair =/);
+  assert.match(sql, /WHERE network = 'preview'/);
+  assert.match(sql, /ORDER BY slot_no DESC, tx_id DESC LIMIT 25/);
+});
+
+test("dexTradesSql rejects malformed direct pair inputs", () => {
+  assert.throws(() => dexTradesSql("bad';drop", 25, "preview"));
+});
+
 test("dexTradesSql can scope by DEX", () => {
   const sql = dexTradesSql("ada|cc.4d494e", 25, "mainnet", "WINGRIDERS_V2");
   assert.match(sql, /WHERE pair = 'ada\|cc\.4d494e'/);
