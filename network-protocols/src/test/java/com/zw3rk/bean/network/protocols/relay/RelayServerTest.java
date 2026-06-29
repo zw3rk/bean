@@ -110,4 +110,69 @@ final class RelayServerTest {
       assertTrue(relay.tryAcquireIp(ip), "a freed slot is reusable");
     }
   }
+
+  // --- #63: the producer's inbound arrives behind a WG/SSH forwarder (every peer masked as one
+  // external IP), and the global cap scales with the pool count ---
+
+  @Test
+  @Timeout(10)
+  void forwardedInboundWaivesThePerIpCapForAnExternalSource() throws Exception {
+    // The forwarder collapses every remote peer to one external source IP — just like loopback. So
+    // with forwardedInbound set, an external IP is NO LONGER eclipse-capped at
+    // MAX_CONNECTIONS_PER_IP
+    // (which would squeeze out the whole forwarded surface); it is bounded only by the global cap.
+    int globalCap = RelayServer.MAX_CONNECTIONS_PER_IP + 8;
+    try (RelayServer relay =
+        new RelayServer(
+            0, 2L, emptyReader(), null, (base, peer) -> base, p -> {}, p -> {}, globalCap, true)) {
+      InetAddress external = InetAddress.getByName("203.0.113.9");
+      int allowed = 0;
+      for (int i = 0; i < globalCap + 5; i++) {
+        if (relay.tryAcquireIp(external)) {
+          allowed++;
+        }
+      }
+      assertEquals(
+          globalCap,
+          allowed,
+          "a forwarded external source is bounded only by the global cap, not the per-IP cap");
+      assertTrue(
+          allowed > RelayServer.MAX_CONNECTIONS_PER_IP,
+          "the per-IP eclipse cap is genuinely waived (more than MAX_CONNECTIONS_PER_IP admitted)");
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void withoutForwardedInboundAnExternalSourceStaysEclipseCapped() throws Exception {
+    // The default (forwardedInbound = false, the back-compat overload): an external IP is still
+    // eclipse-capped — the producer waiver must be opt-in, never the default.
+    try (RelayServer relay = new RelayServer(0, 2L, emptyReader())) {
+      assertEquals(256, relay.maxConnections(), "the back-compat overload defaults the global cap");
+      InetAddress external = InetAddress.getByName("203.0.113.10");
+      int allowed = 0;
+      for (int i = 0; i < RelayServer.MAX_CONNECTIONS_PER_IP + 10; i++) {
+        if (relay.tryAcquireIp(external)) {
+          allowed++;
+        }
+      }
+      assertEquals(
+          RelayServer.MAX_CONNECTIONS_PER_IP,
+          allowed,
+          "without the forwarder waiver an external IP is capped at the per-IP eclipse limit");
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void theGlobalCapScalesWithThePoolCount() throws Exception {
+    // FullNodeMain passes max(256, poolCount × MAX_CONNECTIONS_PER_IP): a 20-pool producer wants
+    // 640, so its many registered relays (all behind the forwarder) all fit under the global cap.
+    int scaled = Math.max(256, 20 * RelayServer.MAX_CONNECTIONS_PER_IP);
+    try (RelayServer relay =
+        new RelayServer(
+            0, 2L, emptyReader(), null, (base, peer) -> base, p -> {}, p -> {}, scaled, true)) {
+      assertEquals(640, relay.maxConnections(), "20 pools → a 640-connection global cap");
+    }
+  }
 }

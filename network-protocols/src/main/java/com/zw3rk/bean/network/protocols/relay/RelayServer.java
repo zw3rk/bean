@@ -59,12 +59,15 @@ import java.util.function.IntFunction;
 public final class RelayServer implements AutoCloseable {
 
   /**
-   * Maximum simultaneous inbound connections (MUX-7). The accept loop refuses (and closes) further
-   * sockets beyond this, so a connection-flood — each connection costing an ingress thread plus
-   * per-protocol serving threads and reassembly buffers — cannot exhaust memory/threads. N2N is
-   * unauthenticated, so this is the only gate on the inbound surface.
+   * Default maximum simultaneous inbound connections (MUX-7). The accept loop refuses (and closes)
+   * further sockets beyond this, so a connection-flood — each connection costing an ingress thread
+   * plus per-protocol serving threads and reassembly buffers — cannot exhaust memory/threads. N2N
+   * is unauthenticated, so this is the only gate on the inbound surface. The effective cap is the
+   * per-instance {@link #maxConnections}; this is its default. A multi-pool producer scales it up
+   * (#63) so its many registered relays — all collapsed to one source IP behind a WG/SSH forwarder
+   * — are not squeezed out by the global cap.
    */
-  private static final int MAX_CONNECTIONS = 256;
+  static final int MAX_CONNECTIONS = 256;
 
   /**
    * Maximum simultaneous inbound connections from a single remote IP. Without this, one IP can grab
@@ -73,7 +76,7 @@ public final class RelayServer implements AutoCloseable {
    * legitimate peer — even several behind one NAT — is unaffected, while one source cannot
    * monopolise the inbound surface.
    */
-  static final int MAX_CONNECTIONS_PER_IP = 32;
+  public static final int MAX_CONNECTIONS_PER_IP = 32;
 
   /**
    * Read timeout (ms) applied to the socket <em>during the handshake only</em>: a peer that
@@ -120,7 +123,15 @@ public final class RelayServer implements AutoCloseable {
   // exactly once per successful connect, paired in the finally with the per-IP/slot release.
   private final Consumer<String> onPeerConnected;
   private final Consumer<String> onPeerDisconnected;
-  private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
+  // #63: the effective global inbound cap (default {@link #MAX_CONNECTIONS}); a multi-pool producer
+  // scales it with its pool count so its many registered relays are not squeezed out.
+  private final int maxConnections;
+  // #63: when true, the inbound surface arrives behind a WG/SSH forwarder that collapses every
+  // remote peer to ONE source IP (as the reverse-SSH tunnel does for loopback) — so the per-IP
+  // eclipse cap would wrongly throttle the whole legitimate inbound surface. When set, the per-IP
+  // cap is waived (bounded only by the global {@link #maxConnections}), exactly as loopback is.
+  private final boolean forwardedInbound;
+  private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
   private volatile boolean running = true;
@@ -150,8 +161,8 @@ public final class RelayServer implements AutoCloseable {
   }
 
   /**
-   * Route inbound peer protocol violations through {@code violations} (handshake refusals, malformed
-   * / out-of-protocol messages from the served responders). The default is {@link
+   * Route inbound peer protocol violations through {@code violations} (handshake refusals,
+   * malformed / out-of-protocol messages from the served responders). The default is {@link
    * ProtocolViolationLog#shared()}; the node passes its own log so all violation counts aggregate.
    */
   public void violationLog(ProtocolViolationLog violations) {
@@ -211,6 +222,37 @@ public final class RelayServer implements AutoCloseable {
       Consumer<String> onPeerConnected,
       Consumer<String> onPeerDisconnected)
       throws IOException {
+    this(
+        port,
+        networkMagic,
+        reader,
+        txConsumer,
+        perPeerReader,
+        onPeerConnected,
+        onPeerDisconnected,
+        MAX_CONNECTIONS,
+        false);
+  }
+
+  /**
+   * The canonical constructor. {@code maxConnections} (#63) is the global inbound cap — a
+   * multi-pool producer passes {@code max(256, poolCount × MAX_CONNECTIONS_PER_IP)} so its many
+   * registered relays are not squeezed out; {@code forwardedInbound} (#63) waives the per-IP
+   * eclipse cap when the inbound surface arrives behind a WG/SSH forwarder that collapses every
+   * peer to one source IP (the same waiver loopback already gets). Both default ({@code 256},
+   * {@code false}) via the back-compat overload above, so every existing caller is unchanged.
+   */
+  public RelayServer(
+      int port,
+      long networkMagic,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      BiFunction<ChainReader, String, ChainReader> perPeerReader,
+      Consumer<String> onPeerConnected,
+      Consumer<String> onPeerDisconnected,
+      int maxConnections,
+      boolean forwardedInbound)
+      throws IOException {
     this.serverSocket = new ServerSocket(port);
     this.networkMagic = networkMagic;
     this.reader = reader;
@@ -218,6 +260,9 @@ public final class RelayServer implements AutoCloseable {
     this.perPeerReader = perPeerReader;
     this.onPeerConnected = onPeerConnected;
     this.onPeerDisconnected = onPeerDisconnected;
+    this.maxConnections = Math.max(1, maxConnections);
+    this.forwardedInbound = forwardedInbound;
+    this.connectionSlots = new Semaphore(this.maxConnections);
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -227,7 +272,12 @@ public final class RelayServer implements AutoCloseable {
 
   /** Inbound connections currently being served (for observability/heartbeats). */
   public int activeConnections() {
-    return MAX_CONNECTIONS - connectionSlots.availablePermits();
+    return maxConnections - connectionSlots.availablePermits();
+  }
+
+  /** The effective global inbound cap (#63) — {@link #MAX_CONNECTIONS} unless scaled up. */
+  int maxConnections() {
+    return maxConnections;
   }
 
   /** Begin accepting connections on a virtual thread. */
@@ -251,7 +301,7 @@ public final class RelayServer implements AutoCloseable {
       // MUX-7: bound concurrent connections. Beyond the cap, refuse (close) the socket rather than
       // spawning unbounded per-connection threads/buffers.
       if (!connectionSlots.tryAcquire()) {
-        System.err.println("relay: at connection cap (" + MAX_CONNECTIONS + "), refusing peer");
+        System.err.println("relay: at connection cap (" + maxConnections + "), refusing peer");
         closeQuietly(socket);
         continue;
       }
@@ -345,7 +395,8 @@ public final class RelayServer implements AutoCloseable {
         // unblocks every sibling parked in receive() — rather than leaving a half-alive connection
         // with the serving thread stuck in an unbounded join() and the slot held.
         final Mux liveMux = mux;
-        // Captured once per connection so every served responder attributes a peer violation to this
+        // Captured once per connection so every served responder attributes a peer violation to
+        // this
         // peer through the same sink (the owner directive: adversary actions attributable).
         final ProtocolViolationLog vlog = this.violations;
         Thread chainSync =
@@ -358,14 +409,16 @@ public final class RelayServer implements AutoCloseable {
             startResponder(
                 liveMux,
                 new BlockFetchServer(
-                        liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH), peerReader, peer, vlog)
+                        liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
+                        peerReader,
+                        peer,
+                        vlog)
                     ::run);
         // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
         Thread keepAlive =
             startResponder(
                 liveMux,
-                new KeepAliveServer(
-                        liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
+                new KeepAliveServer(liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
                     ::run);
         // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
         // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
@@ -456,11 +509,18 @@ public final class RelayServer implements AutoCloseable {
    * terminates <em>every</em> remote peer on {@code 127.0.0.1}, so loopback carries the whole
    * legitimate inbound surface — our ~10 registered relays plus churn — collapsed to a single IP.
    * The per-IP eclipse cap would wrongly throttle that, so loopback is bounded only by the global
-   * {@link #MAX_CONNECTIONS}. A genuine <em>external</em> IP keeps {@link #MAX_CONNECTIONS_PER_IP}:
+   * {@link #maxConnections}. A genuine <em>external</em> IP keeps {@link #MAX_CONNECTIONS_PER_IP}:
    * there, many connections from one source IS the eclipse/flood signal the cap defends against.
+   *
+   * <p>#63: {@code forwardedInbound} extends the same waiver to a NON-loopback forwarder. The
+   * producer's inbound arrives through a WG/SSH forwarder that, like the reverse-SSH tunnel,
+   * collapses every remote peer to a single source IP — so the per-IP cap would throttle the whole
+   * legitimate surface (the symptom: inbound stuck at ~MAX_CONNECTIONS_PER_IP). When set, every
+   * source is bounded only by {@link #maxConnections}, never the per-IP cap.
    */
   boolean tryAcquireIp(InetAddress ip) {
-    int cap = ip.isLoopbackAddress() ? MAX_CONNECTIONS : MAX_CONNECTIONS_PER_IP;
+    int cap =
+        (forwardedInbound || ip.isLoopbackAddress()) ? maxConnections : MAX_CONNECTIONS_PER_IP;
     boolean[] acquired = {false};
     connectionsPerIp.compute(
         ipCapKey(ip),
