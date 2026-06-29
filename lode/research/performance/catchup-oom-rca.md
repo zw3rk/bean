@@ -1,3 +1,8 @@
+---
+type: Research
+title: "Catch-up OOM + fastForward walk-storm — RCA, fix, recovery (#174)"
+---
+
 # Catch-up OOM + fastForward walk-storm — RCA, fix, recovery (#174)
 
 A far-behind bean producer (Preview, ~3.5 days behind after a stale-peer stall) **could not
