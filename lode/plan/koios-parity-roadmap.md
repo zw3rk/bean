@@ -11,6 +11,38 @@ machine-checkable manifest `cloud/sentry-api-cf/test/koios-parity*.ts`.
 
 **Date:** 2026-06-29
 
+## Implementation status (updated 2026-06-29)
+
+Combined stack coverage **47 → 71 / 102**; true feasible backlog **33 → 9**. Landed (all with +/- and
+regression tests; `make koios-parity` ratchets the floor each time):
+
+- ✅ **WS-1 Pool registry** — Rich `/pools`, `/pool/{id}[/delegators|/updates]`, `/pools/retired`
+  (`LedgerEntityApi` over `LedgerProjection`). 7 endpoints.
+- ✅ **WS-2 Governance** — Rich `/gov/proposals|votes|dreps[/{id}[/votes]]|committee/votes|pool-votes`.
+  12 endpoints.
+- ✅ **WS-3 Asset mint history** — `assetMintHistory` indexed across all four backends (InMemory /
+  OffHeap / LayeredLsm / RocksDb); Rich `/asset/{id}/history`, `/policy/{id}/mints`. 2 endpoints.
+- ✅ **WS-4 Tx metadata labels** — `forEachMetadata` + `Cip25.labels`; Rich `/tx/metalabels`,
+  `/tx/by-metalabel/{label}`. 2 endpoints.
+- ✅ **Phase 4 / Phase 5 decisions** — [ADR-0031](../decisions/0031-koios-parity-ledger-reward-state.md)
+  (LSQ pass-through for current ledger state, out-of-parity for deep history) +
+  [ADR-0032](../decisions/0032-koios-shape-compat-facade.md) (Koios field names on Rich routes,
+  decline a drop-in facade).
+
+**Remaining true backlog (9), by disposition:**
+
+| Endpoint(s) | Disposition |
+|---|---|
+| `cli_protocol_params`, `era_summaries`, `epoch_params` (current) | **Decided — ADR-0031 Option B**: serve via the Ogmios `queryLedgerState` LSQ pass-through (Phase 2 / KP-5.x). A node-integration increment (N2C LSQ wire decode), not a routing gap. |
+| `account_updates`, `account_update_history` | Need a **cert-event index** (reg/dereg/deleg events per account) — `LedgerProjection` holds current delegation, not the event log. A new indexed store (4 backends), as WS-3 was. |
+| `address_list`, `account_list` | Full **enumeration + paging** of the by-address / by-stake keysets across 4 backends. Low practical value (whole-chain address lists); needs the KP-6.1 paging contract first. |
+| `epoch_block_protocols` | Needs the **block-header protocol version** indexed per epoch (not currently retained). |
+| `tx_outs_epoch` | An unbounded **epoch-scoped output scan**; low value, needs paging. |
+
+These are sequenced below (Phase 2 = the ADR-0031-B params/era/epoch increment; Phase 3 = the
+enumeration / cert-event work). They are deferred on a value-vs-infra-cost basis, not by oversight —
+each is a discrete, well-scoped increment.
+
 ## Goal
 
 Make the Kalxas **stack** answer the full public Koios REST surface (102 endpoints, OpenAPI v1.4.0),
