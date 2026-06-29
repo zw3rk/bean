@@ -109,6 +109,113 @@ public final class GovernorPeerProvider {
     return List.copyOf(out);
   }
 
+  /**
+   * The governor-curated peer set, partitioned: {@code all} is the full dial set (roots first, then
+   * the reserved big-ledger backbone, then the sqrt-weighted all-ledger fill), and {@code
+   * bigLedger} is the subset of {@code all} that is the big-ledger backbone (top-90%-stake pools).
+   * The follower dials {@code all}; {@code bigLedger} flags which of those are the fast-propagating
+   * core a forged block must reach (see {@code diffusion-reach-and-peer-selection.md} §5).
+   */
+  public record GovernorPeers(List<String> all, Set<String> bigLedger) {
+    public GovernorPeers {
+      all = List.copyOf(all); // preserve order (roots first); immutable snapshot
+      bigLedger = Set.copyOf(bigLedger);
+    }
+  }
+
+  /**
+   * Governor-curated peers <b>plus the big-ledger backbone</b> from the live ledger state. Unlike
+   * {@link #peers}, this also samples the top-90%-stake pools ({@link LedgerPeersKind#BIG}) and
+   * <em>reserves</em> their resolved relays: they are always included so forged blocks reach the
+   * fast-propagating core, never dropped by the {@code targetCount} cap. {@code excludePoolIdsHex}
+   * drops our own pools (no self-dialing — see {@link LedgerPeerSource#poolRelays}).
+   */
+  public static GovernorPeers governorPeers(
+      List<String> rootPeers,
+      LedgerState ledgerState,
+      DnsResolver resolver,
+      int targetCount,
+      int bigLedgerCount,
+      Set<String> excludePoolIdsHex,
+      RandomGenerator rng) {
+    return governorPeers(
+        rootPeers,
+        LedgerPeerSource.poolRelays(ledgerState, excludePoolIdsHex),
+        resolver,
+        targetCount,
+        bigLedgerCount,
+        rng);
+  }
+
+  /**
+   * The testable core: build {@link GovernorPeers} from {@code ledgerPools}. The big-ledger
+   * backbone (top-90% stake, {@link LedgerPeersKind#BIG}) is sampled and resolved <b>first</b> and
+   * reserved into {@code all} — so it survives the {@code targetCount} cap — then the roots (kept,
+   * first) and the sqrt-weighted all-ledger sample ({@link LedgerPeersKind#ALL}) fill the remaining
+   * budget up to {@code targetCount}. {@code bigLedger} is the resolved backbone, a subset of
+   * {@code all}.
+   *
+   * <p>With {@code bigLedgerCount == 0} no big sampling runs, so the RNG is consumed exactly as
+   * {@link #peers} would and {@code all} is byte-identical to the legacy all-ledger output.
+   */
+  public static GovernorPeers governorPeers(
+      List<String> rootPeers,
+      List<PoolRelays> ledgerPools,
+      DnsResolver resolver,
+      int targetCount,
+      int bigLedgerCount,
+      RandomGenerator rng) {
+    // 1. Big-ledger backbone first — reserved slots that the targetCount cap below never reclaims.
+    Set<String> big = new LinkedHashSet<>();
+    collectResolved(
+        big, rng, ledgerPools, bigLedgerCount, LedgerPeersKind.BIG, resolver, bigLedgerCount);
+
+    // 2. The full set: roots first, then the reserved backbone, then the sqrt-weighted all-ledger
+    //    fill up to targetCount (the backbone already in `all` cannot be evicted by this fill).
+    Set<String> all = new LinkedHashSet<>(rootPeers);
+    all.addAll(big);
+    collectResolved(
+        all,
+        rng,
+        ledgerPools,
+        targetCount - all.size(),
+        LedgerPeersKind.ALL,
+        resolver,
+        targetCount);
+
+    return new GovernorPeers(List.copyOf(all), big);
+  }
+
+  /**
+   * Oversample {@code count} ledger peers of {@code kind}, resolve, filter to routable public
+   * addresses (PS-1 — discovered relays are untrusted), and add their {@code host:port} to {@code
+   * into} until it reaches {@code cap}. A no-op when {@code count <= 0} or there are no pools, so
+   * it consumes no RNG in that case (matching {@link #peers}'s guard). Shared by the BIG and ALL
+   * passes.
+   */
+  private static void collectResolved(
+      Set<String> into,
+      RandomGenerator rng,
+      List<PoolRelays> pools,
+      int count,
+      LedgerPeersKind kind,
+      DnsResolver resolver,
+      int cap) {
+    if (count <= 0 || pools.isEmpty()) {
+      return;
+    }
+    // Oversample (draws repeat across pools and some relays won't resolve), then take up to `cap`.
+    Set<PeerAddress> sampled = LedgerPeerDiscovery.discover(rng, pools, count * 2, kind, resolver);
+    for (PeerAddress p : sampled) {
+      if (into.size() >= cap) {
+        break;
+      }
+      if (PublicAddressFilter.isPublic(p)) {
+        into.add(hostPort(p));
+      }
+    }
+  }
+
   /** A {@link PeerAddress} as the {@code host:port} the follow's {@code tcpFactory} parses. */
   static String hostPort(PeerAddress peer) {
     InetSocketAddress sa = peer.socketAddress();

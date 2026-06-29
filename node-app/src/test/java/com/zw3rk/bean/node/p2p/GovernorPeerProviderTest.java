@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.p2p;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.peerselection.DnsResolver;
@@ -75,5 +76,111 @@ final class GovernorPeerProviderTest {
     List<String> peers =
         GovernorPeerProvider.peers(List.of("1.0.0.1:3001"), onePool(), RESOLVER, 5, new Random(42));
     assertEquals(List.of("1.0.0.1:3001"), peers);
+  }
+
+  // ---- big-ledger sampling (governorPeers) -------------------------------------------------
+
+  // A multi-relay resolver: each pool relay resolves to one distinct public IPv4 so draws are
+  // pinned to a known host:port; an unknown relay resolves to nothing.
+  private static final DnsResolver MULTI =
+      relay -> {
+        if (relay instanceof RelayAccessPoint.Domain d) {
+          return switch (d.name()) {
+            case "relay-h" -> List.of(new PeerAddress.Ipv4(0x01000001L, 3001)); // 1.0.0.1
+            case "relay-w" -> List.of(new PeerAddress.Ipv4(0x02000002L, 3001)); // 2.0.0.2
+            case "relay-l" -> List.of(new PeerAddress.Ipv4(0x03000003L, 3001)); // 3.0.0.3
+            default -> List.of();
+          };
+        }
+        return List.of();
+      };
+
+  private static PoolRelays pool(long num, long den, String relayName) {
+    return new PoolRelays(
+        Rational.of(num, den), List.of(new RelayAccessPoint.Domain(relayName, 3001)));
+  }
+
+  // One overwhelmingly dominant pool (0.95) → sole big-ledger pool (the 0.05 light pool's
+  // predecessor cumulative 0.95 > 0.9 quota, so it is outside the big set) but still sampled by the
+  // sqrt-weighted ALL path.
+  private static List<PoolRelays> heavyLight() {
+    return List.of(pool(95, 100, "relay-h"), pool(5, 100, "relay-l"));
+  }
+
+  // Two ~equal dominant pools (0.46/0.46) holding the top 90% → both are big-ledger pools; the 0.08
+  // tail pool is excluded from the big set.
+  private static List<PoolRelays> twoBig() {
+    return List.of(pool(46, 100, "relay-h"), pool(46, 100, "relay-w"), pool(8, 100, "relay-l"));
+  }
+
+  @Test
+  void bigLedgerPeersAppearInBothAllAndBigLedger() {
+    GovernorPeerProvider.GovernorPeers gp =
+        GovernorPeerProvider.governorPeers(List.of(), heavyLight(), MULTI, 5, 2, new Random(42));
+    assertTrue(gp.bigLedger().contains("1.0.0.1:3001"), "heavy pool relay is a big-ledger peer");
+    assertTrue(gp.all().contains("1.0.0.1:3001"), "heavy pool relay also appears in the full set");
+  }
+
+  @Test
+  void bigLedgerIsSubsetOfAll() {
+    GovernorPeerProvider.GovernorPeers gp =
+        GovernorPeerProvider.governorPeers(
+            List.of("10.0.0.1:3001"), heavyLight(), MULTI, 5, 2, new Random(42));
+    assertFalse(gp.bigLedger().isEmpty(), "the big-ledger backbone is non-empty");
+    assertTrue(gp.all().containsAll(gp.bigLedger()), "every big-ledger peer is also in `all`");
+  }
+
+  @Test
+  void rootsComeFirstInAll() {
+    GovernorPeerProvider.GovernorPeers gp =
+        GovernorPeerProvider.governorPeers(
+            List.of("10.0.0.1:3001"), heavyLight(), MULTI, 5, 2, new Random(42));
+    assertEquals("10.0.0.1:3001", gp.all().get(0), "the configured root peer is first in `all`");
+  }
+
+  @Test
+  void bigLedgerPeersSurviveTheTargetCountCap() {
+    // targetCount=1 would admit only ONE ledger peer, yet the two reserved big-ledger backbone
+    // peers must both survive — the cap never drops a backbone peer, so `all` exceeds targetCount
+    // rather than losing one. bigLedgerCount=6 oversamples the two equal pools so both resolve.
+    GovernorPeerProvider.GovernorPeers gp =
+        GovernorPeerProvider.governorPeers(List.of(), twoBig(), MULTI, 1, 6, new Random(42));
+    assertEquals(2, gp.bigLedger().size(), "both big pools resolved to distinct big-ledger peers");
+    assertTrue(gp.all().containsAll(gp.bigLedger()), "both backbone peers kept despite the cap");
+    assertEquals(2, gp.all().size(), "the targetCount=1 cap did not drop a reserved backbone peer");
+  }
+
+  @Test
+  void allSetIsStillSqrtSampledWhenBigDisabled() {
+    // bigLedgerCount=0 skips big sampling entirely → the RNG is consumed identically to the legacy
+    // peers(...) path, so `all` is byte-identical to the established sqrt-weighted output.
+    List<PoolRelays> pools = heavyLight();
+    List<String> baseline =
+        GovernorPeerProvider.peers(List.of("10.0.0.1:3001"), pools, MULTI, 5, new Random(7));
+    GovernorPeerProvider.GovernorPeers gp =
+        GovernorPeerProvider.governorPeers(
+            List.of("10.0.0.1:3001"), pools, MULTI, 5, 0, new Random(7));
+    assertEquals(baseline, gp.all(), "ALL/sqrt sampling is preserved when big-ledger is disabled");
+  }
+
+  @Test
+  void emptyDistributionYieldsEmptyBigLedgerWithoutThrowing() {
+    GovernorPeerProvider.GovernorPeers gp =
+        GovernorPeerProvider.governorPeers(
+            List.of("10.0.0.1:3001"), List.of(), MULTI, 5, 2, new Random(42));
+    assertTrue(gp.bigLedger().isEmpty(), "no pools → no big-ledger peers");
+    assertEquals(List.of("10.0.0.1:3001"), gp.all(), "only the configured roots remain");
+  }
+
+  @Test
+  void bigLedgerCountZeroLeavesAllUnchanged() {
+    List<PoolRelays> pools = heavyLight();
+    List<String> baseline =
+        GovernorPeerProvider.peers(List.of("10.0.0.1:3001"), pools, MULTI, 5, new Random(13));
+    GovernorPeerProvider.GovernorPeers gp =
+        GovernorPeerProvider.governorPeers(
+            List.of("10.0.0.1:3001"), pools, MULTI, 5, 0, new Random(13));
+    assertTrue(gp.bigLedger().isEmpty(), "bigLedgerCount=0 → empty bigLedger");
+    assertEquals(baseline, gp.all(), "`all` matches the big-disabled baseline");
   }
 }
