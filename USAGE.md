@@ -173,8 +173,17 @@ nix develop -c gradle :node-app:relayAuthKeygen -PkeygenArgs="<coldSecretHex> [c
 ```
 
 The relay runs with `--upstream-listen <port> --pool-cold-vkey <poolColdVKeyHex>` (the cold vkey is
-public/on-chain). The producer (`FullNodeMain`, wiring owner-gated) runs `RelayUpstreamClient` per
-relay with the minted secret + cert. See `lode/plan/light-relay-roadmap.md` W1.
+public/on-chain). The producer (the full node) dials its relays — pipe the keygen's
+`relay-auth-secret-hex` / `relay-auth-cert-hex` into files and pass:
+
+```sh
+# producer side (FullNodeMain): dial the relays from behind NAT and serve our chain over each.
+nix develop -c gradle :node-app:fullNode -PfullNodeArgs="--network preview \
+  --relay relay1.example:3001,relay2.example:3001 \
+  --relay-auth-skey keys/relay-auth.skey --relay-auth-cert keys/relay-auth.cert"
+```
+
+See `lode/plan/light-relay-roadmap.md` W1.
 
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 
