@@ -57,6 +57,7 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
   private final Deque<Entry> queue = new ArrayDeque<>();
   private final Set<String> ids = new HashSet<>();
   private long version;
+  private boolean closed;
 
   public RelayTxForwarder(int maxBuffered) {
     if (maxBuffered < 1) {
@@ -116,7 +117,7 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
   @Override
   public synchronized void awaitChange(long lastSeenVersion, Duration timeout) {
     long deadline = System.nanoTime() + timeout.toNanos();
-    while (version == lastSeenVersion) {
+    while (version == lastSeenVersion && !closed) {
       long left = deadline - System.nanoTime();
       if (left <= 0) {
         return;
@@ -128,6 +129,14 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
         return;
       }
     }
+  }
+
+  /**
+   * Wake a provider parked in {@link #awaitChange} so it doesn't sleep out its timeout on shutdown.
+   */
+  public synchronized void close() {
+    closed = true;
+    notifyAll();
   }
 
   /** The number of transactions currently buffered (for observability/tests). */

@@ -64,6 +64,7 @@ public final class RelayService implements AutoCloseable {
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain fan-out only
   private final RelayServer relay;
   private final AtomicBoolean running = new AtomicBoolean(true);
+  private volatile Thread follower;
 
   public RelayService(Config config) throws IOException {
     this.config = config;
@@ -86,18 +87,19 @@ public final class RelayService implements AutoCloseable {
 
   /** Start following the upstream (on a virtual thread) and accepting public peers. */
   public void start() {
-    Thread.ofVirtual()
-        .name("relay-follow")
-        .start(
-            () ->
-                RelayFollower.follow(
-                    config.upstreamHost(),
-                    config.upstreamPort(),
-                    config.networkMagic(),
-                    window,
-                    running::get,
-                    config.reconnectBackoffMillis(),
-                    txForwarder));
+    follower =
+        Thread.ofVirtual()
+            .name("relay-follow")
+            .start(
+                () ->
+                    RelayFollower.follow(
+                        config.upstreamHost(),
+                        config.upstreamPort(),
+                        config.networkMagic(),
+                        window,
+                        running::get,
+                        config.reconnectBackoffMillis(),
+                        txForwarder));
     relay.start();
   }
 
@@ -119,7 +121,17 @@ public final class RelayService implements AutoCloseable {
   @Override
   public void close() {
     running.set(false); // stop the follow loop's reconnect
+    Thread current = follower;
+    if (current != null) {
+      // Interrupt the follow thread so it does not stay parked on the upstream read until the next
+      // upstream message / the socket read-timeout backstop (a virtual thread's blocking socket I/O
+      // is interruptible). The follow loop then sees running=false and returns, closing its mux.
+      current.interrupt();
+    }
     relay.close(); // stop accepting + drop the public listener
     window.close(); // release any peer parked at the tip
+    if (txForwarder != null) {
+      txForwarder.close(); // release a provider parked awaiting a tx
+    }
   }
 }

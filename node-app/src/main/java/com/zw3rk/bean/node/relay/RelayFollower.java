@@ -64,6 +64,9 @@ public final class RelayFollower {
   /** Retry budget for a short/empty BlockFetch reply before reconnecting. */
   static final int BLOCK_FETCH_ATTEMPTS = 3;
 
+  /** Recent points offered on a resume MsgFindIntersect (tip + exponential-offset ancestors). */
+  static final int CHECKPOINT_LADDER = 16;
+
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
   private static final int HANDSHAKE_TIMEOUT_MILLIS = 10_000;
@@ -160,14 +163,20 @@ public final class RelayFollower {
       BlockFetchClient blockFetch,
       WindowedChainReader window,
       BooleanSupplier running) {
-    // Resume from our window tip (ORIGIN when empty). A non-archival upstream (snapshot/pruned
-    // bean,
-    // ADR-0020) refuses an origin intersect; the window is ephemeral, so on a not-found we clear it
-    // and re-anchor at the upstream's current tip, following forward (it refills to depth k —
-    // design
-    // edge case 7).
-    Point start = window.tip().point();
-    ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
+    // Resume by offering a LADDER of recent points (tip + exponential-offset ancestors), so a small
+    // upstream rollback that happened while we were away intersects at a still-shared deeper point
+    // —
+    // a small rollback, not a full window clear. If NONE match (a deep reorg, or a non-archival
+    // upstream — snapshot/pruned bean, ADR-0020 — that refuses our points/origin), the window is
+    // ephemeral: clear it and re-anchor at the upstream's current tip, following forward (it
+    // refills
+    // to depth k — design edge case 7).
+    List<Point> checkpoints = window.recentCheckpoints(CHECKPOINT_LADDER);
+    if (checkpoints.isEmpty()) {
+      checkpoints =
+          List.of(Point.ORIGIN); // empty window — try genesis (a genesis-holding upstream)
+    }
+    ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
     if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
       window.rollbackTo(Point.ORIGIN); // drop a stale/orphaned window; re-anchor forward
       Point upstreamTip = notFound.tip().point();
@@ -226,6 +235,9 @@ public final class RelayFollower {
         case ChainSyncMessage.RollBackward rollBackward -> {
           batch.clear(); // abandon buffered (not-yet-added) blocks on the old fork
           if (cursorPositioned) {
+            // A live reorg: roll the window back. A target outside the window is a reorg deeper
+            // than
+            // we can serve — reconnect and resync from a known point rather than desync.
             boolean rolled = window.rollbackTo(rollBackward.point());
             if (!rolled && !rollBackward.point().isOrigin()) {
               throw new ProtocolException(
@@ -233,10 +245,17 @@ public final class RelayFollower {
                       + rollBackward.point()
                       + ") — resyncing");
             }
-            received = received(window);
           } else {
-            cursorPositioned = true; // initial cursor positioning at the intersection (not a reorg)
+            // The first reply positions our cursor at the intersection. If the ladder intersected
+            // at
+            // a point DEEPER than our tip (a small upstream reorg while we were away), roll the
+            // window back to it so the orphaned suffix is dropped and the new fork links; if it is
+            // our tip (no reorg) or an empty-window re-anchor, rollbackTo is a harmless no-op (a
+            // false return here is fine — it is positioning, not a reorg, so we do NOT throw).
+            window.rollbackTo(rollBackward.point());
+            cursorPositioned = true;
           }
+          received = received(window);
         }
         case ChainSyncMessage.Done ignored -> {
           added += flushBatch(window, blockFetch, batch);

@@ -74,6 +74,30 @@ final class RelayMainTest {
   }
 
   @Test
+  void ipv6UpstreamIsParsedCorrectly() {
+    // Bracketed IPv6 with a port.
+    RelayService.Config bracketed =
+        RelayMain.parseConfig(new String[] {"--upstream", "[fd00::1]:4001"});
+    assertEquals("fd00::1", bracketed.upstreamHost());
+    assertEquals(4001, bracketed.upstreamPort());
+
+    // Bare IPv6 (multiple colons, no brackets) → default N2N port, NOT mis-split on the last colon.
+    RelayService.Config bare = RelayMain.parseConfig(new String[] {"--upstream", "fd00::1"});
+    assertEquals("fd00::1", bare.upstreamHost());
+    assertEquals(3001, bare.upstreamPort());
+
+    // Bracketed IPv6 without a port.
+    RelayService.Config noPort = RelayMain.parseConfig(new String[] {"--upstream", "[::1]"});
+    assertEquals("::1", noPort.upstreamHost());
+    assertEquals(3001, noPort.upstreamPort());
+
+    // A bare host (no colon) → default port.
+    RelayService.Config host = RelayMain.parseConfig(new String[] {"--upstream", "bean.lan"});
+    assertEquals("bean.lan", host.upstreamHost());
+    assertEquals(3001, host.upstreamPort());
+  }
+
+  @Test
   void upstreamIsRequired() {
     IllegalArgumentException ex =
         assertThrows(

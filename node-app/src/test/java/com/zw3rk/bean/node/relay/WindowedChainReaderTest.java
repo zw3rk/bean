@@ -231,15 +231,24 @@ final class WindowedChainReaderTest {
   @Test
   void aConsumerThatFellOffTheWindowMustReIntersect() {
     WindowedChainReader reader = new WindowedChainReader(3, 10);
-    addRange(reader, 0, 6); // window is now [4,5,6]
+    addRange(reader, 0, 6); // window is now [4,5,6]; anchor = block 4 at slot 400
 
-    // The consumer's old cursor (block 1) is gone → no intersection → it must re-sync.
+    // A consumer whose old cursor (block 1, slot 100) fell off the BACK of the window: it is OLDER
+    // than the anchor (slot 400), so the anchor is AHEAD of it — rollbackPoint must NOT roll it
+    // "back" to a point ahead of it (a ChainSync violation). It returns empty; the peer
+    // re-intersects
+    // (findIntersect of its gone point is empty too) and re-syncs from a deeper source.
     assertTrue(reader.findIntersect(List.of(point(1))).isEmpty());
-    // rollbackPoint of an off-chain cursor is the window anchor (the deepest point we still hold).
-    assertEquals(Optional.of(point(4)), reader.rollbackPoint(point(1)));
-    // An on-chain cursor needs no rollback.
+    assertTrue(
+        reader.rollbackPoint(point(1)).isEmpty(), "no forward rollback for a fell-behind peer");
+
+    // A REORGED cursor (off-chain but at/after the anchor in slot) IS rolled back to the anchor —
+    // the anchor is a genuine ancestor (the common ancestor of any rollback within the window).
+    Point reorged = Point.at(slot(5) + 1, hash(99)); // slot 501 ≥ anchor slot 400, unknown hash
+    assertEquals(Optional.of(point(4)), reader.rollbackPoint(reorged));
+
+    // An on-chain cursor needs no rollback; the origin is always on chain.
     assertTrue(reader.rollbackPoint(point(5)).isEmpty());
-    // The origin is always on chain — never a rollback target.
     assertTrue(reader.rollbackPoint(Point.ORIGIN).isEmpty());
   }
 

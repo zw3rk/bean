@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.node.NetworkTarget;
 import java.util.concurrent.CountDownLatch;
 
 /**
@@ -100,26 +101,46 @@ public final class RelayMain {
           "--upstream <host:port> is required (the bean producer this relay fans out)");
     }
 
-    long magic = magicFor(network);
+    // Reuse NetworkTarget for the magic (it imports only java.time — no crypto/ledger — so it does
+    // not compromise the relay's crypto-free isolation) rather than duplicate the magic table here.
+    long magic = NetworkTarget.resolve(network).magic();
     int k = securityParam(magic);
     int window = windowHeaders != null ? windowHeaders : k + WINDOW_MARGIN;
     int bodyCache = bodyCacheBlocks != null ? bodyCacheBlocks : window;
-    int colon = upstream.lastIndexOf(':');
-    String host = colon > 0 ? upstream.substring(0, colon) : upstream;
-    int port = colon > 0 ? Integer.parseInt(upstream.substring(colon + 1)) : 3001;
 
+    HostPort upstreamAddr = parseHostPort(upstream);
     return new RelayService.Config(
-        magic, host, port, listenPort, window, bodyCache, txBuffer, reconnectBackoffMillis);
+        magic,
+        upstreamAddr.host(),
+        upstreamAddr.port(),
+        listenPort,
+        window,
+        bodyCache,
+        txBuffer,
+        reconnectBackoffMillis);
   }
 
-  /** Network magic from a network name (no crypto/genesis needed — the relay validates nothing). */
-  static long magicFor(String network) {
-    return switch (network) {
-      case "preview" -> 2L;
-      case "preprod" -> 1L;
-      case "mainnet" -> 764824073L;
-      default -> throw new IllegalArgumentException("unknown network: " + network);
-    };
+  private record HostPort(String host, int port) {}
+
+  /**
+   * Split {@code host:port} — IPv6-safe: {@code [ipv6]:port}, {@code [ipv6]}, a bare IPv6, or
+   * host:port.
+   */
+  static HostPort parseHostPort(String spec) {
+    if (spec.startsWith("[")) { // bracketed IPv6: [::1] or [::1]:3001
+      int rb = spec.indexOf(']');
+      if (rb < 0) {
+        throw new IllegalArgumentException("malformed --upstream (missing ']'): " + spec);
+      }
+      String host = spec.substring(1, rb);
+      boolean hasPort = rb + 1 < spec.length() && spec.charAt(rb + 1) == ':';
+      return new HostPort(host, hasPort ? Integer.parseInt(spec.substring(rb + 2)) : 3001);
+    }
+    int colon = spec.indexOf(':');
+    if (colon > 0 && colon == spec.lastIndexOf(':')) { // exactly one colon → host:port (IPv4 / DNS)
+      return new HostPort(spec.substring(0, colon), Integer.parseInt(spec.substring(colon + 1)));
+    }
+    return new HostPort(spec, 3001); // bare host or bare IPv6 (multiple colons) → default N2N port
   }
 
   /** The security parameter k (the max rollback depth): Preview 432, preprod/mainnet 2160. */

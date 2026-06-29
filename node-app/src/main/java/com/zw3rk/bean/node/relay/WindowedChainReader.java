@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -38,9 +39,10 @@ import java.util.Optional;
  *   <li>a <b>header ring</b> — a contiguous suffix of the chain's headers, capped at {@code
  *       maxHeaders} (set to {@code k + margin}, so any legitimate rollback target — within {@code
  *       k} of the tip — is still present), and
- *   <li>a <b>recent-body LRU</b> — block bodies keyed by header hash, capped at {@code maxBodies};
- *       a body-cache miss for a point whose header is still in the window falls back to an
- *       <b>on-demand upstream refetch</b> ({@link BodyFetcher}).
+ *   <li>a <b>recent-body cache</b> — block bodies keyed by header hash, capped at {@code maxBodies}
+ *       with insertion-order eviction (consistent with the header window); a miss for a point whose
+ *       header is still in the window falls back to an <b>on-demand upstream refetch</b> ({@link
+ *       BodyFetcher}).
  * </ul>
  *
  * <p>This is structurally what {@code storage.ChainDb}'s recent fragment already is, and it serves
@@ -48,8 +50,9 @@ import java.util.Optional;
  * ChainDbChainReader} feeds. It differs from {@code ChainDb}/{@code ChainDbChainReader} in exactly
  * two ways (per {@code lode/research/networking/light-relay-design.md} §2.2, §8a): it <b>relaxes
  * ingest</b> (it validates nothing — it trusts the single upstream — keeping only the {@code
- * prevHash}-links-the-tip check so the window stays a single linked chain) and it <b>caps with an
- * LRU</b> instead of settling deeper-than-{@code k} blocks to an on-disk {@code ImmutableDb}.
+ * prevHash}-links-the-tip check so the window stays a single linked chain) and it <b>caps with a
+ * bounded cache</b> instead of settling deeper-than-{@code k} blocks to an on-disk {@code
+ * ImmutableDb}.
  *
  * <p><b>#52-safe by construction:</b> there is no fork choice and no peer-discovered chain adoption
  * here — the window mirrors exactly one upstream. Downstream peers are pure consumers (§5).
@@ -79,6 +82,14 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
 
   /** A header in the window: chain position + the verbatim era-tagged header bytes. */
   private record Entry(long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
+    Entry {
+      // Defensively copy the byte[] fields (CLAUDE.md): the window holds this entry long-term and
+      // serves its header verbatim to every peer, so it must not alias a caller's array.
+      hash = hash.clone();
+      prevHash = prevHash.clone();
+      header = header.clone();
+    }
+
     Point point() {
       return Point.at(slotNo, hash);
     }
@@ -94,8 +105,12 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
   private final Deque<Entry> window = new ArrayDeque<>();
   private final Map<String, Entry> byHash = new HashMap<>();
   private final Map<Long, Entry> byNumber = new HashMap<>();
-  // Recent-body LRU (access-order), guarded by `this`; evicts the eldest beyond maxBodies.
-  private final LinkedHashMap<String, byte[]> bodyLru;
+  // Recent-body cache, guarded by `this`. INSERTION-order eviction (not access-order): the eldest
+  // is the oldest-inserted block, matching the header window's FIFO eviction, so the two never
+  // diverge — a serving thread's block() read must NOT be able to make removeEldestEntry evict a
+  // body whose header is still in the window (which would serve an in-window block as missing).
+  // Diffusion also wants the newest k bodies (the tip), which insertion-order keeps.
+  private final LinkedHashMap<String, byte[]> bodyCache;
 
   private long tipVersion;
   private boolean closed;
@@ -108,7 +123,7 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
   /**
    * @param maxHeaders header-window cap; set to {@code k + margin} (Preview k=432, preprod/mainnet
    *     k=2160) so any legitimate rollback target is still in the window
-   * @param maxBodies recent-body LRU cap; a miss within the window falls back to {@code refetch}
+   * @param maxBodies recent-body cache cap; a miss within the window falls back to {@code refetch}
    * @param refetch on-demand upstream body fetch on a cache miss (may be {@code null})
    */
   public WindowedChainReader(int maxHeaders, int maxBodies, BodyFetcher refetch) {
@@ -118,8 +133,11 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     this.maxHeaders = maxHeaders;
     this.maxBodies = maxBodies;
     this.refetch = refetch;
-    this.bodyLru =
-        new LinkedHashMap<>(16, 0.75f, true) {
+    // accessOrder=false: insertion-order eviction, so the eldest is the oldest-INSERTED body —
+    // the same block the header window evicts first. A serving thread's get() must not reorder the
+    // eviction victim (which could drop an in-window block's body); see the field comment.
+    this.bodyCache =
+        new LinkedHashMap<>(16, 0.75f, false) {
           @Override
           protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
             return size() > WindowedChainReader.this.maxBodies;
@@ -140,24 +158,21 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     if (tip != null && !java.util.Arrays.equals(tip.hash(), block.prevHash())) {
       return false; // does not extend our chain
     }
+    // The Entry compact constructor clones the byte[] fields, so we pass the block's arrays
+    // directly.
     Entry entry =
-        new Entry(
-            block.blockNo(),
-            block.slotNo(),
-            block.hash().clone(),
-            block.prevHash().clone(),
-            block.header().clone());
+        new Entry(block.blockNo(), block.slotNo(), block.hash(), block.prevHash(), block.header());
     window.addLast(entry);
     String key = key(entry.hash());
     byHash.put(key, entry);
     byNumber.put(entry.blockNo(), entry);
-    bodyLru.put(key, block.body().clone());
+    bodyCache.put(key, block.body().clone());
     while (window.size() > maxHeaders) {
       Entry old = window.removeFirst();
       String oldKey = key(old.hash());
       byHash.remove(oldKey);
       byNumber.remove(old.blockNo());
-      bodyLru.remove(oldKey);
+      bodyCache.remove(oldKey);
     }
     bumpTip();
     return true;
@@ -174,7 +189,7 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
         window.clear();
         byHash.clear();
         byNumber.clear();
-        bodyLru.clear();
+        bodyCache.clear();
         bumpTip();
       }
       return true;
@@ -188,7 +203,7 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
       String key = key(dropped.hash());
       byHash.remove(key);
       byNumber.remove(dropped.blockNo());
-      bodyLru.remove(key);
+      bodyCache.remove(key);
     }
     bumpTip();
     return true;
@@ -276,7 +291,7 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     }
     String key = key(point.hash());
     synchronized (this) {
-      byte[] cached = bodyLru.get(key);
+      byte[] cached = bodyCache.get(key);
       if (cached != null) {
         return Optional.of(cached);
       }
@@ -294,7 +309,7 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     byte[] body = fetched.get();
     synchronized (this) {
       if (byHash.containsKey(key)) { // may have been evicted while we fetched
-        bodyLru.put(key, body);
+        bodyCache.put(key, body);
       }
     }
     return Optional.of(body);
@@ -305,14 +320,52 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
     if (cursor.isOrigin() || byHash.containsKey(key(cursor.hash()))) {
       return Optional.empty(); // origin is always on chain; a retained cursor was not reorged away
     }
-    // Off-chain cursor: roll the peer back to the deepest point we still hold (the window anchor).
-    // The window (>= k + margin) is deeper than any legitimate rollback (<= k), so the anchor is an
-    // ancestor of any chain the peer could have synced from us. This mirrors ChainDbChainReader,
-    // whose analog of the anchor is the settled (immutable) tip — conservative on the rare
-    // rollback,
-    // but correct; the steady-state diffusion path never reaches it.
     Entry anchor = window.peekFirst();
-    return Optional.of(anchor == null ? Point.ORIGIN : anchor.point());
+    if (anchor == null) {
+      return Optional.empty(); // empty window — nothing to roll back to
+    }
+    // Off-chain cursor. Roll the peer back to the window anchor (the deepest point we hold) ONLY
+    // when the anchor is genuinely an ANCESTOR — i.e. the cursor is at/after the anchor in slot, so
+    // a reorg dropped a fork the cursor was on (the window >= k + margin > any legitimate rollback,
+    // so the common ancestor is in the window). A cursor OLDER than the anchor is a peer that fell
+    // off the back of the window, or one we re-anchored past (ADR-0020 non-archival re-anchor): the
+    // anchor is AHEAD of it, so a "rollback" to the anchor would be a forward roll to a point the
+    // peer never had — a ChainSync violation that honest peers treat as misbehaviour. Such a peer
+    // must re-intersect / fetch the gap from an archival node (design §6 edge case 3); we return
+    // empty rather than emit a bogus rollback. (ChainDbChainReader does not hit this: its settled
+    // blocks are never evicted, so an old on-chain cursor stays retrievable.)
+    return cursor.slotNo() >= anchor.slotNo() ? Optional.of(anchor.point()) : Optional.empty();
+  }
+
+  /**
+   * Up to {@code max} chain points for a resume {@code MsgFindIntersect}, newest first: the tip,
+   * then ancestors at exponentially growing depths (0, 1, 2, 4, 8, …) within the window. Offering
+   * this ladder (not just the tip) lets the follow loop re-anchor on a <em>small</em> upstream
+   * rollback by intersecting at a still-shared deeper point — a small rollback instead of clearing
+   * the whole window. Empty when the window is empty.
+   */
+  public synchronized List<Point> recentCheckpoints(int max) {
+    List<Point> points = new ArrayList<>();
+    Entry tip = window.peekLast();
+    if (tip == null) {
+      return points;
+    }
+    long anchorNo = window.peekFirst().blockNo();
+    long offset = 0;
+    long step = 1;
+    while (points.size() < max) {
+      long blockNo = tip.blockNo() - offset;
+      if (blockNo < anchorNo) {
+        break;
+      }
+      Entry e = byNumber.get(blockNo);
+      if (e != null) {
+        points.add(e.point());
+      }
+      offset += step;
+      step *= 2;
+    }
+    return points;
   }
 
   @Override

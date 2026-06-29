@@ -272,6 +272,53 @@ final class RelayFollowerTest {
     upstreamDb.close();
   }
 
+  @Test
+  @Timeout(30)
+  void aSmallUpstreamReorgWhileDisconnectedIsASmallRollbackNotAFullClear(@TempDir Path dir)
+      throws Exception {
+    ChainDb upstreamDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    List<Blk> base = RelayChainFixtures.chain(8); // 0..7
+    RelayChainFixtures.seed(upstreamDb, base);
+    try (RelayServer upstream = new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb))) {
+      upstream.start();
+      WindowedChainReader window = new WindowedChainReader(100, 100);
+
+      // Connection 1 catches the whole 0..7 window, then drops.
+      AtomicBoolean running1 = new AtomicBoolean(true);
+      Conn conn1 = connect(upstream.port());
+      Thread f1 = runSync(conn1, window, running1);
+      await(() -> window.headerCount() == 8, 20_000);
+      stop(running1, conn1, f1);
+
+      // While disconnected the upstream does a SMALL reorg: roll back to block 5, adopt fork
+      // 6'..7'.
+      assertTrue(upstreamDb.rollbackTo(base.get(5).headerHash()));
+      List<Blk> fork = RelayChainFixtures.chainFrom(6, 2, base.get(5).headerHash(), 9_000); // 6',7'
+      RelayChainFixtures.seed(upstreamDb, fork);
+      Blk newTip = fork.get(fork.size() - 1); // block 7'
+
+      // Connection 2: the resume LADDER intersects at the still-shared block 5, so the relay does a
+      // SMALL rollback (drops the 2 orphaned blocks) instead of clearing the whole window.
+      AtomicBoolean running2 = new AtomicBoolean(true);
+      Conn conn2 = connect(upstream.port());
+      Thread f2 = runSync(conn2, window, running2);
+      await(() -> newTip.point().equals(window.tip().point()), 20_000);
+
+      assertEquals(8, window.headerCount(), "0..5,6',7' — the window was not collapsed");
+      // The shared prefix survived (NOT a full clear): block 0 is still served.
+      assertArrayEquals(base.get(0).body(), window.block(base.get(0).point()).orElseThrow());
+      assertEquals(
+          java.util.Optional.of(base.get(5).point()),
+          window.findIntersect(List.of(base.get(5).point())),
+          "the common ancestor (block 5) is retained");
+      assertTrue(
+          window.findIntersect(List.of(base.get(7).point())).isEmpty(), "old block 7 was dropped");
+      assertArrayEquals(newTip.body(), window.block(newTip.point()).orElseThrow());
+      stop(running2, conn2, f2);
+    }
+    upstreamDb.close();
+  }
+
   // ---- follow(): dial + reconnect-on-failure + clean stop --------------------------------------
 
   @Test
