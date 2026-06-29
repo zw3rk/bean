@@ -193,6 +193,11 @@ schemas.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
+- [x] Current public DEX/CNT route recheck is mirrored in the analytics ledger:
+  [Public DEX/CNT route recheck - 2026-06-29](../reports/2026-06-29-public-dex-cnt-recheck.md)
+  confirms the public row set remains `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while
+  `WINGRIDERS_V2` is still implemented-only; DEX pair-label, CNT label, and CIP-26/order-detail
+  evidence pass for the current public load without closing future reload/deploy gates.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.

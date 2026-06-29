@@ -1508,6 +1508,14 @@ integration gate is actually complete.
 - [x] Current Worker/static deploy evidence is archived for the pending-order UI replay bundle:
   `0.1.0+1dc03aa60ec8` is public, status/coverage protocol sets agree, DEX/CNT label evidence passes,
   and WingRiders remains correctly absent from `public_row_dexes` until its future backfill/load.
+- [x] Public DEX/CNT route recheck is archived without closing recurring gates:
+  [Public DEX/CNT route recheck - 2026-06-29](../reports/2026-06-29-public-dex-cnt-recheck.md)
+  confirms `/v1/status` and `/v1/dex/coverage` still agree on
+  `implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2` and
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; public DEX pair-label, CNT label, and
+  CIP-26/order-detail evidence scripts pass. WingRiders production coverage, future protocol coverage,
+  recurring CNT/CIP-26 reload health, deterministic mempool proof, live pending/filled proof, and
+  linear-only landing remain unchecked below.
 - [x] Worker pending-order/mempool boundary regression coverage is now explicit:
   `worker-pending-order.test.ts` covers malformed pending-order JSON, structurally invalid
   pending-order payloads, and `/v1/mempool?network=MAINNET` bad-network rejection without hitting

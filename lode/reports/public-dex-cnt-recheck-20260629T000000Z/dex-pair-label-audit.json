@@ -1,0 +1,21 @@
+{
+  "network": "mainnet",
+  "pools_rows": 200,
+  "pairs_rows": 200,
+  "volume_rows": 100,
+  "orderbook_fill_rows": 0,
+  "trade_pairs_queried": 20,
+  "trade_rows": 1715,
+  "rows_checked": 2215,
+  "checked_labels": 8660,
+  "decoded_labels": 8654,
+  "shortened_raw_fallbacks": 6,
+  "dex_samples": {
+    "SUNDAESWAP_V3": 333,
+    "MINSWAP_V1": 564,
+    "MINSWAP_V2": 1018
+  },
+  "required_dex_samples": {},
+  "errors": [],
+  "status": "ok"
+}
