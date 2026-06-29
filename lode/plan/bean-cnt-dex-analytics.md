@@ -960,9 +960,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   stream-frame/post matching, network consistency, and browser replay regressions. This closes the
   local synthetic evidence hardening item only; deterministic mainnet body capture and live
   pending/filled proof remain open below.
-- [ ] Harden future deploy/status UI evidence before claiming a new Worker/static deploy is healthy:
-  reject status/coverage drift, missing Worker metadata, invalid screenshots, empty route samples, and
-  required-DEX evidence gaps in the operational evidence bundle.
+- [x] Harden future deploy/status UI evidence before claiming a new Worker/static deploy is healthy:
+  the operational evidence bundle now rejects status/coverage drift, missing Worker metadata,
+  invalid screenshots, empty route samples, and required-DEX evidence gaps. This closes the local
+  evidence-contract hardening item only; every future production deploy/reload still needs a fresh
+  archived evidence run.
 - [ ] Continue GeniusYield order-book execution decoding locally without claiming public coverage:
   prove complete fills emit `dex_orderbook_fill`, partial/oracle/cancel shapes fail closed until real
   vectors are pinned, and no pool/swap rows leak from order-book contexts.
