@@ -172,8 +172,9 @@ tasks.register<JavaExec>("relay") {
 }
 
 // Topology-(i) offline ceremony (#58): mint a relay-auth key + cold-signed cert so a NAT'd producer
-// can authenticate to its relay's --upstream-listen port. Run where the pool cold key lives.
-//   gradle :node-app:relayAuthKeygen -PkeygenArgs="<coldSecretHex> [counter]"
+// can authenticate to its relay's --upstream-listen port. Reads the pool cold key from a FILE; run
+// OFFLINE where the cold key lives. Full procedure: lode/runbooks/relay-auth-keygen.md
+//   gradle :node-app:relayAuthKeygen -PkeygenArgs="/path/to/cold.skey [counter]"
 tasks.register<JavaExec>("relayAuthKeygen") {
     group = "application"
     description = "Mint a relay-auth key + cold-signed cert (offline) for topology (i) producer auth."

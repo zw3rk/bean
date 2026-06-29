@@ -17,8 +17,13 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.crypto.Ed25519;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The offline key/cert <b>ceremony</b> for topology (i) option (1) (M58, W1d): mint a fresh,
@@ -56,28 +61,59 @@ public final class RelayAuthKeygen {
   }
 
   /**
-   * Offline CLI: {@code RelayAuthKeygen <coldSecretHex> [counter]} prints the relay-auth secret
-   * (hex) and the cert (hex) to stdout. The operator supplies the raw 32-byte cold secret
-   * (extracted from the pool cold key, offline); pipe the outputs to files. Hex in/out keeps the
-   * tool dependency-free (no key-envelope parsing) and unambiguous.
+   * Extract the 32-byte Ed25519 cold secret from a pool cold-signing-key file: a cardano
+   * text-envelope ({@code {"type":"StakePoolSigningKey_ed25519",..,"cborHex":"5820<seed>"}}) or a
+   * file holding the raw hex (with or without the {@code 5820} CBOR {@code bstr(32)} prefix).
+   * Reading the key from a FILE keeps the secret off the command line (out of {@code ps} / shell
+   * history).
    */
-  public static void main(String[] args) {
+  static byte[] extractColdSecret(String fileContent) {
+    String hex;
+    Matcher m = Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"").matcher(fileContent);
+    if (m.find()) {
+      hex = m.group(1); // cardano text-envelope
+    } else {
+      hex = fileContent.trim(); // a plain hex file
+    }
+    // A non-extended Ed25519 signing key is CBOR bstr(32) = 5820 ‖ seed(32); strip the prefix.
+    if (hex.length() == 68 && hex.regionMatches(true, 0, "5820", 0, 4)) {
+      hex = hex.substring(4);
+    }
+    byte[] secret = HexFormat.of().parseHex(hex);
+    if (secret.length != Ed25519.SECRET_KEY_SIZE) {
+      throw new IllegalArgumentException(
+          "expected a 32-byte Ed25519 pool cold secret (got "
+              + secret.length
+              + " bytes) — an EXTENDED (bip32) pool key is not supported");
+    }
+    return secret;
+  }
+
+  /**
+   * Offline CLI: {@code RelayAuthKeygen <cold.skey-file> [counter]} reads the pool cold signing key
+   * (cardano text-envelope or raw hex), mints a relay-auth key + cold-signed cert, and prints the
+   * three deployment artifacts to stdout — the relay-auth secret (→ producer {@code
+   * --relay-auth-skey}), the cert (→ producer {@code --relay-auth-cert}), and the pool cold vkey (→
+   * relay {@code --pool-cold-vkey}). Run OFFLINE where the cold key lives; redirect to files. See
+   * {@code lode/runbooks/relay-auth-keygen.md}.
+   */
+  public static void main(String[] args) throws IOException {
     if (args.length < 1 || args.length > 2) {
-      System.err.println("usage: RelayAuthKeygen <coldSecretHex(64)> [counter=0]");
+      System.err.println("usage: RelayAuthKeygen <cold.skey-file> [counter=0]");
+      System.err.println("  reads the pool cold signing key (cardano envelope or raw 64-hex) and");
+      System.err.println(
+          "  mints a relay-auth key + cold-signed cert. Run OFFLINE; see the runbook.");
       System.exit(2);
       return;
     }
-    byte[] coldSecret = HexFormat.of().parseHex(args[0]);
-    if (coldSecret.length != Ed25519.SECRET_KEY_SIZE) {
-      System.err.println("cold secret must be 32 bytes (64 hex chars)");
-      System.exit(2);
-      return;
-    }
+    byte[] coldSecret = extractColdSecret(Files.readString(Path.of(args[0])));
     long counter = args.length == 2 ? Long.parseLong(args[1]) : 0;
     Credential cred = mint(coldSecret, counter);
     HexFormat hex = HexFormat.of();
     System.out.println("relay-auth-secret-hex " + hex.formatHex(cred.authSecret()));
     System.out.println("relay-auth-cert-hex   " + hex.formatHex(cred.cert().encode()));
+    System.out.println(
+        "pool-cold-vkey-hex    " + hex.formatHex(Ed25519.derivePublicKey(coldSecret)));
     System.out.println("relay-auth-vkey-hex   " + hex.formatHex(cred.cert().authVKey()));
   }
 }

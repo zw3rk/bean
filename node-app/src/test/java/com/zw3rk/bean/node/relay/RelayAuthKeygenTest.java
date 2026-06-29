@@ -19,10 +19,12 @@ package com.zw3rk.bean.node.relay;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Ed25519;
 import java.util.Arrays;
+import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 /** Unit tests for {@link RelayAuthKeygen} — the offline relay-auth key/cert ceremony. */
@@ -62,5 +64,34 @@ final class RelayAuthKeygenTest {
     RelayAuthKeygen.Credential b = RelayAuthKeygen.mint(coldSecret, 0);
     assertFalse(
         Arrays.equals(a.authSecret(), b.authSecret()), "each mint draws a fresh random key");
+  }
+
+  @Test
+  void extractsTheColdSecretFromACardanoEnvelope() {
+    String seedHex = HexFormat.of().formatHex(coldSecret);
+    String envelope =
+        "{\n  \"type\": \"StakePoolSigningKey_ed25519\",\n"
+            + "  \"description\": \"Stake Pool Operator Signing Key\",\n"
+            + "  \"cborHex\": \"5820"
+            + seedHex
+            + "\"\n}";
+    assertArrayEquals(coldSecret, RelayAuthKeygen.extractColdSecret(envelope));
+  }
+
+  @Test
+  void extractsRawHexWithOrWithoutTheCborPrefixAndTrimsIt() {
+    String seedHex = HexFormat.of().formatHex(coldSecret);
+    assertArrayEquals(coldSecret, RelayAuthKeygen.extractColdSecret(seedHex), "raw 64-hex");
+    assertArrayEquals(
+        coldSecret, RelayAuthKeygen.extractColdSecret("5820" + seedHex), "raw with 5820 prefix");
+    assertArrayEquals(
+        coldSecret, RelayAuthKeygen.extractColdSecret("  " + seedHex + "\n"), "trimmed");
+  }
+
+  @Test
+  void rejectsAWrongSizedOrExtendedColdKey() {
+    // A 48-byte blob (not a 32-byte non-extended Ed25519 seed) is rejected with a clear message.
+    assertThrows(
+        IllegalArgumentException.class, () -> RelayAuthKeygen.extractColdSecret("ab".repeat(48)));
   }
 }
