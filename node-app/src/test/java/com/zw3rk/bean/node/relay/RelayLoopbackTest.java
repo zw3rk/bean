@@ -92,7 +92,8 @@ final class RelayLoopbackTest {
       assertTrue(
           chainDb.addBlock(new ChainDb.Block(i, 100L * i, hash(i), prev, header(i), body(i))));
     }
-    // k = 2, so blocks 0..2 have settled into the ImmutableDb and 3..4 are volatile.
+    // k = 2, so blocks 0..2 settle into the ImmutableDb (ASYNC) and 3..4 are volatile.
+    chainDb.awaitSettled();
     assertEquals(2, chainDb.immutable().tip().orElseThrow().blockNo());
 
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
