@@ -123,6 +123,15 @@ schemas.
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-audit-2026-06-28-live)
   keeps the remaining unchecked items scoped to deploy/status evidence, future DEX coverage,
   label-quality gates, CNT/CIP-26 health, deterministic mempool proof, and linear-only integration.
+- [x] Current parallel backlog batch is mirrored in the analytics ledger and report:
+  [DEX parallel backlog batch - 2026-06-29](../reports/2026-06-29-dex-parallel-batch-plan.md)
+  assigns local MuesliSwap order-book API isolation and Sundae V3 exporter/non-swap guard work while
+  leaving public DEX breadth, production reloads, mempool proof, status/UI evidence, and linear
+  landing unchecked until evidence exists.
+- [x] Current local parallel guard outcomes are mirrored in the analytics ledger: the MuesliSwap
+  order-book API isolation and Sundae V3 non-swap export guards are complete locally, while public
+  DEX breadth, production reloads, mempool proof, status/UI evidence, and linear landing remain
+  unchecked evidence gates.
 - [x] Current "track all missing items in the todo list" follow-up is mirrored in the same analytics
   open-only ledger after the CIP-26 metadata-load question; no current user-facing missing item is
   only tracked in conversation.

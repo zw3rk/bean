@@ -167,6 +167,33 @@ final class SundaeSwapV3PoolSpendFixtureTest {
     }
   }
 
+  @Test
+  void exportEnricherKeepsRealNonSwapPoolSpendsOutOfSwapRows() {
+    for (String resource : RESOURCES) {
+      PoolSpendFixture f = load(resource);
+      Transaction tx = ConwayTx.decodeTransaction(f.txCbor()).body();
+      DexCntEnricher enricher =
+          new DexCntEnricher(
+              new DexRegistry(List.of(new SundaeSwapV3())),
+              f.index(),
+              DexTransactionContextTradeDecoders.sundaeSwapV3());
+
+      DexCntEnricher.BlockDexRows rows = enricher.enrich(f.block(tx));
+
+      assertEquals(1, rows.pools().size(), resource);
+      PoolState pool = rows.pools().getFirst();
+      assertEquals(Dex.SUNDAESWAP_V3, pool.dex(), resource);
+      assertEquals(f.poolId(), pool.poolId(), resource);
+      assertEquals(f.newExpectedReserveA(), pool.reserveA(), resource);
+      assertEquals(f.newExpectedReserveB(), pool.reserveB(), resource);
+      assertTrue(
+          rows.swaps().isEmpty(), "non-swap pool spend must not export swap rows: " + resource);
+      assertTrue(
+          rows.orderBookFills().isEmpty(),
+          "non-swap pool spend must not export order-book fill rows: " + resource);
+    }
+  }
+
   private static PoolSpendFixture load(String resource) {
     Properties p = new Properties();
     try (InputStream in = SundaeSwapV3PoolSpendFixtureTest.class.getResourceAsStream(resource)) {

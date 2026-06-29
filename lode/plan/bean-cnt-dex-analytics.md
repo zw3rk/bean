@@ -414,6 +414,19 @@ applicable.
   non-Minswap pair-label quality, top-CNT/CIP-26 metadata health, future DEX protocol coverage,
   deterministic mempool proof, deploy/status evidence, and linear-only integration remain unchecked
   evidence gates below.
+- [x] 2026-06-29 next parallel backlog batch is written down in
+  [DEX parallel backlog batch - 2026-06-29](../reports/2026-06-29-dex-parallel-batch-plan.md):
+  local workers own MuesliSwap order-book API aggregate isolation and a bounded Sundae V3
+  exporter/non-swap guard, while WingRiders production coverage, recurring CNT/CIP-26 reloads,
+  Worker/static deploy evidence, deterministic mempool proof, Muesli/GeniusYield public order-book
+  proof, Splash/Spectrum, VyFinance, and linear-only landing remain explicit unchecked gates.
+- [x] Local MuesliSwap order-book API aggregate isolation is complete:
+  `MuesliSwapOrderBookFillDecoderTest` uses the real `FullMatch` fixture to prove
+  `dex_orderbook_fill` rows do not populate AMM-derived `DexApi` pools, pairs, volume, trades, or
+  OHLC surfaces.
+- [x] Local SundaeSwap V3 exporter/non-swap guard is complete:
+  `SundaeSwapV3PoolSpendFixtureTest` uses the existing real non-swap pool-spend fixtures to prove
+  pool-state rows are exported while false `dex_swap` and `dex_orderbook_fill` rows stay empty.
 - [x] Post-GeniusYield V2 fixture follow-up was rechecked on 2026-06-28: the newest request to track
   all missing items is represented by this open-only todo list, with closed local fixture seeds kept
   separate from still-open public coverage, DEX-label, CNT/CIP-26, mempool, deploy-evidence, and

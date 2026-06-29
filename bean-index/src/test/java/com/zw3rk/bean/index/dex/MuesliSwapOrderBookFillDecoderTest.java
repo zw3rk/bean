@@ -35,6 +35,7 @@ import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
+import com.zw3rk.bean.index.http.DexApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -395,6 +396,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   void dexCntEnricherCanExportRealKoiosV1FullMatchRows() {
     Properties p = loadProperties(REAL_FULL_MATCH_RESOURCE);
     Scenario s = realFullMatchScenario(p);
+    AssetId cardogeo = asset(p, "order_a_request_policy", "order_a_request_name");
     DexCntEnricher enricher =
         new DexCntEnricher(
             DexRegistry.empty(),
@@ -418,6 +420,23 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertTrue(second.contains("\"amount_in\":10000"), second);
     assertTrue(second.contains("\"amount_out\":1000000"), second);
     assertFalse(first.contains("\"pool_id\""), first);
+
+    DexPoolTracker poolTracker = new DexPoolTracker(DexRegistry.mainnet(), 1, s.index());
+    DexTradeTracker tradeTracker = new DexTradeTracker(DexRegistry.mainnet(), 1);
+    poolTracker.apply(s.block());
+    tradeTracker.apply(s.block());
+
+    assertEquals(0, poolTracker.poolCount());
+    assertTrue(poolTracker.allLatest().isEmpty());
+    assertTrue(tradeTracker.pairs().isEmpty());
+
+    DexApi api = new DexApi(poolTracker, tradeTracker);
+    String pairKey = "ada|" + cardogeo;
+    assertEquals("[]", api.pools());
+    assertEquals("[]", api.pairs());
+    assertEquals("[]", api.volumes());
+    assertEquals("[]", api.pairTrades(pairKey));
+    assertEquals("[]", api.ohlc(pairKey, 3_600L));
   }
 
   @Test
