@@ -965,9 +965,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
   invalid screenshots, empty route samples, and required-DEX evidence gaps. This closes the local
   evidence-contract hardening item only; every future production deploy/reload still needs a fresh
   archived evidence run.
-- [ ] Continue GeniusYield order-book execution decoding locally without claiming public coverage:
-  prove complete fills emit `dex_orderbook_fill`, partial/oracle/cancel shapes fail closed until real
-  vectors are pinned, and no pool/swap rows leak from order-book contexts.
+- [x] Continue GeniusYield order-book execution decoding locally without claiming public coverage:
+  synthetic complete fills emit `dex_orderbook_fill`, partial/oracle/cancel shapes fail closed until
+  real vectors are pinned, and local exporter/enricher coverage proves no pool/swap rows leak from
+  order-book contexts. Public GeniusYield coverage remains open until real mainnet vectors,
+  backfill/load, route evidence, and UI evidence exist.
 - [ ] Public DEX breadth beyond `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` remains missing until
   every claimed protocol has source-pinned identifiers, golden vectors, decoder/export support,
   ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence, label evidence, and
