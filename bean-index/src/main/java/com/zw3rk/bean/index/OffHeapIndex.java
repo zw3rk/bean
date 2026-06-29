@@ -452,6 +452,11 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return out;
   }
 
+  @Override
+  public void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {
+    metadataBySlot.forEach((k, v) -> consumer.accept(decodeMetadata(v)));
+  }
+
   public Optional<TxRecord> tx(byte[] txId) {
     return txById.get(txId).map(IndexCodecs::decodeTxRecord);
   }

@@ -151,6 +151,10 @@ public final class RichHttpServer implements AutoCloseable {
           ex,
           200,
           requireDex().ohlc(segment(path, "/dex/ohlc/"), longQuery(ex, "interval_slots", 3_600L)));
+    } else if ("/tx/metalabels".equals(path)) {
+      respond(ex, 200, api.txMetalabels());
+    } else if (path.startsWith("/tx/by-metalabel/")) {
+      respond(ex, 200, api.txByMetalabel(Long.parseLong(segment(path, "/tx/by-metalabel/"))));
     } else if ("/pools".equals(path)) {
       respond(ex, 200, requireLedger().pools());
     } else if ("/pools/retired".equals(path)) {

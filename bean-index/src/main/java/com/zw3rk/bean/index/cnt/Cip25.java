@@ -96,6 +96,34 @@ public final class Cip25 {
     return Optional.ofNullable(extractAll(auxData).get(new AssetId(policyId, assetName)));
   }
 
+  /**
+   * The distinct top-level transaction-metadata labels in {@code auxData} (Koios {@code
+   * tx_metalabels} / {@code tx_by_metalabel}) — the integer keys of the {@code {label => metadatum}}
+   * map, unwrapping the auxiliary-data envelope. Empty for absent/malformed aux data (never throws).
+   */
+  public static java.util.List<Long> labels(byte[] auxData) {
+    if (auxData == null || auxData.length == 0) {
+      return java.util.List.of();
+    }
+    Map<Object, Object> map;
+    try {
+      map = locateLabelMap(auxData);
+    } catch (RuntimeException malformed) {
+      return java.util.List.of();
+    }
+    java.util.List<Long> out = new java.util.ArrayList<>();
+    for (Object key : map.keySet()) {
+      if (key instanceof BigInteger b) {
+        try {
+          out.add(b.longValueExact());
+        } catch (ArithmeticException tooBig) {
+          // a label beyond signed-long range is not a known CIP label; skip it
+        }
+      }
+    }
+    return out;
+  }
+
   // ---- navigation ------------------------------------------------------------------------------
 
   /** Decode the {@code {label => metadatum}} map, unwrapping the auxiliary-data envelope. */

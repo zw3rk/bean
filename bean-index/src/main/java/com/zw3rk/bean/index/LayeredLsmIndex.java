@@ -196,6 +196,12 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
   }
 
   @Override
+  public void forEachMetadata(java.util.function.Consumer<InMemoryIndex.MetadataEntry> consumer) {
+    base.forEachMetadata(consumer);
+    overlay.forEachMetadata(consumer);
+  }
+
+  @Override
   public Optional<TxRecord> tx(byte[] txId) {
     Optional<TxRecord> live = overlay.tx(txId);
     return live.isPresent() ? live : base.tx(txId);

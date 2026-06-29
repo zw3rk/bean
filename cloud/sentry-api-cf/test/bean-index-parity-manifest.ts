@@ -83,6 +83,8 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/tokens",
     "/asset/{policy.name}/history",
     "/policy/{policyId}/mints",
+    "/tx/metalabels",
+    "/tx/by-metalabel/{label}",
     "/dex/pools",
     "/dex/pool/{id}",
     "/dex/pairs",
@@ -153,6 +155,14 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/tx_metadata": {
     server: "kupo", route: "/metadata/{slot}", level: "partial",
     note: "Metadata by SLOT (Kupo /metadata/{slot}), not by tx hash like Koios.",
+  },
+  "/tx_metalabels": {
+    server: "rich", route: "/tx/metalabels", level: "covered",
+    note: "Distinct top-level metadata labels (Rich /tx/metalabels), decoded from indexed aux-data (WS-4).",
+  },
+  "/tx_by_metalabel": {
+    server: "rich", route: "/tx/by-metalabel/{label}", level: "covered",
+    note: "Tx hashes carrying a metadata label (Rich /tx/by-metalabel/{label}) (WS-4).",
   },
   "/submittx": {
     server: "ogmios", route: "submitTransaction", level: "covered",

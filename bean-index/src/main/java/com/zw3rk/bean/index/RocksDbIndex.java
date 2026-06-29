@@ -505,6 +505,13 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   }
 
   @Override
+  public void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {
+    for (byte[] value : scanValues(Cf.METADATA_BY_SLOT)) {
+      consumer.accept(decodeMetadata(value));
+    }
+  }
+
+  @Override
   public Optional<TxRecord> tx(byte[] txId) {
     try {
       byte[] bytes = get(Cf.TX_BY_ID, txId);

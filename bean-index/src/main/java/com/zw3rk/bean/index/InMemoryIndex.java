@@ -453,6 +453,11 @@ public final class InMemoryIndex implements LiveIndex {
     return list == null ? List.of() : List.copyOf(list);
   }
 
+  @Override
+  public void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {
+    metadataBySlot.values().forEach(list -> list.forEach(consumer));
+  }
+
   public Optional<TxRecord> tx(byte[] txId) {
     return Optional.ofNullable(txById.get(HEX.formatHex(txId)));
   }

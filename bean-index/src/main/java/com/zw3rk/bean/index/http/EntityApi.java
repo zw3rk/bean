@@ -337,6 +337,35 @@ public final class EntityApi {
     return arr.build();
   }
 
+  /**
+   * Distinct transaction-metadata labels (Koios {@code tx_metalabels}) — every top-level metadatum
+   * label the index has seen, ascending. Decoded from the stored aux-data at query time.
+   */
+  public String txMetalabels() {
+    java.util.TreeSet<Long> labels = new java.util.TreeSet<>();
+    index.forEachMetadata(e -> labels.addAll(Cip25.labels(e.bytes())));
+    Json.Arr arr = Json.arr();
+    labels.forEach(l -> arr.raw(Long.toString(l)));
+    return arr.build();
+  }
+
+  /**
+   * Tx hashes whose metadata carries a given label (Koios {@code tx_by_metalabel}). Scans the indexed
+   * aux-data and returns the distinct minting/carrying tx ids, in first-seen order.
+   */
+  public String txByMetalabel(long label) {
+    java.util.LinkedHashSet<String> txs = new java.util.LinkedHashSet<>();
+    index.forEachMetadata(
+        e -> {
+          if (Cip25.labels(e.bytes()).contains(label)) {
+            txs.add(e.txId());
+          }
+        });
+    Json.Arr arr = Json.arr();
+    txs.forEach(arr::str);
+    return arr.build();
+  }
+
   /** Policy entity: the distinct assets minted/seen under a policy and their supplies. */
   public String policy(byte[] policyId) {
     Set<AssetId> assets = new LinkedHashSet<>();

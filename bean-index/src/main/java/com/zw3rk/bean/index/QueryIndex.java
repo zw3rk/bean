@@ -59,6 +59,14 @@ public interface QueryIndex {
 
   List<MetadataEntry> metadata(long slot);
 
+  /**
+   * Stream every indexed transaction-metadata entry (its slot-keyed aux-data bytes + tx id). Backs
+   * the Koios {@code tx_metalabels} / {@code tx_by_metalabel} label views, which decode each entry's
+   * top-level labels at query time. Defaults to a no-op for minimal test stubs; the four real
+   * backends override it.
+   */
+  default void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {}
+
   Optional<TxRecord> tx(byte[] txId);
 
   BigInteger assetSupply(AssetId asset);
