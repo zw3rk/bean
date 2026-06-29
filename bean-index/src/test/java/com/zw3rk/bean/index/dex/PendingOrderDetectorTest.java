@@ -16,13 +16,17 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /** Pending DEX-order detection: outputs at a known order/batcher script (rules 4/8). */
@@ -50,6 +54,32 @@ final class PendingOrderDetectorTest {
   }
 
   @Test
+  void v2InlineOrderDatumStaysVisibleButUndecodedWithoutPoolContext() {
+    byte[] orderAddr = scriptAddr(HexFormat.of().parseHex(MinswapV2.ORDER_CRED_HEX));
+    byte[] inlineDatum =
+        v2OrderDatum(new AssetId(MinswapV2.AUTHEN_POLICY, HexFormat.of().parseHex("12345678")));
+    Transaction tx =
+        Fixtures.tx(
+            0x11,
+            List.of(),
+            List.of(
+                new Transaction.Output(
+                    orderAddr,
+                    Transaction.Value.ada(5_000_000L),
+                    0,
+                    0,
+                    null,
+                    new Transaction.Output.OutputDatum(null, inlineDatum))));
+
+    PendingDexOrder order = new PendingOrderDetector().detect(tx, "tx-v2-inline").get(0);
+
+    assertEquals(Dex.MINSWAP_V2, order.dex());
+    assertArrayEquals(inlineDatum, order.datum().orElseThrow());
+    assertTrue(
+        order.intent().isEmpty(), "V2 normalized intent needs the LP asset's pool-pair context");
+  }
+
+  @Test
   void aNonOrderTransactionYieldsNothing() {
     Transaction tx =
         Fixtures.tx(
@@ -57,5 +87,48 @@ final class PendingOrderDetectorTest {
             List.of(),
             List.of(Fixtures.adaOut(Fixtures.baseAddress(0x01, 0x02), 1_000_000L)));
     assertTrue(new PendingOrderDetector().detect(tx, "tx2").isEmpty());
+  }
+
+  private static byte[] v2OrderDatum(AssetId lpAsset) {
+    CborWriter w = new CborWriter();
+    w.writeTag(121).writeArrayHeader(9);
+    writeIgnoredAddress(w);
+    writeIgnoredAddress(w);
+    w.writeTag(122).writeArrayHeader(0);
+    writeIgnoredAddress(w);
+    w.writeTag(122).writeArrayHeader(0);
+    writeAsset(w, Optional.of(lpAsset));
+    writeConstr(w, 0, 2);
+    writeUIntTuple(w, 1_000_000L);
+    writeUIntTuple(w, 1L);
+    w.writeUInt(2_000_000L);
+    w.writeTag(122).writeArrayHeader(0);
+    return w.toByteArray();
+  }
+
+  private static void writeIgnoredAddress(CborWriter w) {
+    w.writeTag(121).writeArrayHeader(0);
+  }
+
+  private static void writeAsset(CborWriter w, Optional<AssetId> asset) {
+    w.writeTag(121).writeArrayHeader(2);
+    if (asset.isEmpty()) {
+      w.writeBytes(new byte[0]).writeBytes(new byte[0]);
+    } else {
+      w.writeBytes(asset.get().policyId()).writeBytes(asset.get().assetName());
+    }
+  }
+
+  private static void writeUIntTuple(CborWriter w, long amount) {
+    w.writeArrayHeader(3);
+    w.writeBytes(new byte[0]).writeBytes(new byte[0]).writeUInt(amount);
+  }
+
+  private static void writeConstr(CborWriter w, long alternative, long fields) {
+    if (alternative >= 0 && alternative <= 6) {
+      w.writeTag(121 + alternative).writeArrayHeader(fields);
+    } else {
+      w.writeTag(102).writeArrayHeader(2).writeUInt(alternative).writeArrayHeader(fields);
+    }
   }
 }

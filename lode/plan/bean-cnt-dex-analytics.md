@@ -2694,6 +2694,10 @@ integration gate is actually complete.
   and zero native offer; SundaeSwap V3 intent tests now reject zero minimum receive as well as zero
   offer. This closes only local decoder boundary coverage. Minswap V2 normalized intent stays open
   until pool-pair context and live datum fixtures exist.
+- [x] 2026-06-29 Minswap V2 pending-order context boundary:
+  `PendingOrderDetectorTest` now proves V2 order-script outputs with inline datum bytes remain visible
+  to the pending-order overlay, retain the datum, and still expose empty normalized intent until a
+  pool-pair context lookup plus live datum fixtures make V2 decoding production-safe.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request
