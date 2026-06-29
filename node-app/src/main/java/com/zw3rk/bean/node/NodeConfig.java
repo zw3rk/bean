@@ -54,7 +54,13 @@ public record NodeConfig(
     PeerGovernorMode peerGovernorMode,
     boolean peerSharingDiscovery,
     boolean warmPool,
-    boolean inboundForwarded) {
+    boolean inboundForwarded,
+    // Topology (i) (#58): the NAT'd producer dials OUT to these relays and serves its chain over the
+    // authenticated connection (RelayUpstreamClient). relayAuthSkey/Cert are files holding the hex
+    // relay-auth secret + cold-signed cert minted offline by RelayAuthKeygen.
+    List<String> relays,
+    Path relayAuthSkey,
+    Path relayAuthCert) {
 
   /**
    * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
@@ -245,9 +251,17 @@ public record NodeConfig(
     // whole legitimate surface. When set, RelayServer waives the per-IP cap (as it does for the
     // reverse-SSH loopback tunnel). OFF (default) keeps the eclipse cap for direct inbound.
     boolean inboundForwarded = false;
+    // Topology (i) (#58): relays the producer dials out to + serves its chain over
+    // (RelayUpstreamClient).
+    List<String> relays = List.of();
+    Path relayAuthSkey = null;
+    Path relayAuthCert = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
+        case "--relay" -> relays = List.of(args[++i].split(","));
+        case "--relay-auth-skey" -> relayAuthSkey = Path.of(args[++i]);
+        case "--relay-auth-cert" -> relayAuthCert = Path.of(args[++i]);
         case "--target" -> targetSpec = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
@@ -312,7 +326,10 @@ public record NodeConfig(
         peerGovernorMode,
         peerSharingDiscovery,
         warmPool,
-        inboundForwarded);
+        inboundForwarded,
+        relays,
+        relayAuthSkey,
+        relayAuthCert);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

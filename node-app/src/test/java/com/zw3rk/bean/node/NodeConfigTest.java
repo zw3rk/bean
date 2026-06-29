@@ -258,4 +258,28 @@ final class NodeConfigTest {
         c.inboundForwarded(),
         "--inbound-forwarded waives the per-IP cap (producer behind a forwarder)");
   }
+
+  // --- topology (i) (#58): the producer dials its relays ---
+
+  @Test
+  void parsesTheTopologyIRelayFlags() {
+    NodeConfig c =
+        NodeConfig.parse(
+            new String[] {
+              "--relay", "relay1.example:3001,relay2.example:3001",
+              "--relay-auth-skey", "/keys/relay-auth.skey",
+              "--relay-auth-cert", "/keys/relay-auth.cert"
+            });
+    assertEquals(java.util.List.of("relay1.example:3001", "relay2.example:3001"), c.relays());
+    assertEquals(java.nio.file.Path.of("/keys/relay-auth.skey"), c.relayAuthSkey());
+    assertEquals(java.nio.file.Path.of("/keys/relay-auth.cert"), c.relayAuthCert());
+  }
+
+  @Test
+  void relaysDefaultToEmptyWithNoAuthFiles() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertTrue(c.relays().isEmpty());
+    org.junit.jupiter.api.Assertions.assertNull(c.relayAuthSkey());
+    org.junit.jupiter.api.Assertions.assertNull(c.relayAuthCert());
+  }
 }

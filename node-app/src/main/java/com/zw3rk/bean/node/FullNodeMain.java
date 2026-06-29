@@ -52,7 +52,9 @@ import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
+import com.zw3rk.bean.node.relay.RelayAuthCert;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
+import com.zw3rk.bean.node.relay.RelayUpstreamClient;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -167,6 +169,49 @@ public final class FullNodeMain {
   }
 
   /**
+   * Topology (i) (#58): for each {@code --relay}, dial it from behind NAT and serve our chain over
+   * the authenticated connection ({@link RelayUpstreamClient}), each on its own virtual thread. The
+   * relay-auth secret + cold-signed cert (minted offline by {@code RelayAuthKeygen}) are read as
+   * hex from the {@code --relay-auth-skey}/{@code --relay-auth-cert} files. No-op when no relay is
+   * configured.
+   */
+  private static void startRelayClients(
+      NodeConfig cfg, NetworkTarget target, ChainDbChainReader reader, Mempool mempool)
+      throws java.io.IOException {
+    if (cfg.relays().isEmpty()) {
+      return;
+    }
+    if (cfg.relayAuthSkey() == null || cfg.relayAuthCert() == null) {
+      throw new IllegalArgumentException(
+          "--relay requires --relay-auth-skey <file> and --relay-auth-cert <file> (hex from"
+              + " RelayAuthKeygen)");
+    }
+    byte[] authSecret = HexFormat.of().parseHex(Files.readString(cfg.relayAuthSkey()).trim());
+    RelayAuthCert cert =
+        RelayAuthCert.decode(HexFormat.of().parseHex(Files.readString(cfg.relayAuthCert()).trim()));
+    long magic = target.magic();
+    for (String relay : cfg.relays()) {
+      int c = relay.lastIndexOf(':');
+      if (c <= 0) {
+        throw new IllegalArgumentException("--relay must be host:port, got: " + relay);
+      }
+      String host = relay.substring(0, c);
+      if (host.startsWith("[") && host.endsWith("]")) {
+        host = host.substring(1, host.length() - 1); // bracketed IPv6
+      }
+      int port = Integer.parseInt(relay.substring(c + 1));
+      final String dialHost = host;
+      Thread.ofVirtual()
+          .name("relay-client-" + relay)
+          .start(
+              () ->
+                  RelayUpstreamClient.serve(
+                      dialHost, port, magic, authSecret, cert, reader, mempool, () -> true, 5_000));
+      System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
+    }
+  }
+
+  /**
    * The snapshot artefacts loaded once at boot: the ledger-state bytes, its chain point/base, and
    * the UTxO-HD tables path. All null when no {@code --snapshot} was given.
    */
@@ -256,6 +301,9 @@ public final class FullNodeMain {
               + "still never admitted to the forge/diffuse set");
     }
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+    // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
+    // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link.
+    startRelayClients(cfg, target, reader, mempool);
     NodeBootstrap.SnapshotBundle snap =
         NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
     byte[] snapshotStateBytes = snap.stateBytes();
