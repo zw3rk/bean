@@ -21,10 +21,13 @@ curl -fsS --max-time 30 'https://sentry-api.kalxas.com/v1/dex/coverage?network=m
   -o lode/reports/public-dex-cnt-recheck-20260629T000000Z/dex-coverage.json
 bash scripts/dex-pair-label-audit.sh --network=mainnet --limit=200 \
   --trade-pair-limit=20 --trade-limit=100 \
-  --out=lode/reports/public-dex-cnt-recheck-20260629T000000Z/dex-pair-label-audit.json
+  --out=lode/reports/public-dex-cnt-recheck-20260629T000000Z/dex-pair-label-audit.json \
+  2>&1 | tee lode/reports/public-dex-cnt-recheck-20260629T000000Z/dex-pair-label-audit.txt
 bash scripts/cnt-label-audit.sh --network=mainnet --limit=100 --detail-limit=25 \
-  --out=lode/reports/public-dex-cnt-recheck-20260629T000000Z/cnt-label-audit.json
-bash scripts/cip26-public-evidence.sh --network=mainnet --require-dex-order-detail
+  --out=lode/reports/public-dex-cnt-recheck-20260629T000000Z/cnt-label-audit.json \
+  2>&1 | tee lode/reports/public-dex-cnt-recheck-20260629T000000Z/cnt-label-audit.txt
+bash scripts/cip26-public-evidence.sh --network=mainnet --require-dex-order-detail \
+  2>&1 | tee lode/reports/public-dex-cnt-recheck-20260629T000000Z/cip26-public-evidence.txt
 ```
 
 ## Observed State

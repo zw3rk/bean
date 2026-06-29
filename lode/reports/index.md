@@ -45,6 +45,7 @@ title: "reports/ index"
 - [Koios ↔ Kalxas API parity — coverage gap analysis + conformance suite](2026-06-29-koios-kalxas-parity.md)
 - [MuesliSwap V1 open-order datum seed](2026-06-29-muesliswap-v1-order-datum-seed.md)
 - [Public DEX/CNT route recheck - 2026-06-29](2026-06-29-public-dex-cnt-recheck.md)
+- [Public DEX filtered aggregate regression - 2026-06-29](2026-06-29-public-dex-filtered-aggregate-regression.md)
 - [Sentry API pending-order UI replay deploy](2026-06-29-sentry-api-ui-replay-deploy.md)
 - [Splash/Spectrum authority recheck](2026-06-29-splash-spectrum-authority-recheck.md)
 - [SundaeSwap official oracle comparison](2026-06-29-sundae-official-oracle.md)

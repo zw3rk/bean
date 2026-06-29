@@ -1879,6 +1879,10 @@ available.
   rejects the old aggregate alias. The public failure and current deployment gap are recorded in
   [Public DEX filtered aggregate regression - 2026-06-29](../reports/2026-06-29-public-dex-filtered-aggregate-regression.md).
   Public evidence remains open until the Worker is deployed and route checks pass.
+- [x] Public DEX/CNT recheck report transcript commands are reconciled: the
+  [2026-06-29 public route recheck](../reports/2026-06-29-public-dex-cnt-recheck.md) command block now
+  shows the `tee` output paths that create `cip26-public-evidence.txt`, `dex-pair-label-audit.txt`,
+  and `cnt-label-audit.txt` beside the JSON artifacts.
 - [x] Fresh parallel backlog batch started while the Muesli worker is pending: spawned read-only
   auditors for WingRiders production coverage (`Leibniz the 4th`), recurring CNT/CIP-26 reload health
   (`Kuhn the 4th`), Worker/static deploy evidence including the local global-trades route fix
