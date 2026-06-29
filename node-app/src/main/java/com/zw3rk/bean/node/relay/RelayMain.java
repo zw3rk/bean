@@ -64,8 +64,13 @@ public final class RelayMain {
         "🛰  bean light relay: following magic %d at %s:%d; fanning out on :%d%n",
         config.networkMagic(), config.upstreamHost(), config.upstreamPort(), service.listenPort());
     System.out.printf(
-        "    window %d headers, body cache %d blocks, tx-buffer %d%n",
-        config.windowHeaders(), config.bodyCacheBlocks(), config.txBuffer());
+        "    window %d headers, bodies=%s%s, tx-buffer %d%n",
+        config.windowHeaders(),
+        config.bodyStore(),
+        "disk".equals(config.bodyStore())
+            ? " (" + config.bodyDir() + ")"
+            : " (cache " + config.bodyCacheBlocks() + ")",
+        config.txBuffer());
     shutdown.await();
   }
 
@@ -83,6 +88,8 @@ public final class RelayMain {
     Integer bodyCacheBlocks = null; // default: == windowHeaders (full-window cache, no refetch)
     int txBuffer = 1024; // 0 ⇒ chain fan-out only
     long reconnectBackoffMillis = 5_000;
+    String bodyStore = "mem"; // mem (RAM, disk-free default) | disk (off-heap segment files)
+    String bodyDir = null; // disk store dir; defaults below when --body-store disk
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -93,12 +100,20 @@ public final class RelayMain {
         case "--body-cache-blocks" -> bodyCacheBlocks = Integer.parseInt(args[++i]);
         case "--tx-buffer" -> txBuffer = Integer.parseInt(args[++i]);
         case "--reconnect-backoff-ms" -> reconnectBackoffMillis = Long.parseLong(args[++i]);
+        case "--body-store" -> bodyStore = args[++i];
+        case "--body-dir" -> bodyDir = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
     if (upstream == null) {
       throw new IllegalArgumentException(
           "--upstream <host:port> is required (the bean producer this relay fans out)");
+    }
+    if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
+      throw new IllegalArgumentException("--body-store must be 'mem' or 'disk', got: " + bodyStore);
+    }
+    if (bodyStore.equals("disk") && bodyDir == null) {
+      bodyDir = "db/relay-bodies"; // sensible default; on fly the entrypoint sets /data/bodies
     }
 
     // Reuse NetworkTarget for the magic (it imports only java.time — no crypto/ledger — so it does
@@ -117,7 +132,9 @@ public final class RelayMain {
         window,
         bodyCache,
         txBuffer,
-        reconnectBackoffMillis);
+        reconnectBackoffMillis,
+        bodyStore,
+        bodyDir);
   }
 
   private record HostPort(String host, int port) {}

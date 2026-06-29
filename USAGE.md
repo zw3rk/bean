@@ -151,8 +151,10 @@ RelayMain flags:
 - `--upstream <host:port>`               the single bean producer to follow (required)
 - `--listen <port>`                      public fan-out port (default 3001)
 - `--window-headers <n>`                 header-window cap (default k + 600)
-- `--body-cache-blocks <n>`              recent-body LRU cap (default = window; full-window
-                                         cache ⇒ no upstream refetch)
+- `--body-cache-blocks <n>`              RAM body-cache cap when --body-store mem (default = window)
+- `--body-store mem|disk`                where block bodies live (default mem = RAM, disk-free;
+                                         disk = off-heap segment files, for mainnet/constrained hosts)
+- `--body-dir <path>`                    disk body-store dir (default db/relay-bodies; fly: /data/bodies)
 - `--tx-buffer <n>`                      inbound-tx forward buffer (default 1024; 0 = chain only)
 - `--reconnect-backoff-ms <n>`           re-dial backoff after an upstream drop (default 5000)
 

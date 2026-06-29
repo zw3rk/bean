@@ -98,6 +98,30 @@ final class RelayMainTest {
   }
 
   @Test
+  void bodyStoreDefaultsToMemAndDiskTakesADir() {
+    RelayService.Config mem = RelayMain.parseConfig(new String[] {"--upstream", "h:3001"});
+    assertEquals("mem", mem.bodyStore(), "RAM-backed, disk-free by default");
+
+    RelayService.Config disk =
+        RelayMain.parseConfig(
+            new String[] {"--upstream", "h:3001", "--body-store", "disk", "--body-dir", "/data/b"});
+    assertEquals("disk", disk.bodyStore());
+    assertEquals("/data/b", disk.bodyDir());
+
+    // --body-store disk with no --body-dir gets a sensible default.
+    RelayService.Config diskDefault =
+        RelayMain.parseConfig(new String[] {"--upstream", "h:3001", "--body-store", "disk"});
+    assertEquals("db/relay-bodies", diskDefault.bodyDir());
+  }
+
+  @Test
+  void anInvalidBodyStoreIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RelayMain.parseConfig(new String[] {"--upstream", "h:3001", "--body-store", "ssd"}));
+  }
+
+  @Test
   void upstreamIsRequired() {
     IllegalArgumentException ex =
         assertThrows(

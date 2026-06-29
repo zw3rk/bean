@@ -44,10 +44,13 @@ public final class RelayService implements AutoCloseable {
    * @param upstreamPort the upstream port
    * @param listenPort the public fan-out listen port (0 ⇒ an ephemeral port, for tests)
    * @param windowHeaders header-window cap (≥ k + margin)
-   * @param bodyCacheBlocks recent-body LRU cap (default to {@code windowHeaders} ⇒ a full-window
-   *     body cache, so no upstream refetch is needed)
+   * @param bodyCacheBlocks RAM body-cache cap when {@code bodyStore=mem} (default {@code
+   *     windowHeaders} ⇒ a full-window cache, so no upstream refetch is needed)
    * @param txBuffer inbound-tx forward buffer size (0 ⇒ chain fan-out only, no tx forwarding)
    * @param reconnectBackoffMillis backoff before re-dialing the upstream after a drop
+   * @param bodyStore {@code "mem"} (RAM, default — keeps the relay disk-free) or {@code "disk"}
+   *     (off-heap bodies in segment files under {@code bodyDir}; for mainnet / constrained hosts)
+   * @param bodyDir directory for the disk body store (used only when {@code bodyStore=disk})
    */
   public record Config(
       long networkMagic,
@@ -57,7 +60,9 @@ public final class RelayService implements AutoCloseable {
       int windowHeaders,
       int bodyCacheBlocks,
       int txBuffer,
-      long reconnectBackoffMillis) {}
+      long reconnectBackoffMillis,
+      String bodyStore,
+      String bodyDir) {}
 
   private final Config config;
   private final WindowedChainReader window;
@@ -68,7 +73,14 @@ public final class RelayService implements AutoCloseable {
 
   public RelayService(Config config) throws IOException {
     this.config = config;
-    this.window = new WindowedChainReader(config.windowHeaders(), config.bodyCacheBlocks());
+    // Bodies live in RAM by default (disk-free relay); "disk" spills them to segment files under
+    // bodyDir so a mainnet / memory-constrained relay keeps only the header ring + offset index
+    // resident (the OS page cache keeps the hot tip fast).
+    BodyStore bodyStore =
+        "disk".equalsIgnoreCase(config.bodyStore())
+            ? new DiskBodyStore(java.nio.file.Path.of(config.bodyDir()))
+            : new InMemoryBodyStore(config.bodyCacheBlocks());
+    this.window = new WindowedChainReader(config.windowHeaders(), bodyStore, null);
     this.txForwarder = config.txBuffer() > 0 ? new RelayTxForwarder(config.txBuffer()) : null;
     // The public fan-out listener. The per-peer reader is the identity (the `peer` label IS the
     // real

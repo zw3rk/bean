@@ -120,7 +120,8 @@ final class RelayServiceTest {
     try (RelayServer upstream = new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb))) {
       upstream.start();
       RelayService.Config cfg =
-          new RelayService.Config(MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 0, 100);
+          new RelayService.Config(
+              MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 0, 100, "mem", null);
       try (RelayService relay = new RelayService(cfg)) {
         relay.start();
         await(() -> relay.window().headerCount() == kBlocks, 20_000);
@@ -161,6 +162,53 @@ final class RelayServiceTest {
 
   @Test
   @Timeout(30)
+  void aDownstreamPeerSyncsByteExactFromADiskBackedRelay(@TempDir Path dir) throws Exception {
+    int kBlocks = 5;
+    ChainDb upstreamDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    List<Blk> chain = RelayChainFixtures.chain(kBlocks);
+    RelayChainFixtures.seed(upstreamDb, chain);
+    try (RelayServer upstream = new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb))) {
+      upstream.start();
+      // bodies off-heap on disk — the mainnet / constrained-host configuration.
+      RelayService.Config cfg =
+          new RelayService.Config(
+              MAGIC,
+              "localhost",
+              upstream.port(),
+              0,
+              1000,
+              1000,
+              0,
+              100,
+              "disk",
+              dir.resolve("relay-bodies").toString());
+      try (RelayService relay = new RelayService(cfg)) {
+        relay.start();
+        await(() -> relay.window().headerCount() == kBlocks, 20_000);
+
+        Mux peer = Mux.connectTcp("localhost", relay.listenPort(), 5_000);
+        assertInstanceOf(
+            HandshakeResult.Accepted.class,
+            HandshakeClient.negotiate(peer.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+        BlockFetchClient blockFetch =
+            new BlockFetchClient(peer.channel(MiniProtocolId.BLOCK_FETCH));
+        List<byte[]> blocks =
+            blockFetch.fetchRange(chain.get(0).point(), chain.get(kBlocks - 1).point());
+        assertEquals(kBlocks, blocks.size(), "the peer fetched the whole chain from a disk relay");
+        for (int i = 0; i < kBlocks; i++) {
+          assertArrayEquals(
+              new CborWriter().writeCborInCbor(chain.get(i).body()).toByteArray(),
+              blocks.get(i),
+              "block " + i + " byte-exact from the disk-backed relay");
+        }
+        peer.close();
+      }
+    }
+    upstreamDb.close();
+  }
+
+  @Test
+  @Timeout(30)
   void anInboundTxReachesTheUpstreamThroughTheRelay(@TempDir Path dir) throws Exception {
     ChainDb upstreamDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
     RelayChainFixtures.seed(upstreamDb, RelayChainFixtures.chain(2));
@@ -169,7 +217,8 @@ final class RelayServiceTest {
         new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb), beanMempool)) {
       upstream.start();
       RelayService.Config cfg =
-          new RelayService.Config(MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 1024, 100);
+          new RelayService.Config(
+              MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 1024, 100, "mem", null);
       try (RelayService relay = new RelayService(cfg)) {
         relay.start();
         await(
