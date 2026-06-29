@@ -179,6 +179,12 @@ Concrete candidates now pinned in durable test resources:
   and `transactionOutput` spent hash against the durable pool/order/scoop fixtures. This is not a
   historical decoded trade oracle: `pools.byId.current` is a current-state row, and the API
   `protocolFees` value is not the on-chain pool datum `protocol_fees` field used by the decoder.
+- The executable fixture inventory is
+  [`fixture-inventory.tsv`](../../../bean-index/src/test/resources/dex/sundae-v3/fixture-inventory.tsv).
+  [`SundaeSwapV3FixtureInventoryTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3FixtureInventoryTest.java)
+  proves every pinned pool/order/scoop/oracle resource exists and that the intentional open gaps are
+  still only `Record` order datum, non-swap pool spends, historical gross-output oracle coverage, and
+  additional order-address variants.
 
 Remaining fixture gaps:
 
@@ -225,7 +231,7 @@ Remaining fixture gaps:
 - Wire decoded order intent into the production pending-order stream after live inbound mempool
   evidence exists; do not close this from historical backfill evidence alone.
 - Continue active `dex` golden-vector and negative-fixture hardening for future Sundae decoder
-  changes.
+  changes. New Sundae fixture resources must update `fixture-inventory.tsv`.
 
 ## Golden data still missing
 

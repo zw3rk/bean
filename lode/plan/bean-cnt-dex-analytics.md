@@ -1428,6 +1428,10 @@ integration gate is actually complete.
   golden-vector gaps: the official Sundae GraphQL response for the ADA/RobertKennedy pool confirms
   current V3 fees/reserves/asset identity and the consumed order's spent transaction hash, while
   historical decoded gross-output oracle rows, non-swap pool spends, and `Record` orders remain open.
+- [x] SundaeSwap V3 fixture inventory is executable: `fixture-inventory.tsv` and
+  `SundaeSwapV3FixtureInventoryTest` require every pinned pool/order/scoop/oracle resource to exist
+  and keep `Record` orders, non-swap pool spends, historical gross-output oracle coverage, and
+  additional order-address variants visibly open until real fixtures land.
 - [ ] MuesliSwap AMM public coverage remains open until the real `OneSideDeposit` vector, external
   oracle/app comparison, production backfill/load, `/v1/dex/coverage`, and dashboard evidence pass.
 - [ ] MuesliSwap and GeniusYield order-book public coverage remains open until real fill/cancel/payout/
@@ -1987,6 +1991,8 @@ integration gate is actually complete.
   and full oracle fee/payout comparison metadata. Real asymmetric pool-state, asymmetric trade
   fee-side, gross-output oracle, official current-state comparison, non-swap order, and
   deposit/withdrawal pool-spend fixture slices are now checked.
+- [x] Add a SundaeSwap V3 fixture inventory guard so future pool/order/scoop/oracle fixture changes
+  must update the local manifest and cannot silently lose track of the remaining gaps.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -2748,6 +2754,11 @@ integration gate is actually complete.
   current reserves, RobertKennedy asset identity, LP asset id, and consumed-order spent transaction
   hash against the durable pool/order/scoop fixtures, while keeping historical gross-output oracle
   coverage open.
+- [x] 2026-06-29 SundaeSwap V3 executable fixture inventory:
+  `fixture-inventory.tsv` lists the currently pinned pool, order, scoop, and official oracle fixtures
+  plus the deliberate open gaps. `SundaeSwapV3FixtureInventoryTest` proves all pinned resources exist
+  and that `Record` orders, non-swap pool spends, historical gross-output oracle coverage, and
+  additional order-address variants remain the only manifest-level gaps.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

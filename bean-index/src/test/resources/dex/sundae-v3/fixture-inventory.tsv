@@ -1,0 +1,24 @@
+area	name	resource	state	scope	notes
+pool	POOL_ADA_CHAIRMAN_MEOW	/dex/sundae-v3/pools/ada-chairman-meow.properties	pinned	pool_state	Legacy ADA/token live pool promoted to durable resource; missing creating tx/output ref remains documented outside this row.
+pool	POOL_ADA_NIKEGIRL	/dex/sundae-v3/pools/ada-nikegirl.properties	pinned	pool_state	Durable ADA/token pool-state fixture.
+pool	POOL_ADA_ROBERTKENNEDY_BEFORE	/dex/sundae-v3/pools/ada-robertkennedy-before-8b48.properties	pinned	pool_state	Old pool input for the RobertKennedy scoop.
+pool	POOL_ADA_ROBERTKENNEDY_AFTER	/dex/sundae-v3/pools/ada-robertkennedy-asymmetric.properties	pinned	pool_state	Asymmetric-fee current pool output for the RobertKennedy scoop.
+pool	POOL_NIGHT_USDM_BEFORE	/dex/sundae-v3/pools/night-usdm-before-ecbc.properties	pinned	pool_state	Old token/token NIGHT/USDM pool input.
+pool	POOL_NIGHT_USDM_AFTER	/dex/sundae-v3/pools/night-usdm-after-ecbc.properties	pinned	pool_state	New token/token NIGHT/USDM pool output.
+pool	POOL_NIGHT_USDA_BEFORE	/dex/sundae-v3/pools/night-usda-before-9ecf.properties	pinned	pool_state	Old token/token NIGHT/USDA pool input.
+pool	POOL_NIGHT_USDA_AFTER	/dex/sundae-v3/pools/night-usda-after-9ecf.properties	pinned	pool_state	New token/token NIGHT/USDA pool output.
+order	ORDER_SWAP_NIGHT_USDM	/dex/sundae-v3/orders/swap-night-usdm-11cc.properties	pinned	swap_order	Consumed swap order for the NIGHT/USDM scoop.
+order	ORDER_SWAP_NIGHT_USDA	/dex/sundae-v3/orders/swap-night-usda-d442.properties	pinned	swap_order	Consumed swap order for the NIGHT/USDA scoop.
+order	ORDER_SWAP_ROBERTKENNEDY	/dex/sundae-v3/orders/swap-robertkennedy-8eee.properties	pinned	swap_order	Consumed swap order for the ADA/RobertKennedy scoop.
+order	ORDER_DEPOSIT_FINALPOOLTEST	/dex/sundae-v3/orders/deposit-finalpooltest-7410.properties	pinned	non_swap_order:DEPOSIT	Real non-swap Deposit order datum.
+order	ORDER_WITHDRAWAL_ED24	/dex/sundae-v3/orders/withdrawal-ed24-898e.properties	pinned	non_swap_order:WITHDRAWAL	Real non-swap Withdrawal order datum.
+order	ORDER_DONATION_0CED	/dex/sundae-v3/orders/donation-0ced-702a.properties	pinned	non_swap_order:DONATION	Real non-swap Donation order datum.
+order	ORDER_STRATEGY_78ED	/dex/sundae-v3/orders/strategy-78ed-140f.properties	pinned	non_swap_order:STRATEGY	Real non-swap Strategy order datum.
+scoop	SCOOP_NIGHT_USDM	/dex/sundae-v3/scoops/night-usdm-ecbc.properties	pinned	swap_scoop	Raw scoop transaction with old/new pool and consumed order refs.
+scoop	SCOOP_NIGHT_USDA	/dex/sundae-v3/scoops/night-usda-9ecf.properties	pinned	swap_scoop	Raw scoop transaction with old/new pool and consumed order refs.
+scoop	SCOOP_ADA_ROBERTKENNEDY	/dex/sundae-v3/scoops/ada-robertkennedy-8b48.properties	pinned	swap_scoop	Raw asymmetric-fee scoop transaction with old/new pool and consumed order refs.
+oracle	ORACLE_SUNDAE_ROBERTKENNEDY_CURRENT	lode/research/dex/oracle-fixtures/sundae-robertkennedy-official-2026-06-29.json	pinned	current_pool_order_spend	Official Sundae GraphQL current pool and order-spend comparison; not a historical decoded gross-output oracle.
+gap	GAP_RECORD_ORDER	-	open	non_swap_order:RECORD	Real Record order datum is still missing.
+gap	GAP_NON_SWAP_POOL_SPENDS	-	open	non_swap_pool_spends	Fee withdrawal/update, deposit, withdrawal, donation, and record pool-spend/redeemer fixtures are still missing.
+gap	GAP_HISTORICAL_GROSS_OUTPUT_ORACLE	-	open	historical_gross_output_oracle	Primary-source decoded historical scoop comparison with selected fee side, payout, and protocol-fee semantics is still missing.
+gap	GAP_ADDITIONAL_STAKE_VARIANTS	-	open	order_address_variants	Additional order stake-address variants beyond the pinned base and enterprise fixtures remain future hardening.
