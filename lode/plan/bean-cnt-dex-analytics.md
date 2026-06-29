@@ -1250,6 +1250,13 @@ unchecked until the named implementation, evidence, and deployment gates are act
   filled events, reject cross-network overlay input, prove filled events replace the matching
   `tx_id#output_index`, preserve newest-first overlay ordering ahead of ordinary mempool rows, and
   assert decoded intent/body-status text. Verification: `cd cloud/sentry-api-cf && npm test`.
+- [x] The 2026-06-29 Worker/static deploy for local pending-order UI replay is complete without
+  closing any new public DEX rows: Worker version `0.1.0+1dc03aa60ec8` from git
+  `1dc03aa60ec8b89395fd15cdb96cd5a466dd1019` is live, `/v1/status` and `/v1/dex/coverage` agree on
+  `implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2` and
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, public CIP-26/DEX/CNT label evidence
+  passed, and artifacts are archived in
+  [2026-06-29-sentry-api-ui-replay-deploy.md](../reports/2026-06-29-sentry-api-ui-replay-deploy.md).
 - [ ] Live pending/filled DEX order proof remains open until real mainnet inbound traffic produces at
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.
@@ -1320,6 +1327,9 @@ integration gate is actually complete.
   the browser-facing mempool table renderer is now a pure tested helper, and synthetic replay tests
   cover pending-to-filled replacement, active-network filtering, decoded intent text, row order, and
   ordinary mempool body-status rows.
+- [x] Current Worker/static deploy evidence is archived for the pending-order UI replay bundle:
+  `0.1.0+1dc03aa60ec8` is public, status/coverage protocol sets agree, DEX/CNT label evidence passes,
+  and WingRiders remains correctly absent from `public_row_dexes` until its future backfill/load.
 - [x] Worker pending-order/mempool boundary regression coverage is now explicit:
   `worker-pending-order.test.ts` covers malformed pending-order JSON, structurally invalid
   pending-order payloads, and `/v1/mempool?network=MAINNET` bad-network rejection without hitting

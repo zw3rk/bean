@@ -1,0 +1,46 @@
+{
+  "status": {
+    "status": "ok",
+    "service": "bean-sentry-api",
+    "app_version": "0.1.0",
+    "worker_version": "0.1.0+1dc03aa60ec8",
+    "version_source": "env",
+    "git_sha": "1dc03aa60ec8b89395fd15cdb96cd5a466dd1019",
+    "deployed_at": "2026-06-29T01:01:09Z",
+    "build_id": "sentry-api-cf-20260629010109-1dc03aa60ec8",
+    "implemented_dexes": [
+      "MINSWAP_V1",
+      "MINSWAP_V2",
+      "SUNDAESWAP_V3",
+      "WINGRIDERS_V2"
+    ],
+    "public_row_dexes": [
+      "MINSWAP_V1",
+      "MINSWAP_V2",
+      "SUNDAESWAP_V3"
+    ]
+  },
+  "coverage": {
+    "network": "mainnet",
+    "implemented_dexes": [
+      "MINSWAP_V1",
+      "MINSWAP_V2",
+      "SUNDAESWAP_V3",
+      "WINGRIDERS_V2"
+    ],
+    "public_row_dexes": [
+      "MINSWAP_V1",
+      "MINSWAP_V2",
+      "SUNDAESWAP_V3"
+    ],
+    "current_production_rows": "Public DEX rows currently come from the public_row_dexes set after operator-run export and ClickHouse backfill evidence passes. WingRiders V2 is implemented locally but requires explicit per-DEX evidence before public rollout is accepted.",
+    "next_decoders": [
+      "MUESLISWAP",
+      "GENIUSYIELD",
+      "SPLASH_SPECTRUM",
+      "VYFINANCE"
+    ]
+  },
+  "status_coverage_match": true,
+  "wingriders_pool_rows": 0
+}

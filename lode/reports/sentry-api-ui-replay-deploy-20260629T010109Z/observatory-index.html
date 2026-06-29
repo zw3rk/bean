@@ -1,0 +1,594 @@
+<!doctype html>
+<!--
+  Copyright 2026 zw3rk pte. ltd. / Moritz Angermann <moritz@zw3rk.com>
+  SPDX-License-Identifier: Apache-2.0
+
+  bean-sentry observatory — a static, edge-served single page over the public read-only API
+  (sentry-api.kalxas.com). The LIVE CHAIN is the hero: the recent per-network spine ·──·──· with new
+  blocks arriving on the right and forks as strands above/below. A network selector picks ONE network
+  (preview/preprod/mainnet/…) — the chain AND every panel below are scoped to it (no all-network mush).
+  Everything streams off ONE connection to the per-network ChainHubDO (ADR-0026); the client
+  reconnect-refreshes (~10 s) and diff-animates each fresh snapshot. No fixed polling.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>bean-sentry · observatory</title>
+    <style>
+      :root { --bg:#0b0f14; --panel:#141b24; --line:#243140; --fg:#e6edf3; --dim:#8b9aa8; --accent:#54d6a0; --warn:#e0b341; --bad:#e06a5c; }
+      * { box-sizing: border-box; }
+      body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+      #bar { position:fixed; top:0; left:0; height:2px; background:var(--accent); width:0; z-index:10; box-shadow:0 0 6px var(--accent); }
+      header { padding:18px 24px 14px; display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+      header h1 { margin:0; font-size:18px; letter-spacing:.5px; }
+      header .sub { color:var(--dim); }
+      header .status { margin-left:auto; color:var(--dim); display:flex; align-items:center; gap:7px; }
+      .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); animation:pulse 1.6s infinite; }
+      .dot.err { background:var(--bad); animation:none; }
+      @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.25} }
+
+      /* ── the hero: the live chain ─────────────────────────────────────────────────────────────── */
+      #hero { padding:6px 24px 26px; border-bottom:1px solid var(--line);
+              background:radial-gradient(120% 100% at 50% -20%, #131e28, var(--bg)); }
+      #hero .herobar { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:12px; }
+      #hero h2 { margin:0; font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--fg); }
+      #hero h2 .hint { color:var(--dim); text-transform:none; letter-spacing:0; font-size:12px; margin-left:8px; }
+      #netsel { display:flex; gap:6px; flex-wrap:wrap; }
+      .chip { font:inherit; font-size:12px; cursor:pointer; color:var(--dim); background:var(--panel);
+              border:1px solid var(--line); border-radius:999px; padding:3px 12px; transition:all .18s; }
+      .chip:hover { color:var(--fg); border-color:var(--accent); }
+      .chip.on { color:var(--bg); background:var(--accent); border-color:var(--accent); font-weight:600; }
+      .chip .c { opacity:.65; font-variant-numeric:tabular-nums; margin-left:5px; }
+      #hero .chain-status { margin-left:auto; color:var(--dim); font-size:12px; }
+      #hero .chain-status.err { color:var(--bad); }
+      #forkstat { color:var(--dim); font-size:12px; white-space:nowrap; }
+      #forkstat.has { color:var(--warn); }
+      /* The chain renders at NATURAL width (bigger blocks) and scrolls horizontally; a fixed height
+         scales it to fill the hero, and chain-stream.js auto-scrolls to the newest (rightmost) block. */
+      #chain { overflow-x:auto; overflow-y:hidden; min-height:300px; scrollbar-width:none; -ms-overflow-style:none; }
+      #chain::-webkit-scrollbar { display:none; height:0; } /* scrollable, but no irritating horizontal bar */
+      #chain svg { height:300px; width:auto; display:block; }
+      #chain .l { color:var(--dim); padding:130px 8px; display:inline-block; }
+      #chain g[data-hash] { will-change:transform,opacity; cursor:pointer; }
+      #chain g[data-hash] rect { transition:filter .15s; }
+      #chain g[data-hash]:hover rect { filter:brightness(1.45); }
+      /* click-to-expand block detail (under the chain) */
+      #blockdetail { margin-top:14px; background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--accent);
+                     border-radius:8px; padding:12px 16px; font-size:13px; width:min(100%, 980px); }
+      #blockdetail[hidden] { display:none; }
+      #blockdetail .bd-head { display:flex; align-items:baseline; gap:12px; margin-bottom:8px; }
+      #blockdetail .bd-head .n { font-size:18px; color:var(--accent); font-variant-numeric:tabular-nums; }
+      #blockdetail .bd-head .role { font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--warn); }
+      #blockdetail .bd-head .role.loser { color:var(--bad); }
+      #blockdetail .bd-head .role.spine, #blockdetail .bd-head .role.winner { color:var(--accent); }
+      #blockdetail .bd-close { margin-left:auto; cursor:pointer; color:var(--dim); border:none; background:none; font:inherit; font-size:18px; line-height:1; }
+      #blockdetail .grid { display:grid; grid-template-columns:auto 1fr; gap:3px 14px; }
+      #blockdetail .grid .k { color:var(--dim); }
+      #blockdetail .grid .v { font-variant-numeric:tabular-nums; word-break:break-all; }
+      #blockdetail .grid .v.tk { color:var(--accent); }
+      #blockdetail .bd-contents { margin-top:11px; border-top:1px solid var(--line); padding-top:10px; }
+      #blockdetail .bd-full .lbl { font-size:12px; color:var(--dim); margin-bottom:5px; }
+      #blockdetail .bd-full .bar { height:9px; background:var(--line); border-radius:5px; overflow:hidden; }
+      #blockdetail .bd-full .bar span { display:block; height:100%; background:var(--accent); transition:width .4s; }
+      #blockdetail .bd-txs { margin-top:9px; display:flex; flex-direction:column; gap:1px; max-height:190px; overflow-y:auto; }
+      #blockdetail .bd-tx { display:flex; gap:12px; font-size:12px; padding:3px 0; border-bottom:1px solid var(--line); cursor:pointer; }
+      #blockdetail .bd-tx:hover { background:#18222e; }
+      #blockdetail .bd-tx .x { color:var(--dim); width:12px; }
+      #blockdetail .bd-tx .i { color:var(--dim); width:46px; }
+      #blockdetail .bd-tx .io { flex:1; }
+      #blockdetail .bd-tx .wit { color:var(--warn); font-size:11px; white-space:nowrap; }
+      #blockdetail .bd-tx .sz { color:var(--dim); font-variant-numeric:tabular-nums; font-size:11px; }
+      #blockdetail .bd-tx .fee { color:var(--dim); font-variant-numeric:tabular-nums; }
+      #blockdetail .bd-tx-detail { padding:4px 0 9px 22px; font-size:11px; }
+      #blockdetail .bd-tx-detail .ds { margin:6px 0; }
+      #blockdetail .bd-tx-detail .dl { color:var(--dim); text-transform:uppercase; letter-spacing:.5px; font-size:10px; margin-bottom:3px; }
+      #blockdetail .bd-tx-detail .dr { display:flex; gap:10px; padding:1px 0; }
+      #blockdetail .bd-tx-detail .da { color:var(--fg); word-break:break-all; }
+      #blockdetail .bd-tx-detail .dv { margin-left:auto; color:var(--accent); white-space:nowrap; font-variant-numeric:tabular-nums; text-align:right; }
+      #blockdetail .bd-tx-detail .value-lines { display:flex; flex-direction:column; align-items:flex-end; line-height:1.45; white-space:normal; }
+      #blockdetail .bd-tx-detail .as { color:var(--warn); }
+
+      /* ── the secondary panel grid ─────────────────────────────────────────────────────────────── */
+      main { padding:24px; display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; max-width:1480px; }
+      .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; transition:background .5s; }
+      .panel.flash { background:#18222e; }
+      .panel h2 { margin:0 0 12px; font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); }
+      .wide { grid-column:1/-1; }
+      table { width:100%; border-collapse:collapse; }
+      th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+      th { color:var(--dim); font-weight:600; }
+      td.num { text-align:right; font-variant-numeric:tabular-nums; }
+      #validation th, #validation td { text-align:left; }
+      #validation td.metric { font-variant-numeric:tabular-nums; }
+      .panel .value-lines { display:flex; flex-direction:column; gap:1px; line-height:1.35; white-space:normal; }
+      .panel .value-lines .as { color:var(--warn); }
+      .panel-note { margin:-4px 0 10px; color:var(--dim); font-size:12px; max-width:980px; }
+      .meta { color:var(--dim); }
+      .hash { color:var(--dim); }
+      .tk { color:var(--accent); }
+      .l { color:var(--dim); }
+      .big { display:flex; gap:28px; flex-wrap:wrap; }
+      .big .v { font-size:30px; color:var(--accent); font-variant-numeric:tabular-nums; }
+      .big .l { color:var(--dim); font-size:12px; }
+      .kind { padding:1px 7px; border-radius:6px; background:var(--line); }
+      .kind.fork_resolved { color:var(--accent); }
+      .kind.fork_created, .kind.rollback_observed { color:var(--warn); }
+      .kind.pending { color:var(--warn); }
+      .kind.filled { color:var(--accent); }
+      .kind.expired { color:var(--bad); }
+      .warnz { color:var(--warn); }
+      a { color:var(--accent); }
+      footer { padding:18px 24px; color:var(--dim); border-top:1px solid var(--line); }
+      /* ── the world map (REAL Natural Earth 110m continents behind the sensor dots) ─────────────── */
+      #map { position:relative; height:340px; background:#0e1620; border-radius:8px; overflow:hidden; border:1px solid var(--line); }
+      #map img.worldmap { position:absolute; inset:0; width:100%; height:100%; opacity:.8; }
+      #map #mapdots { position:absolute; inset:0; }
+      #map .dot { position:absolute; border-radius:50%; background:var(--accent); transform:translate(-50%,-50%); box-shadow:0 0 10px var(--accent); }
+      #map .lbl { position:absolute; font-size:10px; color:var(--fg); transform:translate(-50%,10px); white-space:nowrap; text-shadow:0 0 4px var(--bg); }
+    </style>
+  </head>
+  <body>
+    <div id="bar"></div>
+    <header>
+      <h1>🛰 bean-sentry</h1>
+      <span class="sub">global Cardano network observatory</span>
+      <span class="status"><span class="dot" id="dot"></span><span id="status">connecting…</span></span>
+    </header>
+
+    <!-- HERO: the live chain — the central feature. Network selector + status sit in its bar. -->
+    <section id="hero">
+      <div class="herobar">
+        <h2>live chain<span class="hint">spine ·──·──· · forks ↑↓ · newest → · click a block for details</span></h2>
+        <div id="netsel"></div>
+        <span id="forkstat" title="orphaned (losing) block tips seen in roughly the last day — forks are rare on a healthy chain, so most of the time the chain is a single spine"></span>
+        <span class="chain-status" id="chain-status">connecting…</span>
+      </div>
+      <div id="chain"><span class="l">connecting…</span></div>
+      <div id="blockdetail" hidden></div>
+    </section>
+
+    <!-- Everything below is scoped to the SELECTED network (the per-network DO supplies it). -->
+    <main>
+      <section class="panel wide">
+        <h2>block propagation — header first-seen spread across the sensor fleet</h2>
+        <div class="big" id="diffusion"><span class="l">loading…</span></div>
+      </section>
+      <section class="panel wide"><h2>quarantined validator — UTXO-rule verdicts</h2><p class="panel-note">Block-level UTxO checks from the isolated validator. Accepted counts passed blocks; double-spent and unresolved mark quarantined findings for investigation.</p><table id="validation"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>deep validator — captured txs a correct node would reject at the tip</h2><div id="txvalidation"><span class="l">loading…</span></div></section>
+      <section class="panel wide"><h2>observed unconfirmed mempool — seen flowing, not in captured recent blocks</h2><table id="mempool"><tbody><tr><td class="l">loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>DEX pools — reserves &amp; fee (latest)</h2><p class="panel-note" id="dexcoverage"></p><table id="dexpools"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>DEX trades — recent fills for top pair</h2><table id="dextrades"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>top tokens (CNT) — by holders</h2><table id="cnttokens"><tbody><tr><td>loading…</td></tr></tbody></table></section>
+      <section class="panel wide"><h2>sensor world-map — the global capture fleet (dot size = activity)</h2>
+        <div id="map">
+          <!-- real equirectangular (plate carrée) Natural Earth 110m land; dots overlay with the same
+               projection (x=(lon+180)/360, y=(90-lat)/180), so they land on the right continents. -->
+          <img class="worldmap" src="world.svg" alt="" aria-hidden="true" />
+          <div id="mapdots"><span class="l" style="padding:12px;display:inline-block">loading…</span></div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      data: <a href="https://sentry-api.kalxas.com/v1/networks">sentry-api.kalxas.com</a> (read-only, over the sentry ClickHouse) ·
+      raw bodies on <a href="https://coordinator.kalxas.com">coordinator.kalxas.com</a> · live
+    </footer>
+
+    <script type="module">
+      import {
+        renderMempoolPanelHtml,
+        shortHash,
+        updatePendingOrderOverlay,
+      } from "./panel-format.js";
+
+      // fly region → [lat, lon] for the sensor world-map.
+      const REGIONS = { sjc:[37.3,-121.9], iad:[39,-77.5], fra:[50.1,8.7], ams:[52.4,4.9], lhr:[51.5,-0.1],
+        sin:[1.4,103.8], syd:[-33.9,151.2], bom:[19.1,72.9], jnb:[-26.2,28], nrt:[35.7,139.7], gru:[-23.5,-46.6],
+        yyz:[43.7,-79.4], lax:[34,-118.2], ord:[41.9,-87.6], cdg:[49,2.5], hkg:[22.3,114.2], scl:[-33.4,-70.6],
+        dfw:[32.8,-96.8], sea:[47.6,-122.3], maa:[13,80.2], qro:[20.6,-100.4], otp:[44.5,26.1], waw:[52.2,21],
+        den:[39.7,-104.9], atl:[33.6,-84.4], ewr:[40.7,-74.2], mad:[40.4,-3.7], phx:[33.4,-112] };
+      const short = (h) => shortHash(h);
+      const num = (n) => Number(n).toLocaleString();
+      const esc = (s) =>
+        String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+      window.num = num; // the module script (selector) reuses it
+
+      function flashPanel(node) {
+        const panel = node.closest(".panel");
+        panel.classList.add("flash");
+        setTimeout(() => panel.classList.remove("flash"), 500);
+      }
+
+      function rows(el, headers, data, cells) {
+        const head = "<thead><tr>" + headers.map((h) => `<th>${h}</th>`).join("") + "</tr></thead>";
+        const body = data.map((d) => "<tr>" + cells(d).join("") + "</tr>").join("");
+        const node = document.getElementById(el);
+        node.innerHTML = head + "<tbody>" + body + "</tbody>";
+        flashPanel(node);
+      }
+
+      // A brief pulse of the top bar on each `panels` snapshot — a "fresh data landed" cue.
+      function pulseBar() {
+        const bar = document.getElementById("bar");
+        bar.style.transition = "none";
+        bar.style.width = "0";
+        requestAnimationFrame(() => {
+          bar.style.transition = "width 600ms linear";
+          bar.style.width = "100%";
+        });
+      }
+
+      let latestMempool = [];
+      let pendingOrders = [];
+
+      function renderMempoolPanel(mem) {
+        latestMempool = Array.isArray(mem) ? mem : [];
+        const node = document.getElementById("mempool");
+        node.innerHTML = renderMempoolPanelHtml(pendingOrders, latestMempool, { esc });
+        if (pendingOrders.length || latestMempool.length) flashPanel(node);
+      }
+
+      function renderPendingOrder(order) {
+        const next = updatePendingOrderOverlay(pendingOrders, order, window.__activeNetwork);
+        if (next.length === pendingOrders.length && next.every((row, index) => row === pendingOrders[index])) return;
+        pendingOrders = next;
+        renderMempoolPanel(latestMempool);
+      }
+
+      window.renderPendingOrder = renderPendingOrder;
+      window.clearPendingOrders = () => {
+        pendingOrders = [];
+        latestMempool = [];
+        renderMempoolPanel([]);
+      };
+
+      // Render every aggregate panel from one stream bundle (DOM-writing only, no fetching). The bundle
+      // is the SELECTED network's (the per-network DO scopes it) except `networks`, which is the global
+      // overview that drives the selector. Keys: {networks, diffusion, validation, pools, sensors,
+      // doubleSpends, txValidation:{summary,rejects}}. (Fork activity now lives in the hero chain.)
+      function renderPanels(data) {
+        if (!data) return;
+        pulseBar();
+        const val = data.validation || [], pools = data.pools || [], sensors = data.sensors || [];
+        const diff = data.diffusion || [], ds = data.doubleSpends || [], txval = data.txValidation || null;
+        // expose pool_id → {ticker,pool_name} so the chain block-detail can name the maker without a fetch.
+        window.__poolBy = new Map(pools.map((p) => [p.pool_id, p]));
+
+        const d = (diff && diff[0]) || {};
+        const adv = (ds || []).reduce((a, x) => a + Number(x.adversarial || 0), 0);
+        const metrics = [
+          { v: (d.p50_ms ?? "–") + "ms", l: "p50 spread" },
+          { v: (d.p90_ms ?? "–") + "ms", l: "p90 spread" },
+          { v: (d.p99_ms ?? "–") + "ms", l: "p99 spread" },
+          { v: num(d.blocks ?? 0), l: "multi-sensor blocks" },
+          { v: num(adv), l: "adversarial double-spends", bad: adv > 0 },
+        ];
+        document.getElementById("diffusion").innerHTML = metrics
+          .map((m) => `<div><div class="v" style="${m.bad ? "color:var(--bad)" : ""}">${m.v}</div><div class="l">${m.l}</div></div>`)
+          .join("");
+
+        rows("validation", ["network", "blocks checked", "accepted", "double-spent", "unresolved"], val,
+          (v) => [`<td>${v.network}</td>`, `<td class="metric">${num(v.blocks)}</td>`, `<td class="metric tk">${num(v.accepted)}</td>`, `<td class="metric ${Number(v.double_spent) > 0 ? "warnz" : ""}">${num(v.double_spent)}</td>`, `<td class="metric hash">${num(v.unresolved)}</td>`]);
+
+        const tvSummary = (txval && txval.summary) || [];
+        const tvRejects = (txval && txval.rejects) || [];
+        // Categorize on the VALIDATOR's own authoritative reject_class (#74), not by parsing the reason
+        // text: 'genuine' = all inputs resolved + a rule failed (a real would-reject we should surface);
+        // anything else ('unresolved_input' = UTxO-lag, tx-expired / not-yet-valid against the later tip)
+        // is expected noise. Text-parsing missed cases like "tx not yet valid"; the class never does.
+        const flagged = tvRejects.filter((r) => r.reject_class === "genuine");
+        const expected = tvRejects.length - flagged.length;
+        const introHtml = `<div class="panel-note">Dry-runs captured transaction bodies against a later live UTxO tip. Lag/window rejects are expected; genuine rejects are the rows worth investigating.</div>`;
+        const sumHtml = tvSummary.length
+          ? `<div class="meta">` + tvSummary.map((s) => `${s.network}: <span class="tk">${num(s.accepts)}</span> would pass · ${num(s.rejects)} rejected in dry-run`).join(" &nbsp;·&nbsp; ") + `</div>`
+          : `<span class="l">deep tx-validation not active yet - the dry-run validator (ADR-0025) isn't deployed, so there are no verdicts. This means "no producer yet", not "0 txs would be rejected".</span>`;
+        const noteHtml = tvRejects.length
+          ? `<div class="meta" style="margin-top:6px">${num(expected)} expected lag/window rejects (missing input at this tip, expired, or not-yet-valid) · ${flagged.length ? `<span style="color:var(--bad)">${flagged.length} genuine reject${flagged.length === 1 ? "" : "s"} flagged</span>` : `<span style="color:var(--accent)">0 genuine rejects flagged</span>`}</div>`
+          : (tvSummary.length ? `<div class="meta" style="color:var(--accent)">0 rejects in the current sample</div>` : "");
+        const rejHtml = flagged.length
+          ? `<table><tbody>` + flagged.slice(0, 12).map((r) => `<tr><td>${r.network}</td><td class="hash">${short(r.tx_id)}</td><td class="num">${num(r.tip_slot)}</td><td style="color:var(--bad)">${(r.reject_reason || "").slice(0, 80)}</td></tr>`).join("") + `</tbody></table>`
+          : "";
+        document.getElementById("txvalidation").innerHTML = introHtml + sumHtml + noteHtml + rejHtml;
+
+        // observed-unconfirmed mempool (#61): recent txs the fleet saw, minus captured non-loser blocks.
+        renderMempoolPanel(data.mempool || []);
+        // (The pools "block production" + "capture fleet" tables were removed — low value. `pools` still
+        // feeds window.__poolBy above for block-maker names; `sensors` still feeds the world-map dots below.)
+
+        // sensor world-map: dots over the continents (same equirectangular projection as the SVG).
+        const maxEv = Math.max(1, ...sensors.map((s) => Number(s.events)));
+        document.getElementById("mapdots").innerHTML = sensors.map((s) => {
+          const r = REGIONS[s.sensor_id];
+          if (!r) return "";
+          const x = ((r[1] + 180) / 360) * 100, y = ((90 - r[0]) / 180) * 100;
+          const sz = 6 + Math.sqrt(Number(s.events) / maxEv) * 18;
+          return `<div class="dot" style="left:${x}%;top:${y}%;width:${sz}px;height:${sz}px"></div><div class="lbl" style="left:${x}%;top:${y}%">${s.sensor_id}</div>`;
+        }).join("") || `<span class="l" style="padding:12px;display:inline-block">no sensors</span>`;
+
+        // forks indicator: orphaned (loser) tips in ~the last day — usually 0, which is the point.
+        const fc = (data.forkCount && data.forkCount[0] && Number(data.forkCount[0].forks)) || 0;
+        const fsEl = document.getElementById("forkstat");
+        if (fsEl) { fsEl.textContent = "⑂ " + fc + " orphan" + (fc === 1 ? "" : "s") + " · 24h"; fsEl.classList.toggle("has", fc > 0); }
+
+        document.getElementById("dot").classList.remove("err");
+        document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
+      }
+
+      window.renderPanels = renderPanels;
+    </script>
+
+    <!--
+      The single stream + the network selector (lode/plan/bean-sentry-live-chain-view.md, ADR-0026).
+      One connection per SELECTED network to its ChainHubDO carries the chain + the panels; the client
+      reconnect-refreshes (~10 s) and diff-animates each fresh snapshot. The selector switches networks
+      by closing the current stream and reconnecting to the chosen one — the per-network DO re-scopes
+      both the chain AND every panel automatically.
+    -->
+    <script type="module">
+      import { connectChainStream } from "./chain-stream.js";
+      import {
+        assetIdLabel,
+        cntEmptyMessage,
+        cntTokenDisplayName,
+        dexCoverageMessage,
+        dexEmptyMessage,
+        dexPairKey,
+        formatCntSupply,
+        formatDexOrderDetailHtml,
+        formatDexPoolFee,
+        formatOutputValueHtml,
+        pairDisplayLabel,
+      } from "./panel-format.js";
+
+      const API = "https://sentry-api.kalxas.com";
+      const netselEl = document.getElementById("netsel");
+      const statusEl = document.getElementById("chain-status");
+      const chainEl = document.getElementById("chain");
+      const dexCoverageEl = document.getElementById("dexcoverage");
+      if (dexCoverageEl) dexCoverageEl.textContent = dexCoverageMessage();
+      let net = "mainnet"; // default network on load; corrected to a live one if mainnet is ever absent
+      let handle = null;
+      window.__activeNetwork = net;
+
+      /** Render the selector chips from the global `networks` overview; highlight the active one. */
+      const NET_ORDER = { preview: 0, preprod: 1, mainnet: 2 }; // fixed left→right order
+      function renderNetsel(networks) {
+        const list = (networks || []).slice().sort(
+          (a, b) => (NET_ORDER[a.network] ?? 99) - (NET_ORDER[b.network] ?? 99) || a.network.localeCompare(b.network));
+        if (list.length && !list.some((n) => n.network === net)) {
+          net = list[0].network; // pick a live one
+          window.__activeNetwork = net;
+        }
+        netselEl.innerHTML = list
+          .map((n) => `<button class="chip${n.network === net ? " on" : ""}" data-net="${n.network}">${n.network}<span class="c">${window.num(n.events)}</span></button>`)
+          .join("");
+        netselEl.querySelectorAll(".chip").forEach((b) => { b.onclick = () => switchNetwork(b.dataset.net); });
+      }
+
+      function switchNetwork(n) {
+        if (!n || n === net) return;
+        net = n;
+        window.__activeNetwork = net;
+        if (window.clearPendingOrders) window.clearPendingOrders();
+        netselEl.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.net === net));
+        chainEl.innerHTML = `<span class="l">switching to ${net}…</span>`;
+        document.getElementById("blockdetail").hidden = true;
+        if (handle) handle.close();
+        connect();
+      }
+
+      function connect() {
+        window.__activeNetwork = net;
+        handle = connectChainStream(API, net, chainEl, {
+          onStatus(s, err) { statusEl.textContent = net + " · " + s; statusEl.classList.toggle("err", !!err); },
+          // renderPanels populates window.__poolBy; rerender so pool tickers appear above blocks at once.
+          onPanels(bundle) { renderNetsel(bundle.networks); window.renderPanels(bundle); if (handle) handle.rerender(); },
+          onPendingOrder(order) { if (window.renderPendingOrder) window.renderPendingOrder(order); },
+          tickerOf: (pool) => ((window.__poolBy && window.__poolBy.get(pool)) || {}).ticker || "",
+        });
+        loadDex(net); // DEX/CNT panels: direct fetch, refreshed on every (re)connect / network switch
+      }
+
+      // ── click a block → expand its details ───────────────────────────────────────────────────────
+      // Each block <g> carries data-* (chain-render.js); the maker's ticker is enriched from the pools
+      // bundle (window.__poolBy). The sensors capture HEADERS, so we surface header-level facts (no body).
+      const detailEl = document.getElementById("blockdetail");
+      const shortH = (h) => (h && h.length > 16 ? h.slice(0, 10) + "…" + h.slice(-8) : h || "—");
+      function showBlock(g) {
+        const d = g.dataset;
+        const pool = d.pool || "";
+        const pinfo = (window.__poolBy && window.__poolBy.get(pool)) || null;
+        const maker = pinfo && pinfo.ticker
+          ? `<span class="tk">${pinfo.ticker}</span>${pinfo.pool_name ? " · " + pinfo.pool_name : ""}`
+          : (pool ? `<span class="hash">${shortH(pool)}</span>` : "—");
+        const ns = d.firstSeen && /^\d+$/.test(d.firstSeen) ? Number(BigInt(d.firstSeen) / 1000000n) : null;
+        const seen = ns ? new Date(ns).toLocaleTimeString() : "—";
+        const role = d.role || "undecided";
+        const roleLabel = role === "spine" ? "on the spine" : role === "loser" ? "orphaned (off-spine)"
+          : role === "winner" ? "fork winner" : "unsettled";
+        detailEl.innerHTML =
+          `<div class="bd-head"><span class="n">block ${Number(d.blockNo).toLocaleString()}</span>` +
+          `<span class="role ${role}">${roleLabel}</span>` +
+          `<button class="bd-close" title="close" aria-label="close">×</button></div>` +
+          `<div class="grid">` +
+          `<span class="k">slot</span><span class="v">${Number(d.slot).toLocaleString()}</span>` +
+          `<span class="k">made by</span><span class="v tk">${maker}</span>` +
+          `<span class="k">issuer key</span><span class="v">${pool || "—"}</span>` +
+          `<span class="k">sensors saw it</span><span class="v">${d.sensors}</span>` +
+          `<span class="k">first seen</span><span class="v">${seen}</span>` +
+          `<span class="k">hash</span><span class="v">${d.hash}</span>` +
+          `<span class="k">prev hash</span><span class="v">${d.prev || "—"}</span>` +
+          `</div>` +
+          `<div id="bd-contents" class="bd-contents"><span class="l">loading contents…</span></div>`;
+        detailEl.hidden = false;
+        detailEl.querySelector(".bd-close").onclick = () => { detailEl.hidden = true; };
+        loadContents(d.hash); // fetch the body from the coordinator + show fullness + the tx list
+      }
+      chainEl.addEventListener("click", (e) => {
+        const g = e.target.closest("g[data-hash]");
+        if (g) showBlock(g);
+      });
+
+      // Look INSIDE the block: ask the API to fetch + decode the raw body (coordinator/R2). Shows the
+      // fullness (body size ÷ max block size) and the tx list (in → out + fee). Header-only sensors mean
+      // a body may not have been captured → say so gracefully.
+      const MAX_BLOCK_BODY = 90112; // protocol maxBlockBodySize (~88 KB)
+      async function loadContents(hash) {
+        const el = document.getElementById("bd-contents");
+        if (!el) return;
+        el.innerHTML = `<span class="l">loading contents…</span>`;
+        try {
+          const r = await fetch(API + "/v1/block-contents?network=" + encodeURIComponent(net) + "&hash=" + hash);
+          const j = await r.json();
+          if (!j || j.available === false) { el.innerHTML = `<span class="l">block body not captured by the sentry fleet</span>`; return; }
+          if (!j.decoded) { el.innerHTML = `<span class="l">body stored (${(j.sizeBytes / 1024).toFixed(1)} KB) but not decodable</span>`; return; }
+          const full = Math.min(100, Math.round((j.bodySize / MAX_BLOCK_BODY) * 100));
+          const totalFee = (j.txs || []).reduce((a, t) => a + Number(t.fee || 0), 0);
+          // Witness "peek": scripts (native+plutus), datums, redeemers per tx — a tx with any is a script tx.
+          const wit = (t) => {
+            const scripts = (Number(t.plutusScripts) || 0) + (Number(t.nativeScripts) || 0);
+            const parts = [];
+            if (scripts) parts.push(`${scripts} script${scripts > 1 ? "s" : ""}`);
+            if (Number(t.datums)) parts.push(`${t.datums} datum${t.datums > 1 ? "s" : ""}`);
+            if (Number(t.redeemers)) parts.push(`${t.redeemers} redeemer${t.redeemers > 1 ? "s" : ""}`);
+            return parts.length ? `<span class="wit">⚙ ${parts.join(" · ")}</span>` : "";
+          };
+          const fmtSize = (b) => (b >= 1024 ? (b / 1024).toFixed(1) + " KB" : (b || 0) + " B");
+          const scriptTxs = (j.txs || []).filter((t) => wit(t)).length;
+          const head =
+            `<div class="bd-full"><div class="lbl">${j.txCount} tx${scriptTxs ? ` · ${scriptTxs} script tx${scriptTxs > 1 ? "s" : ""}` : ""} · ${(j.bodySize / 1024).toFixed(1)} / ${(MAX_BLOCK_BODY / 1024).toFixed(0)} KB · ${full}% full · ${(totalFee / 1e6).toFixed(2)} ₳ fees</div>` +
+            `<div class="bar"><span style="width:${full}%"></span></div></div>`;
+          const txs = (j.txs || []).length
+            ? `<div class="bd-txs">` + j.txs.map((t, i) =>
+                `<div class="bd-txrow" data-tx="${i}"><div class="bd-tx"><span class="x">▸</span><span class="i">tx ${i}</span><span class="io">${t.inputs} in → ${t.outputs} out</span>${wit(t)}<span class="sz">${fmtSize(t.sizeBytes)}</span><span class="fee">${(t.fee / 1e6).toFixed(2)} ₳</span></div><div class="bd-tx-detail" hidden></div></div>`).join("") + `</div>`
+            : `<div class="l" style="margin-top:8px">empty block — 0 transactions</div>`;
+          el.innerHTML = head + txs;
+          wireTxExpand(el, hash);
+        } catch {
+          el.innerHTML = `<span class="l">contents unavailable</span>`;
+        }
+      }
+
+      // Expand a tx row → fetch + show its deep detail (output addr→value flows, input refs, redeemers).
+      const PURPOSE = ["spend", "mint", "cert", "reward", "vote", "propose"];
+      const adaOf = (c) => (Number(c) / 1e6).toFixed(6).replace(/\.?0+$/, "") + " ₳";
+      const shortAddr = (a) => (a && a.length > 30 ? a.slice(0, 20) + "…" + a.slice(-8) : a || "—");
+      function renderTxDetail(d) {
+        if (!d || d.decoded === false) return `<div class="l">tx detail unavailable for this block</div>`;
+        const outs = (d.outs || []).map((o) => {
+          return `<div class="dr"><span class="da">${shortAddr(o.addr)}</span><span class="dv">${formatOutputValueHtml(o, adaOf)}</span></div>`;
+        }).join("");
+        const mint = (d.mint || []).map((t) =>
+          `<div class="dr"><span class="da">${t.name || t.policy.slice(0, 10) + "…"}</span><span class="dv" style="${t.amount < 0 ? "color:var(--bad)" : "color:var(--warn)"}">${t.amount > 0 ? "+" : ""}${Number(t.amount).toLocaleString()}</span></div>`).join("");
+        const reds = (d.reds || []).map((r) =>
+          `<div class="dr"><span class="da">⚙ ${PURPOSE[r.purpose] || ("tag " + r.purpose)} #${r.index}${r.action >= 0 ? ` · action ${r.action}` : ""}</span><span class="dv">${(r.mem / 1e6).toFixed(2)}M mem · ${(r.cpu / 1e9).toFixed(2)}B cpu</span></div>`).join("");
+        const ins = (d.ins || []).map((r) => `<div class="dr"><span class="da hash">${r}</span></div>`).join("");
+        const scriptLabel = (s) => {
+          const known = window.__scriptRegistry && window.__scriptRegistry[s.hash]; // #73 registry lookup
+          return `${s.type}${known ? ` <span class="tk">${known}</span>` : ""} <span class="hash">${s.hash.slice(0, 12)}…${s.hash.slice(-6)}</span>`;
+        };
+        const scripts = (d.scripts || []).map((s) =>
+          `<div class="dr"><span class="da">${scriptLabel(s)}</span><span class="dv">${s.size} B</span></div>`).join("");
+        return (outs ? `<div class="ds"><div class="dl">outputs — recipient → value (+ tokens)</div>${outs}</div>` : "") +
+          (mint ? `<div class="ds"><div class="dl">mint / burn</div>${mint}</div>` : "") +
+          (reds ? `<div class="ds"><div class="dl">redeemers — purpose #target · action + exec budget</div>${reds}</div>` : "") +
+          (scripts ? `<div class="ds"><div class="dl">scripts — type · hash (on-chain id) · size</div>${scripts}</div>` : "") +
+          (ins ? `<div class="ds"><div class="dl">inputs — refs only (amounts live in the spent UTxOs)</div>${ins}</div>` : "") +
+          (!outs && !mint && !ins && !reds && !scripts ? `<div class="l">no decodable detail</div>` : "");
+      }
+      function wireTxExpand(container, hash) {
+        container.querySelectorAll(".bd-txrow").forEach((row) => {
+          const headEl = row.querySelector(".bd-tx");
+          const det = row.querySelector(".bd-tx-detail");
+          const caret = row.querySelector(".x");
+          headEl.onclick = async () => {
+            if (!det.hidden) { det.hidden = true; caret.textContent = "▸"; return; }
+            det.hidden = false; caret.textContent = "▾";
+            if (det.dataset.loaded) return;
+            det.dataset.loaded = "1";
+            det.innerHTML = `<div class="l">loading…</div>`;
+            try {
+              const r = await fetch(API + "/v1/tx-detail?network=" + encodeURIComponent(net) + "&hash=" + hash + "&tx=" + row.dataset.tx);
+              det.innerHTML = renderTxDetail(await r.json());
+            } catch { det.innerHTML = `<div class="l">tx detail unavailable</div>`; }
+          };
+        });
+      }
+
+      // Load our own known-script registry (#73): window.__scriptRegistry maps an observed script hash to
+      // its curated human label, so the tx-detail panel names recognized contracts. The registry is built
+      // from observation (the cron) and labels are curated by us — not pulled from an external API.
+      // Refreshed every 5 min; absence just means no labels (the hashes still show).
+      async function loadScriptRegistry() {
+        try {
+          const rows = await (await fetch(API + "/v1/scripts")).json();
+          const reg = {};
+          for (const s of rows) if (s.label) reg[s.hash] = s.label;
+          window.__scriptRegistry = reg;
+        } catch {
+          /* registry labels are an enhancement — never block the UI on them */
+        }
+      }
+      loadScriptRegistry();
+      setInterval(loadScriptRegistry, 300000);
+
+      // DEX pools + top tokens (CNT) for the selected network — direct fetch over /v1/dex + /v1/cnt.
+      async function loadDex(n) {
+        const esc = (s) =>
+          String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+        const ada = (s) => {
+          const v = Number(s);
+          return Number.isFinite(v) ? (v / 1e6).toLocaleString(undefined, { maximumFractionDigits: 0 }) : esc(s);
+        };
+        const sideName = (raw, label) => label || assetIdLabel(raw);
+        const sideLabel = (raw, label) => esc(sideName(raw, label));
+        const grouped = (s) => String(s ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        const tradeAmount = (amount, raw, label) => `${grouped(amount)} ${sideName(raw, label)}`;
+        const fill = (id, rows, empty) => {
+          const el = document.getElementById(id);
+          if (el) el.innerHTML = "<tbody>" + (rows || `<tr><td>${empty}</td></tr>`) + "</tbody>";
+        };
+        try {
+          const pools = await (await fetch(API + "/v1/dex/pools?network=" + encodeURIComponent(n))).json();
+          fill(
+            "dexpools",
+            (Array.isArray(pools) ? pools : []).slice(0, 25).map((p) =>
+              `<tr><td>${esc(p.dex)}</td><td>${sideLabel(p.asset_a, p.asset_a_label)}/${sideLabel(p.asset_b, p.asset_b_label)}</td>` +
+              `<td style="text-align:right">${ada(p.reserve_a)}</td><td style="text-align:right">${esc(p.reserve_b)}</td>` +
+              `<td style="text-align:right">${esc(formatDexPoolFee(p))}</td></tr>`).join(""),
+            dexEmptyMessage(n));
+        } catch { fill("dexpools", "", "unavailable"); }
+        try {
+          const pairs = await (await fetch(API + "/v1/dex/pairs?network=" + encodeURIComponent(n))).json();
+          const top = Array.isArray(pairs) ? pairs[0] : null;
+          if (!top) {
+            fill("dextrades", "", dexEmptyMessage(n));
+          } else {
+            const pair = dexPairKey(top.asset_a, top.asset_b);
+            const trades = await (await fetch(API + "/v1/dex/trades?network=" + encodeURIComponent(n) + "&pair=" + encodeURIComponent(pair) + "&limit=12")).json();
+            const pairLabel = esc(top.pair_label || `${sideName(top.asset_a, top.asset_a_label)}/${sideName(top.asset_b, top.asset_b_label)}`);
+            fill(
+              "dextrades",
+              (Array.isArray(trades) ? trades : []).map((t) =>
+                `<tr><td>${esc(t.dex)}</td><td>${esc(t.pair_label || pairDisplayLabel(t.pair) || pairLabel)}</td>` +
+                `<td style="text-align:right">${esc(tradeAmount(t.amount_in, t.asset_in, t.asset_in_label))}</td>` +
+                `<td style="text-align:right">${esc(tradeAmount(t.amount_out, t.asset_out, t.asset_out_label))}</td>` +
+                `<td>${formatDexOrderDetailHtml(t, esc)}</td></tr>`).join(""),
+              `${n}: no trade rows yet for ${pairLabel}`);
+          }
+        } catch { fill("dextrades", "", "unavailable"); }
+        try {
+          const toks = await (await fetch(API + "/v1/cnt/tokens?network=" + encodeURIComponent(n))).json();
+          fill(
+            "cnttokens",
+            (Array.isArray(toks) ? toks : []).slice(0, 25).map((t) =>
+              `<tr><td>${esc(t.label || cntTokenDisplayName(t))}</td>` +
+              `<td style="text-align:right">${esc(t.holder_count)}</td><td style="text-align:right">${esc(formatCntSupply(t))}</td></tr>`).join(""),
+            cntEmptyMessage(n));
+        } catch { fill("cnttokens", "", "unavailable"); }
+      }
+
+      connect();
+    </script>
+  </body>
+</html>

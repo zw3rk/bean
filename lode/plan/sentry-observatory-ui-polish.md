@@ -721,6 +721,12 @@ schemas.
   active-network filtering, pending-to-filled replacement, decoded intent text, row ordering, and
   ordinary mempool body-status rows. Deterministic mainnet mempool and live browser proof remain
   unchecked.
+- [x] The pending-order UI replay Worker/static bundle is deployed and archived: Worker
+  `0.1.0+1dc03aa60ec8` serves the latest `/index.html` and `/panel-format.js`, `/v1/status` and
+  `/v1/dex/coverage` agree on `implemented_dexes` and `public_row_dexes`, public CIP-26/DEX/CNT label
+  evidence passes, and the report is
+  [2026-06-29-sentry-api-ui-replay-deploy.md](../reports/2026-06-29-sentry-api-ui-replay-deploy.md).
+  WingRiders public row coverage remains unchecked until the production backfill/load gate runs.
 - [x] Synthetic pending-order summary correlation is mirrored in the analytics plan:
   local evidence now requires `summary.properties` network and tx ids to agree with body-capture and
   pending-order POST artifacts, while deterministic mainnet mempool and live browser proof remain
