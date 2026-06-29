@@ -1117,10 +1117,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   ledger evidence, verifies address credentials, datum hash/shape, source/API provenance, value assets,
   and `DexRegistry.mainnet()` absence, and keeps the fixture explicitly non-authoritative until primary
   deployed-source or hash authority exists.
-- [ ] Local-only hardening remains useful but must not close public coverage by itself: additional
-  WingRiders request/no-trade tests, Splash/Spectrum negative/export/API tests, synthetic raw-label audit
-  fixtures, CNT/CIP-26 fail-closed tests, and synthetic pending-order evidence may advance readiness while
-  public coverage gates stay open.
+- [x] Local-only hardening examples are reconciled without closing public coverage: WingRiders
+  request/no-trade tests, Splash/Spectrum negative/export/API tests, synthetic raw-label audit
+  fixtures, CNT/CIP-26 fail-closed tests, and synthetic pending-order evidence are tracked as checked
+  concrete items in this plan, while the public coverage gates above remain open.
 - [x] Harden Splash/Spectrum weighted-v2 local pool fail-closed coverage without claiming public
   coverage: `SplashWeightedV2PoolDecoderTest` now rejects negative treasury accounting fields and
   same-asset weighted datum mutations, while the local registry/API tests still prove no reserve-delta
