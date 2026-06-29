@@ -195,7 +195,24 @@ public final class FullNodeMain {
     // below (ledger-peer churn). The SHADOW-stage peer-governor treats these as local roots.
     final List<String> configuredRoots = cfg.peers();
     final NodeConfig.PeerGovernorMode peerGovernorMode = cfg.peerGovernorMode();
-    int ledgerPeerTarget = cfg.ledgerPeerTarget();
+    // #64 warm/hot split: --warm-pool oversamples the ledger-peer set to ~1.5× the hot ceiling so a
+    // hotTarget-sized HOT (consuming) set is the freshest slice of a wider WARM pool — the rest
+    // hold
+    // their session + diffuse our chain without consuming. hotTarget stays the configured
+    // ledger-peer
+    // count (the fixed hot ceiling); the supplier samples the wider warm target. OFF ⇒ unchanged.
+    // The
+    // single assignment keeps ledgerPeerTarget effectively final (captured by the supplier
+    // lambdas).
+    final boolean warmPool = cfg.warmPool();
+    final int hotTarget = cfg.ledgerPeerTarget();
+    int ledgerPeerTarget =
+        (warmPool && hotTarget > 0) ? MultiPeerFollower.warmTarget(hotTarget) : hotTarget;
+    if (warmPool && hotTarget > 0) {
+      System.out.printf(
+          "🌡️ warm/hot split ON (--warm-pool): oversampling to %d warm peer(s), %d hot ceiling%n",
+          ledgerPeerTarget, hotTarget);
+    }
     boolean insecureSnapshot = cfg.insecureSnapshot();
     Path ancillaryVkey = cfg.ancillaryVkey();
     boolean producerMode = cfg.producerMode();
@@ -498,7 +515,15 @@ public final class FullNodeMain {
                     mempool != null ? new MempoolTxConsumer(mempool) : null,
                     (base, peer) -> new LoggingChainReader(base, peer, diffusion, consumers),
                     consumers::register,
-                    consumers::unregister)
+                    consumers::unregister,
+                    // #63: scale the global inbound cap with the pool count so a multi-pool
+                    // producer's many registered relays (all collapsed to one source IP behind the
+                    // forwarder) are not squeezed out — 20 pools → 640.
+                    Math.max(
+                        256, Math.max(1, poolKeysDirs.size()) * RelayServer.MAX_CONNECTIONS_PER_IP),
+                    // #63: when the inbound surface arrives behind a WG/SSH forwarder (one source
+                    // IP), waive the per-IP eclipse cap (--inbound-forwarded).
+                    cfg.inboundForwarded())
                 : null) {
       localClient.start();
       if (relay != null) {
@@ -1429,7 +1454,9 @@ public final class FullNodeMain {
             consumers, // #48: track each peer consuming our chain (keyed by connection id)
             peerGovernorMode, // peer-governor rollout: OFF (default) / SHADOW (compute + log only)
             configuredRoots, // the --peers roots the SHADOW governor treats as local roots
-            bigLedgerView); // #59: the big-ledger backbone the FLAG/ENFORCE trim must never shed
+            bigLedgerView, // #59: the big-ledger backbone the FLAG/ENFORCE trim must never shed
+            warmPool, // #64: the warm/hot split (--warm-pool); OFF ⇒ every connected peer consumes
+            hotTarget); // #64: the hot ceiling (the configured ledger-peer count)
       } else {
         NodeFollower.follow(
             target.host(),
@@ -1476,7 +1503,9 @@ public final class FullNodeMain {
       ConsumerRegistry consumers,
       NodeConfig.PeerGovernorMode peerGovernorMode,
       List<String> configuredRoots,
-      java.util.function.Supplier<java.util.Set<String>> bigLedgerView) {
+      java.util.function.Supplier<java.util.Set<String>> bigLedgerView,
+      boolean warmPool,
+      int hotTarget) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -1553,6 +1582,10 @@ public final class FullNodeMain {
         peerGovernorMode,
         rttView,
         configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
+    // #64: enable the warm/hot follow-loop split when --warm-pool is set. OFF (default) is a no-op
+    // —
+    // every connected peer stays hot (consumes), byte-identical to the flat connect-all follow.
+    follower.setWarmPool(warmPool, hotTarget);
     // #59: wire the live big-ledger backbone so the FLAG/ENFORCE trim never sheds it (no-op default
     // Set::of when there is no governor peer set). Set before follow() so the first reconcile sees
     // it.
