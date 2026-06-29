@@ -152,11 +152,49 @@ required_orderbook_dexes_csv() {
   printf '%s' "${REQUIRED_ORDERBOOK_DEXES[*]}"
 }
 
+redact_url_credentials() {
+  printf '%s' "$1" \
+    | sed -E \
+      -e 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]+@#\1<redacted>@#' \
+      -e 's#([?&](password|token|access_key|secret_key|secret|api_key)=)[^&]*#\1<redacted>#g'
+}
+
+redact_clickhouse_args() {
+  local redacted=()
+  local redact_next=0
+  local arg
+  for arg in "$@"; do
+    if [ "$redact_next" = "1" ]; then
+      redacted+=("<redacted>")
+      redact_next=0
+      continue
+    fi
+    case "$arg" in
+      --password|--pass|--token|--access_key|--secret_key|--secret|--api_key)
+        redacted+=("$arg")
+        redact_next=1
+        ;;
+      --password=*|--pass=*|--token=*|--access_key=*|--secret_key=*|--secret=*|--api_key=*)
+        redacted+=("${arg%%=*}=<redacted>")
+        ;;
+      *)
+        redacted+=("$arg")
+        ;;
+    esac
+  done
+  local IFS=' '
+  printf '%s' "${redacted[*]}"
+}
+
 print_plan() {
   local required_dexes_csv
   local required_orderbook_dexes_csv
+  local clickhouse_http_url
+  local clickhouse_args
   required_dexes_csv="$(required_dexes_csv)"
   required_orderbook_dexes_csv="$(required_orderbook_dexes_csv)"
+  clickhouse_http_url="$(redact_url_credentials "${CLICKHOUSE_HTTP_URL:-}")"
+  clickhouse_args="$(redact_clickhouse_args "${CH_ARGS[@]}")"
   cat <<EOF
 network=$NETWORK
 run_id=$RUN_ID
@@ -170,8 +208,8 @@ require_dex_order_detail=$REQUIRE_DEX_ORDER_DETAIL
 require_observatory_screenshot=$REQUIRE_OBSERVATORY_SCREENSHOT
 observatory_screenshot_cmd=$OBSERVATORY_SCREENSHOT_CMD
 clickhouse_client_bin=$CLICKHOUSE_CLIENT_BIN
-clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
-clickhouse_args=${CH_ARGS[*]:-}
+clickhouse_http_url=$clickhouse_http_url
+clickhouse_args=$clickhouse_args
 EOF
 }
 

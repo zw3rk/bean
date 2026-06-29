@@ -450,6 +450,36 @@ done
 [ -s "$TMP/port" ] || { echo "fake API did not start" >&2; exit 1; }
 API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
 
+CLICKHOUSE_HTTP_URL='https://clickhouse:supersecret@clickhouse.example:8443/?password=othersecret&query=1' \
+  "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/dry-run-http" \
+  --run-id=dry_run_http \
+  --worker-version=test-worker-version \
+  --dry-run >"$TMP/dry-run-http.out"
+grep -F 'clickhouse_http_url=https://<redacted>@clickhouse.example:8443/?password=<redacted>&query=1' \
+  "$TMP/dry-run-http.out" >/dev/null
+if grep -F 'supersecret' "$TMP/dry-run-http.out" >/dev/null || grep -F 'othersecret' "$TMP/dry-run-http.out" >/dev/null; then
+  echo "expected dry-run output to redact credentials embedded in CLICKHOUSE_HTTP_URL" >&2
+  exit 1
+fi
+
+"$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/dry-run-args" \
+  --run-id=dry_run_args \
+  --worker-version=test-worker-version \
+  --dry-run \
+  -- --password=supersecret --password othersecret --user default >"$TMP/dry-run-args.out"
+grep -F 'clickhouse_args=--password=<redacted> --password <redacted> --user default' \
+  "$TMP/dry-run-args.out" >/dev/null
+if grep -F 'supersecret' "$TMP/dry-run-args.out" >/dev/null || grep -F 'othersecret' "$TMP/dry-run-args.out" >/dev/null; then
+  echo "expected dry-run output to redact clickhouse-client password arguments" >&2
+  exit 1
+fi
+
 FAKE_SCREENSHOT_MODE_FILE="$screenshot_mode_file" FAKE_SCREENSHOT_LOG="$screenshot_log" \
   CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \

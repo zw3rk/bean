@@ -121,7 +121,36 @@ if [ -z "$CNT_WORK_DIR" ]; then
 fi
 CIP26_MAPPINGS_DIR="${REGISTRY_MIRROR}/mappings"
 
+redact_clickhouse_args() {
+  local redacted=()
+  local redact_next=0
+  local arg
+  for arg in "$@"; do
+    if [ "$redact_next" = "1" ]; then
+      redacted+=("<redacted>")
+      redact_next=0
+      continue
+    fi
+    case "$arg" in
+      --password|--pass|--token|--access_key|--secret_key|--secret|--api_key)
+        redacted+=("$arg")
+        redact_next=1
+        ;;
+      --password=*|--pass=*|--token=*|--access_key=*|--secret_key=*|--secret=*|--api_key=*)
+        redacted+=("${arg%%=*}=<redacted>")
+        ;;
+      *)
+        redacted+=("$arg")
+        ;;
+    esac
+  done
+  local IFS=' '
+  printf '%s' "${redacted[*]}"
+}
+
 print_plan() {
+  local clickhouse_args
+  clickhouse_args="$(redact_clickhouse_args "${CH_ARGS[@]}")"
   cat <<EOF
 network=$NETWORK
 run_id=$RUN_ID
@@ -137,7 +166,7 @@ export_only=$EXPORT_ONLY
 skip_registry_refresh=$SKIP_REGISTRY_REFRESH
 skip_public_evidence=$SKIP_PUBLIC_EVIDENCE
 bean_index_bin=${BEAN_INDEX_BIN:-}
-clickhouse_args=${CH_ARGS[*]:-}
+clickhouse_args=$clickhouse_args
 EOF
 }
 

@@ -143,6 +143,26 @@ const volumeRow = {
   ada_volume: "123456",
   trades: 42,
 };
+const exactSundaeTrade = {
+  network: "mainnet",
+  dex: "SUNDAESWAP_V3",
+  pool_id: "sun",
+  pair: "aa.4e49474854|bb.5553444d",
+  pair_label: "NIGHT/USDM",
+  asset_in: "aa.4e49474854",
+  asset_in_label: "NIGHT",
+  amount_in: "9660600159",
+  asset_out: "bb.5553444d",
+  asset_out_label: "USDM",
+  amount_out: "299818735",
+  tx_id: "ecbc105be75abe9c8bb6925943a5ff0e973bec30ccd7feaa001dc4f9e8a9606f",
+  order_ref: "11cc2058b7df4c9d4f05832bddc3cd39d7a4c165f690d85bcfd7595e9b7310d8#0",
+  order_gross_input: "9660600159",
+  order_gross_output: "299818735",
+  order_min_output: "299000000",
+  order_payout: "299818735",
+  order_fee_side: "symmetric",
+};
 const coverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
@@ -155,6 +175,7 @@ function response(pathname) {
   if (pathname === "/v1/dex/pools") return [pawChicoin];
   if (pathname === "/v1/dex/pairs") return [aggregatePair];
   if (pathname === "/v1/dex/volume") return [volumeRow];
+  if (pathname === "/v1/dex/trades") return [exactSundaeTrade];
   if (pathname === "/v1/dex/coverage") return coverage;
   return { error: "not found" };
 }
@@ -515,6 +536,22 @@ if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=orderbook_file \
 fi
 grep -F -- '--cnt-only export unexpectedly wrote' "$TMP/orderbook-file.err" >/dev/null
 grep -F 'dex_orderbook_fill.jsonl' "$TMP/orderbook-file.err" >/dev/null
+
+"$ROOT/scripts/cip26-cnt-reload.sh" \
+  --network=mainnet \
+  --registry-mirror="$TMP/mirror" \
+  --skip-registry-refresh \
+  --off-heap-index="$off_heap" \
+  --out-dir="$TMP/dry-run" \
+  --run-id=dry_run \
+  --dry-run \
+  -- --password=supersecret --password othersecret --user default >"$TMP/dry-run.out"
+grep -F 'clickhouse_args=--password=<redacted> --password <redacted> --user default' \
+  "$TMP/dry-run.out" >/dev/null
+if grep -F 'supersecret' "$TMP/dry-run.out" >/dev/null || grep -F 'othersecret' "$TMP/dry-run.out" >/dev/null; then
+  echo "expected reload dry-run output to redact clickhouse-client password arguments" >&2
+  exit 1
+fi
 
 if "$ROOT/scripts/cip26-cnt-reload.sh" --network='mainnet;drop' --dry-run >/dev/null 2>&1; then
   echo "expected bad network to fail" >&2

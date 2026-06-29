@@ -484,6 +484,16 @@ schemas.
   global and pair-scoped `/v1/dex/trades` samples, rejects raw side-label leaks, and fails if
   `pair_label` drifts away from the decoded trade sides. Future public deploy/coverage gates remain
   open until live evidence is archived.
+- [x] Current dry-run credential redaction is mirrored in the analytics ledger:
+  operational evidence and CIP-26 reload dry-runs now redact ClickHouse password/token-like arguments,
+  the operational evidence dry-run also redacts credentials embedded in `CLICKHOUSE_HTTP_URL`, and the
+  reload smoke fake API includes the `/v1/dex/trades` route required by current public evidence.
+- [ ] Shared JDK body-key consumer hardening remains open locally: enricher, validator, ingest, and
+  coordinator consumers should share strict `raw/<network>/<tx|block>/<64-lowercase-hex>` parsing so
+  malformed stored or captured body keys cannot trigger coordinator body fetches.
+- [ ] Cloudflare sentry-api body-route fetch-boundary tests remain open locally: route tests should
+  prove valid coordinator fetch URLs, 404-to-unavailable handling, malformed-hash no-fetch behavior,
+  and rejection of body-route-incompatible hyphenated networks before coordinator fetch.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable
   `--require-dex=<DEX>` samples so low-volume protocols cannot evade the public label gate.

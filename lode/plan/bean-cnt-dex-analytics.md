@@ -1848,6 +1848,20 @@ available.
   one bounded local gap: `docs-check` now fails on stale generated lode indexes through
   `scripts/lode-index.sh --check` and `scripts/test/lode-index-check-test.sh`. The protocol,
   production, mempool, authority, and linear-landing worker prompts above remain open.
+- [x] Fresh local-hardening worker findings are recorded as of 2026-06-29:
+  the DEX protocol/backfill audit found no bounded local decoder/backfill task without full-index,
+  ClickHouse, deploy, or primary-source inputs; the observability audit found two body-route local
+  tasks listed below; and the operations audit found a dry-run credential leak plus stale CIP-26
+  reload fake-route fixture, closed by the checked redaction item below.
+- [ ] Shared JDK body-key consumer hardening remains a local task: promote strict
+  `raw/<network>/<tx|block>/<64-lowercase-hex>` parsing into shared sentry code and wire it through
+  enricher, validator, ingest, and coordinator consumers so malformed short body keys do not trigger
+  coordinator body fetches. Required tests: `CoordinatorEnricherTest`, `PendingDexOrderPushSinkTest`,
+  `CapturedTxFeedTest`, `BlockEvolveFeedTest`, and `SentryValidatorTest`.
+- [ ] Cloudflare sentry-api body-route fetch-boundary tests remain a local task: cover
+  `/v1/block-contents` and `/v1/tx-detail` coordinator fetch URLs, coordinator 404-to-unavailable
+  handling, malformed hash no-fetch behavior, and body-route-incompatible hyphenated network rejection
+  before coordinator fetch.
 - [x] Local public-route discoverability slice: `/v1/dex/trades?network=<net>` no longer requires a
   `pair` filter in the Worker code and can list recent global swaps, while malformed direct and route
   pair inputs remain fail-closed before ClickHouse. Verification is in
@@ -3605,6 +3619,14 @@ available.
   matches the decoded trade sides. Regression coverage adds missing-label, raw-label, and
   pair/side-mismatch fake public responses. This is a local recurring-evidence guard and does not
   close any public deploy or future protocol-coverage gate.
+- [x] 2026-06-29 dry-run credential redaction and reload fixture repair:
+  `scripts/dex-cnt-operational-evidence.sh` redacts credentials from `CLICKHOUSE_HTTP_URL` and
+  clickhouse-client password/token-like arguments in dry-run output, and `scripts/cip26-cnt-reload.sh`
+  redacts clickhouse-client password/token-like arguments in its dry-run output. The CIP-26 reload
+  fake public API now includes a valid `/v1/dex/trades` fixture so the current public evidence guard
+  runs inside the reload smoke test. Verification:
+  `bash scripts/test/dex-cnt-operational-evidence-test.sh` and
+  `bash scripts/test/cip26-cnt-reload-test.sh`.
 - [x] 2026-06-28 protocol-specific DEX evidence guard:
   `scripts/dex-cnt-operational-evidence.sh --require-dex=<DEX>` now writes `required_dexes` into the
   evidence bundle and fails closed unless every required DEX appears in the ClickHouse protocol set,
