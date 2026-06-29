@@ -90,7 +90,13 @@ public final class Cip26Registry {
 
   private static Integer propertyInt(Map<?, ?> map, String key) {
     Object v = propertyValue(map.get(key));
-    return v instanceof Number n ? n.intValue() : null;
+    if (v == null) {
+      return null;
+    }
+    if (!(v instanceof Long n) || n < 0 || n > Integer.MAX_VALUE) {
+      throw new IllegalArgumentException("CIP-26 property '" + key + "' must be a non-negative integer");
+    }
+    return n.intValue();
   }
 
   /** Unwrap a signed property {@code {value, sequenceNumber, signatures}} to its {@code value}. */

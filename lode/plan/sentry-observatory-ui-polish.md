@@ -404,6 +404,9 @@ schemas.
 - [x] CNT/CIP-26 audit hardening is mirrored in the analytics ledger: the public CNT label audit now
   rejects duplicate sampled token identities and duplicate `/v1/cnt/token` detail rows. This guards
   future reload evidence without closing the recurring production reload todo above.
+- [x] CIP-26 registry parsing hardening is mirrored in the analytics ledger: malformed present
+  `decimals` values now fail closed instead of being silently truncated before future CNT reload
+  evidence is generated.
 - [x] Add ClickHouse-side CIP-26 evidence to the operational reload bundle: if the UI appears to have
   no registry metadata, `scripts/dex-cnt-operational-evidence.sh` now records and requires non-zero
   `cnt_cip26_rows`, while the existing public evidence script verifies the Worker response before a

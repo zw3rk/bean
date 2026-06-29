@@ -84,4 +84,23 @@ final class Cip26RegistryTest {
     assertThrows(IllegalArgumentException.class, () -> Cip26Registry.parseEntry("[]"));
     assertThrows(IllegalArgumentException.class, () -> Cip26Registry.parseEntry("{\"name\":{\"value\":\"x\"}}"));
   }
+
+  @Test
+  void rejectsMalformedDecimalsInsteadOfTruncating() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":6.5}}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":6.0}}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":-1}}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":2147483648}}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":\"6\"}}"));
+  }
 }

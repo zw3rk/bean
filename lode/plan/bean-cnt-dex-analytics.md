@@ -1267,6 +1267,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   now compares `/v1/cnt/tokens` versus `/v1/cnt/token` supply, holder count, first-mint slot,
   decimals, and registry metadata for the HOSKY sample, and regression coverage rejects supply,
   decimals, and name drift.
+- [x] Harden CIP-26 registry parsing against malformed `decimals` values before future CNT reloads:
+  `Cip26Registry` now rejects fractional, decimal-form, negative, out-of-range, and string decimals
+  instead of silently truncating them. Regression coverage keeps absent decimals tolerated but present
+  malformed decimals fail-closed.
 - [x] Harden local future-protocol DEX label evidence-script fixtures:
   `scripts/test/dex-pair-label-audit-test.sh` now rejects raw side labels from pools, pairs,
   optional volume side labels, sampled trades, and order-book fills, and proves both shortened raw
