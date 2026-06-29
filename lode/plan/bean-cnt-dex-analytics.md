@@ -1600,11 +1600,12 @@ new external evidence.
 - [ ] Local worker slice: add Splash/Spectrum local-only fixture seeds for unresolved live pool
   families `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials, mirroring the
   current fixture-seed style with `decoder_registered=false` and explicit unresolved source-artifact
-  flags. This advances fixture inventory only and must not claim public coverage.
+  flags. This advances fixture inventory only and must not claim public coverage. Assigned to
+  `Poincare the 3rd` (`019f128b-4e8b-7c30-98ef-99b83af8737c`).
 - [ ] Local worker slice: persist a settings-derived Splash/Spectrum operation manifest for
   order/beacon/material operation scripts from `spectrum.fi/settings.json`, and explicitly keep
   `depositStable`/`redeemStable` mainnet refs unresolved until corrected refs or primary evidence
-  exist.
+  exist. Assigned to `Pasteur the 3rd` (`019f128b-4ede-7530-8494-0d01bfd2a496`).
 - [ ] Local worker slice: add a consumed-order audit command for Splash order credentials to locate
   spent order refs, redeemers, consumed transactions, and before/after pool context for future swap
   and non-swap vectors. Running it to completion still requires a mainnet index/operator data path.
@@ -1616,7 +1617,8 @@ new external evidence.
   static deployed-hash list, or signed operator manifest.
 - [ ] Local worker slice: optionally add one more provisional VyFinance seed, such as the current
   ADA/USDA first `/lp` row, to broaden datum-shape evidence while keeping all authority flags false
-  and public coverage unchecked.
+  and public coverage unchecked. Assigned to `Peirce the 3rd`
+  (`019f128b-4f8c-7932-adc1-73caabca422a`).
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2 --require-observatory-screenshot`
