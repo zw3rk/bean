@@ -197,23 +197,19 @@ final class NodeConfigTest {
   }
 
   @Test
-  void peerGovernorFlagAndEnforceAreReserved() {
-    // flag/enforce are not yet implemented (shadow stage only): an operator MUST NOT be able to
-    // select an unimplemented mode — it fails fast rather than silently behaving like shadow/off.
-    IllegalArgumentException flag =
-        assertThrows(
-            IllegalArgumentException.class, () -> NodeConfig.PeerGovernorMode.parse("flag"));
-    assertTrue(flag.getMessage().contains("reserved"), "the message names it as reserved");
-    assertThrows(
-        IllegalArgumentException.class, () -> NodeConfig.PeerGovernorMode.parse("enforce"));
+  void peerGovernorParseMapsFlagAndEnforce() {
+    // #59: flag/enforce are now implemented (the governor actually drives churn) — they parse to
+    // their modes instead of the old reserved-guard throw.
+    assertEquals(NodeConfig.PeerGovernorMode.FLAG, NodeConfig.PeerGovernorMode.parse("flag"));
+    assertEquals(NodeConfig.PeerGovernorMode.ENFORCE, NodeConfig.PeerGovernorMode.parse("enforce"));
+    assertEquals(NodeConfig.PeerGovernorMode.FLAG, NodeConfig.PeerGovernorMode.parse("FLAG"));
     // and the same through the full CLI parse
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> NodeConfig.parse(new String[] {"--peer-governor", "flag"}),
-        "--peer-governor flag is reserved");
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> NodeConfig.parse(new String[] {"--peer-governor", "enforce"}));
+    assertEquals(
+        NodeConfig.PeerGovernorMode.FLAG,
+        NodeConfig.parse(new String[] {"--peer-governor", "flag"}).peerGovernorMode());
+    assertEquals(
+        NodeConfig.PeerGovernorMode.ENFORCE,
+        NodeConfig.parse(new String[] {"--peer-governor", "enforce"}).peerGovernorMode());
   }
 
   @Test

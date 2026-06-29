@@ -176,4 +176,78 @@ final class MultiPeerFollowerShadowTest {
     assertTrue(t.established() <= t.known(), "established ≤ known");
     assertFalse(t.known() == 0, "known target is non-trivial");
   }
+
+  // --- FLAG/ENFORCE: the governor's decision is APPLIED (the trim), not just logged (#59) ---
+
+  @Test
+  void governorTrimDropsADesiredPeerTheGovernorWouldDemote() {
+    // desired={a,b} (active target 2), connected={a,b,c} (3 > 2). a is the worst by freshness, so
+    // the governor's DemoteHot picks a — and a IS in desired, so FLAG/ENFORCE trim it (reconcile
+    // then stops it). This is the live behaviour change vs SHADOW (which only logs the same).
+    Map<String, Long> tips = new LinkedHashMap<>();
+    tips.put("a:1", 90L); // worst by freshness
+    tips.put("b:2", 100L);
+    tips.put("c:3", 100L);
+    Set<String> desired = set("a:1", "b:2");
+    Optional<ShadowGovernor.Decision> decision =
+        MultiPeerFollower.shadowDecision(
+            PeerGovernorMode.FLAG,
+            desired,
+            set("a:1", "b:2", "c:3"),
+            Set.of(),
+            tips,
+            Map.of(),
+            rtt(Map.of()));
+    assertTrue(
+        decision.isPresent()
+            && decision.get().action().get() instanceof PeerSelectionAction.DemoteHot,
+        "FLAG computes a DemoteHot");
+    assertEquals(
+        set("b:2"),
+        MultiPeerFollower.governorTrim(desired, decision),
+        "the governor-demoted desired peer is trimmed; the rest are kept");
+  }
+
+  @Test
+  void governorTrimIsANoOpWithoutADemoteHot() {
+    Set<String> desired = set("a:1", "b:2", "c:3");
+    // empty decision (OFF / a swallowed failure) → unchanged
+    assertEquals(desired, MultiPeerFollower.governorTrim(desired, Optional.empty()));
+    // a non-DemoteHot action (here RequestPeerShare, since known < target) → unchanged: in the flat
+    // connect-all model only the over-active DemoteHot trims the live set.
+    Optional<ShadowGovernor.Decision> notDemote =
+        MultiPeerFollower.shadowDecision(
+            PeerGovernorMode.FLAG,
+            desired,
+            desired,
+            Set.of(),
+            Map.of("a:1", 1L, "b:2", 1L, "c:3", 1L),
+            Map.of(),
+            rtt(Map.of()));
+    assertFalse(
+        notDemote.isPresent()
+            && notDemote.get().action().orElse(null) instanceof PeerSelectionAction.DemoteHot,
+        "this scenario does not produce a DemoteHot");
+    assertEquals(desired, MultiPeerFollower.governorTrim(desired, notDemote));
+  }
+
+  @Test
+  void shadowFlagAndEnforceComputeButOffStaysEmpty() {
+    // The shadowDecision gate (#59): SHADOW/FLAG/ENFORCE all compute; OFF alone short-circuits.
+    Set<String> desired = set("a:1");
+    Set<String> connected = set("a:1", "b:2", "c:3"); // over target ⇒ a real action
+    Map<String, Long> tips = Map.of("a:1", 100L, "b:2", 100L, "c:3", 90L);
+    for (PeerGovernorMode m :
+        List.of(PeerGovernorMode.SHADOW, PeerGovernorMode.FLAG, PeerGovernorMode.ENFORCE)) {
+      assertTrue(
+          MultiPeerFollower.shadowDecision(m, desired, connected, Set.of(), tips, Map.of(), rtt(Map.of()))
+              .isPresent(),
+          m + " computes a decision");
+    }
+    assertTrue(
+        MultiPeerFollower.shadowDecision(
+                PeerGovernorMode.OFF, desired, connected, Set.of(), tips, Map.of(), rtt(Map.of()))
+            .isEmpty(),
+        "OFF stays empty");
+  }
 }

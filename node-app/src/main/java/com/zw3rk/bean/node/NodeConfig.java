@@ -108,10 +108,10 @@ public record NodeConfig(
       return switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
         case "off" -> OFF;
         case "shadow" -> SHADOW;
-        case "flag", "enforce" ->
-            throw new IllegalArgumentException(
-                "--peer-governor: flag/enforce reserved — not yet implemented (shadow stage only)");
-        default -> throw new IllegalArgumentException("--peer-governor: off|shadow, got: " + s);
+        case "flag" -> FLAG;
+        case "enforce" -> ENFORCE;
+        default ->
+            throw new IllegalArgumentException("--peer-governor: off|shadow|flag|enforce, got: " + s);
       };
     }
   }

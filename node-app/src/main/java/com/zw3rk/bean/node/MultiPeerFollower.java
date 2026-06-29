@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
+import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionAction;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionTargets;
 import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.p2p.PeerHealth;
@@ -740,13 +741,19 @@ public final class MultiPeerFollower {
             desired.add(peer);
           }
         }
+        // peer-governor FLAG/ENFORCE: let the governor TRIM the connect-all `desired` toward the
+        // active target by quality (protecting roots + big-ledger) BEFORE reconcile applies it — the
+        // live behaviour change. SHADOW only logs (below); OFF connects-all. governorAct swallows any
+        // failure and returns `desired` unchanged, so a governor bug falls back to connect-all.
+        if (peerGovernorMode == PeerGovernorMode.FLAG
+            || peerGovernorMode == PeerGovernorMode.ENFORCE) {
+          desired = governorAct(desired);
+        }
         reconcile(desired, wanted, threads, running);
         lastReconcileAtMillis = now;
-        // SHADOW-stage peer-selection governor (peer-governor-rollout.md): the live reconcile above
-        // has ALREADY made its decision and is unaffected. Only now, and only in SHADOW mode, do we
-        // compute + log the governor's would-be action over a snapshot of the live loop. shadowTick
-        // is self-guarded (a shadow failure is swallowed) and touches no live set, so this can
-        // never alter peer selection. OFF (the default) skips it entirely.
+        // SHADOW: the live reconcile above has ALREADY made its decision and is unaffected. Only in
+        // SHADOW do we compute + log the governor's would-be action over a snapshot of the live loop.
+        // shadowTick is self-guarded and touches no live set, so it can never alter peer selection.
         if (peerGovernorMode == PeerGovernorMode.SHADOW) {
           shadowTick(desired, shadowLocalRoots, threads.size(), evict.size(), now);
         }
@@ -957,8 +964,8 @@ public final class MultiPeerFollower {
       Map<String, Long> tipBlockNo,
       Map<String, Long> servedAtMillis,
       RttView rtt) {
-    if (mode != PeerGovernorMode.SHADOW) {
-      return Optional.empty(); // OFF / reserved modes: no compute, no log, zero overhead
+    if (mode == PeerGovernorMode.OFF) {
+      return Optional.empty(); // OFF: no compute, no log, zero overhead. SHADOW/FLAG/ENFORCE compute.
     }
     try {
       // Materialise the RTT signal into a plain map over a copy of the peer universe, so a throwing
@@ -1035,6 +1042,66 @@ public final class MultiPeerFollower {
       // Belt-and-braces: shadowDecision already guards the compute; this guards the gather/log so a
       // shadow failure can NEVER disrupt the follow loop. shadowDecision logs the compute failure.
     }
+  }
+
+  /**
+   * peer-governor FLAG/ENFORCE: compute the governor's decision over the live snapshot and APPLY its
+   * over-target demotion to {@code desired} — trim the connect-all set toward the active target,
+   * shedding the lowest-quality peers (the governor never demotes local roots, nor — once wired —
+   * big-ledger backbone peers). This is the live behaviour change vs SHADOW (which only logs). FLAG
+   * runs alongside the independent health-evict (a backstop); ENFORCE treats the governor as
+   * authoritative (evict stays as a hard safety net). A governor failure is swallowed → falls back
+   * to connect-all (returns {@code desired} unchanged), so a governor bug can never strand the loop.
+   */
+  private Set<String> governorAct(Set<String> desired) {
+    try {
+      Set<String> connected = Set.copyOf(sessions.keySet());
+      Map<String, Long> tipBlockNo = peerTipHeights();
+      Map<String, Long> served = new HashMap<>(lastServedAtMillis);
+      Optional<ShadowGovernor.Decision> decision =
+          shadowDecision(
+              peerGovernorMode, desired, connected, shadowLocalRoots, tipBlockNo, served, rttView);
+      Set<String> trimmed = governorTrim(desired, decision);
+      if (trimmed.size() != desired.size()) {
+        System.out.printf(
+            "[peer-governor] %s: shed %d over-target peer(s) by quality → keeping %d (active target"
+                + " ~%d)%n",
+            peerGovernorMode == PeerGovernorMode.ENFORCE ? "enforce" : "flag",
+            desired.size() - trimmed.size(),
+            trimmed.size(),
+            shadowTargets(desired.size()).active());
+      }
+      return trimmed;
+    } catch (RuntimeException e) {
+      // Defence in depth: shadowDecision already swallows compute failures, but the gather/log must
+      // not strand the loop either — fall back to connect-all (the un-trimmed desired set).
+      System.err.printf(
+          "[peer-governor] act failed (swallowed, fell back to connect-all): %s%n", e);
+      return desired;
+    }
+  }
+
+  /**
+   * Pure: apply the governor's would-be {@code DemoteHot} to a desired set — return {@code desired}
+   * minus the shed peers (the lowest-quality over-target peers the governor chose). Any other action
+   * (PromoteCold / quiescent / empty / a swallowed failure) leaves {@code desired} unchanged: in
+   * bean's flat connect-all model the sampled set already provides promotion, so the governor's net
+   * live effect IS the over-target trim. Package-visible + pure so a test drives it without the loop.
+   */
+  static Set<String> governorTrim(Set<String> desired, Optional<ShadowGovernor.Decision> decision) {
+    if (decision.isEmpty() || decision.get().action().isEmpty()) {
+      return desired;
+    }
+    if (!(decision.get().action().get() instanceof PeerSelectionAction.DemoteHot demote)) {
+      return desired; // only DemoteHot trims the live active set in the flat connect-all model
+    }
+    Set<String> shed = decision.get().peers(demote.peers()); // reverse-map PeerAddress → host:port
+    if (shed.isEmpty()) {
+      return desired;
+    }
+    Set<String> trimmed = new LinkedHashSet<>(desired);
+    trimmed.removeAll(shed);
+    return trimmed;
   }
 
   /** #136: how to respond to a watchdog-detected stall — see {@link #stallResponse}. */
