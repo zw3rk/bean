@@ -153,6 +153,10 @@ RelayMain flags:
                                          here and serves its chain back (no tunnel). XOR --upstream.
 - `--pool-cold-vkey <hex>`               (listen mode, required) the pool cold vkey (64 hex) the relay
                                          authenticates the dialing producer against (option (1) auth)
+- `--swarm`                              (#58 W8) join the fly diffusion swarm: discover the app's other
+                                         machines via `<FLY_APP_NAME>.internal`, HEADER-only-follow them,
+                                         and pull bodies on demand (additive; works with/without an
+                                         upstream — a pure-`--swarm` machine fans out peers' chain only)
 - `--listen <port>`                      public fan-out port (default 3001)
 - `--window-headers <n>`                 header-window cap (default k + 600)
 - `--body-cache-blocks <n>`              RAM body-cache cap when --body-store mem (default = window)

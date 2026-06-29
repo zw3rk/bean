@@ -193,6 +193,15 @@ A fly app scales to **many machines** (one per region, `make relay-fly-scale`), 
 work as a **diffusion swarm** so the ingress's blocks reach every machine, each fanning out to its
 own regional public peers.
 
+> **STATUS — IMPLEMENTED + tested.** `SwarmPeers` (`<FLY_APP_NAME>.internal` AAAA discovery + re-poll
+> + self-exclude, injectable resolver) · `RelaySwarm` (dynamic per-peer header-follow manager) ·
+> `SwarmBodyFetcher` (on-demand peer body pull) · `WindowedChainReader.addHeader` (header without
+> body) · `RelayFollower.syncHeadersInto` (header-only pipelined follow). Wired into `RelayService`/
+> `RelayMain` via `--swarm` (additive; a pure-`--swarm` machine has no direct upstream). Tests:
+> `SwarmPeersTest` (discovery), `WindowedChainReaderTest` (addHeader + on-demand pull/cache), and a
+> two-machine `RelaySwarmTest` (B header-follows A, then pulls a body on demand byte-for-byte). Owner-
+> gated: deploy (W6).
+
 - [ ] **W8.1 Peer discovery via 6PN DNS.** Resolve `dig AAAA <FLY_APP_NAME>.internal +short` (fly's
   private 6PN IPv6 — `FLY_APP_NAME` is injected into every machine) to **all** the app's machine
   addresses; exclude self (own 6PN addr / `FLY_MACHINE_ID`). *Accept: a machine lists its peers.*
