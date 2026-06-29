@@ -29,11 +29,12 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Tests {@link PeerSharingDiscovery} — the client-side discovery component (#100) that asks
- * established peers (over the PeerSharing mini-protocol, id 10) for more peers and feeds the routable
- * results into the dialed pool. Drives it against an in-memory {@link
+ * established peers (over the PeerSharing mini-protocol, id 10) for more peers and feeds the
+ * routable results into the dialed pool. Drives it against an in-memory {@link
  * PeerSharingDiscovery.PeerSharingQuerier} (no sockets), asserting the policy: the pool grows with
- * the shared addresses, deduped against what we already know, self-excluded, recently-failed-excluded
- * and non-public-excluded, while a peer that declines sharing is never asked.
+ * the shared addresses, deduped against what we already know, self-excluded,
+ * recently-failed-excluded and non-public-excluded, while a peer that declines sharing is never
+ * asked.
  */
 final class PeerSharingDiscoveryTest {
 
@@ -52,8 +53,8 @@ final class PeerSharingDiscoveryTest {
   }
 
   /**
-   * A fake querier returning a fixed reply for every willing peer; records which peers it was asked,
-   * and may decline (return absent) for the unwilling set.
+   * A fake querier returning a fixed reply for every willing peer; records which peers it was
+   * asked, and may decline (return absent) for the unwilling set.
    */
   private static final class FakeQuerier implements PeerSharingDiscovery.PeerSharingQuerier {
     final List<PeerAddress> reply;

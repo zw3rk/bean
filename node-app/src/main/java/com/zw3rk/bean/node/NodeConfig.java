@@ -51,7 +51,8 @@ public record NodeConfig(
     ForgeVetoMode forgeVetoMode,
     long forgeMaxSlotsBehind,
     long forgeLateSpinMillis,
-    PeerGovernorMode peerGovernorMode) {
+    PeerGovernorMode peerGovernorMode,
+    boolean peerSharingDiscovery) {
 
   /**
    * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
@@ -226,6 +227,10 @@ public record NodeConfig(
     // changes nothing about which peers are followed. flag/enforce are reserved (parse throws). See
     // lode/plan/peer-governor-rollout.md. Settable via BEAN_PEER_GOVERNOR.
     PeerGovernorMode peerGovernorMode = PeerGovernorMode.parse(System.getenv("BEAN_PEER_GOVERNOR"));
+    // #100: live PeerSharing client discovery — ask established peers for the peers they know and
+    // blend the routable results into the follow set. Opt-in (default off) so the default follow
+    // path is unchanged; only meaningful with --ledger-peers (it blends into that follow set).
+    boolean peerSharingDiscovery = false;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -260,6 +265,7 @@ public record NodeConfig(
         case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
         case "--peer-governor" -> peerGovernorMode = PeerGovernorMode.parse(args[++i]);
+        case "--peer-sharing-discovery" -> peerSharingDiscovery = true;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -287,7 +293,8 @@ public record NodeConfig(
         forgeVetoMode,
         forgeMaxSlotsBehind,
         forgeLateSpinMillis,
-        peerGovernorMode);
+        peerGovernorMode,
+        peerSharingDiscovery);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

@@ -37,12 +37,12 @@ import org.junit.jupiter.api.Timeout;
 
 /**
  * End-to-end discovery over the <b>real PeerSharing mini-protocol on the real mux</b>: one bean
- * serves PeerSharing (its {@link PeerSharingServer}), and another bean's {@link PeerSharingDiscovery}
- * — over a mux-backed {@link PeerSharingDiscovery.PeerSharingQuerier} built on the real {@link
- * PeerSharingClient} — discovers the served addresses and grows its dialed pool with them. The
- * encode→mux→decode→reply→decode round-trip on mini-protocol 10 is exercised exactly as it would be
- * against a remote node (the regression for #100's wiring: discovered addresses actually become
- * dialable).
+ * serves PeerSharing (its {@link PeerSharingServer}), and another bean's {@link
+ * PeerSharingDiscovery} — over a mux-backed {@link PeerSharingDiscovery.PeerSharingQuerier} built
+ * on the real {@link PeerSharingClient} — discovers the served addresses and grows its dialed pool
+ * with them. The encode→mux→decode→reply→decode round-trip on mini-protocol 10 is exercised exactly
+ * as it would be against a remote node (the regression for #100's wiring: discovered addresses
+ * actually become dialable).
  */
 final class PeerSharingDiscoveryLoopbackTest {
 
@@ -124,7 +124,8 @@ final class PeerSharingDiscoveryLoopbackTest {
     clientMux.start();
     serverMux.start();
 
-    // The serving bean replies with an empty pool — a conformant, common response (it knows nobody).
+    // The serving bean replies with an empty pool — a conformant, common response (it knows
+    // nobody).
     Thread.ofVirtual()
         .start(
             new PeerSharingServer(

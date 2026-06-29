@@ -54,6 +54,19 @@ final class NodeConfigTest {
   }
 
   @Test
+  void peerSharingDiscoveryDefaultsOff() {
+    // #100: live PeerSharing client discovery is opt-in — the default follow path is unchanged.
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertFalse(c.peerSharingDiscovery(), "PeerSharing discovery is off unless asked");
+  }
+
+  @Test
+  void parsesThePeerSharingDiscoveryFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--peer-sharing-discovery"});
+    assertTrue(c.peerSharingDiscovery(), "--peer-sharing-discovery enables live discovery");
+  }
+
+  @Test
   void historyRetentionAndChunkDefaultToNull() {
     NodeConfig c = NodeConfig.parse(new String[] {});
     assertEquals(null, c.historyRetention(), "omitted ⇒ archival (null)");

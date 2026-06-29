@@ -39,39 +39,44 @@ import java.util.function.Supplier;
  * <p>The wire interaction itself is the existing {@link
  * com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient} (MsgShareRequest(amount) →
  * MsgSharePeers([peer])); this class is the <em>policy</em> around it, behind a {@link
- * PeerSharingQuerier} seam so it is exercised both against an in-memory fake and the real client over
- * a mux without sockets.
+ * PeerSharingQuerier} seam so it is exercised both against an in-memory fake and the real client
+ * over a mux without sockets.
  *
  * <p><b>Exclusions on every admit</b> (the safety contract):
  *
  * <ul>
  *   <li><b>self</b> — a peer may share our own advertised address back; never add ourselves;
  *   <li><b>already-known</b> — addresses already in the dialed set are not re-discovered;
- *   <li><b>recently-failed</b> — an address whose dial recently failed is held out for a cool-off, so
- *       discovery does not immediately re-surface a dead endpoint (cf. {@link
+ *   <li><b>recently-failed</b> — an address whose dial recently failed is held out for a cool-off,
+ *       so discovery does not immediately re-surface a dead endpoint (cf. {@link
  *       PeerSelectionLoop}'s cool-off);
- *   <li><b>non-public</b> — only routable public addresses are admitted ({@link PublicAddressFilter},
- *       PS-1), so a peer cannot steer us at loopback / an internal host / a multicast group;
+ *   <li><b>non-public</b> — only routable public addresses are admitted ({@link
+ *       PublicAddressFilter}, PS-1), so a peer cannot steer us at loopback / an internal host / a
+ *       multicast group;
  *   <li><b>willingness</b> — a peer that did not enable PeerSharing in the handshake is never asked
  *       (an unexpected request makes many peers reset the connection), via {@link
  *       PeerSharingQuerier#isWilling}.
  * </ul>
  *
- * <p>The pool is capped at {@code maxPool} (bounding memory + so a chatty peer cannot inflate it) and
- * deduped. <b>Thread-safe:</b> the discovered pool and the cool-off map are concurrent, so the
+ * <p>The pool is capped at {@code maxPool} (bounding memory + so a chatty peer cannot inflate it)
+ * and deduped. <b>Thread-safe:</b> the discovered pool and the cool-off map are concurrent, so the
  * discovery thread may grow the pool while the follow thread reads {@link #discovered()} / {@link
  * #poolSupplier()}. This is a deliberate, documented concurrent-collection use (cross-thread by
  * design), not the immutable-data default.
  */
 public final class PeerSharingDiscovery {
 
-  /** Cool-off base after a dial failure — doubles per strike, capped at {@link #COOLOFF_MAX_NANOS}. */
+  /**
+   * Cool-off base after a dial failure — doubles per strike, capped at {@link #COOLOFF_MAX_NANOS}.
+   */
   public static final long COOLOFF_BASE_NANOS = 30_000_000_000L; // 30 s
 
   /** Cool-off ceiling — a repeatedly-dead address is held out of re-discovery at most this long. */
   public static final long COOLOFF_MAX_NANOS = 1_800_000_000_000L; // 30 min
 
-  /** Bound on tracked cool-off addresses — caps memory against a long tail of distinct dead peers. */
+  /**
+   * Bound on tracked cool-off addresses — caps memory against a long tail of distinct dead peers.
+   */
   public static final int MAX_COOLOFF_ENTRIES = 8192;
 
   private final PeerSharingQuerier querier;
@@ -81,7 +86,8 @@ public final class PeerSharingDiscovery {
   private final int maxPool;
   private final Supplier<Long> nanoTime;
 
-  // Discovered, dialable candidates — keyed for O(1) dedup, insertion-ordered for a stable supplier.
+  // Discovered, dialable candidates — keyed for O(1) dedup, insertion-ordered for a stable
+  // supplier.
   // Concurrent: grown by the discovery thread, read by the follow thread (see the class doc).
   private final Set<PeerAddress> discovered =
       java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -109,9 +115,10 @@ public final class PeerSharingDiscovery {
   }
 
   /**
-   * Run one discovery round: pick the next willing established peer, ask it for up to {@code amount}
-   * peers, and admit the routable, novel ones into the pool. A no-op when there is no willing
-   * established peer or the pool is already full. Returns the number of newly-admitted addresses.
+   * Run one discovery round: pick the next willing established peer, ask it for up to {@code
+   * amount} peers, and admit the routable, novel ones into the pool. A no-op when there is no
+   * willing established peer or the pool is already full. Returns the number of newly-admitted
+   * addresses.
    */
   public int discoverOnce(int amount) {
     PeerAddress asker = nextWillingPeer();
@@ -266,7 +273,9 @@ public final class PeerSharingDiscovery {
    */
   public interface PeerSharingQuerier {
 
-    /** Ask {@code from} for up to {@code amount} peers; empty on a decline / failure / empty pool. */
+    /**
+     * Ask {@code from} for up to {@code amount} peers; empty on a decline / failure / empty pool.
+     */
     List<PeerAddress> requestPeers(PeerAddress from, int amount);
 
     /**
