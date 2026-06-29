@@ -235,6 +235,7 @@ final class ChainDbReorgExecutorTest {
       for (int n = 0; n <= 4; n++) {
         db.addBlock(mainBlock(n)); // 0,1,2 settle; hash(1) is settled-not-tip
       }
+      db.awaitSettled(); // settling is async — quiesce so hash(1) is settled-not-tip (a >k reorg)
       ChainDbReorgExecutor executor =
           new ChainDbReorgExecutor(db, new ReorgCoordinator(db, sink), REAL_BUILDER);
       // hash(1) is still in the store (immutable), but switchToFork refuses a >k reorg → too deep.

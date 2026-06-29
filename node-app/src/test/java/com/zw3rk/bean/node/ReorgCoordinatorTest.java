@@ -123,12 +123,13 @@ final class ReorgCoordinatorTest {
   void aRefusedStorageSwitchLeavesSinksUntouched(@TempDir java.nio.file.Path dir) {
     try (ChainDb db = open(dir, 2)) {
       RecordingSink sink = new RecordingSink();
-      // Apply 0..4 so 0,1,2 settle into the immutable chain.
+      // Apply 0..4 so 0,1,2 settle into the immutable chain (settling is async — await it).
       for (int n = 0; n <= 4; n++) {
         byte[] prev = n == 0 ? new byte[0] : hash(n - 1);
         db.addBlock(storedBlock(n, 0, prev));
         sink.applyBlock(point(n, 0), new byte[] {(byte) n});
       }
+      db.awaitSettled();
       ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
 
       // A reorg off block 1 is >k deep (settled, not the settled tip) → switchToFork refuses, and
