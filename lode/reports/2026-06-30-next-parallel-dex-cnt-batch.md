@@ -5,7 +5,7 @@ title: "Next parallel DEX/CNT worker batch - 2026-06-30"
 
 # Next parallel DEX/CNT worker batch - 2026-06-30
 
-Scope: refresh the remaining DEX/CNT goal work after `fec2a2abe` and split it into parallel,
+Scope: refresh the remaining DEX/CNT goal work after `6a29116ce` and split it into parallel,
 non-overlapping worker lanes. This is a planning and handoff artifact only. It does not close public
 DEX breadth, recurring CNT/CIP-26 reload, Worker/static deploy, deterministic mainnet mempool,
 live pending/filled order, full-index, source-authority, or final landing gates.
@@ -13,7 +13,7 @@ live pending/filled order, full-index, source-authority, or final landing gates.
 Current branch state before this report:
 
 - Branch: `work/cnt-dex-followups`
-- Head: `fec2a2abe`
+- Head: `6a29116ce`
 - `master...HEAD`: `0 125`
 - Merge commits on `master..HEAD`: `0`
 - Working tree: clean

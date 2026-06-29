@@ -62,7 +62,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [x] 2026-06-30 post-pending next worker batch is recorded in
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md):
   four read-only agents rechecked operator/deploy, full-index/real-vector, source-authority, and
-  lode-drift lanes from `9194f3282`. The successor task split is in the todo list, while public
+  lode-drift lanes from `310b34b96`. The successor task split is in the todo list, while public
   coverage, reload, mempool, deploy, source-authority, and linear-landing gates remain unchecked.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
@@ -2171,7 +2171,7 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   pending/filled stream frames, browser replay, and Minswap V2 decoded pending-intent artifacts.
   This proves the local evidence contract only; deterministic mainnet mempool and live
   pending/filled proof remain unchecked below.
-- [x] Post-pending branch/state audit is current as of `9194f3282`: the branch remains linear
+- [x] Post-pending branch/state audit is current as of `310b34b96`: the branch remains linear
   (`master...HEAD = 0 107`, merge count `0`), the local machine still lacks the production, full-index,
   and source-authority inputs needed to close the remaining gates, and the successor worker split is
   archived in
@@ -2180,7 +2180,7 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   full-index, source-authority, and lode-drift agents rechecked the backlog; all remaining executable
   worker lanes are parked below until their named inputs exist, and no public/operator gate is closed
   by planning alone.
-- [x] Fresh 2026-06-30 parallel-validator refresh after `3e7588766`: Mendel the 4th found no clean
+- [x] Fresh 2026-06-30 parallel-validator refresh after `104bb9dff`: Mendel the 4th found no clean
   bounded local implementation or regression-test task beyond the parked operator/index/mempool/
   source-authority gates; Russell the 4th validated operator/deploy option surfaces and corrected the
   handoff snippets for `--worker-version`, screenshot command, ClickHouse access, and
@@ -2198,7 +2198,7 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   registry-enriched rows. This is drift-only evidence; it does not close WingRiders, future DEX/CNT
   reload, deploy, mempool, live pending/filled, source-authority, or landing gates.
 - [x] Latest parallel worker batch while Muesli waits is assigned and reconciled after the
-  `92860c169` local Worker/static gate: Hypatia, Huygens, Peirce, Lorentz, and Hume rechecked
+  `ec036a279` local Worker/static gate: Hypatia, Huygens, Peirce, Lorentz, and Hume rechecked
   local actionability, operator/deploy commands, full-index audit flags, source-authority blockers,
   and todo-ledger coherence. The only handoff corrections were to keep WingRiders
   `--claim-public-coverage` tied to `public-route-evidence.txt`, keep dashboard evidence under
@@ -2230,7 +2230,7 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   live pending/filled proof, or Minswap V2 production pending-intent proof.
 - [x] Latest post-mempool parallel backlog batch is recorded:
   [Post-mempool parallel backlog batch](../reports/2026-06-30-post-mempool-parallel-batch.md)
-  records the Carson/Wegener/Erdos/Raman read-only lane refresh at `b42dabee8`. Operator/deploy,
+  records the Carson/Wegener/Erdos/Raman read-only lane refresh at `2c1b6a21a`. Operator/deploy,
   full-index, deterministic mempool/live pending, and source-authority lanes have concrete next
   assignments, but each remains parked until its named external input exists.
 - [x] Latest local-actionability fixes and public drift evidence are recorded:

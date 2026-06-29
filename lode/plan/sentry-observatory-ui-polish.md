@@ -847,7 +847,7 @@ schemas.
 - [x] Latest post-mempool parallel backlog batch is mirrored in the analytics ledger:
   [Post-mempool parallel backlog batch](../reports/2026-06-30-post-mempool-parallel-batch.md)
   records operator/deploy, full-index, deterministic mempool/live pending, and source-authority lane
-  assignments after `b42dabee8`. No UI/status acceptance gate is closed until production route,
+  assignments after `2c1b6a21a`. No UI/status acceptance gate is closed until production route,
   stream, browser, source-authority, or deploy evidence exists.
 - [x] Latest local observatory formatting fixes and public drift evidence are mirrored in the
   analytics ledger:
@@ -863,7 +863,7 @@ schemas.
   exists for the relevant open item.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
-  records the successor worker split from `9194f3282`. This UI plan only mirrors the request; live
+  records the successor worker split from `310b34b96`. This UI plan only mirrors the request; live
   mainnet pending/filled browser proof and future deploy/status UI evidence remain unchecked until
   real public stream/browser evidence is archived.
 - [x] Local Minswap V2 NixOS deploy-option regression is mirrored in the analytics ledger:
@@ -872,7 +872,7 @@ schemas.
   gated on a real deploy, mainnet cache freshness, live pending/filled events, and browser evidence.
 - [x] Fresh 2026-06-30 parallel-validator refresh is mirrored in the analytics ledger: local
   actionability, operator/deploy command snippets, full-index command flags, and source-authority/UI
-  mirrors were rechecked after `3e7588766`; only handoff-doc corrections were needed. Public DEX
+  mirrors were rechecked after `104bb9dff`; only handoff-doc corrections were needed. Public DEX
   breadth, recurring CNT/CIP-26 reload, deterministic mempool, live pending/filled browser proof,
   future deploy/status evidence, source-authority, and linear landing remain unchecked.
 - [x] Fresh no-secret public DEX/CNT drift evidence is mirrored in the analytics ledger:
@@ -889,7 +889,7 @@ schemas.
   source-authority, and landing gates remain unchecked.
 - [x] Latest parallel worker batch while Muesli waits is mirrored in the analytics ledger:
   local-actionability, operator/deploy, full-index, source-authority, and todo-ledger validators
-  rechecked the remaining work after `92860c169`; the Worker/static UI/deploy lane remains parked
+  rechecked the remaining work after `ec036a279`; the Worker/static UI/deploy lane remains parked
   until a concrete deploy or reload target exists with route samples, label audits, Worker metadata,
   and HTML or screenshot evidence.
 - [x] Fresh no-secret public DEX/CNT drift evidence after that worker refresh is mirrored in the
