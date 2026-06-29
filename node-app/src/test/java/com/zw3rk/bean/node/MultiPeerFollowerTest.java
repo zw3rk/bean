@@ -494,6 +494,160 @@ final class MultiPeerFollowerTest {
         Long.MIN_VALUE, follower.servedAtMillis("never-seen"), "an unknown peer ⇒ MIN_VALUE");
   }
 
+  /** Build a fresh, EMPTY ChainDb (no blocks) — the fresh-from-snapshot bootstrap state. */
+  private static ChainDb emptyChain(java.nio.file.Path dir) {
+    return new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+  }
+
+  /** A follower seeded to begin from {@code fallbackStart} when its chain store is empty. */
+  private static MultiPeerFollower followerFrom(
+      ChainDb db, boolean cryptoAccept, MultiPeerFollower.PeerSession peer, Point fallbackStart) {
+    return new MultiPeerFollower(
+        db,
+        new ReorgCoordinator(db, new NoopSink()),
+        new MultiPeerSelection(ChainOrder.conway()),
+        validatorFactory(cryptoAccept),
+        8,
+        address -> peer,
+        fallbackStart,
+        0L);
+  }
+
+  /**
+   * Incident #52 — a PREVIEW node ADOPTED the PREPROD chain on catch-up. The outbound network magic
+   * IS enforced (the foreign peer passed the magic-2 handshake via cross-testnet config); the gap is
+   * on the chain-ADOPT path: bean had NO genesis/provenance check. A peer can return ANY hash as the
+   * ChainSync intersection — one bean never offered and that is NOT on bean's chain. From an empty
+   * store (fresh from a snapshot) the executor's bootstrap path then adopts the whole foreign branch
+   * with no ancestor check, so a longer FOREIGN-GENESIS chain is taken wholesale.
+   *
+   * <p>The fix's invariant: bean only ever adopts a chain that intersects its OWN chain at a real,
+   * verified point — the returned intersection MUST be one of the points bean offered. A foreign
+   * anchor is rejected at fragment-open and the peer is banned, regardless of the magic handshake or
+   * the Praos crypto check passing. Here the longer foreign chain MUST NOT be adopted (the store
+   * stays empty) and the offending peer MUST be banned.
+   */
+  @Test
+  @Timeout(10)
+  void rejectsAForeignGenesisChainOnBootstrapFromAnEmptyStore(@TempDir java.nio.file.Path dir) {
+    ChainDb db = emptyChain(dir);
+    // The trusted snapshot point we would legitimately begin from (the only point we offer here).
+    Point snapshotStart = Point.at(1_000, filled(32, 0x11));
+    // A FOREIGN chain off a hash we never offered and that is not on our chain (the preprod genesis
+    // analogue), genuinely longer — it would win Praos longest-chain if it were ever considered.
+    byte[] foreignAnchor = filled(32, 0xBE); // not snapshotStart, not in our (empty) store
+    byte[] f1 = hdr(4_000_001, 100_000_001L, foreignAnchor, 0x40);
+    byte[] f2 = hdr(4_000_002, 100_000_002L, hashOf(f1), 0x40);
+    byte[] f3 = hdr(4_000_003, 100_000_003L, hashOf(f2), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(100_000_000L, foreignAnchor), // the peer LIES: returns a hash we never offered
+            List.of(
+                new ChainSyncMessage.RollForward(f1, ANY_TIP),
+                new ChainSyncMessage.RollForward(f2, ANY_TIP),
+                new ChainSyncMessage.RollForward(f3, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower follower = followerFrom(db, true, peer, snapshotStart);
+    follower.runPeer("foreignPeer", () -> !peer.exhausted() && !follower.registry().isBanned("foreignPeer"));
+
+    assertTrue(
+        db.tip().isEmpty(), "the FOREIGN-genesis chain was NOT adopted — our store stays empty");
+    assertTrue(
+        follower.registry().isBanned("foreignPeer"),
+        "the peer offering a non-descending (foreign) chain is banned");
+  }
+
+  /**
+   * Incident #52, the running-node variant: with a non-empty chain, a peer that returns an
+   * intersection point bean never offered (not on bean's chain) is rejected AT FRAGMENT-OPEN — no
+   * candidate fragment is ever registered for it and it is banned — before any header is streamed or
+   * fork choice runs. Our chain is left untouched.
+   */
+  @Test
+  @Timeout(10)
+  void rejectsAndBansAPeerWhoseIntersectionIsNotOnOurChain(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir); // h0..h3
+    byte[] ourTip = db.tip().orElseThrow().hash();
+    byte[] foreignAnchor = filled(32, 0xBE); // a hash we never offered / is not on our chain
+    byte[] f4 = hdr(4_000_001, 100_000_001L, foreignAnchor, 0x40);
+    byte[] f5 = hdr(4_000_002, 100_000_002L, hashOf(f4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(100_000_000L, foreignAnchor),
+            List.of(
+                new ChainSyncMessage.RollForward(f4, ANY_TIP),
+                new ChainSyncMessage.RollForward(f5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower follower = follower(db, true, peer);
+    follower.runPeer(
+        "foreignPeer", () -> !peer.exhausted() && !follower.registry().isBanned("foreignPeer"));
+
+    assertEquals(3, db.tip().orElseThrow().blockNo(), "our chain is untouched by the foreign peer");
+    assertArrayEquals(ourTip, db.tip().orElseThrow().hash(), "our tip is unchanged");
+    assertTrue(
+        follower.registry().isBanned("foreignPeer"), "the foreign-intersection peer is banned");
+    assertTrue(
+        follower.registry().fragment("foreignPeer").isEmpty(),
+        "no candidate fragment was ever registered for the foreign peer (rejected at open)");
+  }
+
+  /**
+   * Positive (must still work): a legitimate longer chain that DOES intersect our chain at a real,
+   * offered point is still adopted. The provenance gate must reject foreign chains WITHOUT breaking
+   * valid same-network reorgs.
+   */
+  @Test
+  @Timeout(10)
+  void stillAdoptsALongerChainThatIntersectsOurChainAtARealPoint(@TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir); // h0..h3
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip), // the peer returns OUR tip — a real, offered intersection point
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    follower(db, true, peer).runPeer("peerA", () -> !peer.exhausted());
+
+    assertEquals(5, db.tip().orElseThrow().blockNo(), "the valid same-network reorg still adopts");
+    assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
+  }
+
+  /**
+   * Positive (bootstrap): a fresh-from-snapshot empty store that begins at its trusted snapshot
+   * point (an OFFERED point) and is then served the chain extending it still bootstraps normally —
+   * the gate accepts the offered fallback-start anchor.
+   */
+  @Test
+  @Timeout(10)
+  void stillBootstrapsFromTheOfferedSnapshotStart(@TempDir java.nio.file.Path dir) {
+    ChainDb db = emptyChain(dir);
+    Point snapshotStart = Point.at(1_000, filled(32, 0x11));
+    // The chain extends the snapshot point itself (its prevHash == the snapshot anchor hash).
+    byte[] b1 = hdr(1, 1_001, snapshotStart.hash(), 0x40);
+    byte[] b2 = hdr(2, 1_002, hashOf(b1), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            snapshotStart, // returns the OFFERED snapshot start — a legitimate bootstrap anchor
+            List.of(
+                new ChainSyncMessage.RollForward(b1, ANY_TIP),
+                new ChainSyncMessage.RollForward(b2, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower follower = followerFrom(db, true, peer, snapshotStart);
+    follower.runPeer("peerA", () -> !peer.exhausted());
+
+    assertEquals(2, db.tip().orElseThrow().blockNo(), "bootstrapped from the offered snapshot start");
+    assertFalse(follower.registry().isBanned("peerA"), "a legitimate bootstrap peer is not banned");
+  }
+
   @Test
   @Timeout(10)
   void bansAPeerThatServesAnInvalidHeader(@TempDir java.nio.file.Path dir) {
