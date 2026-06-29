@@ -1573,6 +1573,26 @@ new external evidence.
   oracle resources, focused tests proving non-swap pool spends stay out of swap rows and official
   received output matches the existing scoop, fixture inventory/lode updates, while `Record` and
   broader oracle coverage remain open if no further evidence is added.
+- [ ] Active worker slice `Mencius the 3rd` (`019f1284-c99d-7171-befc-66f955a7ddce`): wire the
+  Minswap V2 trusted LP-asset-to-pool-pair resolver into the pending-order path. Acceptance: positive
+  intent decode with a current unambiguous pool-pair context, missing/ambiguous/stale/hash-only
+  context remains fail-closed with order visibility, focused Gradle tests pass, and no production
+  coverage claim is made without live evidence.
+- [ ] Active worker slice `Mendel the 3rd` (`019f1284-ca40-7fb3-834f-d729a7baaffb`): harden
+  `scripts/pending-order-local-evidence.sh` so deterministic mempool proof requirements for captured
+  body bytes, digests, timestamps/last-seen age, body-route evidence, stream frames, and public
+  browser evidence are executable and covered by the script test.
+- [ ] Active worker slice `Tesla the 3rd` (`019f1284-cae9-7703-801a-f9e1e00d8b3f`): harden
+  `scripts/cip26-public-evidence.sh` against top-CNT/raw-asset-label regressions so future registry
+  refreshes fail closed when public rows leak asset fingerprints, raw hex fragments, or other
+  placeholder labels despite registry or printable asset-name metadata.
+- [ ] Active worker slice `Boole the 3rd` (`019f1284-cbc8-79d0-b69f-5248717f3af9`): harden
+  `scripts/wingriders-v2-backfill-load.sh` and its dry-run test so future operators cannot mark
+  WingRiders public coverage complete without WingRiders-specific filtered rows and public
+  route/coverage evidence.
+- [ ] Read-only explorer slice `Locke the 3rd` (`019f1284-cc7b-7a53-aa4d-184d15458e2f`): prepare the
+  next Splash/Spectrum and VyFinance blocker batch, separating local-codeable worker tasks from items
+  that remain blocked on primary deployed-script/operator evidence.
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2 --require-observatory-screenshot`
