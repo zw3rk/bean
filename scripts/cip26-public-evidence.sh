@@ -210,8 +210,40 @@ function text(value) {
   return String(value ?? "").trim();
 }
 
+function lower(value) {
+  return text(value).toLowerCase();
+}
+
+function asciiAssetNameFromHex(hex) {
+  const raw = lower(hex);
+  if (!raw || raw.length % 2 !== 0 || !/^[0-9a-f]+$/.test(raw)) return "";
+  const bytes = raw.match(/../g).map((part) => Number.parseInt(part, 16));
+  if (bytes.length >= 4) {
+    const cip67Label = bytes.slice(0, 4);
+    const isCip67Prefix =
+      cip67Label[0] === 0x00 &&
+      (cip67Label[1] === 0x0d || cip67Label[1] === 0x14) &&
+      cip67Label.every((byte) => Number.isInteger(byte));
+    if (isCip67Prefix) {
+      bytes.splice(0, 4);
+    }
+  }
+  if (bytes.length === 0) return "";
+  if (!bytes.every((byte) => byte >= 0x20 && byte <= 0x7e)) return "";
+  return String.fromCharCode(...bytes);
+}
+
 function hasRegistryMetadata(row) {
   return Boolean(row && (text(row.ticker) || text(row.name) || Number(row.decimals ?? 0) !== 0));
+}
+
+function hasCntDisplayMetadata(row) {
+  return Boolean(
+    row &&
+      (hasRegistryMetadata(row) ||
+        text(row.asset_name_label) ||
+        asciiAssetNameFromHex(row.asset_name))
+  );
 }
 
 function pairLabel(row) {
@@ -255,10 +287,28 @@ function rawPairLabelReason(label) {
   return "";
 }
 
-function rawCntLabelReason(label) {
-  const value = String(label ?? "").trim().toLowerCase();
+function cntPrimaryLabelPlaceholderReason(label) {
+  const raw = text(label);
+  if (!raw) return "missing label despite CNT metadata";
+  const value = raw.toLowerCase();
+  if (["unknown", "n/a", "na", "none", "null", "-", "--", "?"].includes(value)) {
+    return "placeholder label despite CNT metadata";
+  }
+  return "";
+}
+
+function rawCntLabelReason(row, label) {
+  const value = lower(label);
   if (!value) return "";
-  if (isShortenedRawFallback(value)) return "shortened raw fallback despite registry metadata";
+  if (isShortenedRawFallback(value)) return "shortened raw fallback despite CNT metadata";
+  const fingerprint = lower(row?.fingerprint);
+  const policy = lower(row?.policy_id);
+  const assetName = lower(row?.asset_name);
+  const assetId = policy ? `${policy}.${assetName}` : "";
+  if (fingerprint && value === fingerprint) return "raw asset fingerprint";
+  if (assetId && value === assetId) return "full raw asset id";
+  if (policy && value === policy) return "raw policy id";
+  if (assetName && asciiAssetNameFromHex(assetName) && value === assetName) return "raw asset name hex";
   if (
     (value.includes("...") || value.includes("…")) &&
     (/^[0-9a-f]*((\.\.\.)|…)[0-9a-f]*$/.test(value) ||
@@ -275,12 +325,19 @@ function rawCntLabelReason(label) {
 
 function assertNoLeakedCntLabels(rows) {
   rows.forEach((row, index) => {
-    if (!hasRegistryMetadata(row)) return;
-    for (const field of ["label", "asset_name_label"]) {
-      if (!(field in row)) continue;
-      const reason = rawCntLabelReason(row?.[field]);
-      if (reason) {
-        fail(`CNT row ${index} ${field} ${reason}: ${JSON.stringify(row)}`);
+    if (!hasCntDisplayMetadata(row)) return;
+    const placeholderReason = cntPrimaryLabelPlaceholderReason(row?.label);
+    if (placeholderReason) {
+      fail(`CNT row ${index} label ${placeholderReason}: ${JSON.stringify(row)}`);
+    }
+    const labelReason = rawCntLabelReason(row, row?.label);
+    if (labelReason) {
+      fail(`CNT row ${index} label ${labelReason}: ${JSON.stringify(row)}`);
+    }
+    if ("asset_name_label" in row && text(row?.asset_name_label)) {
+      const assetNameLabelReason = rawCntLabelReason(row, row?.asset_name_label);
+      if (assetNameLabelReason) {
+        fail(`CNT row ${index} asset_name_label ${assetNameLabelReason}: ${JSON.stringify(row)}`);
       }
     }
   });

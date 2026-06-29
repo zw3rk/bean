@@ -43,6 +43,20 @@ const registryToken = {
   asset_name_label: "RAW",
   label: "RAW",
 };
+const printableToken = {
+  network: "mainnet",
+  policy_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  asset_name: "5052494e54",
+  fingerprint: "asset1print0000000000000000000000000000000000000",
+  supply: "42",
+  holder_count: "7",
+  first_mint_slot: "44584224",
+  ticker: "",
+  decimals: 0,
+  name: "",
+  asset_name_label: "PRINT",
+  label: "PRINT",
+};
 const pawChicoin = {
   network: "mainnet",
   dex: "MINSWAP_V1",
@@ -193,6 +207,18 @@ function responseRows(url) {
     }
     if (mode === "raw-cnt-asset-name-label-with-metadata") {
       return [{ ...registryToken, asset_name_label: "000de140" }];
+    }
+    if (mode === "raw-printable-cnt-label-with-asset-name-label") {
+      return [registryToken, { ...printableToken, label: printableToken.fingerprint }];
+    }
+    if (mode === "raw-printable-cnt-label-with-full-asset-id") {
+      return [registryToken, { ...printableToken, asset_name_label: "", label: `${printableToken.policy_id}.${printableToken.asset_name}` }];
+    }
+    if (mode === "raw-printable-cnt-label-with-printable-asset-name") {
+      return [registryToken, { ...printableToken, asset_name_label: "", label: printableToken.asset_name }];
+    }
+    if (mode === "placeholder-printable-cnt-label") {
+      return [registryToken, { ...printableToken, label: "unknown" }];
     }
     return [hosky];
   }
@@ -596,6 +622,50 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
 fi
 grep -F 'CNT row 0 asset_name_label bare raw hex fragment' \
   "$TMP/raw-cnt-asset-name-label-with-metadata.err" >/dev/null
+
+printf 'raw-printable-cnt-label-with-asset-name-label\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/raw-printable-cnt-label-with-asset-name-label.out" 2>"$TMP/raw-printable-cnt-label-with-asset-name-label.err"; then
+  echo "expected public evidence to fail with raw CNT label despite printable asset_name_label" >&2
+  exit 1
+fi
+grep -F 'CNT row 1 label raw asset fingerprint' \
+  "$TMP/raw-printable-cnt-label-with-asset-name-label.err" >/dev/null
+
+printf 'raw-printable-cnt-label-with-full-asset-id\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/raw-printable-cnt-label-with-full-asset-id.out" 2>"$TMP/raw-printable-cnt-label-with-full-asset-id.err"; then
+  echo "expected public evidence to fail with full raw CNT asset id despite printable asset name" >&2
+  exit 1
+fi
+grep -F 'CNT row 1 label full raw asset id' \
+  "$TMP/raw-printable-cnt-label-with-full-asset-id.err" >/dev/null
+
+printf 'raw-printable-cnt-label-with-printable-asset-name\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/raw-printable-cnt-label-with-printable-asset-name.out" 2>"$TMP/raw-printable-cnt-label-with-printable-asset-name.err"; then
+  echo "expected public evidence to fail with raw CNT asset-name hex despite printable asset name" >&2
+  exit 1
+fi
+grep -F 'CNT row 1 label raw asset name hex' \
+  "$TMP/raw-printable-cnt-label-with-printable-asset-name.err" >/dev/null
+
+printf 'placeholder-printable-cnt-label\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=preview \
+  --api-base="$API_BASE" \
+  --no-mainnet-samples >"$TMP/placeholder-printable-cnt-label.out" 2>"$TMP/placeholder-printable-cnt-label.err"; then
+  echo "expected public evidence to fail with placeholder CNT label despite printable metadata" >&2
+  exit 1
+fi
+grep -F 'CNT row 1 label placeholder label despite CNT metadata' \
+  "$TMP/placeholder-printable-cnt-label.err" >/dev/null
 
 printf 'missing-hosky-detail\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
