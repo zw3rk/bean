@@ -46,6 +46,10 @@ final class WingRidersV2FixtureSeedTest {
       Path.of(
           "lode/research/dex/oracle-fixtures/"
               + "wingriders-ada-wrt-nonswap-state-official-2026-06-29.json");
+  private static final Path OFFICIAL_TREASURY_REWARD_FIXTURE =
+      Path.of(
+          "lode/research/dex/oracle-fixtures/"
+              + "wingriders-ada-wrt-treasury-reward-official-2026-06-29.json");
 
   @Test
   void livePoolAndRequestDatumSeedsDecodeAndHashToRecordedDatumHash() {
@@ -57,9 +61,15 @@ final class WingRidersV2FixtureSeedTest {
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-8c09.properties",
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-61d6.properties",
             "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-9ab50.properties",
+            "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-reward-063b.properties",
+            "/dex/wingriders-v2/pools/constant-product-ada-wrt-before-treasury-0c6d.properties",
+            "/dex/wingriders-v2/pools/constant-product-ada-wrt-reward-063b.properties",
+            "/dex/wingriders-v2/pools/constant-product-ada-wrt-treasury-0c6d.properties",
             "/dex/wingriders-v2/pools/stableswap-djed-usdm-b648.properties",
             "/dex/wingriders-v2/requests/add-liquidity-ada-wrt-c175.properties",
+            "/dex/wingriders-v2/requests/add-staking-rewards-ada-wrt-9b00.properties",
             "/dex/wingriders-v2/requests/constant-product-djed-d849.properties",
+            "/dex/wingriders-v2/requests/extract-treasury-ada-wrt-eaba.properties",
             "/dex/wingriders-v2/requests/swap-ada-wrt-5b3f.properties",
             "/dex/wingriders-v2/requests/swap-wrt-ada-d9c4.properties",
             "/dex/wingriders-v2/requests/withdraw-liquidity-ada-wrt-260b.properties",
@@ -189,6 +199,74 @@ final class WingRidersV2FixtureSeedTest {
   }
 
   @Test
+  void liveAdaWrtTreasuryExtractionPinsZeroedTreasuryAndUnchangedReserves() {
+    Fixture before =
+        load("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-treasury-0c6d.properties");
+    Fixture after =
+        load("/dex/wingriders-v2/pools/constant-product-ada-wrt-treasury-0c6d.properties");
+    Fixture request = load("/dex/wingriders-v2/requests/extract-treasury-ada-wrt-eaba.properties");
+    Properties scoop =
+        loadProperties("/dex/wingriders-v2/scoops/extract-treasury-ada-wrt-0c6d.properties");
+
+    assertEquals(required(scoop, "old_pool_ref"), before.ref());
+    assertEquals(required(scoop, "new_pool_ref"), after.ref());
+    assertEquals(required(scoop, "consumed_request_ref"), request.ref());
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_coin")),
+        BigInteger.valueOf(after.coin() - before.coin()));
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_asset_b")),
+        after.assetBQuantity().orElseThrow().subtract(before.assetBQuantity().orElseThrow()));
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_reserve_a")),
+        after.expectedReserveA().orElseThrow().subtract(before.expectedReserveA().orElseThrow()));
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_reserve_b")),
+        after.expectedReserveB().orElseThrow().subtract(before.expectedReserveB().orElseThrow()));
+    assertEquals(BigInteger.ZERO, after.treasuryA().orElseThrow());
+    assertEquals(BigInteger.ZERO, after.treasuryB().orElseThrow());
+    assertEquals(
+        before.treasuryA().orElseThrow().toString(), required(scoop, "extracted_treasury_a"));
+    assertEquals(
+        before.treasuryB().orElseThrow().toString(), required(scoop, "extracted_treasury_b"));
+    assertEquals(Long.parseLong(required(scoop, "request_coin")), request.coin());
+    assertEquals(
+        new BigInteger(required(scoop, "observed_payout_asset_b")),
+        before.assetBQuantity().orElseThrow().subtract(after.assetBQuantity().orElseThrow()));
+  }
+
+  @Test
+  void liveAdaWrtStakingRewardPinsOneSidedAdaReserveIncrease() {
+    Fixture before =
+        load("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-reward-063b.properties");
+    Fixture after = load("/dex/wingriders-v2/pools/constant-product-ada-wrt-reward-063b.properties");
+    Fixture request =
+        load("/dex/wingriders-v2/requests/add-staking-rewards-ada-wrt-9b00.properties");
+    Properties scoop =
+        loadProperties("/dex/wingriders-v2/scoops/add-staking-rewards-ada-wrt-063b.properties");
+
+    assertEquals(required(scoop, "old_pool_ref"), before.ref());
+    assertEquals(required(scoop, "new_pool_ref"), after.ref());
+    assertEquals(required(scoop, "consumed_request_ref"), request.ref());
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_coin")),
+        BigInteger.valueOf(after.coin() - before.coin()));
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_asset_b")),
+        after.assetBQuantity().orElseThrow().subtract(before.assetBQuantity().orElseThrow()));
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_reserve_a")),
+        after.expectedReserveA().orElseThrow().subtract(before.expectedReserveA().orElseThrow()));
+    assertEquals(
+        new BigInteger(required(scoop, "expected_delta_reserve_b")),
+        after.expectedReserveB().orElseThrow().subtract(before.expectedReserveB().orElseThrow()));
+    assertEquals(before.treasuryA().orElseThrow(), after.treasuryA().orElseThrow());
+    assertEquals(before.treasuryB().orElseThrow(), after.treasuryB().orElseThrow());
+    assertEquals(required(scoop, "staking_rewards"), required(request.properties(), "staking_rewards"));
+    assertEquals(Long.parseLong(required(scoop, "request_coin")), request.coin());
+  }
+
+  @Test
   void officialWingRidersOracleMatchesPinnedAdaWrtSwapFixtures() throws IOException {
     Map<String, Object> root =
         asMap(JsonParser.parse(readOfficialOracleFixture(OFFICIAL_ORACLE_FIXTURE)));
@@ -286,16 +364,33 @@ final class WingRidersV2FixtureSeedTest {
             .subtract(new BigInteger(string(afterAdd, "qtyIssuedShares"))));
   }
 
+  @Test
+  void officialWingRidersTreasuryRewardOracleMatchesPinnedAdaWrtFixtures() throws IOException {
+    Map<String, Object> root =
+        asMap(JsonParser.parse(readOfficialOracleFixture(OFFICIAL_TREASURY_REWARD_FIXTURE)));
+    assertEquals("official_wingriders_graphql", root.get("source"));
+    assertEquals("https://api.mainnet.wingriders.com/graphql", root.get("endpoint"));
+    assertEquals("mainnet", root.get("network"));
+
+    List<Object> interactions =
+        asList(asMap(asMap(root.get("response")).get("data")).get("poolInteractions"));
+    Fixture treasuryRequest =
+        load("/dex/wingriders-v2/requests/extract-treasury-ada-wrt-eaba.properties");
+    Properties treasuryScoop =
+        loadProperties("/dex/wingriders-v2/scoops/extract-treasury-ada-wrt-0c6d.properties");
+    assertOfficialExtractTreasuryMatchesFixture(
+        interactionByUtxo(interactions, treasuryRequest.ref()), treasuryRequest, treasuryScoop);
+
+    Fixture rewardRequest =
+        load("/dex/wingriders-v2/requests/add-staking-rewards-ada-wrt-9b00.properties");
+    Properties rewardScoop =
+        loadProperties("/dex/wingriders-v2/scoops/add-staking-rewards-ada-wrt-063b.properties");
+    assertOfficialAddStakingRewardsMatchesFixture(
+        interactionByUtxo(interactions, rewardRequest.ref()), rewardRequest, rewardScoop);
+  }
+
   private static Fixture load(String resource) {
-    Properties p = new Properties();
-    try (InputStream in = WingRidersV2FixtureSeedTest.class.getResourceAsStream(resource)) {
-      if (in == null) {
-        throw new IllegalStateException("missing resource " + resource);
-      }
-      p.load(in);
-    } catch (IOException e) {
-      throw new IllegalStateException("failed to read " + resource, e);
-    }
+    Properties p = loadProperties(resource);
     String txId = required(p, "tx_id");
     long outputIndex = Long.parseLong(required(p, "output_index"));
     return new Fixture(
@@ -315,7 +410,21 @@ final class WingRidersV2FixtureSeedTest {
         optionalBigInt(p, "expected_reserve_b"),
         optionalBigInt(p, "treasury_a"),
         optionalBigInt(p, "treasury_b"),
-        optionalBigInt(p, "requested_lp_quantity"));
+        optionalBigInt(p, "requested_lp_quantity"),
+        p);
+  }
+
+  private static Properties loadProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = WingRidersV2FixtureSeedTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
   }
 
   private static ScoopFixture loadScoop(String resource) {
@@ -590,6 +699,48 @@ final class WingRidersV2FixtureSeedTest {
     return new BigInteger(string(fee, "quantity"));
   }
 
+  private static void assertOfficialExtractTreasuryMatchesFixture(
+      Map<String, Object> oracle, Fixture request, Properties scoop) {
+    assertEquals("ExtractTreasuryInteraction", oracle.get("__typename"));
+    assertEquals("EXTRACT_TREASURY", oracle.get("type"));
+    assertEquals("APPLIED", oracle.get("status"));
+    assertEquals("CONSTANT_PRODUCT", oracle.get("poolType"));
+    assertEquals("V1", oracle.get("poolVersion"), "official app version label differs from local Dex enum");
+    assertEquals("PROTOCOL", oracle.get("treasuryType"));
+    assertEquals(request.ref(), oracle.get("utxoId"));
+    assertEquals(request.ref().substring(0, request.ref().indexOf('#')), oracle.get("txHash"));
+    assertEquals(required(scoop, "tx_id"), oracle.get("outputTxHash"));
+    assertEquals(required(scoop, "extracted_treasury_a"), oracle.get("extractedA"));
+    assertEquals(required(scoop, "extracted_treasury_b"), oracle.get("extractedB"));
+
+    BigInteger requestOil = new BigInteger(string(oracle, "requestOilLovelace"));
+    BigInteger agentFee = singlePaidAgentFee(oracle);
+    assertEquals(new BigInteger(required(scoop, "request_oil")), requestOil);
+    assertEquals(new BigInteger(required(scoop, "agent_fee")), agentFee);
+    assertEquals(BigInteger.valueOf(request.coin()), requestOil.add(agentFee));
+  }
+
+  private static void assertOfficialAddStakingRewardsMatchesFixture(
+      Map<String, Object> oracle, Fixture request, Properties scoop) {
+    assertEquals("AddStakingRewardsInteraction", oracle.get("__typename"));
+    assertEquals("ADD_STAKING_REWARDS", oracle.get("type"));
+    assertEquals("APPLIED", oracle.get("status"));
+    assertEquals("CONSTANT_PRODUCT", oracle.get("poolType"));
+    assertEquals("V1", oracle.get("poolVersion"), "official app version label differs from local Dex enum");
+    assertEquals(request.ref(), oracle.get("utxoId"));
+    assertEquals(request.ref().substring(0, request.ref().indexOf('#')), oracle.get("txHash"));
+    assertEquals(required(scoop, "tx_id"), oracle.get("outputTxHash"));
+    assertEquals(required(scoop, "staking_rewards"), oracle.get("stakingRewards"));
+
+    BigInteger requestOil = new BigInteger(string(oracle, "requestOilLovelace"));
+    BigInteger agentFee = singlePaidAgentFee(oracle);
+    assertEquals(new BigInteger(required(scoop, "request_oil")), requestOil);
+    assertEquals(new BigInteger(required(scoop, "agent_fee")), agentFee);
+    assertEquals(
+        BigInteger.valueOf(request.coin()),
+        new BigInteger(required(scoop, "staking_rewards")).add(requestOil).add(agentFee));
+  }
+
   private record Fixture(
       String ref,
       String address,
@@ -607,7 +758,8 @@ final class WingRidersV2FixtureSeedTest {
       Optional<BigInteger> expectedReserveB,
       Optional<BigInteger> treasuryA,
       Optional<BigInteger> treasuryB,
-      Optional<BigInteger> requestedLpQuantity) {}
+      Optional<BigInteger> requestedLpQuantity,
+      Properties properties) {}
 
   private record ScoopFixture(
       String oldPoolRef,

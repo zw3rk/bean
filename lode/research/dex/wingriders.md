@@ -122,21 +122,32 @@ Captured fixture seeds:
 - One constant-product ADA/WRT withdraw-liquidity pool update is pinned from tx
   `1e3937f0cebcae66fe4599a27cd42a8f36fbb629970e1a6471188f07f27a6d3d`; it proves same-sign negative
   reserve deltas and the real LP-token request action remain non-swap rows.
+- One constant-product ADA/WRT treasury extraction update is pinned from tx
+  `0c6de03fd8655e3eaadc4ee14ce9c5acd132a272e16b7479820824326e6badc2`; it proves protocol treasury
+  `5409925`/`264119820` is removed from the datum and gross balances while adjusted reserves stay
+  unchanged and no swap row is reconstructed.
+- One constant-product ADA/WRT staking-reward update is pinned from tx
+  `063b2bf5f84df33d833c739688d4f1f9246f40801c3a77f385f37d1a360a2d35`; it proves a real one-sided
+  ADA reserve increase of `10202066` lovelace with unchanged WRT and treasury fields, and still no
+  swap row reconstruction.
+- Official WingRiders API oracle evidence for those real treasury/reward rows is pinned in
+  [WingRiders treasury and reward vectors](../../reports/2026-06-29-wingriders-treasury-reward-vectors.md).
 - One constant-product ADA-to-DJED request fixture is now promoted from seed to pending-order
   regression coverage, and the real stableswap pool/request seeds prove the initial
   constant-product registration stays fail-closed for stableswap.
 
 Still to capture before production backfill/public coverage:
 
-- More old/new pool pairs and request spends for treasury paths.
+- Additional old/new pool pairs and request spends for future treasury/reward variants if new shapes
+  are found.
 - Additional non-swap pool spends and pending request/order variants beyond the covered WRT/ADA/DJED
   constant-product requests.
 - Further real negative fixtures for treasury/reward path transactions. Local fail-closed regression
   coverage already covers wrong policy/stableswap, malformed/no inline datum, extra value assets,
   wrong request-validator hashes, invalid datum asset pairs, and reserve/treasury accounting failures.
-- External adapter/app/API comparison is captured for the two ADA/WRT swap fixtures and the committed
-  ADA/WRT add-liquidity/withdraw-liquidity fixtures; any future treasury/reward vectors still need
-  their own comparison rows.
+- External adapter/app/API comparison is captured for the two ADA/WRT swap fixtures, the committed
+  ADA/WRT add-liquidity/withdraw-liquidity fixtures, and the committed real treasury/reward fixtures.
+  Any future fixture families still need their own comparison rows.
 
 ## Datum and model notes
 

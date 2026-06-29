@@ -54,6 +54,18 @@ final class WingRidersV2PoolDecoderTest {
       loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-1e39.properties");
   private static final ScoopFixture WITHDRAW_LIQUIDITY_SCOOP =
       loadScoop("/dex/wingriders-v2/scoops/withdraw-liquidity-ada-wrt-1e39.properties");
+  private static final PoolFixture BEFORE_TREASURY_EXTRACTION =
+      loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-treasury-0c6d.properties");
+  private static final PoolFixture AFTER_TREASURY_EXTRACTION =
+      loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-treasury-0c6d.properties");
+  private static final ScoopFixture TREASURY_EXTRACTION_SCOOP =
+      loadScoop("/dex/wingriders-v2/scoops/extract-treasury-ada-wrt-0c6d.properties");
+  private static final PoolFixture BEFORE_STAKING_REWARD =
+      loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-before-reward-063b.properties");
+  private static final PoolFixture AFTER_STAKING_REWARD =
+      loadPool("/dex/wingriders-v2/pools/constant-product-ada-wrt-reward-063b.properties");
+  private static final ScoopFixture STAKING_REWARD_SCOOP =
+      loadScoop("/dex/wingriders-v2/scoops/add-staking-rewards-ada-wrt-063b.properties");
   private static final RawPoolFixture STABLESWAP =
       loadRawPool("/dex/wingriders-v2/pools/stableswap-djed-usdm-b648.properties");
   private static final PoolFixture BEFORE =
@@ -178,6 +190,27 @@ final class WingRidersV2PoolDecoderTest {
   }
 
   @Test
+  void liveTreasuryExtractionKeepsAdjustedReservesUnchangedAndEmitsNoSwap() {
+    PoolState before = decode(BEFORE_TREASURY_EXTRACTION);
+    PoolState after = decode(AFTER_TREASURY_EXTRACTION);
+
+    assertEquals(before.poolId(), after.poolId());
+    assertEquals(
+        TREASURY_EXTRACTION_SCOOP.expectedDeltaReserveA(),
+        after.reserveA().subtract(before.reserveA()));
+    assertEquals(
+        TREASURY_EXTRACTION_SCOOP.expectedDeltaReserveB(),
+        after.reserveB().subtract(before.reserveB()));
+    assertEquals(BigInteger.ZERO, after.reserveA().subtract(before.reserveA()));
+    assertEquals(BigInteger.ZERO, after.reserveB().subtract(before.reserveB()));
+    assertEquals(BigInteger.ZERO, AFTER_TREASURY_EXTRACTION.treasuryA());
+    assertEquals(BigInteger.ZERO, AFTER_TREASURY_EXTRACTION.treasuryB());
+    assertTrue(
+        Swaps.fromDelta(before, after).isEmpty(),
+        "real treasury extraction must not reconstruct a swap");
+  }
+
+  @Test
   void syntheticTreasuryRewardAccrualKeepsAdjustedReservesUnchangedAndEmitsNoSwap() {
     WingRidersV2FixtureSupport.Case c = WingRidersV2FixtureSupport.adaWrtTreasuryRewardAccrual();
     PoolState before =
@@ -208,6 +241,27 @@ final class WingRidersV2PoolDecoderTest {
     assertTrue(
         Swaps.fromDelta(before, after).isEmpty(),
         "treasury reward accrual must not reconstruct a swap");
+  }
+
+  @Test
+  void liveStakingRewardIncreasesAdaReserveOnlyAndEmitsNoSwap() {
+    PoolState before = decode(BEFORE_STAKING_REWARD);
+    PoolState after = decode(AFTER_STAKING_REWARD);
+
+    assertEquals(before.poolId(), after.poolId());
+    assertEquals(
+        STAKING_REWARD_SCOOP.expectedDeltaReserveA(),
+        after.reserveA().subtract(before.reserveA()));
+    assertEquals(
+        STAKING_REWARD_SCOOP.expectedDeltaReserveB(),
+        after.reserveB().subtract(before.reserveB()));
+    assertTrue(STAKING_REWARD_SCOOP.expectedDeltaReserveA().signum() > 0);
+    assertEquals(BigInteger.ZERO, STAKING_REWARD_SCOOP.expectedDeltaReserveB());
+    assertEquals(BEFORE_STAKING_REWARD.treasuryA(), AFTER_STAKING_REWARD.treasuryA());
+    assertEquals(BEFORE_STAKING_REWARD.treasuryB(), AFTER_STAKING_REWARD.treasuryB());
+    assertTrue(
+        Swaps.fromDelta(before, after).isEmpty(),
+        "real one-sided staking reward must not reconstruct a swap");
   }
 
   @Test

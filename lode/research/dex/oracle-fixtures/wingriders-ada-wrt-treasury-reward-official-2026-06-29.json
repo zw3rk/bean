@@ -1,0 +1,84 @@
+{
+  "captured_at": "2026-06-29T07:10:00Z",
+  "source": "official_wingriders_graphql",
+  "app_source": "https://app.wingriders.com",
+  "endpoint": "https://api.mainnet.wingriders.com/graphql",
+  "network": "mainnet",
+  "response_subset": true,
+  "notes": [
+    "This fixture pins official interaction rows for committed real ADA/WRT treasury extraction and staking reward transitions.",
+    "poolInteractions was queried with limit=500 and then trimmed to the two exact committed fixture refs before pinning.",
+    "PoolInteractionsInput has no transaction, UTxO, slot, or pagination cursor filter; these exact historical rows may eventually age out of the live response, so tests must use this pinned JSON only.",
+    "This is external oracle evidence only and does not imply public WingRiders coverage."
+  ],
+  "variables": {
+    "pool_asset": {
+      "policy_id": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+      "asset_name": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+    },
+    "interaction_types": ["ADD_STAKING_REWARDS", "EXTRACT_TREASURY"],
+    "status": "ALL",
+    "limit": 500
+  },
+  "query": "query WingRidersTreasuryRewardOracle($interactions: PoolInteractionsInput!) { poolInteractions(input: $interactions) { __typename ... on IInteraction { type status txHash outputTxHash lastUpdate utxoId } ... on ExtractTreasuryInteraction { poolType poolVersion requestOilLovelace paidAgentFee { policyId assetName quantity } treasuryType extractedA extractedB } ... on AddStakingRewardsInteraction { poolType poolVersion requestOilLovelace paidAgentFee { policyId assetName quantity } stakingRewards } } }",
+  "request_variables": {
+    "interactions": {
+      "poolAsset": {
+        "policyId": "026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570",
+        "assetName": "dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f"
+      },
+      "interactionTypes": ["ADD_STAKING_REWARDS", "EXTRACT_TREASURY"],
+      "status": "ALL",
+      "limit": 500
+    }
+  },
+  "response": {
+    "data": {
+      "poolInteractions": [
+        {
+          "__typename": "AddStakingRewardsInteraction",
+          "type": "ADD_STAKING_REWARDS",
+          "status": "APPLIED",
+          "txHash": "9b00d88393367c1dd8267cc3c6eff4015a63a1045e7a87106b7a6f7e58428644",
+          "outputTxHash": "063b2bf5f84df33d833c739688d4f1f9246f40801c3a77f385f37d1a360a2d35",
+          "lastUpdate": 1780571983000,
+          "utxoId": "9b00d88393367c1dd8267cc3c6eff4015a63a1045e7a87106b7a6f7e58428644#11",
+          "poolType": "CONSTANT_PRODUCT",
+          "poolVersion": "V1",
+          "requestOilLovelace": "2000000",
+          "paidAgentFee": [
+            {
+              "policyId": "",
+              "assetName": "",
+              "quantity": "2000000"
+            }
+          ],
+          "stakingRewards": "10202066"
+        },
+        {
+          "__typename": "ExtractTreasuryInteraction",
+          "type": "EXTRACT_TREASURY",
+          "status": "APPLIED",
+          "txHash": "eabaeed228b493e76eadcc7884de7d26a2245b06ca3a6741a7cbf4781e5c111a",
+          "outputTxHash": "0c6de03fd8655e3eaadc4ee14ce9c5acd132a272e16b7479820824326e6badc2",
+          "lastUpdate": 1777980110000,
+          "utxoId": "eabaeed228b493e76eadcc7884de7d26a2245b06ca3a6741a7cbf4781e5c111a#31",
+          "poolType": "CONSTANT_PRODUCT",
+          "poolVersion": "V1",
+          "requestOilLovelace": "2000000",
+          "paidAgentFee": [
+            {
+              "policyId": "",
+              "assetName": "",
+              "quantity": "2000000"
+            }
+          ],
+          "treasuryType": "PROTOCOL",
+          "extractedA": "5409925",
+          "extractedB": "264119820"
+        }
+      ]
+    },
+    "errors": null
+  }
+}

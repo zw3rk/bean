@@ -1421,8 +1421,8 @@ integration gate is actually complete.
   local-only readiness such as `WINGRIDERS_V2`. Evidence gates now fail if those two meanings drift or
   if a future required protocol is not present in `public_row_dexes`.
 - [ ] WingRiders public coverage remains open despite local decoder/export/API readiness. Close only
-  after real treasury/reward vectors, any future fixture-family comparison rows, guarded production
-  backfill/load, required-DEX public evidence, and dashboard evidence are archived.
+  after guarded production backfill/load, required-DEX public evidence, dashboard evidence, and any
+  future fixture-family comparison rows are archived.
 - [x] WingRiders local native-offer companion-ADA hardening is complete without closing public coverage:
   native-token swap requests require exactly the pinned oil plus batcher-fee coin amount, while
   underpaid, overpaid, missing/zero native offer, and extra-native-value cases fail closed.
@@ -1432,6 +1432,10 @@ integration gate is actually complete.
   issued-share delta, and post-transition pool states with the known `qtyPoolA + 3000000`
   normalization caveat. The live endpoint has no transaction/UTxO/slot cursor for historical
   interactions, so this remains pinned JSON evidence rather than a live-query dependency.
+- [x] WingRiders real treasury/reward vectors are pinned without closing public coverage: real
+  mainnet ADA/WRT treasury extraction zeroes protocol treasury while adjusted reserves stay
+  unchanged, and real staking rewards produce a one-sided ADA reserve increase that still emits no
+  swap. The official WingRiders GraphQL rows are pinned as offline oracle evidence.
 - [x] SundaeSwap V3 bounded official app/API oracle comparison is pinned without closing broader
   golden-vector gaps: the official Sundae GraphQL response for the ADA/RobertKennedy pool confirms
   current V3 fees/reserves/asset identity and the consumed order's spent transaction hash, while
@@ -2173,8 +2177,8 @@ integration gate is actually complete.
   asset-side treasury overflow negatives are covered locally; synthetic treasury extraction and
   reward-accrual no-trade movements are covered locally; real enterprise/base request-address
   variants are covered locally; official app/API comparison is captured for the committed ADA/WRT
-  swap and add-liquidity/withdraw-liquidity fixtures; remaining gaps are real treasury/reward vectors,
-  additional real non-swap/request variants if found, and comparison rows for those future families.
+  swap, add-liquidity/withdraw-liquidity, and real treasury/reward fixtures. Remaining gaps are
+  additional real non-swap/request variants if found and comparison rows for those future families.
 - [x] Capture and test a WingRiders ADA-to-token opposite-direction swap fixture, including old/new
   pool refs, consumed request, treasury-adjusted reserve delta, pending-order intent, and aggregate
   trade/enricher regression coverage.
@@ -2772,6 +2776,12 @@ integration gate is actually complete.
   `OrderDatum = Constr(0, [Order])` / `Order = Constr(0, [creator, buyPolicy, buyTokenName,
   buyAmount])` shape. This does not close order-book public coverage because matched fills, cancels,
   redeemers, payouts, external comparison rows, and production backfill/load evidence remain missing.
+- [x] 2026-06-29 WingRiders real treasury/reward vectors:
+  real ADA/WRT treasury extraction and staking-reward transitions are pinned as pool/request/scoop
+  fixtures. `WingRidersV2FixtureSeedTest` verifies datum hashes, refs, deltas, payout/reward fields,
+  and official GraphQL rows; `WingRidersV2PoolDecoderTest` proves treasury extraction keeps adjusted
+  reserves unchanged while staking rewards increase only the ADA reserve, and neither reconstructs a
+  swap. Public backfill/load and deploy evidence remain open.
 - [x] 2026-06-29 Minswap V2 pending-intent context contract:
   `lode/research/dex/minswap.md` now records the trusted resolver boundary for turning a V2 order
   datum's LP asset into labeled offer/receive assets. `PendingOrderDetectorTest` proves a V2 inline
