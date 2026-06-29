@@ -58,6 +58,8 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
 - [ ] Minswap V2 pending-order intent decode remains open even though V2 order outputs are detected:
   the V2 order datum binds to an LP asset, so normalized offer/receive labels must wait for a
   pool-pair context lookup plus live datum fixtures instead of guessing from the order output alone.
+  The no-guess guard and trusted-context contract are now documented and tested locally; the positive
+  decoder path still needs live V2 order/pool context fixtures.
 - [ ] Linear integration to `master` remains pending; use rebase or fast-forward only, never a merge
   commit.
 
@@ -2732,6 +2734,10 @@ integration gate is actually complete.
   ADA/WRT pool. `WingRidersV2FixtureSeedTest` compares the two committed swap request refs, output
   tx hashes, locked/minimum/swapped quantities, combined volume window, and the
   `qtyPoolA + 3000000` reserve normalization caveat against local fixtures.
+- [x] 2026-06-29 Minswap V2 pending-intent context contract:
+  `lode/research/dex/minswap.md` now records the trusted resolver boundary for turning a V2 order
+  datum's LP asset into labeled offer/receive assets. `PendingOrderDetectorTest` proves a V2 inline
+  order with native value stays visible but emits no guessed intent without that pool-pair context.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request

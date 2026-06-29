@@ -23,9 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -65,7 +68,9 @@ final class PendingOrderDetectorTest {
             List.of(
                 new Transaction.Output(
                     orderAddr,
-                    Transaction.Value.ada(5_000_000L),
+                    new Transaction.Value(
+                        5_000_000L,
+                        new MultiAsset(Map.of(tradedAsset(), BigInteger.valueOf(99_000L)))),
                     0,
                     0,
                     null,
@@ -74,9 +79,11 @@ final class PendingOrderDetectorTest {
     PendingDexOrder order = new PendingOrderDetector().detect(tx, "tx-v2-inline").get(0);
 
     assertEquals(Dex.MINSWAP_V2, order.dex());
+    assertEquals(BigInteger.valueOf(99_000L), order.value().quantities().get(tradedAsset()));
     assertArrayEquals(inlineDatum, order.datum().orElseThrow());
     assertTrue(
-        order.intent().isEmpty(), "V2 normalized intent needs the LP asset's pool-pair context");
+        order.intent().isEmpty(),
+        "V2 intent must not be guessed from order value without LP asset pool-pair context");
   }
 
   @Test
@@ -104,6 +111,12 @@ final class PendingOrderDetectorTest {
     w.writeUInt(2_000_000L);
     w.writeTag(122).writeArrayHeader(0);
     return w.toByteArray();
+  }
+
+  private static AssetId tradedAsset() {
+    return new AssetId(
+        HexFormat.of().parseHex("01010101010101010101010101010101010101010101010101010101"),
+        HexFormat.of().parseHex("544f4b454e"));
   }
 
   private static void writeIgnoredAddress(CborWriter w) {

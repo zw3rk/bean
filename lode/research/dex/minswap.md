@@ -82,6 +82,20 @@ Schema cross-check: `minswap/minswap-dex-v2` `lib/amm_dex_v2/types.ak` defines `
 `OrderDatum.step`, and `OrderStep.SwapExactIn { a_to_b_direction, swap_amount_option, minimum_receive,
 killable }`; `PoolDatum` defines `asset_a`/`asset_b` for the trusted pair context.
 
+V2 pending-order context contract (documented 2026-06-29):
+
+- Detection may identify a V2 order output by the order payment credential and should preserve inline
+  datum bytes and the raw order value.
+- Normalized `DexOrderIntent` must stay empty until a trusted resolver maps datum field `[5] lpAsset`
+  to exactly one decoded Minswap V2 pool pair.
+- The trusted resolver must start from indexed pool state, not from the order output alone: the pool
+  must be a decoded V2 pool UTxO under the pool payment credential, carry the authen-policy pool NFT
+  and LP asset, and have datum/value asset-pair consistency.
+- Ambiguous, missing, stale, wrong-policy, wrong-name, or hash-only-unresolved context must fail
+  closed with a visible pending order and no normalized intent.
+- Positive V2 intent decoding requires live order datum fixtures plus pool-context fixtures for
+  ADA/native and native/native pairs before public overlay enablement.
+
 ## Swap shape (both)
 A single batcher tx consumes `1 pool UTxO + N order UTxOs` → `1 new pool UTxO + 1 payout per order + batcher change`.
 Executed trade = pool reserve delta (Δ assetA vs Δ assetB) and/or each order's step amounts. CPMM `x·y=k`;
