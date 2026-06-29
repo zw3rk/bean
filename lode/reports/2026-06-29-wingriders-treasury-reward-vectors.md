@@ -49,4 +49,6 @@ reward amount. This is a real one-sided reserve movement and still must not reco
 The official API rows are pinned evidence, not a live test dependency. `poolInteractions` has no
 transaction, UTxO, slot, or pagination cursor filter, so these historical rows may age out of live
 responses. This closes the committed real treasury/reward fixture gap only; public WingRiders coverage
-still requires production backfill/load, route evidence, dashboard evidence, and deployment evidence.
+still requires guarded production backfill/load, Worker/static deploy, `/v1/status` and
+`/v1/dex/coverage` `public_row_dexes=WINGRIDERS_V2`, required DEX/CNT label evidence, route evidence,
+and dashboard evidence.

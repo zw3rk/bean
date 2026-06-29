@@ -22,6 +22,21 @@ raw="$TMP/raw"
 filtered="$TMP/filtered"
 write_raw_export "$raw"
 
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" --help >"$TMP/help.out" 2>&1
+grep -F 'public_row_dexes evidence' "$TMP/help.out" >/dev/null
+grep -F 'required DEX/CNT label evidence' "$TMP/help.out" >/dev/null
+
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --run-id=test_dry_run \
+  --dry-run >"$TMP/dry-run.out"
+grep -F 'public_row_dexes_required=WINGRIDERS_V2' "$TMP/dry-run.out" >/dev/null
+grep -F 'required_public_evidence=scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2' \
+  "$TMP/dry-run.out" >/dev/null
+grep -F 'required_label_evidence=dex-pair-label-audit,cnt-label-audit' \
+  "$TMP/dry-run.out" >/dev/null
+
 "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
   --network=mainnet \
   --export-dir="$raw" \
@@ -41,6 +56,12 @@ fi
 grep -F 'filtered_pool_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'filtered_swap_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_row_dexes_required=WINGRIDERS_V2' \
+  "$filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'required_public_evidence=scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2' \
+  "$filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'required_label_evidence=dex-pair-label-audit,cnt-label-audit' \
+  "$filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'public_coverage_ready=false' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'public_coverage_blocker=clickhouse_load_not_run' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 

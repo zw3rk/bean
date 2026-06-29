@@ -40,8 +40,9 @@ Environment:
 
 When this script runs cntDexExport, it uses --dex-only --dex=WINGRIDERS_V2. The filtered export must
 contain at least one pool-state row and one swap row. Public coverage is only marked ready when the
-guarded ClickHouse load succeeds and --public-route-evidence proves WINGRIDERS_V2 in public_row_dexes
-plus filtered WingRiders route rows.
+guarded ClickHouse load succeeds, Worker/static deployment evidence exists, and
+--public-route-evidence proves WINGRIDERS_V2 in public_row_dexes plus filtered WingRiders route rows,
+required DEX/CNT label evidence, and dashboard evidence.
 EOF
 }
 
@@ -135,6 +136,9 @@ bean_index_bin=${BEAN_INDEX_BIN:-}
 clickhouse_client_bin=${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}
 clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
 clickhouse_args=${CH_ARGS[*]:-}
+public_row_dexes_required=$DEX
+required_public_evidence=scripts/dex-cnt-operational-evidence.sh --require-dex=$DEX
+required_label_evidence=dex-pair-label-audit,cnt-label-audit
 EOF
 }
 
@@ -262,6 +266,9 @@ raw_export_dir=$EXPORT_DIR
 filtered_dir=$FILTERED_DIR
 filtered_pool_rows=$pool_rows
 filtered_swap_rows=$swap_rows
+public_row_dexes_required=$DEX
+required_public_evidence=scripts/dex-cnt-operational-evidence.sh --require-dex=$DEX
+required_label_evidence=dex-pair-label-audit,cnt-label-audit
 EOF
 
   echo "OK filtered WingRiders rows: pools=$pool_rows swaps=$swap_rows filtered_dir=$FILTERED_DIR"

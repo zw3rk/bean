@@ -167,9 +167,9 @@ schemas.
   and public UI evidence land.
 - [ ] WingRiders specifically is not public DEX coverage yet: source identifiers, datum bytes,
   WRT-to-ADA and ADA-to-WRT swap fixtures, add-liquidity and withdraw-liquidity non-swap fixtures,
-  real request-address detection, and the local constant-product decoder are complete, but real
-  treasury/reward evidence, any still-missing variant vectors, production backfill/load,
-  `/v1/dex/coverage`, and public evidence remain open in
+  real request-address detection, the local constant-product decoder, and real treasury/reward
+  evidence are complete, but any still-missing variant vectors, production backfill/load,
+  `public_row_dexes`, label evidence, dashboard evidence, and public route evidence remain open in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 - [x] WingRiders production-enablement hardening is mirrored in the analytics ledger:
   the future filtered backfill/load helper now rejects orphan `dex_swap` rows without matching
