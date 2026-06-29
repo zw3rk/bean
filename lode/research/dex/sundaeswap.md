@@ -7,14 +7,17 @@ title: "SundaeSwap V3 - on-chain identifiers and active DEX decoder gaps"
 
 Reference for the bean DEX decoder backlog
 ([../../plan/bean-cnt-dex-analytics.md](../../plan/bean-cnt-dex-analytics.md)). This is
-research-ready, not production-registered in the active `dex` pipeline:
-`DexRegistry.mainnet()` currently registers only Minswap V1/V2.
+research and backfill grounding for SundaeSwap V3 plus the remaining fixture and live-order gaps.
+As of 2026-06-29, public Kalxas DEX rows include `MINSWAP_V1`, `MINSWAP_V2`, and
+`SUNDAESWAP_V3`. `DexRegistry.mainnet()` also includes local `WINGRIDERS_V2` support, but
+WingRiders is not yet part of the public row set.
 
-Update 2026-06-27: `bean-index` now has an unregistered active
-`com.zw3rk.bean.index.dex.SundaeSwapV3` pool-state decoder and
-`Dex.SUNDAESWAP_V3`. The decoder is deliberately not in `DexRegistry.mainnet()` until the
-directional fee model, export/runtime threading, DEX export/backfill, and public coverage work are
-finished. `SundaeSwapV3TradeDecoder` also exists as an unregistered transaction-context seam: it
+Update 2026-06-29, status reconciliation: `bean-index` has an active
+`com.zw3rk.bean.index.dex.SundaeSwapV3` pool-state decoder, `Dex.SUNDAESWAP_V3`, and
+`DexRegistry.mainnet()` includes `new SundaeSwapV3()`. The production schema, filtered
+backfill/load, `/v1/dex/coverage` update, public route evidence, and populated order-detail evidence
+are complete for the current Sundae V3 public row set. `SundaeSwapV3TradeDecoder` is the
+transaction-context seam for trades: it
 decodes the current pool output from a scoop transaction and emits the existing aggregate `DexTrade`
 only when exactly one consumed `Swap` order datum matches pool id, direction, offer amount, and
 minimum-receive amount. Focused regression tests live in
@@ -28,17 +31,19 @@ passes the output address, and Sundae V3 rejects spoofed pool values unless the 
 credential matches the pool script.
 
 Update 2026-06-27, context threading: `DexTradeTracker`, `DexCntEnricher`, and
-`CntDexExportMain` can opt into the hidden Sundae V3 transaction-context decoder with
+`CntDexExportMain` can opt into the Sundae V3 transaction-context decoder with
 `--experimental-sundae-v3-context-trades`. The decoder does not scan by address or policy; it walks
 only the spending transaction's inputs and resolves each one with `QueryIndex.getMatch(OutputRef)`.
-It accepts inline datums and hash-only datums resolved through `QueryIndex.datum(hash)`. This is an
-operator/developer seam for backfill experiments, not public protocol registration.
+It accepts inline datums and hash-only datums resolved through `QueryIndex.datum(hash)`. This remains
+the required guarded seam for Sundae trade export/backfill: deployments without it can identify pool
+rows, but fail closed for trade rows instead of emitting reserve-delta approximations.
 
-Fee compatibility decision (2026-06-27): the current public/exported pool-state shape has one
-symmetric fee (`fee_numerator`/`fee_denominator`). Until the directional fee schema is implemented,
-the unregistered Sundae V3 decoder accepts only pools whose bid and ask fees are equal and rejects
-directional-fee pools fail-closed. Before registration/backfill, quantify skipped asymmetric-fee
-pools or complete the directional fee model.
+Fee compatibility update (2026-06-29): the current local/public row shape carries both the legacy
+symmetric fee (`fee_numerator`/`fee_denominator`) and directional bid/ask fee fields
+(`bid_fee_*`, `ask_fee_*`). `PoolState` exposes `hasDirectionalFees()`, the ClickHouse schema has
+additive directional-fee columns, and the Worker SQL selects them. The Sundae V3 backfill/load and
+route-evidence gates have passed for the current public rows; future reloads still need the same
+evidence before they are accepted as healthy.
 
 ## Confirmed identifiers
 
@@ -72,9 +77,9 @@ defines canonical asset order. `protocol_fees` is an accumulated ADA amount on t
 not a percentage. When ADA is one reserve side, ADA reserve is `coin - protocol_fees`. For
 token/token pools, ADA on the UTxO is protocol/min-ADA, not a reserve.
 
-Fees are directional: `bid_fees_per_10_thousand` and `ask_fees_per_10_thousand`. The active
-`DexDef.feeOf()` model returns one `Fee`, so production support needs a directional fee
-model or a deliberately documented compatibility choice before registration.
+Fees are directional: `bid_fees_per_10_thousand` and `ask_fees_per_10_thousand`. The active row
+model keeps the legacy single fee for compatibility while also carrying explicit bid/ask fee fields;
+consumers that need exact Sundae V3 fee-side semantics should read the bid/ask fields.
 
 ## Order datum
 
@@ -96,7 +101,7 @@ extension])`.
 
 `SingletonValue = (PolicyId, AssetName, Int)` encodes as a Plutus data list:
 `[policy_id_bytes, asset_name_bytes, amount_int]`, not as a constructor. The active
-unregistered decoder currently supports only `details = Constr(1, [offer, min_received])`
+decoder currently supports only `details = Constr(1, [offer, min_received])`
 for pure `Swap` intent extraction; Deposit, Withdrawal, Donation, Record, and Strategy remain
 open for full order/trade analytics.
 
@@ -125,8 +130,9 @@ contains a live ADA/ChairmanMeow fixture:
 
 The active `dex` regression now loads the same pool data from the durable fixture file
 [`ada-chairman-meow.properties`](../../../bean-index/src/test/resources/dex/sundae-v3/pools/ada-chairman-meow.properties).
-This is only the pool-state fixture slice; tx ref, order/scoop, non-swap, redeemer, and oracle rows
-remain open golden-vector work.
+This began as the pool-state fixture slice. The current `dex` resources also pin real swap order
+datums, scoop transaction contexts, and real non-swap order datums; `Record` orders, non-swap pool
+spends/redeemers, broader stake-address variants, and oracle rows remain open golden-vector work.
 
 The legacy `defi` fixture comment now correctly identifies `000de140` as label 222. Keep
 the durable `dex` resource above as the source for future decoder work instead of adding
@@ -148,33 +154,35 @@ Concrete candidates now pinned in durable test resources:
 - Second token/token scoop tx `9ecfe3e7514d30d5ec17bbe3714071c59fa1fc381e9ce07dbd19487342e764f0`:
   `night-usda-before-9ecf.properties`, `night-usda-after-9ecf.properties`,
   `swap-night-usda-d442.properties`, and `night-usda-9ecf.properties`.
+- Real non-swap order datums are pinned for `Deposit`, `Withdrawal`, `Donation`, and `Strategy`
+  under [`orders/`](../../../bean-index/src/test/resources/dex/sundae-v3/orders/).
 
 Remaining fixture gaps:
 
-- Real non-swap order/pool spend fixtures: Deposit, Withdrawal, Donation, Record, Strategy, fee
-  withdrawal/update, and stake-address variants.
+- Real `Record` order datum and any additional stake-address variants not represented by the current
+  order fixtures.
+- Non-swap pool spend/redeemer fixtures: fee withdrawal/update, deposit, withdrawal, donation, and
+  record.
 - External decoded oracle/comparison row from a primary or approved source.
 
 ## Active decoder work remaining
 
 - [x] Add `SUNDAESWAP_V3` to `Dex`.
 - [x] Implement `SundaeSwapV3 implements DexDef` for pool-state decoding.
-- Register it in `DexRegistry.mainnet()`.
+- [x] Register it in `DexRegistry.mainnet()`.
 - [x] Implement `poolIdOf()` by detecting policy `e030...312b` plus label-222 prefix
   `000de140`, returning the 56-hex inner id.
 - [x] Override `decodePool()` to parse datum assets, preserve canonical order, subtract
   `protocol_fees`, and reject malformed or no-inline pool datums. Current tests also reject wrong
-  policy, missing pool NFT, wrong CIP-67 label, extra traded assets, `protocol_fees > coin`,
-  datum pool-id mismatch, and unequal bid/ask fees while the symmetric fee model remains in place.
+  policy, missing pool NFT, wrong CIP-67 label, extra traded assets, `protocol_fees > coin`, and
+  datum pool-id mismatch. Directional bid/ask fees are represented in `PoolState`.
 - [x] Thread output addresses through the pool decode seam and enforce the Sundae pool payment
   credential when block folding calls the decoder.
-- [x] Document the initial symmetric-fee compatibility mode: accept equal bid/ask fees; reject unequal
-  bid/ask fees until the schema/model can publish them exactly.
-- Extend the fee model for directional bid/ask fees before registering/backfilling any pools where
-  unequal bid/ask fees are material.
+- [x] Replace the initial symmetric-fee compatibility mode with directional bid/ask fee fields in
+  `PoolState`, export rows, ClickHouse, Worker SQL, and UI formatting.
 - [x] Implement `isOrderAddress()` by matching payment credential `fa6a58...f3077`.
 - [x] Decode pure `Swap` order datums into pool id, offered asset/amount, and minimum received
-  asset/amount for the unregistered pending-order path, using official constructor indexes and
+  asset/amount for the pending-order path, using official constructor indexes and
   fail-closed synthetic positive/negative fixtures.
 - Decode Deposit, Withdrawal, Donation, Record, and Strategy order datums where trade/order
   analytics need them.
@@ -186,26 +194,27 @@ Remaining fixture gaps:
   `CntDexExportMain` behind `--experimental-sundae-v3-context-trades`, using per-input
   `QueryIndex.getMatch()` plus datum lookup.
 - [x] Decide whether aggregate `DexTrade`/`dex_swap` rows are sufficient for public Sundae trade
-  rows: they are not sufficient for exact order-level rows. Keep them as aggregate experimental rows
-  only until the schema/API can publish order ref, gross input/output, payout, and fee-side details.
-- Extend the schema/API for exact order-level gross input/output, payout, order ref, and fee-side
-  details before public Sundae registration.
+  rows: they are not sufficient for exact order-level rows. Public rows now carry order ref, gross
+  input/output, payout, minimum output, and fee-side details.
+- [x] Extend the schema/API for exact order-level gross input/output, payout, order ref, and fee-side
+  details used by public Sundae coverage.
 - Wire decoded order intent into the production pending-order stream after live inbound mempool
-  evidence exists and Sundae registration is gated.
-- Add active `dex` golden vectors and negative fixtures before production registration.
+  evidence exists; do not close this from historical backfill evidence alone.
+- Continue active `dex` golden-vector and negative-fixture hardening for future Sundae decoder
+  changes.
 
 ## Golden data still missing
 
 - Directional-fee/gross-output oracle data for a real scoop, including the selected bid-vs-ask fee
   side, payout output, protocol fee, and external comparison row.
 - Non-swap pool spends: fee withdrawal, fee update, deposit, withdrawal, donation, record.
-- Order UTxO datum samples for Swap, Deposit, Withdrawal, and Strategy, including
-  stake-address variants. Swap fixtures are present; non-swap and stake-address variants remain
-  open.
+- Order UTxO datum samples for `Record` and additional stake-address variants. `Swap`, `Deposit`,
+  `Withdrawal`, `Donation`, and `Strategy` fixtures are present.
 - External oracle comparison row from a Sundae/Cardano primary source or an already
   approved repository fixture.
-- Negative fixtures: wrong policy, missing pool NFT, malformed datum, no inline datum,
-  extra traded assets, `protocol_fees > coin`, malformed spend redeemers, and non-swap order spends.
+- Additional negative fixtures where current tests do not already cover the case: malformed spend
+  redeemers, non-swap pool spends, and any future order/pool datum variant discovered during fixture
+  collection.
 
 ## Sources
 

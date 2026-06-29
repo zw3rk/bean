@@ -27,10 +27,9 @@ import java.util.Optional;
 /**
  * Bounded SundaeSwap V3 scoop decoder.
  *
- * <p>This deliberately does not register SundaeSwap V3 in the production {@link DexRegistry}. It
- * proves the transaction-context seam needed beyond reserve-delta-only reconstruction: a current
- * pool output and one consumed swap-order datum must agree before the aggregate {@link DexTrade} is
- * emitted.
+ * <p>SundaeSwap V3 is registered separately as a {@link DexDef}. This decoder provides the
+ * transaction context needed beyond reserve-delta-only reconstruction: a current pool output and one
+ * consumed swap-order datum must agree before the aggregate {@link DexTrade} is emitted.
  */
 public final class SundaeSwapV3TradeDecoder {
 
