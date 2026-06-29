@@ -69,3 +69,4 @@ title: "reports/ index"
 - [Public DEX/CNT route recheck](2026-06-30-public-dex-cnt-recheck.md)
 - [Public DEX/CNT recheck wrapper fix](2026-06-30-public-recheck-wrapper-fix.md)
 - [DEX source-authority refresh - 2026-06-30](2026-06-30-source-authority-refresh.md)
+- [2026-06-30 Rule 7 tech-debt sweep](2026-06-30-tech-debt-sweep-2610.md)
