@@ -809,6 +809,11 @@ schemas.
   [2026-06-29-vyfinance-official-source-recheck.md](../reports/2026-06-29-vyfinance-official-source-recheck.md),
   and VyFinance remains excluded from public coverage until primary deployed-source/hash authority and
   golden vectors exist.
+- [x] VyFinance provisional local fixture seed is mirrored in the analytics plan:
+  [2026-06-29-vyfinance-provisional-fixture-seed.md](../reports/2026-06-29-vyfinance-provisional-fixture-seed.md)
+  records the ADA/VYFI API/Koios evidence and `VyFinanceFixtureSeedTest` coverage; public UI/status
+  acceptance remains blocked on primary deployed-source/hash authority, broader vectors, decoder
+  registration, backfill/load, `/v1/dex/coverage`, label evidence, and dashboard evidence.
 - [x] Latest Worker-route audit follow-up is mirrored in the analytics todo list: pending-order
   malformed-body tests and `/v1/mempool` bad-network no-ClickHouse coverage are now checked locally,
   while live mainnet mempool and pending/filled proof remain unchecked there.

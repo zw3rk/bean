@@ -1022,10 +1022,11 @@ unchecked until the named implementation, evidence, and deployment gates are act
 - [ ] VyFinance public coverage is still open and remains blocked on primary deployed-contract sources,
   validator hashes or audit appendices, golden vectors, decoder implementation, backfill/load, public
   route evidence, and UI evidence.
-- [ ] VyFinance provisional local fixture seed is still missing: capture one official-API-discovered
-  pool/order seed with independent ledger evidence, verify address credentials, datum hash/shape,
-  source/API provenance, and `DexRegistry.mainnet()` absence, and keep it explicitly non-authoritative
-  until primary deployed-source or hash authority exists.
+- [x] VyFinance provisional local fixture seed is captured without public coverage:
+  `VyFinanceFixtureSeedTest` pins one ADA/VYFI pool/order seed from official API discovery plus Koios
+  ledger evidence, verifies address credentials, datum hash/shape, source/API provenance, value assets,
+  and `DexRegistry.mainnet()` absence, and keeps the fixture explicitly non-authoritative until primary
+  deployed-source or hash authority exists.
 - [ ] Local-only hardening remains useful but must not close public coverage by itself: additional
   WingRiders request/no-trade tests, Splash/Spectrum negative/export/API tests, synthetic raw-label audit
   fixtures, CNT/CIP-26 fail-closed tests, and synthetic pending-order evidence may advance readiness while
@@ -2208,10 +2209,13 @@ integration gate is actually complete.
 - [ ] Obtain primary VyFinance deployed contract sources, validator hashes, audit appendix, or official
   hash list before implementation; do not register VyFinance from secondary/app-observed identifiers
   alone.
-- [ ] Add a provisional VyFinance local fixture seed from official API discovery plus independent ledger
-  evidence. The test must verify address credentials, datum hash/shape, mutable API provenance, and
-  default-mainnet registry absence, and must not add `Dex.VYFINANCE`, a decoder, public coverage, or any
-  claim that the official API is deployed-contract authority.
+- [x] Add a provisional VyFinance local fixture seed from official API discovery plus independent ledger
+  evidence:
+  `bean-index/src/test/resources/dex/vyfinance/provisional/{pool,order}-ada-vyfi.properties` and
+  `VyFinanceFixtureSeedTest` verify address credentials, datum hash/shape, mutable API provenance,
+  value assets, default-mainnet registry absence, and explicit non-authoritative flags. This did not add
+  `Dex.VYFINANCE`, a decoder, public coverage, or any claim that the official API is deployed-contract
+  authority.
 - [ ] Capture VyFinance golden vectors for pool states, swaps, non-swap spends, pending orders, and an
   external oracle row.
 - [ ] Implement, test, and register VyFinance decoder(s), then backfill ClickHouse and verify public
@@ -3188,6 +3192,13 @@ integration gate is actually complete.
   deployed script manifest, the official GitHub org still exposes only fork repositories, the app
   static version remains `1.0.159`, and the mutable `/lp` API still reports 307 live pool/order script
   pairs. VyFinance decoder registration remains blocked.
+- [x] 2026-06-29 VyFinance provisional fixture seed:
+  `lode/reports/2026-06-29-vyfinance-provisional-fixture-seed.md` records the official API and Koios
+  evidence for one ADA/VYFI pool/order seed. `VyFinanceFixtureSeedTest` pins the address credentials,
+  datum hashes, Plutus top-level datum shapes, value assets, mutable API provenance, explicit
+  non-authoritative flags, and default-mainnet registry absence. Verification:
+  `nix develop --accept-flake-config -c gradle :bean-index:test --tests
+  com.zw3rk.bean.index.dex.VyFinanceFixtureSeedTest --rerun-tasks`.
 - [x] 2026-06-28 SundaeSwap V3 asymmetric pool-state fixture:
   `bean-index/src/test/resources/dex/sundae-v3/pools/ada-robertkennedy-asymmetric.properties` pins a
   live Koios ADA/RobertKennedy pool with bid fee `100`, ask fee `30`, pool NFT, token reserve,

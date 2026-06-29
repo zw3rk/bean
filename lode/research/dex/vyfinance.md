@@ -60,6 +60,18 @@ register VyFinance from secondary/app-observed identifiers alone.
   unique order validator UTxO addresses. The current first API row was ADA/USDA rather than the
   previous ADA/VYFI sample, reinforcing that the API is mutable fixture-discovery evidence only.
 
+2026-06-29 provisional fixture seed:
+
+- [VyFinance provisional fixture seed](../../reports/2026-06-29-vyfinance-provisional-fixture-seed.md)
+  pins one local-only ADA/VYFI pool/order seed under
+  `bean-index/src/test/resources/dex/vyfinance/provisional/`.
+- `VyFinanceFixtureSeedTest` verifies bech32-derived payment credentials, datum hashes, top-level
+  datum shapes, API/ledger provenance fields, value assets, explicit non-authoritative flags, and
+  `DexRegistry.mainnet()` absence.
+- This closes only the local provisional seed task. It does not close primary deployed-source/hash
+  authority, broader golden vectors, decoder implementation, registration, backfill, or public
+  coverage.
+
 ## Identifiers still required
 
 Before implementation, obtain one of:
