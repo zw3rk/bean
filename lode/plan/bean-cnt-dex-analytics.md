@@ -2263,13 +2263,16 @@ integration gate is actually complete.
   transaction-context order-book fill decoders can now emit `dex_orderbook_fill.jsonl` through the
   standard CNT/DEX exporter, with tests proving positive rows, fail-closed decoder errors, CNT-only
   no-rewrite behavior, and `--dex` filtering.
-- [ ] Implement and test GeniusYield order-book execution decoding now that the order-book row/table
-  schema exists: transaction-context decoding must consume order datums, redeemers,
-  config/reference inputs, payouts, maker/taker/contained fees, partial fills, complete fills,
-  cancels, and multi-order fills without emitting pool reserve deltas. Local synthetic fixed-price
-  coverage now exercises native/native, ADA/native, native/ADA, multi-order fills, and duplicate
-  config/reference fail-closed behavior; this remains open for real order vectors, versioned pending
-  order parsing, partial/oracle-priced fills, and production evidence.
+- [x] Implement and test the local synthetic GeniusYield order-book execution decoder now that the
+  order-book row/table schema exists: transaction-context decoding consumes synthetic order datums,
+  fill redeemers, config/reference inputs, payouts, maker/taker/contained fees, complete fills, and
+  multi-order fills without emitting pool reserve deltas. Coverage exercises native/native,
+  ADA/native, native/ADA, dense fill indexes, partial-fill-shaped fail-closed values, cancel and
+  oracle-priced fail-closed cases, datum-hash integrity, and duplicate config/reference fail-closed
+  behavior.
+- [ ] Keep real GeniusYield execution decoding public-readiness open until real order vectors,
+  versioned pending-order parsing, partial/oracle-priced fills, cancel/fill redeemers, payout/config
+  context, export/load evidence, public routes, and UI evidence are captured and verified.
 - [x] Strengthen the local GeniusYield fixed-price config/reference boundary:
   `GeniusYieldOrderBookFillDecoderTest` now rejects synthetic contexts where config/reference UTxOs are
   spent as normal inputs, where the config reference datum is malformed, or where the required
