@@ -1,0 +1,210 @@
+{
+  "manifest_version": 1,
+  "source": {
+    "url": "https://spectrum.fi/settings.json",
+    "version": "etag W/\"6a0df729-14b31\"; last-modified Wed, 20 May 2026 18:02:17 GMT",
+    "fetched_at": "2026-06-29T08:44:55Z",
+    "http_date": "Mon, 29 Jun 2026 08:43:30 GMT",
+    "last_modified": "Wed, 20 May 2026 18:02:17 GMT",
+    "etag": "W/\"6a0df729-14b31\"",
+    "content_sha256": "c1368ac76db49a769626ec6f9d9029f6d1f651c3f344266da5950c12d400b64c"
+  },
+  "operation_count": 20,
+  "beacon_policy": {
+    "available_from_settings": false,
+    "status": "not_listed_in_settings_json",
+    "note": "The fetched settings resource lists operation validator scripts but no beacon policy entry; deployed beacon policy evidence remains a separate research gate."
+  },
+  "stable_ref_policy": {
+    "status": "unresolved_until_corrected_mainnet_refs_or_primary_evidence",
+    "operations": [
+      "depositStable",
+      "redeemStable"
+    ],
+    "reason": "settings.json publishes the same stable reference transaction for mainnet and preprod; the 2026-06-28 audit found the transaction unresolved on Koios mainnet and resolving on preprod."
+  },
+  "operations": [
+    {
+      "name": "spotOrder",
+      "role": "order",
+      "script_credential": "dbe7a3d8a1d82990992a38eea1a2efaa68e931e252fc92ca1383809b",
+      "mainnet_ref": "cb0a5c67993d3bfa965f2b948f9975e0308a25c6c47e05e61773656fc58ad13c#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "spotOrderV2",
+      "role": "order",
+      "script_credential": "2025463437ee5d64e89814a66ce7f98cb184a66ae85a2fbbfd750106",
+      "mainnet_ref": "9915e8d13eda409d58526a8196aec116177bfa3e6556fb7056d8100a56be0691#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "spotOrderV3",
+      "role": "order",
+      "script_credential": "464eeee89f05aff787d40045af2a40a83fd96c513197d32fbc54ff02",
+      "mainnet_ref": "b91eda29d145ab6c0bc0d6b7093cb24b131440b7b015033205476f39c690a51f#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "snekfunOrder",
+      "role": "order",
+      "script_credential": "9e94e848482ffb2befe7fe6c2f5171c99086b53b3f73f535ff61ca09",
+      "mainnet_ref": "75f04884fd3fe7780f9e0cbde69bf59e6ae0dd7927263b2db72303fb68c7352d#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "snekfunOrderV2",
+      "role": "order",
+      "script_credential": "d9143ac63473b17a215d1b7484dfb6ac6b4a0005beb0e26a6ca02c96",
+      "mainnet_ref": "e2ed9e953ebf98ca701fc93588d73cb9769f87b9d13712474f566a0743963e8b#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "swapDefault",
+      "role": "material",
+      "script_credential": "2618e94cdb06792f05ae9b1ec78b0231f4b7f4215b1b4cf52e6342de",
+      "mainnet_ref": "fc9e99fd12a13a137725da61e57a410e36747d513b965993d92c32c67df9259a#2",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "depositDefault",
+      "role": "material",
+      "script_credential": "075e09eb0fa89e1dc34691b3c56a7f437e60ac5ea67b338f2e176e20",
+      "mainnet_ref": "fc9e99fd12a13a137725da61e57a410e36747d513b965993d92c32c67df9259a#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "depositFeeSwitch",
+      "role": "material",
+      "script_credential": "680f52841c06f32cecdcdeff2c20ce6b70c2a5249b94d1a2b4eff294",
+      "mainnet_ref": "ecee8a660ddd4f28bfe2efc1c819cfcf679a7b8af083331311c4c97533df3d18#1",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "depositWeighted",
+      "role": "material",
+      "script_credential": "99b82cb994dc2af44c12cb5daf5ad274211622800467af5bd8c32352",
+      "mainnet_ref": "ddcb44a08a2f79f9935cece43b373ad72a5cea507a85328e04b5dc7be91c9aac#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "redeemDefault",
+      "role": "material",
+      "script_credential": "83da79f531c19f9ce4d85359f56968a742cf05cc25ed3ca48c302dee",
+      "mainnet_ref": "fc9e99fd12a13a137725da61e57a410e36747d513b965993d92c32c67df9259a#1",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "redeemFeeSwitch",
+      "role": "material",
+      "script_credential": "87f504b07add9e1d74ae102f53ab7f9ff2456dee897a43d8e27b348b",
+      "mainnet_ref": "bbe217640f5ef47f2fd0efd70724f8dfbf674b1376ddffb30817d07c7e512d1e#2",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "redeemWeighted",
+      "role": "material",
+      "script_credential": "85a51e56941c0ed8485234edb6c29afecd593f793aed3a25e390e5a6",
+      "mainnet_ref": "d662e77fb952077155d5d47e9476c1e1ec19b8f619c9f4ecede507af931190e4#2",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "redeemWeightedV2",
+      "role": "material",
+      "script_credential": "b8a2bba77a5b50ac297032a7b0261f375a269ee3623d65172b384ba7",
+      "mainnet_ref": "ddcb44a08a2f79f9935cece43b373ad72a5cea507a85328e04b5dc7be91c9aac#1",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "depositWeightedOld",
+      "role": "material",
+      "script_credential": "51833ee447078c2a7c40f0572d4a3d0f65bf7b0a6ed94c65ca53451d",
+      "mainnet_ref": "d662e77fb952077155d5d47e9476c1e1ec19b8f619c9f4ecede507af931190e4#1",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "depositStable",
+      "role": "material",
+      "script_credential": "3771abe5d236a51ace13c738885e29845fd5ef9ee90ed0efb420d275",
+      "mainnet_ref": "763ae98e8832e614173da19e360b8763a45a6b554edd5ac9690a95631fdd4250#0",
+      "mainnet_ref_unresolved": true,
+      "unresolved_reason": "Koios mainnet did not resolve this settings ref during the 2026-06-28 audit; settings publishes the same ref for preprod, where it resolves.",
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "depositRoyalty",
+      "role": "material",
+      "script_credential": "5a04e05f6fd8b6e03c19619417abfec145b44f237d58bed30dc9f694",
+      "mainnet_ref": "8aa606ad8c995af6e59b19c0fee2f5bb5abc04552d105a146f0a4921cca9b600#1",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "depositDoubleRoyalty",
+      "role": "material",
+      "script_credential": "821a8ed3a90050b9a7f17c7ccdb94d4a79e3e425cff22d7bc0771d0b",
+      "mainnet_ref": "2c9864afe394ecb5d512ee600642b827a0f8e1356eb106475ee671abd00b22e6#0",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "redeemStable",
+      "role": "material",
+      "script_credential": "4e7acc95834f1b86c54e9b9e38f3c1f72f848a52eb994da50d5f825f",
+      "mainnet_ref": "763ae98e8832e614173da19e360b8763a45a6b554edd5ac9690a95631fdd4250#1",
+      "mainnet_ref_unresolved": true,
+      "unresolved_reason": "Koios mainnet did not resolve this settings ref during the 2026-06-28 audit; settings publishes the same ref for preprod, where it resolves.",
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "redeemRoyalty",
+      "role": "material",
+      "script_credential": "fceb645fdc06550d62065bc0f95318e8dcd71e6a8c13c05f313b246d",
+      "mainnet_ref": "8aa606ad8c995af6e59b19c0fee2f5bb5abc04552d105a146f0a4921cca9b600#2",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    },
+    {
+      "name": "redeemDoubleRoyalty",
+      "role": "material",
+      "script_credential": "16635db270fd379d0d3467dc09b6d0aa613e9ffe6fdf5a02fa5a2154",
+      "mainnet_ref": "2c9864afe394ecb5d512ee600642b827a0f8e1356eb106475ee671abd00b22e6#1",
+      "mainnet_ref_unresolved": false,
+      "decoder_registered": false,
+      "public_coverage_verified": false
+    }
+  ]
+}

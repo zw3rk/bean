@@ -27,6 +27,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
+import com.zw3rk.bean.index.http.JsonParser;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,6 +35,7 @@ import java.io.InputStreamReader;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -42,17 +44,15 @@ import org.junit.jupiter.api.Test;
 final class SplashSpectrumFixtureSeedTest {
 
   private static final HexFormat HEX = HexFormat.of();
-  private static final String CFMM_V1_POOL =
-      "/dex/splash-spectrum/cfmm-v1/pool-e022.properties";
-  private static final String CFMM_V5_POOL =
-      "/dex/splash-spectrum/cfmm-v5/pool-a866.properties";
-  private static final String CFMM_V6_POOL =
-      "/dex/splash-spectrum/cfmm-v6/pool-89bb.properties";
+  private static final String CFMM_V1_POOL = "/dex/splash-spectrum/cfmm-v1/pool-e022.properties";
+  private static final String CFMM_V5_POOL = "/dex/splash-spectrum/cfmm-v5/pool-a866.properties";
+  private static final String CFMM_V6_POOL = "/dex/splash-spectrum/cfmm-v6/pool-89bb.properties";
   private static final String WEIGHTED_V2_POOL =
       "/dex/splash-spectrum/weighted-v2/pool-2435.properties";
   private static final String UNRESOLVED_LIVE_FAMILIES =
       "/dex/splash-spectrum/unresolved-live-families.tsv";
   private static final String POLICY_GATES = "/dex/splash-spectrum/policy-gates.tsv";
+  private static final String OPERATION_MANIFEST = "/dex/splash-spectrum/operation-manifest.json";
   private static final List<String> POOL_RESOURCES =
       List.of(CFMM_V1_POOL, CFMM_V5_POOL, CFMM_V6_POOL, WEIGHTED_V2_POOL);
 
@@ -156,7 +156,9 @@ final class SplashSpectrumFixtureSeedTest {
     assertEquals(5, families.size(), "audit pins five unresolved live credentials");
     assertEquals(
         Set.of("cfmm:v2", "cfmm:v4", "stable:v1", "weighted:v1"),
-        families.stream().map(UnresolvedFamily::family).collect(java.util.stream.Collectors.toSet()));
+        families.stream()
+            .map(UnresolvedFamily::family)
+            .collect(java.util.stream.Collectors.toSet()));
     assertEquals(
         2,
         families.stream().filter(f -> f.family().equals("weighted:v1")).count(),
@@ -290,8 +292,96 @@ final class SplashSpectrumFixtureSeedTest {
     }
   }
 
+  @Test
+  void operationManifestPinsSettingsRefsAndStableRefBlockers() {
+    Map<String, Object> root = asMap(JsonParser.parse(readResource(OPERATION_MANIFEST)));
+
+    assertEquals(1L, number(root, "manifest_version").longValue());
+    assertEquals(20L, number(root, "operation_count").longValue());
+    Map<String, Object> source = asMap(root.get("source"));
+    assertEquals("https://spectrum.fi/settings.json", source.get("url"));
+    assertEquals("W/\"6a0df729-14b31\"", source.get("etag"));
+    assertEquals("Wed, 20 May 2026 18:02:17 GMT", source.get("last_modified"));
+    assertEquals(
+        "c1368ac76db49a769626ec6f9d9029f6d1f651c3f344266da5950c12d400b64c",
+        source.get("content_sha256"));
+
+    Map<String, Object> beaconPolicy = asMap(root.get("beacon_policy"));
+    assertEquals(Boolean.FALSE, beaconPolicy.get("available_from_settings"));
+    assertEquals("not_listed_in_settings_json", beaconPolicy.get("status"));
+
+    Map<String, Object> stableRefPolicy = asMap(root.get("stable_ref_policy"));
+    assertEquals(
+        "unresolved_until_corrected_mainnet_refs_or_primary_evidence",
+        stableRefPolicy.get("status"));
+    assertEquals(
+        Set.of("depositStable", "redeemStable"),
+        asList(stableRefPolicy.get("operations")).stream()
+            .map(SplashSpectrumFixtureSeedTest::asString)
+            .collect(java.util.stream.Collectors.toSet()));
+
+    List<Map<String, Object>> operations =
+        asList(root.get("operations")).stream().map(SplashSpectrumFixtureSeedTest::asMap).toList();
+    assertEquals(number(root, "operation_count").intValue(), operations.size());
+    Map<String, Map<String, Object>> byName =
+        operations.stream()
+            .collect(java.util.stream.Collectors.toMap(op -> asString(op.get("name")), op -> op));
+    assertEquals(
+        Set.of(
+            "spotOrder",
+            "spotOrderV2",
+            "spotOrderV3",
+            "snekfunOrder",
+            "snekfunOrderV2",
+            "swapDefault",
+            "depositDefault",
+            "depositFeeSwitch",
+            "depositWeighted",
+            "redeemDefault",
+            "redeemFeeSwitch",
+            "redeemWeighted",
+            "redeemWeightedV2",
+            "depositWeightedOld",
+            "depositStable",
+            "depositRoyalty",
+            "depositDoubleRoyalty",
+            "redeemStable",
+            "redeemRoyalty",
+            "redeemDoubleRoyalty"),
+        byName.keySet());
+    assertEquals(5L, operations.stream().filter(op -> "order".equals(op.get("role"))).count());
+    assertEquals(15L, operations.stream().filter(op -> "material".equals(op.get("role"))).count());
+
+    Set<String> stableOperations = Set.of("depositStable", "redeemStable");
+    for (Map<String, Object> operation : operations) {
+      String name = asString(operation.get("name"));
+      assertTrue(asString(operation.get("script_credential")).matches("[0-9a-f]{56}"), name);
+      assertTrue(asString(operation.get("mainnet_ref")).matches("[0-9a-f]{64}#[0-9]+"), name);
+      assertEquals(Boolean.FALSE, operation.get("decoder_registered"), name);
+      assertEquals(Boolean.FALSE, operation.get("public_coverage_verified"), name);
+
+      if (stableOperations.contains(name)) {
+        assertEquals(Boolean.TRUE, operation.get("mainnet_ref_unresolved"), name);
+        assertTrue(asString(operation.get("unresolved_reason")).contains("Koios mainnet"), name);
+      } else {
+        assertEquals(Boolean.FALSE, operation.get("mainnet_ref_unresolved"), name);
+      }
+    }
+
+    assertEquals(
+        "dbe7a3d8a1d82990992a38eea1a2efaa68e931e252fc92ca1383809b",
+        byName.get("spotOrder").get("script_credential"));
+    assertEquals(
+        "763ae98e8832e614173da19e360b8763a45a6b554edd5ac9690a95631fdd4250#0",
+        byName.get("depositStable").get("mainnet_ref"));
+    assertEquals(
+        "763ae98e8832e614173da19e360b8763a45a6b554edd5ac9690a95631fdd4250#1",
+        byName.get("redeemStable").get("mainnet_ref"));
+  }
+
   private static AssetKey assetAt(PlutusData.Constr top, int fieldIndex) {
-    PlutusData.Constr asset = assertInstanceOf(PlutusData.Constr.class, top.fields().get(fieldIndex));
+    PlutusData.Constr asset =
+        assertInstanceOf(PlutusData.Constr.class, top.fields().get(fieldIndex));
     assertEquals(0, asset.alternative());
     assertEquals(2, asset.fields().size());
     return new AssetKey(
@@ -303,7 +393,8 @@ final class SplashSpectrumFixtureSeedTest {
     switch (fixture.surface()) {
       case "cfmm_v1_pool" -> {
         assertEquals("spectrum-finance/cardano-dex-contracts", fixture.sourceRepo(), resource);
-        assertEquals("c25c8ab7daf52871d29efd00d3dac236cc9d6a36", fixture.sourceRevision(), resource);
+        assertEquals(
+            "c25c8ab7daf52871d29efd00d3dac236cc9d6a36", fixture.sourceRevision(), resource);
         assertEquals(
             "aa0873d0bfefbc869a108d84198a397a5df5984e",
             required(fixture.properties(), "source_blob_constants"),
@@ -315,17 +406,21 @@ final class SplashSpectrumFixtureSeedTest {
       }
       case "weighted_v2_pool" -> {
         assertEquals("splashprotocol/protocol-sdk", fixture.sourceRepo(), resource);
-        assertEquals("ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56", fixture.sourceRevision(), resource);
-        assertEquals("createWeightedPool.ts", required(fixture.properties(), "source_path_mapping"));
+        assertEquals(
+            "ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56", fixture.sourceRevision(), resource);
+        assertEquals(
+            "createWeightedPool.ts", required(fixture.properties(), "source_path_mapping"));
       }
       case "cfmm_v5_pool" -> {
         assertEquals("splashprotocol/protocol-sdk", fixture.sourceRepo(), resource);
-        assertEquals("ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56", fixture.sourceRevision(), resource);
+        assertEquals(
+            "ebc01e8871284c6ac450c35e8d5e3bcab7d5fb56", fixture.sourceRevision(), resource);
         assertEquals("createCfmmPool.ts", required(fixture.properties(), "source_path_mapping"));
       }
       case "cfmm_v6_pool" -> {
         assertEquals("splashprotocol/splash-core", fixture.sourceRepo(), resource);
-        assertEquals("f10d67840c62ef302cba1984c99ccc726a6456ae", fixture.sourceRevision(), resource);
+        assertEquals(
+            "f10d67840c62ef302cba1984c99ccc726a6456ae", fixture.sourceRevision(), resource);
         assertEquals(
             "dffde644590a6a2d1472e1cbf29fd700b45209bc",
             required(fixture.properties(), "source_blob_constants"),
@@ -358,9 +453,12 @@ final class SplashSpectrumFixtureSeedTest {
   private static void assertCfmmV5Tail(
       PoolFixture fixture, PlutusData.Constr top, String resource) {
     assertEquals("v5", fixture.apiVersion(), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(6)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(7)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(6)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(7)), resource);
     assertStakingCredentialList(fixture, top.fields().get(8), resource);
     assertEquals(BigInteger.ZERO, dataInt(top.fields().get(9)), resource);
     assertArrayEquals(
@@ -379,12 +477,17 @@ final class SplashSpectrumFixtureSeedTest {
   private static void assertCfmmV6Tail(
       PoolFixture fixture, PlutusData.Constr top, String resource) {
     assertEquals("v6", fixture.apiVersion(), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiRoyaltyFee()), dataInt(top.fields().get(6)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(7)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(8)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiRoyaltyFee()), dataInt(top.fields().get(6)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(7)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(8)), resource);
     assertEquals(BigInteger.valueOf(fixture.apiRoyaltyX()), dataInt(top.fields().get(9)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiRoyaltyY()), dataInt(top.fields().get(10)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiRoyaltyY()), dataInt(top.fields().get(10)), resource);
     assertStakingCredentialList(fixture, top.fields().get(11), resource);
     assertArrayEquals(
         fixture.expectedTailBytes(),
@@ -394,7 +497,8 @@ final class SplashSpectrumFixtureSeedTest {
         fixture.apiRoyaltyPk(),
         assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(13)).bytes(),
         resource);
-    assertEquals(BigInteger.valueOf(fixture.apiRoyaltyNonce()), dataInt(top.fields().get(14)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiRoyaltyNonce()), dataInt(top.fields().get(14)), resource);
     assertEquals(BigInteger.ZERO, fixture.apiPoolLqBound(), resource);
     assertFalse(fixture.apiRoyaltyUserAddress().isBlank(), resource);
   }
@@ -404,9 +508,12 @@ final class SplashSpectrumFixtureSeedTest {
     assertEquals("v2", fixture.apiVersion(), resource);
     assertEquals(1, fixture.apiXWeight(), resource);
     assertEquals(4, fixture.apiYWeight(), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(6)), resource);
-    assertEquals(BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(7)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryFee()), dataInt(top.fields().get(5)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryX()), dataInt(top.fields().get(6)), resource);
+    assertEquals(
+        BigInteger.valueOf(fixture.apiTreasuryY()), dataInt(top.fields().get(7)), resource);
     assertEquals(BigInteger.ZERO, fixture.apiPoolLqBound(), resource);
 
     assertStakingCredentialList(fixture, top.fields().get(8), resource);
@@ -421,7 +528,8 @@ final class SplashSpectrumFixtureSeedTest {
       PoolFixture fixture, PlutusData data, String resource) {
     PlutusData.DataList stakingData = assertInstanceOf(PlutusData.DataList.class, data);
     assertEquals(1, stakingData.items().size(), resource);
-    PlutusData.Constr outer = assertInstanceOf(PlutusData.Constr.class, stakingData.items().getFirst());
+    PlutusData.Constr outer =
+        assertInstanceOf(PlutusData.Constr.class, stakingData.items().getFirst());
     assertEquals(0, outer.alternative(), resource);
     assertEquals(1, outer.fields().size(), resource);
     PlutusData.Constr inner = assertInstanceOf(PlutusData.Constr.class, outer.fields().getFirst());
@@ -524,11 +632,13 @@ final class SplashSpectrumFixtureSeedTest {
   }
 
   private static List<UnresolvedFamily> loadUnresolvedFamilies() {
-    InputStream in = SplashSpectrumFixtureSeedTest.class.getResourceAsStream(UNRESOLVED_LIVE_FAMILIES);
+    InputStream in =
+        SplashSpectrumFixtureSeedTest.class.getResourceAsStream(UNRESOLVED_LIVE_FAMILIES);
     if (in == null) {
       throw new IllegalStateException("missing resource " + UNRESOLVED_LIVE_FAMILIES);
     }
-    try (in; BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8))) {
+    try (in;
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8))) {
       return reader
           .lines()
           .filter(line -> !line.isBlank())
@@ -546,7 +656,8 @@ final class SplashSpectrumFixtureSeedTest {
     if (in == null) {
       throw new IllegalStateException("missing resource " + POLICY_GATES);
     }
-    try (in; BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8))) {
+    try (in;
+        BufferedReader reader = new BufferedReader(new InputStreamReader(in, UTF_8))) {
       return reader
           .lines()
           .filter(line -> !line.isBlank())
@@ -556,6 +667,17 @@ final class SplashSpectrumFixtureSeedTest {
           .toList();
     } catch (IOException e) {
       throw new IllegalStateException("failed to read " + POLICY_GATES, e);
+    }
+  }
+
+  private static String readResource(String resource) {
+    try (InputStream in = SplashSpectrumFixtureSeedTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      return new String(in.readAllBytes(), UTF_8);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
     }
   }
 
@@ -612,6 +734,28 @@ final class SplashSpectrumFixtureSeedTest {
       throw new IllegalStateException("missing " + key);
     }
     return value.trim();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> asMap(Object value) {
+    return (Map<String, Object>) value;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static List<Object> asList(Object value) {
+    return (List<Object>) value;
+  }
+
+  private static String asString(Object value) {
+    return assertInstanceOf(String.class, value);
+  }
+
+  private static Number number(Map<String, Object> map, String key) {
+    Object value = map.get(key);
+    if (value instanceof Number n) {
+      return n;
+    }
+    throw new IllegalStateException("missing number " + key);
   }
 
   private record AssetKey(String policy, String name) {}
