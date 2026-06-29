@@ -923,6 +923,12 @@ unchecked until the named implementation, evidence, and deployment gates are act
   that WingRiders V2 still requires explicit per-DEX evidence before rollout is accepted. The
   WingRiders production gate below remains open until ClickHouse load, route evidence, label audits,
   and dashboard evidence pass.
+- [x] Separate public DEX row coverage from implemented decoder readiness without claiming new public
+  protocol coverage: `/v1/dex/coverage` and `/v1/status` now expose `public_row_dexes` alongside
+  `implemented_dexes`; public evidence and operational evidence record both sets, require
+  `public_row_dexes` to match between status/coverage, reject public rows without implemented
+  decoders, and gate `--require-dex`/`--require-orderbook-dex` acceptance on `public_row_dexes`.
+  WingRiders remains implemented-only until its public evidence gate below passes.
 - [x] Harden WingRiders native-offer companion-ADA accounting without claiming public coverage:
   native-token swap requests now fail closed unless the UTxO coin is exactly the pinned
   `REQUEST_OIL_ADA + REQUEST_BATCHER_FEE_ADA` companion amount. The real WRT-to-ADA fixture remains
@@ -1225,8 +1231,9 @@ unchecked until the named implementation, evidence, and deployment gates are act
   least one decoded pending order and one consumed-output filled/reconciled event with public stream and
   UI evidence.
 - [ ] Future Worker/static deploy and DEX/CNT reload evidence remains recurring: every deploy or reload
-  must archive route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows, `/v1/status`, and
-  UI evidence before it is accepted as healthy.
+  must archive route counts, decoded labels, `/v1/dex/coverage` including `public_row_dexes`,
+  top-CNT registry rows, `/v1/status` including `public_row_dexes`, and UI evidence before it is
+  accepted as healthy.
 - [ ] Linear branch integration remains open. Update from `master` only by rebase or fast-forward and do
   not create or accept a merge commit.
 
@@ -1245,6 +1252,10 @@ integration gate is actually complete.
   `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3` require source-pinned identifiers, golden vectors,
   decoder/export support, ClickHouse load, Worker/static deploy, `/v1/dex/coverage`, route evidence,
   decoded-label evidence, and dashboard evidence before users should expect them publicly.
+- [x] Current public-row DEX tracking is explicit: the accepted public route-row set is
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while `implemented_dexes` may include
+  local-only readiness such as `WINGRIDERS_V2`. Evidence gates now fail if those two meanings drift or
+  if a future required protocol is not present in `public_row_dexes`.
 - [ ] WingRiders public coverage remains open despite local decoder/export/API readiness. Close only
   after real treasury/reward/non-swap/request vectors, external comparison rows, guarded production
   backfill/load, required-DEX public evidence, and dashboard evidence are archived.

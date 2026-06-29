@@ -243,14 +243,17 @@ const volumeRow = {
 const coverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
 };
 const coverageWithWing = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const coverageWithOrderBook = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
 };
 const status = {
   status: "ok",
@@ -262,14 +265,17 @@ const status = {
   deployed_at: "2026-06-28T12:00:00Z",
   build_id: "test-build",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
 };
 const statusWithWing = {
   ...status,
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const statusWithOrderBook = {
   ...status,
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
 };
 const defaultStatus = {
   status: "ok",
@@ -281,6 +287,7 @@ const defaultStatus = {
   deployed_at: null,
   build_id: null,
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
 };
 const observatoryHtml = `<!doctype html>
 <html><body>
@@ -330,8 +337,11 @@ function response(url) {
     return [volumeRow];
   }
   if (pathname === "/v1/dex/coverage") {
+    if (mode === "coverage-public-not-implemented") {
+      return { ...coverage, public_row_dexes: ["MINSWAP_V1", "BOGUS_DEX"] };
+    }
     if (mode === "wing-no-coverage") {
-      return { ...coverage, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"] };
+      return coverage;
     }
     if (mode === "coverage-wing" || mode === "wing" || mode === "wing-raw-volume-label") return coverageWithWing;
     if (mode === "coverage-orderbook" || mode === "orderbook" || mode === "orderbook-raw-label") return coverageWithOrderBook;
@@ -359,10 +369,13 @@ function response(url) {
       return statusWithWing;
     }
     if (mode === "wing-no-coverage") {
-      return { ...status, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"] };
+      return status;
     }
     if (mode === "status-coverage-mismatch") {
       return { ...status, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"] };
+    }
+    if (mode === "status-public-row-mismatch") {
+      return { ...status, public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2"] };
     }
     return status;
   }
@@ -426,7 +439,9 @@ grep -F 'cnt_cip26_rows=12' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_protocol_set=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'clickhouse_orderbook_protocol_set=' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'worker_status_implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'worker_status_public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_dexes=MINSWAP_V1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'required_orderbook_dexes=' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
@@ -551,7 +566,7 @@ if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cn
   echo "expected operational evidence to fail when required DEX is missing from public coverage" >&2
   exit 1
 fi
-grep -F 'required DEX WINGRIDERS_V2 is missing from public /v1/dex/coverage' "$TMP/missing-required-dex-coverage.err" >/dev/null
+grep -F 'required DEX WINGRIDERS_V2 is missing from public /v1/dex/coverage public_row_dexes' "$TMP/missing-required-dex-coverage.err" >/dev/null
 
 printf 'coverage-wing\n' >"$mode_file"
 if FAKE_CH_MODE=with_wing CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
@@ -581,6 +596,7 @@ else
   exit 1
 fi
 grep -F 'required_dexes=WINGRIDERS_V2' "$TMP/required-dex-wing-good/evidence.properties" >/dev/null
+grep -F 'public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/required-dex-wing-good/evidence.properties" >/dev/null
 grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/required-dex-wing-good/public-route-evidence.txt" >/dev/null
 grep -F '"WINGRIDERS_V2"' "$TMP/required-dex-wing-good/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/required-dex-wing-good/public-dex-pools-WINGRIDERS_V2.json" ]
@@ -612,7 +628,7 @@ if FAKE_CH_MODE=with_orderbook CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/d
   echo "expected operational evidence to fail when required order-book DEX is missing from public coverage" >&2
   exit 1
 fi
-grep -F 'required order-book DEX GENIUSYIELD is missing from public /v1/dex/coverage' \
+grep -F 'required order-book DEX GENIUSYIELD is missing from public /v1/dex/coverage public_row_dexes' \
   "$TMP/missing-required-orderbook-coverage.err" >/dev/null
 
 printf 'coverage-orderbook\n' >"$mode_file"
@@ -646,6 +662,7 @@ fi
 grep -F 'required_orderbook_dexes=GENIUSYIELD' "$TMP/required-orderbook-good/evidence.properties" >/dev/null
 grep -F 'dex_orderbook_fill_rows=4' "$TMP/required-orderbook-good/evidence.properties" >/dev/null
 grep -F 'clickhouse_orderbook_protocol_set=GENIUSYIELD' "$TMP/required-orderbook-good/evidence.properties" >/dev/null
+grep -F 'public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,GENIUSYIELD' "$TMP/required-orderbook-good/evidence.properties" >/dev/null
 grep -F 'public required order-book DEX evidence: dex=GENIUSYIELD fills=1' \
   "$TMP/required-orderbook-good/public-route-evidence.txt" >/dev/null
 grep -F '"GENIUSYIELD"' "$TMP/required-orderbook-good/dex-pair-label-audit.json" >/dev/null
@@ -765,6 +782,31 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   exit 1
 fi
 grep -F 'public /v1/status implemented_dexes differ from /v1/dex/coverage' "$TMP/status-coverage-mismatch.err" >/dev/null
+
+printf 'coverage-public-not-implemented\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/coverage-public-not-implemented" \
+  --run-id=coverage_public_not_implemented \
+  --worker-version=test-worker-version >"$TMP/coverage-public-not-implemented.out" 2>"$TMP/coverage-public-not-implemented.err"; then
+  echo "expected operational evidence to fail when public_row_dexes is not implemented" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/coverage public_row_dexes is not a subset of implemented_dexes' \
+  "$TMP/coverage-public-not-implemented.err" >/dev/null
+
+printf 'status-public-row-mismatch\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/status-public-row-mismatch" \
+  --run-id=status_public_row_mismatch \
+  --worker-version=test-worker-version >"$TMP/status-public-row-mismatch.out" 2>"$TMP/status-public-row-mismatch.err"; then
+  echo "expected operational evidence to fail when /v1/status and /v1/dex/coverage public rows disagree" >&2
+  exit 1
+fi
+grep -F 'public /v1/status public_row_dexes differ from /v1/dex/coverage' "$TMP/status-public-row-mismatch.err" >/dev/null
 
 printf 'good\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \

@@ -775,6 +775,11 @@ schemas.
 - [x] Public status/coverage protocol-set drift hardening is mirrored in the analytics plan:
   the operational evidence bundle now fails closed when `/v1/status.implemented_dexes` disagrees with
   `/v1/dex/coverage.implemented_dexes`, while future Worker/static deploy evidence remains recurring.
+- [x] Worker coverage public-row semantics are mirrored in the analytics plan:
+  `/v1/dex/coverage` and `/v1/status` now distinguish `public_row_dexes` from `implemented_dexes`;
+  the observatory copy names only current public rows, and public/operational evidence gates reject a
+  required future protocol unless it appears in `public_row_dexes`. This does not close WingRiders or
+  order-book public coverage.
 - [x] Order-book exporter filter hardening is mirrored in the analytics plan: future public evidence
   can require protocol-specific `GENIUSYIELD` or `MUESLISWAP_ORDERBOOK` fill exports without leaking
   pool/swap rows or relying only on an unmatched-filter negative. Public UI/status acceptance remains
@@ -785,8 +790,8 @@ schemas.
   registration, backfill/load, `/v1/dex/coverage`, label checks, `/v1/status`, and browser evidence.
 - [ ] UI/status acceptance for future protocol work remains gated on that analytics checklist: the
   observatory should not claim a new DEX protocol, order-book family, CNT reload, or mempool proof is
-  live until the linked implementation, public routes, label checks, `/v1/status`, and browser evidence
-  are archived.
+  live until the linked implementation, public routes, `public_row_dexes`, label checks, `/v1/status`,
+  and browser evidence are archived.
 
 Runbook source: [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#cip-26-production-export-runbook)
 now carries the Box B mirror path, `scripts/cip26-registry-refresh.sh`,

@@ -56,17 +56,20 @@ const pawChicoin = {
 const dexCoverage = {
   network: "mainnet",
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
   current_production_rows:
-    "Production DEX rows currently come from implemented decoders after their operator-run export and ClickHouse backfill evidence passes.",
+    "Public DEX rows currently come from public_row_dexes after their operator-run export and ClickHouse backfill evidence passes.",
   next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
 };
 const dexCoverageWithWing = {
   ...dexCoverage,
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
 };
 const dexCoverageWithOrderBook = {
   ...dexCoverage,
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "GENIUSYIELD"],
 };
 const leakedCip67Pair = {
   network: "mainnet",
@@ -260,8 +263,11 @@ function responseRows(url) {
     return [volumeRow];
   }
   if (pathname === "/v1/dex/coverage") {
+    if (mode === "coverage-public-not-implemented") {
+      return { ...dexCoverage, public_row_dexes: ["MINSWAP_V1", "BOGUS_DEX"] };
+    }
     if (mode === "wing-no-coverage") {
-      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"] };
+      return dexCoverage;
     }
     if (mode === "wing" || mode === "coverage-wing" || mode.startsWith("wing-")) {
       return dexCoverageWithWing;
@@ -270,10 +276,18 @@ function responseRows(url) {
       return dexCoverageWithOrderBook;
     }
     if (mode === "missing-minswap-v2") {
-      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "SUNDAESWAP_V3"] };
+      return {
+        ...dexCoverage,
+        implemented_dexes: ["MINSWAP_V1", "SUNDAESWAP_V3"],
+        public_row_dexes: ["MINSWAP_V1", "SUNDAESWAP_V3"],
+      };
     }
     if (mode === "missing-sundae-v3") {
-      return { ...dexCoverage, implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"] };
+      return {
+        ...dexCoverage,
+        implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
+        public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2"],
+      };
     }
     return dexCoverage;
   }
@@ -343,6 +357,7 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
 
 grep -F 'public CNT evidence: network=mainnet rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
 grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/good.out" >/dev/null
+grep -F 'public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY detail evidence: label=HOSKY ticker=HOSKY' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
@@ -378,6 +393,7 @@ printf 'wing\n' >"$mode_file"
   --require-dex=WINGRIDERS_V2 >"$TMP/wing-required.out"
 
 grep -F 'public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1' "$TMP/wing-required.out" >/dev/null
+grep -F 'public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/wing-required.out" >/dev/null
 
 printf 'wing-shortened-fallback\n' >"$mode_file"
 "$ROOT/scripts/cip26-public-evidence.sh" \
@@ -415,6 +431,18 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
 fi
 grep -F 'missing required production protocol(s): WINGRIDERS_V2' "$TMP/missing-wing-coverage.err" >/dev/null
 
+printf 'coverage-public-not-implemented\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/coverage-public-not-implemented.out" 2>"$TMP/coverage-public-not-implemented.err"; then
+  echo "expected public evidence to fail when public_row_dexes is not implemented" >&2
+  exit 1
+fi
+grep -F 'DEX coverage route public_row_dexes is not a subset of implemented_dexes: BOGUS_DEX' \
+  "$TMP/coverage-public-not-implemented.err" >/dev/null
+
+printf 'good\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \
   --network=mainnet \
   --api-base="$API_BASE" \

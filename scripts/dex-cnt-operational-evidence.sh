@@ -625,18 +625,24 @@ const coverage = readJson(coveragePath, "DEX coverage");
 if (typeof coverage !== "object" || coverage === null || Array.isArray(coverage)) {
   fail("DEX coverage evidence is not an object");
 }
-if (!Array.isArray(coverage.implemented_dexes) || coverage.implemented_dexes.length === 0) {
-  fail("public /v1/dex/coverage has no implemented_dexes");
-}
-
-function dexSet(value, label) {
+function dexSet(value, label, field) {
   if (!Array.isArray(value) || value.length === 0) {
-    fail(`${label} has no implemented_dexes`);
+    fail(`${label} has no ${field}`);
   }
   return [...new Set(value.map((dex) => String(dex)).filter(Boolean))].sort();
 }
 
+const coverageImplementedSet = dexSet(coverage.implemented_dexes, "public /v1/dex/coverage", "implemented_dexes");
+const coveragePublicRowSet = dexSet(coverage.public_row_dexes, "public /v1/dex/coverage", "public_row_dexes");
+const missingPublicRows = coveragePublicRowSet.filter((dex) => !coverageImplementedSet.includes(dex));
+if (missingPublicRows.length !== 0) {
+  fail(
+    "public /v1/dex/coverage public_row_dexes is not a subset of implemented_dexes: "
+      + JSON.stringify({ missing: missingPublicRows, public_row_dexes: coveragePublicRowSet, implemented_dexes: coverageImplementedSet }),
+  );
+}
 const implementedDexes = coverage.implemented_dexes.map((dex) => String(dex)).join(",");
+const publicRowDexes = coverage.public_row_dexes.map((dex) => String(dex)).join(",");
 const status = readJson(statusPath, "Worker status");
 if (typeof status !== "object" || status === null || Array.isArray(status)) {
   fail("Worker status evidence is not an object");
@@ -664,15 +670,22 @@ for (const field of ["git_sha", "deployed_at", "build_id"]) {
     fail(`Worker status has no ${field}`);
   }
 }
-const coverageDexSet = dexSet(coverage.implemented_dexes, "public /v1/dex/coverage");
-const statusDexSet = dexSet(status.implemented_dexes, "public /v1/status");
-if (JSON.stringify(statusDexSet) !== JSON.stringify(coverageDexSet)) {
+const statusImplementedSet = dexSet(status.implemented_dexes, "public /v1/status", "implemented_dexes");
+if (JSON.stringify(statusImplementedSet) !== JSON.stringify(coverageImplementedSet)) {
   fail(
     "public /v1/status implemented_dexes differ from /v1/dex/coverage: "
-      + JSON.stringify({ status: statusDexSet, coverage: coverageDexSet }),
+      + JSON.stringify({ status: statusImplementedSet, coverage: coverageImplementedSet }),
+  );
+}
+const statusPublicRowSet = dexSet(status.public_row_dexes, "public /v1/status", "public_row_dexes");
+if (JSON.stringify(statusPublicRowSet) !== JSON.stringify(coveragePublicRowSet)) {
+  fail(
+    "public /v1/status public_row_dexes differ from /v1/dex/coverage: "
+      + JSON.stringify({ status: statusPublicRowSet, coverage: coveragePublicRowSet }),
   );
 }
 const workerStatusImplementedDexes = status.implemented_dexes.map((dex) => String(dex)).join(",");
+const workerStatusPublicRowDexes = status.public_row_dexes.map((dex) => String(dex)).join(",");
 
 const observatoryHtml = fs.readFileSync(observatoryPath, "utf8");
 if (observatoryHtml.length === 0) {
@@ -704,6 +717,7 @@ console.log(`public_cnt_token_detail_fingerprint=${String(cntDetailRow?.fingerpr
 console.log(`public_observatory_html_bytes=${Buffer.byteLength(observatoryHtml, "utf8")}`);
 console.log(`public_observatory_html_sha256=${observatorySha256}`);
 console.log(`implemented_dexes=${implementedDexes}`);
+console.log(`public_row_dexes=${publicRowDexes}`);
 console.log(`worker_status_service=${status.service}`);
 console.log(`worker_status_app_version=${status.app_version}`);
 console.log(`worker_status_version=${status.worker_version}`);
@@ -712,6 +726,7 @@ console.log(`worker_status_git_sha=${status.git_sha ?? ""}`);
 console.log(`worker_status_deployed_at=${status.deployed_at ?? ""}`);
 console.log(`worker_status_build_id=${status.build_id ?? ""}`);
 console.log(`worker_status_implemented_dexes=${workerStatusImplementedDexes}`);
+console.log(`worker_status_public_row_dexes=${workerStatusPublicRowDexes}`);
 NODE
 
 PUBLIC_DEX_POOLS_SAMPLE_ROWS="$(awk -F= '$1 == "public_dex_pools_sample_rows" { print $2 }' "$OUT_DIR/public-summary.properties")"
@@ -726,6 +741,7 @@ PUBLIC_CNT_TOKEN_DETAIL_FINGERPRINT="$(awk -F= '$1 == "public_cnt_token_detail_f
 PUBLIC_OBSERVATORY_HTML_BYTES="$(awk -F= '$1 == "public_observatory_html_bytes" { print $2 }' "$OUT_DIR/public-summary.properties")"
 PUBLIC_OBSERVATORY_HTML_SHA256="$(awk -F= '$1 == "public_observatory_html_sha256" { print $2 }' "$OUT_DIR/public-summary.properties")"
 IMPLEMENTED_DEXES="$(awk -F= '$1 == "implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
+PUBLIC_ROW_DEXES="$(awk -F= '$1 == "public_row_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_APP_VERSION="$(awk -F= '$1 == "worker_status_app_version" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_VERSION="$(awk -F= '$1 == "worker_status_version" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_VERSION_SOURCE="$(awk -F= '$1 == "worker_status_version_source" { print $2 }' "$OUT_DIR/public-summary.properties")"
@@ -733,6 +749,7 @@ WORKER_STATUS_GIT_SHA="$(awk -F= '$1 == "worker_status_git_sha" { print $2 }' "$
 WORKER_STATUS_DEPLOYED_AT="$(awk -F= '$1 == "worker_status_deployed_at" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_BUILD_ID="$(awk -F= '$1 == "worker_status_build_id" { print $2 }' "$OUT_DIR/public-summary.properties")"
 WORKER_STATUS_IMPLEMENTED_DEXES="$(awk -F= '$1 == "worker_status_implemented_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
+WORKER_STATUS_PUBLIC_ROW_DEXES="$(awk -F= '$1 == "worker_status_public_row_dexes" { print $2 }' "$OUT_DIR/public-summary.properties")"
 CH_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-dex-protocol-counts.tsv" | sort -u | paste -sd, -)"
 CH_ORDERBOOK_PROTOCOL_SET="$(awk -F '\t' '{ print $1 }' "$OUT_DIR/clickhouse-orderbook-protocol-counts.tsv" | sort -u | paste -sd, -)"
 CAPTURED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -751,14 +768,14 @@ csv_contains() {
 for dex in "${REQUIRED_DEXES[@]}"; do
   csv_contains "$CH_PROTOCOL_SET" "$dex" \
     || fail "required DEX $dex is missing from ClickHouse protocol set: ${CH_PROTOCOL_SET:-<empty>}"
-  csv_contains "$IMPLEMENTED_DEXES" "$dex" \
-    || fail "required DEX $dex is missing from public /v1/dex/coverage: ${IMPLEMENTED_DEXES:-<empty>}"
+  csv_contains "$PUBLIC_ROW_DEXES" "$dex" \
+    || fail "required DEX $dex is missing from public /v1/dex/coverage public_row_dexes: ${PUBLIC_ROW_DEXES:-<empty>}"
 done
 for dex in "${REQUIRED_ORDERBOOK_DEXES[@]}"; do
   csv_contains "$CH_ORDERBOOK_PROTOCOL_SET" "$dex" \
     || fail "required order-book DEX $dex is missing from ClickHouse order-book protocol set: ${CH_ORDERBOOK_PROTOCOL_SET:-<empty>}"
-  csv_contains "$IMPLEMENTED_DEXES" "$dex" \
-    || fail "required order-book DEX $dex is missing from public /v1/dex/coverage: ${IMPLEMENTED_DEXES:-<empty>}"
+  csv_contains "$PUBLIC_ROW_DEXES" "$dex" \
+    || fail "required order-book DEX $dex is missing from public /v1/dex/coverage public_row_dexes: ${PUBLIC_ROW_DEXES:-<empty>}"
 done
 
 PUBLIC_EVIDENCE_ARGS=(
@@ -812,6 +829,7 @@ worker_status_git_sha=$WORKER_STATUS_GIT_SHA
 worker_status_deployed_at=$WORKER_STATUS_DEPLOYED_AT
 worker_status_build_id=$WORKER_STATUS_BUILD_ID
 worker_status_implemented_dexes=$WORKER_STATUS_IMPLEMENTED_DEXES
+worker_status_public_row_dexes=$WORKER_STATUS_PUBLIC_ROW_DEXES
 dex_pool_state_rows=$DEX_POOL_STATE_ROWS
 dex_swap_rows=$DEX_SWAP_ROWS
 dex_orderbook_fill_rows=$DEX_ORDERBOOK_FILL_ROWS
@@ -820,6 +838,7 @@ cnt_cip26_rows=$CNT_CIP26_ROWS
 clickhouse_protocol_set=$CH_PROTOCOL_SET
 clickhouse_orderbook_protocol_set=$CH_ORDERBOOK_PROTOCOL_SET
 implemented_dexes=$IMPLEMENTED_DEXES
+public_row_dexes=$PUBLIC_ROW_DEXES
 public_dex_pools_sample_rows=$PUBLIC_DEX_POOLS_SAMPLE_ROWS
 public_dex_pairs_sample_rows=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS
 public_dex_volume_sample_rows=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS
@@ -855,11 +874,13 @@ cat >"$OUT_DIR/evidence.md" <<EOF
 - captured at: \`$CAPTURED_AT\`
 - worker version: \`$WORKER_VERSION\`
 - public worker status: \`app_version=$WORKER_STATUS_APP_VERSION\`, \`worker_version=$WORKER_STATUS_VERSION\`, \`version_source=$WORKER_STATUS_VERSION_SOURCE\`, \`git_sha=$WORKER_STATUS_GIT_SHA\`, \`deployed_at=$WORKER_STATUS_DEPLOYED_AT\`, \`build_id=$WORKER_STATUS_BUILD_ID\`
-- public worker status DEXes: \`$WORKER_STATUS_IMPLEMENTED_DEXES\`
+- public worker status implemented DEXes: \`$WORKER_STATUS_IMPLEMENTED_DEXES\`
+- public worker status row DEXes: \`$WORKER_STATUS_PUBLIC_ROW_DEXES\`
 - ClickHouse rows: \`dex_pool_state=$DEX_POOL_STATE_ROWS\`, \`dex_swap=$DEX_SWAP_ROWS\`, \`dex_orderbook_fill=$DEX_ORDERBOOK_FILL_ROWS\`, \`cnt_asset=$CNT_ASSET_ROWS\`, \`cnt_cip26=$CNT_CIP26_ROWS\`
 - ClickHouse protocol set: \`$CH_PROTOCOL_SET\`
 - ClickHouse order-book protocol set: \`${CH_ORDERBOOK_PROTOCOL_SET:-<none>}\`
-- public coverage protocol set: \`$IMPLEMENTED_DEXES\`
+- public coverage implemented DEXes: \`$IMPLEMENTED_DEXES\`
+- public coverage row DEXes: \`$PUBLIC_ROW_DEXES\`
 - public samples: \`dex_pools=$PUBLIC_DEX_POOLS_SAMPLE_ROWS\`, \`dex_pairs=$PUBLIC_DEX_PAIRS_SAMPLE_ROWS\`, \`dex_volume=$PUBLIC_DEX_VOLUME_SAMPLE_ROWS\`, \`dex_trades=$PUBLIC_DEX_TRADES_SAMPLE_ROWS\`, \`dex_trades_pair=$PUBLIC_DEX_TRADES_PAIR\`, \`dex_orderbook_fills=$PUBLIC_DEX_ORDERBOOK_FILLS_SAMPLE_ROWS\`, \`cnt_tokens=$PUBLIC_CNT_TOKENS_SAMPLE_ROWS\`, \`cnt_token_detail=$PUBLIC_CNT_TOKEN_DETAIL_SAMPLE_ROWS\`, \`cnt_token_detail_fingerprint=$PUBLIC_CNT_TOKEN_DETAIL_FINGERPRINT\`
 - public observatory HTML: \`bytes=$PUBLIC_OBSERVATORY_HTML_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_HTML_SHA256\`
 - public observatory screenshot: \`captured=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED\`, \`bytes=$PUBLIC_OBSERVATORY_SCREENSHOT_BYTES\`, \`sha256=$PUBLIC_OBSERVATORY_SCREENSHOT_SHA256\`, \`width=$PUBLIC_OBSERVATORY_SCREENSHOT_WIDTH\`, \`height=$PUBLIC_OBSERVATORY_SCREENSHOT_HEIGHT\`
@@ -894,4 +915,4 @@ $SCREENSHOT_ARTIFACT_LINE
 - \`cnt-label-audit.txt\`
 EOF
 
-echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS dex_orderbook_fill=$DEX_ORDERBOOK_FILL_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES required_dexes=${REQUIRED_DEXES_CSV:-<none>} required_orderbook_dexes=${REQUIRED_ORDERBOOK_DEXES_CSV:-<none>} worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION observatory_screenshot=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED"
+echo "✓ DEX/CNT operational evidence: out_dir=$OUT_DIR dex_pool_state=$DEX_POOL_STATE_ROWS dex_swap=$DEX_SWAP_ROWS dex_orderbook_fill=$DEX_ORDERBOOK_FILL_ROWS cnt_asset=$CNT_ASSET_ROWS cnt_cip26=$CNT_CIP26_ROWS implemented_dexes=$IMPLEMENTED_DEXES public_row_dexes=$PUBLIC_ROW_DEXES required_dexes=${REQUIRED_DEXES_CSV:-<none>} required_orderbook_dexes=${REQUIRED_ORDERBOOK_DEXES_CSV:-<none>} worker_version=$WORKER_VERSION worker_status_version=$WORKER_STATUS_VERSION observatory_screenshot=$PUBLIC_OBSERVATORY_SCREENSHOT_CAPTURED"

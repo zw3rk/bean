@@ -18,7 +18,7 @@
 //   GET /v1/tx/<txId>              → which captured block(s) a tx landed in
 //   GET /v1/tx-validation          → deep dry-run validator: per-network accept/reject + recent rejects
 //   GET /v1/chain                  → the windowed prev-hash DAG + fork verdicts + settle depth K
-//   GET /v1/dex/coverage           → implemented DEX decoders and backfill caveat
+//   GET /v1/dex/coverage           → implemented DEX decoders, public row set, and backfill caveat
 //   GET /v1/dex/orderbook/fills    → future order-book fills, separate from AMM swaps
 //
 // A cron trigger (scheduled) posts each new deep-validator REJECT to Telegram when
@@ -64,8 +64,9 @@ import { decodeBlockContents, decodeTxDetail } from "./block-contents.ts";
 const COORDINATOR_URL = "https://coordinator.kalxas.com";
 const DEX_COVERAGE = Object.freeze({
   implemented_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3", "WINGRIDERS_V2"],
+  public_row_dexes: ["MINSWAP_V1", "MINSWAP_V2", "SUNDAESWAP_V3"],
   current_production_rows:
-    "Production DEX rows currently come from implemented decoders after their operator-run export and ClickHouse backfill evidence passes. Minswap V1/V2 and SundaeSwap V3 are public today; WingRiders V2 requires explicit per-DEX evidence before public rollout is accepted.",
+    "Public DEX rows currently come from the public_row_dexes set after operator-run export and ClickHouse backfill evidence passes. WingRiders V2 is implemented locally but requires explicit per-DEX evidence before public rollout is accepted.",
   next_decoders: ["MUESLISWAP", "GENIUSYIELD", "SPLASH_SPECTRUM", "VYFINANCE"],
 });
 
@@ -554,6 +555,7 @@ function statusPayload(env: Env): Record<string, unknown> {
     deployed_at: envText(env.WORKER_DEPLOYED_AT),
     build_id: envText(env.WORKER_BUILD_ID),
     implemented_dexes: DEX_COVERAGE.implemented_dexes,
+    public_row_dexes: DEX_COVERAGE.public_row_dexes,
   };
 }
 

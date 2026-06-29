@@ -351,9 +351,17 @@ function assertCoverage(coverage) {
   if (!Array.isArray(coverage.implemented_dexes)) {
     fail(`DEX coverage route is missing implemented_dexes array: ${JSON.stringify(coverage)}`);
   }
+  if (!Array.isArray(coverage.public_row_dexes)) {
+    fail(`DEX coverage route is missing public_row_dexes array: ${JSON.stringify(coverage)}`);
+  }
   const implemented = new Set(coverage.implemented_dexes.map((dex) => String(dex)));
+  const publicRows = new Set(coverage.public_row_dexes.map((dex) => String(dex)));
+  const publicNotImplemented = [...publicRows].filter((dex) => !implemented.has(dex)).sort();
+  if (publicNotImplemented.length > 0) {
+    fail(`DEX coverage route public_row_dexes is not a subset of implemented_dexes: ${publicNotImplemented.join(", ")}`);
+  }
   const missing = [...requiredProductionDexes, ...requiredEvidenceDexes, ...requiredOrderbookDexes]
-    .filter((dex) => !implemented.has(dex));
+    .filter((dex) => !publicRows.has(dex));
   if (missing.length > 0) {
     fail(`DEX coverage route is missing required production protocol(s): ${missing.join(", ")}`);
   }
@@ -651,7 +659,9 @@ if (requireDexOrderDetail) {
 }
 
 console.log(`✓ public CNT evidence: network=${network} rows=${cntRows.length} cip26_rows=${cip26Rows.length}`);
-console.log(`✓ public DEX coverage: implemented_dexes=${dexCoverage.implemented_dexes.join(",")}`);
+console.log(
+  `✓ public DEX coverage: implemented_dexes=${dexCoverage.implemented_dexes.join(",")} public_row_dexes=${dexCoverage.public_row_dexes.join(",")}`,
+);
 for (const evidence of requiredDexEvidence) {
   console.log(`✓ public required DEX evidence: dex=${evidence.dex} pools=${evidence.poolRows.length} pairs=${evidence.pairRows.length}`);
 }

@@ -190,6 +190,8 @@ test("DEX/CNT empty states name the production data gate", () => {
   assert.match(dexEmptyMessage("mainnet"), /ClickHouse export\/load/);
   assert.match(dexEmptyMessage("mainnet"), /Minswap V1\/V2 and SundaeSwap V3/);
   assert.match(dexCoverageMessage(), /WingRiders/);
-  assert.match(dexCoverageMessage(), /ClickHouse backfill/);
+  assert.match(dexCoverageMessage(), /implemented locally/);
+  assert.match(dexCoverageMessage(), /per-DEX export\/load\/public evidence/);
+  assert.match(dexCoverageMessage(), /future decoder\/backfill work/);
   assert.match(cntEmptyMessage("preview"), /preview: no token rows yet/);
 });
