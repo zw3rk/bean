@@ -126,6 +126,36 @@ segment boundary (whole-segment GC). A legacy single-file `db/<net>/immutable` m
 the chunked layout on first start. The pruner never prunes at/above the latest ledger
 checkpoint, so a restart's resume point is always retained.
 
+## Light fan-out relay (#58 — bean's datacenter amplifier)
+
+Follow ONE upstream (a NAT'd bean producer over its WireGuard link) and fan its chain out
+to public peers from a datacenter host. No ledger, no validation, no block production →
+**no native crypto** (trivial Linux packaging). Replaces the per-port socat/SSH forwarder:
+bean uploads each block once, the relay serves N peers from a fast uplink, and the relay
+logs **real peer IPs**. Design: `lode/research/networking/light-relay-design.md`;
+deploy: `lode/plan/light-relay-build-handoff.md`.
+
+```bash
+# make target (required: RELAY_UPSTREAM=<bean-host:port>):
+nix develop -c make relay NETWORK=preview RELAY_UPSTREAM=10.2.0.4:3001 RELAY_LISTEN=3001
+
+# or directly (RelayMain via the dispatcher or the gradle task):
+nix develop -c gradle :node-app:relay \
+  -PrelayArgs="--network preview --upstream 10.2.0.4:3001 --listen 3001"
+nix develop -c gradle :node-app:run \
+  --args="--relay-mode --network preview --upstream 10.2.0.4:3001 --listen 3001"
+```
+
+RelayMain flags:
+- `--network <preview|preprod|mainnet>`  derives magic + k (Preview 432, else 2160)
+- `--upstream <host:port>`               the single bean producer to follow (required)
+- `--listen <port>`                      public fan-out port (default 3001)
+- `--window-headers <n>`                 header-window cap (default k + 600)
+- `--body-cache-blocks <n>`              recent-body LRU cap (default = window; full-window
+                                         cache ⇒ no upstream refetch)
+- `--tx-buffer <n>`                      inbound-tx forward buffer (default 1024; 0 = chain only)
+- `--reconnect-backoff-ms <n>`           re-dial backoff after an upstream drop (default 5000)
+
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 
 Prove bean's nine N2C LocalStateQuery staking encoders are byte-identical to a stock cardano-node.

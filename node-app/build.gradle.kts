@@ -156,6 +156,21 @@ tasks.register<JavaExec>("fullNode") {
     }
 }
 
+// Light fan-out relay (#58): follow ONE upstream (a NAT'd bean producer over its WireGuard link)
+// and fan its chain out to public peers — no ledger, no validation, no block production, so NO
+// native crypto. bean's datacenter amplifier, replacing the per-port socat/SSH forwarder.
+//   gradle :node-app:relay -PrelayArgs="--network preview --upstream 10.2.0.4:3001 --listen 3001"
+tasks.register<JavaExec>("relay") {
+    group = "application"
+    description = "Run the light fan-out relay: follow one upstream + fan its chain out to peers."
+    mainClass.set("com.zw3rk.bean.node.relay.RelayMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("relayArgs")) {
+        args((project.property("relayArgs") as String).split(" "))
+    }
+}
+
 // In-node Mithril snapshot download (ADR-0014): fetch the latest certified snapshot for a network,
 // in-process (no mithril-client binary). The download path is native-free (HTTP + zstd + tar + a
 // pure Merkle-root content check); the full chain-of-trust is re-verified at boot (`make node`).

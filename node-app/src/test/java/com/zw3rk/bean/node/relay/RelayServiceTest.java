@@ -1,0 +1,200 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * End-to-end tests for {@link RelayService} — the composed light relay. They prove the headline
+ * Phase-3 properties of {@code lode/plan/light-relay-build-handoff.md}: a downstream peer chain-syncs
+ * + block-fetches the chain <b>from the relay</b> (fan-out: bean uploads once, the relay serves the
+ * peer), and an inbound tx submitted to the relay reaches the upstream (bean) byte-exact. The
+ * "upstream bean" is a {@link RelayServer} serving a {@link RelayChainFixtures} chain.
+ */
+final class RelayServiceTest {
+
+  private static final long MAGIC = 2L; // Preview
+
+  private static void await(BooleanSupplier condition, long timeoutMillis)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
+    while (!condition.getAsBoolean()) {
+      if (System.nanoTime() > deadline) {
+        throw new AssertionError("condition not met within " + timeoutMillis + " ms");
+      }
+      Thread.sleep(20);
+    }
+  }
+
+  /** A minimal, decode-valid standalone tx [body, witnesses, is_valid, aux]; body {0:n} varies it. */
+  private static byte[] tx(int n) {
+    byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  /** A TxSubmission2 provider that offers exactly one tx (the downstream peer pushing to the relay). */
+  private static TxProvider singleTxProvider(byte[] tx) {
+    byte[] id = RelayTxForwarder.txIdOf(tx);
+    return (fromIndex, max) ->
+        fromIndex == 0 && max > 0
+            ? List.of(new TxProvider.Entry(id, tx.length, tx))
+            : List.of();
+  }
+
+  /** A TxConsumer that records the txs the upstream (bean) is asked to admit. */
+  private static final class RecordingTxConsumer implements TxConsumer {
+    final List<byte[]> received = Collections.synchronizedList(new java.util.ArrayList<>());
+    final Set<String> ids = ConcurrentHashMap.newKeySet();
+
+    @Override
+    public boolean hasTx(byte[] txId) {
+      return ids.contains(HexFormat.of().formatHex(txId));
+    }
+
+    @Override
+    public void receive(byte[] tx) {
+      received.add(tx);
+      ids.add(HexFormat.of().formatHex(RelayTxForwarder.txIdOf(tx)));
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void aDownstreamPeerSyncsTheChainFromTheRelay(@TempDir Path dir) throws Exception {
+    int kBlocks = 6;
+    ChainDb upstreamDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    List<Blk> chain = RelayChainFixtures.chain(kBlocks);
+    RelayChainFixtures.seed(upstreamDb, chain);
+    try (RelayServer upstream = new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb))) {
+      upstream.start();
+      RelayService.Config cfg =
+          new RelayService.Config(MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 0, 100);
+      try (RelayService relay = new RelayService(cfg)) {
+        relay.start();
+        await(() -> relay.window().headerCount() == kBlocks, 20_000);
+
+        // The downstream peer talks to the RELAY's public listener (not bean) and syncs from it.
+        Mux peer = Mux.connectTcp("localhost", relay.listenPort(), 5_000);
+        assertInstanceOf(
+            HandshakeResult.Accepted.class,
+            HandshakeClient.negotiate(peer.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+
+        ChainSyncClient chainSync = new ChainSyncClient(peer.channel(MiniProtocolId.CHAIN_SYNC));
+        assertInstanceOf(
+            ChainSyncMessage.IntersectFound.class, chainSync.findIntersect(List.of(Point.ORIGIN)));
+        assertInstanceOf(ChainSyncMessage.RollBackward.class, chainSync.requestNext());
+        for (Blk b : chain) {
+          ChainSyncMessage.RollForward forward =
+              assertInstanceOf(ChainSyncMessage.RollForward.class, chainSync.requestNext());
+          assertArrayEquals(b.ns8Header(), forward.header(), "header " + b.blockNo() + " from relay");
+        }
+
+        BlockFetchClient blockFetch = new BlockFetchClient(peer.channel(MiniProtocolId.BLOCK_FETCH));
+        List<byte[]> blocks =
+            blockFetch.fetchRange(chain.get(0).point(), chain.get(kBlocks - 1).point());
+        assertEquals(kBlocks, blocks.size(), "the peer fetched the whole chain from the relay");
+        for (int i = 0; i < kBlocks; i++) {
+          assertArrayEquals(
+              new CborWriter().writeCborInCbor(chain.get(i).body()).toByteArray(),
+              blocks.get(i),
+              "block " + i + " byte-exact from the relay");
+        }
+        peer.close();
+      }
+    }
+    upstreamDb.close();
+  }
+
+  @Test
+  @Timeout(30)
+  void anInboundTxReachesTheUpstreamThroughTheRelay(@TempDir Path dir) throws Exception {
+    ChainDb upstreamDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    RelayChainFixtures.seed(upstreamDb, RelayChainFixtures.chain(2));
+    RecordingTxConsumer beanMempool = new RecordingTxConsumer();
+    try (RelayServer upstream =
+        new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb), beanMempool)) {
+      upstream.start();
+      RelayService.Config cfg =
+          new RelayService.Config(MAGIC, "localhost", upstream.port(), 0, 1000, 1000, 1024, 100);
+      try (RelayService relay = new RelayService(cfg)) {
+        relay.start();
+        await(() -> relay.window().headerCount() == 2, 20_000); // the relay is connected + following
+
+        // A downstream peer submits a tx to the RELAY (peer = TxSubmission2 provider).
+        byte[] tx = tx(7);
+        Mux peer = Mux.connectTcp("localhost", relay.listenPort(), 5_000);
+        assertInstanceOf(
+            HandshakeResult.Accepted.class,
+            HandshakeClient.negotiate(peer.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+        Thread submit =
+            Thread.ofVirtual()
+                .start(
+                    () -> {
+                      try {
+                        new TxSubmission2Client(
+                                peer.channel(MiniProtocolId.TX_SUBMISSION2), singleTxProvider(tx))
+                            .run();
+                      } catch (RuntimeException ended) {
+                        // connection closed at the end of the test — expected
+                      }
+                    });
+
+        // The relay buffered it and pushed it up to bean, whose mempool recorded it byte-exact.
+        await(() -> !beanMempool.received.isEmpty(), 20_000);
+        assertArrayEquals(tx, beanMempool.received.get(0), "the inbound tx reached the upstream");
+        peer.close();
+        submit.join(2_000);
+      }
+    }
+    upstreamDb.close();
+  }
+}

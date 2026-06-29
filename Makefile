@@ -29,6 +29,8 @@ EPOCHS        ?= 1                   # `make soak` gate: epoch boundaries with z
 INTERVAL      ?= 60                  # `make soak` seconds between tip/pparams cross-checks
 WALLET_ARGS   ?=                     # Additional args for `make wallet-cli` (e.g. "mnemonic-gen")
 WALLET_SOCKET ?= db/node.socket      # N2C socket path for `make wallet` — match with `make n2c-serve`
+RELAY_UPSTREAM ?=                    # `make relay` upstream bean host:port (e.g. 10.2.0.4:3001) — required
+RELAY_LISTEN  ?= 3001                # `make relay` public fan-out listen port
 SENTRY_CONF   ?= config/sentry.properties  # bean-sentry config file (see config/sentry.properties.example)
 SENTRY_PEERS  ?=                     # `make sentry` peers override (host:port,host:port); else from SENTRY_CONF
 COLLECTOR_URL ?=                     # `make sentry` central-ingest URL; else local events.jsonl (or SENTRY_CONF)
@@ -76,7 +78,7 @@ C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         conformance-upstream conformance-ogmios \
-        lint format jextract run forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
+        lint format jextract run relay forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check reject-diff \
         wallet wallet-cli wallet-test soak \
@@ -328,6 +330,10 @@ node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2
 	# SIP-protected, so DYLD survives. (Verified on aarch64-darwin: shebang ⇒ DYLD empty;
 	# `bash run-node.sh` ⇒ DYLD set, libsodium resolves, full Mithril verify + follow pass.)
 	$(NIX) bash ./scripts/run-node.sh "$(strip $(NETWORK))" "$(strip $(SNAPSHOT))"
+
+relay: ## 🛰  Run the light fan-out relay: follow RELAY_UPSTREAM, fan the $(NETWORK) chain out on :$(RELAY_LISTEN)
+	@test -n "$(strip $(RELAY_UPSTREAM))" || { echo "set RELAY_UPSTREAM=<bean-host:port> (the producer to fan out)"; exit 1; }
+	$(GRADLE) :node-app:relay -PrelayArgs="--network $(strip $(NETWORK)) --upstream $(strip $(RELAY_UPSTREAM)) --listen $(strip $(RELAY_LISTEN))"
 
 node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic, OUT=<file>); analyse with `make perf-analyse REC=<file>`
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)

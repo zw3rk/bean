@@ -28,6 +28,8 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.storage.ChainDb;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -88,6 +90,22 @@ public final class RelayFollower {
       WindowedChainReader window,
       BooleanSupplier running,
       long reconnectBackoffMillis) {
+    follow(host, port, networkMagic, window, running, reconnectBackoffMillis, null);
+  }
+
+  /**
+   * As {@link #follow(String, int, long, WindowedChainReader, BooleanSupplier, long)}, additionally
+   * pushing buffered inbound peer txs up to the upstream over a TxSubmission2 provider (bean
+   * validates/admits them). A {@code null} {@code txForward} follows chain only.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      WindowedChainReader window,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      TxProvider txForward) {
     while (running.getAsBoolean()) {
       try (Mux mux = Mux.connectTcp(host, port, HANDSHAKE_TIMEOUT_MILLIS)) {
         HandshakeResult handshake =
@@ -100,6 +118,21 @@ public final class RelayFollower {
         Thread.ofVirtual()
             .name("relay-upstream-keepalive")
             .start(() -> periodicKeepAlive(keepAlive, running));
+        if (txForward != null) {
+          // Push inbound peer txs up to bean (initiator/provider; bean's responder consumes +
+          // validates). Ends when this connection drops, like the keepalive prober above.
+          Thread.ofVirtual()
+              .name("relay-tx-forward")
+              .start(
+                  () -> {
+                    try {
+                      new TxSubmission2Client(mux.channel(MiniProtocolId.TX_SUBMISSION2), txForward)
+                          .run();
+                    } catch (RuntimeException ended) {
+                      // connection dropped — the main loop reconnects; end this thread quietly
+                    }
+                  });
+        }
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));

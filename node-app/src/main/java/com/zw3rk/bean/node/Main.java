@@ -31,7 +31,19 @@ public final class Main {
   /** The security parameter k — the maximum rollback depth (Praos). */
   private static final int SECURITY_PARAM_K = 2160;
 
+  /** The args with every occurrence of {@code flag} removed (for sub-mode delegation). */
+  private static String[] withoutFlag(String[] args, String flag) {
+    return java.util.Arrays.stream(args).filter(a -> !a.equals(flag)).toArray(String[]::new);
+  }
+
   public static void main(String[] args) throws Exception {
+    // Light fan-out relay mode (bean --relay-mode): follow ONE upstream and fan its chain out to
+    // public peers — no ledger, no validation, no block production, so NO native crypto is loaded
+    // (handled before requireLibsodiumEd25519). See RelayMain / light-relay-design.md.
+    if (java.util.Arrays.asList(args).contains("--relay-mode")) {
+      com.zw3rk.bean.node.relay.RelayMain.run(withoutFlag(args, "--relay-mode"));
+      return;
+    }
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
     String network = "preview";
