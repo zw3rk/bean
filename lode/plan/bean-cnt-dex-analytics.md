@@ -55,11 +55,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   are present.
 - [ ] Live pending/filled order proof remains open until real inbound mainnet traffic produces at
   least one decoded pending order and one consumed-output reconciliation event.
-- [ ] Minswap V2 pending-order intent decode remains open even though V2 order outputs are detected:
-  the V2 order datum binds to an LP asset, so normalized offer/receive labels must wait for a
-  pool-pair context lookup plus live datum fixtures instead of guessing from the order output alone.
-  The no-guess guard and trusted-context contract are now documented and tested locally; the positive
-  decoder path still needs live V2 order/pool context fixtures.
+- [ ] Minswap V2 pending-order production intent decode remains open even though V2 order outputs are
+  detected and the trusted resolver seam is tested locally: the default runtime still has no live
+  LP-asset-to-current-pool-pair resolver source, so public pending streams must keep V2 orders visible
+  without guessed offer/receive labels until that source and mainnet evidence are wired.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
   `master` with no merge commits; re-check `master...HEAD` immediately before landing.
 - [x] 2026-06-29 operator evidence checklist hardening: the canonical runbook now has an executable
@@ -1573,39 +1572,54 @@ new external evidence.
   oracle resources, focused tests proving non-swap pool spends stay out of swap rows and official
   received output matches the existing scoop, fixture inventory/lode updates, while `Record` and
   broader oracle coverage remain open if no further evidence is added.
-- [ ] Active worker slice `Mencius the 3rd` (`019f1284-c99d-7171-befc-66f955a7ddce`): wire the
+- [x] Active worker slice `Mencius the 3rd` (`019f1284-c99d-7171-befc-66f955a7ddce`): wire the
   Minswap V2 trusted LP-asset-to-pool-pair resolver into the pending-order path. Acceptance: positive
   intent decode with a current unambiguous pool-pair context, missing/ambiguous/stale/hash-only
   context remains fail-closed with order visibility, focused Gradle tests pass, and no production
-  coverage claim is made without live evidence.
-- [ ] Active worker slice `Mendel the 3rd` (`019f1284-ca40-7fb3-834f-d729a7baaffb`): harden
+  coverage claim is made without live evidence. Completed by
+  `3797bb6df Decode Minswap V2 pending intents with trusted pool context`; verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MinswapV2PendingOrderContextTest --tests
+  com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
+  com.zw3rk.bean.index.dex.MinswapPoolDecoderTest --rerun-tasks`.
+- [x] Active worker slice `Mendel the 3rd` (`019f1284-ca40-7fb3-834f-d729a7baaffb`): harden
   `scripts/pending-order-local-evidence.sh` so deterministic mempool proof requirements for captured
   body bytes, digests, timestamps/last-seen age, body-route evidence, stream frames, and public
-  browser evidence are executable and covered by the script test.
+  browser evidence are executable and covered by the script test. Completed by
+  `a5091c64c test(mempool): record pending evidence ages`; verification:
+  `scripts/test/pending-order-local-evidence-test.sh`.
 - [x] Active worker slice `Tesla the 3rd` (`019f1284-cae9-7703-801a-f9e1e00d8b3f`): harden
   `scripts/cip26-public-evidence.sh` against top-CNT/raw-asset-label regressions so future registry
   refreshes fail closed when public rows leak asset fingerprints, raw hex fragments, or other
   placeholder labels despite registry or printable asset-name metadata. Completed by
   `ef3e2609d Harden public CNT label evidence`; verification:
   `scripts/test/cip26-public-evidence-test.sh`.
-- [ ] Active worker slice `Boole the 3rd` (`019f1284-cbc8-79d0-b69f-5248717f3af9`): harden
+- [x] Active worker slice `Boole the 3rd` (`019f1284-cbc8-79d0-b69f-5248717f3af9`): harden
   `scripts/wingriders-v2-backfill-load.sh` and its dry-run test so future operators cannot mark
   WingRiders public coverage complete without WingRiders-specific filtered rows and public
-  route/coverage evidence.
+  route/coverage evidence. Completed by
+  `1ead3b99d Harden WingRiders public coverage guard`; verification:
+  `scripts/test/wingriders-v2-backfill-load-test.sh`.
 - [x] Read-only explorer slice `Locke the 3rd` (`019f1284-cc7b-7a53-aa4d-184d15458e2f`): prepare the
   next Splash/Spectrum and VyFinance blocker batch, separating local-codeable worker tasks from items
   that remain blocked on primary deployed-script/operator evidence. The audit inspected the
   Splash/Spectrum and VyFinance research docs, provisional reports, decoder tests, and fixture seeds;
   the resulting concrete next tasks are recorded immediately below.
-- [ ] Local worker slice: add Splash/Spectrum local-only fixture seeds for unresolved live pool
+- [x] Local worker slice: add Splash/Spectrum local-only fixture seeds for unresolved live pool
   families `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials, mirroring the
   current fixture-seed style with `decoder_registered=false` and explicit unresolved source-artifact
   flags. This advances fixture inventory only and must not claim public coverage. Assigned to
-  `Poincare the 3rd` (`019f128b-4e8b-7c30-98ef-99b83af8737c`).
-- [ ] Local worker slice: persist a settings-derived Splash/Spectrum operation manifest for
+  `Poincare the 3rd` (`019f128b-4e8b-7c30-98ef-99b83af8737c`). Completed by
+  `48238831d Add unresolved Splash Spectrum fixture seeds`; verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest`.
+- [x] Local worker slice: persist a settings-derived Splash/Spectrum operation manifest for
   order/beacon/material operation scripts from `spectrum.fi/settings.json`, and explicitly keep
   `depositStable`/`redeemStable` mainnet refs unresolved until corrected refs or primary evidence
-  exist. Assigned to `Pasteur the 3rd` (`019f128b-4ede-7530-8494-0d01bfd2a496`).
+  exist. Assigned to `Pasteur the 3rd` (`019f128b-4ede-7530-8494-0d01bfd2a496`). Completed by
+  `0c9399d60 test: pin splash spectrum operation manifest`; verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.dex.SplashSpectrumFixtureSeedTest --rerun-tasks`.
 - [ ] Local worker slice: add a consumed-order audit command for Splash order credentials to locate
   spent order refs, redeemers, consumed transactions, and before/after pool context for future swap
   and non-swap vectors. Running it to completion still requires a mainnet index/operator data path.
@@ -1615,10 +1629,13 @@ new external evidence.
 - [ ] External evidence slice: obtain one authoritative VyFinance artifact before decoder/registry
   work: public contract source with reproducible deployed hashes, audit appendix/hash list, official
   static deployed-hash list, or signed operator manifest.
-- [ ] Local worker slice: optionally add one more provisional VyFinance seed, such as the current
+- [x] Local worker slice: optionally add one more provisional VyFinance seed, such as the current
   ADA/USDA first `/lp` row, to broaden datum-shape evidence while keeping all authority flags false
   and public coverage unchecked. Assigned to `Peirce the 3rd`
-  (`019f128b-4f8c-7932-adc1-73caabca422a`).
+  (`019f128b-4f8c-7932-adc1-73caabca422a`). Completed by
+  `0fd455f08 test: add vyfinance provisional ada usda seed`; verification:
+  `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.dex.VyFinanceFixtureSeedTest --rerun-tasks`.
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2 --require-observatory-screenshot`
@@ -1649,11 +1666,11 @@ new external evidence.
 - [ ] VyFinance remains blocked on primary deployed-contract source, official validator/policy hashes,
   audit appendix/hash list, or signed operator manifest. Existing mutable API/Koios rows stay
   provisional fixtures only.
-- [ ] Minswap V2 production pending-intent decoding remains blocked on wiring a trusted live
-  LP-asset-to-pool-pair resolver into the pending-order path. A real V2 order plus decoded
-  ADA/Ethereum pool-context fixture now proves the positive local context contract, but missing,
-  ambiguous, stale, or hash-only context must continue to emit a visible pending order with empty
-  intent.
+- [ ] Minswap V2 production pending-intent decoding remains blocked on providing a trusted live
+  LP-asset-to-current-pool-pair resolver source to the runtime. A real V2 order plus decoded
+  ADA/Ethereum pool-context fixture now proves the positive local context contract through the
+  resolver seam, but the default runtime still uses the fail-closed resolver and missing, ambiguous,
+  stale, or hash-only context must continue to emit a visible pending order with empty intent.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.

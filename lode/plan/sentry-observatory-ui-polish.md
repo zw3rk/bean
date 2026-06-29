@@ -153,6 +153,10 @@ schemas.
 - [x] Current 2026-06-29 missing-item follow-up is mirrored in the analytics ledger: the CIP-26
   production load is recorded as present evidence, recurring CNT/CIP-26 health remains unchecked, and
   the next VyFinance provisional local fixture-seed task is explicit without claiming public DEX coverage.
+- [x] 2026-06-29 parallel-worker integration is mirrored in the analytics ledger: Minswap V2 resolver
+  seam, pending-order evidence-age checks, WingRiders public-coverage guard, Splash/Spectrum local
+  fixture seeds and operation manifest, and the provisional VyFinance ADA/USDA seed are checked as
+  local slices, while production/public gates remain unchecked.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.
