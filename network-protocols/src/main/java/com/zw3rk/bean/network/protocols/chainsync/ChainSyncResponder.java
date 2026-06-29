@@ -132,15 +132,34 @@ public final class ChainSyncResponder {
       channel.send(ChainSync.rollBackward(cursor, reader.tip()));
       return;
     }
+    // Reorg detection: if our chain rolled back past the peer's cursor (a fork dropped the block it
+    // was synced to), a RollBackward to the common ancestor must precede any further roll forward
+    // (the ChainSync contract). nextHeader can't express this — it returns empty both at the tip
+    // and
+    // for an off-chain cursor — so rollbackPoint disambiguates. Empty for an append-only reader.
+    Optional<Point> reorg = reader.rollbackPoint(cursor);
+    if (reorg.isPresent()) {
+      cursor = reorg.get();
+      channel.send(ChainSync.rollBackward(cursor, reader.tip()));
+      return;
+    }
     ChainReader.ServedHeader header = reader.nextHeader(cursor).orElse(null);
     if (header == null) {
       // The peer has caught up to our tip. Enter MustReply: send AwaitReply, then hold the reply
       // open until our chain grows and roll forward. We keep agency here and must NOT loop back to
       // receive — the client is already blocked waiting for our roll, so receiving would deadlock
-      // both sides (review H-3). awaitNextHeader returns null only if the peer disconnects.
+      // both sides (review H-3). awaitNextHeader returns null on peer disconnect OR a reorg that
+      // dropped our cursor while we were parked — the latter we answer with a RollBackward.
       channel.send(ChainSync.awaitReply());
       header = awaitNextHeader();
       if (header == null) {
+        // Distinguish a reorg-while-parked (roll the peer back) from a real disconnect (return).
+        Optional<Point> parkedReorg =
+            channel.isOpen() ? reader.rollbackPoint(cursor) : Optional.empty();
+        if (parkedReorg.isPresent()) {
+          cursor = parkedReorg.get();
+          channel.send(ChainSync.rollBackward(cursor, reader.tip()));
+        }
         return;
       }
     }
@@ -160,13 +179,21 @@ public final class ChainSyncResponder {
    * to the roll-forward.
    */
   private ChainReader.ServedHeader awaitNextHeader() {
-    // Consumer observability (#48): the peer is now caught up to our tip and parked here waiting for
+    // Consumer observability (#48): the peer is now caught up to our tip and parked here waiting
+    // for
     // our chain to grow — mark it "ready at our tip" for the wait's duration. onTipAvailable always
     // fires (header found OR peer disconnected) so the parked flag is cleared. No-op by default.
     reader.onAwaitTip();
     try {
       while (channel.isOpen()) {
-        Optional<ChainReader.ServedHeader> header = reader.awaitNextHeader(cursor, LIVENESS_RECHECK);
+        // A reorg may have dropped our cursor while we were parked; bail so handleNext rolls the
+        // peer back (awaitNextHeader would otherwise wait forever for a header past a vanished
+        // cursor). Checked each LIVENESS_RECHECK tick — adds no latency to the roll-forward path.
+        if (reader.rollbackPoint(cursor).isPresent()) {
+          return null;
+        }
+        Optional<ChainReader.ServedHeader> header =
+            reader.awaitNextHeader(cursor, LIVENESS_RECHECK);
         if (header.isPresent()) {
           return header.get();
         }

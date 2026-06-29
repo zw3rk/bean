@@ -81,6 +81,28 @@ public final class ChainDbChainReader implements ChainReader {
   }
 
   /**
+   * Detect a reorg that dropped {@code cursor} from our chain (a {@code rollbackTo}/{@code
+   * switchToFork} removed it from the volatile fragment, so {@link ChainDb#get} no longer finds it)
+   * and name the point the peer must roll back to. The settled (immutable) tip is a
+   * <em>guaranteed</em> common ancestor — a switch never crosses the immutable boundary ({@code
+   * switchToFork} refuses a &gt;k reorg) — so rolling back to it (or the origin, when nothing is
+   * settled) is always valid and never over-rolls beyond the safe window; the peer then re-fetches
+   * the new suffix forward. The origin is always on chain (never a rollback target), and a
+   * still-retrievable cursor needs none.
+   */
+  @Override
+  public Optional<Point> rollbackPoint(Point cursor) {
+    if (cursor.isOrigin() || chainDb.get(cursor.hash()).isPresent()) {
+      return Optional.empty(); // origin is always on chain; a retained cursor was not reorged away
+    }
+    return chainDb
+        .immutable()
+        .tip()
+        .map(ChainDbChainReader::pointOf)
+        .or(() -> Optional.of(Point.ORIGIN));
+  }
+
+  /**
    * Event-driven: blocks on the ChainDB's tip-change signal rather than polling, so a forged block
    * is rolled forward to a parked peer the instant {@code addBlock} adopts it (zero poll latency).
    * Reading the tip version <em>before</em> the {@link #nextHeader} check closes the race — a block

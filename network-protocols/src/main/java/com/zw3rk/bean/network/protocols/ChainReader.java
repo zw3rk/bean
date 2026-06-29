@@ -51,6 +51,25 @@ public interface ChainReader {
   Optional<byte[]> block(Point point);
 
   /**
+   * The point a peer whose cursor is {@code cursor} must be <b>rolled back</b> to, when {@code
+   * cursor} is no longer on our current chain — i.e. a reorg/rollback dropped the block the peer
+   * was synced to. Returns the deepest point of our <em>current</em> chain that is still an
+   * ancestor of {@code cursor} (down to {@link Point#ORIGIN} in the worst case). Empty when {@code
+   * cursor} is still on our chain (the common case — no rollback needed).
+   *
+   * <p>ChainSync's contract is that a roll <em>backward</em> must precede any roll forward onto a
+   * new fork. {@link #nextHeader} alone cannot express this: it returns empty both at the tip and
+   * for an off-chain cursor, so the {@code ChainSyncResponder} consults this method to tell the two
+   * apart and emit a {@code MsgRollBackward} before resuming forward. The default returns empty —
+   * correct for an append-only / static reader that never reorgs; an event-driven store-backed
+   * reader (e.g. the relay's {@code ChainDbChainReader}) overrides it so a local follower
+   * (LocalChainSync) and an N2N peer both track our reorgs.
+   */
+  default Optional<Point> rollbackPoint(Point cursor) {
+    return Optional.empty();
+  }
+
+  /**
    * Notification that the header at {@code point} was just rolled forward to a peer over ChainSync
    * (an <em>announce</em>). Called only by the ChainSync server when it sends a {@code
    * MsgRollForward} — never by BlockFetch's internal cursor walk — so it is an unambiguous announce
@@ -73,9 +92,9 @@ public interface ChainReader {
   /**
    * Notification that the peer has caught up to our tip and the ChainSync server is now <em>parked
    * waiting</em> for our chain to grow (it has sent {@code AwaitReply} and is blocked). Paired with
-   * {@link #onTipAvailable}, which fires when the wait ends (the chain grew and we are about to roll
-   * forward, or the peer disconnected). The default is a no-op; a consumer-observing decorator marks
-   * the consumer "ready at our tip" between the two — the forge-time readiness signal (#48).
+   * {@link #onTipAvailable}, which fires when the wait ends (the chain grew and we are about to
+   * roll forward, or the peer disconnected). The default is a no-op; a consumer-observing decorator
+   * marks the consumer "ready at our tip" between the two — the forge-time readiness signal (#48).
    */
   default void onAwaitTip() {}
 

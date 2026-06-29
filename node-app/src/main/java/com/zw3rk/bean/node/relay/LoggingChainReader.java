@@ -137,6 +137,14 @@ public final class LoggingChainReader implements ChainReader {
   }
 
   @Override
+  public Optional<Point> rollbackPoint(Point cursor) {
+    // Forward so reorg detection (RollBackward on a fork past a peer's cursor) is preserved through
+    // this decorator — otherwise the wrapper would fall back to the empty default and a wrapped
+    // reader would never roll a peer back over a reorg.
+    return delegate.rollbackPoint(cursor);
+  }
+
+  @Override
   public void onServedForward(Point point) {
     // Diffusion announce (#59): the ChainSync server calls this for every RollForward — tip-follow
     // AND catch-up — and never BlockFetch's cursor walk, so it captures the forge→announce for any
