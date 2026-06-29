@@ -1789,6 +1789,44 @@ spawn prompts or operator handoffs; do not collapse blocked evidence gates into 
   reports until archived scan JSON either pins real fixtures/tests or proves absence in the target
   range.
 
+### Next backlog worker batch while Muesli waits (2026-06-29)
+
+This is the next parallel-assignment queue after the Minswap V2 cache validation slice. Keep local
+workers scoped to bounded code/test/doc ownership. Do not assign production/public-coverage closure to a
+worker unless the needed Box A/Box B/Cloudflare/mainnet-index or primary-source authority is actually
+available.
+
+- [x] Active read-only backlog audit worker `Lovelace the 3rd` (`019f12d9-923b-7263-a9c2-2b62c6755d1d`):
+  re-scan the current lode todo set for any remaining bounded local implementation or regression-test
+  task after excluding Box A/B operator work, Cloudflare deploys, full-mainnet-index scans, recurring
+  production gates, and external source-authority blockers. Acceptance: either return a concrete
+  non-overlapping local task list with file/test ownership, or confirm that no clean local task remains.
+  Result: no remaining unchecked backlog item qualifies as bounded local implementation/test-hardening
+  under those exclusions; the next usable worker queue is external/operator-gated.
+- [x] If Lovelace finds a bounded local task, assign it as a worker-owned implementation slice with a
+  disjoint write set, focused +/- regression tests, lode todo updates, local verification, review, and a
+  meaningful commit before taking another local slice. Not applicable after the audit result above.
+- [x] If Lovelace confirms no bounded local task remains, keep the next batch as handoff-ready external
+  worker prompts only: WingRiders production backfill/load/evidence, CNT/CIP-26 refresh evidence,
+  Worker/static deploy evidence, deterministic mainnet mempool proof, live pending/filled proof,
+  Muesli/GeniusYield real-vector index scans, Splash/Spectrum authority/consumed-order evidence, and
+  VyFinance deployed-contract authority.
+- [ ] Minswap V2 production pending-intent worker prompt is ready but remains blocked on runtime
+  configuration and live evidence: configure `sentry-ingest` with the bean-index
+  `/dex/minswap-v2/pool-pairs` snapshot source, verify cache freshness on mainnet, then archive at least
+  one real decoded pending intent plus consumed-output filled/reconciled event before closing the
+  production decoding gate.
+- [ ] Full-index protocol-discovery worker prompts are ready but blocked on a complete mainnet index:
+  run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`, `muesliOrderBookAudit`,
+  `geniusYieldOrderBookAudit`, and `splashSpectrumConsumedOrderAudit` with their fail-closed
+  `--require-*` gates; archive JSON artifacts and only then assign fixture/decoder follow-up workers.
+- [ ] Operator deploy/reload worker prompts remain parked until a concrete production window exists:
+  WingRiders `--require-dex=WINGRIDERS_V2`, CNT/CIP-26 refresh, Worker/static status metadata, and
+  observatory screenshot evidence should be run from the existing evidence scripts rather than closed by
+  explanation.
+- [ ] Final linear-history worker prompt remains parked until all accepted local/operator commits are
+  present: re-check clean status, `master...HEAD`, and merge count, then land by fast-forward only.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public

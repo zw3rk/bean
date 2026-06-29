@@ -175,6 +175,13 @@ schemas.
 - [x] 2026-06-29 local-backlog audit is mirrored in the analytics ledger: after excluding operator,
   full-index, recurring, and external-authority gates, no clean unchecked local implementation item
   remains beyond hardening slices such as the Minswap ingest-cache tip guard.
+- [x] 2026-06-29 follow-up backlog-worker audit is mirrored in the analytics ledger:
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#next-backlog-worker-batch-while-muesli-waits-2026-06-29)
+  records that the latest read-only agent found no bounded local implementation/test item after
+  excluding operator, full-index, recurring, deploy, and authority gates. The next worker prompts stay
+  parked as WingRiders production coverage, CNT/CIP-26 reload evidence, Worker/static deploy evidence,
+  deterministic mainnet mempool proof, live pending/filled proof, full-index protocol scans,
+  Splash/Spectrum authority evidence, VyFinance authority evidence, and linear-only landing.
 - [x] 2026-06-29 VyFinance parallel authority recheck is mirrored in the analytics ledger:
   [2026-06-29-vyfinance-authority-recheck.md](../reports/2026-06-29-vyfinance-authority-recheck.md)
   records that public docs/GitHub/API/app/audit checks still found no deployable source/hash
