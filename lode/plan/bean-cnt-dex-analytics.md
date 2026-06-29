@@ -2146,6 +2146,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   heads, settings/API summaries, GitHub/app/API summaries, and a VyFinance docs keyword scan. The
   refresh found no new primary deployed-source/hash authority, so Splash/Spectrum and VyFinance remain
   blocked and local-only.
+- [x] Synthetic pending-order local evidence is archived in
+  [Pending-order local evidence bundle - 2026-06-30](../reports/2026-06-30-pending-order-local-evidence.md):
+  `pending-order-local-20260629T181421Z/` records captured-body rows, coordinator fetches,
+  pending/filled stream frames, browser replay, and Minswap V2 decoded pending-intent artifacts.
+  This proves the local evidence contract only; deterministic mainnet mempool and live
+  pending/filled proof remain unchecked below.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

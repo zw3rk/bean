@@ -828,6 +828,10 @@ schemas.
   [DEX source-authority refresh - 2026-06-30](../reports/2026-06-30-source-authority-refresh.md)
   keeps Splash/Spectrum and VyFinance blocked from public UI/status claims until primary
   deployed-source/hash authority and production route evidence exist.
+- [x] Current synthetic pending-order local evidence is mirrored in the analytics ledger:
+  [Pending-order local evidence bundle - 2026-06-30](../reports/2026-06-30-pending-order-local-evidence.md)
+  archives local pending/filled stream-frame and browser replay evidence, while deterministic mainnet
+  mempool and live pending/filled UI proof remain unchecked.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-28)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,

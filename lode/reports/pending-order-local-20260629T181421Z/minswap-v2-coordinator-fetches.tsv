@@ -1,0 +1,2 @@
+method	path	status	body_bytes	body_sha256	fetched_at
+GET	/v1/bodies/mainnet/tx/67e3fc05ac3bc701add02ecd47fd5f4b098cebaa805cf432bd0fb25375d7fe7b	200	462	8c830a86c637d73299b5b56979d377b451bf00221f92ffcf9ea1688e9fd80c62	2026-06-29T18:14:30.372738Z

@@ -200,9 +200,11 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
 - [reports/2026-06-30-next-dex-worker-batch.md](reports/2026-06-30-next-dex-worker-batch.md) — Next DEX worker batch - 2026-06-30
 - [reports/2026-06-30-parallel-worker-assignments.md](reports/2026-06-30-parallel-worker-assignments.md) — Parallel worker assignments - 2026-06-30
+- [reports/2026-06-30-pending-order-local-evidence.md](reports/2026-06-30-pending-order-local-evidence.md) — Pending-order local evidence bundle - 2026-06-30
 - [reports/2026-06-30-public-dex-cnt-recheck.md](reports/2026-06-30-public-dex-cnt-recheck.md) — Public DEX/CNT route recheck
 - [reports/2026-06-30-public-recheck-wrapper-fix.md](reports/2026-06-30-public-recheck-wrapper-fix.md) — Public DEX/CNT recheck wrapper fix
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
+- [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md](reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md) — Preview Public Cutover Preflight

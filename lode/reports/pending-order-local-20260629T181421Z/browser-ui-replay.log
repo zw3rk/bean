@@ -1,0 +1,14 @@
+(node:39593) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ replays a pending-order evidence bundle through the public mempool panel renderer (60.116459ms)
+✔ evidence replay rejects stream-frame payload drift (2.485833ms)
+✔ evidence replay rejects missing filled frames (1.889875ms)
+✔ replays generated pending-order local evidence bundle (0.788584ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 228.072125
