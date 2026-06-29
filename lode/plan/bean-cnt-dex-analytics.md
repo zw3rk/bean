@@ -1834,6 +1834,13 @@ available.
   explanation.
 - [ ] Final linear-history worker prompt remains parked until all accepted local/operator commits are
   present: re-check clean status, `master...HEAD`, and merge count, then land by fast-forward only.
+- [x] Local/operator-input preflight is current as of 2026-06-29:
+  [CNT/DEX gate preflight - 2026-06-29](../reports/2026-06-29-cnt-dex-gate-preflight.md)
+  records that this worktree has no `MAINNET_LSM_DIR`, no `/srv/bean-index/...` mainnet index paths,
+  no ClickHouse client/HTTP endpoint, no Wrangler, no `WORKER_VERSION`, and no controlled-node inputs.
+  Read-only agent `Newton the 4th` independently found no newly actionable bounded local
+  implementation/test task under those exclusions, so the unchecked worker prompts above remain parked
+  on external/operator inputs.
 
 ### Open missing-item todo ledger (2026-06-27)
 

@@ -198,6 +198,11 @@ schemas.
   confirms the public row set remains `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while
   `WINGRIDERS_V2` is still implemented-only; DEX pair-label, CNT label, and CIP-26/order-detail
   evidence pass for the current public load without closing future reload/deploy gates.
+- [x] Current local/operator-input preflight is mirrored in the analytics ledger:
+  [CNT/DEX gate preflight - 2026-06-29](../reports/2026-06-29-cnt-dex-gate-preflight.md)
+  records that no mainnet off-heap/LSM index, ClickHouse endpoint, Wrangler deploy environment,
+  controlled mainnet node, or upstream deployed-contract authority is available in this worktree, and
+  no newly actionable bounded local UI/API/test slice remains.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.

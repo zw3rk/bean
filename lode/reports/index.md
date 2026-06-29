@@ -40,6 +40,7 @@ title: "reports/ index"
 - [Tech-debt sweep — baseline 2148](2026-06-28-tech-debt-sweep.md)
 - [VyFinance official-source pass](2026-06-28-vyfinance-official-source-pass.md)
 - [WingRiders live identifier audit](2026-06-28-wingriders-live-identifier-audit.md)
+- [CNT/DEX gate preflight - 2026-06-29](2026-06-29-cnt-dex-gate-preflight.md)
 - [Koios ↔ Kalxas API parity — coverage gap analysis + conformance suite](2026-06-29-koios-kalxas-parity.md)
 - [Public DEX/CNT route recheck - 2026-06-29](2026-06-29-public-dex-cnt-recheck.md)
 - [Sentry API pending-order UI replay deploy](2026-06-29-sentry-api-ui-replay-deploy.md)
