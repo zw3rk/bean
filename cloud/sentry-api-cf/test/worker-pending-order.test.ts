@@ -176,6 +176,37 @@ test("POST /v1/stream/pending-order rejects zero decoded intent amounts before D
   assert.equal(calls.length, 0);
 });
 
+test("POST /v1/stream/pending-order rejects zero minimum receive amounts before DO routing", async () => {
+  const { env, calls } = fakeEnv();
+  const resp = await worker.fetch(
+    new Request("https://sentry.example/v1/stream/pending-order?network=mainnet", {
+      method: "POST",
+      headers: { Authorization: "Bearer stream-token" },
+      body: JSON.stringify({
+        order: {
+          network: "mainnet",
+          status: "pending",
+          dex: "MINSWAP_V2",
+          tx_id: "ab".repeat(32),
+          output_index: 0,
+          coin: "2500000",
+          intent: {
+            kind: "swap_exact_in",
+            offer: { asset: "lovelace", amount: "5000000" },
+            minimum_receive: { asset: "00".repeat(28) + ".0102", amount: "0" },
+          },
+        },
+      }),
+    }),
+    env as any,
+    ctx as any,
+  );
+
+  assert.equal(resp.status, 400);
+  assert.deepEqual(await resp.json(), { error: "bad pending order" });
+  assert.equal(calls.length, 0);
+});
+
 test("POST /v1/stream/pending-order rejects unknown DEX labels before DO routing", async () => {
   const { env, calls } = fakeEnv();
   const resp = await worker.fetch(
