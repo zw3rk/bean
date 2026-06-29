@@ -1321,6 +1321,12 @@ integration gate is actually complete.
 - [ ] Deterministic mainnet mempool body capture remains open until the controlled-node path archives
   real captured body bytes/digests, body timestamps, decoded DEX intents, consumed-output reconciliation,
   stream frames, and browser evidence.
+- [ ] Local pending-order stream-frame provenance still needs a live SSE capture gate: the current
+  local evidence bundle validates `stream-frames.txt`, but the stream file is produced from recorded
+  pending-order POST bodies. Add a local `/v1/stream?network=mainnet` subscriber before the synthetic
+  sink pushes, write `stream-frames.txt` from captured SSE bytes, require summary keys such as
+  `stream_source=local_sse` and `stream_frames=2`, and add positive/negative tests. This remains a
+  local gate and does not close deterministic mainnet mempool or live browser proof.
 - [x] Local pending-order timestamp provenance is complete without closing the mainnet gate:
   synthetic evidence requires UTC `observed_at` and `fetched_at` timestamps for announced and fetched
   bodies, so future controlled-node evidence cannot satisfy the wrapper with timestamp-free artifacts.
@@ -1332,6 +1338,12 @@ integration gate is actually complete.
   the browser-facing mempool table renderer is now a pure tested helper, and synthetic replay tests
   cover pending-to-filled replacement, active-network filtering, decoded intent text, row order, and
   ordinary mempool body-status rows.
+- [x] Local generated-evidence replay acceptance is complete without closing the mainnet gate:
+  `pending-order-evidence-replay.test.ts` replays a `scripts/pending-order-local-evidence.sh` bundle
+  through the same public mempool panel renderer, proving the filled event replaces the pending row,
+  decoded intent and stream timestamp render correctly, and body-captured rows stay visible. The
+  existing wrapper test now runs this replay gate against its generated evidence directory and covers
+  missing/drifted stream-frame payload negatives.
 - [x] Current Worker/static deploy evidence is archived for the pending-order UI replay bundle:
   `0.1.0+1dc03aa60ec8` is public, status/coverage protocol sets agree, DEX/CNT label evidence passes,
   and WingRiders remains correctly absent from `public_row_dexes` until its future backfill/load.

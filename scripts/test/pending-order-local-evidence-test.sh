@@ -359,6 +359,11 @@ grep -F '"last_seen":"2026-06-29T00:00:00Z"' "$TMP/evidence/pending-order-posts.
 grep -F '"last_seen":"2026-06-29T00:00:01Z"' "$TMP/evidence/pending-order-posts.jsonl" >/dev/null
 grep -F $'body_sha256\tfetched_at' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
 grep -F '2026-06-29T00:00:03Z' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
+(
+  cd "$ROOT/cloud/sentry-api-cf"
+  PENDING_ORDER_EVIDENCE_DIR="$TMP/evidence" \
+    node --test --experimental-transform-types test/pending-order-evidence-replay.test.ts
+)
 
 GRADLE_BIN="$fake_gradle" "$ROOT/scripts/pending-order-local-evidence.sh" \
   --run-id=dry_run \

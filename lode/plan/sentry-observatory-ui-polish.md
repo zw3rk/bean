@@ -297,6 +297,9 @@ schemas.
 - [ ] Deterministic mainnet inbound mempool and live pending-order proof remain missing until the
   controlled-node feed produces captured bodies, decoded orders, and consumed-output reconciliation
   evidence.
+- [ ] Local pending-order stream-frame provenance remains open in the analytics ledger: the current
+  local bundle validates `stream-frames.txt`, but still needs a local SSE subscriber capture gate
+  before it proves stream bytes were observed live rather than synthesized from recorded POST bodies.
 - [ ] Live pending/filled DEX order UI proof remains open until mainnet evidence includes captured
   bodies, decoded order intents, `pending_order` stream frames, consumed-output reconciliation, and
   visible browser rendering.
@@ -728,6 +731,11 @@ schemas.
   the observatory mempool table now renders stream overlays through tested pure helpers, including
   active-network filtering, pending-to-filled replacement, decoded intent text, row ordering, and
   ordinary mempool body-status rows. Deterministic mainnet mempool and live browser proof remain
+  unchecked.
+- [x] Local generated pending-order evidence replay is mirrored in the analytics plan:
+  generated `scripts/pending-order-local-evidence.sh` bundles are now replayed through the public
+  mempool panel renderer, with positive filled-over-pending/body-captured assertions and
+  missing/drifted stream-frame negatives. Deterministic mainnet mempool and live browser proof remain
   unchecked.
 - [x] The pending-order UI replay Worker/static bundle is deployed and archived: Worker
   `0.1.0+1dc03aa60ec8` serves the latest `/index.html` and `/panel-format.js`, `/v1/status` and
