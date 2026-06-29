@@ -75,9 +75,10 @@ schemas.
 - [x] Deploy the latest recent-DEX-trades panel and order-detail-capable Worker/static bundle after
   the Box A ClickHouse `dex_swap` schema migration is applied; then capture public route evidence for
   `/v1/dex/trades`, `/v1/dex/pairs`, `/v1/dex/pools`, and `/v1/dex/coverage`.
-- [ ] Add and backfill DEX decoders beyond the current Minswap V1/V2 + SundaeSwap V3 set; production
-  DEX rows are expected to be limited to those protocols until the next decoder modules exist. Track
-  per-protocol implementation in
+- [ ] Add and backfill public DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set; a
+  protocol can be locally implemented before it is accepted as public coverage, so close this only
+  after decoder tests, production export/load evidence, and `/v1/dex/coverage` rows exist. Track
+  per-protocol implementation and public-row gates in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md).
 - [ ] After each future DEX decoder/backfill, update `/v1/dex/coverage`, observatory copy, and
   route-level tests so the public UI states exactly which protocols are included.
