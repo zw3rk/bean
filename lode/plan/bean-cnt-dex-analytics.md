@@ -1880,6 +1880,14 @@ available.
   rejects the old aggregate alias. The public failure and current deployment gap are recorded in
   [Public DEX filtered aggregate regression - 2026-06-29](../reports/2026-06-29-public-dex-filtered-aggregate-regression.md).
   Public evidence remains open until the Worker is deployed and route checks pass.
+- [x] Follow-up filtered DEX volume SQL regression is fixed locally after the `db6014a` Worker deploy
+  proved no-pair `/v1/dex/trades` and filtered `/v1/dex/pairs` were public but exposed
+  `/v1/dex/volume?dex=<DEX>` returning ClickHouse `sum(String)` 502s. The filtered volume route now
+  computes `volume_raw` in a subquery, stringifies only in the outer select, and orders by
+  `volume_raw`; Worker tests reject the old `toString(sum(ada_volume)) AS ada_volume` and
+  `ORDER BY sum(ada_volume)` patterns. Evidence is recorded in
+  [Sentry API db6014a deploy and filtered volume regression - 2026-06-29](../reports/2026-06-29-sentry-api-db6014a-deploy-volume-regression.md).
+  Public evidence remains open until the follow-up Worker is deployed and route checks pass.
 - [x] Public DEX/CNT recheck report transcript commands are reconciled: the
   [2026-06-29 public route recheck](../reports/2026-06-29-public-dex-cnt-recheck.md) command block now
   shows the `tee` output paths that create `cip26-public-evidence.txt`, `dex-pair-label-audit.txt`,

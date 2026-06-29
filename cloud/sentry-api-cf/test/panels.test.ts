@@ -337,6 +337,11 @@ test("dexVolumeSql uses dex_swap when scoped by DEX because the daily MV is pair
   assert.match(sql, /AND dex = 'WINGRIDERS_V2'/);
   assert.match(sql, /'WINGRIDERS_V2' AS dex/);
   assert.doesNotMatch(sql, /any\(dex\) AS dex/);
+  assert.match(sql, /sum\(ada_volume\) AS volume_raw/);
+  assert.match(sql, /toString\(volume_raw\) AS ada_volume/);
+  assert.match(sql, /ORDER BY volume_raw DESC/);
+  assert.doesNotMatch(sql, /toString\(sum\(ada_volume\)\) AS ada_volume/);
+  assert.doesNotMatch(sql, /ORDER BY sum\(ada_volume\)/);
   assert.match(sql, /GROUP BY network, pair/);
 });
 

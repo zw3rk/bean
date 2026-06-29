@@ -502,6 +502,11 @@ schemas.
   filtered `/v1/dex/pairs` and `/v1/dex/volume` no longer select `any(dex) AS dex` while filtering
   `WHERE dex = ...`, preventing ClickHouse alias substitution from breaking required-DEX public label
   audits after deploy. Public evidence remains open until the fixed Worker is deployed.
+- [x] Current filtered DEX volume SQL hardening is mirrored in the analytics ledger:
+  after the `db6014a` Worker deploy made no-pair trades and filtered pairs public, filtered
+  `/v1/dex/volume?dex=<DEX>` still failed with ClickHouse `sum(String)`. The route now computes
+  `volume_raw` in a subquery and stringifies only in the outer select; public evidence remains open
+  until the follow-up Worker deploy passes.
 - [x] Current public recheck transcript bookkeeping is mirrored in the analytics ledger:
   the 2026-06-29 public DEX/CNT recheck report now documents the `tee` commands that created its text
   evidence artifacts beside the JSON audit outputs.

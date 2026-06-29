@@ -217,11 +217,13 @@ export function dexVolumeSql(net?: string, dex?: string): string {
   if (dex) {
     const validatedDex = validateDex(dex);
     return (
-      `SELECT network, pair, '${validatedDex}' AS dex, toString(sum(ada_volume)) AS ada_volume, count() AS trades
-       FROM sentry.dex_swap
-       WHERE toDate(observed_at) >= today() - 7${netClause(net, "AND")} AND dex = '${validatedDex}'
-       GROUP BY network, pair
-       ORDER BY sum(ada_volume) DESC LIMIT 100`
+      `SELECT network, pair, '${validatedDex}' AS dex, toString(volume_raw) AS ada_volume, trades
+       FROM (
+         SELECT network, pair, sum(ada_volume) AS volume_raw, count() AS trades
+         FROM sentry.dex_swap
+         WHERE toDate(observed_at) >= today() - 7${netClause(net, "AND")} AND dex = '${validatedDex}'
+         GROUP BY network, pair
+       ) ORDER BY volume_raw DESC LIMIT 100`
     );
   }
   return (

@@ -231,6 +231,11 @@ test("DEX routes accept a dex filter and pass it into ClickHouse SQL", async () 
   assert.match(volume.sql, /FROM sentry\.dex_swap/);
   assert.match(volume.sql, /'WINGRIDERS_V2' AS dex/);
   assert.doesNotMatch(volume.sql, /any\(dex\) AS dex/);
+  assert.match(volume.sql, /sum\(ada_volume\) AS volume_raw/);
+  assert.match(volume.sql, /toString\(volume_raw\) AS ada_volume/);
+  assert.match(volume.sql, /ORDER BY volume_raw DESC/);
+  assert.doesNotMatch(volume.sql, /toString\(sum\(ada_volume\)\) AS ada_volume/);
+  assert.doesNotMatch(volume.sql, /ORDER BY sum\(ada_volume\)/);
   assert.match(volume.sql, /AND network = 'mainnet'/);
   assert.match(volume.sql, /AND dex = 'WINGRIDERS_V2'/);
 
