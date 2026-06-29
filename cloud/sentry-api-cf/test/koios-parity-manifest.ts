@@ -213,8 +213,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   // ----------------------------------------------------------------------------------------------
   {
     category: "Address", method: "GET", koios: "/address_list", status: "missing",
-    kalxas: "/v1/address/list", sample: null, feasible: "no",
-    note: "OUT-OF-SCOPE for the current substrate: whole-chain address enumeration would OOM via allMatches(); needs a paged distinct-key index iterator (a scoped future increment); low value.",
+    kalxas: "/v1/address/list", sample: null, feasible: "partial",
+    note: "Served by bean-index Rich /addresses — a heap-safe paged distinct-key iterator (increment B); cursor paging, not the Koios Range header.",
   },
   {
     category: "Address", method: "POST", koios: "/address_info", status: "missing",
@@ -257,8 +257,8 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   // ----------------------------------------------------------------------------------------------
   {
     category: "Stake Account", method: "GET", koios: "/account_list", status: "missing",
-    kalxas: "/v1/account/list", sample: null, feasible: "no",
-    note: "OUT-OF-SCOPE for the current substrate: whole-chain stake-account enumeration; needs a paged distinct-key iterator over the by-stake index (a scoped future increment); low value.",
+    kalxas: "/v1/account/list", sample: null, feasible: "partial",
+    note: "Served by bean-index Rich /accounts — paged distinct stake-credential iterator (increment B); bech32 stake addresses + raw credential.",
   },
   {
     category: "Stake Account", method: "POST", koios: "/account_info", status: "missing",

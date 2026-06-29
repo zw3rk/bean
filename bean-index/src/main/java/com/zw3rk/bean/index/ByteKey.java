@@ -36,6 +36,11 @@ final class ByteKey {
     this.hash = Arrays.hashCode(bytes);
   }
 
+  /** The wrapped bytes (shared, not copied — the source array is immutable). */
+  byte[] bytes() {
+    return bytes;
+  }
+
   @Override
   public boolean equals(Object o) {
     return this == o || (o instanceof ByteKey b && hash == b.hash && Arrays.equals(bytes, b.bytes));

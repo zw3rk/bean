@@ -495,6 +495,39 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     return new ArrayList<>(assets);
   }
 
+  @Override
+  public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
+    return pageDistinctKeys(byAddress, after, limit);
+  }
+
+  @Override
+  public List<byte[]> pageDistinctStakeCredKeys(byte[] after, int limit) {
+    return pageDistinctKeys(byStakeCred, after, limit);
+  }
+
+  /**
+   * One page of distinct keys of a multimap store, in sorted order, strictly &gt; {@code after}.
+   * Streams {@link LsmSortedStore#entries()} (globally sorted) — heap-safe: only the page is held.
+   * Paging restarts the scan from the store head and skips up to {@code after}, so later pages scan
+   * more (fine for the low-traffic list routes); a range-start iterator would optimise it later.
+   */
+  private static List<byte[]> pageDistinctKeys(LsmSortedStore store, byte[] after, int limit) {
+    List<byte[]> out = new ArrayList<>();
+    byte[] prev = null;
+    var it = store.entries();
+    while (it.hasNext() && out.size() < limit) {
+      byte[] k = it.next().key();
+      if (prev != null && Arrays.equals(k, prev)) {
+        continue; // dedupe the multimap's repeated key (one entry per value)
+      }
+      prev = k;
+      if (after == null || Arrays.compareUnsigned(k, after) > 0) {
+        out.add(k.clone());
+      }
+    }
+    return out;
+  }
+
   /** Every match (a full scan over the matches map), for snapshots / oracle cross-checks. */
   public List<Match> allMatches() {
     List<Match> out = new ArrayList<>();

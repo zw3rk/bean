@@ -85,6 +85,8 @@ export const BEAN_SERVER_ROUTES: Record<BeanServer, readonly string[]> = {
     "/policy/{policyId}/mints",
     "/tx/metalabels",
     "/tx/by-metalabel/{label}",
+    "/addresses",
+    "/accounts",
     "/dex/pools",
     "/dex/pool/{id}",
     "/dex/pairs",
@@ -233,6 +235,10 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
     server: "kupo", route: "/matches/{pattern}", level: "covered",
     note: "value.assets across the by-address matches; or Rich /address.",
   },
+  "/address_list": {
+    server: "rich", route: "/addresses", level: "partial",
+    note: "Paged distinct used addresses via a heap-safe distinct-key iterator (Rich /addresses, increment B). Cursor paging, not the Koios Range header.",
+  },
 
   // --- Stake Account (Kupo resolves stake1… → stake-credential pattern) ---
   "/account_info": {
@@ -242,6 +248,10 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   "/account_info_cached": {
     server: "kupo", route: "/matches/{pattern}", level: "partial",
     note: "Koios's cached account_info; same data (controlled UTxO + assets under the stake credential).",
+  },
+  "/account_list": {
+    server: "rich", route: "/accounts", level: "partial",
+    note: "Paged distinct stake credentials (Rich /accounts, increment B) — bech32 stake addresses + raw credential.",
   },
   "/account_utxos": {
     server: "kupo", route: "/matches/{pattern}", level: "covered",

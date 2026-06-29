@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -239,6 +240,49 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
     events.addAll(overlay.assetMintHistory(asset));
     events.sort(Comparator.comparingLong(MintEvent::slot));
     return events;
+  }
+
+  @Override
+  public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
+    return mergeDistinct(
+        base.pageDistinctAddresses(after, limit), overlay.pageDistinctAddresses(after, limit), limit);
+  }
+
+  @Override
+  public List<byte[]> pageDistinctStakeCredKeys(byte[] after, int limit) {
+    return mergeDistinct(
+        base.pageDistinctStakeCredKeys(after, limit),
+        overlay.pageDistinctStakeCredKeys(after, limit),
+        limit);
+  }
+
+  /** Merge two sorted-distinct key pages into one sorted-distinct page of at most {@code limit}. */
+  private static List<byte[]> mergeDistinct(List<byte[]> a, List<byte[]> b, int limit) {
+    List<byte[]> out = new ArrayList<>();
+    int i = 0;
+    int j = 0;
+    while ((i < a.size() || j < b.size()) && out.size() < limit) {
+      byte[] pick;
+      if (i >= a.size()) {
+        pick = b.get(j++);
+      } else if (j >= b.size()) {
+        pick = a.get(i++);
+      } else {
+        int c = Arrays.compareUnsigned(a.get(i), b.get(j));
+        if (c < 0) {
+          pick = a.get(i++);
+        } else if (c > 0) {
+          pick = b.get(j++);
+        } else {
+          pick = a.get(i++);
+          j++; // same key in both layers — consume both
+        }
+      }
+      if (out.isEmpty() || !Arrays.equals(out.get(out.size() - 1), pick)) {
+        out.add(pick);
+      }
+    }
+    return out;
   }
 
   @Override

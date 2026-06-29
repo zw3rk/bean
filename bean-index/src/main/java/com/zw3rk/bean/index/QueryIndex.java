@@ -103,5 +103,25 @@ public interface QueryIndex {
    */
   List<AssetId> mintedAssets();
 
+  /**
+   * One page of distinct used addresses (Koios {@code address_list}) — up to {@code limit} address
+   * byte-strings, in unsigned-ascending key order, strictly greater than {@code after} ({@code null}
+   * ⇒ from the start). Defaults to empty for minimal test stubs; the four backends override it.
+   * Cursor = the last returned key. (The OffHeap path streams; the optional RocksDb path sorts in
+   * memory and is not mainnet-scale.)
+   */
+  default List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
+    return List.of();
+  }
+
+  /**
+   * One page of distinct stake-credential keys (Koios {@code account_list}) — up to {@code limit}
+   * {@code credKey} byte-strings ({@code isScript ‖ hash28}), unsigned-ascending, {@code > after}.
+   * Defaults to empty; the four backends override it.
+   */
+  default List<byte[]> pageDistinctStakeCredKeys(byte[] after, int limit) {
+    return List.of();
+  }
+
   List<Match> allMatches();
 }

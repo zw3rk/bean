@@ -482,6 +482,27 @@ public final class InMemoryIndex implements LiveIndex {
     return new ArrayList<>(assetSupply.keySet());
   }
 
+  @Override
+  public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
+    return byAddress.keySet().stream()
+        .map(ByteKey::bytes)
+        .filter(k -> after == null || Arrays.compareUnsigned(k, after) > 0)
+        .sorted(Arrays::compareUnsigned)
+        .limit(limit)
+        .map(byte[]::clone)
+        .toList();
+  }
+
+  @Override
+  public List<byte[]> pageDistinctStakeCredKeys(byte[] after, int limit) {
+    return byStakeCred.keySet().stream()
+        .map(IndexCodecs::credKey)
+        .filter(k -> after == null || Arrays.compareUnsigned(k, after) > 0)
+        .sorted(Arrays::compareUnsigned)
+        .limit(limit)
+        .toList();
+  }
+
   /**
    * Every match (created output), spent or not — the backing set for the {@code /matches} surface.
    */

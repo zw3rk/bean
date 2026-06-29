@@ -556,6 +556,45 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   }
 
   @Override
+  public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
+    return pageDistinctVariableKeys(Cf.BY_ADDRESS, after, limit);
+  }
+
+  @Override
+  public List<byte[]> pageDistinctStakeCredKeys(byte[] after, int limit) {
+    return pageDistinctVariableKeys(Cf.BY_STAKE_CRED, after, limit);
+  }
+
+  /**
+   * One sorted page of distinct {@code variableKey([len][orig][rk])} prefixes, &gt; {@code after}.
+   * The CF order is length-prefixed, not lexicographic on {@code orig}, so to return the canonical
+   * (lexicographic-on-orig) page this collects the distinct prefixes into a sorted set then takes the
+   * page. <b>Not mainnet-scale</b> (the set holds every distinct key) — RocksDb is the optional
+   * follow-on backend (ADR-0023); the production OffHeap path streams instead.
+   */
+  private List<byte[]> pageDistinctVariableKeys(Cf c, byte[] after, int limit) {
+    java.util.TreeSet<byte[]> distinct = new java.util.TreeSet<>(java.util.Arrays::compareUnsigned);
+    try (RocksIterator it = db.newIterator(handle(c))) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        byte[] orig = originalFromVariableKey(it.key());
+        if (after == null || java.util.Arrays.compareUnsigned(orig, after) > 0) {
+          distinct.add(orig);
+        }
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to page RocksDB distinct keys", e);
+    }
+    return distinct.stream().limit(limit).toList();
+  }
+
+  /** Recover {@code orig} from a {@code variableKey} = {@code [len:4][orig:len][rk]}. */
+  private static byte[] originalFromVariableKey(byte[] key) {
+    int len = ByteBuffer.wrap(key, 0, Integer.BYTES).getInt();
+    return java.util.Arrays.copyOfRange(key, Integer.BYTES, Integer.BYTES + len);
+  }
+
+  @Override
   public List<Match> allMatches() {
     List<Match> out = new ArrayList<>();
     try (RocksIterator it = db.newIterator(handle(Cf.MATCHES))) {

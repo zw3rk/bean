@@ -61,6 +61,7 @@ public final class EntityApi {
   private final HandleResolver handles;
   private final HandleIndex handleIndex; // nullable: historical $handle resolution (Workstream F)
   private final Cip26Cache cip26; // nullable: off-chain CIP-26 registry overlay (ticker/decimals)
+  private final int networkId; // 1 = mainnet, 0 = testnet — the nibble for account_list stake bech32
 
   public EntityApi(QueryIndex index) {
     this(index, null, null);
@@ -71,10 +72,15 @@ public final class EntityApi {
   }
 
   public EntityApi(QueryIndex index, HandleIndex handleIndex, Cip26Cache cip26) {
+    this(index, handleIndex, cip26, MAINNET);
+  }
+
+  public EntityApi(QueryIndex index, HandleIndex handleIndex, Cip26Cache cip26, int networkId) {
     this.index = Objects.requireNonNull(index, "index");
     this.handles = new HandleResolver(index);
     this.handleIndex = handleIndex;
     this.cip26 = cip26;
+    this.networkId = networkId & 0x0F;
   }
 
   /** Address entity: unspent balance (ada + assets), utxo/tx counts, tx list, stake address. */
@@ -364,6 +370,45 @@ public final class EntityApi {
     Json.Arr arr = Json.arr();
     txs.forEach(arr::str);
     return arr.build();
+  }
+
+  /**
+   * One page of used addresses (Koios {@code address_list}) — the {@link Page} cursor envelope of
+   * distinct bech32 addresses. {@code after} is the previous page's {@code next_cursor} (raw address
+   * bytes); {@code null} starts from the beginning.
+   */
+  public String addressList(byte[] after, int limit) {
+    List<byte[]> keys = index.pageDistinctAddresses(after, limit);
+    java.util.List<String> items = new java.util.ArrayList<>(keys.size());
+    for (byte[] k : keys) {
+      items.add(Json.obj().str("address", CardanoAddress.toBech32(k)).build());
+    }
+    byte[] cursor = keys.size() < limit ? null : keys.get(keys.size() - 1);
+    return Page.envelope(items, cursor);
+  }
+
+  /**
+   * One page of stake accounts (Koios {@code account_list}) — distinct stake credentials as bech32
+   * reward addresses (using the wired network nibble) + the raw credential. Cursor = the raw
+   * {@code credKey} ({@code isScript ‖ hash28}).
+   */
+  public String accountList(byte[] after, int limit) {
+    List<byte[]> keys = index.pageDistinctStakeCredKeys(after, limit);
+    java.util.List<String> items = new java.util.ArrayList<>(keys.size());
+    for (byte[] k : keys) {
+      boolean isScript = k[0] == 1;
+      byte[] reward = new byte[29];
+      reward[0] = (byte) ((isScript ? 0xF0 : 0xE0) | networkId);
+      System.arraycopy(k, 1, reward, 1, 28);
+      items.add(
+          Json.obj()
+              .str("stake_address", CardanoAddress.toBech32(reward))
+              .str("stake_credential", HEX.formatHex(Arrays.copyOfRange(k, 1, 29)))
+              .bool("is_script", isScript)
+              .build());
+    }
+    byte[] cursor = keys.size() < limit ? null : keys.get(keys.size() - 1);
+    return Page.envelope(items, cursor);
   }
 
   /** Policy entity: the distinct assets minted/seen under a policy and their supplies. */
