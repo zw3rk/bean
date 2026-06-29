@@ -110,8 +110,7 @@ public record NodeConfig(
         case "flag", "enforce" ->
             throw new IllegalArgumentException(
                 "--peer-governor: flag/enforce reserved — not yet implemented (shadow stage only)");
-        default ->
-            throw new IllegalArgumentException("--peer-governor: off|shadow, got: " + s);
+        default -> throw new IllegalArgumentException("--peer-governor: off|shadow, got: " + s);
       };
     }
   }
