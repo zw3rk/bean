@@ -960,9 +960,42 @@ public final class MultiPeerFollower {
         intersect instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
             ? found.point()
             : null;
+    // GENESIS / PROVENANCE GATE (incident #52). A peer can return ANY point as the ChainSync
+    // intersection — it is NOT constrained to the points we offered. The cross-network adoption that
+    // wedged a Preview producer onto the Preprod chain entered here: the foreign peer passed the
+    // magic-2 handshake (cross-testnet pool-key reuse) and returned a Preprod block hash as the
+    // intersection, which bean trusted blindly. From an empty (fresh-from-snapshot) store the reorg
+    // executor's bootstrap path then adopts the whole foreign branch with no ancestor check.
+    //
+    // INVARIANT: bean only ever adopts a chain that intersects its OWN chain at a real, verified
+    // point. The verified points are exactly the ones we OFFERED — our chain-store checkpoints, or
+    // the trusted fallback-start (snapshot/overlay) point when our store is empty. So the returned
+    // intersection MUST be one of `intersectPoints`. Anything else is a chain that does not descend
+    // from our genesis: reject the fragment, ban the peer, and never adopt — regardless of the magic
+    // handshake or the Praos crypto check passing (both are defeated by cross-testnet key reuse).
+    if (anchorPoint != null && !intersectPoints.contains(anchorPoint)) {
+      registry.ban(peer);
+      System.err.printf(
+          "[multipeer] peer %s BANNED — foreign/non-descending chain: returned intersection %s is"
+              + " not one of the %d points we offered (does not descend from our chain). Rejecting"
+              + " the fragment; no adopt.%n",
+          peer, anchorPoint, intersectPoints.size());
+      return null;
+    }
     byte[] anchor = anchorPoint != null ? anchorPoint.hash() : new byte[0];
     PeerHeaderValidator validator = validatorFactory.get();
-    fastForwardToAnchor(validator, anchor);
+    // Fail-loud (incident #52, gap 2): seed the validator up to the anchor. A non-empty anchor that
+    // is neither the fallback-start nor a real stored block cannot be fast-forwarded to — adopting
+    // off it would follow a mis-seeded validator on a non-descending chain. Defence-in-depth behind
+    // the offered-points gate above (which the empty anchor / fallback-start bootstrap passes).
+    if (!fastForwardToAnchor(validator, anchor)) {
+      registry.ban(peer);
+      System.err.printf(
+          "[multipeer] peer %s BANNED — intersection %s is not on our chain (not the fallback-start"
+              + " and absent from the chain store). Rejecting the fragment; no adopt.%n",
+          peer, anchorPoint);
+      return null;
+    }
     CandidateFragment fragment = new CandidateFragment(anchor, validator, 2160);
     if (!registry.register(peer, fragment)) {
       return null;
@@ -976,13 +1009,26 @@ public final class MultiPeerFollower {
   /**
    * Evolve a fresh validator (seeded at the snapshot) through the on-chain headers up to {@code
    * anchorHash} so its nonce/opcert state is current at the fragment's anchor before it validates
-   * the candidate suffix. No-op when the anchor is our chain's start (the snapshot point itself,
-   * which is not a stored block) — the seed state is already correct there. Costs one walk of the
-   * settled chain per peer connect; a shared tip-nonce cache is the future optimisation.
+   * the candidate suffix.
+   *
+   * <p>Returns {@code true} on a valid seed: either a legitimate no-op — the anchor is our chain's
+   * start (the empty anchor, or the trusted fallback-start / snapshot point, which is not a stored
+   * block) so the seed state is already correct there — or the validator was fast-forwarded through
+   * the settled headers up to a real stored anchor. Returns {@code false} <em>fail-loud</em>
+   * (incident #52, gap 2) when the anchor is non-empty, is NOT the fallback-start, and is absent
+   * from the chain store: there is nothing to fast-forward to, so seeding a validator at it and
+   * adopting off it would mis-seed against a chain that does not descend from ours — the caller must
+   * reject the fragment and ban the peer rather than silently follow a mis-seeded validator. Costs
+   * one walk of the settled chain per peer connect; a shared tip-nonce cache is the future
+   * optimisation.
    */
-  private void fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
-    if (anchorHash.length == 0 || chainDb.get(anchorHash).isEmpty()) {
-      return;
+  private boolean fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
+    if (anchorHash.length == 0
+        || (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash()))) {
+      return true; // genuine bootstrap from the empty / offered fallback-start anchor: seed is right
+    }
+    if (chainDb.get(anchorHash).isEmpty()) {
+      return false; // a non-empty, non-fallback anchor absent from our chain — fail loud, don't seed
     }
     List<BlockHeader> trusted = new ArrayList<>();
     Optional<StoredBlock> cur = chainDb.next(null);
@@ -995,6 +1041,7 @@ public final class MultiPeerFollower {
       cur = chainDb.next(b.hash());
     }
     validator.fastForwardThrough(trusted);
+    return true;
   }
 
   /**
