@@ -158,3 +158,35 @@ producer-latency backstop feeding the governor's `PeerMetrics`, not as a paralle
 - `node-app/.../node/FullNodeMain.java` — wires mode + `RttView` (shared `RttTracker`) + roots.
 - Tests: `NodeConfigTest` (parse), `ShadowGovernorTest` (pure compute + mapping + quality),
   `MultiPeerFollowerShadowTest` (non-invasiveness + exception-isolation + the would-be action).
+
+## #59 implementation state (2026-06-29)
+
+Built + tested + merged (this branch); FLAG/FLIP live-rollout stays soak-gated.
+
+- **A — big-ledger backbone peering + sqrt (DONE, LIVE in any mode).** `LedgerPeers` already had
+  the `sqrt`-flatten (ALL) + top-90% (`selectBig`, `BIG_LEDGER_PEER_QUOTA`) math; `GovernorPeerProvider`
+  never used it. New `governorPeers(...) -> GovernorPeers(all, bigLedger)` samples + RESERVES the
+  backbone into `all`; `FullNodeMain` now feeds the follow set from it (`bigLedgerTarget = max(2,
+  peerTarget/4)`). This is the **non-stake reach lever** — our forged block reaches the fast core
+  directly — and it works regardless of governor mode. (`GovernorPeerProviderTest` 11/11.)
+- **B — real upstreamyness/fetchyness metrics (BUILT + TESTED).** `PeerQualityTracker` (windowed
+  first-to-deliver count + fetch contribution → `quality`). `PeerQualityTrackerTest` 10/10.
+- **C — FLAG/ENFORCE modes (DONE, functional).** `--peer-governor flag|enforce` now parse;
+  `shadowDecision` computes for SHADOW/FLAG/ENFORCE (OFF short-circuits); `governorAct`/`governorTrim`
+  apply the governor's over-active `DemoteHot` to trim `desired` by quality before reconcile (SHADOW
+  still only logs). OFF (default) = zero behaviour change.
+
+### Honest finding — the flat-model limit
+bean's live model is **flat connect-all** (connected ≈ active, no warm/hot split). With
+`shadowTargets(active = desired.size())` the governor's `DemoteHot` only fires on genuine over-target
+transients, so FLAG/ENFORCE's quality-trim is modest. A **rich** quality-trim ("oversample a warm
+pool, keep the best N hot by quality") needs a real **warm/hot split** in the follow loop — a larger,
+separate refactor. The high-value reach win (A) does NOT depend on it.
+
+### Residuals (for the FLAG/ENFORCE LIVE rollout — soak-gated)
+1. **Feed B's real metric into the quality.** `ShadowGovernor.metrics` still uses the freshness/RTT/
+   recency proxy; wire `PeerQualityTracker` (record on RollForward + on fetch; add `quality` to the
+   `Snapshot`) so the trim ranks by real upstreamyness/fetchyness.
+2. **Big-ledger trim-protection.** Before FLAG/ENFORCE goes live, flow `GovernorPeers.bigLedger()` into
+   `governorAct`'s protected set (union with roots) so the trim never sheds the backbone.
+3. **Warm/hot split** (optional, for the rich quality-trim above).

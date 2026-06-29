@@ -880,14 +880,23 @@ public final class FullNodeMain {
         // nothing). Our pool ids are the producer's cold-key Blake2b-224 hashes.
         final java.util.Set<String> ownPoolIds =
             producerMode ? NodeBootstrap.ownPoolIds(poolKeysDirs, network) : java.util.Set.of();
+        // #59: also sample the big-ledger backbone (top-90%-stake pools' relays) and RESERVE it into
+        // the follow set, so our forged blocks reach the fast-propagating core directly (the
+        // non-stake reach lever — diffusion-reach-and-peer-selection.md §5). `governorPeers().all()`
+        // includes the backbone; `.bigLedger()` (the FLAG/ENFORCE trim-protection feed) is a
+        // follow-up — irrelevant while the governor is OFF/SHADOW (no trim).
+        final int bigLedgerTarget = Math.max(2, peerTarget / 4);
         ledgerPeerSupplier =
             () ->
-                com.zw3rk.bean.node.p2p.GovernorPeerProvider.peers(
-                    roots, tracker.ledgerState(), dns, peerTarget, rng, ownPoolIds);
+                com.zw3rk.bean.node.p2p.GovernorPeerProvider.governorPeers(
+                        roots, tracker.ledgerState(), dns, peerTarget, bigLedgerTarget, ownPoolIds, rng)
+                    .all();
         peers = ledgerPeerSupplier.get(); // seed the initial follow set (also sizes the registry)
         System.out.printf(
-            "🌐 governor peer set: %d peers (config roots + ledger pools%s), live churn ON%n",
+            "🌐 governor peer set: %d peers (config roots + ledger pools + ~%d big-ledger backbone%s),"
+                + " live churn ON%n",
             peers.size(),
+            bigLedgerTarget,
             ownPoolIds.isEmpty() ? "" : ", excluding " + ownPoolIds.size() + " own pool(s)");
       }
       // Sticky follow set (#61): keep ~75% of peers across reconciles so they stay hot and our
