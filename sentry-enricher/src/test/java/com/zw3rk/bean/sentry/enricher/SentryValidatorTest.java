@@ -26,8 +26,11 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -61,6 +64,16 @@ final class SentryValidatorTest {
             h, h, 100 + tag, 10 + tag, 0, rawKey, SentryPayload.VerifyStatus.OK));
   }
 
+  private static String blockKey(String network, int tag) {
+    byte[] h = new byte[32];
+    Arrays.fill(h, (byte) tag);
+    return "raw/" + network + "/block/" + HexFormat.of().formatHex(h);
+  }
+
+  private static String blockSuffix(String network, int tag) {
+    return blockKey(network, tag).substring("raw/".length());
+  }
+
   @Test
   void processesInOrderHaltsAtAnUnavailableBodyThenResumes(@TempDir Path tmp) throws Exception {
     Path data = Files.createDirectories(tmp.resolve("data"));
@@ -71,15 +84,15 @@ final class SentryValidatorTest {
             StandardOpenOption.WRITE,
             StandardOpenOption.APPEND)) {
       CborEventLog.append(
-          ch, SentryEventCodec.encode(blockBody("preview", 1, "raw/preview/block/aa")));
+          ch, SentryEventCodec.encode(blockBody("preview", 1, blockKey("preview", 1))));
       CborEventLog.append(
-          ch, SentryEventCodec.encode(blockBody("preview", 2, "raw/preview/block/bb")));
+          ch, SentryEventCodec.encode(blockBody("preview", 2, blockKey("preview", 2))));
     }
 
     // Body store: block 1 present (garbage — undecodable, so no result row but still 'processed');
     // block 2 absent at first, so the pass must halt after block 1 (order preserved).
     Map<String, byte[]> r2 = new HashMap<>();
-    r2.put("preview/block/aa", new byte[] {1, 2, 3});
+    r2.put(blockSuffix("preview", 1), new byte[] {1, 2, 3});
     CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
 
     SentryValidator validator = new SentryValidator(data, tmp.resolve("out"), fetcher);
@@ -89,7 +102,7 @@ final class SentryValidatorTest {
     assertEquals(0, validator.validateOnce(), "block 2 still unavailable → nothing new");
 
     // Block 2's body appears → the next pass resumes from where it halted.
-    r2.put("preview/block/bb", new byte[] {4, 5, 6});
+    r2.put(blockSuffix("preview", 2), new byte[] {4, 5, 6});
     assertEquals(1, validator.validateOnce(), "block 2 now processed");
     assertEquals(2, validator.validatedCount());
   }
@@ -108,14 +121,14 @@ final class SentryValidatorTest {
             StandardOpenOption.APPEND)) {
       // Same object key (same block), three different sensors (different tags/ids).
       CborEventLog.append(
-          ch, SentryEventCodec.encode(blockBody("preview", 1, "raw/preview/block/aa")));
+          ch, SentryEventCodec.encode(blockBody("preview", 1, blockKey("preview", 1))));
       CborEventLog.append(
-          ch, SentryEventCodec.encode(blockBody("preview", 2, "raw/preview/block/aa")));
+          ch, SentryEventCodec.encode(blockBody("preview", 2, blockKey("preview", 1))));
       CborEventLog.append(
-          ch, SentryEventCodec.encode(blockBody("preview", 3, "raw/preview/block/aa")));
+          ch, SentryEventCodec.encode(blockBody("preview", 3, blockKey("preview", 1))));
     }
     Map<String, byte[]> r2 = new HashMap<>();
-    r2.put("preview/block/aa", new byte[] {1, 2, 3});
+    r2.put(blockSuffix("preview", 1), new byte[] {1, 2, 3});
     SentryValidator validator =
         new SentryValidator(data, tmp.resolve("out"), s -> Optional.ofNullable(r2.get(s)));
 
@@ -135,13 +148,13 @@ final class SentryValidatorTest {
             StandardOpenOption.WRITE,
             StandardOpenOption.APPEND)) {
       CborEventLog.append(
-          ch, SentryEventCodec.encode(blockBody("preview", 1, "raw/preview/block/aa")));
+          ch, SentryEventCodec.encode(blockBody("preview", 1, blockKey("preview", 1))));
       CborEventLog.append(
-          ch, SentryEventCodec.encode(blockBody("preview", 2, "raw/preview/block/bb")));
+          ch, SentryEventCodec.encode(blockBody("preview", 2, blockKey("preview", 2))));
     }
     Map<String, byte[]> r2 = new HashMap<>();
-    r2.put("preview/block/aa", new byte[] {1, 2, 3});
-    r2.put("preview/block/bb", new byte[] {4, 5, 6});
+    r2.put(blockSuffix("preview", 1), new byte[] {1, 2, 3});
+    r2.put(blockSuffix("preview", 2), new byte[] {4, 5, 6});
     CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
 
     SentryValidator v1 = new SentryValidator(data, out, fetcher);
@@ -152,5 +165,32 @@ final class SentryValidatorTest {
     SentryValidator v2 = new SentryValidator(data, out, fetcher);
     assertEquals(2, v2.validatedCount(), "resumed from the snapshot, not genesis");
     assertEquals(0, v2.validateOnce(), "nothing new to process after resuming");
+  }
+
+  @Test
+  void malformedRawObjectKeyDoesNotFetch(@TempDir Path tmp) throws Exception {
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    try (FileChannel ch =
+        FileChannel.open(
+            data.resolve("events.cbor.log"),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.APPEND)) {
+      CborEventLog.append(
+          ch, SentryEventCodec.encode(blockBody("preview", 1, "raw/preview/block/aa")));
+    }
+    List<String> fetched = new ArrayList<>();
+    SentryValidator validator =
+        new SentryValidator(
+            data,
+            tmp.resolve("out"),
+            s -> {
+              fetched.add(s);
+              return Optional.empty();
+            });
+
+    assertEquals(1, validator.validateOnce(), "malformed key is permanently skipped");
+    assertEquals(1, validator.validatedCount());
+    assertEquals(List.of(), fetched, "malformed key must not reach the coordinator fetcher");
   }
 }

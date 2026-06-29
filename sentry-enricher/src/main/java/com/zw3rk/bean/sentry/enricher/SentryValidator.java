@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.io.BufferedWriter;
@@ -124,7 +125,13 @@ public final class SentryValidator {
     int done = 0;
     for (long i = processedBlocks; i < keys.size() && done < MAX_PER_PASS; i++) {
       String key = keys.get((int) i);
-      Optional<byte[]> body = fetcher.apply(CoordinatorEnricher.keySuffix(key));
+      Optional<String> suffix = BodyKeys.publicSuffixForStoreKey(key);
+      if (suffix.isEmpty()) {
+        processedBlocks = i + 1;
+        done++;
+        continue;
+      }
+      Optional<byte[]> body = fetcher.apply(suffix.get());
       if (body.isEmpty()) {
         break; // not in R2 yet — preserve order, retry next pass
       }

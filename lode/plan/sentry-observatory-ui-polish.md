@@ -488,9 +488,10 @@ schemas.
   operational evidence and CIP-26 reload dry-runs now redact ClickHouse password/token-like arguments,
   the operational evidence dry-run also redacts credentials embedded in `CLICKHOUSE_HTTP_URL`, and the
   reload smoke fake API includes the `/v1/dex/trades` route required by current public evidence.
-- [ ] Shared JDK body-key consumer hardening remains open locally: enricher, validator, ingest, and
-  coordinator consumers should share strict `raw/<network>/<tx|block>/<64-lowercase-hex>` parsing so
-  malformed stored or captured body keys cannot trigger coordinator body fetches.
+- [x] Shared JVM body-key consumer hardening is mirrored in the analytics ledger: `sentry-event` now
+  owns strict `raw/<network>/<tx|block>/<64-lowercase-hex>` parsing, and coordinator, enricher,
+  ingest, and validator consumers use it so malformed stored or captured body keys cannot trigger
+  coordinator body fetches.
 - [x] Cloudflare sentry-api body-route fetch-boundary tests are mirrored in the analytics ledger:
   route tests now prove valid coordinator block-body fetch URLs for `/v1/block-contents` and
   block-hash-indexed `/v1/tx-detail`, 404-to-unavailable handling, malformed-hash no-fetch behavior,

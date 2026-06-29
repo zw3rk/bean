@@ -35,6 +35,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -171,21 +172,25 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
-  void keySuffixStripsRawPrefixForCoordinatorFetches() {
+  void keySuffixAcceptsOnlyStrictRawBodyKeys() {
+    String id = "ab".repeat(32);
     assertEquals(
-        "preview/tx/abcd", PendingDexOrderPushSink.keySuffix("raw/preview/tx/abcd"));
-    assertEquals("preview/tx/abcd", PendingDexOrderPushSink.keySuffix("preview/tx/abcd"));
+        Optional.of("preview/tx/" + id), PendingDexOrderPushSink.keySuffix("raw/preview/tx/" + id));
+    assertEquals(Optional.empty(), PendingDexOrderPushSink.keySuffix("raw/preview/tx/abcd"));
+    assertEquals(Optional.empty(), PendingDexOrderPushSink.keySuffix("preview/tx/" + id));
   }
 
   @Test
   void txBodySeenFetchesRawBodyFromCoordinatorSuffix() throws InterruptedException {
+    String id = "01".repeat(32);
     try (PendingDexOrderPushSink sink = sink()) {
-      sink.accept(txBodyEvent("raw/preview/tx/abcd"));
+      sink.accept(txBodyEvent("raw/preview/tx/" + id));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
       assertTrue(
           requests.stream()
-              .anyMatch(r -> r.method().equals("GET") && r.path().equals("/v1/bodies/preview/tx/abcd")),
+              .anyMatch(
+                  r -> r.method().equals("GET") && r.path().equals("/v1/bodies/preview/tx/" + id)),
           requests.toString());
     }
   }
@@ -193,8 +198,9 @@ final class PendingDexOrderPushSinkTest {
   @Test
   void non200CoordinatorBodyDoesNotPostPendingOrder() throws InterruptedException {
     coordinatorStatus = 404;
+    String id = "02".repeat(32);
     try (PendingDexOrderPushSink sink = sink()) {
-      sink.accept(txBodyEvent("raw/preview/tx/missing"));
+      sink.accept(txBodyEvent("raw/preview/tx/" + id));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
       assertNoHubPost();
@@ -203,8 +209,9 @@ final class PendingDexOrderPushSinkTest {
 
   @Test
   void malformedFetchedBodyIsSwallowedAndDoesNotPostPendingOrder() throws InterruptedException {
+    String id = "03".repeat(32);
     try (PendingDexOrderPushSink sink = sink()) {
-      sink.accept(txBodyEvent("raw/preview/tx/bad-cbor"));
+      sink.accept(txBodyEvent("raw/preview/tx/" + id));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
       assertNoHubPost();
@@ -571,6 +578,16 @@ final class PendingDexOrderPushSinkTest {
     }
   }
 
+  @Test
+  void malformedRawObjectKeyTriggersNoFetch() throws InterruptedException {
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("raw/preview/tx/abcd"));
+
+      assertFalse(coordinatorHit.await(250, TimeUnit.MILLISECONDS), "malformed key is ignored");
+      assertEquals(0, requests.size(), "no HTTP request for a malformed raw object key");
+    }
+  }
+
   private void assertNoHubPost() throws InterruptedException {
     assertHubPostCount(0);
   }
@@ -753,7 +770,9 @@ final class PendingDexOrderPushSinkTest {
 
   private static String minswapV2PoolPairsSnapshot(String... pairs) {
     String[] actual = pairs.length == 0 ? new String[] {minswapV2PoolPairJson()} : pairs;
-    return "{\"tip\":{\"slot\":123,\"hash\":\"aa\"},\"pair_count\":"
+    return "{\"tip\":{\"slot\":123,\"hash\":\""
+        + "aa".repeat(32)
+        + "\"},\"pair_count\":"
         + actual.length
         + ",\"pairs\":["
         + String.join(",", actual)

@@ -1853,11 +1853,13 @@ available.
   ClickHouse, deploy, or primary-source inputs; the observability audit found two body-route local
   tasks listed below; and the operations audit found a dry-run credential leak plus stale CIP-26
   reload fake-route fixture, closed by the checked redaction item below.
-- [ ] Shared JDK body-key consumer hardening remains a local task: promote strict
-  `raw/<network>/<tx|block>/<64-lowercase-hex>` parsing into shared sentry code and wire it through
-  enricher, validator, ingest, and coordinator consumers so malformed short body keys do not trigger
-  coordinator body fetches. Required tests: `CoordinatorEnricherTest`, `PendingDexOrderPushSinkTest`,
-  `CapturedTxFeedTest`, `BlockEvolveFeedTest`, and `SentryValidatorTest`.
+- [x] Shared JVM body-key consumer hardening is closed locally: strict
+  `raw/<network>/<tx|block>/<64-lowercase-hex>` parsing now lives in `sentry-event` and is shared by
+  coordinator, enricher, ingest, and validator body consumers, so malformed short body keys no longer
+  trigger coordinator body fetches. Focused forced verification covered `BodyKeysTest`,
+  `CoordinatorEnricherTest`, `SentryValidatorTest`, `PendingDexOrderPushSinkTest`,
+  `CapturedTxFeedTest`, `BlockEvolveFeedTest`, `CoordinatorServerTest`, and
+  `GlobalDedupEndToEndTest`.
 - [x] Cloudflare sentry-api body-route fetch-boundary tests are covered locally: `/v1/block-contents`
   and `/v1/tx-detail` now have route-level tests for the coordinator block-body fetch URL,
   coordinator 404-to-unavailable handling, malformed hash no-fetch behavior, and

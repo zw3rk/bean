@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.enricher;
 
+import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.io.IOException;
@@ -109,7 +110,11 @@ public final class CoordinatorEnricher implements Enricher {
     if (rawObjectKey == null || rawObjectKey.isBlank() || processed.contains(rawObjectKey)) {
       return false;
     }
-    Optional<byte[]> body = fetcher.apply(keySuffix(rawObjectKey));
+    Optional<String> suffix = keySuffix(rawObjectKey);
+    if (suffix.isEmpty()) {
+      return false;
+    }
+    Optional<byte[]> body = fetcher.apply(suffix.get());
     if (body.isEmpty()) {
       return false; // not in R2 yet (or fetch failed) — leave unmarked, retry next pass
     }
@@ -127,10 +132,11 @@ public final class CoordinatorEnricher implements Enricher {
   }
 
   /**
-   * {@code raw/<network>/<kind>/<id>} → the coordinator path suffix {@code <network>/<kind>/<id>}.
+   * {@code raw/<network>/<tx|block>/<64-lowercase-hex>} → the coordinator path suffix {@code
+   * <network>/<kind>/<id>}.
    */
-  static String keySuffix(String rawObjectKey) {
-    return rawObjectKey.startsWith("raw/") ? rawObjectKey.substring("raw/".length()) : rawObjectKey;
+  static Optional<String> keySuffix(String rawObjectKey) {
+    return BodyKeys.publicSuffixForStoreKey(rawObjectKey);
   }
 
   /**

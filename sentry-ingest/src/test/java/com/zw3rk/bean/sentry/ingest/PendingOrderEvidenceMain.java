@@ -75,8 +75,8 @@ public final class PendingOrderEvidenceMain {
     EvidenceServer evidence =
         new EvidenceServer(
             Map.of(
-                PendingDexOrderPushSink.keySuffix(pendingKey), pendingTx,
-                PendingDexOrderPushSink.keySuffix(spendingKey), spendingTx));
+                PendingDexOrderPushSink.keySuffix(pendingKey).orElseThrow(), pendingTx,
+                PendingDexOrderPushSink.keySuffix(spendingKey).orElseThrow(), spendingTx));
     evidence.start();
     String streamFrames;
     StreamCapture stream = evidence.openStreamSubscriber();

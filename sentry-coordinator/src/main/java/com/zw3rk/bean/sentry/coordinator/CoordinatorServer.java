@@ -18,6 +18,7 @@ package com.zw3rk.bean.sentry.coordinator;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.BloomFilter;
 import com.zw3rk.bean.sentry.event.ClaimCodec;
 import com.zw3rk.bean.sentry.event.ClaimRequest;

@@ -14,30 +14,33 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.sentry.coordinator;
+package com.zw3rk.bean.sentry.event;
 
-import com.zw3rk.bean.sentry.event.RawObject;
 import java.util.HexFormat;
 import java.util.Optional;
 
-/**
- * Shared contract for coordinator body-store keys: {@code raw/<network>/<tx|block>/<64-lc-hex>}.
- */
-final class BodyKeys {
+/** Shared JVM contract for coordinator body-store keys. */
+public final class BodyKeys {
+
+  private static final String RAW_PREFIX = "raw/";
 
   private BodyKeys() {}
 
-  record Key(String network, String kind, String idHex) {
-    String storeKey() {
-      return "raw/" + network + "/" + kind + "/" + idHex;
+  public record Key(String network, String kind, String idHex) {
+    public String storeKey() {
+      return RAW_PREFIX + network + "/" + kind + "/" + idHex;
     }
 
-    byte[] idBytes() {
+    public String publicSuffix() {
+      return network + "/" + kind + "/" + idHex;
+    }
+
+    public byte[] idBytes() {
       return HexFormat.of().parseHex(idHex);
     }
   }
 
-  static Optional<Key> forClaim(String network, RawObject.Kind kind, byte[] id) {
+  public static Optional<Key> forClaim(String network, RawObject.Kind kind, byte[] id) {
     if (!validNetwork(network) || id.length != 32) {
       return Optional.empty();
     }
@@ -48,7 +51,7 @@ final class BodyKeys {
     return Optional.of(new Key(network, kindSegment, HexFormat.of().formatHex(id)));
   }
 
-  static Optional<Key> parsePublicSuffix(String suffix) {
+  public static Optional<Key> parsePublicSuffix(String suffix) {
     String[] parts = suffix.split("/", -1);
     if (parts.length != 3
         || !validNetwork(parts[0])
@@ -59,7 +62,7 @@ final class BodyKeys {
     return Optional.of(new Key(parts[0], parts[1], parts[2]));
   }
 
-  static Optional<Key> parseStoreKey(String key) {
+  public static Optional<Key> parseStoreKey(String key) {
     String[] parts = key.split("/", -1);
     if (parts.length != 4
         || !parts[0].equals("raw")
@@ -69,6 +72,10 @@ final class BodyKeys {
       return Optional.empty();
     }
     return Optional.of(new Key(parts[1], parts[2], parts[3]));
+  }
+
+  public static Optional<String> publicSuffixForStoreKey(String rawObjectKey) {
+    return parseStoreKey(rawObjectKey).map(Key::publicSuffix);
   }
 
   private static String kindSegment(RawObject.Kind kind) {

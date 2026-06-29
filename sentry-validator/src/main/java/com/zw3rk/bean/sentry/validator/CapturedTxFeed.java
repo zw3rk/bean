@@ -19,6 +19,7 @@ package com.zw3rk.bean.sentry.validator;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.io.IOException;
@@ -120,7 +121,13 @@ public final class CapturedTxFeed {
       if (done >= MAX_PER_PASS) {
         break;
       }
-      Optional<byte[]> body = fetcher.apply(keySuffix(e.getKey()));
+      Optional<String> suffix = keySuffix(e.getKey());
+      if (suffix.isEmpty()) {
+        markProcessed(e.getKey());
+        done++;
+        continue;
+      }
+      Optional<byte[]> body = fetcher.apply(suffix.get());
       if (body.isEmpty()) {
         continue; // not in R2 yet — order-independent, so skip and retry next pass (not a halt)
       }
@@ -146,12 +153,11 @@ public final class CapturedTxFeed {
   }
 
   /**
-   * {@code raw/<network>/<kind>/<id>} → the coordinator path suffix {@code <network>/<kind>/<id>}.
-   * Mirrors {@code CoordinatorEnricher.keySuffix} (package-private there); the {@link
-   * CoordinatorEnricher#httpFetcher} expects the suffix form.
+   * {@code raw/<network>/<tx|block>/<64-lowercase-hex>} → the coordinator path suffix {@code
+   * <network>/<kind>/<id>}.
    */
-  private static String keySuffix(String rawObjectKey) {
-    return rawObjectKey.startsWith("raw/") ? rawObjectKey.substring("raw/".length()) : rawObjectKey;
+  private static Optional<String> keySuffix(String rawObjectKey) {
+    return BodyKeys.publicSuffixForStoreKey(rawObjectKey);
   }
 
   private void loadProcessed() {

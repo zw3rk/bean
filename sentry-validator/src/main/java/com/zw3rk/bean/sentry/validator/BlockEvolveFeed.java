@@ -18,6 +18,7 @@ package com.zw3rk.bean.sentry.validator;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import com.zw3rk.bean.sentry.forktracker.BlockDag;
@@ -116,7 +117,13 @@ public final class BlockEvolveFeed {
       if (key == null) {
         break; // header seen but body not captured yet — preserve order, retry next pass
       }
-      Optional<byte[]> body = fetcher.apply(keySuffix(key));
+      Optional<String> suffix = keySuffix(key);
+      if (suffix.isEmpty()) {
+        applied.add(node.hash());
+        done++;
+        continue;
+      }
+      Optional<byte[]> body = fetcher.apply(suffix.get());
       if (body.isEmpty()) {
         break; // not in R2 yet — preserve order, retry next pass
       }
@@ -164,9 +171,9 @@ public final class BlockEvolveFeed {
   }
 
   /**
-   * {@code raw/<network>/<kind>/<id>} → the coordinator path suffix (mirrors CoordinatorEnricher).
+   * {@code raw/<network>/<tx|block>/<64-lowercase-hex>} → the coordinator path suffix.
    */
-  private static String keySuffix(String rawObjectKey) {
-    return rawObjectKey.startsWith("raw/") ? rawObjectKey.substring("raw/".length()) : rawObjectKey;
+  private static Optional<String> keySuffix(String rawObjectKey) {
+    return BodyKeys.publicSuffixForStoreKey(rawObjectKey);
   }
 }

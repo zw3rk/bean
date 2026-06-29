@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.enricher;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryEvent;
@@ -26,8 +27,10 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -39,9 +42,12 @@ import org.junit.jupiter.api.io.TempDir;
 final class CoordinatorEnricherTest {
 
   @Test
-  void keySuffixStripsTheRawPrefix() {
-    assertEquals("preview/tx/abcd", CoordinatorEnricher.keySuffix("raw/preview/tx/abcd"));
-    assertEquals("x/y/z", CoordinatorEnricher.keySuffix("x/y/z"));
+  void keySuffixAcceptsOnlyStrictRawBodyKeys() {
+    String id = "ab".repeat(32);
+    assertEquals(
+        Optional.of("preview/tx/" + id), CoordinatorEnricher.keySuffix("raw/preview/tx/" + id));
+    assertEquals(Optional.empty(), CoordinatorEnricher.keySuffix("raw/preview/tx/abcd"));
+    assertEquals(Optional.empty(), CoordinatorEnricher.keySuffix("preview/tx/" + id));
   }
 
   @Test
@@ -142,5 +148,51 @@ final class CoordinatorEnricherTest {
         new CoordinatorEnricher(data, tmp.resolve("out"), s -> Optional.empty());
     assertEquals(0, enricher.enrichOnce(), "no body available → nothing enriched");
     assertEquals(0, enricher.processedCount(), "and not marked processed — it will retry");
+  }
+
+  @Test
+  void malformedRawObjectKeyDoesNotFetch(@TempDir Path tmp) throws Exception {
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    byte[] id = new byte[32];
+    Arrays.fill(id, (byte) 0x22);
+    SentryEvent event =
+        new SentryEvent(
+            SentryEvent.SCHEMA_VERSION,
+            "bad-key",
+            "s",
+            "b",
+            1L,
+            1L,
+            1L,
+            0L,
+            "c",
+            "h",
+            "default",
+            "preview",
+            2L,
+            "global-dedup",
+            "v",
+            new SentryPayload.TxBodySeen(
+                id, id, 1L, SentryPayload.VerifyStatus.OK, "raw/preview/tx/abcd", "OK"));
+    try (FileChannel ch =
+        FileChannel.open(
+            data.resolve("events.cbor.log"),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.APPEND)) {
+      CborEventLog.append(ch, SentryEventCodec.encode(event));
+    }
+    List<String> fetched = new ArrayList<>();
+    CoordinatorEnricher enricher =
+        new CoordinatorEnricher(
+            data,
+            tmp.resolve("out"),
+            s -> {
+              fetched.add(s);
+              return Optional.empty();
+            });
+
+    assertEquals(0, enricher.enrichOnce());
+    assertTrue(fetched.isEmpty(), "malformed key must not reach the coordinator fetcher");
   }
 }

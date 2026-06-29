@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.coordinator;
 
+import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.BloomFilter;
 import java.util.HashMap;
 import java.util.Map;

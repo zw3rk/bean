@@ -33,9 +33,11 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -158,6 +160,37 @@ final class BlockEvolveFeedTest {
       assertEquals(0, feed.evolveOnce(), "halt while the body is unavailable");
       r2.put(suffix, raw);
       assertEquals(1, feed.evolveOnce(), "resume once it lands in R2");
+    }
+  }
+
+  @Test
+  void malformedRawObjectKeyDoesNotFetch(@TempDir Path tmp) throws Exception {
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    byte[] raw = block();
+    byte[] hx = BlockView.decode(raw).headerHash();
+    long slot = BlockView.decode(raw).header().slot();
+    long blockNo = BlockView.decode(raw).header().blockNo();
+    writeLog(
+        data,
+        header("preview", hx, filled(0xAA), slot, blockNo),
+        body("preview", hx, "raw/preview/block/abcd", slot, blockNo));
+    List<String> fetched = new ArrayList<>();
+
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
+      BlockEvolveFeed feed =
+          new BlockEvolveFeed(
+              data,
+              s -> {
+                fetched.add(s);
+                return Optional.empty();
+              },
+              state,
+              "preview");
+
+      assertEquals(1, feed.evolveOnce(), "malformed key is permanently skipped");
+      assertEquals(1, feed.appliedCount());
+      assertTrue(fetched.isEmpty(), "malformed key must not reach the coordinator fetcher");
+      assertEquals(1, state.tip().orElseThrow().slot(), "tip stays at base");
     }
   }
 

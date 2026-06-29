@@ -207,6 +207,28 @@ final class CapturedTxFeedTest {
   }
 
   @Test
+  void malformedRawObjectKeyDoesNotFetch(@TempDir Path tmp) throws Exception {
+    Path data = Files.createDirectories(tmp.resolve("data"));
+    String txId = "00".repeat(32);
+    writeLog(data, txEvent("preview", txId, "raw/preview/tx/abcd", 1));
+    List<String> fetched = new ArrayList<>();
+    CapturedTxFeed feed =
+        new CapturedTxFeed(
+            data,
+            tmp.resolve("state"),
+            s -> {
+              fetched.add(s);
+              return Optional.empty();
+            });
+
+    List<CapturedTxFeed.CapturedTx> got = new ArrayList<>();
+    assertEquals(1, feed.drainOnce(got::add), "malformed key is permanently skipped");
+    assertTrue(fetched.isEmpty(), "malformed key must not reach the coordinator fetcher");
+    assertTrue(got.isEmpty(), "malformed key is never handed to the sink");
+    assertEquals(1, feed.processedCount());
+  }
+
+  @Test
   void resumesProcessedSetAfterRestart(@TempDir Path tmp) throws Exception {
     Path data = Files.createDirectories(tmp.resolve("data"));
     Path state = tmp.resolve("state");

@@ -23,6 +23,7 @@ import com.zw3rk.bean.index.dex.PendingOrderDetector;
 import com.zw3rk.bean.index.dex.PendingOrders;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.net.URI;
@@ -119,9 +120,13 @@ public final class PendingDexOrderPushSink implements MetadataSink {
     if (tx.rawObjectKey() == null || tx.rawObjectKey().isBlank()) {
       return;
     }
-    http.sendAsync(fetchRequest(tx.rawObjectKey()), HttpResponse.BodyHandlers.ofByteArray())
-        .thenAccept(resp -> handleFetched(event.network(), event.observedAtUnixNanos(), tx, resp))
-        .exceptionally(t -> null);
+    fetchRequest(tx.rawObjectKey())
+        .ifPresent(
+            req ->
+                http.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray())
+                    .thenAccept(
+                        resp -> handleFetched(event.network(), event.observedAtUnixNanos(), tx, resp))
+                    .exceptionally(t -> null));
   }
 
   private void handleFetched(
@@ -179,12 +184,14 @@ public final class PendingDexOrderPushSink implements MetadataSink {
     }
   }
 
-  private HttpRequest fetchRequest(String rawObjectKey) {
-    return HttpRequest.newBuilder(
-            URI.create(coordinatorUrl + "/v1/bodies/" + keySuffix(rawObjectKey)))
-        .timeout(Duration.ofSeconds(20))
-        .GET()
-        .build();
+  private Optional<HttpRequest> fetchRequest(String rawObjectKey) {
+    return keySuffix(rawObjectKey)
+        .map(
+            suffix ->
+                HttpRequest.newBuilder(URI.create(coordinatorUrl + "/v1/bodies/" + suffix))
+                    .timeout(Duration.ofSeconds(20))
+                    .GET()
+                    .build());
   }
 
   private void post(String network, String body) {
@@ -207,8 +214,8 @@ public final class PendingDexOrderPushSink implements MetadataSink {
     }
   }
 
-  static String keySuffix(String rawObjectKey) {
-    return rawObjectKey.startsWith("raw/") ? rawObjectKey.substring("raw/".length()) : rawObjectKey;
+  static Optional<String> keySuffix(String rawObjectKey) {
+    return BodyKeys.publicSuffixForStoreKey(rawObjectKey);
   }
 
   private static String trimSlash(String s) {
