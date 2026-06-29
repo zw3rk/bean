@@ -2023,7 +2023,8 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   public mainnet DEX set while allowing future `--require-dex` arguments; `dex-pair-label-audit.sh`
   and `cnt-label-audit.sh` now route Node helper fetch files through the shell-owned `mktemp`
   directory so the existing trap cleans them up on interruption. Regression coverage lives in
-  `public-dex-cnt-recheck-test.sh`, `dex-pair-label-audit-test.sh`, and `cnt-label-audit-test.sh`.
+  `public-dex-cnt-recheck-test.sh`, `dex-pair-label-audit-test.sh`, and `cnt-label-audit-test.sh`;
+  the wrapper regression is wired into `make lint` with the other shell evidence tests.
 - [x] Current no-secret CIP-26 registry refresh smoke is archived in
   [CIP-26 registry refresh smoke - 2026-06-29](../reports/2026-06-29-cip26-registry-refresh-smoke.md):
   `scripts/cip26-registry-refresh.sh` refreshed the public token-registry mirror into `/tmp`, wrote
