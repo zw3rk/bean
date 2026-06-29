@@ -1552,7 +1552,7 @@ new external evidence.
   operator time looking for the remaining `Record` fixture. `SundaeSwapV3OrderAuditMain` and
   `:bean-index:sundaeV3OrderAudit` now scan off-heap order-script outputs, write JSON examples, and
   fail closed on requested `Record`/spent/address-variant evidence after archiving the artifact.
-- [ ] Active worker slice: pin the real MuesliSwap V1 `FullMatch` order-book fill candidate from tx
+- [x] Active worker slice: pin the real MuesliSwap V1 `FullMatch` order-book fill candidate from tx
   `c15cae1ad6b31018e3eb3de4865dea727034cd2cb5c6dd0d740c9e56bcbed04d`, add durable datums/redeemers/
   payouts, prove the local decoder/export path with a positive test, add any needed fail-closed
   coverage, and keep public order-book coverage/backfill unchecked.
@@ -1560,7 +1560,7 @@ new external evidence.
   order plus trusted pool-pair context can be pinned, add the positive fixture/test; otherwise harden
   the executable no-guess guard and write the concrete acquisition command while keeping decoded
   intent public evidence unchecked.
-- [ ] Active worker slice: harden `MuesliSwapAmmOneSideDepositAudit` output so the eventual mainnet
+- [x] Active worker slice: harden `MuesliSwapAmmOneSideDepositAudit` output so the eventual mainnet
   LSM run returns bounded candidate refs/datum hashes/redeemer step examples, not only aggregate
   counts. This does not close Muesli AMM public coverage without a real vector or full-index evidence.
 - [x] Read-only Sundae public-source slice: public Koios current order UTxOs and recent credential
@@ -2871,6 +2871,14 @@ new external evidence.
   `OrderDatum = Constr(0, [Order])` / `Order = Constr(0, [creator, buyPolicy, buyTokenName,
   buyAmount])` shape. This does not close order-book public coverage because matched fills, cancels,
   redeemers, payouts, external comparison rows, and production backfill/load evidence remain missing.
+- [x] 2026-06-29 MuesliSwap V1 real FullMatch fixture:
+  `fullmatch-v1-cardogeo-c15c.properties` pins Koios transaction
+  `c15cae1ad6b31018e3eb3de4865dea727034cd2cb5c6dd0d740c9e56bcbed04d` in block `6547803` with V1
+  order inputs `5cf2d919...#0` and `ec164d3f...#0`, spend redeemer indexes `1` and `4`, constructor
+  `1` redeemers, resolved order datum bytes, and creator-credential payout evidence.
+  `MuesliSwapOrderBookFillDecoderTest` now decodes and exports the real rows locally while preserving
+  fail-closed payout-credential mismatch coverage. This does not close public order-book coverage or
+  production backfill/load. Verification: focused MuesliSwap order-book Gradle tests.
 - [x] 2026-06-29 WingRiders real treasury/reward vectors:
   real ADA/WRT treasury extraction and staking-reward transitions are pinned as pool/request/scoop
   fixtures. `WingRidersV2FixtureSeedTest` verifies datum hashes, refs, deltas, payout/reward fields,
