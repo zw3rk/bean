@@ -5,11 +5,13 @@ title: "Peer-selection-governor rollout (shadow → flag → flip)"
 
 # Peer-selection-governor rollout (shadow → flag → flip)
 
-> **STATUS 2026-06-29 — SHADOW stage IMPLEMENTED.** The governor's would-be peer
-> decisions are computed + logged in the live follow loop behind `--peer-governor`,
-> defaulting OFF, with **zero change to live peer selection in any mode**. The flag
-> and flip stages below are **reserved** (`--peer-governor flag|enforce` throws). See
-> [the governor research digest](../research/ouroboros-network/peer-selection-governor.md).
+> **STATUS 2026-06-29 — SHADOW + FLAG/ENFORCE governor; warm/hot split Stages 1+2
+> landed.** The governor's would-be peer decisions are computed + logged behind
+> `--peer-governor` (SHADOW), and FLAG/ENFORCE apply the over-active `DemoteHot`
+> trim — all defaulting OFF. The **warm/hot follow-loop split** (#64, the residual-4
+> finish) and the **forwarded-inbound cap** (#63) are now implemented, both **OFF by
+> default and byte-identical when off** (see [§ Warm/hot split](#warmhot-follow-loop-split-64--inbound-cap-63)).
+> See [the governor research digest](../research/ouroboros-network/peer-selection-governor.md).
 
 bean already has the **pure** peer-selection governor (the decision core) — slices 2–6
 in the [research digest](../research/ouroboros-network/peer-selection-governor.md):
@@ -176,17 +178,89 @@ Built + tested + merged (this branch); FLAG/FLIP live-rollout stays soak-gated.
   apply the governor's over-active `DemoteHot` to trim `desired` by quality before reconcile (SHADOW
   still only logs). OFF (default) = zero behaviour change.
 
-### Honest finding — the flat-model limit
-bean's live model is **flat connect-all** (connected ≈ active, no warm/hot split). With
-`shadowTargets(active = desired.size())` the governor's `DemoteHot` only fires on genuine over-target
-transients, so FLAG/ENFORCE's quality-trim is modest. A **rich** quality-trim ("oversample a warm
-pool, keep the best N hot by quality") needs a real **warm/hot split** in the follow loop — a larger,
-separate refactor. The high-value reach win (A) does NOT depend on it.
+### Honest finding — the flat-model limit (NOW ADDRESSED by the warm/hot split)
+bean's live model *was* **flat connect-all** (connected ≈ active, no warm/hot split). With
+`shadowTargets(active = desired.size())` the governor's `DemoteHot` only fired on genuine over-target
+transients, so FLAG/ENFORCE's quality-trim was modest. The **rich** quality-trim ("oversample a warm
+pool, keep the best N hot by quality") needs a real **warm/hot split** in the follow loop — now landed
+behind `--warm-pool` (below). The high-value reach win (A) does NOT depend on it.
 
 ### Residuals (for the FLAG/ENFORCE LIVE rollout — soak-gated)
 1. **Feed B's real metric into the quality.** `ShadowGovernor.metrics` still uses the freshness/RTT/
    recency proxy; wire `PeerQualityTracker` (record on RollForward + on fetch; add `quality` to the
    `Snapshot`) so the trim ranks by real upstreamyness/fetchyness.
 2. **Big-ledger trim-protection.** Before FLAG/ENFORCE goes live, flow `GovernorPeers.bigLedger()` into
-   `governorAct`'s protected set (union with roots) so the trim never sheds the backbone.
-3. **Warm/hot split** (optional, for the rich quality-trim above).
+   `governorAct`'s protected set (union with roots) so the trim never sheds the backbone. **(DONE.)**
+3. **Warm/hot split** — **DONE (Stages 1+2, 2026-06-29; see below).**
+
+## Warm/hot follow-loop split (#64) + inbound cap (#63)
+
+> **STATUS 2026-06-29 — Stages 1+2 IMPLEMENTED, OFF by default & byte-identical when off.**
+> Stages 3+4 (governor-driven promote/demote; ENFORCE) are deferred — see *Where Stage 3
+> resumes* below.
+
+**The key insight (preserves diffusion).** `N2nDuplex` starts per-CONNECTION
+(`MultiPeerFollower.tcpFactory` / `runPeer`), so **diffusion reach = connected sessions**,
+*independent* of whether we consume a peer's chain. So:
+
+- **warm** = connected + the per-connection N2nDuplex serving OUR chain + mempool, session held,
+  **no** consume (no findIntersect / requestNext / registry fragment) ⇒ not a fork-choice candidate,
+  never BlockFetch'd;
+- **hot** = warm + ChainSync consume + a registered candidate fragment + selection-eligible +
+  BlockFetch source. `hot = registry.candidateTips().keySet() ⊆ connected`.
+
+The split **GROWS** diffusion (more held duplexes) while shrinking the consume set → a forged block
+still diffuses to ALL connected (warm + hot) peers (no 0-pull-orphan regression, #60/#136).
+
+### Stage 1 — the warm/hot seam (behaviour-neutral, no flag) ✅
+A per-peer `hot` `AtomicBoolean` alongside `wanted`. `runPeer` connects + `sessions.put` + (the
+factory's KeepAlive + N2nDuplex) **first**, then a CONSUME GATE (`serveWhileConnected`): only while
+`hot` does it `openFragment` (findIntersect + `registry.register`) + run the requestNext loop; else it
+**parks holding the session** (the duplex keeps diffusing). A hot→warm demotion drops the candidate
+fragment (`registry.remove`) but **never** closes the session — only a stop signal (`wanted`→false /
+`DemoteWarm`) closes it. With `hot ≡ true` (the 2-arg `runPeer`, used by the static `follow` + tests)
+the consume loop is the only branch and exits exactly as before ⇒ **byte-identical**. Test:
+`MultiPeerFollowerTest.warmHeldPeerKeepsItsSessionButDoesNotConsume`.
+
+### Stage 2 — oversample + deterministic hot ceiling (`--warm-pool`, OFF default) ✅
+When on:
+- **Oversample** the ledger-peer supplier target `N → WARM_TARGET = ⌈1.5 × HOT_TARGET⌉`
+  (`HOT_TARGET = --ledger-peers`; `MultiPeerFollower.warmTarget`).
+- **Promote** only the best `HOT_TARGET` to hot by a deterministic rule (`hotSelection`): freshest
+  candidate-tip first, then RTT, then stickiness, then a stable string order — **pinning roots +
+  big-ledger hot**; a periodic warm→hot **scout rotation** (`scoutRotate`) samples warm peers that
+  never reveal a tip (freshness blindness, risk 1).
+- **Targets** (`warmPoolTargets`): `active = HOT_TARGET` (a FIXED ceiling, not `desired.size()`),
+  `established = WARM_TARGET`, `known = 3×`, documentary big trio 3/6/9. `ShadowGovernor.Snapshot`
+  gains a `hot` field; `mapState` sets `active = hot` / `established = connected`, so `active < established`
+  when oversampled ⇒ the governor's **`DemoteHot`** fires against the HOT set by quality (it is now
+  *meaningful*, not just a churn transient). **`HOT_TARGET` is never reduced below `--ledger-peers`**
+  — warm peers don't ChainSync, so they can't reveal their tip freshness; shrinking the fork-choice
+  breadth is deferred, soak-gated.
+- **No predict/act drift:** ONE `governorDecision(snapshot)` helper builds the same state + targets +
+  `byQuality` for BOTH the SHADOW log (`shadowTick`) and the FLAG/ENFORCE act (`governorAct`), reading
+  `hot` + `connected` in one pass. With `--warm-pool` off, `hot == connected` and the targets are the
+  legacy `desired.size()`-scaled ones ⇒ the SHADOW/OFF decision is byte-identical.
+
+Tests: `MultiPeerFollowerChurnTest` (the pure `hotSelection` + pinning + RTT-tiebreak + determinism),
+`MultiPeerFollowerShadowTest.warmHotSplitDemotesTheWorstHotPeerNotAWarmOne` (the genuine split
+`active = hot < established = connected`) + the updated `shadowTargetsAreBeanScaledAndDocumented`.
+
+### #63 — forwarded-inbound cap
+The producer's inbound peers arrive behind a WG/SSH forwarder that collapses every remote peer to ONE
+source IP, so the per-IP eclipse cap throttled the whole legitimate inbound surface (stuck at ~32).
+`RelayServer` now takes a per-instance `maxConnections` (default 256) and a `forwardedInbound` flag
+(default false, back-compat overload). `tryAcquireIp`: `cap = (forwardedInbound || loopback) ?
+maxConnections : MAX_CONNECTIONS_PER_IP`. `FullNodeMain` passes
+`maxConnections = max(256, poolCount × MAX_CONNECTIONS_PER_IP)` (20 pools → 640) and `forwardedInbound`
+from `--inbound-forwarded`. **Operational note:** the producer's launch script must raise the FD limit
+(`ulimit -n 8192`) to back the larger cap — required, not edited here.
+
+### Where Stage 3 resumes (deferred)
+- **Stage 3 — governor-driven promote/demote.** The existing `governorAct` (FLAG trim) already acts
+  on the metric and Stage 2 makes its `DemoteHot` meaningful; the richer **promote-warm→hot** under
+  the governor (replacing the deterministic `hotSelection` picker with a full governor decision that
+  promotes/demotes the hot set with hysteresis, hooking `shadowTick`'s cadence) is the next slice.
+- **Stage 4 — ENFORCE.** The governor as sole hot-set authority; fold `PeerHealth` fast-evict into the
+  `PeerMetrics` backstop. Multi-epoch live soak gate (a SHADOW soak comparing the would-be vs the
+  deterministic hot set is the first-class gate before the flip).
