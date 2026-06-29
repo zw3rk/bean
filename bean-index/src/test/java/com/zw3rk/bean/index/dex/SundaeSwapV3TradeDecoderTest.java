@@ -74,8 +74,7 @@ final class SundaeSwapV3TradeDecoderTest {
   @Test
   void decodesRealAdaRobertKennedyScoopWithAskFeeSide() {
     DexTrade trade =
-        decode(ADA_ROBERT_KENNEDY, List.of(ADA_ROBERT_KENNEDY.order().inlineDatum()))
-            .orElseThrow();
+        decode(ADA_ROBERT_KENNEDY, List.of(ADA_ROBERT_KENNEDY.order().inlineDatum())).orElseThrow();
     PoolState current = decodePool(ADA_ROBERT_KENNEDY_AFTER);
 
     assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
@@ -106,12 +105,17 @@ final class SundaeSwapV3TradeDecoderTest {
     assertTrue(ADA_ROBERT_KENNEDY.previousPool().hasDirectionalFees());
     assertEquals(
         ADA_ROBERT_KENNEDY.order().offerAmount().subtract(trade.amountIn()),
-        ADA_ROBERT_KENNEDY.scoop().orderOfferAmount()
+        ADA_ROBERT_KENNEDY
+            .scoop()
+            .orderOfferAmount()
             .subtract(ADA_ROBERT_KENNEDY.scoop().expectedDeltaB()),
         "fixture pins gross order offer minus net pool input");
     assertEquals(
         trade.amountOut().subtract(ADA_ROBERT_KENNEDY.order().minimumReceiveAmount()),
-        ADA_ROBERT_KENNEDY.scoop().expectedDeltaA().negate()
+        ADA_ROBERT_KENNEDY
+            .scoop()
+            .expectedDeltaA()
+            .negate()
             .subtract(ADA_ROBERT_KENNEDY.scoop().orderMinimumReceiveAmount()),
         "fixture pins actual payout above the order minimum receive");
   }
@@ -303,7 +307,8 @@ final class SundaeSwapV3TradeDecoderTest {
     assertEquals(scoop.txId(), HEX.formatHex(tx.txId()));
     assertEquals(before.poolIdHex(), previousPool.poolId());
     assertEquals(Optional.of(before.poolIdHex()), order.poolId());
-    assertEquals(scoop.consumedOrderRef(), order.ref(), "fixture files agree on consumed order ref");
+    assertEquals(
+        scoop.consumedOrderRef(), order.ref(), "fixture files agree on consumed order ref");
     return new FixtureCase(before, previousPool, order, scoop, tx);
   }
 

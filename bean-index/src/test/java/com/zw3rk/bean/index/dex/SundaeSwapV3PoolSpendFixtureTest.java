@@ -97,10 +97,11 @@ final class SundaeSwapV3PoolSpendFixtureTest {
 
       List<WitnessSet.Redeemer> spendRedeemers =
           wits.redeemers().stream().filter(r -> r.tag() == WitnessSet.Redeemer.Tag.SPEND).toList();
-      assertTrue(spendRedeemers.size() >= 2, "pool and order spend redeemers exist: " + resource);
-      assertTrue(
-          spendRedeemers.stream().allMatch(r -> r.redeemerCbor() != null && r.redeemerCbor().length > 0),
-          "spend redeemers retain raw plutus data: " + resource);
+    assertTrue(spendRedeemers.size() >= 2, "pool and order spend redeemers exist: " + resource);
+    assertTrue(
+        spendRedeemers.stream()
+            .allMatch(r -> r.redeemerCbor() != null && r.redeemerCbor().length > 0),
+        "spend redeemers retain raw plutus data: " + resource);
       assertFalse(wits.plutusV2Scripts().isEmpty(), "pool spend carries a V2 script: " + resource);
     }
   }

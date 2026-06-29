@@ -186,12 +186,24 @@ Concrete candidates now pinned in durable test resources:
   and `transactionOutput` spent hash against the durable pool/order/scoop fixtures. This is not a
   historical decoded trade oracle: `pools.byId.current` is a current-state row, and the API
   `protocolFees` value is not the on-chain pool datum `protocol_fees` field used by the decoder.
+- Real non-swap pool spends are pinned under
+  [`pool-spends/`](../../../bean-index/src/test/resources/dex/sundae-v3/pool-spends/) for two
+  `Deposit` txs (`c3480c4327b97ca48a68c351404a3ced91786db5e04a239aa94e90f642e6d823`,
+  `5adc961e1a9ce19f3fdf2549c2f34d15d6a8f5925e4fc55dfbe7266f2409bfb4`) and one `Withdrawal` tx
+  (`18db60e7c0627ff8775ec009e2a0643a37a8e12d3d2e673bc3dce4608d1008d6`). These fixtures carry
+  old/new pool datums, consumed non-swap order datums, raw `tx_cbor`, and same-sign reserve deltas;
+  `SundaeSwapV3PoolSpendFixtureTest` proves they do not emit swaps.
+- The ADA/RobertKennedy asymmetric scoop fixture now carries the official Sundae GraphQL historical
+  gross-output row for order
+  `8eeea4ec79d9a7c8386d42a06f2e4a21b33030d9a5d141d146df136e08084adf#0`: slot `130028382`,
+  offer `20205` RobertKennedy, minimum `148573` lovelace, and decoded received `297168` lovelace.
+  The source row does not include an explicit external fee-side/protocol-fee/payout-output breakdown.
 - The executable fixture inventory is
   [`fixture-inventory.tsv`](../../../bean-index/src/test/resources/dex/sundae-v3/fixture-inventory.tsv).
   [`SundaeSwapV3FixtureInventoryTest.java`](../../../bean-index/src/test/java/com/zw3rk/bean/index/dex/SundaeSwapV3FixtureInventoryTest.java)
-  proves every pinned pool/order/scoop/oracle resource exists and that the intentional open gaps are
-  still only `Record` order datum, non-swap pool spends, historical gross-output oracle coverage, and
-  additional order-address variants.
+  proves every pinned pool/order/scoop/pool-spend/oracle resource exists and that the intentional
+  open gaps are still only `Record` order datum, remaining non-swap pool-spend variants, full oracle
+  fee/payout breakdowns, and additional order-address variants.
 
 Remaining fixture gaps:
 
@@ -251,8 +263,6 @@ Remaining fixture gaps:
   beyond the pinned deposit/withdrawal fixtures.
 - Order UTxO datum samples for `Record` and additional stake-address variants. `Swap`, `Deposit`,
   `Withdrawal`, `Donation`, and `Strategy` fixtures are present.
-- Broader external oracle comparison rows from a Sundae/Cardano primary source or an already
-  approved repository fixture for historical swaps and future non-swap effects.
 - Additional negative fixtures where current tests do not already cover the case: malformed spend
   redeemers and any future order/pool datum variant discovered during fixture collection.
 

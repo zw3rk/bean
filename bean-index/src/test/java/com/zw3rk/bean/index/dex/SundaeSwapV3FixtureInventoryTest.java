@@ -43,7 +43,7 @@ final class SundaeSwapV3FixtureInventoryTest {
   @Test
   void fixtureInventoryTracksPinnedResourcesAndKnownOpenGaps() {
     List<Row> rows = loadInventory();
-    assertEquals(23, rows.size(), "new Sundae fixture work must update the inventory deliberately");
+    assertEquals(27, rows.size(), "new Sundae fixture work must update the inventory deliberately");
 
     Set<String> names = new HashSet<>();
     for (Row row : rows) {
@@ -68,17 +68,22 @@ final class SundaeSwapV3FixtureInventoryTest {
     assertEquals(1L, pinnedByScope.get("non_swap_order:DONATION"));
     assertEquals(1L, pinnedByScope.get("non_swap_order:STRATEGY"));
     assertEquals(3L, pinnedByScope.get("swap_scoop"));
+    assertEquals(2L, pinnedByScope.get("non_swap_pool_spend:DEPOSIT"));
+    assertEquals(1L, pinnedByScope.get("non_swap_pool_spend:WITHDRAWAL"));
     assertEquals(1L, pinnedByScope.get("current_pool_order_spend"));
+    assertEquals(1L, pinnedByScope.get("historical_gross_output_oracle"));
     assertFalse(pinnedByScope.containsKey("non_swap_order:RECORD"));
-    assertFalse(pinnedByScope.containsKey("historical_gross_output_oracle"));
 
     Set<String> openNames =
-        rows.stream().filter(row -> row.state().equals("open")).map(Row::name).collect(Collectors.toSet());
+        rows.stream()
+            .filter(row -> row.state().equals("open"))
+            .map(Row::name)
+            .collect(Collectors.toSet());
     assertEquals(
         Set.of(
             "GAP_RECORD_ORDER",
-            "GAP_NON_SWAP_POOL_SPENDS",
-            "GAP_HISTORICAL_GROSS_OUTPUT_ORACLE",
+            "GAP_REMAINING_NON_SWAP_POOL_SPENDS",
+            "GAP_FULL_ORACLE_FEE_PAYOUT_BREAKDOWN",
             "GAP_ADDITIONAL_STAKE_VARIANTS"),
         openNames);
   }
@@ -107,7 +112,8 @@ final class SundaeSwapV3FixtureInventoryTest {
           new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
         String header = reader.readLine();
         assertEquals("area\tname\tresource\tstate\tscope\tnotes", header);
-        return reader.lines()
+        return reader
+            .lines()
             .filter(line -> !line.isBlank())
             .map(SundaeSwapV3FixtureInventoryTest::parse)
             .toList();

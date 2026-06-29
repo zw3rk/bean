@@ -1449,12 +1449,13 @@ integration gate is actually complete.
   swap. The official WingRiders GraphQL rows are pinned as offline oracle evidence.
 - [x] SundaeSwap V3 bounded official app/API oracle comparison is pinned without closing broader
   golden-vector gaps: the official Sundae GraphQL response for the ADA/RobertKennedy pool confirms
-  current V3 fees/reserves/asset identity and the consumed order's spent transaction hash, while
-  historical decoded gross-output oracle rows, non-swap pool spends, and `Record` orders remain open.
+  current V3 fees/reserves/asset identity and the consumed order's spent transaction hash. A first
+  historical gross-output row and first Deposit/Withdrawal pool spends are now pinned, while fuller
+  fee/payout oracle rows, remaining non-swap pool-spend variants, and `Record` orders remain open.
 - [x] SundaeSwap V3 fixture inventory is executable: `fixture-inventory.tsv` and
-  `SundaeSwapV3FixtureInventoryTest` require every pinned pool/order/scoop/oracle resource to exist
-  and keep `Record` orders, non-swap pool spends, historical gross-output oracle coverage, and
-  additional order-address variants visibly open until real fixtures land.
+  `SundaeSwapV3FixtureInventoryTest` require every pinned pool/order/scoop/pool-spend/oracle
+  resource to exist and keep `Record` orders, remaining non-swap pool-spend variants, full oracle
+  fee/payout breakdowns, and additional order-address variants visibly open until real fixtures land.
 - [ ] MuesliSwap AMM public coverage remains open until the real `OneSideDeposit` vector, external
   oracle/app comparison, production backfill/load, `/v1/dex/coverage`, and dashboard evidence pass.
 - [ ] MuesliSwap and GeniusYield order-book public coverage remains open until real fill/cancel/payout/
@@ -1567,7 +1568,7 @@ new external evidence.
   transactions still found no `Record` datum, with Koios capped at 1000 rows and the Sundae GraphQL
   order union not exposing `Record`. `Record` evidence therefore remains blocked on an uncapped
   historical index, db-sync/Kupo/Koios mirror, or Sundae backend export.
-- [ ] Active worker slice: pin newly found SundaeSwap V3 non-swap pool-spend candidates and the
+- [x] Active worker slice: pin newly found SundaeSwap V3 non-swap pool-spend candidates and the
   official RobertKennedy historical received-output oracle row. Acceptance: durable fixtures or
   oracle resources, focused tests proving non-swap pool spends stay out of swap rows and official
   received output matches the existing scoop, fixture inventory/lode updates, while `Record` and
@@ -2103,8 +2104,8 @@ new external evidence.
   and full oracle fee/payout comparison metadata. Real asymmetric pool-state, asymmetric trade
   fee-side, gross-output oracle, official current-state comparison, non-swap order, and
   deposit/withdrawal pool-spend fixture slices are now checked.
-- [x] Add a SundaeSwap V3 fixture inventory guard so future pool/order/scoop/oracle fixture changes
-  must update the local manifest and cannot silently lose track of the remaining gaps.
+- [x] Add a SundaeSwap V3 fixture inventory guard so future pool/order/scoop/pool-spend/oracle
+  fixture changes must update the local manifest and cannot silently lose track of the remaining gaps.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -2900,13 +2901,13 @@ new external evidence.
   `sundae-robertkennedy-official-2026-06-29.json` pins the official Sundae GraphQL response for the
   ADA/RobertKennedy pool. `SundaeSwapV3OfficialOracleTest` compares the official V3 fee fields,
   current reserves, RobertKennedy asset identity, LP asset id, and consumed-order spent transaction
-  hash against the durable pool/order/scoop fixtures, while keeping historical gross-output oracle
-  coverage open.
+  hash against the durable pool/order/scoop fixtures, while the later historical gross-output row
+  still lacks full fee-side/protocol-fee/payout-output breakdowns.
 - [x] 2026-06-29 SundaeSwap V3 executable fixture inventory:
-  `fixture-inventory.tsv` lists the currently pinned pool, order, scoop, and official oracle fixtures
-  plus the deliberate open gaps. `SundaeSwapV3FixtureInventoryTest` proves all pinned resources exist
-  and that `Record` orders, non-swap pool spends, historical gross-output oracle coverage, and
-  additional order-address variants remain the only manifest-level gaps.
+  `fixture-inventory.tsv` lists the currently pinned pool, order, scoop, pool-spend, and official
+  oracle fixtures plus the deliberate open gaps. `SundaeSwapV3FixtureInventoryTest` proves all pinned
+  resources exist and that `Record` orders, remaining non-swap pool-spend variants, full oracle
+  fee/payout breakdowns, and additional order-address variants remain the only manifest-level gaps.
 - [x] 2026-06-29 SundaeSwap V3 order-audit tooling:
   `SundaeSwapV3OrderAuditMain` and the `:bean-index:sundaeV3OrderAudit` Gradle task provide a
   repeatable off-heap scan for `Record` order and address-variant candidates. The command writes
