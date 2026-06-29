@@ -122,7 +122,7 @@ export const KOIOS_ENDPOINTS: readonly KoiosEndpoint[] = [
   {
     category: "Epoch", method: "GET", koios: "/epoch_block_protocols", status: "missing",
     kalxas: "/v1/epoch/block-protocols", sample: null, feasible: "partial",
-    note: "Served by bean-index Rich /epoch/{e}/block-protocols — the header protocol version captured at ingest + per-epoch aggregation (increment D). Live-follow blocks only; from-genesis blocks carry no version.",
+    note: "Served by bean-index Rich /epoch/{e}/block-protocols — the header protocol version captured at ingest (both the live-follow N2N path and the from-genesis fold, via BlockView.header) + per-epoch aggregation (increment D).",
   },
 
   // ----------------------------------------------------------------------------------------------

@@ -50,8 +50,15 @@ public final class ImmutableDbBackfill {
         return Optional.empty(); // pre-Conway / unknown era: the index is Conway-only (CLAUDE.md)
       }
       ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+      // Capture the header protocol version (Koios epoch_block_protocols) on the from-genesis path too
+      // — BlockView carries the decoded header, so historical blocks get a version like live-follow.
       return Optional.of(
-          new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), body));
+          new IngestBlock(
+              new IndexPoint(sb.slotNo(), sb.hash()),
+              sb.blockNo(),
+              body.transactions(),
+              (int) view.header().protocolMajor(),
+              (int) view.header().protocolMinor()));
     };
   }
 

@@ -266,7 +266,7 @@ export const BEAN_INDEX_COVERAGE: Readonly<Record<string, BeanServe>> = {
   },
   "/epoch_block_protocols": {
     server: "rich", route: "/epoch/{e}/block-protocols", level: "partial",
-    note: "Per-epoch block counts by header protocol version (Rich /epoch/{e}/block-protocols, increment D). Captured on the live-follow path; from-genesis blocks carry no version.",
+    note: "Per-epoch block counts by header protocol version (Rich /epoch/{e}/block-protocols, increment D). Captured on both the live-follow N2N path and the from-genesis fold (BlockView.header).",
   },
   "/tx_outs_epoch": {
     server: "rich", route: "/epoch/{e}/tx-outs", level: "partial",

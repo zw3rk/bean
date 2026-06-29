@@ -11,9 +11,10 @@ title: "Koios parity — the 6 out-of-substrate endpoint increments"
 > in the parity manifest — combined stack **75→81**, feasible backlog stays **0**. Full bean-index
 > suite **842 green**; parity suite **0 fail / 0 todo**. The per-increment checklists below are the
 > record of what shipped. As-built scope notes: `epoch_block_protocols` (D) captures the header
-> version only on the **live-follow** path (from-genesis blocks carry none); the `EpochSlots` epoch→slot
-> map is accurate for **Shelley+** epochs; the optional RocksDb backend's `address_list`/`account_list`
-> sorts in memory (the production OffHeap path streams). These are documented limitations, not gaps.
+> version on **both** the live-follow N2N path and the from-genesis fold (`BlockView.header`); the
+> `EpochSlots` epoch→slot map is accurate for **Shelley+** epochs; the optional RocksDb backend's
+> `address_list`/`account_list` sorts in memory (the production OffHeap path streams). These are
+> documented as-built notes, not gaps.
 
 **Status:** Implemented. Code-grounded plan, derived from the
 [Koios parity roadmap](koios-parity-roadmap.md) and the

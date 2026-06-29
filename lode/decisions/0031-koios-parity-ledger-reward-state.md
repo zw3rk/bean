@@ -199,7 +199,7 @@ Implementation closed the feasible backlog to **0/102**. Two findings refined th
    |---|---|
    | `address_list`, `account_list` | A **paged distinct-key iterator** over the by-address / by-stake stores (heap-safe streaming on OffHeap), cursor-paged — `GET /addresses`, `/accounts` (increment B). |
    | `account_updates`, `account_update_history` | A **per-account cert-event index** (reg/dereg/deleg) fed by the first `BlockProjector` cert hook — `GET /account/{stake}/updates` (increment C). |
-   | `epoch_block_protocols` | The **header protocol version** captured at the live-follow ingest source + per-epoch aggregation — `GET /epoch/{e}/block-protocols` (increment D). From-genesis blocks carry no version. |
+   | `epoch_block_protocols` | The **header protocol version** captured at ingest (both the live-follow N2N source and the from-genesis fold, via `BlockView.header`) + per-epoch aggregation — `GET /epoch/{e}/block-protocols` (increment D). |
    | `tx_outs_epoch` | A **by-slot output index** + epoch→slot range, cursor-paged — `GET /epoch/{e}/tx-outs` (increment E). |
 
    The epoch→slot map (`EpochSlots`) uses fixed per-network constants, accurate for Shelley+ epochs.
