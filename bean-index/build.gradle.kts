@@ -126,6 +126,17 @@ tasks.register<JavaExec>("geniusYieldOrderBookAudit") {
     }
 }
 
+tasks.register<JavaExec>("splashSpectrumConsumedOrderAudit") {
+    group = "application"
+    description = "Audit Splash/Spectrum operation-order UTxOs and pool context in an off-heap index."
+    mainClass.set("com.zw3rk.bean.index.dex.SplashSpectrumConsumedOrderAuditMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    if (project.hasProperty("splashSpectrumConsumedOrderAuditArgs")) {
+        args((project.property("splashSpectrumConsumedOrderAuditArgs") as String).split(" "))
+    }
+}
+
 tasks.register<JavaExec>("indexSoak") {
     group = "verification"
     description = "Oracle cross-check: backfill --immutabledb + diff vs a node's --oracle-utxo dump."
