@@ -2252,6 +2252,11 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   `source-authority-recheck-20260629T230557Z/`. Public DEX/CNT label evidence still passes for the
   current public set, mainnet mempool rows remain zero, and Splash/Spectrum plus VyFinance still have
   no primary source-authority artifact.
+- [x] Local gate preflight is now repeatable:
+  [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) adds
+  `scripts/cnt-dex-gate-preflight.sh`, a fail-closed test, and a current machine-readable preflight
+  artifact. The current artifact still shows all remaining operator/full-index/mempool/source lanes
+  parked on missing inputs, and the stale `--max-age-seconds` handoff note is corrected.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

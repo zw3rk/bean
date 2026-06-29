@@ -866,6 +866,10 @@ schemas.
   fresh public DEX/CNT, mempool, and source-authority artifacts at `20260629T230557Z`. The UI still
   has no new production DEX breadth, deterministic mempool rows, live pending/filled browser proof,
   or source-authority evidence to accept.
+- [x] Local gate preflight helper is mirrored in the analytics ledger:
+  [CNT/DEX gate preflight helper](../reports/2026-06-30-gate-preflight-helper.md) adds the repeatable
+  `scripts/cnt-dex-gate-preflight.sh` command, records current missing local inputs, and fixes the
+  stale mempool freshness handoff so `--max-age-seconds` is part of the deterministic proof command.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `965790ebb`. This UI plan only mirrors the request; live
