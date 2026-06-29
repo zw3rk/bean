@@ -41,7 +41,15 @@ and runs the chain **initiators** over the accepted mux while the producer runs 
   — the relay holds only the producer's **public** key; on dial-in it sends a fresh random nonce and the
   producer signs `nonce ‖ networkMagic` with its key; the relay verifies (reuses bean's existing
   **pure-JVM Ed25519** in the `crypto` module — already on node-app's classpath, **no native dep, no fly
-  image change**). Key options, best hygiene first:
+  image change**).
+
+  > **DECISION (chosen): option (1)** — a dedicated op-cert-style relay-auth Ed25519 key, certified
+  > offline by the pool cold key; the relay embeds only the stable pool cold vkey/pool-id. Most durable
+  > (no redeploy on rotation/KES evolution), simplest (plain Ed25519, no KES period/clock), safest (a
+  > dedicated key never signs blocks). Relay-side is built TDD against a fake authenticated producer;
+  > the producer-side responder + key/cert ceremony is the tracked follow-up (W1.5).
+
+  Key options, best hygiene first:
     1. **Op-cert-style (recommended): a dedicated online relay-auth Ed25519 key certified offline by the
        pool COLD key.** The relay is configured with the pool's **cold vkey / pool-id (public, on-chain)**;
        the producer presents a cold-signed cert (hot pubkey + counter, like a KES op-cert) and signs the
@@ -149,8 +157,22 @@ and runs the chain **initiators** over the accepted mux while the producer runs 
 
 - [ ] **W7.1 Rebase + fast-forward to master (owner-gated push/merge).** `git rebase master` →
   re-verify → `merge --ff-only` in the master worktree.
-- [ ] **W7.2 Triage the pre-existing `network-mux` `MuxLoopbackTest` flake** — a `mux channel 4
-  closed` under concurrent channels; pre-existing on master, NOT the relay. Separate fix.
+- [ ] **W7.2 Fix the pre-existing `network-mux` `MuxLoopbackTest` flake** — **RCA done (proven):** a
+  **test-harness** bug, not a mux bug. `connect()` wires the two muxes over
+  `PipedInputStream`/`PipedOutputStream`, but `PipedInputStream` tracks a single `writeSide` thread
+  and throws `IOException("Write end dead")` when the buffer is empty and *that* thread has exited —
+  while the test drives one pipe from **three concurrent sender virtual threads**. When the fastest
+  sender (ChainSync, id 2) finishes and its vthread dies, the pipe's empty-buffer read sees a dead
+  `writeSide` and tears muxB's ingress down before the slower senders (BlockFetch id 3 / TxSubmission2
+  id 4) write → those channels are closed short-delivered → the next `receive` throws "mux channel N
+  closed" (N = the mini-protocol id of whichever sender lagged, not "the Nth channel"). Intermittent
+  (~15–25% on this box), deterministic ordering race. The mux itself is correct (egress serialized
+  under `egressLock`; no mangling — the test's real subject never fails); the **production bearer is a
+  real Socket**, which has no writer-liveness heuristic, so many threads feeding one bearer is the
+  normal correct pattern. **Fix (test only):** replace the `PipedInputStream`/`PipedOutputStream` pair
+  in `MuxLoopbackTest.connect()` with a `java.nio.channels.Pipe` loopback (EOF on explicit close, no
+  single-`writeSide` heuristic — matches the Socket bearer). Pre-existing on master (network-mux is
+  byte-identical), independent of the light relay.
 
 ---
 
