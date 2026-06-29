@@ -150,7 +150,7 @@ final class SplashSpectrumFixtureSeedTest {
   }
 
   @Test
-  void unresolvedLiveFamilySeedsStayTrackedButUnregistered() {
+  void unresolvedLiveFamilySeedsPinBacklogCredentials() {
     List<UnresolvedFamily> families = loadUnresolvedFamilies();
 
     assertEquals(5, families.size(), "audit pins five unresolved live credentials");
@@ -161,6 +161,56 @@ final class SplashSpectrumFixtureSeedTest {
         2,
         families.stream().filter(f -> f.family().equals("weighted:v1")).count(),
         "weighted:v1 has two live credentials");
+    assertEquals(168, families.stream().mapToLong(UnresolvedFamily::apiRows).sum());
+    assertEquals(168, families.stream().mapToLong(UnresolvedFamily::inlineDatumRows).sum());
+    assertEquals(0, families.stream().mapToLong(UnresolvedFamily::spentRows).sum());
+
+    assertUnresolvedSeed(
+        families,
+        "cfmm:v2",
+        "cfmm_v2_pool",
+        "6b9c456aa650cb808a9ab54326e039d5235ed69f069c9664a8fe5b69",
+        76,
+        "2ae608671beb7e1e3a81b85ac5cad19d283285029fe58900d7d65b0ca2e25999#2",
+        "unresolved_pinned_repos");
+    assertUnresolvedSeed(
+        families,
+        "cfmm:v4",
+        "cfmm_v4_pool",
+        "f002facfd69d51b63e7046c6d40349b0b17c8dd775ee415c66af3ccc",
+        56,
+        "d67a76d8161911c674b7619298d9461ddde0071aa480e19d78f71e92f5ee0352#1",
+        "unresolved_fake_pool_hash_only");
+    assertUnresolvedSeed(
+        families,
+        "stable:v1",
+        "stable_v1_pool",
+        "5d3df99fcfbbf282bd76a3d76a2e30bdd22e61c56f1462447938933b",
+        1,
+        "ad4852648b04b46b9273590d54ea347b84bc5b34446e3ad12160f127822715a5#0",
+        "unresolved_stable_pool_hash_differs");
+    assertUnresolvedSeed(
+        families,
+        "weighted:v1",
+        "weighted_v1_pool",
+        "cced077b21e5898610d411e174b8a7eca61669f8347ab04624fcfe4f",
+        9,
+        "5266815480202b8d561a437375a558348692168ee2729a64a4fb1e983e0af467#0",
+        "unresolved_pinned_repos");
+    assertUnresolvedSeed(
+        families,
+        "weighted:v1",
+        "weighted_v1_pool",
+        "f60fd1e70f4b9dfc09cdde8d7f7f1277de2694c82a516d7d3cc9e03e",
+        26,
+        "6b6e4197c3dfe2c1f4af318671c2d647d9241ba8e54a5bea3552d395e44f2584#1",
+        "unresolved_parser_spec_fixtures_only");
+  }
+
+  @Test
+  void unresolvedLiveFamilySeedsStayLocalOnlyAndUnregistered() {
+    List<UnresolvedFamily> families = loadUnresolvedFamilies();
+
     assertFalse(
         DexRegistry.mainnet().defs().stream()
             .anyMatch(
@@ -179,6 +229,7 @@ final class SplashSpectrumFixtureSeedTest {
       assertTrue(family.apiRows() > 0, family.family());
       assertEquals(0, family.spentRows(), family.family());
       assertEquals(family.apiRows(), family.inlineDatumRows(), family.family());
+      assertTrue(family.sourceArtifactMarker().startsWith("unresolved_"), family.family());
       assertFalse(family.sourceArtifactResolved(), family.family());
       assertFalse(family.decoderRegistered(), family.family());
       assertFalse(family.publicCoverageVerified(), family.family());
@@ -508,6 +559,40 @@ final class SplashSpectrumFixtureSeedTest {
     }
   }
 
+  private static void assertUnresolvedSeed(
+      List<UnresolvedFamily> families,
+      String expectedFamily,
+      String expectedSurface,
+      String expectedPaymentCredential,
+      long expectedRows,
+      String expectedSampleRef,
+      String expectedSourceArtifactMarker) {
+    UnresolvedFamily family =
+        families.stream()
+            .filter(
+                f ->
+                    f.family().equals(expectedFamily)
+                        && f.paymentCredentialHex().equals(expectedPaymentCredential))
+            .findFirst()
+            .orElseThrow(
+                () ->
+                    new AssertionError(
+                        "missing unresolved fixture seed "
+                            + expectedFamily
+                            + " "
+                            + expectedPaymentCredential));
+
+    assertEquals(expectedSurface, family.surface(), expectedFamily);
+    assertEquals(expectedRows, family.apiRows(), expectedFamily);
+    assertEquals(0, family.spentRows(), expectedFamily);
+    assertEquals(expectedRows, family.inlineDatumRows(), expectedFamily);
+    assertEquals(expectedSampleRef, family.sampleRef(), expectedFamily);
+    assertEquals(expectedSourceArtifactMarker, family.sourceArtifactMarker(), expectedFamily);
+    assertFalse(family.sourceArtifactResolved(), expectedFamily);
+    assertFalse(family.decoderRegistered(), expectedFamily);
+    assertFalse(family.publicCoverageVerified(), expectedFamily);
+  }
+
   private static byte[] hex(Properties p, String key) {
     return HEX.parseHex(required(p, key));
   }
@@ -539,12 +624,13 @@ final class SplashSpectrumFixtureSeedTest {
       long spentRows,
       long inlineDatumRows,
       String sampleRef,
+      String sourceArtifactMarker,
       boolean sourceArtifactResolved,
       boolean decoderRegistered,
       boolean publicCoverageVerified) {
     private static UnresolvedFamily parse(String line) {
       String[] fields = line.split("\\t", -1);
-      if (fields.length != 10) {
+      if (fields.length != 11) {
         throw new IllegalStateException("bad unresolved family row: " + line);
       }
       return new UnresolvedFamily(
@@ -555,9 +641,10 @@ final class SplashSpectrumFixtureSeedTest {
           Long.parseLong(fields[4]),
           Long.parseLong(fields[5]),
           fields[6],
-          Boolean.parseBoolean(fields[7]),
+          fields[7],
           Boolean.parseBoolean(fields[8]),
-          Boolean.parseBoolean(fields[9]));
+          Boolean.parseBoolean(fields[9]),
+          Boolean.parseBoolean(fields[10]));
     }
 
     UnresolvedFamily {
@@ -567,6 +654,10 @@ final class SplashSpectrumFixtureSeedTest {
     @Override
     public byte[] paymentCredential() {
       return paymentCredential.clone();
+    }
+
+    String paymentCredentialHex() {
+      return HEX.formatHex(paymentCredential);
     }
   }
 
