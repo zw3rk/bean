@@ -357,6 +357,17 @@ function response(url) {
     return coverage;
   }
   if (pathname === "/v1/dex/trades") {
+    const hasPair = url.searchParams.has("pair");
+    if (!dex && !hasPair) {
+      if (mode === "bad-global-trades-route") return { rows: [exactSundaeTrade] };
+      if (mode === "empty-global-trades") return [];
+      if (mode === "wrong-network-global-trades") return [{ ...exactSundaeTrade, network: "preview" }];
+      if (mode === "missing-field-global-trades") {
+        const { tx_id: _txId, ...tradeWithoutTxId } = exactSundaeTrade;
+        return [tradeWithoutTxId];
+      }
+      return [exactSundaeTrade];
+    }
     if (dex === "GENIUSYIELD") return [];
     if (dex === "WINGRIDERS_V2" && (mode === "wing" || mode === "wing-no-coverage" || mode === "wing-raw-volume-label" || mode === "wing-archive-empty")) return [wingTrade];
     if (mode === "bad-trades-route") return { rows: [exactSundaeTrade] };
@@ -470,6 +481,7 @@ grep -F 'required_orderbook_dexes=' "$TMP/evidence/evidence.properties" >/dev/nu
 grep -F 'public_dex_pools_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_pairs_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_volume_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
+grep -F 'public_dex_trades_global_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_trades_sample_rows=1' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_trades_pair=aa.4e49474854|bb.5553444d' "$TMP/evidence/evidence.properties" >/dev/null
 grep -F 'public_dex_orderbook_fills_sample_rows=0' "$TMP/evidence/evidence.properties" >/dev/null
@@ -495,6 +507,7 @@ grep -F '"MINSWAP_V1"' "$TMP/evidence/dex-pair-label-audit.json" >/dev/null
 [ -s "$TMP/evidence/public-dex-pools.json" ]
 [ -s "$TMP/evidence/public-dex-pairs.json" ]
 [ -s "$TMP/evidence/public-dex-volume.json" ]
+[ -s "$TMP/evidence/public-dex-trades-global.json" ]
 [ -s "$TMP/evidence/public-dex-trades.json" ]
 [ -s "$TMP/evidence/public-dex-orderbook-fills.json" ]
 [ -s "$TMP/evidence/public-dex-coverage.json" ]
@@ -977,6 +990,57 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
 fi
 grep -F 'public /v1/dex/volume sample is empty' "$TMP/empty-volume.err" >/dev/null
 
+printf 'bad-global-trades-route\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/bad-global-trades-route" \
+  --run-id=bad_global_trades_route \
+  --worker-version=test-worker-version >"$TMP/bad-global-trades-route.out" 2>"$TMP/bad-global-trades-route.err"; then
+  echo "expected operational evidence to fail when global DEX trades route is not an array" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades global evidence returned object, expected array' \
+  "$TMP/bad-global-trades-route.err" >/dev/null
+
+printf 'empty-global-trades\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/empty-global-trades" \
+  --run-id=empty_global_trades \
+  --worker-version=test-worker-version >"$TMP/empty-global-trades.out" 2>"$TMP/empty-global-trades.err"; then
+  echo "expected operational evidence to fail with empty global DEX trades sample" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades global sample is empty' "$TMP/empty-global-trades.err" >/dev/null
+
+printf 'wrong-network-global-trades\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/wrong-network-global-trades" \
+  --run-id=wrong_network_global_trades \
+  --worker-version=test-worker-version >"$TMP/wrong-network-global-trades.out" 2>"$TMP/wrong-network-global-trades.err"; then
+  echo "expected operational evidence to fail when global DEX trades rows have the wrong network" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades global row 0 network "preview" does not match "mainnet"' \
+  "$TMP/wrong-network-global-trades.err" >/dev/null
+
+printf 'missing-field-global-trades\n' >"$mode_file"
+if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --out-dir="$TMP/missing-field-global-trades" \
+  --run-id=missing_field_global_trades \
+  --worker-version=test-worker-version >"$TMP/missing-field-global-trades.out" 2>"$TMP/missing-field-global-trades.err"; then
+  echo "expected operational evidence to fail when global DEX trades rows are missing fields" >&2
+  exit 1
+fi
+grep -F 'public /v1/dex/trades global row 0 is missing tx_id' \
+  "$TMP/missing-field-global-trades.err" >/dev/null
+
 printf 'bad-trades-route\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
   --network=mainnet \
@@ -987,7 +1051,8 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   echo "expected operational evidence to fail when DEX trades route is not an array" >&2
   exit 1
 fi
-grep -F 'DEX trades evidence returned object, expected array' "$TMP/bad-trades-route.err" >/dev/null
+grep -F 'public /v1/dex/trades sample for pair aa.4e49474854|bb.5553444d evidence returned object, expected array' \
+  "$TMP/bad-trades-route.err" >/dev/null
 
 printf 'empty-trades\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
@@ -999,7 +1064,8 @@ if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.
   echo "expected operational evidence to fail with empty public DEX trades sample" >&2
   exit 1
 fi
-grep -F 'public /v1/dex/trades sample is empty for pair aa.4e49474854|bb.5553444d' "$TMP/empty-trades.err" >/dev/null
+grep -F 'public /v1/dex/trades sample for pair aa.4e49474854|bb.5553444d sample is empty' \
+  "$TMP/empty-trades.err" >/dev/null
 
 printf 'bad-observatory-html\n' >"$mode_file"
 if CLICKHOUSE_CLIENT_BIN="$fake_ch" "$ROOT/scripts/dex-cnt-operational-evidence.sh" \
