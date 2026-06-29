@@ -138,6 +138,15 @@ final class MultiPeerFollowerTest {
     private final List<byte[]> streamed = new ArrayList<>(); // ns8 headers sent via RollForward
     final List<List<Point>> intersectOffers =
         new ArrayList<>(); // #67: the point lists we were sent
+    // #64: per-method call counters (a WARM-held peer must call NONE of the consume protocols) +
+    // a close counter (a hot→warm demotion must NOT close the session). Atomic so the test thread
+    // can read them while runPeer drives the peer on its own virtual thread.
+    final java.util.concurrent.atomic.AtomicInteger requestNextCalls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    final java.util.concurrent.atomic.AtomicInteger fetchRangeCalls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    final java.util.concurrent.atomic.AtomicInteger closeCount =
+        new java.util.concurrent.atomic.AtomicInteger();
 
     ScriptedPeer(Point intersect, List<ChainSyncMessage> messages) {
       this.intersect = intersect;
@@ -152,6 +161,7 @@ final class MultiPeerFollowerTest {
 
     @Override
     public ChainSyncMessage requestNext() {
+      requestNextCalls.incrementAndGet();
       ChainSyncMessage msg = script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
       if (msg instanceof ChainSyncMessage.RollForward rf) {
         streamed.add(rf.header());
@@ -161,6 +171,7 @@ final class MultiPeerFollowerTest {
 
     @Override
     public List<byte[]> fetchRange(Point from, Point to) {
+      fetchRangeCalls.incrementAndGet();
       // Return the real block for each streamed header whose slot is in [from, to], in order — so
       // the follower's CONS-3 body↔header check passes (the body's headerHash matches the header).
       List<byte[]> out = new ArrayList<>();
@@ -174,7 +185,13 @@ final class MultiPeerFollowerTest {
     }
 
     @Override
-    public void close() {}
+    public void close() {
+      closeCount.incrementAndGet();
+    }
+
+    int findIntersectCalls() {
+      return intersectOffers.size();
+    }
 
     boolean exhausted() {
       return script.isEmpty();
@@ -515,16 +532,16 @@ final class MultiPeerFollowerTest {
 
   /**
    * Incident #52 — a PREVIEW node ADOPTED the PREPROD chain on catch-up. The outbound network magic
-   * IS enforced (the foreign peer passed the magic-2 handshake via cross-testnet config); the gap is
-   * on the chain-ADOPT path: bean had NO genesis/provenance check. A peer can return ANY hash as the
-   * ChainSync intersection — one bean never offered and that is NOT on bean's chain. From an empty
-   * store (fresh from a snapshot) the executor's bootstrap path then adopts the whole foreign branch
-   * with no ancestor check, so a longer FOREIGN-GENESIS chain is taken wholesale.
+   * IS enforced (the foreign peer passed the magic-2 handshake via cross-testnet config); the gap
+   * is on the chain-ADOPT path: bean had NO genesis/provenance check. A peer can return ANY hash as
+   * the ChainSync intersection — one bean never offered and that is NOT on bean's chain. From an
+   * empty store (fresh from a snapshot) the executor's bootstrap path then adopts the whole foreign
+   * branch with no ancestor check, so a longer FOREIGN-GENESIS chain is taken wholesale.
    *
    * <p>The fix's invariant: bean only ever adopts a chain that intersects its OWN chain at a real,
    * verified point — the returned intersection MUST be one of the points bean offered. A foreign
-   * anchor is rejected at fragment-open and the peer is banned, regardless of the magic handshake or
-   * the Praos crypto check passing. Here the longer foreign chain MUST NOT be adopted (the store
+   * anchor is rejected at fragment-open and the peer is banned, regardless of the magic handshake
+   * or the Praos crypto check passing. Here the longer foreign chain MUST NOT be adopted (the store
    * stays empty) and the offending peer MUST be banned.
    */
   @Test
@@ -549,7 +566,8 @@ final class MultiPeerFollowerTest {
                 new ChainSyncMessage.AwaitReply()));
 
     MultiPeerFollower follower = followerFrom(db, true, peer, snapshotStart);
-    follower.runPeer("foreignPeer", () -> !peer.exhausted() && !follower.registry().isBanned("foreignPeer"));
+    follower.runPeer(
+        "foreignPeer", () -> !peer.exhausted() && !follower.registry().isBanned("foreignPeer"));
 
     assertTrue(
         db.tip().isEmpty(), "the FOREIGN-genesis chain was NOT adopted — our store stays empty");
@@ -561,8 +579,8 @@ final class MultiPeerFollowerTest {
   /**
    * Incident #52, the running-node variant: with a non-empty chain, a peer that returns an
    * intersection point bean never offered (not on bean's chain) is rejected AT FRAGMENT-OPEN — no
-   * candidate fragment is ever registered for it and it is banned — before any header is streamed or
-   * fork choice runs. Our chain is left untouched.
+   * candidate fragment is ever registered for it and it is banned — before any header is streamed
+   * or fork choice runs. Our chain is left untouched.
    */
   @Test
   @Timeout(10)
@@ -644,7 +662,8 @@ final class MultiPeerFollowerTest {
     MultiPeerFollower follower = followerFrom(db, true, peer, snapshotStart);
     follower.runPeer("peerA", () -> !peer.exhausted());
 
-    assertEquals(2, db.tip().orElseThrow().blockNo(), "bootstrapped from the offered snapshot start");
+    assertEquals(
+        2, db.tip().orElseThrow().blockNo(), "bootstrapped from the offered snapshot start");
     assertFalse(follower.registry().isBanned("peerA"), "a legitimate bootstrap peer is not banned");
   }
 
@@ -666,5 +685,54 @@ final class MultiPeerFollowerTest {
 
     assertTrue(follower.registry().isBanned("badPeer"), "an invalid header bans the peer");
     assertEquals(3, db.tip().orElseThrow().blockNo(), "our chain is untouched");
+  }
+
+  /**
+   * #64 Stage 1 — the warm/hot seam. A peer driven with {@code hot == false} CONNECTS (its session
+   * is held — the per-connection N2nDuplex keeps diffusing our chain) but never runs the CONSUME
+   * protocols: no findIntersect, no requestNext, no fetchRange, and no candidate fragment is ever
+   * registered — so it is never a fork-choice candidate and a longer chain it WOULD have served is
+   * ignored. This is what lets the split grow diffusion reach while shrinking the consume set.
+   */
+  @Test
+  @Timeout(10)
+  void warmHeldPeerKeepsItsSessionButDoesNotConsume(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    ChainDb db = ourChain(dir); // h0..h3
+    byte[] tip = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip, 0x40);
+    byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+    // a peer that WOULD serve a genuinely longer chain if consumed — to prove the warm peer ignores
+    // it.
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+    MultiPeerFollower f = follower(db, true, peer);
+
+    java.util.concurrent.atomic.AtomicBoolean run =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    Thread t = Thread.ofVirtual().start(() -> f.runPeer("warm", run::get, () -> false)); // WARM
+    long deadline = System.currentTimeMillis() + 5_000;
+    while (!f.connectedPeers().contains("warm") && System.currentTimeMillis() < deadline) {
+      Thread.sleep(5);
+    }
+    assertTrue(
+        f.connectedPeers().contains("warm"), "the warm peer connected (its session is held)");
+    Thread.sleep(60); // a beat — a HOT peer would have consumed + adopted h5 by now
+
+    assertEquals(0, peer.findIntersectCalls(), "warm: no findIntersect (no consume)");
+    assertEquals(0, peer.requestNextCalls.get(), "warm: no requestNext (no consume)");
+    assertEquals(0, peer.fetchRangeCalls.get(), "warm: never a BlockFetch source");
+    assertTrue(f.registry().fragment("warm").isEmpty(), "warm: no candidate fragment registered");
+    assertEquals(3, db.tip().orElseThrow().blockNo(), "our chain is untouched (no adoption)");
+
+    run.set(false);
+    t.interrupt(); // break the warm-hold poll sleep so the thread exits promptly
+    t.join(2_000);
   }
 }

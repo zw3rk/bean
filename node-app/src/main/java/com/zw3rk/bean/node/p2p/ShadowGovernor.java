@@ -61,14 +61,14 @@ import java.util.Set;
  *       governor does not double-count a transition the live path is already making.
  * </ul>
  *
- * <p><b>Proxy quality ranking</b> ({@link #metrics}, used by the 2-arg {@code shadow}) collapses the
- * live signals into one score (higher = healthier, the {@link PeerMetrics} contract) with a strict
- * lexicographic priority encoded into the magnitude: <b>primary</b> candidate-tip freshness (a peer
- * at the best cross-peer tip scores highest; each block behind costs a whole unit), <b>secondary</b>
- * RTT EWMA (lower is better), <b>tertiary</b> last-served recency (more recent is better). The RTT
- * and recency terms live in fractional sub-bands below one freshness unit, so a fresher peer always
- * outranks a faster one, and RTT only matters among equally-fresh peers. The 3-arg {@code shadow}
- * bypasses this proxy and ranks by the supplied real metric instead. {@link
+ * <p><b>Proxy quality ranking</b> ({@link #metrics}, used by the 2-arg {@code shadow}) collapses
+ * the live signals into one score (higher = healthier, the {@link PeerMetrics} contract) with a
+ * strict lexicographic priority encoded into the magnitude: <b>primary</b> candidate-tip freshness
+ * (a peer at the best cross-peer tip scores highest; each block behind costs a whole unit),
+ * <b>secondary</b> RTT EWMA (lower is better), <b>tertiary</b> last-served recency (more recent is
+ * better). The RTT and recency terms live in fractional sub-bands below one freshness unit, so a
+ * fresher peer always outranks a faster one, and RTT only matters among equally-fresh peers. The
+ * 3-arg {@code shadow} bypasses this proxy and ranks by the supplied real metric instead. {@link
  * PeerSelectionPolicy#byQuality} then takes the highest-quality peers to add (promote) and the
  * lowest to remove (demote/forget).
  *
@@ -91,6 +91,11 @@ public final class ShadowGovernor {
    *
    * @param desired this reconcile cycle's ledger-peer sample (the live {@code peerSupplier.get()})
    * @param connected peers with a live session right now (the live {@code sessions} keys)
+   * @param hot peers currently CONSUMING our fork choice — the registry's candidate-tip keys (#64
+   *     warm/hot split). A subset of {@code connected}: a warm peer holds a session (diffusing our
+   *     chain) without consuming. Maps to the governor's {@code active} (heavy protocols). When the
+   *     split is off ({@code --warm-pool} disabled) every connected peer is hot, so {@code hot ==
+   *     connected} and the mapping collapses to the legacy {@code active == established}.
    * @param localRoots the configured root/seed peers ({@code --peers}) — never demoted/forgotten
    * @param tipBlockNo each connected peer's current candidate-tip block number (freshness signal)
    * @param rttNanos each peer's smoothed (EWMA) KeepAlive RTT in nanoseconds (latency signal)
@@ -99,6 +104,7 @@ public final class ShadowGovernor {
   public record Snapshot(
       Set<String> desired,
       Set<String> connected,
+      Set<String> hot,
       Set<String> localRoots,
       Map<String, Long> tipBlockNo,
       Map<String, Double> rttNanos,
@@ -107,10 +113,27 @@ public final class ShadowGovernor {
     public Snapshot {
       desired = Set.copyOf(desired);
       connected = Set.copyOf(connected);
+      hot = Set.copyOf(hot);
       localRoots = Set.copyOf(localRoots);
       tipBlockNo = Map.copyOf(tipBlockNo);
       rttNanos = Map.copyOf(rttNanos);
       lastServedMillis = Map.copyOf(lastServedMillis);
+    }
+
+    /**
+     * Back-compat: build a snapshot with no warm/hot split — every connected peer is hot ({@code
+     * hot == connected}), the legacy flat connect-all model. Keeps the SHADOW/OFF path and the
+     * existing tests byte-identical; the warm/hot-aware path uses the canonical constructor with an
+     * explicit (smaller) hot set.
+     */
+    public Snapshot(
+        Set<String> desired,
+        Set<String> connected,
+        Set<String> localRoots,
+        Map<String, Long> tipBlockNo,
+        Map<String, Double> rttNanos,
+        Map<String, Long> lastServedMillis) {
+      this(desired, connected, connected, localRoots, tipBlockNo, rttNanos, lastServedMillis);
     }
   }
 
@@ -231,17 +254,30 @@ public final class ShadowGovernor {
     Map<String, PeerAddress> forward = new LinkedHashMap<>();
     s.desired().forEach(p -> forward.putIfAbsent(p, addressFor(p)));
     s.connected().forEach(p -> forward.putIfAbsent(p, addressFor(p)));
+    s.hot().forEach(p -> forward.putIfAbsent(p, addressFor(p))); // hot ⊆ connected, defensive
     s.localRoots().forEach(p -> forward.putIfAbsent(p, addressFor(p)));
     return forward;
   }
 
   /**
-   * Build the governor state from the live snapshot per the class-doc mapping. {@code active =
-   * established = connected}; {@code known = desired ∪ connected}; {@code localRoots = roots ∩
-   * known}; {@code inProgress} = the start (promoteCold) / stop (demoteWarm) delta this cycle.
+   * Build the governor state from the live snapshot per the class-doc mapping. {@code established =
+   * connected}; {@code active = hot ∩ connected} (the consuming set — equals {@code connected} when
+   * the warm/hot split is off, #64); {@code known = desired ∪ connected}; {@code localRoots = roots
+   * ∩ known}; {@code inProgress} = the start (promoteCold) / stop (demoteWarm) delta this cycle.
+   * With a real split ({@code hot ⊊ connected}) the governor's over-active {@code DemoteHot} fires
+   * against the HOT set when it exceeds the active target — exactly the warm/hot quality trim Stage
+   * 2 makes meaningful (before, {@code active == established}, so it fired only on churn
+   * transients).
    */
   static PeerSelectionState mapState(Snapshot s, Map<String, PeerAddress> forward) {
     Set<PeerAddress> connected = addrs(s.connected(), forward);
+    // active = hot ∩ established (the state invariant requires active ⊆ established); hot is
+    // already
+    // a subset of connected on the live path, the intersect is belt-and-braces against a stray key.
+    Set<PeerAddress> active =
+        addrs(s.hot(), forward).stream()
+            .filter(connected::contains)
+            .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
     Set<PeerAddress> known = new LinkedHashSet<>();
     known.addAll(addrs(s.desired(), forward));
     known.addAll(connected); // desired ∪ connected
@@ -270,7 +306,9 @@ public final class ShadowGovernor {
     }
     PeerSelectionState.InProgress inProgress =
         new PeerSelectionState.InProgress(starting, Set.of(), Set.of(), stopping);
-    return new PeerSelectionState(known, connected, connected, localRoots, inProgress);
+    // established = connected; active = hot (the consuming set, == connected when the split is
+    // off).
+    return new PeerSelectionState(known, connected, active, localRoots, inProgress);
   }
 
   // --- quality ranking -------------------------------------------------------

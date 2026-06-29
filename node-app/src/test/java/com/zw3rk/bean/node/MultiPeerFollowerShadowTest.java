@@ -176,6 +176,44 @@ final class MultiPeerFollowerShadowTest {
     assertTrue(t.active() <= t.established(), "active ≤ established");
     assertTrue(t.established() <= t.known(), "established ≤ known");
     assertFalse(t.known() == 0, "known target is non-trivial");
+    // #64 warm/hot: the warm-pool targets FIX active = HOT_TARGET (20) strictly below the
+    // oversampled established (warm) target (⌈1.5×20⌉ = 30), so the over-active DemoteHot fires
+    // against the HOT set whenever it exceeds the ceiling — active = HOT_TARGET < established.
+    var w = MultiPeerFollower.warmPoolTargets(20);
+    assertEquals(20, w.active(), "active = HOT_TARGET (the fixed hot ceiling, not desired.size())");
+    assertEquals(30, w.established(), "established = WARM_TARGET = ceil(1.5 × HOT_TARGET)");
+    assertTrue(w.active() < w.established(), "active = HOT_TARGET < established = WARM_TARGET");
+    assertEquals(30, MultiPeerFollower.warmTarget(20), "warmTarget(20) = ⌈1.5×20⌉ = 30");
+  }
+
+  /**
+   * #64 warm/hot split — the genuine split. With {@code active = hot ⊊ established = connected} and
+   * {@code warmPoolTargets} (active = HOT_TARGET), the governor's over-active {@code DemoteHot}
+   * fires against the HOT set and sheds the worst-quality HOT peer — never a warm one (a warm peer
+   * is not active, so never a DemoteHot candidate, even though it ranks worse). Before the split
+   * (active == established) this signal only fired on churn transients; the split makes it the
+   * meaningful warm/hot quality trim.
+   */
+  @Test
+  void warmHotSplitDemotesTheWorstHotPeerNotAWarmOne() {
+    // established (connected) = 5, hot (active) = 3; warmPoolTargets(2) ⇒ active target 2 < the hot
+    // count 3 ⇒ shed 1 hot peer by quality. The warm peers w1/w2 are far behind but NOT active.
+    Set<String> connected = set("h1:1", "h2:2", "h3:3", "w1:4", "w2:5");
+    Set<String> hot = set("h1:1", "h2:2", "h3:3");
+    Map<String, Long> tips = new LinkedHashMap<>();
+    tips.put("h1:1", 100L);
+    tips.put("h2:2", 100L);
+    tips.put("h3:3", 90L); // worst among the hot set
+    tips.put("w1:4", 10L); // a warm peer far behind — but not active ⇒ never a DemoteHot candidate
+    tips.put("w2:5", 10L);
+    ShadowGovernor.Snapshot s =
+        new ShadowGovernor.Snapshot(connected, connected, hot, Set.of(), tips, Map.of(), Map.of());
+    ShadowGovernor.Decision d = ShadowGovernor.shadow(s, MultiPeerFollower.warmPoolTargets(2));
+    assertTrue(
+        d.action().isPresent() && d.action().get() instanceof PeerSelectionAction.DemoteHot,
+        "the over-active trim fires against the hot set (active = hot > target)");
+    assertEquals(set("h3:3"), d.actionPeers(), "it sheds the worst HOT peer, never a warm one");
+    assertFalse(d.actionPeers().contains("w1:4"), "a warm peer is never a DemoteHot candidate");
   }
 
   // --- FLAG/ENFORCE: the governor's decision is APPLIED (the trim), not just logged (#59) ---

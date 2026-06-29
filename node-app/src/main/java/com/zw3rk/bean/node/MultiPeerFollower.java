@@ -47,6 +47,7 @@ import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -391,6 +392,15 @@ public final class MultiPeerFollower {
   private static final long EVICT_COOLDOWN_MILLIS = 60_000;
 
   /**
+   * #64: how often a WARM-held peer re-checks whether it should become hot (or be retired). Warm
+   * promotion is a slow scout decision driven by the reconcile cadence, not a latency-critical path
+   * (a fresh top-up peer starts hot), so a coarse poll keeps a parked warm vthread near-idle. Only
+   * reached when the warm/hot split (--warm-pool) holds a peer warm; on the OFF path every peer is
+   * hot and this is never hit.
+   */
+  private static final long WARM_HOLD_POLL_MILLIS = 1_000;
+
+  /**
    * #88 health thresholds: evict a peer ≥ 3 blocks behind the best peer for ≥ 8 s (rides out normal
    * ±1-block propagation jitter), or one that delivered no headers for ≥ 30 s; never drop below 6
    * peers in a tick. Tuned to the experiment (followers stayed within ±1 block of the tip).
@@ -451,6 +461,33 @@ public final class MultiPeerFollower {
     int established = active + active / 2 + 1; // ~1.5× active headroom
     int known = established * 3; // a known pool wider than the connected set
     return new PeerSelectionTargets(0, known, established, active, 0, 0, 0);
+  }
+
+  /**
+   * #64: the WARM-pool target — {@code ceil(1.5 × hotTarget)}, the established (connected) ceiling
+   * the follow loop oversamples toward so a {@code hotTarget}-sized HOT set is the freshest slice
+   * of a wider warm pool. Shared by the node wiring (the ledger-peer supplier target) and {@link
+   * #warmPoolTargets(int)} so the oversample and the governor targets agree.
+   */
+  static int warmTarget(int hotTarget) {
+    return (int) Math.ceil(1.5 * Math.max(1, hotTarget));
+  }
+
+  /**
+   * #64: the governor targets for the warm/hot split — {@code active = hotTarget} (the FIXED hot
+   * ceiling, not {@code desired.size()}), {@code established = warmTarget(hotTarget)} (the
+   * oversampled connected pool), {@code known = 3× established}, plus the documentary big trio
+   * 3/6/9. With the snapshot's {@code active = hot < established = connected}, the governor's
+   * over-active {@code DemoteHot} fires against the HOT set by quality whenever it exceeds the
+   * ceiling — the warm/hot quality trim. (The big trio is not read by {@link
+   * com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor#decide}; it
+   * documents the intended backbone reservation.)
+   */
+  static PeerSelectionTargets warmPoolTargets(int hotTarget) {
+    int active = Math.max(1, hotTarget);
+    int established = warmTarget(active);
+    int known = established * 3;
+    return new PeerSelectionTargets(0, known, established, active, 9, 6, 3);
   }
 
   /**
@@ -530,6 +567,26 @@ public final class MultiPeerFollower {
   // beyond the configured roots). Irrelevant on the OFF/SHADOW path (no trim).
   private volatile Supplier<Set<String>> bigLedgerView = Set::of;
 
+  // #64 warm/hot split (Stage 2, --warm-pool). OFF (default): every connected peer is hot
+  // (consumes)
+  // → the flat connect-all follow is byte-identical, and `hotFlags` stay true. ON: the follow loop
+  // oversamples the ledger-peer set and promotes only the best `hotTarget` connected peers to HOT;
+  // the rest hold their session WARM (diffusing our chain, not consuming theirs). Set once by the
+  // node wiring before follow().
+  private volatile boolean warmPool = false;
+  private volatile int hotTarget =
+      Integer.MAX_VALUE; // the hot ceiling when warmPool (≈ ledgerPeers)
+
+  // Per-peer hot flag, parallel to the follow loop's local `wanted` map: a peer's runPeer thread
+  // reads it (h::get) to gate the consume loop. Created true (hot) so the OFF path consumes every
+  // connected peer; the warm-pool recompute flips the surplus to warm. Touched by the single
+  // reconcile-loop thread (create/apply) + read by the peer threads ⇒ ConcurrentHashMap.
+  private final Map<String, AtomicBoolean> hotFlags = new ConcurrentHashMap<>();
+
+  // #64 scout rotation cursor: the warm→hot round-robin index. Touched ONLY by the single reconcile
+  // loop (recomputeHotSet), so a plain long is safe — never shared across threads.
+  private long scoutCursor;
+
   /**
    * A peer validator's (epoch, η), captured in the peer's own thread for safe cross-thread publish.
    */
@@ -571,6 +628,24 @@ public final class MultiPeerFollower {
     this.peerGovernorMode = mode == null ? PeerGovernorMode.OFF : mode;
     this.rttView = rttView == null ? RttView.NONE : rttView;
     this.shadowLocalRoots = localRoots == null ? Set.of() : Set.copyOf(localRoots);
+  }
+
+  /**
+   * #64: enable the warm/hot follow-loop split ({@code --warm-pool}). When on, the dynamic follow
+   * loop oversamples the ledger-peer set (the node wiring grows the supplier target to {@link
+   * #warmTarget(int)}) and promotes only the best {@code hotTarget} connected peers to HOT —
+   * running the ChainSync/BlockFetch consume + fork-choice candidate; the rest hold their session
+   * WARM (KeepAlive + N2nDuplex keep diffusing our chain, no consume). OFF (the default) is
+   * byte-identical to the flat connect-all follow: every connected peer is hot. Roots + the
+   * big-ledger backbone are always pinned hot. Must be called before {@code follow(...)}; no effect
+   * on the static {@code follow(List, …)} path (that has no churn loop to drive the split).
+   *
+   * @param hotTarget the hot ceiling (≈ {@code --ledger-peers}); never reduced below it (warm peers
+   *     don't ChainSync, so shrinking the consume/fork-choice breadth is deferred, soak-gated).
+   */
+  public void setWarmPool(boolean enabled, int hotTarget) {
+    this.warmPool = enabled;
+    this.hotTarget = Math.max(1, hotTarget);
   }
 
   /**
@@ -792,6 +867,13 @@ public final class MultiPeerFollower {
         }
         reconcile(desired, wanted, threads, running);
         lastReconcileAtMillis = now;
+        // #64 warm/hot split: after reconcile has (re)started the peer threads, recompute which
+        // connected peers should be HOT (consume) vs WARM (hold + diffuse) and flip their flags. A
+        // no-op when --warm-pool is off (every peer stays hot → byte-identical). Self-guarded so a
+        // recompute hiccup can never strand the loop.
+        if (warmPool) {
+          recomputeHotSet();
+        }
         // SHADOW: the live reconcile above has ALREADY made its decision and is unaffected. Only in
         // SHADOW do we compute + log the governor's would-be action over a snapshot of the live
         // loop.
@@ -895,11 +977,15 @@ public final class MultiPeerFollower {
     for (String peer : d.toStart()) {
       AtomicBoolean w = new AtomicBoolean(true);
       wanted.put(peer, w);
+      // #64: a fresh peer starts HOT when the split is off (every peer consumes — byte-identical);
+      // when --warm-pool is on it starts WARM and the post-reconcile recompute promotes the best
+      // hotTarget. computeIfAbsent so a re-selected peer keeps its existing flag (no thrash).
+      AtomicBoolean h = hotFlags.computeIfAbsent(peer, k -> new AtomicBoolean(!warmPool));
       threads.put(
           peer,
           Thread.ofVirtual()
               .name("peer-" + peer)
-              .start(() -> runPeer(peer, () -> running.getAsBoolean() && w.get())));
+              .start(() -> runPeer(peer, () -> running.getAsBoolean() && w.get(), h::get)));
     }
     // Re-arm every still-desired peer already present (it may have been signalled to stop on a
     // prior cycle but not yet exited; a fresh selection keeps its existing thread following).
@@ -944,6 +1030,7 @@ public final class MultiPeerFollower {
               // and clear its wanted flag so a later re-selection starts a fresh thread.
               registry.remove(e.getKey());
               wanted.remove(e.getKey());
+              hotFlags.remove(e.getKey()); // #64: drop the hot flag on teardown
               lastServedAtMillis.remove(e.getKey()); // #76: drop the delivery stamp on teardown
               return true;
             });
@@ -1087,6 +1174,54 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * #64: the SINGLE governor-decision builder used by BOTH the SHADOW log ({@link #shadowTick}) and
+   * the FLAG/ENFORCE act ({@link #governorAct}) — so the two never drift. It reads {@code hot} (the
+   * realised consuming set = the registry's candidate-tip keys) and {@code connected} (the held
+   * sessions) in ONE pass, maps {@code active = hot} / {@code established = connected}, and ranks
+   * by the real {@link #peerMetrics}. With {@code --warm-pool} OFF every connected peer consumes,
+   * so {@code hot == connected} and the targets are the legacy {@code desired.size()}-scaled ones —
+   * the decision is byte-identical to the pre-split path. ON, {@code active = hotTarget <
+   * established = warmTarget} makes the over-active {@code DemoteHot} fire against the HOT set by
+   * quality. Returns empty for OFF (no compute) or a swallowed compute failure (already logged);
+   * never throws.
+   *
+   * @param protectedRoots the peers the governor must never demote/forget — passed as the mapped
+   *     state's local roots (configured {@code --peers} for the shadow log; that ∪ the big-ledger
+   *     backbone for the act path).
+   */
+  private Optional<ShadowGovernor.Decision> governorDecision(
+      PeerGovernorMode mode, Set<String> desired, Set<String> protectedRoots) {
+    if (mode == PeerGovernorMode.OFF) {
+      return Optional.empty(); // OFF: no compute, no log, zero overhead.
+    }
+    try {
+      Set<String> connected = Set.copyOf(sessions.keySet());
+      // The consuming (hot) set is the registry's candidate-tip keys. Off the split, every
+      // connected
+      // peer consumes ⇒ hot == connected (active == established, the legacy mapping).
+      Set<String> hot = warmPool ? Set.copyOf(registry.candidateTips().keySet()) : connected;
+      Map<String, Long> tipBlockNo = peerTipHeights();
+      Map<String, Long> served = new HashMap<>(lastServedAtMillis);
+      Map<String, Double> rttNanos = new HashMap<>();
+      for (String p : connected) {
+        OptionalDouble v = rttView.smoothedNanos(p);
+        if (v.isPresent()) {
+          rttNanos.put(p, v.getAsDouble());
+        }
+      }
+      ShadowGovernor.Snapshot snap =
+          new ShadowGovernor.Snapshot(
+              desired, connected, hot, protectedRoots, tipBlockNo, rttNanos, served);
+      PeerSelectionTargets targets =
+          warmPool ? warmPoolTargets(hotTarget) : shadowTargets(desired.size());
+      return Optional.of(ShadowGovernor.shadow(snap, targets, peerMetrics));
+    } catch (RuntimeException shadowFailure) {
+      logShadowFailure(shadowFailure);
+      return Optional.empty();
+    }
+  }
+
+  /**
    * The SHADOW-stage reconcile hook: gather a snapshot of the live loop, compute the governor's
    * would-be decision ({@link #shadowDecision}), and LOG it beside what the live path did this
    * cycle. Called from {@link #follow(Supplier, BooleanSupplier, long)} AFTER the live {@code
@@ -1109,21 +1244,11 @@ public final class MultiPeerFollower {
       int evictedThisWindow,
       long nowMillis) {
     try {
-      Set<String> connected = Set.copyOf(sessions.keySet());
-      Map<String, Long> tipBlockNo = peerTipHeights();
-      Map<String, Long> served = new HashMap<>(lastServedAtMillis);
       // #64: log what the REAL-metric-driven governor would do (the same ranking FLAG/ENFORCE acts
-      // on), not the proxy — so SHADOW previews the production decision faithfully.
+      // on), via the SAME governorDecision builder the act path uses — so the shadow preview can
+      // never drift from what FLAG/ENFORCE would actually do. Warm/hot-aware (active=hot) when on.
       Optional<ShadowGovernor.Decision> decision =
-          shadowDecision(
-              PeerGovernorMode.SHADOW,
-              desired,
-              connected,
-              localRoots,
-              tipBlockNo,
-              served,
-              rttView,
-              peerMetrics);
+          governorDecision(PeerGovernorMode.SHADOW, desired, localRoots);
       if (decision.isEmpty()) {
         return; // a swallowed shadow failure (already logged) — nothing to report
       }
@@ -1159,34 +1284,24 @@ public final class MultiPeerFollower {
    */
   private Set<String> governorAct(Set<String> desired) {
     try {
-      Set<String> connected = Set.copyOf(sessions.keySet());
-      Map<String, Long> tipBlockNo = peerTipHeights();
-      Map<String, Long> served = new HashMap<>(lastServedAtMillis);
       // #59: the trim must never shed the configured roots OR the big-ledger backbone — fold both
       // into the governor's protected localRoots (the governor never demotes a local root). #64:
-      // rank
-      // by the REAL metric (peerMetrics) so the shed picks the genuinely worst by failures +
-      // recency.
+      // computed by the SAME governorDecision builder the SHADOW log uses (no predict/act drift),
+      // ranking by the REAL metric (peerMetrics) so the shed picks the genuinely worst.
       Set<String> protectedRoots = protectedRoots(shadowLocalRoots, bigLedgerView.get());
       Optional<ShadowGovernor.Decision> decision =
-          shadowDecision(
-              peerGovernorMode,
-              desired,
-              connected,
-              protectedRoots,
-              tipBlockNo,
-              served,
-              rttView,
-              peerMetrics);
+          governorDecision(peerGovernorMode, desired, protectedRoots);
       Set<String> trimmed = governorTrim(desired, decision);
       if (trimmed.size() != desired.size()) {
+        int activeTarget =
+            (warmPool ? warmPoolTargets(hotTarget) : shadowTargets(desired.size())).active();
         System.out.printf(
             "[peer-governor] %s: shed %d over-target peer(s) by quality → keeping %d (active target"
                 + " ~%d)%n",
             peerGovernorMode == PeerGovernorMode.ENFORCE ? "enforce" : "flag",
             desired.size() - trimmed.size(),
             trimmed.size(),
-            shadowTargets(desired.size()).active());
+            activeTarget);
       }
       return trimmed;
     } catch (RuntimeException e) {
@@ -1233,6 +1348,164 @@ public final class MultiPeerFollower {
     Set<String> trimmed = new LinkedHashSet<>(desired);
     trimmed.removeAll(shed);
     return trimmed;
+  }
+
+  // --- #64 warm/hot split (Stage 2) ------------------------------------------
+
+  /** #64 warm/hot: peers with a held session right now (connected ⊇ hot). For tests/inspection. */
+  Set<String> connectedPeers() {
+    return Set.copyOf(sessions.keySet());
+  }
+
+  /**
+   * #64: recompute which connected peers should be HOT (consume) vs WARM (hold + diffuse) and flip
+   * their {@link #hotFlags}. Runs each reconcile when {@code --warm-pool} is on. Pins the connected
+   * roots + big-ledger backbone hot, fills the rest up to {@code hotTarget} by quality ({@link
+   * #hotSelection}), then rotates one warm peer in as a scout ({@link #scoutRotate}). Self-guarded:
+   * a recompute hiccup leaves the flags as-is rather than stranding the loop. Single-threaded
+   * (reconcile loop), so reading sessions/registry without extra locking is safe.
+   */
+  private void recomputeHotSet() {
+    try {
+      Set<String> connected = Set.copyOf(sessions.keySet());
+      if (connected.isEmpty()) {
+        return;
+      }
+      Set<String> pinned = protectedRoots(shadowLocalRoots, bigLedgerView.get());
+      Set<String> currentHot = currentHotPeers();
+      Map<String, Long> tips = peerTipHeights();
+      Set<String> newHot =
+          hotSelection(connected, currentHot, pinned, tips, this::rttNanosFor, hotTarget);
+      newHot = scoutRotate(newHot, connected, pinned, tips, this::rttNanosFor);
+      for (String p : connected) {
+        AtomicBoolean h = hotFlags.get(p);
+        if (h != null) {
+          h.set(newHot.contains(p));
+        }
+      }
+    } catch (RuntimeException recomputeFailure) {
+      System.err.printf(
+          "[multipeer] warm/hot recompute failed (swallowed, flags unchanged): %s%n",
+          recomputeFailure);
+    }
+  }
+
+  /** The peers whose hot flag is currently set (the realised intent, not the registry). */
+  private Set<String> currentHotPeers() {
+    Set<String> hot = new LinkedHashSet<>();
+    hotFlags.forEach(
+        (p, h) -> {
+          if (h.get()) {
+            hot.add(p);
+          }
+        });
+    return hot;
+  }
+
+  /** The smoothed RTT (nanos) for a peer via the shared {@link RttView} (empty when unknown). */
+  private OptionalDouble rttNanosFor(String peer) {
+    return rttView.smoothedNanos(peer);
+  }
+
+  /**
+   * #64: the pure, deterministic hot-set pick. From {@code connected}, choose which peers run HOT
+   * (consume our fork choice) vs hold WARM. Invariants:
+   *
+   * <ul>
+   *   <li>every {@code pinned} peer that is connected is ALWAYS hot — configured roots + the
+   *       big-ledger backbone (a forged block must reach the fast-propagating core; they are never
+   *       starved);
+   *   <li>the remaining hot slots up to {@code hotTarget} are filled with the best-ranked connected
+   *       peers: a peer with a known candidate tip (already consuming) outranks one without; among
+   *       those, the freshest (highest blockNo) first; then lower RTT; then a currently-hot peer
+   *       (stickiness, to avoid hot↔warm thrash); then the peer string (a stable, total tiebreak).
+   * </ul>
+   *
+   * The result is {@code ⊆ connected}; {@code |result| = min(hotTarget, |connected|)} unless the
+   * pinned set forces more. Package-visible + pure ⇒ unit-testable without the loop.
+   */
+  static Set<String> hotSelection(
+      Set<String> connected,
+      Set<String> currentHot,
+      Set<String> pinned,
+      Map<String, Long> tipBlockNo,
+      Function<String, OptionalDouble> rttNanos,
+      int hotTarget) {
+    LinkedHashSet<String> hot = new LinkedHashSet<>();
+    // 1. pin connected roots + big-ledger backbone — always hot, never starved.
+    for (String p : connected) {
+      if (pinned.contains(p)) {
+        hot.add(p);
+      }
+    }
+    // 2. fill the rest up to hotTarget by quality (best-first).
+    Comparator<String> bestFirst = hotRank(currentHot, tipBlockNo, rttNanos);
+    List<String> rest = connected.stream().filter(p -> !hot.contains(p)).sorted(bestFirst).toList();
+    for (String p : rest) {
+      if (hot.size() >= hotTarget) {
+        break;
+      }
+      hot.add(p);
+    }
+    return hot;
+  }
+
+  /** Best-first ranking for the hot pick: freshness ≫ RTT ≫ stickiness ≫ stable string order. */
+  private static Comparator<String> hotRank(
+      Set<String> currentHot,
+      Map<String, Long> tipBlockNo,
+      Function<String, OptionalDouble> rttNanos) {
+    // primary: a peer with a known tip (consuming) before one without; among known, higher first.
+    Comparator<String> byFreshness =
+        Comparator.comparingLong((String p) -> tipBlockNo.getOrDefault(p, Long.MIN_VALUE))
+            .reversed();
+    // secondary: lower RTT first (unknown RTT ranks after any known — treated as +∞).
+    Comparator<String> byRtt =
+        Comparator.comparingDouble(
+            (String p) -> {
+              OptionalDouble v = rttNanos.apply(p);
+              return v.isPresent() ? v.getAsDouble() : Double.POSITIVE_INFINITY;
+            });
+    // tertiary: a currently-hot peer first (stickiness — avoid demote/re-promote thrash).
+    Comparator<String> byStickiness =
+        Comparator.comparingInt((String p) -> currentHot.contains(p) ? 0 : 1);
+    return byFreshness.thenComparing(byRtt).thenComparing(byStickiness).thenComparing(s -> s);
+  }
+
+  /**
+   * #64 scout rotation: a WARM peer never ChainSyncs, so it never reveals a candidate tip and could
+   * rank last forever ({@code risk 1}, warm-pool freshness blindness). Each recompute promote ONE
+   * warm, non-pinned peer (round-robin by stable order) into the hot set in place of the
+   * lowest-ranked non-pinned hot peer, so every warm peer is periodically sampled. A no-op when no
+   * warm peer exists, or when every hot peer is pinned (nothing to give up). Loop-private (mutates
+   * {@link #scoutCursor}, touched only by the single reconcile thread).
+   */
+  private Set<String> scoutRotate(
+      Set<String> hot,
+      Set<String> connected,
+      Set<String> pinned,
+      Map<String, Long> tipBlockNo,
+      Function<String, OptionalDouble> rttNanos) {
+    List<String> warm =
+        connected.stream().filter(p -> !hot.contains(p)).sorted(Comparator.naturalOrder()).toList();
+    if (warm.isEmpty()) {
+      return hot; // nothing to scout — every connected peer is already hot
+    }
+    // The swap victim is the worst-ranked NON-pinned hot peer (pinned peers are never given up).
+    List<String> demotable =
+        hot.stream()
+            .filter(p -> !pinned.contains(p))
+            .sorted(hotRank(hot, tipBlockNo, rttNanos))
+            .toList();
+    if (demotable.isEmpty()) {
+      return hot; // all hot peers are pinned — keep the scout warm this cycle
+    }
+    String scout = warm.get((int) Math.floorMod(scoutCursor++, warm.size()));
+    String victim = demotable.get(demotable.size() - 1); // worst-ranked hot non-pinned peer
+    LinkedHashSet<String> out = new LinkedHashSet<>(hot);
+    out.remove(victim);
+    out.add(scout);
+    return out;
   }
 
   /** #136: how to respond to a watchdog-detected stall — see {@link #stallResponse}. */
@@ -1298,19 +1571,29 @@ public final class MultiPeerFollower {
 
   /** One peer's connect → intersect → follow → reconnect loop. Package-visible for testing. */
   void runPeer(String peer, BooleanSupplier running) {
+    // Stage-1 default (#64): every wanted peer is HOT (consumes the chain) — byte-identical to the
+    // flat connect-all follow. The warm/hot split (Stage 2, --warm-pool) supplies a real `hot`
+    // predicate so the surplus connected peers hold their session WARM (diffusing) without
+    // consuming.
+    runPeer(peer, running, () -> true);
+  }
+
+  /**
+   * #64 warm/hot seam: connect + {@code sessions.put} + the per-connection serve-our-chain bundle
+   * (KeepAlive + N2nDuplex, started in the factory) run FIRST — so a connected peer diffuses our
+   * forged blocks the instant it is up, INDEPENDENT of whether we consume its chain. The CONSUME
+   * loop (findIntersect + a registered candidate fragment + the requestNext stream) runs only while
+   * {@code hot}; a WARM peer parks holding the session so its duplex keeps diffusing. A hot→warm
+   * demotion drops the candidate fragment but NEVER closes the session (only a stop signal — {@code
+   * running} going false — closes it), so diffusion reach = connected ≥ today. Package-visible for
+   * testing.
+   */
+  void runPeer(String peer, BooleanSupplier running, BooleanSupplier hot) {
     while (running.getAsBoolean() && !registry.isBanned(peer)) {
       try (PeerSession session = factory.connect(peer)) {
         sessions.put(peer, session);
-        PeerState state = openFragment(peer, session);
-        if (state == null) {
-          return; // could not register (banned or at the bound)
-        }
-        boolean cursorPositioned = false;
-        while (running.getAsBoolean() && !registry.isBanned(peer)) {
-          if (!handle(peer, session, state, session.requestNext(), cursorPositioned)) {
-            break; // Done / re-intersect / banned → leave the inner loop (reconnect or stop)
-          }
-          cursorPositioned = true;
+        if (!serveWhileConnected(peer, session, running, hot)) {
+          return; // the consume open was permanently refused (banned or at the registry bound)
         }
       } catch (WrongNetworkPeerException wrongNet) {
         // #130: a permanent wrong-network / version-data refusal — ban so the finally + loop guard
@@ -1341,6 +1624,52 @@ public final class MultiPeerFollower {
       }
       sleep(reconnectBackoffMillis);
     }
+  }
+
+  /**
+   * #64: serve one held connection, toggling between CONSUME (hot) and WARM-HOLD as the {@code hot}
+   * predicate flips, until the peer should reconnect/stop. While HOT it opens a candidate fragment
+   * and streams headers (the fork-choice + BlockFetch source). On a hot→warm demotion it drops the
+   * fragment ({@code registry.remove}) but KEEPS the session — the per-connection N2nDuplex keeps
+   * diffusing our chain, so a forged block still reaches this peer. While WARM it parks, polling
+   * for promotion to hot or for the peer to be unwanted/banned. Returns {@code false} only when the
+   * consume open is permanently refused (the caller stops the peer); {@code true} to reconnect.
+   *
+   * <p>With {@code hot} always true (Stage-1 default / {@code --warm-pool} off) the consume loop is
+   * the only branch ever taken and exits exactly as before (handle ⇒ reconnect, or {@code running}
+   * falls), so the live OFF path is byte-identical.
+   */
+  private boolean serveWhileConnected(
+      String peer, PeerSession session, BooleanSupplier running, BooleanSupplier hot) {
+    while (running.getAsBoolean() && !registry.isBanned(peer)) {
+      if (hot.getAsBoolean()) {
+        PeerState state = openFragment(peer, session);
+        if (state == null) {
+          return false; // could not register (banned or at the bound)
+        }
+        boolean cursorPositioned = false;
+        while (running.getAsBoolean() && !registry.isBanned(peer) && hot.getAsBoolean()) {
+          if (!handle(peer, session, state, session.requestNext(), cursorPositioned)) {
+            return true; // Done / re-intersect / banned → reconnect (or stop)
+          }
+          cursorPositioned = true;
+        }
+        // Demoted hot→warm while still connected + wanted: stop consuming and drop the candidate
+        // fragment, but do NOT close the session (its duplex keeps diffusing). Only a stop signal
+        // (running → false) closes it (via the try-with-resources in runPeer). #64 safety
+        // invariant.
+        if (running.getAsBoolean() && !registry.isBanned(peer)) {
+          registry.remove(peer);
+          nonceByPeer.remove(peer);
+        }
+      } else {
+        // Warm hold: the KeepAlive + N2nDuplex run on their own threads (started in the factory),
+        // so
+        // we just park — polling for a warm→hot promotion or for the peer to be retired/banned.
+        sleep(WARM_HOLD_POLL_MILLIS);
+      }
+    }
+    return true;
   }
 
   /**
