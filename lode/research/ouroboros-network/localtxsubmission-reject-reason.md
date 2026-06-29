@@ -175,6 +175,64 @@ un-confirmed structured path left.**
 4. Live verify: `cardano-cli` submit a bad-input tx through bean → it prints the decoded
    `BadInputsUTxO` instead of dying with `expected list len`.
 
+## #102 — full enumeration of the rejections bean's *validator* actually produces (2026-06-29)
+
+#42(B) wired only the two rejections the cli submit path first surfaced (`BadInputsUtxo`,
+`FeeTooSmall`); the other **29** `LedgerValidator` rejection sites still fell back to the legacy text
+string (which breaks the client). #102 closes that **producing-side** gap: every phase-1 rejection
+`LedgerValidator` can raise now carries the matching structured `ConwayApplyTxErr` (the
+`HardForkApplyTxErrCodec` already modelled them all — the gap was the validator → structured mapping,
+not the codec). Enumerated + wired, with the cardano-ledger Conway citation per cause:
+
+| Validator rejection | `ConwayApplyTxErr` | cardano-ledger Conway failure (Sum tag) |
+|---|---|---|
+| empty input set | `InputSetEmpty` | `ConwayUtxoPredFailure.InputSetEmptyUTxO` (UTXO 4) |
+| spend / collateral input absent | `BadInputsUtxo` | `ConwayUtxoPredFailure.BadInputsUTxO` (UTXO 1) |
+| fee < minFee | `FeeTooSmall` | `ConwayUtxoPredFailure.FeeTooSmallUTxO` (UTXO 5) |
+| tx size > maxTxSize | `MaxTxSize` | `ConwayUtxoPredFailure.MaxTxSizeUTxO` (UTXO 3) |
+| slot outside validity interval | `OutsideValidityInterval` | `ConwayUtxoPredFailure.OutsideValidityIntervalUTxO` (UTXO 2) |
+| value not conserved (coin) | `ValueNotConserved` | `ConwayUtxoPredFailure.ValueNotConservedUTxO` (UTXO 6) |
+| output < min-UTxO | `BabbageOutputTooSmall` | `BabbageOutputTooSmallUTxO` (UTXO 21) |
+| output value > maxValueSize | `OutputTooBig` | `OutputTooBigUTxO` (UTXO 11) |
+| too many collateral inputs | `TooManyCollateralInputs` | `TooManyCollateralInputs` (UTXO 18) |
+| exec units > maxTxExUnits | `ExecutionUnitsTooLarge` | `ExUnitsTooBigUTxO` (UTXO 14) |
+| collateral balance not ada-only | `NonAdaCollateral` | `CollateralContainsNonADA` (UTXO 15) |
+| collateral not balanced | `IncorrectTotalCollateral` | `IncorrectTotalCollateralField` (UTXO 20) |
+| insufficient collateral | `InsufficientCollateral` | `InsufficientCollateral` (UTXO 12) |
+| phase-2-failed tx, no collateral | `NoCollateralInputs` | `NoCollateralInputs` (UTXO 19) |
+| output on wrong network | `WrongNetwork` | `ConwayUtxoPredFailure.WrongNetwork` (UTXO 7) |
+| invalid vkey witness | `InvalidWitnesses` | `InvalidWitnessesUTXOW` (UTXOW 1) |
+| missing required vkey witness | `MissingSignatories` | `MissingVKeyWitnessesUTXOW` (UTXOW 2) |
+| missing script witness | `MissingScripts` | `MissingScriptWitnessesUTXOW` (UTXOW 3) |
+| extraneous script witness | `ExtraneousScripts` | `ExtraneousScriptWitnessesUTXOW` (UTXOW 9) |
+| native script not satisfied | `FailingNativeScripts` | `ScriptWitnessNotValidatingUTXOW` (UTXOW 4) |
+| proposal deposit incorrect | `GovernanceProposalDepositMismatch` | `ConwayGovPredFailure.ProposalDepositIncorrect` (GOV 4) |
+| proposal return acct wrong net | `ProposalNetworkMismatch` | `ProposalProcedureNetworkIdMismatch` (GOV 2) |
+| zero treasury withdrawal | `ZeroTreasuryWithdrawals` | `ZeroTreasuryWithdrawals` (GOV 15) |
+| treasury wdrl acct wrong net | `TreasuryWithdrawalNetworkMismatch` | `TreasuryWithdrawalsNetworkIdMismatch` (GOV 3) |
+| disallowed voter | `DisallowedVoters` | `ConwayGovPredFailure.DisallowedVoters` (GOV 5) |
+
+**Honest residue — still text-fallback (no clean structured mapping yet):**
+- **multi-asset not conserved** (`requireAssetConservation`) and the **multi-asset side of
+  value-conservation** — `ValueNotConservedUTxO` carries the full consumed/produced **MaryValue**;
+  bean has the coin sums but not a single combined bundle on each side, so it emits `ValueNotConserved`
+  with **coin-only** values (correct for a plain-ada payment, the dominant cli case) and falls back to
+  text when a coin sum overflows a signed long. The pure-asset-imbalance site stays text.
+- **tx-body `network_id` mismatch** (`requireBodyNetworkId`) — `WrongNetworkInTxBody` is a distinct
+  Conway failure not in the model; text fallback.
+- **withdrawal reward-account wrong network** (`requireNetwork`) — `WrongNetworkWithdrawal` is a
+  distinct UTXO failure (UTXO 8) not in the model; text fallback (the *output* wrong-network is wired).
+
+These residues are flagged in-code; the long tail of complex-argument failures the codec models on the
+**decode** side (for the Ogmios reject classifier) but which bean's own validator does not yet
+*produce* are unaffected.
+
+**Tests:** `LedgerValidatorStructuredRejectTest` (one vector per enumerated cause; asserts the
+structured subtype + fields, that it encodes to a HardFork CBOR **array**, and that it round-trips
+back through `decodeFirst`); the byte-level goldens + exact Sum tags stay in
+`HardForkApplyTxErrCodecTest`; `Regression_42` strengthened (the empty-input set now positively
+surfaces `InputSetEmpty`, still never `BadInputsUtxo`).
+
 ## (A) Why bean rejected — `input not found in UTxO`
 
 bean rejected because the tx input `1a809ff9…#0` was "not found in UTxO" — yet that is the exact
