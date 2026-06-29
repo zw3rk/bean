@@ -1671,6 +1671,22 @@ new external evidence.
   ADA/Ethereum pool-context fixture now proves the positive local context contract through the
   resolver seam, but the default runtime still uses the fail-closed resolver and missing, ambiguous,
   stale, or hash-only context must continue to emit a visible pending order with empty intent.
+- [x] Local Minswap V2 QueryIndex resolver source is implemented without closing production proof:
+  `MinswapV2QueryIndexPoolPairResolver` uses the live UTxO view (`matchesByAsset` + unspent state)
+  to resolve an LP asset only when exactly one current pool UTxO can be decoded, while missing,
+  spent-only, ambiguous, hash-only/unresolved, and non-Minswap assets stay fail-closed. `DexRegistry`
+  now has mainnet/forNetwork overloads that carry a resolver without rebuilding the registry list.
+  Focused verification: `nix develop --accept-flake-config -c gradle --no-daemon
+  :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolverTest --tests
+  com.zw3rk.bean.index.dex.MinswapV2PendingOrderContextTest --tests
+  com.zw3rk.bean.index.dex.PendingOrderDetectorTest --tests
+  com.zw3rk.bean.index.dex.DexRegistryTest --rerun-tasks`.
+- [ ] Minswap V2 runtime endpoint/cache wiring remains open: expose a tip-tagged bean-index
+  LP-asset-to-pair snapshot/lookup endpoint backed by the QueryIndex resolver, add an ingest-side
+  cached HTTP resolver that never calls HTTP on the mempool hot path, fail closed on stale/malformed/
+  duplicate/missing resolver data, configure it only for mainnet, and archive live pending plus
+  filled/reconciled evidence before closing production decoding.
 - [ ] Final branch landing remains linear-only: after local slices and any operator-approved evidence
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.

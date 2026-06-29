@@ -97,6 +97,24 @@ final class MinswapV2PendingOrderContextTest {
   }
 
   @Test
+  void networkRegistryCanCarryTrustedV2PoolPairContextOnMainnetOnly() {
+    OrderFixture order = orderFixture();
+    MinswapV2PoolPair pair = MinswapV2PoolPair.fromPool(decodePool(poolFixture()));
+    Transaction tx = transactionWithOrder(order, orderOutput(order));
+
+    DexRegistry mainnet =
+        DexRegistry.forNetwork("mainnet", ignored -> MinswapV2PoolPairContext.current(pair));
+    List<PendingDexOrder> mainnetOrders =
+        new PendingOrderDetector(mainnet).detect(tx, order.txId());
+    assertEquals(1, mainnetOrders.size());
+    assertTrue(mainnetOrders.getFirst().intent().isPresent());
+
+    DexRegistry preview =
+        DexRegistry.forNetwork("preview", ignored -> MinswapV2PoolPairContext.current(pair));
+    assertTrue(new PendingOrderDetector(preview).detect(tx, order.txId()).isEmpty());
+  }
+
+  @Test
   void nonCurrentPoolPairContextKeepsVisibleOrderWithoutIntent() {
     OrderFixture order = orderFixture();
     MinswapV2PoolPair pair = MinswapV2PoolPair.fromPool(decodePool(poolFixture()));

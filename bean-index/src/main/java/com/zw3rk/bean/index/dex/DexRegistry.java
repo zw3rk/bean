@@ -36,8 +36,19 @@ public final class DexRegistry {
 
   /** The mainnet registry of DEX protocols with production-safe pool/order identification. */
   public static DexRegistry mainnet() {
+    return mainnet(MinswapV2PoolPairResolver.none());
+  }
+
+  /**
+   * Mainnet registry with a trusted Minswap V2 LP-asset resolver for pending-order intent decode.
+   */
+  public static DexRegistry mainnet(MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
     return new DexRegistry(
-        List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3(), new WingRidersV2()));
+        List.of(
+            new MinswapV1(),
+            new MinswapV2(minswapV2PoolPairResolver),
+            new SundaeSwapV3(),
+            new WingRidersV2()));
   }
 
   /** An empty registry for networks whose DEX identifiers have not been confirmed. */
@@ -48,6 +59,12 @@ public final class DexRegistry {
   /** Network-aware registry: only mainnet has researched identifiers today. */
   public static DexRegistry forNetwork(String network) {
     return "mainnet".equalsIgnoreCase(network) ? mainnet() : empty();
+  }
+
+  /** Network-aware registry with optional mainnet-only Minswap V2 resolver context. */
+  public static DexRegistry forNetwork(
+      String network, MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
+    return "mainnet".equalsIgnoreCase(network) ? mainnet(minswapV2PoolPairResolver) : empty();
   }
 
   public List<DexDef> defs() {
