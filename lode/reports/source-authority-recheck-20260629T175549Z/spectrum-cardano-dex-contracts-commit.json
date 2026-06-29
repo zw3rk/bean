@@ -1,0 +1,232 @@
+{
+  "sha": "c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+  "node_id": "C_kwDOFdXKo9oAKGMyNWM4YWI3ZGFmNTI4NzFkMjllZmQwMGQzZGFjMjM2Y2M5ZDZhMzY",
+  "commit": {
+    "author": {
+      "name": "Bromel777",
+      "email": "33941049+Bromel777@users.noreply.github.com",
+      "date": "2023-08-23T16:41:29Z"
+    },
+    "committer": {
+      "name": "GitHub",
+      "email": "noreply@github.com",
+      "date": "2023-08-23T16:41:29Z"
+    },
+    "message": "Dev-1350. Token qty check (#73)\n\n* add correct check of tokens qty in final pool value\r\n\r\n* add tests for pvaluelength",
+    "tree": {
+      "sha": "47d1f04d61182dd78386160384f1abe001df73db",
+      "url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/git/trees/47d1f04d61182dd78386160384f1abe001df73db"
+    },
+    "url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/git/commits/c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+    "comment_count": 0,
+    "verification": {
+      "verified": true,
+      "reason": "valid",
+      "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsBcBAABCAAQBQJk5ja5CRBK7hj4Ov3rIwAAXeYIAEyL8PAd3acAkypR3s0ya55h\nmn0lwbChmr1DLKcbjUwb6AFdZzfFJBq/6aZiHmz2w9i5hjX4fLTOc1ZNEMtRLhJl\nRMsznx8SDSmHQG/Mwl78H4LyN5L9W81IIRFN1JUrmCkgayKk4O3bWpN+pMntbBcW\nmzWyuH/CgXH9vd1M95+saL1y+a229RcamqPOjWY5dLo1yI3TvZHeL7Bpl/rpstxf\ny/L71fivp0XDgYEPiNY3k/dtxZ3SCmDnQuWjpRGs81nDQTyXrZv3bAMukNao/Fig\nxwPtHVKThefk7Bld1KsnXRbKKxtMYQg+wiH8FHBur7p6iPyhRhUgR6D42/2dW4k=\n=j9KY\n-----END PGP SIGNATURE-----\n",
+      "payload": "tree 47d1f04d61182dd78386160384f1abe001df73db\nparent 8934eeb07c1ca1272dcaf2e824ec52d24398dbb4\nauthor Bromel777 <33941049+Bromel777@users.noreply.github.com> 1692808889 +0300\ncommitter GitHub <noreply@github.com> 1692808889 +0300\n\nDev-1350. Token qty check (#73)\n\n* add correct check of tokens qty in final pool value\r\n\r\n* add tests for pvaluelength",
+      "verified_at": "2024-11-07T15:05:52Z"
+    }
+  },
+  "url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/commits/c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+  "html_url": "https://github.com/spectrum-finance/cardano-dex-contracts/commit/c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+  "comments_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/commits/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/comments",
+  "author": {
+    "login": "Bromel777",
+    "id": 33941049,
+    "node_id": "MDQ6VXNlcjMzOTQxMDQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/33941049?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/Bromel777",
+    "html_url": "https://github.com/Bromel777",
+    "followers_url": "https://api.github.com/users/Bromel777/followers",
+    "following_url": "https://api.github.com/users/Bromel777/following{/other_user}",
+    "gists_url": "https://api.github.com/users/Bromel777/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/Bromel777/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/Bromel777/subscriptions",
+    "organizations_url": "https://api.github.com/users/Bromel777/orgs",
+    "repos_url": "https://api.github.com/users/Bromel777/repos",
+    "events_url": "https://api.github.com/users/Bromel777/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/Bromel777/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "web-flow",
+    "id": 19864447,
+    "node_id": "MDQ6VXNlcjE5ODY0NDQ3",
+    "avatar_url": "https://avatars.githubusercontent.com/u/19864447?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/web-flow",
+    "html_url": "https://github.com/web-flow",
+    "followers_url": "https://api.github.com/users/web-flow/followers",
+    "following_url": "https://api.github.com/users/web-flow/following{/other_user}",
+    "gists_url": "https://api.github.com/users/web-flow/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/web-flow/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/web-flow/subscriptions",
+    "organizations_url": "https://api.github.com/users/web-flow/orgs",
+    "repos_url": "https://api.github.com/users/web-flow/repos",
+    "events_url": "https://api.github.com/users/web-flow/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/web-flow/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "8934eeb07c1ca1272dcaf2e824ec52d24398dbb4",
+      "url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/commits/8934eeb07c1ca1272dcaf2e824ec52d24398dbb4",
+      "html_url": "https://github.com/spectrum-finance/cardano-dex-contracts/commit/8934eeb07c1ca1272dcaf2e824ec52d24398dbb4"
+    }
+  ],
+  "stats": {
+    "total": 171,
+    "additions": 157,
+    "deletions": 14
+  },
+  "files": [
+    {
+      "sha": "dd183a48faf0f7e1039718496093be709dc2ca3a",
+      "filename": "cardano-dex-contracts-offchain/Contracts/pool.uplc",
+      "status": "modified",
+      "additions": 0,
+      "deletions": 0,
+      "changes": 0,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-offchain%2FContracts%2Fpool.uplc",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-offchain%2FContracts%2Fpool.uplc",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-offchain%2FContracts%2Fpool.uplc?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36"
+    },
+    {
+      "sha": "aa0873d0bfefbc869a108d84198a397a5df5984e",
+      "filename": "cardano-dex-contracts-onchain/ErgoDex/PConstants.hs",
+      "status": "modified",
+      "additions": 12,
+      "deletions": 2,
+      "changes": 14,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2FErgoDex%2FPConstants.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2FErgoDex%2FPConstants.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2FErgoDex%2FPConstants.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -12,7 +12,10 @@ import Plutarch.Prelude\n \n import qualified PlutusLedgerApi.V1 as Plutus\n \n-import ErgoDex.Utils\n+import qualified Data.ByteString as BS\n+import qualified Data.ByteString.Base16  as Hex\n+import qualified Data.Text.Encoding      as E\n+import qualified Data.Text as T\n \n poolValidatorHashValue :: String\n poolValidatorHashValue = \"e628bfd68c07a7a38fcd7d8df650812a9dfdbee54b1ed4c25c87ffbf\"\n@@ -33,4 +36,11 @@ poolStakeChangeMintTokenName:: Plutus.TokenName\n poolStakeChangeMintTokenName = Plutus.TokenName $ BuiltinByteString . mkByteString $ T.pack poolStakeChangeMintTnValue\n \n poolStakeChangeMintTokenNameP :: Term s PTokenName\n-poolStakeChangeMintTokenNameP = pcon $ PTokenName $ phexByteStr poolStakeChangeMintTnValue\n\\ No newline at end of file\n+poolStakeChangeMintTokenNameP = pcon $ PTokenName $ phexByteStr poolStakeChangeMintTnValue\n+\n+mkByteString :: T.Text -> BS.ByteString\n+mkByteString input = unsafeFromEither (Hex.decode . E.encodeUtf8 $ input)\n+\n+unsafeFromEither :: (Show b) => Either b a -> a\n+unsafeFromEither (Left err)    = Prelude.error (\"Err:\" ++ show err)\n+unsafeFromEither (Right value) = value\n\\ No newline at end of file"
+    },
+    {
+      "sha": "e1aa7f50b9d544acec58b613e1d9dff04423d860",
+      "filename": "cardano-dex-contracts-onchain/ErgoDex/PContracts/PPool.hs",
+      "status": "modified",
+      "additions": 3,
+      "deletions": 3,
+      "changes": 6,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2FErgoDex%2FPContracts%2FPPool.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2FErgoDex%2FPContracts%2FPPool.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2FErgoDex%2FPContracts%2FPPool.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -23,7 +23,7 @@ import Plutarch.Builtin             (pasInt, pforgetData, pfromData, pdata, PIsD\n import Plutarch.Unsafe              (punsafeCoerce)\n import Plutarch.Internal.PlutusType (PInner, PlutusType, pcon', pmatch')\n \n-import PExtra.API                   (PAssetClass, assetClassValueOf, ptryFromData, assetClass)\n+import PExtra.API                   (PAssetClass, assetClassValueOf, ptryFromData, assetClass, pValueLength)\n import PExtra.List                  (pelemAt)\n import PExtra.Monadic               (tcon, tlet, tletField, tmatch)\n \n@@ -250,8 +250,8 @@ poolValidatorT = plam $ \\conf redeemer' ctx' -> unTermCont $ do\n                 succesorValue <- tletUnwrap $ getField @\"value\" successor\n \n                 let \n-                    selfValueLength = plength # (pto . pto $ selfValue)\n-                    succesorValueLength = plength # (pto . pto $ succesorValue)\n+                    selfValueLength = pValueLength # selfValue\n+                    succesorValueLength = pValueLength # succesorValue\n \n                     noMoreTokens = selfValueLength #== succesorValueLength\n "
+    },
+    {
+      "sha": "f99002cd1a54b3d09579ea5f08d675769150420c",
+      "filename": "cardano-dex-contracts-onchain/PExtra/API.hs",
+      "status": "modified",
+      "additions": 14,
+      "deletions": 2,
+      "changes": 16,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2FPExtra%2FAPI.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2FPExtra%2FAPI.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2FPExtra%2FAPI.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -18,7 +18,8 @@ module PExtra.API (\n     findOwnInput,\n     --convertBackValue,\n     mustPayToPubKey,\n-    ptryFromData\n+    ptryFromData,\n+    pValueLength\n ) where\n \n import qualified GHC.Generics as GHC\n@@ -37,6 +38,7 @@ import Plutarch.Api.V2 (\n     PTxInfo (..),\n     PTxOut (..),\n     PTxOutRef (..),\n+    PMap (..)\n  )\n import Plutarch\n \n@@ -209,4 +211,14 @@ convertAC' = phoistAcyclic $\n         tcon $ PPair cs tn\n \n ptryFromData :: forall a s. PTryFrom PData (PAsData a) => Term s PData -> Term s (PAsData a)\n-ptryFromData x = unTermCont $ fst <$> tcont (ptryFrom @(PAsData a) x)\n\\ No newline at end of file\n+ptryFromData x = unTermCont $ fst <$> tcont (ptryFrom @(PAsData a) x)\n+\n+-- return correct qty of tokens in value\n+pValueLength :: Term s (PValue _ _ :--> PInteger)\n+pValueLength = plam $ \\val -> outer #$ pto . pto $ val\n+  where\n+    outer :: ClosedTerm (PBuiltinList (PBuiltinPair (PAsData PCurrencySymbol) (PAsData (PMap k PTokenName PInteger))) :--> PInteger)\n+    outer = pfix #$ plam $ \\self m ->\n+      pmatch m $ \\case\n+        PCons x xs -> (plength # (pto . pfromData $ psndBuiltin # x)) + self # xs\n+        PNil -> pconstant 0\n\\ No newline at end of file"
+    },
+    {
+      "sha": "8da18e9ab5fa996fbc612a622418a1ddb1bebe68",
+      "filename": "cardano-dex-contracts-onchain/cardano-dex-contracts-onchain.cabal",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1,
+      "changes": 2,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Fcardano-dex-contracts-onchain.cabal",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Fcardano-dex-contracts-onchain.cabal",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Fcardano-dex-contracts-onchain.cabal?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -106,7 +106,6 @@ library\n     ErgoDex.PMintingValidators\n     ErgoDex.PValidators\n     ErgoDex.PConstants\n-    ErgoDex.Utils\n     PExtra.Ada\n     PExtra.API\n     PExtra.Integer\n@@ -149,6 +148,7 @@ test-suite cardano-dex-contracts-test\n     Tests.Redeem\n     Tests.Staking\n     Tests.StakeMinting\n+    Tests.Api\n     Eval\n   build-depends:\n     , base"
+    },
+    {
+      "sha": "cea2a9ad46c66f64127927d70b418ea32a3ea876",
+      "filename": "cardano-dex-contracts-onchain/test/Eval.hs",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 2,
+      "changes": 3,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FEval.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FEval.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Ftest%2FEval.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -4,7 +4,7 @@ module Eval where\n import Plutarch.Prelude\n import PExtra.API\n import Data.Text (Text, pack)\n-import Plutarch.Evaluate (evalScript, EvalError)\n+import Plutarch.Evaluate (evalScript, EvalError, evalTerm)\n import Plutarch (ClosedTerm, compile, Config(..), TracingMode (..))\n import PlutusLedgerApi.V1 (Data, ExBudget)\n import PlutusLedgerApi.V1.Scripts (Script (unScript), applyArguments)\n@@ -20,7 +20,6 @@ evalWithArgs :: ClosedTerm a -> [Data] -> Either Text (ExBudget, [Text], Program\n evalWithArgs x args = do\n   cmp <- compile evalConfig x\n   let (escr, budg, trc) = evalScript $ applyArguments cmp args\n-  -- traceM $ show budg\n   scr <- left (pack . show) escr\n   pure (budg, trc, unScript scr)\n "
+    },
+    {
+      "sha": "e15cc850bc061f1bce6c57ec27f5bcd8acddd1f6",
+      "filename": "cardano-dex-contracts-onchain/test/Gen/DepositGen.hs",
+      "status": "modified",
+      "additions": 6,
+      "deletions": 0,
+      "changes": 6,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FGen%2FDepositGen.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FGen%2FDepositGen.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Ftest%2FGen%2FDepositGen.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -25,6 +25,9 @@ genNft = TokenName $ BuiltinByteString $ mkByteString $ T.pack \"4e46545f546f6b65\n genX :: TokenName\n genX = TokenName $ BuiltinByteString $ mkByteString $ T.pack \"415f546f6b656e5f6e65775f706f6f6c0a\"\n \n+genFakeTokenName :: TokenName\n+genFakeTokenName = TokenName $ BuiltinByteString $ mkByteString $ T.pack \"66616B65546F6B656E\"\n+\n genY :: TokenName\n genY = TokenName $ BuiltinByteString $ mkByteString $ T.pack \"425f546f6b656e5f6e65775f706f6f6c0a\"\n \n@@ -57,6 +60,9 @@ genAssetClasses =\n     y   = genY\n   in (mkAssetClass cs x, mkAssetClass cs y, mkAssetClass cs nft, mkAssetClass cs lq)\n \n+genFakeToken :: AssetClass\n+genFakeToken = mkAssetClass genCS genFakeTokenName\n+\n genRandomAssetClasses :: MonadGen f => f (AssetClass, AssetClass, AssetClass, AssetClass)\n genRandomAssetClasses = do\n   cs  <- genCSRandom"
+    },
+    {
+      "sha": "17f2bf324ca904fd64ceab51bb3b5bace5a53a2d",
+      "filename": "cardano-dex-contracts-onchain/test/Gen/PoolGen.hs",
+      "status": "modified",
+      "additions": 6,
+      "deletions": 0,
+      "changes": 6,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FGen%2FPoolGen.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FGen%2FPoolGen.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Ftest%2FGen%2FPoolGen.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -37,6 +37,12 @@ genPTxOut od x xQty y yQty lq lqQty nft nftQty adaQty =\n     value = mkValues [mkValue x xQty, mkValue y yQty, mkValue lq lqQty, mkValue nft nftQty, mkAdaValue adaQty] mempty\n   in mkTxOut od value mkPoolValidator\n \n+genPTxOutWithIncorrectTokensQty :: OutputDatum -> AssetClass -> Integer -> AssetClass -> Integer -> AssetClass -> Integer -> AssetClass -> Integer -> AssetClass -> Integer -> Integer -> TxOut\n+genPTxOutWithIncorrectTokensQty od f fQty x xQty y yQty lq lqQty nft nftQty adaQty =\n+  let\n+    value = mkValues [mkValue f fQty, mkValue x xQty, mkValue y yQty, mkValue lq lqQty, mkValue nft nftQty, mkAdaValue adaQty] mempty\n+  in mkTxOut od value mkPoolValidator\n+\n genPTxOutWithAdditionalTokens :: OutputDatum -> AssetClass -> Integer -> AssetClass -> Integer -> AssetClass -> Integer -> AssetClass -> Integer -> Integer -> AssetClass -> Integer -> TxOut\n genPTxOutWithAdditionalTokens od x xQty y yQty lq lqQty nft nftQty adaQty additionalToken additionalTokenQty =\n   let"
+    },
+    {
+      "sha": "02441d0440f6c13f1a5789d04dc28189c68982f5",
+      "filename": "cardano-dex-contracts-onchain/test/Spec.hs",
+      "status": "modified",
+      "additions": 5,
+      "deletions": 3,
+      "changes": 8,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FSpec.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FSpec.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Ftest%2FSpec.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -2,12 +2,13 @@ module Main(main) where\n \n import ErgoDex.PMintingValidators\n \n-import Tests.Deposit \n+import Tests.Deposit\n import Tests.Pool \n import Tests.Swap\n import Tests.Redeem\n import Tests.Staking\n-import Tests.StakeMinting \n+import Tests.StakeMinting\n+import Tests.Api\n \n import Test.Tasty\n import Test.Tasty.HUnit\n@@ -21,7 +22,8 @@ main = do\n   defaultMain tests\n \n tests = testGroup \"Contracts\"\n-  [ checkStakeChangeMintingPolicy\n+  [ checkPValueLength\n+  , checkStakeChangeMintingPolicy\n   , checkPool\n   , checkPoolRedeemer\n   , checkRedeem"
+    },
+    {
+      "sha": "86b862d3aab45236aaf9e8717b9dd413e077e98a",
+      "filename": "cardano-dex-contracts-onchain/test/Tests/Api.hs",
+      "status": "added",
+      "additions": 78,
+      "deletions": 0,
+      "changes": 78,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FTests%2FApi.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FTests%2FApi.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Ftest%2FTests%2FApi.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -0,0 +1,78 @@\n+{-# LANGUAGE TypeOperators #-}\n+{-# LANGUAGE PartialTypeSignatures #-}\n+\n+module Tests.Api where\n+\n+import qualified ErgoDex.PContracts.PDeposit as PDeposit\n+import ErgoDex.PValidators\n+\n+import Eval\n+import Gen.Utils\n+\n+import Hedgehog\n+\n+import Test.Tasty\n+import Test.Tasty.HUnit\n+import Test.Tasty.Hedgehog as HH\n+\n+import Gen.Models\n+import Gen.DepositGen\n+import Gen.PoolGen\n+\n+import PlutusLedgerApi.V2\n+\n+import Plutarch\n+import Plutarch.Prelude\n+import Plutarch.DataRepr\n+import Plutarch.Api.V2.Contexts\n+import Plutarch.Lift\n+import PExtra.Ada\n+import qualified PExtra.API as API\n+import Debug.Trace\n+\n+import Plutarch.Api.V1 (PValue (..))\n+\n+checkPValueLength = testGroup \"pValueLengthTests\"\n+  [ HH.testProperty \"pValueLength_correct_token_value_same_policy_id\" correctTokensQtySamePolicyId\n+  , HH.testProperty \"pValueLength_correct_token_value_different_policy_id\" correctTokensQtyDifferentPolicyId\n+  , HH.testProperty \"pValueLength_incorrect_token_value_same_policy_id\" incorrectTokensQtyDifferentPolicyId\n+  ]\n+\n+-- wrapper around pValueLength\n+internalPValueLengthTest :: ClosedTerm (PValue _ _ :--> PInteger :--> PBool)\n+internalPValueLengthTest = plam $ \\testValue testQty -> unTermCont $ do\n+    let realQty     = API.pValueLength # testValue\n+    pure $ pif (realQty #== testQty) (pcon PTrue) perror\n+\n+correctTokensQtySamePolicyId :: Property\n+correctTokensQtySamePolicyId = property $ do\n+  let \n+    (x, y, nft, lq) = genAssetClasses\n+    -- x, y, lq, nft have same policy\n+    value     = mkValues [mkValue x 10, mkValue y 10, mkValue lq 10, mkValue nft 10, mkValue genFakeToken 100, mkAdaValue 10] mempty\n+\n+    correctTokenQty = 6\n+\n+    result = eraseRight $ evalWithArgs (internalPValueLengthTest # (pconstant value) # (pconstant correctTokenQty)) []\n+\n+  result === Right ()\n+\n+correctTokensQtyDifferentPolicyId :: Property\n+correctTokensQtyDifferentPolicyId = property $ do\n+  (x, y, nft, lq) <- forAll genRandomAssetClasses\n+  let\n+    value     = mkValues [mkValue x 10, mkValue y 10, mkValue lq 10, mkValue nft 10, mkAdaValue 10] mempty\n+    correctTokenQty = 5\n+    result = eraseRight $ evalWithArgs (internalPValueLengthTest # (pconstant value) # (pconstant correctTokenQty)) []\n+\n+  result === Right ()\n+\n+incorrectTokensQtyDifferentPolicyId :: Property\n+incorrectTokensQtyDifferentPolicyId = property $ do\n+  (x, y, nft, _) <- forAll genRandomAssetClasses\n+  let\n+    value     = mkValues [mkValue x 10, mkValue y 10, mkValue nft 10, mkAdaValue 10] mempty\n+    incorrectTokenQty = 5\n+    result = eraseLeft $ evalWithArgs (internalPValueLengthTest # (pconstant value) # (pconstant incorrectTokenQty)) []\n+\n+  result === Left ()\n\\ No newline at end of file"
+    },
+    {
+      "sha": "60d80b9b1a88001e0e15739a1a27b1e02e798656",
+      "filename": "cardano-dex-contracts-onchain/test/Tests/Pool.hs",
+      "status": "modified",
+      "additions": 30,
+      "deletions": 0,
+      "changes": 30,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FTests%2FPool.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FTests%2FPool.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Ftest%2FTests%2FPool.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -35,6 +35,7 @@ checkPool = testGroup \"CheckPoolContract\"\n   , HH.testProperty \"pool_change_stake_part_is_incorrect (incorrect minting)\" failedPoolChangeStakePartIncorrectMinting\n   , HH.testProperty \"pool_deposit_is_correct\" successPoolDeposit\n   , HH.testProperty \"pool_swap_is_correct\" successPoolSwap\n+  , HH.testProperty \"incorrect_final_pool_tokens_qty\" incorrectPoolTokensQtyInFinalValue\n   , HH.testProperty \"pool_swap_insufficient_lq_for_bound\" poolSwapInsufficientLiqudityForBound\n   , HH.testProperty \"pool_redeem_is_correct\" successPoolRedeem\n   , HH.testProperty \"pool_swap_additional_tokens\" incorrectPoolSwapAdditionalTokens\n@@ -240,6 +241,35 @@ successPoolSwap = property $ do\n \n   result === Right ()\n \n+incorrectPoolTokensQtyInFinalValue :: Property\n+incorrectPoolTokensQtyInFinalValue = withTests 1 $ property $ do\n+  let \n+    (x, y, nft, lq) = genAssetClasses\n+    fakeToken       = genFakeToken\n+  pkh             <- forAll genPkh\n+  orderTxRef      <- forAll genTxOutRef\n+  let\n+    (cfgData, dh) = genSConfig x y nft 995 500000 1 pkh 10 4\n+    orderTxIn     = genSTxIn orderTxRef dh x 10 3813762\n+    orderTxOut    = genSTxOut dh y 4 1813762 pkh\n+  \n+  poolTxRef <- forAll genTxOutRef\n+  let\n+    (pcfg, pdh) = genPConfig x y nft lq 995 [] 0\n+    poolTxIn    = genPTxIn poolTxRef pdh x 10 y 10 lq 9223372036854775797 nft 1 1000000000\n+    poolTxOut   = genPTxOutWithIncorrectTokensQty pdh fakeToken 100 x 20 y 6 lq 9223372036854775797 nft 1 3000000\n+  \n+  let\n+    txInfo  = mkTxInfo poolTxIn orderTxIn poolTxOut orderTxOut\n+    purpose = mkPurpose poolTxRef\n+\n+    cxtToData        = toData $ mkContext txInfo purpose\n+    poolRedeemToData = toData $ mkPoolRedeemer 0 Pool.Swap\n+\n+    result = eraseLeft $ evalWithArgs (wrapValidator PPool.poolValidatorT) [pcfg, poolRedeemToData, cxtToData]\n+\n+  result === Left ()\n+\n incorrectPoolSwapAdditionalTokens :: Property\n incorrectPoolSwapAdditionalTokens = property $ do\n   let (x, y, nft, lq) = genAssetClasses"
+    },
+    {
+      "sha": "17cf74befec286412c0dcbb569398d99738a7b68",
+      "filename": "cardano-dex-contracts-onchain/test/Tests/StakeMinting.hs",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1,
+      "changes": 2,
+      "blob_url": "https://github.com/spectrum-finance/cardano-dex-contracts/blob/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FTests%2FStakeMinting.hs",
+      "raw_url": "https://github.com/spectrum-finance/cardano-dex-contracts/raw/c25c8ab7daf52871d29efd00d3dac236cc9d6a36/cardano-dex-contracts-onchain%2Ftest%2FTests%2FStakeMinting.hs",
+      "contents_url": "https://api.github.com/repos/spectrum-finance/cardano-dex-contracts/contents/cardano-dex-contracts-onchain%2Ftest%2FTests%2FStakeMinting.hs?ref=c25c8ab7daf52871d29efd00d3dac236cc9d6a36",
+      "patch": "@@ -26,7 +26,7 @@ import ErgoDex.PConstants\n import Eval\n \n import Gen.Models\n-import Gen.DepositGen\n+import Gen.DepositGen hiding (mkByteString)\n import Gen.PoolGen\n import Gen.SwapGen\n import Gen.RedeemGen"
+    }
+  ]
+}

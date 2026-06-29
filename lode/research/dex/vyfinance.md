@@ -86,6 +86,16 @@ register VyFinance from secondary/app-observed identifiers alone.
   live API/ledger observations, but remain mutable discovery evidence only.
 - Keep `Dex.VYFINANCE`, decoder registration, ClickHouse rows, and public coverage blocked.
 
+2026-06-30 source-authority refresh:
+
+- [DEX source-authority refresh - 2026-06-30](../../reports/2026-06-30-source-authority-refresh.md)
+  refreshed the public docs, GitHub org API, `VYFI/cardano-contracts-registry`, app version, and
+  `/lp` artifacts.
+- The GitHub org still lists only fork repositories, `cardano-contracts-registry` still contains only
+  a Minswap registry file, the app version and `/lp` row counts are unchanged, and the docs keyword
+  scan still exposes no deployed validator/source/hash manifest authority.
+- Keep `Dex.VYFINANCE`, decoder registration, ClickHouse rows, and public coverage blocked.
+
 ## Identifiers still required
 
 Before implementation, obtain one of:

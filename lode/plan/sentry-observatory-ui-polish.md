@@ -824,6 +824,10 @@ schemas.
   `public-dex-cnt-recheck-20260629T174704Z/`, with status/coverage, DEX/CNT label, and CIP-26
   evidence still passing for the existing public row set. Future deploy/status UI evidence remains
   recurring and unchecked.
+- [x] Current no-secret source-authority refresh is mirrored in the analytics ledger:
+  [DEX source-authority refresh - 2026-06-30](../reports/2026-06-30-source-authority-refresh.md)
+  keeps Splash/Spectrum and VyFinance blocked from public UI/status claims until primary
+  deployed-source/hash authority and production route evidence exist.
 - [x] Latest "track all missing items in the todo list" follow-up is mirrored in the analytics plan:
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#latest-complete-missing-item-todo-sync-2026-06-28)
   is now the short source of truth for unchecked public DEX breadth, WingRiders, MuesliSwap AMM,

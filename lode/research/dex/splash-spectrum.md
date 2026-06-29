@@ -161,6 +161,11 @@ archives the current source snapshots and supersedes the stale 2026-06-28 locato
 unresolved `stable:v1` and second `weighted:v1` rows. It refreshes local locator seeds only; it does
 not close the Splash/Spectrum authority gate or authorize public coverage.
 
+[`2026-06-30-source-authority-refresh.md`](../../reports/2026-06-30-source-authority-refresh.md)
+refreshes the same no-secret primary-source set. Source heads and settings are unchanged, live family
+counts stay the same, and unresolved families remain blocked on source-to-deployed-script authority,
+corrected stable refs or explicit exclusion, beacon/order boundaries, and consumed-order context.
+
 Observed 2026-06-28 facts:
 
 - Pinned source refs still match the 2026-06-27 source snapshot:

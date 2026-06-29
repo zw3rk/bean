@@ -2140,6 +2140,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   DEX-label, and CNT-label artifacts. The public row set remains
   `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; `WINGRIDERS_V2` remains implemented-only, and this drift
   check does not close future protocol, reload, deploy, mempool, or landing gates.
+- [x] No-secret source-authority evidence was refreshed again in
+  [DEX source-authority refresh - 2026-06-30](../reports/2026-06-30-source-authority-refresh.md):
+  `source-authority-recheck-20260629T175549Z/` archives current Splash/Spectrum and VyFinance source
+  heads, settings/API summaries, GitHub/app/API summaries, and a VyFinance docs keyword scan. The
+  refresh found no new primary deployed-source/hash authority, so Splash/Spectrum and VyFinance remain
+  blocked and local-only.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
