@@ -32,6 +32,357 @@ production `dex_swap` data.
   counters.
 - The public Worker/static bundle can serve `/v1/dex/trades` order-detail fields.
 
+## 0. Operator Evidence Checklist
+
+Use this checklist for every production DEX/CNT reload or protocol backfill. It is a gate sequence,
+not a deployment record: do not write "deployed" in lode until the matching command below has passed
+and the listed artifacts are archived.
+
+Set the run variables once and keep the resulting directory with the production note:
+
+```sh
+NETWORK=mainnet
+API_BASE=https://sentry-api.kalxas.com
+RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
+EVIDENCE_DIR="$PWD/lode/reports/dex-cnt-operational-${NETWORK}-${RUN_ID}"
+BOX_B_ROOT=/home/angerman/cardano-bean
+CLICKHOUSE_HTTP_URL=http://10.0.40.1:8123/
+mkdir -p "$EVIDENCE_DIR"
+```
+
+For an AMM protocol with public row evidence, set `REQUIRED_DEX_ARGS`:
+
+```sh
+DEX=SUNDAESWAP_V3
+REQUIRED_DEX_ARGS="--require-dex=${DEX}"
+```
+
+Add `--require-dex-order-detail` only when the release claims populated public order-detail trade
+rows. The current Sundae V3 path does claim them:
+
+```sh
+REQUIRED_DEX_ARGS="${REQUIRED_DEX_ARGS} --require-dex-order-detail"
+```
+
+For a pure order-book protocol with fill-row evidence, set `REQUIRED_DEX_ARGS` instead:
+
+```sh
+DEX=GENIUSYIELD
+REQUIRED_DEX_ARGS="--require-orderbook-dex=${DEX}"
+```
+
+### A. Box B Export Or Backfill Gate
+
+Run the protocol-specific Box B audit first. For the current Sundae path:
+
+```sh
+nix develop --accept-flake-config -c gradle :bean-index:sundaeV3PoolAudit \
+  -PsundaeV3PoolAuditArgs="--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out=${EVIDENCE_DIR}/sundae-v3-pool-audit-${RUN_ID}.json --fail-on-asymmetric-fees"
+test -s "${EVIDENCE_DIR}/sundae-v3-pool-audit-${RUN_ID}.json"
+jq -e '.dex == "SUNDAESWAP_V3" and (.decoded // 0) > 0 and has("statuses")' \
+  "${EVIDENCE_DIR}/sundae-v3-pool-audit-${RUN_ID}.json"
+```
+
+Expected artifact: `sundae-v3-pool-audit-${RUN_ID}.json`, retained even if the audit exits non-zero.
+Do not continue while the audit reports unsupported statuses unless the exclusion is recorded in the
+production note.
+
+Create the filtered Box B artifact and stop before ClickHouse:
+
+```sh
+RAW_DIR="${BOX_B_ROOT}/sentry-dex-${NETWORK}-sundae-v3-raw-${RUN_ID}"
+FILTERED_DIR="${BOX_B_ROOT}/sentry-dex-${NETWORK}-sundae-v3-only-${RUN_ID}"
+
+scripts/sundae-v3-backfill-load.sh \
+  --network="$NETWORK" \
+  --raw-out-dir="$RAW_DIR" \
+  --filtered-dir="$FILTERED_DIR" \
+  --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
+  --off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx \
+  --cip26-dir=/srv/bean-index/cip26-registry/mappings \
+  --filter-only
+
+test -s "$FILTERED_DIR/sundae-v3-backfill.properties"
+test -s "$FILTERED_DIR/dex_pool_state.jsonl"
+test -s "$FILTERED_DIR/dex_swap.jsonl"
+grep -E '^filtered_pool_rows=[1-9][0-9]*$' "$FILTERED_DIR/sundae-v3-backfill.properties"
+grep -E '^filtered_swap_rows=[1-9][0-9]*$' "$FILTERED_DIR/sundae-v3-backfill.properties"
+grep -E '^fast_pool_rows=[1-9][0-9]*$' "$FILTERED_DIR/sundae-v3-backfill.properties"
+grep -E '^fast_swap_rows=[1-9][0-9]*$' "$FILTERED_DIR/sundae-v3-backfill.properties"
+test -z "$(jq -r '.dex' "$FILTERED_DIR/dex_pool_state.jsonl" "$FILTERED_DIR/dex_swap.jsonl" \
+  | grep -v '^SUNDAESWAP_V3$' || true)"
+jq -e 'select((.order_ref // "") != "")' "$FILTERED_DIR/dex_swap.jsonl" >/dev/null
+```
+
+Expected Box B artifacts:
+
+- `sundae-v3-backfill.properties`
+- `dex_pool_state.jsonl`
+- `dex_swap.jsonl`
+- no mixed-protocol rows in the filtered JSONL files
+- non-empty `order_ref` values for promoted trade rows
+
+For WingRiders V2, use the bounded helper in the same gate position:
+
+```sh
+RAW_DIR="${BOX_B_ROOT}/sentry-dex-${NETWORK}-wingriders-v2-raw-${RUN_ID}"
+FILTERED_DIR="${BOX_B_ROOT}/sentry-dex-${NETWORK}-wingriders-v2-only-${RUN_ID}"
+
+scripts/wingriders-v2-backfill-load.sh \
+  --network="$NETWORK" \
+  --raw-out-dir="$RAW_DIR" \
+  --filtered-dir="$FILTERED_DIR" \
+  --immutabledb=/srv/bean-index/fg/mainnet-fg.db \
+  --filter-only
+
+test -s "$FILTERED_DIR/wingriders-v2-backfill.properties"
+test -s "$FILTERED_DIR/dex_pool_state.jsonl"
+test -s "$FILTERED_DIR/dex_swap.jsonl"
+grep -E '^filtered_pool_rows=[1-9][0-9]*$' "$FILTERED_DIR/wingriders-v2-backfill.properties"
+grep -E '^filtered_swap_rows=[1-9][0-9]*$' "$FILTERED_DIR/wingriders-v2-backfill.properties"
+test -z "$(jq -r '.dex' "$FILTERED_DIR/dex_pool_state.jsonl" "$FILTERED_DIR/dex_swap.jsonl" \
+  | grep -v '^WINGRIDERS_V2$' || true)"
+```
+
+### B. Box A ClickHouse Gate
+
+Apply schema changes and promote only through the helper. In HTTP mode, keep
+`CLICKHOUSE_HTTP_URL` as the plain endpoint; do not append `multiquery=1`.
+
+```sh
+CLICKHOUSE_HTTP_URL="$CLICKHOUSE_HTTP_URL" \
+scripts/sundae-v3-backfill-load.sh \
+  --network="$NETWORK" \
+  --export-dir="$RAW_DIR" \
+  --filtered-dir="$FILTERED_DIR" \
+  --apply-schema 2>&1 | tee "$EVIDENCE_DIR/box-a-promote-${DEX}-${RUN_ID}.txt"
+```
+
+For WingRiders V2, use:
+
+```sh
+CLICKHOUSE_HTTP_URL="$CLICKHOUSE_HTTP_URL" \
+scripts/wingriders-v2-backfill-load.sh \
+  --network="$NETWORK" \
+  --export-dir="$RAW_DIR" \
+  --filtered-dir="$FILTERED_DIR" \
+  --apply-schema 2>&1 | tee "$EVIDENCE_DIR/box-a-promote-${DEX}-${RUN_ID}.txt"
+```
+
+Capture ClickHouse-side row counts immediately after promotion:
+
+```sh
+curl -fsS --data-binary "
+SELECT dex, count() AS rows
+FROM sentry.dex_pool_state FINAL
+WHERE network = '${NETWORK}'
+GROUP BY dex
+ORDER BY dex
+FORMAT TSV" "$CLICKHOUSE_HTTP_URL" | tee "$EVIDENCE_DIR/box-a-dex-pool-counts.tsv"
+
+curl -fsS --data-binary "
+SELECT dex, count() AS rows
+FROM sentry.dex_swap
+WHERE network = '${NETWORK}'
+GROUP BY dex
+ORDER BY dex
+FORMAT TSV" "$CLICKHOUSE_HTTP_URL" | tee "$EVIDENCE_DIR/box-a-dex-swap-counts.tsv"
+
+curl -fsS --data-binary "
+SELECT 'cnt_asset' AS metric, count() AS rows
+FROM sentry.cnt_asset FINAL
+WHERE network = '${NETWORK}'
+UNION ALL
+SELECT 'cnt_cip26', count()
+FROM sentry.cnt_asset FINAL
+WHERE network = '${NETWORK}' AND (trim(ticker) != '' OR trim(name) != '' OR decimals != 0)
+FORMAT TSV" "$CLICKHOUSE_HTTP_URL" | tee "$EVIDENCE_DIR/box-a-cnt-counts.tsv"
+```
+
+Expected Box A artifacts:
+
+- `box-a-promote-${DEX}-${RUN_ID}.txt`
+- `box-a-dex-pool-counts.tsv`
+- `box-a-dex-swap-counts.tsv`
+- `box-a-cnt-counts.tsv`
+- the required DEX has non-zero pool/swap rows for AMM evidence, or the required order-book DEX has
+  non-zero `sentry.dex_orderbook_fill` rows for order-book evidence
+- `cnt_cip26` is non-zero before any public CNT/UI evidence is accepted
+
+For order-book protocols, add the fill-family count:
+
+```sh
+curl -fsS --data-binary "
+SELECT dex, count() AS rows
+FROM sentry.dex_orderbook_fill
+WHERE network = '${NETWORK}'
+GROUP BY dex
+ORDER BY dex
+FORMAT TSV" "$CLICKHOUSE_HTTP_URL" | tee "$EVIDENCE_DIR/box-a-dex-orderbook-fill-counts.tsv"
+```
+
+### C. Cloudflare Worker And Static Gate
+
+If the Worker/static bundle changed, run local tests and deploy with explicit status metadata. These
+commands publish only when the operator runs them; recording them here is not evidence that they have
+already run.
+
+```sh
+nix develop --accept-flake-config .#coordinator-cf -c sh -c \
+  'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/*.test.ts'
+
+WORKER_GIT_SHA=$(git rev-parse HEAD)
+WORKER_SHORT_SHA=$(git rev-parse --short=12 HEAD)
+WORKER_DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+WORKER_BUILD_STAMP=$(printf '%s' "$WORKER_DEPLOYED_AT" | tr -cd '0-9')
+WORKER_VERSION="0.1.0+${WORKER_SHORT_SHA}"
+WORKER_BUILD_ID="sentry-api-cf-${WORKER_BUILD_STAMP}-${WORKER_SHORT_SHA}"
+
+WORKER_VERSION="$WORKER_VERSION" \
+WORKER_GIT_SHA="$WORKER_GIT_SHA" \
+WORKER_DEPLOYED_AT="$WORKER_DEPLOYED_AT" \
+WORKER_BUILD_ID="$WORKER_BUILD_ID" \
+nix develop --accept-flake-config .#coordinator-cf -c \
+  bash scripts/sentry-api-cf-deploy.sh --dry-run --outdir "$EVIDENCE_DIR/worker-dry-run"
+
+WORKER_VERSION="$WORKER_VERSION" \
+WORKER_GIT_SHA="$WORKER_GIT_SHA" \
+WORKER_DEPLOYED_AT="$WORKER_DEPLOYED_AT" \
+WORKER_BUILD_ID="$WORKER_BUILD_ID" \
+nix develop --accept-flake-config .#coordinator-cf -c \
+  bash scripts/sentry-api-cf-deploy.sh 2>&1 | tee "$EVIDENCE_DIR/worker-deploy-${RUN_ID}.txt"
+
+curl -fsS "$API_BASE/v1/status" | tee "$EVIDENCE_DIR/public-worker-status-after-deploy.json"
+jq -e --arg version "$WORKER_VERSION" --arg sha "$WORKER_GIT_SHA" --arg build "$WORKER_BUILD_ID" '
+  .status == "ok"
+  and .service == "bean-sentry-api"
+  and .version_source == "env"
+  and .worker_version == $version
+  and .git_sha == $sha
+  and .build_id == $build
+  and (.deployed_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+' "$EVIDENCE_DIR/public-worker-status-after-deploy.json"
+```
+
+Expected Worker artifacts after an operator-run deploy:
+
+- `worker-dry-run/` from Wrangler dry-run output
+- `worker-deploy-${RUN_ID}.txt`
+- `public-worker-status-after-deploy.json`
+- `/v1/status` reports `version_source=env`, the same `worker_version`, non-empty `git_sha`,
+  UTC `deployed_at`, and non-`unknown` `build_id`
+
+If only ClickHouse data changed and no Worker/static deploy is required, capture the already-public
+status and use that exact `worker_version` in the public evidence command:
+
+```sh
+curl -fsS "$API_BASE/v1/status" | tee "$EVIDENCE_DIR/public-worker-status-before-evidence.json"
+WORKER_VERSION=$(jq -r '.worker_version // empty' "$EVIDENCE_DIR/public-worker-status-before-evidence.json")
+test -n "$WORKER_VERSION"
+jq -e '.status == "ok" and .service == "bean-sentry-api" and .version_source == "env"' \
+  "$EVIDENCE_DIR/public-worker-status-before-evidence.json"
+```
+
+### D. Public Evidence Gate
+
+Provide a screenshot command that accepts `<url> <out-png>`. The evidence helper validates that the
+artifact is a complete PNG and records dimensions plus SHA-256.
+
+```sh
+cat >"$EVIDENCE_DIR/capture-observatory-screenshot.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+url="$1"
+out="$2"
+chromium --headless=new --disable-gpu --window-size=1440,1200 --screenshot="$out" "$url"
+SH
+chmod +x "$EVIDENCE_DIR/capture-observatory-screenshot.sh"
+```
+
+Run the public/ClickHouse evidence helper from a host that can reach Box A ClickHouse and the public
+Worker:
+
+```sh
+CLICKHOUSE_HTTP_URL="$CLICKHOUSE_HTTP_URL" \
+scripts/dex-cnt-operational-evidence.sh \
+  --network="$NETWORK" \
+  --api-base="$API_BASE" \
+  --out-dir="$EVIDENCE_DIR" \
+  --run-id="$RUN_ID" \
+  --worker-version="$WORKER_VERSION" \
+  $REQUIRED_DEX_ARGS \
+  --observatory-screenshot-cmd="$EVIDENCE_DIR/capture-observatory-screenshot.sh" \
+  --require-observatory-screenshot
+```
+
+Expected public evidence artifacts:
+
+- `evidence.md`
+- `evidence.properties`
+- `clickhouse-row-counts.tsv`
+- `clickhouse-dex-protocol-counts.tsv`
+- `clickhouse-orderbook-row-counts.tsv`
+- `clickhouse-orderbook-protocol-counts.tsv`
+- `public-dex-pools.json`
+- `public-dex-pairs.json`
+- `public-dex-volume.json`
+- `public-dex-trades.json`
+- `public-dex-orderbook-fills.json`
+- `public-dex-coverage.json`
+- `public-cnt-tokens.json`
+- `public-cnt-token.json`
+- `public-worker-status.json`
+- `public-observatory-index.html`
+- `public-observatory-screenshot.png`
+- `public-route-evidence.txt`
+- `dex-pair-label-audit.json`
+- `dex-pair-label-audit.txt`
+- `cnt-label-audit.json`
+- `cnt-label-audit.txt`
+- `public-dex-pools-<DEX>.json`, `public-dex-pairs-<DEX>.json`, and
+  `public-dex-volume-<DEX>.json` when `--require-dex=<DEX>` is set
+- `public-dex-orderbook-fills-<DEX>.json` when `--require-orderbook-dex=<DEX>` is set
+
+The gate passes only if `evidence.properties` records non-zero ClickHouse DEX/CNT counts, non-zero
+`cnt_cip26_rows`, a public coverage set containing each required DEX, matching Worker status metadata,
+valid public route samples, label-audit output, and screenshot metadata with
+`public_observatory_screenshot_captured=1`.
+
+### E. Final Fast-Forward-Only Landing Gate
+
+Run this only after the evidence bundle has passed and the production note names its path.
+
+```sh
+git fetch origin master
+git switch work/cnt-dex-followups
+git status --short
+git rebase origin/master
+git log --oneline --merges origin/master..HEAD | tee "$EVIDENCE_DIR/merge-commit-check.txt"
+test ! -s "$EVIDENCE_DIR/merge-commit-check.txt"
+
+{
+  date -u +%Y-%m-%dT%H:%M:%SZ
+  printf 'branch='
+  git branch --show-current
+  printf 'head='
+  git rev-parse HEAD
+  printf 'origin_master='
+  git rev-parse origin/master
+  git merge-base --is-ancestor origin/master HEAD && echo 'origin/master is ancestor of HEAD'
+} | tee "$EVIDENCE_DIR/landing-check.txt"
+
+git switch master
+git merge --ff-only work/cnt-dex-followups
+git push origin master
+```
+
+Expected landing artifacts:
+
+- `merge-commit-check.txt`, empty
+- `landing-check.txt`, showing `origin/master is ancestor of HEAD`
+- the final update to `master` is a fast-forward; if `git merge --ff-only` fails, stop and rebase
+  the branch rather than creating a merge commit
+
 ## 1. Archive The Pool-Audit Gate
 
 Run this on Box B before export or load. Keep the JSON artifact even if the audit exits non-zero.
@@ -227,7 +578,10 @@ Record these in the production lode note after promotion:
 - public `/v1/dex/coverage`
 - public DEX pair-label evidence
 
-Capture the public/ClickHouse evidence bundle with the deployed Worker version:
+Capture the public/ClickHouse evidence bundle with the Worker version reported by `/v1/status`.
+For the full Box B, Box A, Worker/static, screenshot, and ff-only sequence, use
+[Operator Evidence Checklist](#0-operator-evidence-checklist). The Sundae-specific public evidence
+command must at least include the required DEX and order-detail gates:
 
 ```sh
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
@@ -237,7 +591,8 @@ scripts/dex-cnt-operational-evidence.sh \
   --api-base=https://sentry-api.kalxas.com \
   --out-dir="lode/reports/dex-cnt-operational-mainnet-${RUN_ID}" \
   --run-id="$RUN_ID" \
-  --worker-version=<cloudflare-worker-version> \
+  --worker-version=<public-v1-status-worker_version> \
+  --require-dex=SUNDAESWAP_V3 \
   --require-dex-order-detail
 ```
 

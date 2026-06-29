@@ -62,8 +62,13 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   decoder path still needs live V2 order/pool context fixtures.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
   `master` with no merge commits; after the rebase `master...HEAD` is `0 behind / 27 ahead`.
-- [ ] Final fast-forward landing to `master` remains pending; use fast-forward only, never a merge
-  commit.
+- [x] 2026-06-29 operator evidence checklist hardening: the canonical runbook now has an executable
+  Box B export/backfill gate, Box A ClickHouse promotion/count gate, Cloudflare Worker/static
+  metadata gate, public evidence capture gate, expected artifact list, and final ff-only landing gate.
+  This is docs/test hardening only and does not mark any future reload as deployed.
+- [ ] Final fast-forward landing to `master` remains pending; use the ff-only gate in
+  [Runbook - SundaeSwap V3 DEX backfill](../runbooks/sundae-v3-backfill.md#e-final-fast-forward-only-landing-gate);
+  never create or accept a merge commit.
 
 ### Current user-facing missing-item ledger (2026-06-27)
 
@@ -213,9 +218,12 @@ evidence tasks remain below; this section is the quick audit surface.
 - [ ] Deterministic mainnet mempool bodies and live pending/filled order proof: still requires the
   controlled-node feed, captured bodies, decoded intents, consumed-output reconciliation, stream
   frames, and browser evidence.
-- [ ] Deployment/status reporting: after every DEX/CNT reload or Worker/static deploy, archive the
-  route counts, decoded labels, coverage set, Worker version, and UI evidence before answering that a
-  change is deployed.
+- [ ] Deployment/status reporting: after every DEX/CNT reload or Worker/static deploy, run the
+  operator evidence checklist in
+  [Runbook - SundaeSwap V3 DEX backfill](../runbooks/sundae-v3-backfill.md#0-operator-evidence-checklist)
+  and archive route counts, decoded-label audits, coverage sets, Worker status metadata, static HTML,
+  dashboard screenshot evidence, and required protocol artifacts before answering that a change is
+  deployed.
 - [ ] Branch integration discipline: preserve linear history only; rebase or fast-forward to
   `master`, never create or accept a merge commit.
 
@@ -591,7 +599,9 @@ applicable.
   `scripts/wingriders-v2-backfill-load.sh` filters standard `--dex-only --dex=WINGRIDERS_V2`
   exports, validates non-empty pool/swap rows, rejects DEX leaks, wrong-network rows, duplicates, and
   partial tmp exports, and stages ClickHouse inserts through guarded tables. Public WingRiders
-  coverage remains open until a real production run and public evidence are archived.
+  coverage remains open until a real production run and required public evidence are archived,
+  including `public_row_dexes=WINGRIDERS_V2`, route samples, DEX/CNT label evidence, and dashboard
+  evidence.
 - [x] Harden the WingRiders guarded backfill helper against cross-table orphan swaps:
   filtered `WINGRIDERS_V2` `dex_swap` rows must now have a matching filtered `dex_pool_state` row on
   `network/dex/pool_id/slot_no/tx_id` before ClickHouse staging can begin. Regression coverage proves
@@ -998,9 +1008,10 @@ unchecked until the named implementation, evidence, and deployment gates are act
   dashboard evidence.
 - [ ] WingRiders public coverage is still open. Local decoder/export/API readiness and several request
   hardening tests exist, and `/v1/dex/coverage`/`/v1/status` metadata may list `WINGRIDERS_V2`, but
-  production rows are not accepted as live until real treasury/reward vectors, any remaining
-  request/non-swap variants, external comparison rows, guarded production backfill/load, and
-  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` evidence are still required.
+  real treasury/reward vectors are only local fixture evidence. Production rows are not accepted as
+  live until any remaining request/non-swap variants, external comparison rows, guarded production
+  backfill/load, Worker/static deploy, `public_row_dexes=WINGRIDERS_V2`, label evidence, and
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` evidence are complete.
 - [x] Harden WingRiders duplicate request-asset coverage without claiming public coverage: compact
   request datums that name ADA/ADA or the same native asset on both sides now stay visible as known
   request-address outputs but fail closed with no decoded swap intent. Verification:
@@ -1539,9 +1550,9 @@ new external evidence.
   old flat synthetic shape plus malformed source-shaped datums.
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
-  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2` output showing
-  `WINGRIDERS_V2` in `public_row_dexes`, `/v1/dex/{pools,pairs,trades,coverage}`, label audits, and
-  dashboard evidence.
+  `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2 --require-observatory-screenshot`
+  output showing `WINGRIDERS_V2` in `public_row_dexes`, `/v1/dex/{pools,pairs,trades,coverage}`,
+  label audits, and dashboard evidence.
 - [ ] Recurring CNT/CIP-26 operator slice: every CNT refresh must use the Box B registry mirror,
   exporter `--cip26-dir`, non-zero `cip26_rows`, staged ClickHouse promotion, `/v1/cnt/tokens`,
   `/v1/cnt/token`, `cnt-label-audit`, and dashboard evidence before the top-CNT panel is accepted as
@@ -3742,9 +3753,10 @@ new external evidence.
   `wingriders-v2-backfill.properties` summary, rejects leaked DEX rows, wrong-network rows,
   duplicate pool/swap keys, empty pool/swap outputs, and partial tmp exports, and supports
   ClickHouse HTTP or native-client staging. `scripts/test/wingriders-v2-backfill-load-test.sh` covers
-  the positive filter path, fake export invocation, HTTP staging, and negative guards. This is not
-  public coverage until a real production load, Worker/static deploy, `/v1/dex/coverage`, route, and
-  dashboard evidence are archived. Verification: `nix develop --accept-flake-config -c bash
+  the positive filter path, fake export invocation, HTTP staging, evidence-checklist output, and
+  negative guards. This is not public coverage until a real production load, Worker/static deploy,
+  `/v1/status` and `/v1/dex/coverage` `public_row_dexes`, route, label, and dashboard evidence are
+  archived. Verification: `nix develop --accept-flake-config -c bash
   scripts/test/wingriders-v2-backfill-load-test.sh` and `nix develop --accept-flake-config -c bash -c
   'shellcheck scripts/wingriders-v2-backfill-load.sh
   scripts/test/wingriders-v2-backfill-load-test.sh'`.
@@ -3890,7 +3902,11 @@ curl -sf "https://sentry-api.kalxas.com/v1/mempool?network=mainnet"
 Canonical operator runbook:
 [Runbook - SundaeSwap V3 DEX backfill](../runbooks/sundae-v3-backfill.md). Keep that runbook as the
 source of truth for commands; this section only records the safety invariants and evidence gates in
-the analytics todo plan.
+the analytics todo plan. The executable checklist is
+[runbook section 0](../runbooks/sundae-v3-backfill.md#0-operator-evidence-checklist): Box B
+export/backfill artifacts, Box A ClickHouse promotion and row-count captures, Cloudflare
+Worker/static status metadata, public route and screenshot evidence, and the final fast-forward-only
+landing check must be run in that order for each production DEX/CNT reload.
 
 Do not load a raw experimental `cntDexExport` directory with
 `config/sentry-clickhouse/load.sh`: that path would append every Minswap `dex_swap` row again. The
@@ -3948,12 +3964,13 @@ Box B currently has HTTP access to ClickHouse (`http://10.0.40.1:8123/`) but not
 `clickhouse-client`/TCP access. Do not append `multiquery=1` to that HTTP endpoint; ClickHouse 24.3
 rejects it. Use a source export that contains the helper's per-statement HTTP splitter.
 
-After promotion, capture the operational evidence row required above with
-`scripts/dex-cnt-operational-evidence.sh`: ClickHouse `dex_pool_state`, `dex_swap`, and `cnt_asset`
-counts, DEX protocol counts, public `/v1/dex/pools`, `/v1/dex/pairs`, `/v1/dex/coverage`,
-`/v1/cnt/tokens`, the public evidence transcript, and the deployed Worker version. Keep the
-pre/post Minswap counts, Sundae staged/promoted counts, and duplicate-swap verification in the
-production note alongside that bundle.
+After promotion, capture the operational evidence row with the runbook section 0 command for
+`scripts/dex-cnt-operational-evidence.sh`. The required bundle is `evidence.md`,
+`evidence.properties`, ClickHouse row/protocol TSVs, public DEX/CNT route samples, Worker status JSON,
+static observatory HTML, dashboard screenshot PNG, public route transcript, DEX label audit, CNT label
+audit, and any required-protocol filtered artifacts. Keep the pre/post Minswap counts,
+protocol-specific staged/promoted counts, duplicate-swap verification, and the evidence bundle path in
+the production note alongside that bundle.
 
 Archive the Box B pool-audit gate before promotion. Use `--out` so any failed audit gate still leaves
 a durable JSON artifact for `lode/reports/`:
