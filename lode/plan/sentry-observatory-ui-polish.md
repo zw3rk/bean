@@ -491,8 +491,9 @@ schemas.
 - [ ] Shared JDK body-key consumer hardening remains open locally: enricher, validator, ingest, and
   coordinator consumers should share strict `raw/<network>/<tx|block>/<64-lowercase-hex>` parsing so
   malformed stored or captured body keys cannot trigger coordinator body fetches.
-- [ ] Cloudflare sentry-api body-route fetch-boundary tests remain open locally: route tests should
-  prove valid coordinator fetch URLs, 404-to-unavailable handling, malformed-hash no-fetch behavior,
+- [x] Cloudflare sentry-api body-route fetch-boundary tests are mirrored in the analytics ledger:
+  route tests now prove valid coordinator block-body fetch URLs for `/v1/block-contents` and
+  block-hash-indexed `/v1/tx-detail`, 404-to-unavailable handling, malformed-hash no-fetch behavior,
   and rejection of body-route-incompatible hyphenated networks before coordinator fetch.
 - [x] Extend the generic label audit beyond top-N pools/pairs for future protocol work:
   `scripts/dex-pair-label-audit.sh` now audits volume rows, sampled trades, and repeatable

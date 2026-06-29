@@ -1858,10 +1858,11 @@ available.
   enricher, validator, ingest, and coordinator consumers so malformed short body keys do not trigger
   coordinator body fetches. Required tests: `CoordinatorEnricherTest`, `PendingDexOrderPushSinkTest`,
   `CapturedTxFeedTest`, `BlockEvolveFeedTest`, and `SentryValidatorTest`.
-- [ ] Cloudflare sentry-api body-route fetch-boundary tests remain a local task: cover
-  `/v1/block-contents` and `/v1/tx-detail` coordinator fetch URLs, coordinator 404-to-unavailable
-  handling, malformed hash no-fetch behavior, and body-route-incompatible hyphenated network rejection
-  before coordinator fetch.
+- [x] Cloudflare sentry-api body-route fetch-boundary tests are covered locally: `/v1/block-contents`
+  and `/v1/tx-detail` now have route-level tests for the coordinator block-body fetch URL,
+  coordinator 404-to-unavailable handling, malformed hash no-fetch behavior, and
+  body-route-incompatible hyphenated network rejection before coordinator fetch. `tx-detail` remains
+  keyed by block hash plus tx index and still fetches the block body for `decodeTxDetail`.
 - [x] Local public-route discoverability slice: `/v1/dex/trades?network=<net>` no longer requires a
   `pair` filter in the Worker code and can list recent global swaps, while malformed direct and route
   pair inputs remain fail-closed before ClickHouse. Verification is in

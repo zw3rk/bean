@@ -112,6 +112,13 @@ const CORS: Record<string, string> = {
   "access-control-allow-headers": "authorization, content-type",
 };
 
+function validateBodyNetwork(network: string): string {
+  if (!/^[a-z0-9_]{1,32}$/.test(network)) {
+    throw new Error(`invalid body network: ${JSON.stringify(network)}`);
+  }
+  return network;
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
@@ -445,7 +452,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
       if (p === "/v1/block-contents") {
         let network: string;
         try {
-          network = validateNetwork(url.searchParams.get("network") ?? "");
+          network = validateBodyNetwork(url.searchParams.get("network") ?? "");
         } catch {
           return json({ error: "bad network" }, 400);
         }
@@ -478,7 +485,7 @@ async function handle(req: Request, env: Env): Promise<Response> {
       if (p === "/v1/tx-detail") {
         let network: string;
         try {
-          network = validateNetwork(url.searchParams.get("network") ?? "");
+          network = validateBodyNetwork(url.searchParams.get("network") ?? "");
         } catch {
           return json({ error: "bad network" }, 400);
         }
