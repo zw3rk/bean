@@ -198,6 +198,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-nonswap-state-oracle.md](reports/2026-06-29-wingriders-nonswap-state-oracle.md) — WingRiders non-swap oracle comparison
 - [reports/2026-06-29-wingriders-official-oracle.md](reports/2026-06-29-wingriders-official-oracle.md) — WingRiders official oracle comparison
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
+- [reports/2026-06-30-public-dex-cnt-recheck.md](reports/2026-06-30-public-dex-cnt-recheck.md) — Public DEX/CNT route recheck
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md](reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md) — Preview Public Cutover Preflight

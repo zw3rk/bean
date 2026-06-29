@@ -61,3 +61,4 @@ title: "reports/ index"
 - [WingRiders non-swap oracle comparison](2026-06-29-wingriders-nonswap-state-oracle.md)
 - [WingRiders official oracle comparison](2026-06-29-wingriders-official-oracle.md)
 - [WingRiders treasury and reward vectors](2026-06-29-wingriders-treasury-reward-vectors.md)
+- [Public DEX/CNT route recheck](2026-06-30-public-dex-cnt-recheck.md)

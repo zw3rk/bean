@@ -6,6 +6,36 @@ TMP="$(mktemp -d)"
 SERVER_PID=
 trap 'kill "$SERVER_PID" >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
 
+REAL_CURL="$(command -v curl)"
+mkdir -p "$TMP/bin" "$TMP/script-tmp"
+cat >"$TMP/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+expect_out=0
+for arg in "$@"; do
+  if [ "$expect_out" = "1" ]; then
+    out="$arg"
+    expect_out=0
+    continue
+  fi
+  case "$arg" in
+    -o|--output) expect_out=1 ;;
+    -o*) out="${arg#-o}" ;;
+    --output=*) out="${arg#--output=}" ;;
+  esac
+done
+if [ -n "${FAKE_CURL_OUTPUT_LOG:-}" ] && [ -n "$out" ]; then
+  printf '%s\n' "$out" >>"$FAKE_CURL_OUTPUT_LOG"
+fi
+exec "$REAL_CURL" "$@"
+EOF
+chmod +x "$TMP/bin/curl"
+export FAKE_CURL_OUTPUT_LOG="$TMP/curl-outputs.log"
+export PATH="$TMP/bin:$PATH"
+export REAL_CURL
+export TMPDIR="$TMP/script-tmp"
+
 mode_file="$TMP/mode"
 printf 'good\n' >"$mode_file"
 server_js="$TMP/server.mjs"
@@ -162,6 +192,23 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
   --network=mainnet \
   --api-base="$API_BASE" \
   --out="$TMP/good.json" >"$TMP/good.out"
+
+node - "$FAKE_CURL_OUTPUT_LOG" "$TMPDIR" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const [logPath, tmpDir] = process.argv.slice(2);
+const outputs = fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean);
+if (outputs.length === 0) throw new Error("expected curl output log entries");
+for (const out of outputs) {
+  const relative = path.relative(tmpDir, out);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(`curl output escaped TMPDIR: ${out}`);
+  }
+  if (!relative.includes(path.sep)) {
+    throw new Error(`curl output was written directly under TMPDIR instead of script-owned mktemp dir: ${out}`);
+  }
+}
+NODE
 
 grep -F '✓ CNT label audit: network=mainnet tokens=3 detail_rows=3 registry_rows=2' "$TMP/good.out" >/dev/null
 node - "$TMP/good.json" <<'NODE'

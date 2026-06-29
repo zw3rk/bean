@@ -107,6 +107,7 @@ curl -fsS --max-time "$TIMEOUT" "$pools_url" -o "$TMP/dex-pools.json"
 curl -fsS --max-time "$TIMEOUT" "$pairs_url" -o "$TMP/dex-pairs.json"
 curl -fsS --max-time "$TIMEOUT" "$volume_url" -o "$TMP/dex-volume.json"
 curl -fsS --max-time "$TIMEOUT" "$orderbook_fills_url" -o "$TMP/dex-orderbook-fills.json"
+export PUBLIC_AUDIT_TMP="$TMP"
 
 required_dexes_csv=""
 if [ "${#REQUIRED_DEXES[@]}" -gt 0 ]; then
@@ -170,7 +171,8 @@ function routeUrl(pathname, params) {
 
 function fetchRows(url, label, fileTag) {
   const safeTag = fileTag.replace(/[^A-Za-z0-9_.-]/g, "_");
-  const out = `${process.env.TMPDIR || "/tmp"}/dex-pair-label-audit-${process.pid}-${safeTag}.json`;
+  const scratchDir = process.env.PUBLIC_AUDIT_TMP || process.env.TMPDIR || "/tmp";
+  const out = path.join(scratchDir, `dex-pair-label-audit-${process.pid}-${safeTag}.json`);
   const result = childProcess.spawnSync("curl", ["-fsS", "--max-time", timeout, url, "-o", out], {
     stdio: "pipe",
     encoding: "utf8",

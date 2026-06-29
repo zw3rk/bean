@@ -116,6 +116,7 @@ command -v curl >/dev/null || fail "curl is required for CNT label audit"
 
 tokens_url="${API_BASE}/v1/cnt/tokens?network=${NETWORK}&limit=${LIMIT}"
 curl -fsS --max-time "$TIMEOUT" "$tokens_url" -o "$TMP/cnt-tokens.json"
+export PUBLIC_AUDIT_TMP="$TMP"
 
 required_fingerprints_csv=""
 if [ "${#REQUIRED_FINGERPRINTS[@]}" -gt 0 ]; then
@@ -448,7 +449,8 @@ function fetchDetail(row, index) {
   const url =
     `${apiBase}/v1/cnt/token?network=${encodeURIComponent(network)}` +
     `&policy=${encodeURIComponent(policy)}&name=${encodeURIComponent(name)}`;
-  const out = `${process.env.TMPDIR || "/tmp"}/cnt-label-audit-detail-${process.pid}-${index}.json`;
+  const scratchDir = process.env.PUBLIC_AUDIT_TMP || process.env.TMPDIR || "/tmp";
+  const out = path.join(scratchDir, `cnt-label-audit-detail-${process.pid}-${index}.json`);
   const result = childProcess.spawnSync("curl", ["-fsS", "--max-time", timeout, url, "-o", out], {
     stdio: "pipe",
     encoding: "utf8",

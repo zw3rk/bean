@@ -2011,6 +2011,18 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   `cip26-public-evidence.txt`, `dex-pair-label-audit.{json,txt}`, and
   `cnt-label-audit.{json,txt}` for Worker `0.1.0+220462deb1f7`. This is a drift check for the
   already-public row set only.
+- [x] Current no-secret public DEX/CNT drift check is refreshed in
+  [Public DEX/CNT route recheck - 2026-06-30](../reports/2026-06-30-public-dex-cnt-recheck.md):
+  `public-dex-cnt-recheck-20260629T150700Z/` archives the same status, coverage, CIP-26, DEX-label,
+  and CNT-label evidence for Worker `0.1.0+220462deb1f7`; public row DEXes remain
+  `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, while `WINGRIDERS_V2` stays implemented-only. This refresh
+  does not close future protocol, reload, deploy, mempool, or linear-landing gates.
+- [x] Public drift-check local hardening is closed after the 2026-06-30 recheck: the report command
+  block now uses `set -euo pipefail`, redirects script stderr through `tee`, and verifies every
+  expected artifact with `test -s`; `dex-pair-label-audit.sh` and `cnt-label-audit.sh` now route
+  Node helper fetch files through the shell-owned `mktemp` directory so the existing trap cleans them
+  up on interruption. Regression coverage lives in `dex-pair-label-audit-test.sh` and
+  `cnt-label-audit-test.sh`.
 - [x] Current no-secret CIP-26 registry refresh smoke is archived in
   [CIP-26 registry refresh smoke - 2026-06-29](../reports/2026-06-29-cip26-registry-refresh-smoke.md):
   `scripts/cip26-registry-refresh.sh` refreshed the public token-registry mirror into `/tmp`, wrote
