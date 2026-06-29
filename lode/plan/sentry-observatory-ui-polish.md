@@ -86,8 +86,7 @@ schemas.
   checks and update this plan's verification log with route counts, representative decoded labels,
   top-CNT registry metadata, and the `/v1/dex/coverage` protocol set.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
-  `master` with no merge commits; after the latest WingRiders fixture commits `master...HEAD` is
-  `0 behind / 30 ahead`.
+  `master` with no merge commits; re-check `master...HEAD` immediately before landing.
 - [ ] Integrate this work back to `master` with linear history only by fast-forward; no merge commit.
 
 ## User-reported missing-item cross-check
@@ -459,7 +458,7 @@ schemas.
   future pair-label quality, recurring CNT/CIP-26 registry health, deterministic mempool body capture,
   live pending/filled order proof, deploy/status evidence, and linear-only integration remain unchecked.
 - [x] Preserve linear history while refreshing this branch from `master`: the 2026-06-29 rebase
-  completed with no merge commits and leaves the branch `0 behind / 27 ahead` of local `master`.
+  completed with no merge commits.
 - [ ] Preserve linear history when landing this branch: fast-forward only, no merge commit.
 
 ## Latest User-Report Todo Sync

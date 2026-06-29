@@ -61,7 +61,7 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   The no-guess guard and trusted-context contract are now documented and tested locally; the positive
   decoder path still needs live V2 order/pool context fixtures.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
-  `master` with no merge commits; after the rebase `master...HEAD` is `0 behind / 27 ahead`.
+  `master` with no merge commits; re-check `master...HEAD` immediately before landing.
 - [x] 2026-06-29 operator evidence checklist hardening: the canonical runbook now has an executable
   Box B export/backfill gate, Box A ClickHouse promotion/count gate, Cloudflare Worker/static
   metadata gate, public evidence capture gate, expected artifact list, and final ff-only landing gate.
@@ -1524,7 +1524,7 @@ integration gate is actually complete.
   must archive `/v1/status`, route counts, decoded labels, `/v1/dex/coverage`, top-CNT registry rows, and
   UI evidence before it is accepted as healthy.
 - [x] Linear branch refresh from `master` is current as of 2026-06-29: the branch was rebased onto
-  local `master`, `master...HEAD` is `0 behind / 27 ahead`, and `master..HEAD` has no merge commits.
+  local `master`, and `master..HEAD` has no merge commits.
 - [ ] Final branch landing remains open. Land only by fast-forward; do not create or accept a merge
   commit.
 
