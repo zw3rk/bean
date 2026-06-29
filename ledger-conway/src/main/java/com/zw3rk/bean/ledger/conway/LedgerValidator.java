@@ -272,7 +272,10 @@ public final class LedgerValidator {
     Transaction tx = blockTx.tx();
     Transaction.Collateral collateral = tx.collateral();
     if (collateral.inputs().isEmpty()) {
-      throw new ValidationException("phase-2-failed tx has no collateral inputs: " + id(tx));
+      // ConwayUtxoPredFailure.NoCollateralInputs (UTXO Sum 19, no args) — #102.
+      throw new ValidationException(
+          "phase-2-failed tx has no collateral inputs: " + id(tx),
+          new ConwayApplyTxErr.NoCollateralInputs());
     }
     // Babbage (CIP-40) relaxed the Alonzo per-input ada-only rule: collateral inputs MAY carry
     // multi-assets, as long as the collateral BALANCE (Σ inputs − collateral return) is ada-only —
@@ -286,7 +289,12 @@ public final class LedgerValidator {
     for (Transaction.Input input : collateral.inputs()) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
-        throw new ValidationException("collateral input not found in UTxO: " + input);
+        // A collateral input absent from the UTxO is the same UTXO BadInputsUTxO failure as a
+        // missing spend input (cardano-ledger collects collateral + spend inputs into one
+        // BadInputsUTxO set); surface the structured form so the N2C reject decodes (#102).
+        throw new ValidationException(
+            "collateral input not found in UTxO: " + input,
+            new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
       }
       collateralIn += entry.coin();
       entry.assets().addInto(collateralBalance, +1); // Σ collateral inputs
@@ -297,18 +305,28 @@ public final class LedgerValidator {
       returned = collateral.returnOutput().value().coin();
       collateral.returnOutput().value().multiAsset().addInto(collateralBalance, -1); // − return
     }
+    Map<AssetId, BigInteger> nonAda = new HashMap<>();
     for (Map.Entry<AssetId, BigInteger> e : collateralBalance.entrySet()) {
       if (e.getValue().signum() != 0) {
-        throw new ValidationException(
-            "collateral balance is not ada-only (net "
-                + e.getValue()
-                + " of "
-                + e.getKey()
-                + ") in tx "
-                + id(tx));
+        nonAda.put(e.getKey(), e.getValue());
       }
     }
+    if (!nonAda.isEmpty()) {
+      // ConwayUtxoPredFailure.CollateralContainsNonADA (UTXO Sum 15) carries the offending Value —
+      // the non-ada collateral balance (coin part irrelevant here, it is the asset residue) (#102).
+      Map.Entry<AssetId, BigInteger> any = nonAda.entrySet().iterator().next();
+      throw new ValidationException(
+          "collateral balance is not ada-only (net "
+              + any.getValue()
+              + " of "
+              + any.getKey()
+              + ") in tx "
+              + id(tx),
+          new ConwayApplyTxErr.NonAdaCollateral(0, new MultiAsset(nonAda)));
+    }
     if (collateral.total() != 0 && collateralIn != returned + collateral.total()) {
+      // ConwayUtxoPredFailure.IncorrectTotalCollateralField (UTXO Sum 20): the computed collateral
+      // balance (Σ inputs − return) does not match the body's declared total-collateral (#102).
       throw new ValidationException(
           "collateral not balanced (inputs "
               + collateralIn
@@ -317,7 +335,9 @@ public final class LedgerValidator {
               + " + total "
               + collateral.total()
               + ") in tx "
-              + id(tx));
+              + id(tx),
+          new ConwayApplyTxErr.IncorrectTotalCollateral(
+              collateralIn - returned, collateral.total()));
     }
     // Collateral must cover minFee * collateralPercentage% (feesOK /
     // validateInsufficientCollateral,
@@ -326,6 +346,11 @@ public final class LedgerValidator {
       long collected = collateralIn - returned;
       long minFee = pparams.minFee(blockTx.size());
       if (collected * 100 < minFee * pparams.collateralPercentage()) {
+        // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
+        // (the collateral collected) then Coin required (minFee * collateralPercentage / 100,
+        // rounded up — cardano-ledger `collOuts`/`scriptsNeeded` round-up) (#102).
+        long required =
+            (minFee * pparams.collateralPercentage() + 99) / 100; // ceil(minFee * pct / 100)
         throw new ValidationException(
             "insufficient collateral: "
                 + collected
@@ -334,7 +359,8 @@ public final class LedgerValidator {
                 + " * "
                 + pparams.collateralPercentage()
                 + "% in tx "
-                + id(tx));
+                + id(tx),
+            new ConwayApplyTxErr.InsufficientCollateral(collected, required));
       }
     }
     for (Transaction.Input input : collateral.inputs()) {
@@ -431,13 +457,19 @@ public final class LedgerValidator {
     for (Transaction.Output output : tx.outputs()) {
       long minCoin = pparams.minUtxo(output.serializedSize());
       if (output.value().coin() < minCoin) {
+        // BabbageOutputTooSmallUTxO (UTXO Sum 21): the offending output + its minimum required
+        // value (#102).
         throw new ValidationException(
             "output below min-UTxO ("
                 + output.value().coin()
                 + " < "
                 + minCoin
                 + ") in tx "
-                + id(tx));
+                + id(tx),
+            new ConwayApplyTxErr.BabbageOutputTooSmall(
+                List.of(
+                    new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(
+                        structuredOutput(output), minCoin))));
       }
     }
   }
@@ -469,13 +501,15 @@ public final class LedgerValidator {
       // Boundary: the wire form is over the limit; measure the exact canonical size node would use.
       int canonical = MaryValueEncoder.encodedSize(output.value());
       if (canonical > pparams.maxValSize()) {
+        // OutputTooBigUTxO (UTXO Sum 11): the offending output (#102).
         throw new ValidationException(
             "output value "
                 + canonical
                 + " bytes (canonical) exceeds maxValueSize "
                 + pparams.maxValSize()
                 + " (OutputTooBigUTxO) in tx "
-                + id(tx));
+                + id(tx),
+            new ConwayApplyTxErr.OutputTooBig(List.of(structuredOutput(output))));
       }
     }
   }
@@ -491,13 +525,15 @@ public final class LedgerValidator {
     }
     int n = tx.collateral().inputs().size();
     if (n > pparams.maxCollateralInputs()) {
+      // TooManyCollateralInputs (UTXO Sum 18): Mismatch Word16 → [maximum, counted] (#102).
       throw new ValidationException(
           "too many collateral inputs ("
               + n
               + " > "
               + pparams.maxCollateralInputs()
               + ", TooManyCollateralInputs) in tx "
-              + id(tx));
+              + id(tx),
+          new ConwayApplyTxErr.TooManyCollateralInputs(pparams.maxCollateralInputs(), n));
     }
   }
 
@@ -520,6 +556,7 @@ public final class LedgerValidator {
     }
     if ((pparams.maxTxExUnitsMem() > 0 && mem > pparams.maxTxExUnitsMem())
         || (pparams.maxTxExUnitsSteps() > 0 && steps > pparams.maxTxExUnitsSteps())) {
+      // ExUnitsTooBigUTxO (UTXO Sum 14): Mismatch ExUnits → provided (mem,steps) vs max (#102).
       throw new ValidationException(
           "tx execution units ("
               + mem
@@ -530,7 +567,9 @@ public final class LedgerValidator {
               + " mem, "
               + pparams.maxTxExUnitsSteps()
               + " steps, ExUnitsTooBigUTxO) in tx "
-              + id(tx));
+              + id(tx),
+          new ConwayApplyTxErr.ExecutionUnitsTooLarge(
+              mem, steps, pparams.maxTxExUnitsMem(), pparams.maxTxExUnitsSteps()));
     }
   }
 
@@ -561,8 +600,11 @@ public final class LedgerValidator {
     for (Transaction.Output output : tx.outputs()) {
       int net = Addresses.networkId(output.address());
       if (net >= 0 && net != networkId) {
+        // ConwayUtxoPredFailure.WrongNetwork (UTXO Sum 7): [expectedNetwork, NonEmptySet Addr] —
+        // the offending output's raw address; the network field is the expected one (#102).
         throw new ValidationException(
-            "output on wrong network (" + net + " != " + networkId + ") in tx " + id(tx));
+            "output on wrong network (" + net + " != " + networkId + ") in tx " + id(tx),
+            new ConwayApplyTxErr.WrongNetwork(networkId, List.of(output.address())));
       }
     }
     for (byte[] account : tx.withdrawalRewardAccounts()) {
@@ -603,42 +645,57 @@ public final class LedgerValidator {
       if (pparams != null
           && pparams.govActionDeposit() > 0
           && proposal.deposit() != pparams.govActionDeposit()) {
+        // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
+        // [provided, required] (#102).
         throw new ValidationException(
             "proposal deposit "
                 + proposal.deposit()
                 + " != govActionDeposit "
                 + pparams.govActionDeposit()
                 + " (ProposalDepositIncorrect) in tx "
-                + id(tx));
+                + id(tx),
+            new ConwayApplyTxErr.GovernanceProposalDepositMismatch(
+                proposal.deposit(), pparams.govActionDeposit()));
       }
       byte[] account = proposal.rewardAccount();
       if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
+        // ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch (GOV Sum 2): the offending
+        // reward account + the expected network (#102).
         throw new ValidationException(
             "proposal reward account on wrong network ("
                 + (account[0] & 0x0F)
                 + " != "
                 + networkId
                 + ", ProposalProcedureNetworkIdMismatch) in tx "
-                + id(tx));
+                + id(tx),
+            new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
       }
       if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
         // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
         // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`).
         if (withdrawals.totalWithdrawal() <= 0) {
+          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
+          // (#102).
           throw new ValidationException(
-              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx));
+              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
+              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
         }
         // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
         if (networkId >= 0) {
           for (byte[] target : withdrawals.rewardAccounts()) {
             if (target.length > 0 && (target[0] & 0x0F) != networkId) {
+              // ConwayGovPredFailure.TreasuryWithdrawalsNetworkIdMismatch (GOV Sum 3): the
+              // offending
+              // reward account(s) + the expected network (#102).
               throw new ValidationException(
                   "treasury withdrawal account on wrong network ("
                       + (target[0] & 0x0F)
                       + " != "
                       + networkId
                       + ", TreasuryWithdrawalsNetworkIdMismatch) in tx "
-                      + id(tx));
+                      + id(tx),
+                  new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(
+                      List.of(target), networkId));
             }
           }
         }
@@ -662,13 +719,21 @@ public final class LedgerValidator {
       for (Governance.GovActionId actionId : entry.getValue().keySet()) {
         Optional<Governance.GovAction> action = govActionResolver.apply(actionId);
         if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
+          // ConwayGovPredFailure.DisallowedVoters (GOV Sum 5): NonEmpty (Voter, GovActionId). The
+          // Governance.Role ordinal is exactly the wire Voter tag (0 CC-key … 4 pool) (#102).
+          ConwayApplyTxErr.Voter wireVoter =
+              new ConwayApplyTxErr.Voter(voter.role().ordinal(), voter.hash());
           throw new ValidationException(
               "voter "
                   + voter.role()
                   + " not allowed to vote on "
                   + action.get().getClass().getSimpleName()
                   + " (DisallowedVoters) in tx "
-                  + id(tx));
+                  + id(tx),
+              new ConwayApplyTxErr.DisallowedVoters(
+                  List.of(
+                      new ConwayApplyTxErr.VoterVote(
+                          wireVoter, new Transaction.Input(actionId.txId(), actionId.index())))));
         }
       }
     }
@@ -700,8 +765,10 @@ public final class LedgerValidator {
       return;
     }
     if (size > pparams.maxTxSize()) {
+      // ConwayUtxoPredFailure.MaxTxSizeUTxO (UTXO Sum 3): Mismatch → [measured, max] (#102).
       throw new ValidationException(
-          "tx size " + size + " exceeds maxTxSize " + pparams.maxTxSize());
+          "tx size " + size + " exceeds maxTxSize " + pparams.maxTxSize(),
+          new ConwayApplyTxErr.MaxTxSize(size, pparams.maxTxSize()));
     }
   }
 
@@ -717,13 +784,16 @@ public final class LedgerValidator {
     long at = slot.getAsLong();
     Transaction.ValidityInterval interval = tx.validityInterval();
     if (interval.start().isPresent() && at < interval.start().getAsLong()) {
+      // OutsideValidityIntervalUTxO (UTXO Sum 2): the tx's ValidityInterval + the current slot
+      // (#102).
       throw new ValidationException(
           "tx not yet valid (slot "
               + at
               + " < invalid_before "
               + interval.start().getAsLong()
               + ") in tx "
-              + id(tx));
+              + id(tx),
+          new ConwayApplyTxErr.OutsideValidityInterval(interval.start(), interval.end(), at));
     }
     if (interval.end().isPresent() && at >= interval.end().getAsLong()) {
       throw new ValidationException(
@@ -732,7 +802,8 @@ public final class LedgerValidator {
               + " >= invalid_hereafter "
               + interval.end().getAsLong()
               + ") in tx "
-              + id(tx));
+              + id(tx),
+          new ConwayApplyTxErr.OutsideValidityInterval(interval.start(), interval.end(), at));
     }
   }
 
@@ -773,8 +844,10 @@ public final class LedgerValidator {
     // TX-13: the node rejects a transaction with no inputs (InputSetEmptyUTxO) — every valid tx
     // spends at least one input (if only to pay the fee), so bean must too.
     if (tx.inputs().isEmpty()) {
+      // ConwayUtxoPredFailure.InputSetEmptyUTxO (UTXO Sum 4, no args) (#102).
       throw new ValidationException(
-          "transaction has no inputs (InputSetEmptyUTxO) in tx " + id(tx));
+          "transaction has no inputs (InputSetEmptyUTxO) in tx " + id(tx),
+          new ConwayApplyTxErr.InputSetEmpty());
     }
     // TX / UTXO BadInputsUTxO: collect *all* inputs missing from the UTxO (the ledger reports them
     // as a Set, not just the first), so the LocalTxSubmission reject can carry the full structured
@@ -807,7 +880,12 @@ public final class LedgerValidator {
     // batch covers a superset of these (every block tx), so a true result means these are valid
     // too. Otherwise verify per-tx as before. The completeness/script checks below always run.
     if (!vkeyWitnessesPreVerified && !Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
-      throw new ValidationException("invalid vkey witness in tx " + id(tx));
+      // InvalidWitnessesUTXOW (UTXOW Sum 1): the NonEmpty (VKey Witness) whose Ed25519 signatures
+      // over this tx id do not verify — the offending verification keys (#102).
+      List<byte[]> badVkeys = Witnessing.invalidVkeys(tx.txId(), witnessSet);
+      throw new ValidationException(
+          "invalid vkey witness in tx " + id(tx),
+          badVkeys.isEmpty() ? null : new ConwayApplyTxErr.InvalidWitnesses(badVkeys));
     }
     HexFormat hex = HEX;
     Set<String> signers = Witnessing.presentKeyHashHexes(witnessSet);
@@ -832,8 +910,11 @@ public final class LedgerValidator {
         if (script != null
             && !script.satisfied(
                 signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+          // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the native script(s) that do not
+          // validate — by their 28-byte script hash (#102).
           throw new ValidationException(
-              "native script not satisfied for input " + input + " in tx " + id(tx));
+              "native script not satisfied for input " + input + " in tx " + id(tx),
+              new ConwayApplyTxErr.FailingNativeScripts(List.of(cred.hash())));
         }
         // else: Plutus / reference script — deferred, not rejected.
       }
@@ -868,8 +949,12 @@ public final class LedgerValidator {
     requiredKeys.addAll(tx.requiredKeyWitnesses());
     List<String> missing = Witnessing.missingKeyHashHexes(signers, requiredKeys);
     if (!missing.isEmpty()) {
+      // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): the NonEmptySet (KeyHash Witness) of required
+      // verification-key hashes that did not sign (#102).
+      List<byte[]> missingHashes = missing.stream().map(HEX::parseHex).toList();
       throw new ValidationException(
-          "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx));
+          "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx),
+          new ConwayApplyTxErr.MissingSignatories(missingHashes));
     }
   }
 
@@ -931,8 +1016,11 @@ public final class LedgerValidator {
       if (script != null
           && !script.satisfied(
               signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+        // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the failing native policy/credential
+        // script by its 28-byte hash (#102).
         throw new ValidationException(
-            "native script not satisfied for " + what + " (" + hash + ") in tx " + id(tx));
+            "native script not satisfied for " + what + " (" + hash + ") in tx " + id(tx),
+            new ConwayApplyTxErr.FailingNativeScripts(List.of(HEX.parseHex(hash))));
       }
     }
   }
@@ -958,12 +1046,15 @@ public final class LedgerValidator {
     Set<String> provided = providedScriptHashes(witnessSet);
     for (String hash : neededScriptHashes(tx, spentInputs)) {
       if (!provided.contains(hash)) {
+        // MissingScriptWitnessesUTXOW (UTXOW Sum 3): the needed script hash(es) not supplied
+        // (#102).
         throw new ValidationException(
             "missing script witness ("
                 + hash
                 + ") in tx "
                 + id(tx)
-                + " (MissingScriptWitnessesUTXOW)");
+                + " (MissingScriptWitnessesUTXOW)",
+            new ConwayApplyTxErr.MissingScripts(List.of(HEX.parseHex(hash))));
       }
     }
   }
@@ -1001,13 +1092,16 @@ public final class LedgerValidator {
               .append(' ');
         }
         diag.append("refIns=").append(tx.referenceInputs().size()).append(']');
+        // ExtraneousScriptWitnessesUTXOW (UTXOW Sum 9): the provided script hash(es) not needed
+        // (#102).
         throw new ValidationException(
             "extraneous script witness ("
                 + hash
                 + ") in tx "
                 + id(tx)
                 + " (ExtraneousScriptWitnessesUTXOW)"
-                + diag);
+                + diag,
+            new ConwayApplyTxErr.ExtraneousScripts(List.of(HEX.parseHex(hash))));
       }
     }
   }
@@ -1144,13 +1238,30 @@ public final class LedgerValidator {
       }
     }
     if (!consumed.equals(produced)) {
+      // ConwayUtxoPredFailure.ValueNotConservedUTxO (UTXO Sum 6): Mismatch Value → [consumed,
+      // produced]. The structured form carries the full MaryValue on each side; here we only have
+      // the *coin* sums (the asset bundles balance separately, by requireAssetConservation), so we
+      // surface the structured error with coin-only values — correct for the common pure-ada
+      // conservation failure (a plain payment), which is the dominant cardano-cli submit case. When
+      // a coin sum overflows a signed long (only an adversarial 2^63+ aggregate) we fall back to
+      // the
+      // text reason rather than emit a wrong value (#102).
+      ConwayApplyTxErr structured =
+          consumed.bitLength() < 64 && produced.bitLength() < 64
+              ? new ConwayApplyTxErr.ValueNotConserved(
+                  consumed.longValueExact(),
+                  MultiAsset.EMPTY,
+                  produced.longValueExact(),
+                  MultiAsset.EMPTY)
+              : null;
       throw new ValidationException(
           "value not conserved (consumed "
               + consumed
               + " != produced "
               + produced
               + ") in tx "
-              + id(tx));
+              + id(tx),
+          structured);
     }
   }
 
@@ -1241,6 +1352,17 @@ public final class LedgerValidator {
 
   private static String id(Transaction tx) {
     return HEX.formatHex(tx.txId());
+  }
+
+  /**
+   * The rendering-relevant projection of a transaction output for a structured UTXO reject reason
+   * ({@code OutputTooBigUTxO}/{@code BabbageOutputTooSmallUTxO}, #102): its raw address + MaryValue
+   * (coin + multi-asset). The (phase-2) datum / reference-script fields are not part of the failure
+   * the client renders, so they are dropped.
+   */
+  private static ConwayApplyTxErr.OutputTooBig.Output structuredOutput(Transaction.Output output) {
+    return new ConwayApplyTxErr.OutputTooBig.Output(
+        output.address(), output.value().coin(), output.value().multiAsset());
   }
 
   /**

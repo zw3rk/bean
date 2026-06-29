@@ -70,6 +70,22 @@ public final class Witnessing {
     return true;
   }
 
+  /**
+   * The verification keys whose Ed25519 signatures over {@code txId} do <b>not</b> verify — the
+   * offending witnesses of an {@code InvalidWitnessesUTXOW} failure. Empty when every witness is
+   * valid. Keeps the (crypto) verification confined to this helper so {@link LedgerValidator} can
+   * surface the structured {@link ConwayApplyTxErr.InvalidWitnesses} reject reason (#102).
+   */
+  public static List<byte[]> invalidVkeys(byte[] txId, WitnessSet witnessSet) {
+    List<byte[]> bad = new ArrayList<>();
+    for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
+      if (!Ed25519.verify(witness.vkey(), txId, witness.signature())) {
+        bad.add(witness.vkey());
+      }
+    }
+    return bad;
+  }
+
   /** A transaction paired with its witness set — the unit of {@link #allVkeyWitnessesValid}. */
   public record TxWitnesses(Transaction tx, WitnessSet witnessSet) {}
 
