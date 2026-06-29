@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -139,6 +140,39 @@ final class SundaeSwapV3TradeDecoderTest {
     assertEquals(oracle.oracleReceivedAmount().orElseThrow(), detail.grossOutputAmount());
     assertEquals(oracle.oracleReceivedAmount().orElseThrow(), detail.payoutAmount());
     assertEquals(oracle.oracleReceivedAmount().orElseThrow(), trade.amountOut());
+  }
+
+  @Test
+  void rawScoopTransactionCborFixturesPinExpectedShapeAndSpendRedeemers() {
+    for (FixtureCase c : List.of(NIGHT_USDM, NIGHT_USDA, ADA_ROBERT_KENNEDY)) {
+      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(c.scoop().txCbor());
+      Transaction tx = decoded.body();
+      WitnessSet wits = decoded.witnessSet();
+
+      assertTrue(decoded.valid(), c.scoop().txId());
+      assertEquals(c.scoop().txId(), HEX.formatHex(tx.txId()), c.scoop().txId());
+      assertEquals(c.scoop().expectedInputCount(), tx.inputs().size(), c.scoop().txId());
+      assertEquals(c.scoop().expectedOutputCount(), tx.outputs().size(), c.scoop().txId());
+      assertTrue(
+          tx.inputs().stream()
+              .map(Transaction.Input::toString)
+              .anyMatch(c.scoop().consumedOrderRef()::equals),
+          "raw transaction consumes the pinned order ref: " + c.scoop().txId());
+      assertEquals(c.scoop().expectedRedeemerCount(), wits.redeemers().size(), c.scoop().txId());
+      assertEquals(
+          c.scoop().expectedSpendRedeemerIndices(),
+          wits.redeemers().stream()
+              .filter(r -> r.tag() == WitnessSet.Redeemer.Tag.SPEND)
+              .map(WitnessSet.Redeemer::index)
+              .sorted()
+              .toList(),
+          "spend redeemer indices: " + c.scoop().txId());
+      assertTrue(
+          wits.redeemers().stream()
+              .filter(r -> r.tag() == WitnessSet.Redeemer.Tag.SPEND)
+              .allMatch(r -> r.redeemerCbor() != null && r.redeemerCbor().length > 0),
+          "spend redeemers retain raw Plutus data: " + c.scoop().txId());
+    }
   }
 
   @Test
@@ -403,6 +437,10 @@ final class SundaeSwapV3TradeDecoderTest {
         optionalBigInt(p, "oracle_offer_amount"),
         optionalBigInt(p, "oracle_minimum_receive_amount"),
         optionalBigInt(p, "oracle_received_amount"),
+        intValue(p, "expected_input_count"),
+        intValue(p, "expected_output_count"),
+        intValue(p, "expected_redeemer_count"),
+        intList(p, "expected_spend_redeemer_indices"),
         hex(p, "tx_cbor"));
   }
 
@@ -544,6 +582,13 @@ final class SundaeSwapV3TradeDecoderTest {
     return Integer.parseInt(required(p, key));
   }
 
+  private static List<Integer> intList(Properties p, String key) {
+    return Arrays.stream(required(p, key).split(","))
+        .map(String::trim)
+        .map(Integer::parseInt)
+        .toList();
+  }
+
   private static BigInteger bigInt(Properties p, String key) {
     return new BigInteger(required(p, key));
   }
@@ -624,5 +669,9 @@ final class SundaeSwapV3TradeDecoderTest {
       Optional<BigInteger> oracleOfferAmount,
       Optional<BigInteger> oracleMinimumReceiveAmount,
       Optional<BigInteger> oracleReceivedAmount,
+      int expectedInputCount,
+      int expectedOutputCount,
+      int expectedRedeemerCount,
+      List<Integer> expectedSpendRedeemerIndices,
       byte[] txCbor) {}
 }

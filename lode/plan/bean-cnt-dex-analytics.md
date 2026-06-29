@@ -2619,7 +2619,9 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   consumed order, datum bytes, pool deltas, and expected swap-order values.
 - [x] Pin raw transaction CBOR/redeemer evidence for the SundaeSwap V3 scoop candidates before the
   transaction-context trade decoder consumes them; current durable fixtures cover pool and order datum
-  bytes and now also carry full standalone `tx_cbor` plus expected spend redeemer indices.
+  bytes and now also carry full standalone `tx_cbor` plus expected input/output counts, redeemer
+  counts, and spend redeemer indices. `SundaeSwapV3TradeDecoderTest` enforces those pinned raw
+  transaction shapes for every current scoop fixture.
 - [x] Pin and test real SundaeSwap V3 non-swap pool-spend fixtures for two `Deposit` candidates
   (`c3480c4327b97ca48a68c351404a3ced91786db5e04a239aa94e90f642e6d823`,
   `5adc961e1a9ce19f3fdf2549c2f34d15d6a8f5925e4fc55dfbe7266f2409bfb4`) and one `Withdrawal`
