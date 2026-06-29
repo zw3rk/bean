@@ -460,7 +460,7 @@ schemas.
 - [x] The current public deploy questions are tracked in the analytics plan: public `/v1/dex/*` URL,
   SundaeSwap V3 visibility, route evidence, top-CNT `HOSKY` label evidence, and the current CIP-26
   registry load.
-- [ ] Keep data/ops misses in
+- [x] Data/ops misses are kept in
   [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#current-open-only-missing-item-todo-sync-2026-06-29):
   future DEX protocol decoders/backfills, recurring pair-label audits, recurring CIP-26 reload health,
   deterministic mempool body capture, post-deploy evidence, and linear-only integration.
