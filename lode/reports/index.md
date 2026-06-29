@@ -42,6 +42,7 @@ title: "reports/ index"
 - [WingRiders live identifier audit](2026-06-28-wingriders-live-identifier-audit.md)
 - [CNT/DEX continuation audit and lode index gate - 2026-06-29](2026-06-29-cnt-dex-continuation-audit-index-gate.md)
 - [CNT/DEX gate preflight - 2026-06-29](2026-06-29-cnt-dex-gate-preflight.md)
+- [DEX parallel backlog batch - 2026-06-29](2026-06-29-dex-parallel-batch-plan.md)
 - [Koios ↔ Kalxas API parity — coverage gap analysis + conformance suite](2026-06-29-koios-kalxas-parity.md)
 - [MuesliSwap V1 open-order datum seed](2026-06-29-muesliswap-v1-order-datum-seed.md)
 - [Public DEX/CNT route recheck - 2026-06-29](2026-06-29-public-dex-cnt-recheck.md)

@@ -61,6 +61,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   without guessed offer/receive labels until that source and mainnet evidence are wired.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
   `master` with no merge commits; re-check `master...HEAD` immediately before landing.
+- [x] 2026-06-29 linear-history refresh after the DEX guard batch: `work/cnt-dex-followups` was
+  rebased onto local `master`; `git rev-list --count --merges master..HEAD` returned `0`, and branch
+  relation was `master...HEAD = 0 87`. Final landing remains open until accepted local/operator
+  commits are fast-forwarded into `master`.
 - [x] 2026-06-29 operator evidence checklist hardening: the canonical runbook now has an executable
   Box B export/backfill gate, Box A ClickHouse promotion/count gate, Cloudflare Worker/static
   metadata gate, public evidence capture gate, expected artifact list, and final ff-only landing gate.

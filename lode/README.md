@@ -179,6 +179,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-28-wingriders-live-identifier-audit.md](reports/2026-06-28-wingriders-live-identifier-audit.md) — WingRiders live identifier audit
 - [reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md](reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md) — CNT/DEX continuation audit and lode index gate - 2026-06-29
 - [reports/2026-06-29-cnt-dex-gate-preflight.md](reports/2026-06-29-cnt-dex-gate-preflight.md) — CNT/DEX gate preflight - 2026-06-29
+- [reports/2026-06-29-dex-parallel-batch-plan.md](reports/2026-06-29-dex-parallel-batch-plan.md) — DEX parallel backlog batch - 2026-06-29
 - [reports/2026-06-29-koios-kalxas-parity.md](reports/2026-06-29-koios-kalxas-parity.md) — Koios ↔ Kalxas API parity — coverage gap analysis + conformance suite
 - [reports/2026-06-29-muesliswap-v1-order-datum-seed.md](reports/2026-06-29-muesliswap-v1-order-datum-seed.md) — MuesliSwap V1 open-order datum seed
 - [reports/2026-06-29-public-dex-cnt-recheck.md](reports/2026-06-29-public-dex-cnt-recheck.md) — Public DEX/CNT route recheck - 2026-06-29
