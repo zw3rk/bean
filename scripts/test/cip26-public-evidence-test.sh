@@ -361,28 +361,45 @@ function responseRows(url) {
     return dexCoverage;
   }
   if (pathname === "/v1/dex/trades") {
-    if (mode === "no-order-detail") {
+    const hasPair = url.searchParams.has("pair");
+    if (!hasPair && mode === "bad-global-trades-route") {
+      return { rows: [exactSundaeTrade] };
+    }
+    if (!hasPair && mode === "empty-global-trades") {
+      return [];
+    }
+    if (!hasPair && mode === "wrong-network-global-trades") {
+      return [{ ...exactSundaeTrade, network: "preview" }];
+    }
+    if (!hasPair && mode === "missing-field-global-trades") {
+      const { tx_id: _txId, ...withoutTxId } = exactSundaeTrade;
+      return [withoutTxId];
+    }
+    if (!hasPair && mode === "raw-global-trades-label") {
+      return [{ ...exactSundaeTrade, asset_in_label: "4e49474854" }];
+    }
+    if (hasPair && mode === "no-order-detail") {
       return [{ ...exactSundaeTrade, order_ref: "" }];
     }
-    if (mode === "bad-order-detail-amount") {
+    if (hasPair && mode === "bad-order-detail-amount") {
       return [{ ...exactSundaeTrade, order_min_output: "0" }];
     }
-    if (mode === "order-payout-below-min") {
+    if (hasPair && mode === "order-payout-below-min") {
       return [{ ...exactSundaeTrade, order_payout: "298999999" }];
     }
-    if (mode === "missing-order-detail-fee") {
+    if (hasPair && mode === "missing-order-detail-fee") {
       return [{ ...exactSundaeTrade, order_fee_side: "" }];
     }
-    if (mode === "raw-order-detail-label") {
+    if (hasPair && mode === "raw-order-detail-label") {
       return [{ ...exactSundaeTrade, asset_in_label: "aa4e49474854" }];
     }
-    if (mode === "raw-order-detail-short-label") {
+    if (hasPair && mode === "raw-order-detail-short-label") {
       return [{ ...exactSundaeTrade, asset_out_label: "575254" }];
     }
-    if (mode === "raw-order-detail-fingerprint-label") {
+    if (hasPair && mode === "raw-order-detail-fingerprint-label") {
       return [{ ...exactSundaeTrade, asset_out_label: "asset17q7r59zlc3dgw0venc80pdv566q6yguw03f0d9" }];
     }
-    if (mode === "order-detail-pair-side-mismatch") {
+    if (hasPair && mode === "order-detail-pair-side-mismatch") {
       return [{ ...exactSundaeTrade, pair_label: "NIGHT/MIN" }];
     }
     return [exactSundaeTrade];
@@ -433,6 +450,7 @@ API_BASE="http://127.0.0.1:$(cat "$TMP/port")"
 grep -F 'public CNT evidence: network=mainnet rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
 grep -F 'public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' "$TMP/good.out" >/dev/null
 grep -F 'public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3' "$TMP/good.out" >/dev/null
+grep -F 'public DEX global trades evidence: rows=1' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet HOSKY detail evidence: label=HOSKY ticker=HOSKY' "$TMP/good.out" >/dev/null
 grep -F 'public mainnet DEX pools evidence: pair_label=PAW/CHICOIN' "$TMP/good.out" >/dev/null
@@ -459,6 +477,7 @@ grep -F 'public DEX order-detail evidence: rows=1' "$TMP/sundae-required.out" >/
 grep -F '/v1/dex/pools?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/pairs?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/volume?network=mainnet&dex=SUNDAESWAP_V3&limit=200' "$TMP/requests.log" >/dev/null
+grep -F '/v1/dex/trades?network=mainnet&limit=5' "$TMP/requests.log" >/dev/null
 grep -F '/v1/dex/trades?network=mainnet&pair=aa.4e49474854%7Cbb.5553444d&dex=SUNDAESWAP_V3&limit=100' "$TMP/requests.log" >/dev/null
 
 printf 'wing\n' >"$mode_file"
@@ -611,6 +630,58 @@ if "$ROOT/scripts/cip26-public-evidence.sh" \
   echo "expected public evidence to fail without registry metadata" >&2
   exit 1
 fi
+
+printf 'bad-global-trades-route\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/bad-global-trades-route.out" 2>"$TMP/bad-global-trades-route.err"; then
+  echo "expected public evidence to fail when global DEX trades route is not an array" >&2
+  exit 1
+fi
+grep -F 'DEX global trades route returned object, expected array' "$TMP/bad-global-trades-route.err" >/dev/null
+
+printf 'empty-global-trades\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/empty-global-trades.out" 2>"$TMP/empty-global-trades.err"; then
+  echo "expected public evidence to fail when global DEX trades route is empty" >&2
+  exit 1
+fi
+grep -F 'DEX global trades route is empty for mainnet' "$TMP/empty-global-trades.err" >/dev/null
+
+printf 'wrong-network-global-trades\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/wrong-network-global-trades.out" 2>"$TMP/wrong-network-global-trades.err"; then
+  echo "expected public evidence to fail when global DEX trades route returns the wrong network" >&2
+  exit 1
+fi
+grep -F 'DEX global trades row 0 network "preview" does not match "mainnet"' \
+  "$TMP/wrong-network-global-trades.err" >/dev/null
+
+printf 'missing-field-global-trades\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/missing-field-global-trades.out" 2>"$TMP/missing-field-global-trades.err"; then
+  echo "expected public evidence to fail when global DEX trades route misses a required field" >&2
+  exit 1
+fi
+grep -F 'DEX global trades row 0 is missing tx_id' "$TMP/missing-field-global-trades.err" >/dev/null
+
+printf 'raw-global-trades-label\n' >"$mode_file"
+if "$ROOT/scripts/cip26-public-evidence.sh" \
+  --network=mainnet \
+  --api-base="$API_BASE" \
+  --require-mainnet-samples >"$TMP/raw-global-trades-label.out" 2>"$TMP/raw-global-trades-label.err"; then
+  echo "expected public evidence to fail when global DEX trades route leaks a raw label" >&2
+  exit 1
+fi
+grep -F 'DEX global trades row 0 asset_in_label bare raw hex fragment' \
+  "$TMP/raw-global-trades-label.err" >/dev/null
 
 printf 'whitespace-metadata\n' >"$mode_file"
 if "$ROOT/scripts/cip26-public-evidence.sh" \

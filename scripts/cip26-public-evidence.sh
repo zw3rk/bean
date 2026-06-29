@@ -22,12 +22,12 @@ Options:
   -h, --help                   Show this help
 
 The check fails when the public CNT route has no registry-enriched rows or when registry-enriched
-CNT rows still expose raw identifiers as labels. It also verifies the public DEX coverage claim. On
-mainnet it proves that the previously reported HOSKY fingerprint is not the primary label on both
-the token list and token-detail routes, and that the PAW/CHICOIN DEX pair is decoded on the DEX pool
-route rather than rendered as short hex fragments. The DEX pairs and volume routes are aggregate
-top-N views, so they are checked for raw-label leaks but are not required to contain that exact
-single-pool sample.
+CNT rows still expose raw identifiers as labels. It also verifies the public DEX coverage claim and
+the no-pair public trades route. On mainnet it proves that the previously reported HOSKY fingerprint
+is not the primary label on both the token list and token-detail routes, and that the PAW/CHICOIN
+DEX pair is decoded on the DEX pool route rather than rendered as short hex fragments. The DEX pairs
+and volume routes are aggregate top-N views, so they are checked for raw-label leaks but are not
+required to contain that exact single-pool sample.
 
 When --require-dex-order-detail is set, the check also proves the public trades route has at least
 one exact order-context row with non-empty order_ref, gross input/output, minimum output, payout,
@@ -107,12 +107,14 @@ cnt_url="${API_BASE}/v1/cnt/tokens?network=${NETWORK}"
 dex_pools_url="${API_BASE}/v1/dex/pools?network=${NETWORK}"
 dex_pairs_url="${API_BASE}/v1/dex/pairs?network=${NETWORK}"
 dex_volume_url="${API_BASE}/v1/dex/volume?network=${NETWORK}&limit=100"
+dex_global_trades_url="${API_BASE}/v1/dex/trades?network=${NETWORK}&limit=5"
 dex_coverage_url="${API_BASE}/v1/dex/coverage?network=${NETWORK}"
 
 curl -fsS --max-time "$TIMEOUT" "$cnt_url" -o "$TMP/cnt.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pools_url" -o "$TMP/dex-pools.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_pairs_url" -o "$TMP/dex-pairs.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_volume_url" -o "$TMP/dex-volume.json"
+curl -fsS --max-time "$TIMEOUT" "$dex_global_trades_url" -o "$TMP/dex-trades-global.json"
 curl -fsS --max-time "$TIMEOUT" "$dex_coverage_url" -o "$TMP/dex-coverage.json"
 printf '[]\n' >"$TMP/dex-trades.json"
 
@@ -126,7 +128,7 @@ if [ "${#REQUIRED_ORDERBOOK_DEXES[@]}" -gt 0 ]; then
 fi
 
 export API_BASE TMP TIMEOUT
-node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" "$required_dexes_csv" "$required_orderbook_dexes_csv" <<'NODE'
+node - "$TMP/cnt.json" "$TMP/dex-pools.json" "$TMP/dex-pairs.json" "$TMP/dex-volume.json" "$TMP/dex-trades-global.json" "$TMP/dex-coverage.json" "$TMP/dex-trades.json" "$NETWORK" "$REQUIRE_MAINNET_SAMPLES" "$REQUIRE_DEX_ORDER_DETAIL" "$required_dexes_csv" "$required_orderbook_dexes_csv" <<'NODE'
 const fs = require("node:fs");
 const childProcess = require("node:child_process");
 
@@ -135,6 +137,7 @@ const [
   dexPoolsPath,
   dexPairsPath,
   dexVolumePath,
+  dexGlobalTradesPath,
   dexCoveragePath,
   dexTradesPath,
   network,
@@ -508,6 +511,44 @@ function isPositiveIntegerString(value) {
   return /^\d+$/.test(String(value ?? "")) && BigInt(String(value)) > 0n;
 }
 
+function assertDexGlobalTrades(rows) {
+  if (rows.length === 0) {
+    fail(`DEX global trades route is empty for ${network}`);
+  }
+  const required = [
+    "network",
+    "dex",
+    "pair",
+    "pair_label",
+    "asset_in",
+    "asset_in_label",
+    "amount_in",
+    "asset_out",
+    "asset_out_label",
+    "amount_out",
+    "tx_id",
+  ];
+  rows.forEach((row, index) => {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      fail(`DEX global trades row ${index} is not an object`);
+    }
+    if (String(row.network ?? "") !== network) {
+      fail(`DEX global trades row ${index} network ${JSON.stringify(row.network)} does not match ${JSON.stringify(network)}`);
+    }
+    for (const field of required) {
+      if (String(row?.[field] ?? "").trim() === "") {
+        fail(`DEX global trades row ${index} is missing ${field}`);
+      }
+    }
+    for (const field of ["amount_in", "amount_out"]) {
+      if (!isPositiveIntegerString(row?.[field])) {
+        fail(`DEX global trades row ${index} ${field} must be a positive integer string`);
+      }
+    }
+  });
+  assertNoLeakedDexLabels(rows, "DEX global trades");
+}
+
 function decodedAssetLabelError(row, field, labelField, rowIndex) {
   const asset = String(row?.[field] ?? "").trim();
   const label = String(row?.[labelField] ?? "").trim();
@@ -668,6 +709,7 @@ const cntRows = readRows(cntPath, "CNT");
 const dexPoolRows = readRows(dexPoolsPath, "DEX pools");
 const dexPairRows = readRows(dexPairsPath, "DEX pairs");
 const dexVolumeRows = readRows(dexVolumePath, "DEX volume");
+const dexGlobalTradeRows = readRows(dexGlobalTradesPath, "DEX global trades");
 const dexCoverage = readObject(dexCoveragePath, "DEX coverage");
 let dexTradeRows = readRows(dexTradesPath, "DEX trades");
 if (cntRows.length === 0) {
@@ -682,6 +724,7 @@ assertCoverage(dexCoverage);
 assertNoLeakedDexLabels(dexPoolRows, "DEX pools");
 assertNoLeakedDexLabels(dexPairRows, "DEX pairs");
 assertNoLeakedDexLabels(dexVolumeRows, "DEX volume");
+assertDexGlobalTrades(dexGlobalTradeRows);
 
 const requiredDexEvidence = requiredEvidenceDexes.map(filteredDexEvidence);
 const requiredOrderbookDexEvidence = requiredOrderbookDexes.map(filteredOrderbookDexEvidence);
@@ -750,6 +793,7 @@ console.log(`✓ public CNT evidence: network=${network} rows=${cntRows.length} 
 console.log(
   `✓ public DEX coverage: implemented_dexes=${dexCoverage.implemented_dexes.join(",")} public_row_dexes=${dexCoverage.public_row_dexes.join(",")}`,
 );
+console.log(`✓ public DEX global trades evidence: rows=${dexGlobalTradeRows.length}`);
 for (const evidence of requiredDexEvidence) {
   console.log(`✓ public required DEX evidence: dex=${evidence.dex} pools=${evidence.poolRows.length} pairs=${evidence.pairRows.length} volume=${evidence.volumeRows.length}`);
 }

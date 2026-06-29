@@ -1877,6 +1877,12 @@ available.
   `/v1/dex/trades?network=<net>&limit=5` without a `pair` filter and fails closed on non-array, empty,
   wrong-network, or malformed trade rows. This proves the local no-pair route fix before the next
   Worker/static deploy; public deploy evidence remains open.
+- [x] Standalone public-route smoke evidence now covers the same no-pair DEX trades route:
+  `scripts/cip26-public-evidence.sh` fetches `/v1/dex/trades?network=<net>&limit=5` into a temporary
+  artifact, requires non-empty decoded rows for the requested network, and fails closed on object,
+  empty, wrong-network, missing-field, positive-amount, and raw-label regressions. Durable archival
+  remains owned by `scripts/dex-cnt-operational-evidence.sh`; this local smoke guard does not close
+  the future Worker/static deploy or production reload evidence gates.
 - [x] Reconcile `Plato the 4th` into a local coordinator hardening slice plus live-proof handoff:
   the JDK coordinator now has public `GET /v1/bodies/<network>/<kind>/<idhex>` parity for local replay
   and portable deployments, with 200/404/400 route coverage. Deterministic mainnet body capture and
