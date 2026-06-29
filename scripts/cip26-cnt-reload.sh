@@ -56,6 +56,16 @@ SKIP_PUBLIC_EVIDENCE=0
 EXPORT_ONLY=0
 DRY_RUN=0
 CH_ARGS=()
+SOURCE_REPO=""
+SOURCE_REF=""
+SOURCE_COMMIT=""
+SOURCE_REFRESHED_AT=""
+SOURCE_MAPPING_COUNT=""
+SOURCE_MAPPINGS_SHA256=""
+SOURCE_CIP26_DIR=""
+PUBLIC_ROUTE_EVIDENCE_FILE=""
+CNT_LABEL_AUDIT_FILE=""
+CNT_LABEL_AUDIT_JSON_FILE=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -149,6 +159,69 @@ source_property() {
   ' "$file"
 }
 
+clear_success_provenance() {
+  if [ -d "$OUT_DIR" ]; then
+    rm -f -- "$OUT_DIR/cip26-source.properties" "$OUT_DIR/cnt-reload-evidence.properties"
+  fi
+}
+
+write_cip26_source_provenance() {
+  local out="$OUT_DIR/cip26-source.properties"
+  local tmp="${out}.tmp.$$"
+  {
+    printf 'repo=%s\n' "$SOURCE_REPO"
+    printf 'ref=%s\n' "$SOURCE_REF"
+    printf 'commit=%s\n' "$SOURCE_COMMIT"
+    printf 'refreshed_at=%s\n' "$SOURCE_REFRESHED_AT"
+    printf 'mapping_count=%s\n' "$SOURCE_MAPPING_COUNT"
+    printf 'mappings_sha256=%s\n' "$SOURCE_MAPPINGS_SHA256"
+    printf 'cip26_dir=%s\n' "$SOURCE_CIP26_DIR"
+  } >"$tmp"
+  mv "$tmp" "$out"
+}
+
+write_cnt_reload_evidence() {
+  local mode="$1"
+  local out="$OUT_DIR/cnt-reload-evidence.properties"
+  local tmp="${out}.tmp.$$"
+  {
+    printf 'network=%s\n' "$NETWORK"
+    printf 'run_id=%s\n' "$RUN_ID"
+    printf 'mode=%s\n' "$mode"
+    printf 'registry_mirror=%s\n' "$REGISTRY_MIRROR"
+    printf 'cip26_source_file=%s\n' "$OUT_DIR/cip26-source.properties"
+    printf 'output_file_path=%s\n' "$cnt_file"
+    printf 'exported_rows=%s\n' "$file_rows"
+    printf 'exported_cip26_rows=%s\n' "$metadata_rows"
+    printf 'expected_cnt_rows=%s\n' "$EXPECTED_CNT_ROWS"
+    printf 'require_cip26_metadata=%s\n' "$REQUIRE_CIP26_METADATA"
+    printf 'export_only=%s\n' "$EXPORT_ONLY"
+    if [ "$mode" = "full-reload" ]; then
+      printf 'clickhouse_stage_table=%s\n' "$STAGE"
+      printf 'clickhouse_backup_table=%s\n' "$BACKUP"
+      printf 'stage_rows=%s\n' "$stage_rows"
+      printf 'stage_distinct_key_count=%s\n' "$stage_keys"
+      printf 'stage_cip26_rows=%s\n' "$stage_cip26_rows"
+      if [ -n "$PUBLIC_ROUTE_EVIDENCE_FILE" ]; then
+        printf 'public_route_evidence_file=%s\n' "$PUBLIC_ROUTE_EVIDENCE_FILE"
+      fi
+      if [ -n "$CNT_LABEL_AUDIT_FILE" ]; then
+        printf 'cnt_label_audit_file=%s\n' "$CNT_LABEL_AUDIT_FILE"
+      fi
+      if [ -n "$CNT_LABEL_AUDIT_JSON_FILE" ]; then
+        printf 'cnt_label_audit_json_file=%s\n' "$CNT_LABEL_AUDIT_JSON_FILE"
+      fi
+    fi
+  } >"$tmp"
+  mv "$tmp" "$out"
+}
+
+write_success_provenance() {
+  local mode="$1"
+  write_cip26_source_provenance
+  write_cnt_reload_evidence "$mode"
+}
+
 compute_cip26_mappings_sha256() {
   local mappings_dir="$1"
   node - "$mappings_dir" <<'NODE'
@@ -204,41 +277,49 @@ validate_cip26_mirror_source() {
   local source_file="$REGISTRY_MIRROR/source.properties"
   [ -f "$source_file" ] || fail "missing CIP-26 registry source metadata: $source_file"
 
-  local commit mapping_count mappings_sha256 recorded_cip26_dir actual_count actual_sha256
-  commit="$(source_property "$source_file" commit || true)"
-  mapping_count="$(source_property "$source_file" mapping_count || true)"
-  mappings_sha256="$(source_property "$source_file" mappings_sha256 || true)"
-  recorded_cip26_dir="$(source_property "$source_file" cip26_dir || true)"
+  local actual_count actual_sha256
+  SOURCE_REPO="$(source_property "$source_file" repo || true)"
+  SOURCE_REF="$(source_property "$source_file" ref || true)"
+  SOURCE_COMMIT="$(source_property "$source_file" commit || true)"
+  SOURCE_REFRESHED_AT="$(source_property "$source_file" refreshed_at || true)"
+  SOURCE_MAPPING_COUNT="$(source_property "$source_file" mapping_count || true)"
+  SOURCE_MAPPINGS_SHA256="$(source_property "$source_file" mappings_sha256 || true)"
+  SOURCE_CIP26_DIR="$(source_property "$source_file" cip26_dir || true)"
 
-  [ -n "$commit" ] || fail "CIP-26 registry source metadata has no commit: $source_file"
-  case "$commit" in
-    *[!0-9a-f]*) fail "CIP-26 registry source metadata has invalid commit: $commit" ;;
+  [ -n "$SOURCE_REPO" ] || fail "CIP-26 registry source metadata has no repo: $source_file"
+  [ -n "$SOURCE_REF" ] || fail "CIP-26 registry source metadata has no ref: $source_file"
+  [ -n "$SOURCE_REFRESHED_AT" ] || fail "CIP-26 registry source metadata has no refreshed_at: $source_file"
+  [ -n "$SOURCE_COMMIT" ] || fail "CIP-26 registry source metadata has no commit: $source_file"
+  case "$SOURCE_COMMIT" in
+    *[!0-9a-f]*) fail "CIP-26 registry source metadata has invalid commit: $SOURCE_COMMIT" ;;
   esac
-  [ "${#commit}" -eq 40 ] || fail "CIP-26 registry source metadata has invalid commit: $commit"
-  case "$mapping_count" in
-    ""|*[!0-9]*) fail "CIP-26 registry source metadata has invalid mapping_count: ${mapping_count:-<empty>}" ;;
+  [ "${#SOURCE_COMMIT}" -eq 40 ] || fail "CIP-26 registry source metadata has invalid commit: $SOURCE_COMMIT"
+  case "$SOURCE_MAPPING_COUNT" in
+    ""|*[!0-9]*) fail "CIP-26 registry source metadata has invalid mapping_count: ${SOURCE_MAPPING_COUNT:-<empty>}" ;;
     0) fail "CIP-26 registry source metadata has zero mapping_count: $source_file" ;;
   esac
-  case "$mappings_sha256" in
-    ""|*[!0-9a-f]*) fail "CIP-26 registry source metadata has invalid mappings_sha256: ${mappings_sha256:-<empty>}" ;;
+  case "$SOURCE_MAPPINGS_SHA256" in
+    ""|*[!0-9a-f]*) fail "CIP-26 registry source metadata has invalid mappings_sha256: ${SOURCE_MAPPINGS_SHA256:-<empty>}" ;;
   esac
-  [ "${#mappings_sha256}" -eq 64 ] \
-    || fail "CIP-26 registry source metadata has invalid mappings_sha256: $mappings_sha256"
-  [ "$recorded_cip26_dir" = "$CIP26_MAPPINGS_DIR" ] \
-    || fail "CIP-26 registry source metadata cip26_dir mismatch: recorded=${recorded_cip26_dir:-<empty>} expected=$CIP26_MAPPINGS_DIR"
+  [ "${#SOURCE_MAPPINGS_SHA256}" -eq 64 ] \
+    || fail "CIP-26 registry source metadata has invalid mappings_sha256: $SOURCE_MAPPINGS_SHA256"
+  [ "$SOURCE_CIP26_DIR" = "$CIP26_MAPPINGS_DIR" ] \
+    || fail "CIP-26 registry source metadata cip26_dir mismatch: recorded=${SOURCE_CIP26_DIR:-<empty>} expected=$CIP26_MAPPINGS_DIR"
 
   actual_count="$(find "$CIP26_MAPPINGS_DIR" -type f -name '*.json' | wc -l | tr -d ' ')"
-  [ "$actual_count" = "$mapping_count" ] \
-    || fail "CIP-26 registry source metadata mapping_count mismatch: recorded=$mapping_count actual=$actual_count"
+  [ "$actual_count" = "$SOURCE_MAPPING_COUNT" ] \
+    || fail "CIP-26 registry source metadata mapping_count mismatch: recorded=$SOURCE_MAPPING_COUNT actual=$actual_count"
   actual_sha256="$(compute_cip26_mappings_sha256 "$CIP26_MAPPINGS_DIR")"
-  [ "$actual_sha256" = "$mappings_sha256" ] \
-    || fail "CIP-26 registry source metadata mappings_sha256 mismatch: recorded=$mappings_sha256 actual=$actual_sha256"
+  [ "$actual_sha256" = "$SOURCE_MAPPINGS_SHA256" ] \
+    || fail "CIP-26 registry source metadata mappings_sha256 mismatch: recorded=$SOURCE_MAPPINGS_SHA256 actual=$actual_sha256"
 }
 
 if [ "$DRY_RUN" = "1" ]; then
   print_plan
   exit 0
 fi
+
+clear_success_provenance
 
 if [ "$SKIP_REGISTRY_REFRESH" = "0" ]; then
   refresh_args=("$REGISTRY_MIRROR")
@@ -335,6 +416,7 @@ fi
 echo "✓ CNT export validated: rows=$file_rows cip26_rows=$metadata_rows out_dir=$OUT_DIR"
 
 if [ "$EXPORT_ONLY" = "1" ]; then
+  write_success_provenance "export-only"
   exit 0
 fi
 
@@ -390,11 +472,16 @@ NETWORK="$NETWORK" CNTDEX="$OUT_DIR" REQUIRE_CIP26_METADATA="$REQUIRE_CIP26_META
   "$ROOT/config/sentry-clickhouse/cnt-dex-verify.sh" -- "${CH_ARGS[@]}"
 
 if [ "$SKIP_PUBLIC_EVIDENCE" = "0" ]; then
+  PUBLIC_ROUTE_EVIDENCE_FILE="$OUT_DIR/public-route-evidence.txt"
+  CNT_LABEL_AUDIT_FILE="$OUT_DIR/cnt-label-audit.txt"
+  CNT_LABEL_AUDIT_JSON_FILE="$OUT_DIR/cnt-label-audit.json"
   "$ROOT/scripts/cip26-public-evidence.sh" --network="$NETWORK" --api-base="$PUBLIC_API_BASE" \
-    | tee "$OUT_DIR/public-route-evidence.txt"
+    | tee "$PUBLIC_ROUTE_EVIDENCE_FILE"
   "$ROOT/scripts/cnt-label-audit.sh" --network="$NETWORK" --api-base="$PUBLIC_API_BASE" \
-    --out="$OUT_DIR/cnt-label-audit.json" \
-    | tee "$OUT_DIR/cnt-label-audit.txt"
+    --out="$CNT_LABEL_AUDIT_JSON_FILE" \
+    | tee "$CNT_LABEL_AUDIT_FILE"
 fi
+
+write_success_provenance "full-reload"
 
 echo "✓ CIP-26 CNT reload complete: backup=${BACKUP}"

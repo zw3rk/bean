@@ -191,17 +191,43 @@ EXPECTED_CNT_ROWS=1 \
 
 grep -F 'CNT export validated: rows=1 cip26_rows=1' "$TMP/good.out" >/dev/null
 test -f "$TMP/mirror/source.properties"
+grep -F "repo=file://$repo" "$TMP/mirror/source.properties" >/dev/null
+grep -F 'ref=HEAD' "$TMP/mirror/source.properties" >/dev/null
 grep -F "commit=" "$TMP/mirror/source.properties" >/dev/null
+grep -E '^refreshed_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$TMP/mirror/source.properties" >/dev/null
 grep -F "mapping_count=1" "$TMP/mirror/source.properties" >/dev/null
 grep -E '^mappings_sha256=[0-9a-f]{64}$' "$TMP/mirror/source.properties" >/dev/null
 grep -F "cip26_dir=$TMP/mirror/mappings" "$TMP/mirror/source.properties" >/dev/null
 test -f "$TMP/out-good/cnt_asset.jsonl"
 test ! -e "$TMP/out-good/dex_swap.jsonl"
+test -f "$TMP/out-good/cip26-source.properties"
+grep -F "repo=file://$repo" "$TMP/out-good/cip26-source.properties" >/dev/null
+grep -F 'ref=HEAD' "$TMP/out-good/cip26-source.properties" >/dev/null
+grep -E '^commit=[0-9a-f]{40}$' "$TMP/out-good/cip26-source.properties" >/dev/null
+grep -E '^refreshed_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$TMP/out-good/cip26-source.properties" >/dev/null
+grep -F 'mapping_count=1' "$TMP/out-good/cip26-source.properties" >/dev/null
+grep -E '^mappings_sha256=[0-9a-f]{64}$' "$TMP/out-good/cip26-source.properties" >/dev/null
+grep -F "cip26_dir=$TMP/mirror/mappings" "$TMP/out-good/cip26-source.properties" >/dev/null
+test -f "$TMP/out-good/cnt-reload-evidence.properties"
+grep -F 'network=mainnet' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F 'run_id=test_run' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F 'mode=export-only' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F "registry_mirror=$TMP/mirror" "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F "cip26_source_file=$TMP/out-good/cip26-source.properties" "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F "output_file_path=$TMP/out-good/cnt_asset.jsonl" "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F 'exported_rows=1' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F 'exported_cip26_rows=1' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F 'expected_cnt_rows=1' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F 'require_cip26_metadata=1' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
+grep -F 'export_only=1' "$TMP/out-good/cnt-reload-evidence.properties" >/dev/null
 valid_digest="$(awk -F= '$1 == "mappings_sha256" { print $2 }' "$TMP/mirror/source.properties")"
 
 stale_mirror="$TMP/stale-mirror"
 mkdir -p "$stale_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$stale_mirror/mappings/abcd.json"
+mkdir -p "$TMP/out-stale-mirror"
+printf 'commit=old-success\n' >"$TMP/out-stale-mirror/cip26-source.properties"
+printf 'mode=full-reload\n' >"$TMP/out-stale-mirror/cnt-reload-evidence.properties"
 if BEAN_INDEX_BIN="$fake_bin" \
   "$ROOT/scripts/cip26-cnt-reload.sh" \
     --network=mainnet \
@@ -216,6 +242,8 @@ if BEAN_INDEX_BIN="$fake_bin" \
 fi
 grep -F 'missing CIP-26 registry source metadata' "$TMP/stale-mirror.err" >/dev/null
 test ! -e "$TMP/out-stale-mirror/cnt_asset.jsonl"
+test ! -e "$TMP/out-stale-mirror/cip26-source.properties"
+test ! -e "$TMP/out-stale-mirror/cnt-reload-evidence.properties"
 
 valid_commit=0123456789abcdef0123456789abcdef01234567
 
@@ -223,7 +251,10 @@ invalid_commit_mirror="$TMP/invalid-commit-mirror"
 mkdir -p "$invalid_commit_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$invalid_commit_mirror/mappings/abcd.json"
 cat >"$invalid_commit_mirror/source.properties" <<EOF
+repo=file://test-registry
+ref=HEAD
 commit=abc123
+refreshed_at=2026-06-29T00:00:00Z
 mapping_count=1
 mappings_sha256=$valid_digest
 cip26_dir=$invalid_commit_mirror/mappings
@@ -247,7 +278,10 @@ missing_digest_mirror="$TMP/missing-digest-mirror"
 mkdir -p "$missing_digest_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$missing_digest_mirror/mappings/abcd.json"
 cat >"$missing_digest_mirror/source.properties" <<EOF
+repo=file://test-registry
+ref=HEAD
 commit=$valid_commit
+refreshed_at=2026-06-29T00:00:00Z
 mapping_count=1
 cip26_dir=$missing_digest_mirror/mappings
 EOF
@@ -270,7 +304,10 @@ bad_source_mirror="$TMP/bad-source-mirror"
 mkdir -p "$bad_source_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$bad_source_mirror/mappings/abcd.json"
 cat >"$bad_source_mirror/source.properties" <<EOF
+repo=file://test-registry
+ref=HEAD
 commit=$valid_commit
+refreshed_at=2026-06-29T00:00:00Z
 mapping_count=2
 mappings_sha256=$valid_digest
 cip26_dir=$bad_source_mirror/mappings
@@ -294,7 +331,10 @@ digest_mismatch_mirror="$TMP/digest-mismatch-mirror"
 mkdir -p "$digest_mismatch_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$digest_mismatch_mirror/mappings/abcd.json"
 cat >"$digest_mismatch_mirror/source.properties" <<EOF
+repo=file://test-registry
+ref=HEAD
 commit=$valid_commit
+refreshed_at=2026-06-29T00:00:00Z
 mapping_count=1
 mappings_sha256=0000000000000000000000000000000000000000000000000000000000000000
 cip26_dir=$digest_mismatch_mirror/mappings
@@ -318,7 +358,10 @@ wrong_dir_mirror="$TMP/wrong-dir-mirror"
 mkdir -p "$wrong_dir_mirror/mappings"
 cp "$repo/mappings/abcd.json" "$wrong_dir_mirror/mappings/abcd.json"
 cat >"$wrong_dir_mirror/source.properties" <<EOF
+repo=file://test-registry
+ref=HEAD
 commit=$valid_commit
+refreshed_at=2026-06-29T00:00:00Z
 mapping_count=1
 mappings_sha256=$valid_digest
 cip26_dir=$TMP/other-mappings
@@ -363,7 +406,31 @@ grep -F 'CIP-26 CNT reload complete' "$TMP/reload.out" >/dev/null
 grep -F 'public mainnet HOSKY evidence: label=HOSKY' "$TMP/out-reload/public-route-evidence.txt" >/dev/null
 grep -F 'CNT label audit: network=mainnet' "$TMP/out-reload/cnt-label-audit.txt" >/dev/null
 test -s "$TMP/out-reload/cnt-label-audit.json"
+test -f "$TMP/out-reload/cip26-source.properties"
+grep -F "repo=file://$repo" "$TMP/out-reload/cip26-source.properties" >/dev/null
+grep -F 'mapping_count=1' "$TMP/out-reload/cip26-source.properties" >/dev/null
+grep -E '^mappings_sha256=[0-9a-f]{64}$' "$TMP/out-reload/cip26-source.properties" >/dev/null
+test -f "$TMP/out-reload/cnt-reload-evidence.properties"
+grep -F 'network=mainnet' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'run_id=test_reload' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'mode=full-reload' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'export_only=0' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'exported_rows=1' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'exported_cip26_rows=1' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'expected_cnt_rows=1' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'require_cip26_metadata=1' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'clickhouse_stage_table=sentry.cnt_asset_reload_test_reload_cip26' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'clickhouse_backup_table=sentry.cnt_asset_before_cip26_test_reload_cip26' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'stage_rows=1' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'stage_distinct_key_count=1' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F 'stage_cip26_rows=1' "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F "public_route_evidence_file=$TMP/out-reload/public-route-evidence.txt" "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F "cnt_label_audit_file=$TMP/out-reload/cnt-label-audit.txt" "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
+grep -F "cnt_label_audit_json_file=$TMP/out-reload/cnt-label-audit.json" "$TMP/out-reload/cnt-reload-evidence.properties" >/dev/null
 
+mkdir -p "$TMP/out-wrong-network"
+printf 'commit=old-success\n' >"$TMP/out-wrong-network/cip26-source.properties"
+printf 'mode=export-only\n' >"$TMP/out-wrong-network/cnt-reload-evidence.properties"
 if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=wrong_network \
   "$ROOT/scripts/cip26-cnt-reload.sh" \
     --network=mainnet \
@@ -377,6 +444,8 @@ if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=wrong_network \
   exit 1
 fi
 grep -F 'CNT export row 1 network "preview" differs from requested network "mainnet"' "$TMP/wrong-network.err" >/dev/null
+test ! -e "$TMP/out-wrong-network/cip26-source.properties"
+test ! -e "$TMP/out-wrong-network/cnt-reload-evidence.properties"
 
 if BEAN_INDEX_BIN="$fake_bin" FAKE_EXPORT_MODE=mixed_network EXPECTED_CNT_ROWS=2 \
   "$ROOT/scripts/cip26-cnt-reload.sh" \
