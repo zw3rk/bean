@@ -51,6 +51,11 @@ public final class RelayService implements AutoCloseable {
    * @param bodyStore {@code "mem"} (RAM, default — keeps the relay disk-free) or {@code "disk"}
    *     (off-heap bodies in segment files under {@code bodyDir}; for mainnet / constrained hosts)
    * @param bodyDir directory for the disk body store (used only when {@code bodyStore=disk})
+   * @param upstreamListenPort topology-(i) (#58): when {@code > 0}, instead of dialing the upstream
+   *     the relay LISTENS on this port for the NAT'd producer to dial in (and {@code upstreamHost}/
+   *     {@code upstreamPort} are unused); {@code 0} ⇒ the dial mode
+   * @param poolColdVKeyHex the pool cold vkey (hex) the relay authenticates a dialing producer
+   *     against — required (32 bytes) when {@code upstreamListenPort > 0}, else ignored
    */
   public record Config(
       long networkMagic,
@@ -62,12 +67,43 @@ public final class RelayService implements AutoCloseable {
       int txBuffer,
       long reconnectBackoffMillis,
       String bodyStore,
-      String bodyDir) {}
+      String bodyDir,
+      int upstreamListenPort,
+      String poolColdVKeyHex) {
+
+    /** Dial-mode config (topology (ii): the relay dials the upstream; no upstream listener). */
+    public Config(
+        long networkMagic,
+        String upstreamHost,
+        int upstreamPort,
+        int listenPort,
+        int windowHeaders,
+        int bodyCacheBlocks,
+        int txBuffer,
+        long reconnectBackoffMillis,
+        String bodyStore,
+        String bodyDir) {
+      this(
+          networkMagic,
+          upstreamHost,
+          upstreamPort,
+          listenPort,
+          windowHeaders,
+          bodyCacheBlocks,
+          txBuffer,
+          reconnectBackoffMillis,
+          bodyStore,
+          bodyDir,
+          0,
+          null);
+    }
+  }
 
   private final Config config;
   private final WindowedChainReader window;
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain fan-out only
   private final RelayServer relay;
+  private final RelayUpstreamListener upstreamListener; // non-null ⇒ topology (i) listen mode
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
 
@@ -95,24 +131,49 @@ public final class RelayService implements AutoCloseable {
             (base, peer) -> base,
             peer -> System.out.printf("📡 relay peer connected: %s%n", peer),
             peer -> System.out.printf("📴 relay peer disconnected: %s%n", peer));
+    // Topology (i): when an upstream-listen port is set, the NAT'd producer dials US — bind the
+    // accept-and-follow listener (authenticated against the configured pool cold vkey). Else the
+    // relay dials the upstream (topology (ii), the WireGuard/tunnel path) via the follow thread.
+    if (config.upstreamListenPort() > 0) {
+      byte[] coldVKey = java.util.HexFormat.of().parseHex(config.poolColdVKeyHex());
+      this.upstreamListener =
+          new RelayUpstreamListener(
+              config.upstreamListenPort(),
+              config.networkMagic(),
+              coldVKey,
+              window,
+              txForwarder,
+              running::get);
+    } else {
+      this.upstreamListener = null;
+    }
   }
 
   /** Start following the upstream (on a virtual thread) and accepting public peers. */
   public void start() {
-    follower =
-        Thread.ofVirtual()
-            .name("relay-follow")
-            .start(
-                () ->
-                    RelayFollower.follow(
-                        config.upstreamHost(),
-                        config.upstreamPort(),
-                        config.networkMagic(),
-                        window,
-                        running::get,
-                        config.reconnectBackoffMillis(),
-                        txForwarder));
+    if (upstreamListener != null) {
+      upstreamListener.start(); // topology (i): accept the producer's dial-in and follow it
+    } else {
+      follower =
+          Thread.ofVirtual()
+              .name("relay-follow")
+              .start(
+                  () ->
+                      RelayFollower.follow(
+                          config.upstreamHost(),
+                          config.upstreamPort(),
+                          config.networkMagic(),
+                          window,
+                          running::get,
+                          config.reconnectBackoffMillis(),
+                          txForwarder));
+    }
     relay.start();
+  }
+
+  /** The bound upstream-listen port in topology (i) (0 when dialing, topology (ii)). */
+  public int upstreamListenPort() {
+    return upstreamListener == null ? 0 : upstreamListener.port();
   }
 
   /** The bound public listen port (useful when constructed with port 0). */
@@ -133,6 +194,9 @@ public final class RelayService implements AutoCloseable {
   @Override
   public void close() {
     running.set(false); // stop the follow loop's reconnect
+    if (upstreamListener != null) {
+      upstreamListener.close(); // topology (i): stop accepting producer dial-ins
+    }
     Thread current = follower;
     if (current != null) {
       // Interrupt the follow thread so it does not stay parked on the upstream read until the next

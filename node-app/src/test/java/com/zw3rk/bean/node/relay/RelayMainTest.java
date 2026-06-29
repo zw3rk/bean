@@ -143,4 +143,49 @@ final class RelayMainTest {
         IllegalArgumentException.class,
         () -> RelayMain.parseConfig(new String[] {"--network", "staging", "--upstream", "h:3001"}));
   }
+
+  // ---- topology (i): --upstream-listen (the producer dials in) -------------------------------
+
+  @Test
+  void listenModeParsesThePortAndColdVKey() {
+    String coldVKey = "ab".repeat(32); // 64 hex chars = 32 bytes
+    RelayService.Config cfg =
+        RelayMain.parseConfig(
+            new String[] {"--upstream-listen", "4000", "--pool-cold-vkey", coldVKey});
+    assertEquals(4000, cfg.upstreamListenPort());
+    assertEquals(coldVKey, cfg.poolColdVKeyHex());
+    assertEquals(2L, cfg.networkMagic());
+  }
+
+  @Test
+  void listenModeRequiresAColdVKey() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RelayMain.parseConfig(new String[] {"--upstream-listen", "4000"}));
+  }
+
+  @Test
+  void listenModeRejectsAShortOrMalformedColdVKey() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RelayMain.parseConfig(
+                new String[] {"--upstream-listen", "4000", "--pool-cold-vkey", "deadbeef"}));
+  }
+
+  @Test
+  void dialAndListenModesAreMutuallyExclusive() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            RelayMain.parseConfig(
+                new String[] {
+                  "--upstream",
+                  "h:3001",
+                  "--upstream-listen",
+                  "4000",
+                  "--pool-cold-vkey",
+                  "ab".repeat(32)
+                }));
+  }
 }

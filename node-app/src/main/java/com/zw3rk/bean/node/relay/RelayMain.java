@@ -60,9 +60,19 @@ public final class RelayMain {
                 "relay-shutdown"));
 
     service.start();
-    System.out.printf(
-        "🛰  bean light relay: following magic %d at %s:%d; fanning out on :%d%n",
-        config.networkMagic(), config.upstreamHost(), config.upstreamPort(), service.listenPort());
+    if (config.upstreamListenPort() > 0) {
+      System.out.printf(
+          "🛰  bean light relay: magic %d; awaiting the producer's dial-in on :%d; fanning out on"
+              + " :%d%n",
+          config.networkMagic(), service.upstreamListenPort(), service.listenPort());
+    } else {
+      System.out.printf(
+          "🛰  bean light relay: following magic %d at %s:%d; fanning out on :%d%n",
+          config.networkMagic(),
+          config.upstreamHost(),
+          config.upstreamPort(),
+          service.listenPort());
+    }
     System.out.printf(
         "    window %d headers, bodies=%s%s, tx-buffer %d%n",
         config.windowHeaders(),
@@ -82,7 +92,9 @@ public final class RelayMain {
    */
   static RelayService.Config parseConfig(String[] args) {
     String network = "preview";
-    String upstream = null; // required: host:port of the bean producer to follow
+    String upstream = null; // dial mode (topology ii): host:port of the bean producer to follow
+    Integer upstreamListen = null; // listen mode (topology i): port the producer dials in on
+    String poolColdVKeyHex = null; // listen mode: pool cold vkey (hex) to authenticate the producer
     int listenPort = 3001;
     Integer windowHeaders = null; // default: k + margin
     Integer bodyCacheBlocks = null; // default: == windowHeaders (full-window cache, no refetch)
@@ -95,6 +107,8 @@ public final class RelayMain {
       switch (args[i]) {
         case "--network" -> network = args[++i];
         case "--upstream" -> upstream = args[++i];
+        case "--upstream-listen" -> upstreamListen = Integer.parseInt(args[++i]);
+        case "--pool-cold-vkey" -> poolColdVKeyHex = args[++i];
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--window-headers" -> windowHeaders = Integer.parseInt(args[++i]);
         case "--body-cache-blocks" -> bodyCacheBlocks = Integer.parseInt(args[++i]);
@@ -105,9 +119,17 @@ public final class RelayMain {
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
-    if (upstream == null) {
+    // Exactly one upstream mode: dial (--upstream, topology ii) XOR listen (--upstream-listen,
+    // topology i — the NAT'd producer dials in, authenticated against --pool-cold-vkey).
+    if ((upstream == null) == (upstreamListen == null)) {
       throw new IllegalArgumentException(
-          "--upstream <host:port> is required (the bean producer this relay fans out)");
+          "exactly one of --upstream <host:port> (dial) or --upstream-listen <port> (the producer"
+              + " dials in) is required");
+    }
+    if (upstreamListen != null && (poolColdVKeyHex == null || poolColdVKeyHex.length() != 64)) {
+      throw new IllegalArgumentException(
+          "--upstream-listen requires --pool-cold-vkey <64 hex chars> (the 32-byte pool cold vkey"
+              + " the relay authenticates the dialing producer against)");
     }
     if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
       throw new IllegalArgumentException("--body-store must be 'mem' or 'disk', got: " + bodyStore);
@@ -123,6 +145,24 @@ public final class RelayMain {
     int window = windowHeaders != null ? windowHeaders : k + WINDOW_MARGIN;
     int bodyCache = bodyCacheBlocks != null ? bodyCacheBlocks : window;
 
+    if (upstreamListen != null) {
+      // Listen mode (topology i): no dial host; the producer dials us, authenticated by cold vkey.
+      // Validate the hex up front (fail fast on a malformed key) — HexFormat throws on bad input.
+      java.util.HexFormat.of().parseHex(poolColdVKeyHex);
+      return new RelayService.Config(
+          magic,
+          "",
+          0,
+          listenPort,
+          window,
+          bodyCache,
+          txBuffer,
+          reconnectBackoffMillis,
+          bodyStore,
+          bodyDir,
+          upstreamListen,
+          poolColdVKeyHex);
+    }
     HostPort upstreamAddr = parseHostPort(upstream);
     return new RelayService.Config(
         magic,
