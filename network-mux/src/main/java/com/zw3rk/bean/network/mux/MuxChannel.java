@@ -200,6 +200,70 @@ public final class MuxChannel {
     }
   }
 
+  /**
+   * As {@link #receive(CborDecoder)} but bounded by a per-message response deadline: if a complete
+   * message does not arrive within {@code timeoutNanos}, throw a {@link MuxException} naming the
+   * timeout instead of blocking indefinitely. This is the per-mini-protocol response-time limit a
+   * peer that holds agency is bound by (ouroboros-network {@code ProtocolTimeLimits}); the
+   * KeepAlive initiator uses it to detect a peer that accepted our probe but never replies (gap
+   * #103). A non-positive {@code timeoutNanos} is treated as no deadline (delegates to the blocking
+   * {@link #receive(CborDecoder)}).
+   *
+   * @throws MuxException if the channel closes first, or no complete message arrives in time
+   */
+  public <T> T receive(CborDecoder<T> decoder, long timeoutNanos) {
+    if (timeoutNanos <= 0) {
+      return receive(decoder);
+    }
+    boolean interrupted = false;
+    lock.lock();
+    try {
+      // Absolute deadline against the monotonic clock: re-arm the wait with the remaining budget on
+      // every spurious wakeup / partial delivery, so the total wait is bounded by timeoutNanos.
+      long deadline = System.nanoTime() + timeoutNanos;
+      while (true) {
+        if (writePos > readPos) {
+          CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, writePos);
+          try {
+            T message = decoder.decode(reader);
+            readPos = (int) reader.position();
+            compact();
+            return message;
+          } catch (CborUnderflowException needMoreBytes) {
+            // Incomplete prefix: fall through and wait for more SDUs (subject to the deadline).
+          }
+        }
+        if (closed) {
+          throw new MuxException("mux channel " + protocolId + " closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          throw new MuxException(
+              "mux channel "
+                  + protocolId
+                  + " receive timed out after "
+                  + (timeoutNanos / 1_000_000L)
+                  + "ms with no complete inbound message (unresponsive peer)");
+        }
+        // Wait up to the remaining budget. We recompute the remaining time from the absolute
+        // deadline on the next loop iteration, so this tolerates both spurious wakeups and a short
+        // interrupted wait — the deadline check above is the sole exit. The blocking receive() is
+        // uninterruptible by contract; we preserve that here by remembering an interrupt and
+        // restoring it once on return (clearing it for the wait keeps awaitNanos from spinning).
+        try {
+          more.awaitNanos(remaining);
+        } catch (InterruptedException ignored) {
+          interrupted = true;
+        }
+      }
+    } finally {
+      lock.unlock();
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
   // Called by the mux ingress thread.
   void deliver(byte[] data, int off, int len) {
     received.incrementAndGet();
