@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Settled-chain CNT/DEX exporter for the Kalxas ClickHouse cache. */
 public final class CntDexExportMain {
@@ -64,7 +65,7 @@ public final class CntDexExportMain {
     Optional<Dex> dexFilter = dexFilter(opts);
     boolean sundaeContextTrades = opts.containsKey("--experimental-sundae-v3-context-trades");
     boolean sundaeFastBackfill = opts.containsKey("--sundae-v3-fast-backfill");
-    validateMode(cntOnly, dexOnly, dexFilter, sundaeContextTrades, sundaeFastBackfill);
+    validateMode(network, cntOnly, dexOnly, dexFilter, sundaeContextTrades, sundaeFastBackfill);
 
     Path immutableDb = optionalPath(opts.get("--immutabledb"));
     if (!cntOnly && immutableDb == null) {
@@ -329,6 +330,7 @@ public final class CntDexExportMain {
   }
 
   private static void validateMode(
+      String network,
       boolean cntOnly,
       boolean dexOnly,
       Optional<Dex> dexFilter,
@@ -347,9 +349,30 @@ public final class CntDexExportMain {
       throw new IllegalArgumentException(
           "--dex=SUNDAESWAP_V3 requires --experimental-sundae-v3-context-trades");
     }
+    validateDexFilterIsWired(network, dexFilter);
     if (sundaeFastBackfill && (!dexOnly || dexFilter.filter(Dex.SUNDAESWAP_V3::equals).isEmpty())) {
       throw new IllegalArgumentException(
           "--sundae-v3-fast-backfill requires --dex-only --dex=SUNDAESWAP_V3");
+    }
+  }
+
+  private static void validateDexFilterIsWired(String network, Optional<Dex> dexFilter) {
+    if (dexFilter.isEmpty()) {
+      return;
+    }
+    Set<Dex> wiredDexes =
+        DexRegistry.forNetwork(network).defs().stream()
+            .map(def -> def.dex())
+            .collect(Collectors.toUnmodifiableSet());
+    Dex dex = dexFilter.get();
+    if (!wiredDexes.contains(dex)) {
+      throw new IllegalArgumentException(
+          "--dex="
+              + dex.name()
+              + " is not wired for cntDexExport on network "
+              + network
+              + "; wired DEXes: "
+              + wiredDexes.stream().map(Dex::name).sorted().toList());
     }
   }
 

@@ -250,6 +250,44 @@ final class CntDexExportMainTest {
   }
 
   @Test
+  void dexOnlyRejectsUnwiredEnumFilters(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=mainnet",
+                      "--dex-only",
+                      "--dex=GENIUSYIELD",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(ex.getMessage().contains("--dex=GENIUSYIELD is not wired"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("MINSWAP_V1"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("WINGRIDERS_V2"), ex.getMessage());
+  }
+
+  @Test
+  void dexOnlyRejectsFiltersWhenNetworkRegistryIsEmpty(@TempDir Path dir) {
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                CntDexExportMain.main(
+                    new String[] {
+                      "--network=preview",
+                      "--dex-only",
+                      "--dex=MINSWAP_V1",
+                      "--immutabledb=" + dir.resolve("immutable"),
+                      "--out-dir=" + dir.resolve("out")
+                    }));
+    assertTrue(
+        ex.getMessage().contains("--dex=MINSWAP_V1 is not wired for cntDexExport on network preview"),
+        ex.getMessage());
+  }
+
+  @Test
   void sundaeFastBackfillRequiresSundaeDexOnly(@TempDir Path dir) {
     IllegalArgumentException ex =
         assertThrows(

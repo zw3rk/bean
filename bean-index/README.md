@@ -152,8 +152,10 @@ submit), the surface ports (`--kupo-port`, `--ogmios-port`, `--ogmios-ws-port`, 
 Export flags (`CntDexExportMain`): `--network=<net>`, `--immutabledb=<dir>`, `--out-dir=<dir>`,
 `--off-heap-index=<dir>`, `--cnt-only`, `--cnt-work-dir=<dir>`, and
 `--cip26-dir=<mappings-dir>` for production CNT metadata enrichment. `--dex-only --dex=<DEX>`
-writes protocol-specific DEX rows without CNT output; `--dex=SUNDAESWAP_V3` additionally requires
-`--experimental-sundae-v3-context-trades`. For Sundae production backfills, also use
+writes protocol-specific DEX rows without CNT output, but only for DEXes wired into the selected
+network registry; local-only enum values fail closed instead of producing silent empty exports.
+`--dex=SUNDAESWAP_V3` additionally requires `--experimental-sundae-v3-context-trades`. For Sundae
+production backfills, also use
 `--sundae-v3-fast-backfill` with `--off-heap-index=<dir>` so the exporter scans the off-heap pool
 policy index for current pool rows and the order-script payment credential for sparse candidate
 scoop blocks instead of replaying from genesis.
