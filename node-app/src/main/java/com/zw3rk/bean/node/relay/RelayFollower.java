@@ -1,0 +1,300 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.storage.ChainDb;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The light relay's single-upstream follow loop (the M58 light-relay): it dials <b>one</b> upstream
+ * (bean) and mirrors its chain into a {@link WindowedChainReader} — <b>no fork choice, no ledger, no
+ * validation, no mempool</b>. The relay is just one inbound peer to bean (bean uploads each block
+ * once to the relay; the relay fans it out to N public peers from its datacenter uplink).
+ *
+ * <p>It is modelled on {@code NodeFollower.follow} (the proven single-peer follow shape) but stripped
+ * to the chain-mirror essentials: the pipelined ChainSync (up to {@link #PIPELINE_DEPTH}
+ * MsgRequestNext in flight, so a catch-up window costs ~one RTT instead of one round-trip per
+ * header) → batched BlockFetch → {@code window.addBlock} loop, with the <b>critical AwaitReply
+ * accounting preserved</b> (a request that reaches the tip stays counted in-flight). Unlike
+ * NodeFollower it never decodes the body, runs no {@code BlockValidator}/{@code HeaderMonitor}, and
+ * writes to an in-memory window (no ledger sink).
+ *
+ * <p><b>#52-safe by construction:</b> one pinned upstream, no candidate-chain comparison.
+ */
+public final class RelayFollower {
+
+  /** Max in-flight MsgRequestNext during catch-up (mirrors NodeFollower's T1.2 pipelining). */
+  static final int PIPELINE_DEPTH = 100;
+
+  /** Headers buffered before one BlockFetch range request. */
+  static final int FETCH_BATCH_BLOCKS = 32;
+
+  /** Retry budget for a short/empty BlockFetch reply before reconnecting. */
+  static final int BLOCK_FETCH_ATTEMPTS = 3;
+
+  private static final int KEEP_ALIVE_COOKIE = 0x1234;
+  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+  private static final int HANDSHAKE_TIMEOUT_MILLIS = 10_000;
+
+  private RelayFollower() {}
+
+  /** A buffered, decoded header awaiting its body (the ns8 bytes we re-serve verbatim). */
+  record BufferedHeader(byte[] ns8Header, BlockHeader header) {
+    Point point() {
+      return Point.at(header.slot(), header.headerHash());
+    }
+  }
+
+  /**
+   * Dial {@code host:port}, handshake (initiator-only — the relay never serves its chain back to its
+   * upstream), keep the connection alive, and follow it into {@code window}, reconnecting after a
+   * drop until {@code running} goes false. Blocks for the caller's lifetime (run it on its own
+   * thread).
+   */
+  public static void follow(
+      String host,
+      int port,
+      long networkMagic,
+      WindowedChainReader window,
+      BooleanSupplier running,
+      long reconnectBackoffMillis) {
+    while (running.getAsBoolean()) {
+      try (Mux mux = Mux.connectTcp(host, port, HANDSHAKE_TIMEOUT_MILLIS)) {
+        HandshakeResult handshake =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+        if (!(handshake instanceof HandshakeResult.Accepted)) {
+          throw new ProtocolException("upstream handshake refused: " + handshake);
+        }
+        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+        keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness
+        Thread.ofVirtual()
+            .name("relay-upstream-keepalive")
+            .start(() -> periodicKeepAlive(keepAlive, running));
+
+        ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+        BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+        syncInto(chainSync, blockFetch, window, running);
+      } catch (RuntimeException disconnect) {
+        if (!running.getAsBoolean()) {
+          return; // graceful shutdown
+        }
+        System.err.printf(
+            "relay upstream %s:%d ended; reconnecting in %d ms: %s%n",
+            host, port, reconnectBackoffMillis, disconnect);
+        sleep(reconnectBackoffMillis);
+      }
+    }
+  }
+
+  /**
+   * The core pipelined follow over an already-handshaked pair of initiator clients (package-private
+   * so a test can drive it against a fake upstream). Fills/advances {@code window} until the upstream
+   * says Done, the connection drops (the channel ops throw), or {@code running} goes false. Returns
+   * the number of blocks added this run.
+   */
+  static int syncInto(
+      ChainSyncClient chainSync,
+      BlockFetchClient blockFetch,
+      WindowedChainReader window,
+      BooleanSupplier running) {
+    // Resume from our window tip (ORIGIN when empty). A non-archival upstream (snapshot/pruned bean,
+    // ADR-0020) refuses an origin intersect; the window is ephemeral, so on a not-found we clear it
+    // and re-anchor at the upstream's current tip, following forward (it refills to depth k — design
+    // edge case 7).
+    Point start = window.tip().point();
+    ChainSyncMessage intersect = chainSync.findIntersect(List.of(start));
+    if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
+      window.rollbackTo(Point.ORIGIN); // drop a stale/orphaned window; re-anchor forward
+      Point upstreamTip = notFound.tip().point();
+      if (upstreamTip.isOrigin()) {
+        return 0; // the upstream has no chain to follow yet
+      }
+      intersect = chainSync.findIntersect(List.of(upstreamTip));
+    }
+    if (!(intersect instanceof ChainSyncMessage.IntersectFound found)) {
+      throw new ProtocolException("upstream offered no usable intersection: " + intersect);
+    }
+
+    long received = received(window);
+    long tip = found.tip().blockNo();
+    int inFlight = 0;
+    boolean cursorPositioned = false;
+    List<BufferedHeader> batch = new ArrayList<>();
+    int added = 0;
+
+    while (running.getAsBoolean()) {
+      // Top up the pipeline: one request per available pre-tip block, capped at PIPELINE_DEPTH and
+      // always >= 1 (to make progress and to await the next block at the tip).
+      int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH, tip - received));
+      while (inFlight < target) {
+        chainSync.sendRequestNext();
+        inFlight++;
+      }
+      ChainSyncMessage update = chainSync.receiveNext();
+      if (update instanceof ChainSyncMessage.AwaitReply) {
+        // A request reached the tip; its final Roll* still follows. Flush the run and wait — do NOT
+        // count this as a reply (the request stays in flight). This is the load-bearing accounting.
+        added += flushBatch(window, blockFetch, batch);
+        batch.clear();
+        continue;
+      }
+      inFlight--; // a final reply (Roll* / Done) for one in-flight request
+      switch (update) {
+        case ChainSyncMessage.RollForward rollForward -> {
+          cursorPositioned = true;
+          BlockHeader header = BlockHeader.decode(rollForward.header());
+          if (!header.isConway()) {
+            // The relay can only window an era whose header codec is implemented (Conway today).
+            // Fail loudly at a hard fork rather than silently gapping the served chain.
+            throw new ProtocolException(
+                "relay cannot window a non-Conway header (era codecs pending): "
+                    + header.era().map(e -> e.displayName()).orElse("unknown era"));
+          }
+          tip = Math.max(tip, rollForward.tip().blockNo());
+          received = header.blockNo();
+          batch.add(new BufferedHeader(rollForward.header(), header));
+          if (batch.size() >= FETCH_BATCH_BLOCKS) {
+            added += flushBatch(window, blockFetch, batch);
+            batch.clear();
+          }
+        }
+        case ChainSyncMessage.RollBackward rollBackward -> {
+          batch.clear(); // abandon buffered (not-yet-added) blocks on the old fork
+          if (cursorPositioned) {
+            boolean rolled = window.rollbackTo(rollBackward.point());
+            if (!rolled && !rollBackward.point().isOrigin()) {
+              throw new ProtocolException(
+                  "upstream rolled back to a point outside our window ("
+                      + rollBackward.point()
+                      + ") — resyncing");
+            }
+            received = received(window);
+          } else {
+            cursorPositioned = true; // initial cursor positioning at the intersection (not a reorg)
+          }
+        }
+        case ChainSyncMessage.Done ignored -> {
+          added += flushBatch(window, blockFetch, batch);
+          batch.clear();
+          return added; // upstream terminated ChainSync cleanly — reconnect
+        }
+        default -> throw new ProtocolException("unexpected ChainSync message: " + update);
+      }
+    }
+    return added;
+  }
+
+  /**
+   * Fetch the buffered headers' bodies in one ranged BlockFetch and add each block to the window.
+   * Block bodies arrive tag-24 wrapped ({@code #6.24(bstr block)}); we unwrap them so the window
+   * stores — and re-serves — the same verbatim block bytes the upstream served (a re-wrap on serve
+   * is then byte-identical). Returns the number of blocks added.
+   */
+  static int flushBatch(
+      WindowedChainReader window, BlockFetchClient blockFetch, List<BufferedHeader> batch) {
+    if (batch.isEmpty()) {
+      return 0;
+    }
+    Point from = batch.get(0).point();
+    Point to = batch.get(batch.size() - 1).point();
+    List<byte[]> blocks = null;
+    ProtocolException lastError = null;
+    for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && blocks == null; attempt++) {
+      List<byte[]> fetched = blockFetch.fetchRange(from, to);
+      if (fetched.size() != batch.size()) {
+        lastError =
+            new ProtocolException(
+                "block-fetch returned "
+                    + fetched.size()
+                    + " block(s) for a range of "
+                    + batch.size()
+                    + " header(s)");
+        continue; // short/empty reply — re-fetch
+      }
+      blocks = fetched;
+    }
+    if (blocks == null) {
+      throw lastError != null ? lastError : new ProtocolException("block-fetch failed");
+    }
+    int added = 0;
+    for (int i = 0; i < batch.size(); i++) {
+      BufferedHeader buffered = batch.get(i);
+      BlockHeader header = buffered.header();
+      ChainDb.Block block =
+          new ChainDb.Block(
+              header.blockNo(),
+              header.slot(),
+              header.headerHash(),
+              header.prevHash(),
+              buffered.ns8Header(),
+              unwrap(blocks.get(i)));
+      if (window.addBlock(block)) {
+        added++;
+      }
+    }
+    return added;
+  }
+
+  /** Strip the BlockFetch {@code #6.24(bstr ...)} tag-24 wrapper, yielding the verbatim block. */
+  static byte[] unwrap(byte[] cborInCbor) {
+    return new CborReader(MemorySegment.ofArray(cborInCbor))
+        .readCborInCbor()
+        .toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static long received(WindowedChainReader window) {
+    return window.headerCount() == 0 ? -1L : window.tip().blockNo();
+  }
+
+  private static void periodicKeepAlive(KeepAliveClient keepAlive, BooleanSupplier running) {
+    try {
+      while (running.getAsBoolean()) {
+        sleep(KEEP_ALIVE_INTERVAL_MILLIS);
+        if (!running.getAsBoolean()) {
+          return;
+        }
+        keepAlive.probe(KEEP_ALIVE_COOKIE);
+      }
+    } catch (RuntimeException ended) {
+      // the connection dropped — the main follow loop handles the reconnect; end this prober quietly
+    }
+  }
+
+  private static void sleep(long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+}
