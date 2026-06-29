@@ -195,6 +195,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/dex-cnt-operational-evidence-test.sh
 	$(NIX) bash scripts/test/sentry-api-cf-deploy-test.sh
 	$(NIX) bash scripts/test/pending-order-local-evidence-test.sh
+	$(NIX) bash scripts/test/lode-index-check-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
 	$(NIX) bash scripts/test/bean-index-backend-profile-test.sh
 
@@ -511,8 +512,9 @@ docs: ## 📚 Refresh lode/ indices (OKF frontmatter + per-dir index.md — ADR-
 	$(NIX) ./scripts/lode-frontmatter.sh
 	$(NIX) ./scripts/lode-index.sh
 
-docs-check: ## 📚 Verify lode/ links + ADR numbering + OKF conformance
+docs-check: ## 📚 Verify lode/ links + ADR numbering + OKF conformance + generated index freshness
 	$(NIX) ./scripts/lode-check.sh
+	$(NIX) ./scripts/lode-index.sh --check
 
 cddl-check: ## 📐 Validate bean's encoded wire messages against the vendored Cardano CDDL (cddl/specs/)
 	$(GRADLE) :network-protocols:test :ledger-conway:test --tests "*CddlConformance*" --rerun-tasks

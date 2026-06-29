@@ -39,5 +39,5 @@ title: "decisions/ index"
 - [ADR-0028: DEX/CNT analytics architecture — bean-index authoritative, sentry public](0028-dex-cnt-analytics-architecture.md)
 - [ADR-0029: Parallel phase-2 evaluation for the from-genesis soak](0029-parallel-phase2-soak-evaluation.md)
 - [ADR-0030 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)](0030-analytics-index-lsm.md)
-- [ADR-0031: Koios ledger / reward / epoch-boundary endpoints — LSQ pass-through + out-of-parity history](0031-koios-parity-ledger-reward-state.md)
-- [ADR-0032: Koios-shape compatibility — Koios field names on Rich routes, decline a drop-in facade](0032-koios-shape-compat-facade.md)
+- [ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints](0031-koios-parity-ledger-reward-state.md)
+- [ADR-0032: Koios-shape compatibility facade — decision](0032-koios-shape-compat-facade.md)

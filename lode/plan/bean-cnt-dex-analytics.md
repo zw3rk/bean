@@ -1841,6 +1841,13 @@ available.
   Read-only agent `Newton the 4th` independently found no newly actionable bounded local
   implementation/test task under those exclusions, so the unchecked worker prompts above remain parked
   on external/operator inputs.
+- [x] Parallel continuation audit is current as of 2026-06-29:
+  [CNT/DEX continuation audit and lode index gate - 2026-06-29](../reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md)
+  records that UI-plan and protocol-plan agents found no locally closable DEX/CNT coverage item under
+  the current no-operator/no-index/no-authority constraints, while the tooling agent found and closed
+  one bounded local gap: `docs-check` now fails on stale generated lode indexes through
+  `scripts/lode-index.sh --check` and `scripts/test/lode-index-check-test.sh`. The protocol,
+  production, mempool, authority, and linear-landing worker prompts above remain open.
 
 ### Open missing-item todo ledger (2026-06-27)
 

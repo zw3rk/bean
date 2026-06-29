@@ -83,6 +83,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0028-dex-cnt-analytics-architecture.md](decisions/0028-dex-cnt-analytics-architecture.md) — ADR-0028: DEX/CNT analytics architecture — bean-index authoritative, sentry public
 - [decisions/0029-parallel-phase2-soak-evaluation.md](decisions/0029-parallel-phase2-soak-evaluation.md) — ADR-0029: Parallel phase-2 evaluation for the from-genesis soak
 - [decisions/0030-analytics-index-lsm.md](decisions/0030-analytics-index-lsm.md) — ADR-0030 — Analytics-index LSM (sequential, HDD-capable, CPU-bound build)
+- [decisions/0031-koios-parity-ledger-reward-state.md](decisions/0031-koios-parity-ledger-reward-state.md) — ADR-0031: Serving the Koios ledger / reward / epoch-boundary endpoints
+- [decisions/0032-koios-shape-compat-facade.md](decisions/0032-koios-shape-compat-facade.md) — ADR-0032: Koios-shape compatibility facade — decision
 - [glossary.md](glossary.md) — Glossary
 - [plan/adoption-latency.md](plan/adoption-latency.md) — Producer adoption latency — keep the forge tip fresh
 - [plan/bean-cnt-dex-analytics.md](plan/bean-cnt-dex-analytics.md) — bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mempool
@@ -116,7 +118,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/honest-enforcing-node.md](plan/honest-enforcing-node.md) — Honest enforcing node — the umbrella plan
 - [plan/increment-6-handoff.md](plan/increment-6-handoff.md) — Increment 6 (live pparams via governance) — session handoff & continuation
 - [plan/kalxas-taptools-plus-roadmap.md](plan/kalxas-taptools-plus-roadmap.md) — Kalxas TapTools-plus comprehensive roadmap
+- [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
+- [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
@@ -173,13 +177,21 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-28-tech-debt-sweep.md](reports/2026-06-28-tech-debt-sweep.md) — Tech-debt sweep — baseline 2148
 - [reports/2026-06-28-vyfinance-official-source-pass.md](reports/2026-06-28-vyfinance-official-source-pass.md) — VyFinance official-source pass
 - [reports/2026-06-28-wingriders-live-identifier-audit.md](reports/2026-06-28-wingriders-live-identifier-audit.md) — WingRiders live identifier audit
+- [reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md](reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md) — CNT/DEX continuation audit and lode index gate - 2026-06-29
 - [reports/2026-06-29-cnt-dex-gate-preflight.md](reports/2026-06-29-cnt-dex-gate-preflight.md) — CNT/DEX gate preflight - 2026-06-29
 - [reports/2026-06-29-koios-kalxas-parity.md](reports/2026-06-29-koios-kalxas-parity.md) — Koios ↔ Kalxas API parity — coverage gap analysis + conformance suite
+- [reports/2026-06-29-muesliswap-v1-order-datum-seed.md](reports/2026-06-29-muesliswap-v1-order-datum-seed.md) — MuesliSwap V1 open-order datum seed
 - [reports/2026-06-29-public-dex-cnt-recheck.md](reports/2026-06-29-public-dex-cnt-recheck.md) — Public DEX/CNT route recheck - 2026-06-29
 - [reports/2026-06-29-sentry-api-ui-replay-deploy.md](reports/2026-06-29-sentry-api-ui-replay-deploy.md) — Sentry API pending-order UI replay deploy
+- [reports/2026-06-29-splash-spectrum-authority-recheck.md](reports/2026-06-29-splash-spectrum-authority-recheck.md) — Splash/Spectrum authority recheck
+- [reports/2026-06-29-sundae-official-oracle.md](reports/2026-06-29-sundae-official-oracle.md) — SundaeSwap official oracle comparison
 - [reports/2026-06-29-tech-debt-sweep.md](reports/2026-06-29-tech-debt-sweep.md) — 2026-06-29 Rule 7 tech-debt sweep
+- [reports/2026-06-29-vyfinance-authority-recheck.md](reports/2026-06-29-vyfinance-authority-recheck.md) — VyFinance authority recheck
 - [reports/2026-06-29-vyfinance-official-source-recheck.md](reports/2026-06-29-vyfinance-official-source-recheck.md) — VyFinance official-source recheck
 - [reports/2026-06-29-vyfinance-provisional-fixture-seed.md](reports/2026-06-29-vyfinance-provisional-fixture-seed.md) — VyFinance provisional fixture seed
+- [reports/2026-06-29-wingriders-nonswap-state-oracle.md](reports/2026-06-29-wingriders-nonswap-state-oracle.md) — WingRiders non-swap oracle comparison
+- [reports/2026-06-29-wingriders-official-oracle.md](reports/2026-06-29-wingriders-official-oracle.md) — WingRiders official oracle comparison
+- [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md](reports/preview-lsm-smoke/20260625T202241Z/public-cutover-preflight/README.md) — Preview Public Cutover Preflight
@@ -250,6 +262,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/ledger/vanrossem-soak-result.md](research/ledger/vanrossem-soak-result.md) — van Rossem cross-fork soak — RESULT (2026-06-12): PASSED
 - [research/mithril/native-mithril-support.md](research/mithril/native-mithril-support.md) — Native Mithril support for cardano-bean — research
 - [research/mithril/stm-verification.md](research/mithril/stm-verification.md) — Mithril STM certificate verification — spec for Tier 2
+- [research/networking/diffusion-reach-and-peer-selection.md](research/networking/diffusion-reach-and-peer-selection.md) — Diffusion reach — what peer-selection favours, and where bean stands
 - [research/networking/light-relay-design.md](research/networking/light-relay-design.md) — Light fan-out relay for a NAT'd producer — design spec
 - [research/ouroboros-network/REVIEW.md](research/ouroboros-network/REVIEW.md) — Review — Ouroboros network research (rule 11)
 - [research/ouroboros-network/block-diffusion-and-pull-trigger.md](research/ouroboros-network/block-diffusion-and-pull-trigger.md) — Block diffusion: how a forged block reaches the network, and what *exactly* triggers a pull

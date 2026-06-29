@@ -7,10 +7,50 @@
 # Reserved OKF filenames (index.md, log.md) are never listed as concept docs.
 set -euo pipefail
 
+mode="write"
+case "${1:-}" in
+  --check)
+    mode="check"
+    shift
+    ;;
+  --help|-h)
+    cat <<'EOF'
+usage: scripts/lode-index.sh [--check]
+
+Regenerate lode/ indices. With --check, verify generated indices are fresh
+without modifying files.
+EOF
+    exit 0
+    ;;
+esac
+
+if [ "$#" -ne 0 ]; then
+  echo "usage: scripts/lode-index.sh [--check]" >&2
+  exit 2
+fi
+
 is_reserved() { case "$(basename "$1")" in index.md|log.md) return 0 ;; *) return 1 ;; esac; }
 title_of() { local t; t="$(grep -m1 '^# ' "$1" | sed 's/^# //')"; printf '%s' "${t:-$(basename "$1")}"; }
+finish_file() {
+  local target="$1" expected="$2"
+  if [ "$mode" = "check" ]; then
+    if [ ! -f "$target" ]; then
+      echo "✗ stale lode index: $target is missing (run make docs)" >&2
+      stale=$((stale + 1))
+    elif ! cmp -s "$target" "$expected"; then
+      echo "✗ stale lode index: $target differs from generated output (run make docs)" >&2
+      diff -u "$target" "$expected" >&2 || true
+      stale=$((stale + 1))
+    fi
+    rm -f "$expected"
+  else
+    mv "$expected" "$target"
+  fi
+}
 
-docs="$(mktemp)"; dirs="$(mktemp)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+docs="$work/docs"; dirs="$work/dirs"
 git ls-files 'lode/**/*.md' 'lode/*.md' | sort > "$docs"
 # Every directory that has any tracked doc beneath it (self + all ancestors up to lode).
 while IFS= read -r md; do
@@ -22,7 +62,12 @@ done < "$docs" | sort -u > "$dirs"
 readme="lode/README.md"
 begin="<!-- INDEX:BEGIN -->"
 end="<!-- INDEX:END -->"
-tmp="$(mktemp)"
+if ! grep -Fx "$begin" "$readme" >/dev/null || ! grep -Fx "$end" "$readme" >/dev/null; then
+  echo "✗ lode README is missing index markers" >&2
+  exit 1
+fi
+stale=0
+tmp="$work/readme-index"
 {
   echo "$begin"; echo
   while IFS= read -r md; do
@@ -32,17 +77,19 @@ tmp="$(mktemp)"
   done < "$docs"
   echo; echo "$end"
 } > "$tmp"
+readme_expected="$work/README.md"
 awk -v b="$begin" -v e="$end" -v f="$tmp" '
   $0==b{system("cat " f); skip=1; next}
   $0==e{skip=0; next}
   !skip{print}
-' "$readme" > "$readme.new" && mv "$readme.new" "$readme"
-rm -f "$tmp"
+' "$readme" > "$readme_expected"
+finish_file "$readme" "$readme_expected"
 
 # --- 2. per-directory OKF index.md (progressive disclosure) -------------------
 count=0
 while IFS= read -r d; do
   rel="${d#lode/}/"; [ "$d" = "lode" ] && rel="lode/"
+  expected="$work/index-$count.md"
   {
     echo "---"
     echo "type: Index"
@@ -65,9 +112,17 @@ while IFS= read -r d; do
       is_reserved "$md" && continue
       printf -- '- [%s](%s)\n' "$(title_of "$md")" "$(basename "$md")"
     done < "$docs"
-  } > "$d/index.md"
+  } > "$expected"
+  finish_file "$d/index.md" "$expected"
   count=$((count + 1))
 done < "$dirs"
 
-rm -f "$docs" "$dirs"
-echo "✓ lode index refreshed: README global index + ${count} per-directory index.md"
+if [ "$mode" = "check" ]; then
+  if [ "$stale" -gt 0 ]; then
+    echo "✗ lode index stale: $stale generated file(s) differ (run make docs)" >&2
+    exit 1
+  fi
+  echo "✓ lode index fresh: README global index + ${count} per-directory index.md"
+else
+  echo "✓ lode index refreshed: README global index + ${count} per-directory index.md"
+fi

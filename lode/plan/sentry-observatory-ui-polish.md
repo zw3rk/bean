@@ -203,6 +203,10 @@ schemas.
   records that no mainnet off-heap/LSM index, ClickHouse endpoint, Wrangler deploy environment,
   controlled mainnet node, or upstream deployed-contract authority is available in this worktree, and
   no newly actionable bounded local UI/API/test slice remains.
+- [x] Current parallel continuation audit is mirrored in the analytics ledger:
+  [CNT/DEX continuation audit and lode index gate - 2026-06-29](../reports/2026-06-29-cnt-dex-continuation-audit-index-gate.md)
+  records that the UI and protocol audits found no locally closable public DEX/CNT item, while the
+  one local tooling gap was closed by adding generated-index freshness to `docs-check`.
 - [ ] Additional DEX visibility beyond Minswap V1/V2 + SundaeSwap V3 remains missing by design until
   each protocol decoder is researched, implemented, tested, registered, exported, loaded, and reflected
   in `/v1/dex/coverage`.

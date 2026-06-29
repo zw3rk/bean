@@ -42,6 +42,7 @@ title: "plan/ index"
 - [Kalxas TapTools-plus comprehensive roadmap](kalxas-taptools-plus-roadmap.md)
 - [Koios parity — the 6 out-of-substrate endpoint increments](koios-parity-out-of-substrate-increments.md)
 - [Koios parity roadmap — bring Kalxas to full Koios API coverage](koios-parity-roadmap.md)
+- [Light bean-relay — build + deploy handoff (#58)](light-relay-build-handoff.md)
 - [Live performance & diffusion measurement framework (JFR-native)](live-performance-framework.md)
 - [Plan — in-node Mithril snapshot verification (ADR-0013 track 1)](mithril-in-node-verification.md)
 - [Module-boundaries refactor — restore native confinement + consensus separation](module-boundaries-refactor.md)
