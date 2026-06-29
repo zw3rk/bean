@@ -161,6 +161,11 @@ schemas.
   QueryIndex resolver plus bean-index resolver snapshot/lookup endpoints and the Splash/Spectrum
   consumed-order audit command are checked as local slices, while ingest-cache/live-evidence and
   Splash public coverage remain unchecked.
+- [x] 2026-06-29 next parallel-worker batch is mirrored in the analytics ledger:
+  [bean-cnt-dex-analytics.md](bean-cnt-dex-analytics.md#next-parallel-worker-batch-after-minswapsplash-slices-2026-06-29)
+  records the active Minswap ingest-cache worker and the ready-but-blocked WingRiders, CNT/CIP-26,
+  Worker/static deploy, deterministic mempool, live pending/filled, Splash/Spectrum, VyFinance, and
+  Muesli/GeniusYield worker prompts.
 - [x] Latest recent-DEX-trades/order-detail UI is public: the ClickHouse schema migration,
   Worker/static deploy, public `/v1/dex/trades` evidence, and populated Sundae order-detail rows are
   recorded in the verification log.

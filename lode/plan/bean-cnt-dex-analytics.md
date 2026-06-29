@@ -1709,6 +1709,66 @@ new external evidence.
   commits, re-check `git status`, `git rev-list --left-right --count master...HEAD`, and
   `git rev-list --merges --count master..HEAD`, then land by fast-forward only.
 
+### Next parallel-worker batch after Minswap/Splash slices (2026-06-29)
+
+This is the current assignment plan after the second parallel backlog audit. Keep these as discrete
+spawn prompts or operator handoffs; do not collapse blocked evidence gates into local-code todos.
+
+- [x] Close the read-only backlog-audit explorer and record its output in the todo ledger: Godel the
+  3rd (`019f12b7-6528-7521-b631-c92d0fe89d95`) split the remaining work into local Minswap cache
+  wiring, WingRiders/CNT/deploy operator gates, deterministic mempool proof, live pending/filled
+  proof, Splash/Spectrum/VyFinance external authority research, Muesli/GeniusYield real-vector
+  scans, and final linear-only landing.
+- [x] Local main-agent slice: expose the bean-index Minswap V2 LP-asset-to-pair snapshot surface needed
+  by the ingest cache. Completed by `114148a36 Expose Minswap V2 pool-pair snapshot`; focused
+  verification: `nix develop --accept-flake-config -c gradle --no-daemon :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolverTest --tests
+  com.zw3rk.bean.index.http.RichHttpServerTest --rerun-tasks` and `nix develop
+  --accept-flake-config -c make docs-check`.
+- [ ] Active worker slice `Laplace the 3rd` (`019f12b7-4284-7872-88b6-c24c779071eb`): implement the
+  sentry-ingest cached Minswap V2 HTTP resolver/config wiring against the bean-index snapshot/lookup
+  surface. Acceptance: refresh happens out of band, pending-order hot path never performs HTTP,
+  malformed/down/stale/missing/duplicate data resolves fail-closed without ingestion failure, focused
+  sentry-ingest tests pass, and the production/live-evidence gate remains unchecked.
+- [ ] Next unblocked code-review/integration task: when Laplace reports, review only its
+  `sentry-ingest`/config/nix diff, run the focused tests it reports plus any affected
+  `PendingDexOrderPushSink` tests, update this ledger, and commit it as a separate meaningful commit.
+- [ ] WingRiders production coverage worker prompt is ready but blocked on Box B/Box A/Cloudflare
+  access: own `scripts/wingriders-v2-backfill-load.sh`, `CntDexExportMain`, `WingRidersV2`,
+  ClickHouse promotion, Worker/static coverage copy, and evidence archive until
+  `public_row_dexes=WINGRIDERS_V2` plus public route/UI evidence pass.
+- [ ] Recurring CNT/CIP-26 operator worker prompt is ready but blocked on production registry mirror and
+  ClickHouse access: own `scripts/cip26-registry-refresh.sh`, `scripts/cip26-cnt-reload.sh`,
+  `Cip26Registry`, CNT export/load, `cnt-dex-verify`, `cnt-label-audit`, and public
+  `/v1/cnt/{tokens,token}` evidence for each refresh.
+- [ ] Worker/static deploy evidence worker prompt is ready but should run only after a deploy/reload:
+  own `cloud/sentry-api-cf/src/worker.ts`, `public/index.html`, `public/panel-format.js`,
+  `scripts/sentry-api-cf-deploy.sh`, and `scripts/dex-cnt-operational-evidence.sh` until
+  `/v1/status`, Worker git/deploy metadata, `/v1/dex/coverage`, representative routes, label audits,
+  and screenshot/HTML evidence are archived.
+- [ ] Deterministic mainnet mempool worker prompt is ready but blocked on a controlled mainnet node that
+  can feed sentry inbound: own `lode/runbooks/sentry-mempool-feed.md`, `PendingDexOrderPushSink`,
+  `scripts/pending-order-local-evidence.sh`, and public body/stream routes until body bytes, digests,
+  timestamps, stream frames, and browser evidence are archived.
+- [ ] Live pending/filled proof worker prompt is ready but blocked on deterministic mainnet mempool
+  capture plus real DEX traffic: own `PendingOrderDetector`, `PendingOrders`,
+  `PendingDexOrderPushSink`, Worker pending-order routes, and observatory panel evidence until one
+  decoded pending order and one consumed-output filled/reconciled event are public and reconciled.
+- [ ] Splash/Spectrum authority-research worker prompt is ready but blocked on primary source/operator
+  evidence or full-index consumed-order evidence: own `lode/research/dex/splash-spectrum.md`,
+  `SplashSpectrumConsumedOrderAudit{Main}`, Splash/Spectrum decoder families, and fixture resources
+  until unresolved script families, stable refs, live order/beacon hashes, and consumed-order vectors
+  are authoritative.
+- [ ] VyFinance authority-research worker prompt is ready but blocked on primary deployed-contract
+  evidence: own `lode/research/dex/vyfinance.md`, VyFinance reports, provisional fixtures, and
+  `VyFinanceFixtureSeedTest` until a reproducible source/hash manifest, audit appendix, official
+  hash list, or signed operator manifest exists before any public registry registration.
+- [ ] Muesli/GeniusYield real-vector worker prompt is ready but blocked on full mainnet off-heap/LSM or
+  dbsync-equivalent source: own `MuesliSwapAmmOneSideDepositAuditMain`,
+  `MuesliSwapOrderBookAuditMain`, `GeniusYieldOrderBookAuditMain`, fixture resources, and research
+  reports until archived scan JSON either pins real fixtures/tests or proves absence in the target
+  range.
+
 ### Open missing-item todo ledger (2026-06-27)
 
 - [x] Deploy the latest DEX trades/order-detail slice to production before treating public
