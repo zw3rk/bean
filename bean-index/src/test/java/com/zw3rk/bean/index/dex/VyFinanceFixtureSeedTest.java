@@ -41,25 +41,29 @@ final class VyFinanceFixtureSeedTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final String POOL = "/dex/vyfinance/provisional/pool-ada-vyfi.properties";
   private static final String ORDER = "/dex/vyfinance/provisional/order-ada-vyfi.properties";
+  private static final String ORDER_ADA_USDA =
+      "/dex/vyfinance/provisional/order-ada-usda.properties";
   private static final String API_LOCATOR_ADA_USDA =
       "/dex/vyfinance/provisional/api-row-ada-usda.properties";
 
   @Test
   void provisionalSeedsPinApiAndLedgerProvenance() {
-    Fixture pool = load(POOL);
-    Fixture order = load(ORDER);
+    Fixture adaVyfiPool = load(POOL);
+    Fixture adaVyfiOrder = load(ORDER);
 
-    for (Fixture fixture : List.of(pool, order)) {
+    for (Fixture fixture : loadLedgerSeeds()) {
       assertEquals("mainnet", required(fixture.properties(), "network"), fixture.resource());
       assertTrue(required(fixture.properties(), "api_source").contains("api-v3.vyfi.io/lp"));
       assertEquals("1.0.159", required(fixture.properties(), "api_app_version"));
-      assertEquals("ADA/VYFI", fixture.apiPair());
-      assertEquals(
-          "lovelace/804f5544c1962a40546827cab750a88404dc7108c0f588b72964754f56594649",
-          fixture.apiUnitsPair());
+      assertTrue(fixture.apiPair().contains("/"), fixture.resource());
+      assertTrue(fixture.apiUnitsPair().startsWith("lovelace/"), fixture.resource());
       assertTrue(Boolean.parseBoolean(required(fixture.properties(), "api_is_live")));
-      assertEquals(pool.address(), fixture.apiPoolAddress(), fixture.resource());
-      assertEquals(order.address(), fixture.apiOrderAddress(), fixture.resource());
+      if (fixture.surface().contains("_pool_")) {
+        assertEquals(fixture.address(), fixture.apiPoolAddress(), fixture.resource());
+      }
+      if (fixture.surface().contains("_order_")) {
+        assertEquals(fixture.address(), fixture.apiOrderAddress(), fixture.resource());
+      }
       assertTrue(required(fixture.properties(), "koios_source").contains("address_utxos"));
       assertTrue(required(fixture.properties(), "koios_source").contains("datum_info"));
       assertTrue(required(fixture.properties(), "koios_source").contains("tx_info"));
@@ -70,11 +74,20 @@ final class VyFinanceFixtureSeedTest {
       assertFalse(fixture.referenceScriptPresent(), fixture.resource());
       assertFalse(fixture.isSpent(), fixture.resource());
     }
+
+    for (Fixture fixture : List.of(adaVyfiPool, adaVyfiOrder)) {
+      assertEquals("ADA/VYFI", fixture.apiPair());
+      assertEquals(
+          "lovelace/804f5544c1962a40546827cab750a88404dc7108c0f588b72964754f56594649",
+          fixture.apiUnitsPair());
+      assertEquals(adaVyfiPool.address(), fixture.apiPoolAddress(), fixture.resource());
+      assertEquals(adaVyfiOrder.address(), fixture.apiOrderAddress(), fixture.resource());
+    }
   }
 
   @Test
   void provisionalSeedsPinAddressCredentialsAndDatumHashes() {
-    for (Fixture fixture : List.of(load(POOL), load(ORDER))) {
+    for (Fixture fixture : loadLedgerSeeds()) {
       assertTrue(fixture.address().startsWith("addr1"), fixture.resource());
       assertEquals(28, fixture.paymentCredential().length, fixture.resource());
       assertEquals(
@@ -153,25 +166,43 @@ final class VyFinanceFixtureSeedTest {
     assertEquals("VYFI", required(order.properties(), "asset_b_label"));
     assertEquals(new BigInteger("5000000"), bigInt(order.properties(), "asset_b_quantity"));
 
-    PlutusData.Constr top =
-        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(order.inlineDatum()));
-    assertArrayEquals(
-        hex(order.properties(), "expected_order_bytes"),
-        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(0)).bytes());
-    PlutusData.Constr action = assertInstanceOf(PlutusData.Constr.class, top.fields().get(1));
+    assertOrderDatumShape(order);
+  }
+
+  @Test
+  void provisionalAdaUsdaOrderSeedPinsFirstLpRowShape() {
+    Fixture order = load(ORDER_ADA_USDA);
+    Properties p = order.properties();
+
+    assertEquals("amm_order_provisional", order.surface());
+    assertEquals("current_first_lp_row", required(p, "api_row_selection"));
+    assertEquals("ADA/USDA", order.apiPair());
     assertEquals(
-        Integer.parseInt(required(order.properties(), "expected_action_constructor")),
-        action.alternative());
+        "lovelace/fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae45655534441",
+        order.apiUnitsPair());
+    assertEquals(order.address(), order.apiOrderAddress());
+    assertEquals("", order.stakeAddress());
+    assertFalse(order.inlineDatumPresent());
+    assertFalse(Boolean.parseBoolean(required(p, "api_pool_utxo_available_at_capture")));
+    assertEquals(0, Integer.parseInt(required(p, "asset_count")));
+
     assertEquals(
-        Integer.parseInt(required(order.properties(), "expected_action_fields")),
-        action.fields().size());
+        "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456",
+        required(p, "api_b_asset_policy"));
+    assertEquals("55534441", required(p, "api_b_asset_name"));
     assertEquals(
-        bigInt(order.properties(), "expected_action_int"), dataInt(action.fields().get(0)));
+        "f7f9777979a2a96777823f149e6696954f43967fc56cfc7095a33f98",
+        required(p, "api_main_nft_policy"));
+    assertEquals(
+        "e4b858e5531da1ce3613750503ab1367fb2982320f107489c98402f6",
+        required(p, "api_lp_token_policy"));
+
+    assertOrderDatumShape(order);
   }
 
   @Test
   void provisionalSeedsDoNotImplyVyFinancePublicCoverage() {
-    for (Fixture fixture : List.of(load(POOL), load(ORDER))) {
+    for (Fixture fixture : loadLedgerSeeds()) {
       assertFalse(
           Boolean.parseBoolean(required(fixture.properties(), "source_authority_verified")));
       assertFalse(
@@ -223,6 +254,32 @@ final class VyFinanceFixtureSeedTest {
 
   private static BigInteger dataInt(PlutusData data) {
     return assertInstanceOf(PlutusData.DataInt.class, data).value();
+  }
+
+  private static void assertOrderDatumShape(Fixture order) {
+    PlutusData.Constr top =
+        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(order.inlineDatum()));
+    assertArrayEquals(
+        hex(order.properties(), "expected_order_bytes"),
+        assertInstanceOf(PlutusData.DataBytes.class, top.fields().get(0)).bytes(),
+        order.resource());
+    PlutusData.Constr action = assertInstanceOf(PlutusData.Constr.class, top.fields().get(1));
+    assertEquals(
+        Integer.parseInt(required(order.properties(), "expected_action_constructor")),
+        action.alternative(),
+        order.resource());
+    assertEquals(
+        Integer.parseInt(required(order.properties(), "expected_action_fields")),
+        action.fields().size(),
+        order.resource());
+    assertEquals(
+        bigInt(order.properties(), "expected_action_int"),
+        dataInt(action.fields().get(0)),
+        order.resource());
+  }
+
+  private static List<Fixture> loadLedgerSeeds() {
+    return List.of(load(POOL), load(ORDER), load(ORDER_ADA_USDA));
   }
 
   private static Fixture load(String resource) {
