@@ -41,6 +41,8 @@ final class VyFinanceFixtureSeedTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final String POOL = "/dex/vyfinance/provisional/pool-ada-vyfi.properties";
   private static final String ORDER = "/dex/vyfinance/provisional/order-ada-vyfi.properties";
+  private static final String API_LOCATOR_ADA_USDA =
+      "/dex/vyfinance/provisional/api-row-ada-usda.properties";
 
   @Test
   void provisionalSeedsPinApiAndLedgerProvenance() {
@@ -185,20 +187,46 @@ final class VyFinanceFixtureSeedTest {
             .anyMatch(d -> d.displayName().toLowerCase().contains("vyfinance")));
   }
 
+  @Test
+  void mutableOfficialApiLocatorSeedDoesNotImplyVyFinancePublicCoverage() {
+    Properties locator = loadProperties(API_LOCATOR_ADA_USDA);
+
+    assertEquals("mainnet", required(locator, "network"));
+    assertEquals("official_api_locator_provisional", required(locator, "surface"));
+    assertEquals("1.0.159", required(locator, "api_app_version"));
+    assertEquals("ADA/USDA", required(locator, "api_pair"));
+    assertEquals(
+        "lovelace/fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae45655534441",
+        required(locator, "api_units_pair"));
+    assertTrue(required(locator, "api_source").contains("api-v3.vyfi.io/lp"));
+    assertTrue(required(locator, "api_lp_token").matches("[0-9a-f]{56}-[0-9A-Fa-f]+"));
+
+    String poolCred =
+        CardanoAddress.paymentCredentialHex(
+                Bech32.decode(required(locator, "api_pool_validator_utxo_address")).data())
+            .orElseThrow();
+    String orderCred =
+        CardanoAddress.paymentCredentialHex(
+                Bech32.decode(required(locator, "api_order_validator_utxo_address")).data())
+            .orElseThrow();
+    assertEquals(56, poolCred.length());
+    assertEquals(56, orderCred.length());
+    assertFalse(poolCred.equals(orderCred), "pool and order validators are distinct");
+
+    assertFalse(Boolean.parseBoolean(required(locator, "source_authority_verified")));
+    assertFalse(
+        Boolean.parseBoolean(required(locator, "official_api_authoritative_for_contracts")));
+    assertFalse(Boolean.parseBoolean(required(locator, "decoder_registered")));
+    assertFalse(Boolean.parseBoolean(required(locator, "public_coverage_verified")));
+    assertThrows(IllegalArgumentException.class, () -> Dex.valueOf("VYFINANCE"));
+  }
+
   private static BigInteger dataInt(PlutusData data) {
     return assertInstanceOf(PlutusData.DataInt.class, data).value();
   }
 
   private static Fixture load(String resource) {
-    Properties p = new Properties();
-    try (InputStream in = VyFinanceFixtureSeedTest.class.getResourceAsStream(resource)) {
-      if (in == null) {
-        throw new IllegalStateException("missing resource " + resource);
-      }
-      p.load(in);
-    } catch (IOException e) {
-      throw new IllegalStateException("failed to read " + resource, e);
-    }
+    Properties p = loadProperties(resource);
     String txId = required(p, "tx_id");
     long outputIndex = Long.parseLong(required(p, "output_index"));
     return new Fixture(
@@ -225,6 +253,19 @@ final class VyFinanceFixtureSeedTest {
         Integer.parseInt(required(p, "expected_top_fields")),
         hex(p, "inline_datum"),
         p);
+  }
+
+  private static Properties loadProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = VyFinanceFixtureSeedTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
   }
 
   private static byte[] hex(Properties p, String key) {

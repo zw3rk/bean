@@ -2712,6 +2712,11 @@ integration gate is actually complete.
   inline-datum counts, and explicit `source_artifact_resolved=false`, `decoder_registered=false`, and
   `public_coverage_verified=false` flags. `SplashSpectrumFixtureSeedTest` proves those families stay
   tracked but absent from `DexRegistry.mainnet()`.
+- [x] 2026-06-29 VyFinance mutable API locator seed:
+  `api-row-ada-usda.properties` records the ADA/USDA row from the official-source recheck as a
+  locator-only seed with pool/order addresses, LP token, app version, and explicit non-authority flags.
+  `VyFinanceFixtureSeedTest` derives the validator credentials from the addresses and proves the row
+  does not imply `Dex.VYFINANCE`, registry membership, decoder registration, or public coverage.
 - [x] 2026-06-28 WingRiders ADA-to-DJED and stableswap variant guard:
   `constant-product-djed-d849.properties` now records the expected ADA offer and DJED minimum receive
   fields for a real constant-product request. `WingRidersV2OrderDecoderTest` proves that request
