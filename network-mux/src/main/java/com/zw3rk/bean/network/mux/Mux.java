@@ -376,16 +376,17 @@ public final class Mux implements AutoCloseable {
       // SDUs/bytes, short-to-medium uptime) from an idle-timeout close (low traffic), which the
       // catch-up relay-drop investigation needs.
       long upMillis = (System.nanoTime() - startNanos) / 1_000_000L;
-      // Quiet a connection that never carried a single mux SDU (sdus == 0): it never spoke the
-      // protocol at all — a port scanner / HTTP probe (proto id 0x2F31 = "/1" from an HTTP request
-      // line), a TCP-connect-then-silence scan, or a discovered peer that accepts TCP but never
-      // serves N2N (read-timeout reaped). None carry diagnostic value (the catch-up/relay-drop
-      // investigations key off SDUs/bytes, which are zero here) and on a publicly reachable +
-      // actively
-      // dialing node they are routine + high-volume. Everything that DID speak the mux — real peer
-      // resets, EOF, mid-stream framing faults (sdus > 0) — still logs the full one-liner.
-      boolean neverSpokeMux = sdus == 0;
-      if (!neverSpokeMux) {
+      // Quiet a connection that never carried a real mux conversation — see quietTermination: a
+      // never-spoke scan (sdus == 0: a port scanner / HTTP probe with proto id 0x2F31 = "/1", a
+      // TCP-connect-then-silence scan, or a peer that accepts TCP but never serves N2N) OR a
+      // handshake-only connection we refused locally (sdus == 1 + LOCAL: it sent only the handshake
+      // frame and we closed it — wrong network magic, a capability probe, a malformed proposal —
+      // before any mini-protocol ran; a legit peer reaches sdus > 1). Both are routine, high-volume
+      // churn on a publicly reachable + dialing node with no diagnostic value here. The wrong-network
+      // REFUSAL itself is still recorded in the ProtocolViolationLog (#53), so adversary
+      // observability is unaffected — this only drops the redundant per-connection churn line.
+      // Everything that DID converse (sdus > 1, or a peer-initiated drop) still logs the one-liner.
+      if (!quietTermination(sdus, closedLocally)) {
         // who closed it (local churn vs peer reset/EOF) + a per-channel activity summary naming
         // which
         // mini-protocols were live (and which never spoke) when it dropped.
@@ -421,6 +422,18 @@ public final class Mux implements AutoCloseable {
       sb.append(ch.describe(now));
     }
     return sb.toString();
+  }
+
+  /**
+   * Whether a terminated mux connection carries no diagnostic value and should not be logged: a
+   * never-spoke scan ({@code sdus == 0}) or a handshake-only connection we refused locally ({@code
+   * sdus == 1 && closedLocally} — a wrong-network / capability-probe / malformed-proposal dial that
+   * never reached a mini-protocol; a real peer reaches {@code sdus > 1}). Package-visible + pure so
+   * the predicate is unit-tested without driving a live bearer. The refusal itself is still counted
+   * in the ProtocolViolationLog (#53); this governs only the redundant connection-churn one-liner.
+   */
+  static boolean quietTermination(long sdus, boolean closedLocally) {
+    return sdus == 0 || (sdus == 1 && closedLocally);
   }
 
   /**
