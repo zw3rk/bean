@@ -69,7 +69,10 @@ public final class RelayService implements AutoCloseable {
       String bodyStore,
       String bodyDir,
       int upstreamListenPort,
-      String poolColdVKeyHex) {
+      String poolColdVKeyHex,
+      // #58 W8: join the fly diffusion swarm — header-follow the app's other machines (via
+      // <FLY_APP_NAME>.internal) and pull bodies on demand. Orthogonal to the upstream mode.
+      boolean swarm) {
 
     /** Dial-mode config (topology (ii): the relay dials the upstream; no upstream listener). */
     public Config(
@@ -95,7 +98,8 @@ public final class RelayService implements AutoCloseable {
           bodyStore,
           bodyDir,
           0,
-          null);
+          null,
+          false);
     }
   }
 
@@ -104,6 +108,7 @@ public final class RelayService implements AutoCloseable {
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain fan-out only
   private final RelayServer relay;
   private final RelayUpstreamListener upstreamListener; // non-null ⇒ topology (i) listen mode
+  private final RelaySwarm swarm; // non-null ⇒ joined the fly diffusion swarm (#58 W8)
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
 
@@ -116,7 +121,26 @@ public final class RelayService implements AutoCloseable {
         "disk".equalsIgnoreCase(config.bodyStore())
             ? new DiskBodyStore(java.nio.file.Path.of(config.bodyDir()))
             : new InMemoryBodyStore(config.bodyCacheBlocks());
-    this.window = new WindowedChainReader(config.windowHeaders(), bodyStore, null);
+    // #58 W8: in swarm mode, discover the app's other machines and make the window's
+    // body-cache-miss
+    // refetch pull bodies on demand from a peer (traffic-min: headers gossip; bodies pulled
+    // lazily).
+    SwarmPeers swarmPeers = config.swarm() ? SwarmPeers.forFlyApp() : null;
+    if (config.swarm() && swarmPeers == null) {
+      System.err.println(
+          "⚠️  --swarm requested but FLY_APP_NAME is unset (not a fly env) — running without a"
+              + " swarm");
+    }
+    WindowedChainReader.BodyFetcher refetch =
+        swarmPeers == null
+            ? null
+            : new SwarmBodyFetcher(swarmPeers::peers, config.listenPort(), config.networkMagic());
+    this.window = new WindowedChainReader(config.windowHeaders(), bodyStore, refetch);
+    this.swarm =
+        swarmPeers == null
+            ? null
+            : new RelaySwarm(
+                swarmPeers, config.listenPort(), config.networkMagic(), window, running::get);
     this.txForwarder = config.txBuffer() > 0 ? new RelayTxForwarder(config.txBuffer()) : null;
     // The public fan-out listener. The per-peer reader is the identity (the `peer` label IS the
     // real
@@ -151,9 +175,12 @@ public final class RelayService implements AutoCloseable {
 
   /** Start following the upstream (on a virtual thread) and accepting public peers. */
   public void start() {
+    if (swarm != null) {
+      swarm.start(); // #58 W8: discover + header-follow the app's other machines
+    }
     if (upstreamListener != null) {
       upstreamListener.start(); // topology (i): accept the producer's dial-in and follow it
-    } else {
+    } else if (!config.upstreamHost().isEmpty()) {
       follower =
           Thread.ofVirtual()
               .name("relay-follow")
@@ -168,6 +195,8 @@ public final class RelayService implements AutoCloseable {
                           config.reconnectBackoffMillis(),
                           txForwarder));
     }
+    // else: no direct upstream — a pure-swarm fan-out machine gets its chain from peer machines
+    // only.
     relay.start();
   }
 
@@ -193,7 +222,10 @@ public final class RelayService implements AutoCloseable {
 
   @Override
   public void close() {
-    running.set(false); // stop the follow loop's reconnect
+    running.set(false); // stop the follow loop's reconnect (and the swarm follow loops)
+    if (swarm != null) {
+      swarm.close();
+    }
     if (upstreamListener != null) {
       upstreamListener.close(); // topology (i): stop accepting producer dial-ins
     }

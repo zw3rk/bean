@@ -168,6 +168,35 @@ public final class WindowedChainReader implements ChainReader, AutoCloseable {
   }
 
   /**
+   * Append a <b>header only</b> (no body) — the traffic-minimizing intra-swarm path (#58 W8.3): a
+   * swarm machine gossips headers cheaply and holds only the header until a consumer actually asks
+   * for the block, at which point {@link #block} pulls the one body on demand via the {@link
+   * BodyFetcher} and caches it. Same single check as {@link #addBlock} (it must link the tip);
+   * returns {@code false} if it does not extend our chain. Requires a {@code refetch} be wired
+   * (else a body request for this header is an unrecoverable miss).
+   */
+  public synchronized boolean addHeader(
+      long blockNo, long slotNo, byte[] hash, byte[] prevHash, byte[] header) {
+    Entry tip = window.peekLast();
+    if (tip != null && !java.util.Arrays.equals(tip.hash(), prevHash)) {
+      return false; // does not extend our chain
+    }
+    Entry entry = new Entry(blockNo, slotNo, hash, prevHash, header);
+    window.addLast(entry);
+    byHash.put(key(entry.hash()), entry);
+    byNumber.put(entry.blockNo(), entry);
+    // No bodies.put — the body is pulled on demand (block()) from a peer and cached then.
+    while (window.size() > maxHeaders) {
+      Entry old = window.removeFirst();
+      byHash.remove(key(old.hash()));
+      byNumber.remove(old.blockNo());
+      bodies.remove(old.hash());
+    }
+    bumpTip();
+    return true;
+  }
+
+  /**
    * Roll the window back so {@code point} becomes the tip, dropping every later block (and its
    * body). {@link Point#ORIGIN} clears the window. Returns {@code false} when {@code point} is not
    * a (non-origin) block we still hold.

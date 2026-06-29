@@ -269,6 +269,96 @@ public final class RelayFollower {
   }
 
   /**
+   * A <b>header-only</b> follow (#58 W8.3, the intra-swarm traffic-minimizing path): the same
+   * pipelined ChainSync as {@link #syncInto}, but each header is added via {@link
+   * WindowedChainReader#addHeader} and it <b>never BlockFetches</b>. Bodies are pulled on demand by
+   * {@link WindowedChainReader#block} (the window's {@code BodyFetcher}) only when a consumer
+   * actually requests one — so a body crosses the expensive 6PN swarm link once, only on real
+   * demand. Returns the number of headers added this run. (Structurally mirrors {@link #syncInto};
+   * the duplication is tracked for the W2.3 {@code N2nFollowClient} extraction.)
+   */
+  static int syncHeadersInto(
+      ChainSyncClient chainSync, WindowedChainReader window, BooleanSupplier running) {
+    List<Point> checkpoints = window.recentCheckpoints(CHECKPOINT_LADDER);
+    if (checkpoints.isEmpty()) {
+      checkpoints = List.of(Point.ORIGIN);
+    }
+    ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
+    if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
+      window.rollbackTo(Point.ORIGIN);
+      Point peerTip = notFound.tip().point();
+      if (peerTip.isOrigin()) {
+        return 0;
+      }
+      intersect = chainSync.findIntersect(List.of(peerTip));
+    }
+    if (!(intersect instanceof ChainSyncMessage.IntersectFound found)) {
+      throw new ProtocolException("swarm peer offered no usable intersection: " + intersect);
+    }
+
+    long received = received(window);
+    long tip = found.tip().blockNo();
+    int inFlight = 0;
+    boolean cursorPositioned = false;
+    int added = 0;
+
+    while (running.getAsBoolean()) {
+      int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH, tip - received));
+      while (inFlight < target) {
+        chainSync.sendRequestNext();
+        inFlight++;
+      }
+      ChainSyncMessage update = chainSync.receiveNext();
+      if (update instanceof ChainSyncMessage.AwaitReply) {
+        continue; // at the tip; nothing buffered (header-only). Load-bearing: NOT counted as a
+                  // reply.
+      }
+      inFlight--;
+      switch (update) {
+        case ChainSyncMessage.RollForward rollForward -> {
+          cursorPositioned = true;
+          BlockHeader header = BlockHeader.decode(rollForward.header());
+          if (!header.isConway()) {
+            throw new ProtocolException(
+                "relay cannot window a non-Conway header (era codecs pending): "
+                    + header.era().map(e -> e.displayName()).orElse("unknown era"));
+          }
+          tip = Math.max(tip, rollForward.tip().blockNo());
+          received = header.blockNo();
+          if (window.addHeader(
+              header.blockNo(),
+              header.slot(),
+              header.headerHash(),
+              header.prevHash(),
+              rollForward.header())) {
+            added++;
+          }
+        }
+        case ChainSyncMessage.RollBackward rollBackward -> {
+          if (cursorPositioned) {
+            boolean rolled = window.rollbackTo(rollBackward.point());
+            if (!rolled && !rollBackward.point().isOrigin()) {
+              throw new ProtocolException(
+                  "swarm peer rolled back to a point outside our window ("
+                      + rollBackward.point()
+                      + ") — resyncing");
+            }
+          } else {
+            window.rollbackTo(rollBackward.point());
+            cursorPositioned = true;
+          }
+          received = received(window);
+        }
+        case ChainSyncMessage.Done ignored -> {
+          return added; // peer terminated ChainSync cleanly — reconnect
+        }
+        default -> throw new ProtocolException("unexpected ChainSync message: " + update);
+      }
+    }
+    return added;
+  }
+
+  /**
    * Fetch the buffered headers' bodies in one ranged BlockFetch and add each block to the window.
    * Block bodies arrive tag-24 wrapped ({@code #6.24(bstr block)}); we unwrap them so the window
    * stores — and re-serves — the same verbatim block bytes the upstream served (a re-wrap on serve

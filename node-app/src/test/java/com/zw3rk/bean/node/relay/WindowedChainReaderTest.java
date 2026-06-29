@@ -188,6 +188,49 @@ final class WindowedChainReaderTest {
     assertTrue(reader.block(point(0)).isEmpty(), "refetch returned nothing");
   }
 
+  @Test
+  void addHeaderHoldsTheHeaderAndPullsTheBodyOnlyOnDemand() {
+    // The traffic-minimizing intra-swarm path (#58 W8.3): add HEADERS only, then a body is pulled
+    // from the refetch hook exactly once, on first request, and cached.
+    AtomicInteger refetches = new AtomicInteger();
+    var bodies = new ConcurrentHashMap<String, byte[]>();
+    for (int i = 0; i <= 4; i++) {
+      bodies.put(Long.toString(slot(i)), body(i));
+    }
+    WindowedChainReader reader =
+        new WindowedChainReader(
+            10,
+            10,
+            point -> {
+              refetches.incrementAndGet();
+              return Optional.ofNullable(bodies.get(Long.toString(point.slotNo())));
+            });
+    for (int i = 0; i <= 4; i++) {
+      byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
+      assertTrue(reader.addHeader(i, slot(i), hash(i), prev, header(i)), "addHeader(" + i + ")");
+    }
+    assertEquals(5, reader.headerCount());
+    assertEquals(0, refetches.get(), "no body is pulled until one is requested — traffic-min");
+
+    // The header serves immediately (no body needed for a header request).
+    assertArrayEquals(header(2), reader.nextHeader(point(1)).orElseThrow().header());
+    assertEquals(0, refetches.get(), "serving a header pulls no body");
+
+    // A body is pulled on demand on first request, then cached.
+    assertArrayEquals(body(3), reader.block(point(3)).orElseThrow());
+    assertEquals(1, refetches.get(), "exactly one on-demand body pull");
+    assertArrayEquals(body(3), reader.block(point(3)).orElseThrow());
+    assertEquals(1, refetches.get(), "the pulled body is cached — no second pull");
+  }
+
+  @Test
+  void addHeaderRejectsABlockThatDoesNotLinkTheTip() {
+    WindowedChainReader reader = new WindowedChainReader(10, 10);
+    assertTrue(reader.addHeader(0, slot(0), hash(0), new byte[0], header(0)));
+    // A header whose prevHash is not the current tip does not extend our chain.
+    assertFalse(reader.addHeader(2, slot(2), hash(2), hash(1), header(2)), "must link the tip");
+  }
+
   // ---- rollback within the window ---------------------------------------------------------------
 
   @Test

@@ -102,6 +102,8 @@ public final class RelayMain {
     long reconnectBackoffMillis = 5_000;
     String bodyStore = "mem"; // mem (RAM, disk-free default) | disk (off-heap segment files)
     String bodyDir = null; // disk store dir; defaults below when --body-store disk
+    boolean swarm =
+        false; // #58 W8: join the fly diffusion swarm (header-follow the app's machines)
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -109,6 +111,7 @@ public final class RelayMain {
         case "--upstream" -> upstream = args[++i];
         case "--upstream-listen" -> upstreamListen = Integer.parseInt(args[++i]);
         case "--pool-cold-vkey" -> poolColdVKeyHex = args[++i];
+        case "--swarm" -> swarm = true;
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--window-headers" -> windowHeaders = Integer.parseInt(args[++i]);
         case "--body-cache-blocks" -> bodyCacheBlocks = Integer.parseInt(args[++i]);
@@ -119,12 +122,18 @@ public final class RelayMain {
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
-    // Exactly one upstream mode: dial (--upstream, topology ii) XOR listen (--upstream-listen,
-    // topology i — the NAT'd producer dials in, authenticated against --pool-cold-vkey).
-    if ((upstream == null) == (upstreamListen == null)) {
+    // --upstream (dial, topology ii) and --upstream-listen (the producer dials in, topology i) are
+    // mutually exclusive; --swarm (join the fly mesh) is additive. At least one source is required
+    // —
+    // a pure --swarm machine gets its chain from peer machines only (no direct upstream).
+    if (upstream != null && upstreamListen != null) {
       throw new IllegalArgumentException(
-          "exactly one of --upstream <host:port> (dial) or --upstream-listen <port> (the producer"
-              + " dials in) is required");
+          "--upstream <host:port> (dial) and --upstream-listen <port> (the producer dials in) are"
+              + " mutually exclusive");
+    }
+    if (upstream == null && upstreamListen == null && !swarm) {
+      throw new IllegalArgumentException(
+          "one of --upstream <host:port>, --upstream-listen <port>, or --swarm is required");
     }
     if (upstreamListen != null && (poolColdVKeyHex == null || poolColdVKeyHex.length() != 64)) {
       throw new IllegalArgumentException(
@@ -145,36 +154,34 @@ public final class RelayMain {
     int window = windowHeaders != null ? windowHeaders : k + WINDOW_MARGIN;
     int bodyCache = bodyCacheBlocks != null ? bodyCacheBlocks : window;
 
+    // Resolve the upstream source: listen (topology i), dial (topology ii), or none (pure swarm).
+    String upstreamHost = "";
+    int upstreamPort = 0;
+    int upstreamListenPort = 0;
+    String coldVKeyHex = null;
     if (upstreamListen != null) {
-      // Listen mode (topology i): no dial host; the producer dials us, authenticated by cold vkey.
-      // Validate the hex up front (fail fast on a malformed key) — HexFormat throws on bad input.
-      java.util.HexFormat.of().parseHex(poolColdVKeyHex);
-      return new RelayService.Config(
-          magic,
-          "",
-          0,
-          listenPort,
-          window,
-          bodyCache,
-          txBuffer,
-          reconnectBackoffMillis,
-          bodyStore,
-          bodyDir,
-          upstreamListen,
-          poolColdVKeyHex);
+      java.util.HexFormat.of().parseHex(poolColdVKeyHex); // fail fast on a malformed key
+      upstreamListenPort = upstreamListen;
+      coldVKeyHex = poolColdVKeyHex;
+    } else if (upstream != null) {
+      HostPort upstreamAddr = parseHostPort(upstream);
+      upstreamHost = upstreamAddr.host();
+      upstreamPort = upstreamAddr.port();
     }
-    HostPort upstreamAddr = parseHostPort(upstream);
     return new RelayService.Config(
         magic,
-        upstreamAddr.host(),
-        upstreamAddr.port(),
+        upstreamHost,
+        upstreamPort,
         listenPort,
         window,
         bodyCache,
         txBuffer,
         reconnectBackoffMillis,
         bodyStore,
-        bodyDir);
+        bodyDir,
+        upstreamListenPort,
+        coldVKeyHex,
+        swarm);
   }
 
   private record HostPort(String host, int port) {}
