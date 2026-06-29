@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -53,6 +54,19 @@ public final class LocalFsBodyStore implements BodyStore {
   @Override
   public boolean has(String key) {
     return Files.exists(path(key));
+  }
+
+  @Override
+  public Optional<byte[]> get(String key) {
+    Path source = path(key);
+    if (!Files.isRegularFile(source)) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(Files.readAllBytes(source));
+    } catch (IOException e) {
+      throw new UncheckedIOException("reading body " + key, e);
+    }
   }
 
   @Override

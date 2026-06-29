@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.coordinator;
 
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -28,6 +29,9 @@ public interface BodyStore {
 
   /** True if a body is already stored under {@code key}. */
   boolean has(String key);
+
+  /** Stored body bytes for {@code key}, if present. */
+  Optional<byte[]> get(String key);
 
   /** Store {@code body} under {@code key} (idempotent for a content-addressed key). */
   void put(String key, byte[] body);

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.coordinator;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -48,6 +49,10 @@ final class CoordinatorServerTest {
     return x;
   }
 
+  private static String idHex(int b) {
+    return "%02x".formatted(b).repeat(32);
+  }
+
   private static ClaimResponse claim(HttpClient http, int port, String token, byte[] id)
       throws IOException, InterruptedException {
     byte[] body =
@@ -63,6 +68,98 @@ final class CoordinatorServerTest {
     HttpResponse<byte[]> resp = http.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
     assertEquals(200, resp.statusCode());
     return ClaimCodec.decodeResponse(resp.body());
+  }
+
+  @Test
+  void publicBodyGetReturnsStoredBytesWithoutBearer(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    byte[] body = new byte[] {1, 2, 3, 4};
+    store.put("raw/preview/tx/" + idHex(0x11), body);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+
+      HttpResponse<byte[]> resp =
+          HttpClient.newHttpClient()
+              .send(
+                  HttpRequest.newBuilder(
+                          URI.create(
+                              "http://127.0.0.1:"
+                                  + server.port()
+                                  + "/v1/bodies/preview/tx/"
+                                  + idHex(0x11)))
+                      .GET()
+                      .build(),
+                  HttpResponse.BodyHandlers.ofByteArray());
+
+      assertEquals(200, resp.statusCode());
+      assertArrayEquals(body, resp.body());
+      assertEquals(
+          "application/octet-stream", resp.headers().firstValue("Content-Type").orElse(""));
+      assertEquals(
+          "public, max-age=31536000, immutable",
+          resp.headers().firstValue("Cache-Control").orElse(""));
+    }
+  }
+
+  @Test
+  void publicBodyGetReturnsNotFoundForMissingBody(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+
+      HttpResponse<Void> resp =
+          HttpClient.newHttpClient()
+              .send(
+                  HttpRequest.newBuilder(
+                          URI.create(
+                              "http://127.0.0.1:"
+                                  + server.port()
+                                  + "/v1/bodies/preview/tx/"
+                                  + idHex(0x22)))
+                      .GET()
+                      .build(),
+                  HttpResponse.BodyHandlers.discarding());
+
+      assertEquals(404, resp.statusCode());
+    }
+  }
+
+  @Test
+  void publicBodyGetRejectsMalformedPathSegments(@TempDir Path dir) throws Exception {
+    BodyStore store = new LocalFsBodyStore(dir);
+    KnownBloomCache blooms = new KnownBloomCache(store, 1 << 16, 7);
+    CoordinatorConfig config =
+        new CoordinatorConfig("127.0.0.1", 0, dir, "s3cr3t", "", 1 << 16, 7, 60_000, 90, 16L << 20);
+    List<String> paths =
+        List.of(
+            "/v1/bodies/pre-view/tx/" + idHex(0x33),
+            "/v1/bodies/Preview/tx/" + idHex(0x33),
+            "/v1/bodies/preview/swap/" + idHex(0x33),
+            "/v1/bodies/preview/tx/" + "zz".repeat(32),
+            "/v1/bodies/preview/tx/" + "33".repeat(31),
+            "/v1/bodies/preview/tx/" + idHex(0x33) + "/extra",
+            "/v1/bodies/preview//" + idHex(0x33),
+            "/v1/bodies//tx/" + idHex(0x33));
+    try (CoordinatorServer server = new CoordinatorServer(config, store, blooms)) {
+      server.start();
+      HttpClient http = HttpClient.newHttpClient();
+
+      for (String path : paths) {
+        HttpResponse<Void> resp =
+            http.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                    .GET()
+                    .build(),
+                HttpResponse.BodyHandlers.discarding());
+        assertEquals(400, resp.statusCode(), path);
+      }
+    }
   }
 
   @Test
