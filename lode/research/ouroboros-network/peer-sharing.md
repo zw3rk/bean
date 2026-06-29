@@ -78,3 +78,34 @@ in compact constructors). Decode handles both definite and indefinite peer lists
 This is **slice 1** of the P2P milestone. Next: the peer-selection governor (cold/warm/hot
 targets + churn) consuming shared peers, then **ledger peers** (stake-weighted relays from
 on-chain pool registrations) + big-ledger peers for bootstrap/eclipse resistance.
+
+## Client-side discovery wiring (#100)
+
+The codec + `PeerSharingClient` (the pull: `MsgShareRequest(amount)` → `MsgSharePeers([peer])`
+→ `MsgDone`) and the inbound responder (`PeerSharingServer`, advertised via the handshake
+`peerSharing=1` flag, #131) existed; #100 closes the loop on the **client side of the live
+follow path** — actually *dialing* peers learned via PeerSharing.
+
+- **`PeerSharingDiscovery`** (`peerselection/`): the discovery *policy* around the client.
+  Each round picks a willing established peer (round-robin), asks for up to `amount`, and
+  admits the routable, novel results into a bounded, deduped pool. Mirrors the upstream
+  governor's `jobPeerShare` (`PeerSelection/Governor/Monitor.hs`): a pull from established
+  peers, gated by willingness. Every admit excludes **self** (a peer may share our own
+  advertised address back), **already-known** (already in the dialed set),
+  **recently-failed** (an exponential cool-off keyed by addr+port, like `PeerSelectionLoop`),
+  and **non-public** (`PublicAddressFilter`, PS-1). The wire interaction sits behind a
+  `PeerSharingQuerier` seam so the policy is unit-tested in-memory and end-to-end over the
+  real mini-protocol on a real mux.
+- **`MuxPeerSharingQuerier`** (node-app `p2p/`): the mux-backed querier — connect, handshake
+  requesting `peerSharing=1`, run `PeerSharingClient`, close. Willingness is the peer's
+  accepted handshake `peerSharing` flag (an unwilling peer is never sent a request — an
+  unexpected one resets the connection on many nodes). A dedicated short-lived connection (not
+  the follower's mux) keeps the live follow/diffusion path untouched.
+- **`FullNodeMain` wiring** is **opt-in** via `--peer-sharing-discovery` (default off ⇒ the
+  follow path is unchanged). When on (with `--ledger-peers`), a virtual-thread loop asks the
+  peers we currently follow for more, and `SharedPeerBlend` mixes the discovered pool into the
+  ledger-peer follow set (capped audition slots, deduped, target-bounded) — so the followed
+  set grows by gossip beyond the on-chain-registered relays `--ledger-peers` sees.
+
+Distinct from `PeerDiscovery.discoverFrom`, which does the same PeerSharing-client probe but
+one-shot, for **from-genesis** seed expansion (`FromGenesisSync`), not the live follow path.
