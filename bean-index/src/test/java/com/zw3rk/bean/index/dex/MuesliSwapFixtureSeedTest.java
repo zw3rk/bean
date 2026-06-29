@@ -103,7 +103,8 @@ final class MuesliSwapFixtureSeedTest {
         "/dex/muesliswap/amm/swap-worldmobile-2812.properties");
   }
 
-  private static void assertSwapVector(String beforeResource, String afterResource, String swapResource) {
+  private static void assertSwapVector(
+      String beforeResource, String afterResource, String swapResource) {
     DatumFixture before = loadDatumFixture(beforeResource);
     DatumFixture after = loadDatumFixture(afterResource);
     Properties swap = loadProperties(swapResource);
@@ -120,8 +121,10 @@ final class MuesliSwapFixtureSeedTest {
         new BigInteger(required(swap, "expected_delta_reserve_b")),
         new BigInteger(required(after.properties(), "pool_token_quantity"))
             .subtract(new BigInteger(required(before.properties(), "pool_token_quantity"))));
-    assertEquals(required(swap, "asset_out_label"), required(after.properties(), "pool_token_label"));
-    assertEquals(required(swap, "asset_out_policy"), required(after.properties(), "pool_token_policy"));
+    assertEquals(
+        required(swap, "asset_out_label"), required(after.properties(), "pool_token_label"));
+    assertEquals(
+        required(swap, "asset_out_policy"), required(after.properties(), "pool_token_policy"));
     assertEquals(required(swap, "asset_out_name"), required(after.properties(), "pool_token_name"));
     if (swap.containsKey("payout_asset_quantity")) {
       assertEquals(required(swap, "payout_asset_quantity"), required(swap, "expected_amount_out"));
@@ -205,7 +208,8 @@ final class MuesliSwapFixtureSeedTest {
         loadDatumFixture("/dex/muesliswap/amm/pool-worldmobile-withdraw-after-1750.properties");
     DatumFixture batch =
         loadDatumFixture("/dex/muesliswap/amm/batch-order-withdraw-worldmobile-c4ba.properties");
-    Properties withdraw = loadProperties("/dex/muesliswap/amm/withdraw-worldmobile-1750.properties");
+    Properties withdraw =
+        loadProperties("/dex/muesliswap/amm/withdraw-worldmobile-1750.properties");
 
     assertEquals(required(withdraw, "before_pool_ref"), before.ref());
     assertEquals(required(withdraw, "after_pool_ref"), after.ref());
@@ -213,7 +217,8 @@ final class MuesliSwapFixtureSeedTest {
     assertEquals(required(before.properties(), "spent_by_tx_id"), required(withdraw, "tx_id"));
     assertEquals(required(batch.properties(), "spent_by_tx_id"), required(withdraw, "tx_id"));
 
-    BigInteger deltaA = BigInteger.valueOf(after.coin()).subtract(BigInteger.valueOf(before.coin()));
+    BigInteger deltaA =
+        BigInteger.valueOf(after.coin()).subtract(BigInteger.valueOf(before.coin()));
     BigInteger deltaB =
         bigInt(after.properties(), "pool_token_quantity")
             .subtract(bigInt(before.properties(), "pool_token_quantity"));
@@ -245,7 +250,8 @@ final class MuesliSwapFixtureSeedTest {
     assertEquals(required(before.properties(), "spent_by_tx_id"), required(deposit, "tx_id"));
     assertEquals(required(batch.properties(), "spent_by_tx_id"), required(deposit, "tx_id"));
 
-    BigInteger deltaA = BigInteger.valueOf(after.coin()).subtract(BigInteger.valueOf(before.coin()));
+    BigInteger deltaA =
+        BigInteger.valueOf(after.coin()).subtract(BigInteger.valueOf(before.coin()));
     BigInteger deltaB =
         bigInt(after.properties(), "pool_token_quantity")
             .subtract(bigInt(before.properties(), "pool_token_quantity"));
@@ -266,6 +272,8 @@ final class MuesliSwapFixtureSeedTest {
   void orderBookOpenOrderSeedsRecordDatumAvailabilityBeforeDecoderWork() {
     OrderFixture v1 =
         loadOrderFixture("/dex/muesliswap/orderbook/order-v1-lovelace-76f3.properties");
+    OrderFixture v1Datum =
+        loadOrderFixture("/dex/muesliswap/orderbook/order-v1-cardogeo-2adf.properties");
     OrderFixture v11 =
         loadOrderFixture("/dex/muesliswap/orderbook/order-v1_1-xray-aa39.properties");
 
@@ -278,6 +286,15 @@ final class MuesliSwapFixtureSeedTest {
     assertEquals(0, v1.assetCount());
     assertFalse(Boolean.parseBoolean(required(v1.properties(), "is_spent")));
 
+    assertEquals("orderbook_v1_open_order", v1Datum.surface());
+    assertEquals(1_810_000L, v1Datum.coin());
+    assertEquals(28, v1Datum.paymentCredential().length);
+    assertEquals(32, v1Datum.datumHash().orElseThrow().length);
+    assertTrue(v1Datum.inlineDatum().isPresent());
+    assertTrue(v1Datum.datumInfoAvailable());
+    assertEquals(0, v1Datum.assetCount());
+    assertFalse(Boolean.parseBoolean(required(v1Datum.properties(), "is_spent")));
+
     assertEquals("orderbook_v1_1_open_order", v11.surface());
     assertEquals(1_900_000L, v11.coin());
     assertEquals(28, v11.paymentCredential().length);
@@ -288,6 +305,43 @@ final class MuesliSwapFixtureSeedTest {
     assertEquals("XRAY", required(v11.properties(), "xray_label"));
     assertEquals("100", required(v11.properties(), "xray_quantity"));
     assertEquals("58524159", required(v11.properties(), "xray_name"));
+  }
+
+  @Test
+  void orderBookV1OpenOrderDatumSeedPinsSourceShape() {
+    OrderFixture order =
+        loadOrderFixture("/dex/muesliswap/orderbook/order-v1-cardogeo-2adf.properties");
+    byte[] inline = order.inlineDatum().orElseThrow();
+
+    assertArrayEquals(order.datumHash().orElseThrow(), Blake2b.hash256(inline));
+    PlutusData.Constr top = assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(inline));
+    assertEquals(
+        Integer.parseInt(required(order.properties(), "expected_top_constructor")),
+        top.alternative());
+    assertEquals(
+        Integer.parseInt(required(order.properties(), "expected_top_fields")), top.fields().size());
+
+    PlutusData.Constr orderData =
+        assertInstanceOf(PlutusData.Constr.class, top.fields().getFirst());
+    assertEquals(
+        Integer.parseInt(required(order.properties(), "expected_order_constructor")),
+        orderData.alternative());
+    assertEquals(
+        Integer.parseInt(required(order.properties(), "expected_order_fields")),
+        orderData.fields().size());
+    assertArrayEquals(
+        HEX.parseHex(required(order.properties(), "expected_creator")),
+        assertInstanceOf(PlutusData.DataBytes.class, orderData.fields().get(0)).bytes());
+    assertArrayEquals(
+        HEX.parseHex(required(order.properties(), "expected_buy_policy")),
+        assertInstanceOf(PlutusData.DataBytes.class, orderData.fields().get(1)).bytes());
+    assertArrayEquals(
+        HEX.parseHex(required(order.properties(), "expected_buy_token_name")),
+        assertInstanceOf(PlutusData.DataBytes.class, orderData.fields().get(2)).bytes());
+    assertEquals(
+        new BigInteger(required(order.properties(), "expected_buy_amount")),
+        assertInstanceOf(PlutusData.DataInt.class, orderData.fields().get(3)).value());
+    assertEquals("Cardogeo", required(order.properties(), "expected_buy_token_label"));
   }
 
   @Test
@@ -360,6 +414,27 @@ final class MuesliSwapFixtureSeedTest {
     return p;
   }
 
+  private static byte[] hex(Properties p, String key) {
+    return HEX.parseHex(required(p, key));
+  }
+
+  private static Optional<byte[]> optionalHex(Properties p, String key) {
+    String value = p.getProperty(key, "").trim();
+    return value.isEmpty() ? Optional.empty() : Optional.of(HEX.parseHex(value));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
+  private static BigInteger bigInt(Properties p, String key) {
+    return new BigInteger(required(p, key));
+  }
+
   private static void assertLegacyFullMatchOrder(Properties p, String prefix) {
     byte[] inlineDatum = hex(p, prefix + "_inline_datum");
     assertArrayEquals(hex(p, prefix + "_datum_hash"), Blake2b.hash256(inlineDatum));
@@ -384,11 +459,13 @@ final class MuesliSwapFixtureSeedTest {
     PlutusData.Constr redeemer =
         assertInstanceOf(
             PlutusData.Constr.class, PlutusData.decode(hex(p, prefix + "_redeemer_cbor")));
-    assertEquals(Long.parseLong(required(p, prefix + "_redeemer_constructor")), redeemer.alternative());
+    assertEquals(
+        Long.parseLong(required(p, prefix + "_redeemer_constructor")), redeemer.alternative());
     assertTrue(redeemer.fields().isEmpty());
     assertEquals(
         required(p, prefix + "_creator_credential"),
-        CardanoAddress.paymentCredentialHex(Bech32.decode(required(p, prefix + "_payout_address")).data())
+        CardanoAddress.paymentCredentialHex(
+                Bech32.decode(required(p, prefix + "_payout_address")).data())
             .orElseThrow());
     if (optionalHex(p, prefix + "_request_policy").isEmpty()) {
       assertEquals(
@@ -397,10 +474,13 @@ final class MuesliSwapFixtureSeedTest {
       assertEquals("0", required(p, prefix + "_payout_asset_count"));
     } else {
       assertEquals(BigInteger.valueOf(1_500_000L), bigInt(p, prefix + "_payout_coin"));
-      assertEquals(required(p, prefix + "_request_policy"), required(p, prefix + "_payout_asset_policy"));
-      assertEquals(required(p, prefix + "_request_name"), required(p, prefix + "_payout_asset_name"));
       assertEquals(
-          required(p, prefix + "_request_quantity"), required(p, prefix + "_payout_asset_quantity"));
+          required(p, prefix + "_request_policy"), required(p, prefix + "_payout_asset_policy"));
+      assertEquals(
+          required(p, prefix + "_request_name"), required(p, prefix + "_payout_asset_name"));
+      assertEquals(
+          required(p, prefix + "_request_quantity"),
+          required(p, prefix + "_payout_asset_quantity"));
     }
   }
 
@@ -410,29 +490,8 @@ final class MuesliSwapFixtureSeedTest {
     if (expected.isEmpty()) {
       assertEquals(0, actual.length);
     } else {
-      assertArrayEquals(expected.orElseThrow(), actual);
+      assertArrayEquals(expected.get(), actual);
     }
-  }
-
-  private static byte[] hex(Properties p, String key) {
-    return HEX.parseHex(required(p, key));
-  }
-
-  private static Optional<byte[]> optionalHex(Properties p, String key) {
-    String value = p.getProperty(key, "").trim();
-    return value.isEmpty() ? Optional.empty() : Optional.of(HEX.parseHex(value));
-  }
-
-  private static String required(Properties p, String key) {
-    String value = p.getProperty(key);
-    if (value == null || value.isBlank()) {
-      throw new IllegalStateException("missing " + key);
-    }
-    return value.trim();
-  }
-
-  private static BigInteger bigInt(Properties p, String key) {
-    return new BigInteger(required(p, key));
   }
 
   private record DatumFixture(

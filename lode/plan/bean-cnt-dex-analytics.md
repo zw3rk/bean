@@ -1445,6 +1445,10 @@ integration gate is actually complete.
 - [ ] MuesliSwap and GeniusYield order-book public coverage remains open until real fill/cancel/payout/
   redeemer vectors, pending-order candidates, export/load, order-book routes, label evidence, and UI
   evidence pass for each claimed protocol.
+- [x] MuesliSwap legacy V1 open-order datum seed is pinned without closing order-book public coverage:
+  Koios `datum_info` resolves the live `2adf8b97...#0` V1 order datum, and
+  `MuesliSwapFixtureSeedTest` proves its hash plus source-documented `OrderDatum`/`Order` constructor
+  shape. Real fill/cancel/redeemer/payout vectors remain open.
 - [ ] Splash/Spectrum public coverage remains open until source-to-deployed-script closure, broader pool
   and swap/non-swap/pending-order golden vectors, registration, backfill/load, label audits,
   `/v1/dex/coverage`, and dashboard evidence are complete.
@@ -2762,6 +2766,12 @@ integration gate is actually complete.
   post-transition pool states with the known `qtyPoolA + 3000000` normalization caveat. The live API
   has no transaction/UTxO/slot cursor for historical interactions, so this remains pinned evidence
   rather than a live-query dependency.
+- [x] 2026-06-29 MuesliSwap V1 resolved open-order datum seed:
+  `order-v1-cardogeo-2adf.properties` pins a live source-address V1 open-order UTxO whose datum bytes
+  now resolve through Koios. `MuesliSwapFixtureSeedTest` verifies the datum hash and source-documented
+  `OrderDatum = Constr(0, [Order])` / `Order = Constr(0, [creator, buyPolicy, buyTokenName,
+  buyAmount])` shape. This does not close order-book public coverage because matched fills, cancels,
+  redeemers, payouts, external comparison rows, and production backfill/load evidence remain missing.
 - [x] 2026-06-29 Minswap V2 pending-intent context contract:
   `lode/research/dex/minswap.md` now records the trusted resolver boundary for turning a V2 order
   datum's LP asset into labeled offer/receive assets. `PendingOrderDetectorTest` proves a V2 inline
