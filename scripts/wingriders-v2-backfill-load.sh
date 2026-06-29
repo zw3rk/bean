@@ -22,6 +22,10 @@ Options:
   --run-id=<id>                SQL-safe run id (default: UTC timestamp)
   --filter-only                Stop after writing and validating the filtered files
   --apply-schema               Apply config/sentry-clickhouse/schema.sql before staging
+  --public-route-evidence=<file>
+                              Public evidence transcript from cip26-public-evidence.sh
+                              --require-dex=WINGRIDERS_V2. Required for public coverage claims.
+  --claim-public-coverage      Fail unless the load and WingRiders public route evidence both pass
   --dry-run                    Print the planned operation and exit
   -h, --help                   Show this help
 
@@ -32,10 +36,12 @@ Environment:
                                clickhouse-client and clickhouse-client args after -- are rejected.
   CLICKHOUSE_HTTP_TIMEOUT      HTTP request timeout seconds (default: 600).
   CURL_BIN                     Optional curl path for CLICKHOUSE_HTTP_URL mode (default: curl).
+  PUBLIC_ROUTE_EVIDENCE_FILE   Optional default for --public-route-evidence.
 
 When this script runs cntDexExport, it uses --dex-only --dex=WINGRIDERS_V2. The filtered export must
-contain at least one pool-state row and one swap row. Public coverage is still gated on an actual
-production run, Worker/static deploy, /v1/dex/coverage evidence, and dashboard evidence.
+contain at least one pool-state row and one swap row. Public coverage is only marked ready when the
+guarded ClickHouse load succeeds and --public-route-evidence proves WINGRIDERS_V2 in public_row_dexes
+plus filtered WingRiders route rows.
 EOF
 }
 
@@ -50,8 +56,10 @@ EXPORT_DIR="${EXPORT_DIR:-}"
 RAW_OUT_DIR="${RAW_OUT_DIR:-}"
 FILTERED_DIR="${FILTERED_DIR:-}"
 IMMUTABLEDB="${IMMUTABLEDB:-}"
+PUBLIC_ROUTE_EVIDENCE_FILE="${PUBLIC_ROUTE_EVIDENCE_FILE:-}"
 FILTER_ONLY=0
 APPLY_SCHEMA=0
+CLAIM_PUBLIC_COVERAGE=0
 DRY_RUN=0
 CH_ARGS=()
 
@@ -65,6 +73,8 @@ while [ "$#" -gt 0 ]; do
     --run-id=*) RUN_ID="${1#--run-id=}" ;;
     --filter-only) FILTER_ONLY=1 ;;
     --apply-schema) APPLY_SCHEMA=1 ;;
+    --public-route-evidence=*) PUBLIC_ROUTE_EVIDENCE_FILE="${1#--public-route-evidence=}" ;;
+    --claim-public-coverage) CLAIM_PUBLIC_COVERAGE=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h|--help)
       usage
@@ -102,6 +112,12 @@ fi
 if [ -z "$FILTERED_DIR" ]; then
   FILTERED_DIR="${EXPORT_DIR%/}-wingriders-v2"
 fi
+if [ "$CLAIM_PUBLIC_COVERAGE" = "1" ] && [ -z "$PUBLIC_ROUTE_EVIDENCE_FILE" ]; then
+  fail "missing --public-route-evidence for --claim-public-coverage"
+fi
+if [ -n "$PUBLIC_ROUTE_EVIDENCE_FILE" ] && [ "$FILTER_ONLY" = "1" ]; then
+  fail "--public-route-evidence requires a ClickHouse load; remove --filter-only"
+fi
 
 print_plan() {
   cat <<EOF
@@ -113,6 +129,8 @@ filtered_dir=$FILTERED_DIR
 immutabledb=$IMMUTABLEDB
 filter_only=$FILTER_ONLY
 apply_schema=$APPLY_SCHEMA
+public_route_evidence_file=$PUBLIC_ROUTE_EVIDENCE_FILE
+claim_public_coverage=$CLAIM_PUBLIC_COVERAGE
 bean_index_bin=${BEAN_INDEX_BIN:-}
 clickhouse_client_bin=${CLICKHOUSE_CLIENT_BIN:-clickhouse-client}
 clickhouse_http_url=${CLICKHOUSE_HTTP_URL:-}
@@ -432,6 +450,84 @@ FORMAT TSV"
   echo "OK staged WingRiders load complete: pool_stage=$pool_stage swap_stage=$swap_stage pools=$pool_rows swaps=$swap_rows target_missing=0 target_duplicates=0"
 }
 
+coverage_csv_contains() {
+  local csv="$1"
+  local value="$2"
+  csv="$(printf '%s' "$csv" | tr -d '[:space:]')"
+  case ",$csv," in
+    *",$value,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+evidence_count() {
+  local key="$1"
+  local line="$2"
+  local value
+  value="$(printf '%s\n' "$line" | sed -nE "s/.*(^|[[:space:]])${key}=([0-9]+)([[:space:]]|$).*/\2/p")"
+  case "$value" in
+    ""|*[!0-9]*) fail "public route evidence is missing numeric ${key}= count for $DEX" ;;
+    0) fail "public route evidence ${key}=0 for $DEX" ;;
+  esac
+  printf '%s' "$value"
+}
+
+append_public_coverage_blocked() {
+  local blocker="$1"
+  local clickhouse_loaded="$2"
+  cat >>"$FILTERED_DIR/wingriders-v2-backfill.properties" <<EOF
+clickhouse_load_verified=$clickhouse_loaded
+public_coverage_ready=false
+public_coverage_blocker=$blocker
+EOF
+}
+
+validate_public_route_evidence() {
+  local file="$PUBLIC_ROUTE_EVIDENCE_FILE"
+  local network_line coverage_line route_line evidence_network implemented_dexes public_row_dexes
+  local pools pairs volume
+
+  [ -f "$file" ] || fail "missing public route evidence file: $file"
+  [ -s "$file" ] || fail "empty public route evidence file: $file"
+
+  network_line="$(grep -F 'public CNT evidence:' "$file" | tail -n 1 || true)"
+  [ -n "$network_line" ] || fail "public route evidence is missing public CNT evidence network line"
+  evidence_network="$(printf '%s\n' "$network_line" | sed -nE 's/.*network=([a-z0-9_-]+).*/\1/p')"
+  [ "$evidence_network" = "$NETWORK" ] \
+    || fail "public route evidence network=$evidence_network does not match network=$NETWORK"
+
+  coverage_line="$(grep -F 'public DEX coverage:' "$file" | tail -n 1 || true)"
+  [ -n "$coverage_line" ] || fail "public route evidence is missing DEX coverage line"
+  implemented_dexes="$(printf '%s\n' "$coverage_line" | sed -nE 's/.*implemented_dexes=([^[:space:]]+) public_row_dexes=.*/\1/p')"
+  public_row_dexes="$(printf '%s\n' "$coverage_line" | sed -nE 's/.*public_row_dexes=([^[:space:]]+).*/\1/p')"
+  [ -n "$implemented_dexes" ] || fail "public route evidence is missing implemented_dexes coverage proof"
+  [ -n "$public_row_dexes" ] || fail "public route evidence is missing public_row_dexes coverage proof"
+  coverage_csv_contains "$implemented_dexes" "$DEX" \
+    || fail "public route evidence does not list $DEX in implemented_dexes"
+  coverage_csv_contains "$public_row_dexes" "$DEX" \
+    || fail "public route evidence does not list $DEX in public_row_dexes"
+
+  route_line="$(grep -F "public required DEX evidence: dex=$DEX " "$file" | tail -n 1 || true)"
+  [ -n "$route_line" ] || fail "public route evidence is missing filtered $DEX route proof"
+  pools="$(evidence_count pools "$route_line")"
+  pairs="$(evidence_count pairs "$route_line")"
+  volume="$(evidence_count volume "$route_line")"
+
+  cat >>"$FILTERED_DIR/wingriders-v2-backfill.properties" <<EOF
+clickhouse_load_verified=true
+public_coverage_ready=true
+public_route_evidence_file=$file
+public_evidence_network=$evidence_network
+public_evidence_implemented_dexes=$implemented_dexes
+public_evidence_public_row_dexes=$public_row_dexes
+public_evidence_filtered_pools=$pools
+public_evidence_filtered_pairs=$pairs
+public_evidence_filtered_volume=$volume
+EOF
+
+  echo "OK WingRiders public coverage evidence: file=$file pools=$pools pairs=$pairs volume=$volume"
+}
+
 http_url_with_setting() {
   local setting="$1"
   case "${CLICKHOUSE_HTTP_URL:-}" in
@@ -515,7 +611,14 @@ run_export_if_needed
 filter_export
 
 if [ "$FILTER_ONLY" = "1" ]; then
+  append_public_coverage_blocked "clickhouse_load_not_run" "false"
   exit 0
 fi
 
 load_clickhouse
+if [ -n "$PUBLIC_ROUTE_EVIDENCE_FILE" ]; then
+  validate_public_route_evidence
+else
+  append_public_coverage_blocked "missing_public_route_evidence" "true"
+  echo "WingRiders public coverage not claimed: missing --public-route-evidence"
+fi

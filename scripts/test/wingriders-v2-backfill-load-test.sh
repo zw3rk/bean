@@ -41,6 +41,38 @@ fi
 grep -F 'filtered_pool_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'filtered_swap_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
 grep -F 'raw_swap_other_dex_rows=1' "$filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_coverage_ready=false' "$filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_coverage_blocker=clickhouse_load_not_run' "$filtered/wingriders-v2-backfill.properties" >/dev/null
+
+if "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$TMP/dry-claim-filtered" \
+  --run-id=test_dry_claim \
+  --claim-public-coverage \
+  --dry-run >"$TMP/dry-claim.out" 2>"$TMP/dry-claim.err"; then
+  echo "expected public coverage claim dry-run to require route evidence" >&2
+  exit 1
+fi
+grep -F 'missing --public-route-evidence for --claim-public-coverage' "$TMP/dry-claim.err" >/dev/null
+
+public_evidence="$TMP/wing-public-evidence.txt"
+cat >"$public_evidence" <<'EOF'
+public CNT evidence: network=mainnet rows=1 cip26_rows=1
+public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2 public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2
+public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1 volume=1
+EOF
+
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$TMP/dry-good-filtered" \
+  --run-id=test_dry_good \
+  --public-route-evidence="$public_evidence" \
+  --claim-public-coverage \
+  --dry-run >"$TMP/dry-good.out"
+grep -F "public_route_evidence_file=$public_evidence" "$TMP/dry-good.out" >/dev/null
+grep -F 'claim_public_coverage=1' "$TMP/dry-good.out" >/dev/null
 
 raw_shared_pool="$TMP/raw-shared-pool"
 filtered_shared_pool="$TMP/filtered-shared-pool"
@@ -144,7 +176,7 @@ if grep -Fq "SELECT" "$body" \
     *) printf '0\t0\t0\t0\n' ;;
   esac
 elif grep -Fq "SELECT" "$body" \
-  && grep -Fq "(SELECT count() FROM sentry.dex_pool_state_wingriders_v2_test_http)" "$body"; then
+  && grep -Fq "(SELECT count() FROM sentry.dex_pool_state_wingriders_v2_" "$body"; then
   printf '1\t1\t0\t0\t0\n'
 fi
 EOF
@@ -173,6 +205,72 @@ grep -R -F 'INSERT INTO sentry.dex_swap' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F "WHERE c.tx_id = '' OR c.tx_id IS NULL" "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'LEFT JOIN sentry.dex_pool_state AS c' "$fake_curl_dir"/body-* >/dev/null
 grep -R -F 'INNER JOIN sentry.dex_swap AS c' "$fake_curl_dir"/body-* >/dev/null
+grep -F 'public_coverage_ready=false' "$http_filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_coverage_blocker=missing_public_route_evidence' \
+  "$http_filtered/wingriders-v2-backfill.properties" >/dev/null
+
+http_public_filtered="$TMP/http-public-filtered"
+FAKE_CURL_DIR="$fake_curl_dir" \
+PATH="$fake_curl_dir:$PATH" \
+CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+"$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+  --network=mainnet \
+  --export-dir="$raw" \
+  --filtered-dir="$http_public_filtered" \
+  --run-id=test_http_public \
+  --public-route-evidence="$public_evidence" \
+  --claim-public-coverage >"$TMP/http-public-load.out"
+grep -F 'OK WingRiders public coverage evidence:' "$TMP/http-public-load.out" >/dev/null
+grep -F 'public_coverage_ready=true' "$http_public_filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'clickhouse_load_verified=true' "$http_public_filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_evidence_public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2' \
+  "$http_public_filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_evidence_filtered_pools=1' "$http_public_filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_evidence_filtered_pairs=1' "$http_public_filtered/wingriders-v2-backfill.properties" >/dev/null
+grep -F 'public_evidence_filtered_volume=1' "$http_public_filtered/wingriders-v2-backfill.properties" >/dev/null
+
+bad_coverage_evidence="$TMP/wing-public-evidence-missing-coverage.txt"
+cat >"$bad_coverage_evidence" <<'EOF'
+public CNT evidence: network=mainnet rows=1 cip26_rows=1
+public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2 public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3
+public required DEX evidence: dex=WINGRIDERS_V2 pools=1 pairs=1 volume=1
+EOF
+if FAKE_CURL_DIR="$fake_curl_dir" \
+  PATH="$fake_curl_dir:$PATH" \
+  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+  "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+    --network=mainnet \
+    --export-dir="$raw" \
+    --filtered-dir="$TMP/http-public-missing-coverage-filtered" \
+    --run-id=test_http_public_missing_coverage \
+    --public-route-evidence="$bad_coverage_evidence" \
+    --claim-public-coverage >"$TMP/http-public-missing-coverage.out" 2>"$TMP/http-public-missing-coverage.err"; then
+  echo "expected WingRiders public claim to fail without coverage public_row_dexes evidence" >&2
+  exit 1
+fi
+grep -F 'public route evidence does not list WINGRIDERS_V2 in public_row_dexes' \
+  "$TMP/http-public-missing-coverage.err" >/dev/null
+
+bad_route_evidence="$TMP/wing-public-evidence-missing-route.txt"
+cat >"$bad_route_evidence" <<'EOF'
+public CNT evidence: network=mainnet rows=1 cip26_rows=1
+public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2 public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2
+EOF
+if FAKE_CURL_DIR="$fake_curl_dir" \
+  PATH="$fake_curl_dir:$PATH" \
+  CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
+  "$ROOT/scripts/wingriders-v2-backfill-load.sh" \
+    --network=mainnet \
+    --export-dir="$raw" \
+    --filtered-dir="$TMP/http-public-missing-route-filtered" \
+    --run-id=test_http_public_missing_route \
+    --public-route-evidence="$bad_route_evidence" \
+    --claim-public-coverage >"$TMP/http-public-missing-route.out" 2>"$TMP/http-public-missing-route.err"; then
+  echo "expected WingRiders public claim to fail without filtered route evidence" >&2
+  exit 1
+fi
+grep -F 'public route evidence is missing filtered WINGRIDERS_V2 route proof' \
+  "$TMP/http-public-missing-route.err" >/dev/null
 
 if FAKE_CURL_DIR="$fake_curl_dir" \
   FAKE_CURL_RECONCILE=missing_swap \
