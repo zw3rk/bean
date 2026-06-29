@@ -1582,17 +1582,41 @@ new external evidence.
   `scripts/pending-order-local-evidence.sh` so deterministic mempool proof requirements for captured
   body bytes, digests, timestamps/last-seen age, body-route evidence, stream frames, and public
   browser evidence are executable and covered by the script test.
-- [ ] Active worker slice `Tesla the 3rd` (`019f1284-cae9-7703-801a-f9e1e00d8b3f`): harden
+- [x] Active worker slice `Tesla the 3rd` (`019f1284-cae9-7703-801a-f9e1e00d8b3f`): harden
   `scripts/cip26-public-evidence.sh` against top-CNT/raw-asset-label regressions so future registry
   refreshes fail closed when public rows leak asset fingerprints, raw hex fragments, or other
-  placeholder labels despite registry or printable asset-name metadata.
+  placeholder labels despite registry or printable asset-name metadata. Completed by
+  `ef3e2609d Harden public CNT label evidence`; verification:
+  `scripts/test/cip26-public-evidence-test.sh`.
 - [ ] Active worker slice `Boole the 3rd` (`019f1284-cbc8-79d0-b69f-5248717f3af9`): harden
   `scripts/wingriders-v2-backfill-load.sh` and its dry-run test so future operators cannot mark
   WingRiders public coverage complete without WingRiders-specific filtered rows and public
   route/coverage evidence.
-- [ ] Read-only explorer slice `Locke the 3rd` (`019f1284-cc7b-7a53-aa4d-184d15458e2f`): prepare the
+- [x] Read-only explorer slice `Locke the 3rd` (`019f1284-cc7b-7a53-aa4d-184d15458e2f`): prepare the
   next Splash/Spectrum and VyFinance blocker batch, separating local-codeable worker tasks from items
-  that remain blocked on primary deployed-script/operator evidence.
+  that remain blocked on primary deployed-script/operator evidence. The audit inspected the
+  Splash/Spectrum and VyFinance research docs, provisional reports, decoder tests, and fixture seeds;
+  the resulting concrete next tasks are recorded immediately below.
+- [ ] Local worker slice: add Splash/Spectrum local-only fixture seeds for unresolved live pool
+  families `cfmm:v2`, `cfmm:v4`, `stable:v1`, and both `weighted:v1` credentials, mirroring the
+  current fixture-seed style with `decoder_registered=false` and explicit unresolved source-artifact
+  flags. This advances fixture inventory only and must not claim public coverage.
+- [ ] Local worker slice: persist a settings-derived Splash/Spectrum operation manifest for
+  order/beacon/material operation scripts from `spectrum.fi/settings.json`, and explicitly keep
+  `depositStable`/`redeemStable` mainnet refs unresolved until corrected refs or primary evidence
+  exist.
+- [ ] Local worker slice: add a consumed-order audit command for Splash order credentials to locate
+  spent order refs, redeemers, consumed transactions, and before/after pool context for future swap
+  and non-swap vectors. Running it to completion still requires a mainnet index/operator data path.
+- [ ] External evidence slice: obtain Splash/Spectrum source-to-deployed closure for `cfmm:v2`,
+  `cfmm:v4`, `stable:v1`, both `weighted:v1` credentials, and the authoritative instant/order/beacon
+  artifact choice from primary source or a signed operator manifest.
+- [ ] External evidence slice: obtain one authoritative VyFinance artifact before decoder/registry
+  work: public contract source with reproducible deployed hashes, audit appendix/hash list, official
+  static deployed-hash list, or signed operator manifest.
+- [ ] Local worker slice: optionally add one more provisional VyFinance seed, such as the current
+  ADA/USDA first `/lp` row, to broaden datum-shape evidence while keeping all authority flags false
+  and public coverage unchecked.
 - [ ] WingRiders public coverage operator slice: run `scripts/wingriders-v2-backfill-load.sh` against
   Box B mainnet ImmutableDB/index paths, promote guarded ClickHouse rows on Box A, then archive
   `scripts/dex-cnt-operational-evidence.sh --require-dex=WINGRIDERS_V2 --require-observatory-screenshot`
