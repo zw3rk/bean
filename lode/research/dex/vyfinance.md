@@ -21,6 +21,8 @@ primary deployed contract identifiers.
   [VyFinance official-source pass](../../reports/2026-06-28-vyfinance-official-source-pass.md)
 - Official-source recheck:
   [VyFinance official-source recheck](../../reports/2026-06-29-vyfinance-official-source-recheck.md)
+- Parallel authority recheck:
+  [VyFinance authority recheck](../../reports/2026-06-29-vyfinance-authority-recheck.md)
 
 The docs confirm DEX/AMM/LP behavior, but the completed read-only research pass did not find a
 public primary contract repository or deployed hash list under the official GitHub org. Do not
@@ -71,6 +73,18 @@ register VyFinance from secondary/app-observed identifiers alone.
 - This closes only the local provisional seed task. It does not close primary deployed-source/hash
   authority, broader golden vectors, decoder implementation, registration, backfill, or public
   coverage.
+
+2026-06-29 parallel authority recheck:
+
+- [VyFinance authority recheck](../../reports/2026-06-29-vyfinance-authority-recheck.md) searched the
+  public docs, docs Q&A answer, GitHub org API, `VYFI/cardano-contracts-registry`, app version,
+  `/lp`, audit PDF, and audit announcement again.
+- The audit still names commit `fa5e24e095c6559a179b27c1e55a2118560ad189` without a deployed hash
+  appendix; no contract source repo, reproducible hash manifest, official static hash list, or signed
+  operator manifest was found.
+- Existing ADA/VYFI provisional locators and the newer ADA/USDA provisional locator still matched
+  live API/ledger observations, but remain mutable discovery evidence only.
+- Keep `Dex.VYFINANCE`, decoder registration, ClickHouse rows, and public coverage blocked.
 
 ## Identifiers still required
 

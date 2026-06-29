@@ -1633,7 +1633,8 @@ new external evidence.
   artifact choice from primary source or a signed operator manifest.
 - [ ] External evidence slice: obtain one authoritative VyFinance artifact before decoder/registry
   work: public contract source with reproducible deployed hashes, audit appendix/hash list, official
-  static deployed-hash list, or signed operator manifest.
+  static deployed-hash list, or signed operator manifest. The 2026-06-29 parallel authority recheck
+  found none and keeps public registration blocked.
 - [x] Local worker slice: optionally add one more provisional VyFinance seed, such as the current
   ADA/USDA first `/lp` row, to broaden datum-shape evidence while keeping all authority flags false
   and public coverage unchecked. Assigned to `Peirce the 3rd`
@@ -1762,10 +1763,13 @@ spawn prompts or operator handoffs; do not collapse blocked evidence gates into 
   `SplashSpectrumConsumedOrderAudit{Main}`, Splash/Spectrum decoder families, and fixture resources
   until unresolved script families, stable refs, live order/beacon hashes, and consumed-order vectors
   are authoritative.
-- [ ] VyFinance authority-research worker prompt is ready but blocked on primary deployed-contract
-  evidence: own `lode/research/dex/vyfinance.md`, VyFinance reports, provisional fixtures, and
-  `VyFinanceFixtureSeedTest` until a reproducible source/hash manifest, audit appendix, official
-  hash list, or signed operator manifest exists before any public registry registration.
+- [x] VyFinance authority-research worker prompt was executed by Anscombe the 3rd
+  (`019f12bf-bc2a-7ef0-be81-d9f05d6bdf52`) and remains blocked on primary deployed-contract
+  evidence. The result is recorded in
+  [2026-06-29-vyfinance-authority-recheck.md](../reports/2026-06-29-vyfinance-authority-recheck.md):
+  public docs, GitHub/API, app version, `/lp`, audit PDF, and audit announcement still provide no
+  reproducible source/hash manifest, audit appendix, official hash list, or signed operator manifest.
+  Keep all provisional fixture authority flags false and do not register public coverage.
 - [ ] Muesli/GeniusYield real-vector worker prompt is ready but blocked on full mainnet off-heap/LSM or
   dbsync-equivalent source: own `MuesliSwapAmmOneSideDepositAuditMain`,
   `MuesliSwapOrderBookAuditMain`, `GeniusYieldOrderBookAuditMain`, fixture resources, and research
