@@ -85,6 +85,7 @@ C_CY  := \033[36m
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
         sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy sentry-api-cf-smoke \
+        koios-parity koios-parity-live \
         sentry-fly-deploy sentry-fly-logs sentry-fly-mem sentry-fly-events sentry-fly-scale sentry-fly-status
 
 help: ## ✦ Show this help (default target)
@@ -256,6 +257,12 @@ sentry-api-cf-deploy: ## 🚀 Publish the observatory Worker (needs wrangler log
 
 sentry-api-cf-smoke: ## 🌩  Live smoke of the streaming hub (wrangler dev: SSE init + push→update + WS)
 	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && bash test/stream-smoke.sh'
+
+koios-parity: ## 🧭 Koios↔kalxas parity conformance (offline scorecard: served routes + feasible backlog)
+	$(NIX_CF) sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/koios-parity*.test.ts'
+
+koios-parity-live: ## 🌐 Smoke the served Koios-parity routes vs DEPLOYED kalxas (KALXAS_BASE=, opt KOIOS_BASE=)
+	$(NIX_CF) bash scripts/koios-parity-live.sh
 
 sentry-fly-deploy: ## ✈  Build the sentry image + deploy ONE agent to fly.io (256MB; cloud/sentry-fly)
 	@grep -q YOUR-SUBDOMAIN cloud/sentry-fly/fly.toml && { printf "$(C_B)✗ cloud/sentry-fly/fly.toml SENTRY_COORDINATOR_URL still has YOUR-SUBDOMAIN$(C_RST) — set your Worker URL.\n"; exit 1; } || true
