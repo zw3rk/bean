@@ -430,6 +430,181 @@ for (const [index, row] of posts.entries()) {
 NODE
 }
 
+write_timestamp_age_evidence() {
+  local tx_file="$1"
+  local fetch_file="$2"
+  local posts_file="$3"
+  local frames_file="$4"
+  local out_file="$5"
+  node - "$tx_file" "$fetch_file" "$posts_file" "$frames_file" "$out_file" <<'NODE'
+const fs = require("node:fs");
+
+const [txPath, fetchPath, postsPath, framesPath, outPath] = process.argv.slice(2);
+
+function fail(message) {
+  console.error(`error: ${message}`);
+  process.exit(1);
+}
+
+function parseJson(value, label) {
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      fail(`${label} is not a JSON object`);
+    }
+    return parsed;
+  } catch (error) {
+    fail(`${label} is not valid JSON: ${error.message}`);
+  }
+}
+
+function jsonLines(path, label) {
+  return fs
+    .readFileSync(path, "utf8")
+    .split(/\r?\n/)
+    .map((line, index) => ({ line, lineNo: index + 1 }))
+    .filter(({ line }) => line.trim().length > 0)
+    .map(({ line, lineNo }) => parseJson(line, `${label} line ${lineNo}`));
+}
+
+function requireUtcTimestamp(value, label) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    fail(`${label} has invalid UTC timestamp`);
+  }
+  return Date.parse(value);
+}
+
+function parseFetches(file) {
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter((line) => line.length > 0);
+  if (lines.length < 2) {
+    fail("coordinator-fetches.tsv has no fetch rows");
+  }
+  const header = lines[0].split("\t");
+  const required = ["method", "path", "status", "fetched_at"];
+  for (const column of required) {
+    if (!header.includes(column)) {
+      fail(`coordinator-fetches.tsv missing ${column} column`);
+    }
+  }
+  return lines.slice(1).map((line, index) => {
+    const values = line.split("\t");
+    const row = {};
+    header.forEach((name, column) => {
+      row[name] = values[column] ?? "";
+    });
+    row._label = `coordinator-fetches.tsv row ${index + 2}`;
+    return row;
+  });
+}
+
+function pendingOrderFrames(file) {
+  const rows = [];
+  const blocks = fs
+    .readFileSync(file, "utf8")
+    .split(/\r?\n\r?\n/)
+    .filter((block) => block.trim().length > 0);
+  let pendingOrderFrameNo = 0;
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/);
+    if (!lines.some((line) => line === "event: pending_order")) {
+      continue;
+    }
+    pendingOrderFrameNo += 1;
+    const dataLine = lines.find((line) => line.startsWith("data: "));
+    if (!dataLine) {
+      fail(`stream-frames.txt pending_order frame ${pendingOrderFrameNo} has no data line`);
+    }
+    rows.push(
+      parseJson(
+        dataLine.slice("data: ".length),
+        `stream-frames.txt pending_order frame ${pendingOrderFrameNo} data`
+      )
+    );
+  }
+  return rows;
+}
+
+function eventsByStatus(rows, label) {
+  const pending = rows.filter((row) => row.status === "pending");
+  const filled = rows.filter((row) => row.status === "filled");
+  if (pending.length !== 1 || filled.length !== 1) {
+    fail(`${label} must contain exactly one pending and one filled event`);
+  }
+  return { pending: pending[0], filled: filled[0] };
+}
+
+function requireNonNegativeAge(lastSeen, label, captureMs, captureAt) {
+  const lastSeenMs = requireUtcTimestamp(lastSeen, `${label} last_seen`);
+  const ageMs = captureMs - lastSeenMs;
+  if (ageMs < 0) {
+    fail(`${label} last_seen age is negative at evidence capture time ${JSON.stringify(captureAt)}`);
+  }
+  return ageMs;
+}
+
+const txRows = jsonLines(txPath, "tx-body-seen.jsonl");
+const fetches = parseFetches(fetchPath);
+const bodyFetchAgeMsByTxId = new Map();
+let captureMs = Number.NEGATIVE_INFINITY;
+let captureAt = "";
+
+for (const [index, tx] of txRows.entries()) {
+  const label = `tx-body-seen.jsonl row ${index + 1}`;
+  const observedMs = requireUtcTimestamp(tx.observed_at, `${label} observed_at`);
+  if (typeof tx.raw_object_key !== "string" || tx.raw_object_key.length === 0) {
+    fail(`${label} missing raw_object_key`);
+  }
+  if (typeof tx.tx_id !== "string" || tx.tx_id.length === 0) {
+    fail(`${label} missing tx_id`);
+  }
+  const expectedPath = `/v1/bodies/${tx.raw_object_key.replace(/^raw\//, "")}`;
+  const matches = fetches.filter(
+    (row) => row.method === "GET" && row.path === expectedPath && row.status === "200"
+  );
+  if (matches.length !== 1) {
+    fail(`coordinator-fetches.tsv must contain exactly one successful body fetch for ${expectedPath}`);
+  }
+  const fetch = matches[0];
+  const fetchedMs = requireUtcTimestamp(fetch.fetched_at, `${fetch._label} fetched_at`);
+  if (fetchedMs < observedMs) {
+    fail(
+      `coordinator-fetches.tsv ${expectedPath} fetched_at ${JSON.stringify(fetch.fetched_at)} is before tx-body-seen observed_at ${JSON.stringify(tx.observed_at)}`
+    );
+  }
+  bodyFetchAgeMsByTxId.set(tx.tx_id, fetchedMs - observedMs);
+  if (fetchedMs > captureMs) {
+    captureMs = fetchedMs;
+    captureAt = fetch.fetched_at;
+  }
+}
+
+const postEvents = eventsByStatus(jsonLines(postsPath, "pending-order-posts.jsonl"), "pending-order-posts.jsonl");
+const frameEvents = eventsByStatus(pendingOrderFrames(framesPath), "stream-frames.txt");
+const pendingTxId = postEvents.pending.tx_id;
+const spendingTxIds = txRows.map((row) => row.tx_id).filter((txId) => txId !== pendingTxId);
+if (spendingTxIds.length !== 1) {
+  fail("tx-body-seen.jsonl must contain exactly one spending tx id distinct from the pending order tx id");
+}
+
+const lines = [
+  `evidence_captured_at=${captureAt}`,
+  `pending_last_seen=${postEvents.pending.last_seen}`,
+  `pending_last_seen_age_ms=${requireNonNegativeAge(postEvents.pending.last_seen, "pending-order-posts.jsonl pending", captureMs, captureAt)}`,
+  `filled_last_seen=${postEvents.filled.last_seen}`,
+  `filled_last_seen_age_ms=${requireNonNegativeAge(postEvents.filled.last_seen, "pending-order-posts.jsonl filled", captureMs, captureAt)}`,
+  `stream_pending_last_seen_age_ms=${requireNonNegativeAge(frameEvents.pending.last_seen, "stream-frames.txt pending", captureMs, captureAt)}`,
+  `stream_filled_last_seen_age_ms=${requireNonNegativeAge(frameEvents.filled.last_seen, "stream-frames.txt filled", captureMs, captureAt)}`,
+  `pending_body_fetch_age_ms=${bodyFetchAgeMsByTxId.get(pendingTxId)}`,
+  `spending_body_fetch_age_ms=${bodyFetchAgeMsByTxId.get(spendingTxIds[0])}`,
+];
+fs.writeFileSync(outPath, `${lines.join("\n")}\n`);
+NODE
+}
+
 require_json_evidence_shapes() {
   local tx_file="$1"
   local posts_file="$2"
@@ -766,5 +941,11 @@ require_summary_evidence_correlation \
   "$OUT_DIR/summary.properties" \
   "$OUT_DIR/tx-body-seen.jsonl" \
   "$OUT_DIR/pending-order-posts.jsonl"
+write_timestamp_age_evidence \
+  "$OUT_DIR/tx-body-seen.jsonl" \
+  "$OUT_DIR/coordinator-fetches.tsv" \
+  "$OUT_DIR/pending-order-posts.jsonl" \
+  "$OUT_DIR/stream-frames.txt" \
+  "$OUT_DIR/timestamp-age.properties"
 
 echo "✓ pending-order local evidence: $OUT_DIR"

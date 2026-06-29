@@ -200,6 +200,15 @@ case "${FAKE_GRADLE_MODE:-good}" in
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "$good_summary" >"$out/summary.properties"
     ;;
+  fetched_before_observed_at)
+    write_fetches \
+      "$pending_tx_id" "$spending_tx_id" \
+      "$pending_body_bytes" "$spending_body_bytes" \
+      "$pending_body_sha" "$spending_body_sha" \
+      "2026-06-28T23:59:59Z" "$spending_fetched_at"
+    write_posts_and_frames "$pending_post" "$filled_post"
+    printf '%b' "$good_summary" >"$out/summary.properties"
+    ;;
   summary_network_drift)
     write_posts_and_frames "$pending_post" "$filled_post"
     printf '%b' "${good_summary/network=mainnet/network=preview}" >"$out/summary.properties"
@@ -380,6 +389,14 @@ grep -F '"last_seen":"2026-06-29T00:00:00Z"' "$TMP/evidence/pending-order-posts.
 grep -F '"last_seen":"2026-06-29T00:00:01Z"' "$TMP/evidence/pending-order-posts.jsonl" >/dev/null
 grep -F $'body_sha256\tfetched_at' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
 grep -F '2026-06-29T00:00:03Z' "$TMP/evidence/coordinator-fetches.tsv" >/dev/null
+grep -F 'evidence_captured_at=2026-06-29T00:00:03Z' \
+  "$TMP/evidence/timestamp-age.properties" >/dev/null
+grep -F 'pending_last_seen_age_ms=3000' "$TMP/evidence/timestamp-age.properties" >/dev/null
+grep -F 'filled_last_seen_age_ms=2000' "$TMP/evidence/timestamp-age.properties" >/dev/null
+grep -F 'stream_pending_last_seen_age_ms=3000' "$TMP/evidence/timestamp-age.properties" >/dev/null
+grep -F 'stream_filled_last_seen_age_ms=2000' "$TMP/evidence/timestamp-age.properties" >/dev/null
+grep -F 'pending_body_fetch_age_ms=2000' "$TMP/evidence/timestamp-age.properties" >/dev/null
+grep -F 'spending_body_fetch_age_ms=2000' "$TMP/evidence/timestamp-age.properties" >/dev/null
 (
   cd "$ROOT/cloud/sentry-api-cf"
   PENDING_ORDER_EVIDENCE_DIR="$TMP/evidence" \
@@ -578,6 +595,16 @@ if FAKE_GRADLE_MODE=malformed_fetched_at GRADLE_BIN="$fake_gradle" \
 fi
 grep -F 'coordinator-fetches.tsv row 3 fetched_at has invalid UTC timestamp' \
   "$TMP/malformed-fetched-at.err" >/dev/null
+
+if FAKE_GRADLE_MODE=fetched_before_observed_at GRADLE_BIN="$fake_gradle" \
+  "$ROOT/scripts/pending-order-local-evidence.sh" \
+  --run-id=fetched_before_observed_at \
+  --out-dir="$TMP/fetched-before-observed-at" >/dev/null 2>"$TMP/fetched-before-observed-at.err"; then
+  echo "expected body route fetched_at before observed_at to fail" >&2
+  exit 1
+fi
+grep -F 'coordinator-fetches.tsv /v1/bodies/mainnet/tx/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa fetched_at "2026-06-28T23:59:59Z" is before tx-body-seen observed_at "2026-06-29T00:00:00Z"' \
+  "$TMP/fetched-before-observed-at.err" >/dev/null
 
 if FAKE_GRADLE_MODE=summary_network_drift GRADLE_BIN="$fake_gradle" \
   "$ROOT/scripts/pending-order-local-evidence.sh" \
