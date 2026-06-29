@@ -856,6 +856,21 @@ public final class FullNodeMain {
       // stake-weighted sample and re-resolves DNS, and snapshot pools that re-register on-chain
       // gain relays (the snapshot reward-state row carries none) and so become selectable.
       java.util.function.Supplier<List<String>> ledgerPeerSupplier = null;
+      // #59: the per-cycle GovernorPeers, cached inside the ledger-peer supplier below so its
+      // big-ledger backbone (.bigLedger()) is visible to the follower's FLAG/ENFORCE
+      // trim-protection
+      // (setBigLedgerView). Both final + always declared so the followMultiPeer call can pass the
+      // view unconditionally; the view returns empty until the supplier first seeds the cache (and
+      // empty forever on the static --peers path, where there is no backbone to protect).
+      final java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.node.p2p.GovernorPeerProvider.GovernorPeers>
+          cachedGovernorPeers = new java.util.concurrent.atomic.AtomicReference<>();
+      final java.util.function.Supplier<java.util.Set<String>> bigLedgerView =
+          () -> {
+            com.zw3rk.bean.node.p2p.GovernorPeerProvider.GovernorPeers gp =
+                cachedGovernorPeers.get();
+            return gp == null ? java.util.Set.of() : gp.bigLedger();
+          };
       if (ledgerPeerTarget > 0 && ledgerStateTracker != null) {
         final List<String> roots = peers; // the --peers roots (may be empty)
         // #129: cache DNS so the per-60s ledger-peer resample stops re-resolving the same ~hundreds
@@ -880,21 +895,33 @@ public final class FullNodeMain {
         // nothing). Our pool ids are the producer's cold-key Blake2b-224 hashes.
         final java.util.Set<String> ownPoolIds =
             producerMode ? NodeBootstrap.ownPoolIds(poolKeysDirs, network) : java.util.Set.of();
-        // #59: also sample the big-ledger backbone (top-90%-stake pools' relays) and RESERVE it into
+        // #59: also sample the big-ledger backbone (top-90%-stake pools' relays) and RESERVE it
+        // into
         // the follow set, so our forged blocks reach the fast-propagating core directly (the
-        // non-stake reach lever — diffusion-reach-and-peer-selection.md §5). `governorPeers().all()`
-        // includes the backbone; `.bigLedger()` (the FLAG/ENFORCE trim-protection feed) is a
-        // follow-up — irrelevant while the governor is OFF/SHADOW (no trim).
+        // non-stake reach lever — diffusion-reach-and-peer-selection.md §5).
+        // `governorPeers().all()`
+        // is the dial set (includes the backbone); `.bigLedger()` flows through
+        // `cachedGovernorPeers`
+        // into the follower's FLAG/ENFORCE trim-protection so the backbone is never shed.
         final int bigLedgerTarget = Math.max(2, peerTarget / 4);
         ledgerPeerSupplier =
-            () ->
-                com.zw3rk.bean.node.p2p.GovernorPeerProvider.governorPeers(
-                        roots, tracker.ledgerState(), dns, peerTarget, bigLedgerTarget, ownPoolIds, rng)
-                    .all();
+            () -> {
+              com.zw3rk.bean.node.p2p.GovernorPeerProvider.GovernorPeers gp =
+                  com.zw3rk.bean.node.p2p.GovernorPeerProvider.governorPeers(
+                      roots,
+                      tracker.ledgerState(),
+                      dns,
+                      peerTarget,
+                      bigLedgerTarget,
+                      ownPoolIds,
+                      rng);
+              cachedGovernorPeers.set(gp); // expose this cycle's backbone to setBigLedgerView
+              return gp.all();
+            };
         peers = ledgerPeerSupplier.get(); // seed the initial follow set (also sizes the registry)
         System.out.printf(
-            "🌐 governor peer set: %d peers (config roots + ledger pools + ~%d big-ledger backbone%s),"
-                + " live churn ON%n",
+            "🌐 governor peer set: %d peers (config roots + ledger pools + ~%d big-ledger"
+                + " backbone%s), live churn ON%n",
             peers.size(),
             bigLedgerTarget,
             ownPoolIds.isEmpty() ? "" : ", excluding " + ownPoolIds.size() + " own pool(s)");
@@ -1396,12 +1423,13 @@ public final class FullNodeMain {
             tipEvents, // #137: the follow publishes adoptions here for the producer's late-spin
             running::get,
             dynamicPeersFinal, // --ledger-peers: re-sample the follow set live (#100 blend
-                               // included)
+            // included)
             followerRef, // #76: holder the sticky wrapper reads servedAtMillis through
             diffusion,
             consumers, // #48: track each peer consuming our chain (keyed by connection id)
             peerGovernorMode, // peer-governor rollout: OFF (default) / SHADOW (compute + log only)
-            configuredRoots); // the --peers roots the SHADOW governor treats as local roots
+            configuredRoots, // the --peers roots the SHADOW governor treats as local roots
+            bigLedgerView); // #59: the big-ledger backbone the FLAG/ENFORCE trim must never shed
       } else {
         NodeFollower.follow(
             target.host(),
@@ -1447,7 +1475,8 @@ public final class FullNodeMain {
       DiffusionObserver diffusion,
       ConsumerRegistry consumers,
       NodeConfig.PeerGovernorMode peerGovernorMode,
-      List<String> configuredRoots) {
+      List<String> configuredRoots,
+      java.util.function.Supplier<java.util.Set<String>> bigLedgerView) {
     if (snapshotStateBytes == null) {
       throw new IllegalStateException(
           "--peers requires --snapshot: the per-peer header validators are seeded from the"
@@ -1524,6 +1553,12 @@ public final class FullNodeMain {
         peerGovernorMode,
         rttView,
         configuredRoots == null ? java.util.Set.of() : java.util.Set.copyOf(configuredRoots));
+    // #59: wire the live big-ledger backbone so the FLAG/ENFORCE trim never sheds it (no-op default
+    // Set::of when there is no governor peer set). Set before follow() so the first reconcile sees
+    // it.
+    if (bigLedgerView != null) {
+      follower.setBigLedgerView(bigLedgerView);
+    }
     // #76: publish the follower so the sticky wrapper (built before the follower existed) can read
     // per-peer tip-delivery recency through followerRef. Null when --peers is static (no wrapper).
     if (followerRef != null) {
