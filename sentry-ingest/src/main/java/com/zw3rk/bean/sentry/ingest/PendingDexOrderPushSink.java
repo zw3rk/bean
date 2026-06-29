@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.ingest;
 
 import com.zw3rk.bean.index.dex.DexRegistry;
+import com.zw3rk.bean.index.dex.MinswapV2PoolPairResolver;
 import com.zw3rk.bean.index.dex.PendingDexOrder;
 import com.zw3rk.bean.index.dex.PendingOrderDetector;
 import com.zw3rk.bean.index.dex.PendingOrders;
@@ -48,6 +49,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
   private final String chainhubUrl;
   private final String bearer;
   private final Function<String, DexRegistry> registryFactory;
+  private final AutoCloseable registryCloseable;
   private final Map<String, Boolean> seen =
       new LinkedHashMap<>(1024, 0.75f, true) {
         @Override
@@ -71,7 +73,20 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       };
 
   public PendingDexOrderPushSink(String coordinatorUrl, String chainhubUrl, String bearer) {
-    this(coordinatorUrl, chainhubUrl, bearer, DexRegistry::forNetwork);
+    this(coordinatorUrl, chainhubUrl, bearer, DexRegistry::forNetwork, null);
+  }
+
+  public PendingDexOrderPushSink(
+      String coordinatorUrl,
+      String chainhubUrl,
+      String bearer,
+      MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
+    this(
+        coordinatorUrl,
+        chainhubUrl,
+        bearer,
+        registryFactory(minswapV2PoolPairResolver),
+        closeable(minswapV2PoolPairResolver));
   }
 
   PendingDexOrderPushSink(
@@ -79,11 +94,21 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       String chainhubUrl,
       String bearer,
       Function<String, DexRegistry> registryFactory) {
+    this(coordinatorUrl, chainhubUrl, bearer, registryFactory, null);
+  }
+
+  private PendingDexOrderPushSink(
+      String coordinatorUrl,
+      String chainhubUrl,
+      String bearer,
+      Function<String, DexRegistry> registryFactory,
+      AutoCloseable registryCloseable) {
     this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     this.coordinatorUrl = trimSlash(coordinatorUrl);
     this.chainhubUrl = trimSlash(chainhubUrl);
     this.bearer = bearer == null ? "" : bearer;
     this.registryFactory = Objects.requireNonNull(registryFactory, "registryFactory");
+    this.registryCloseable = registryCloseable;
   }
 
   @Override
@@ -190,6 +215,16 @@ public final class PendingDexOrderPushSink implements MetadataSink {
     return Optional.ofNullable(s).orElse("").replaceAll("/+$", "");
   }
 
+  private static Function<String, DexRegistry> registryFactory(
+      MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
+    Objects.requireNonNull(minswapV2PoolPairResolver, "minswapV2PoolPairResolver");
+    return network -> DexRegistry.forNetwork(network, minswapV2PoolPairResolver);
+  }
+
+  private static AutoCloseable closeable(MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
+    return minswapV2PoolPairResolver instanceof AutoCloseable closeable ? closeable : null;
+  }
+
   @Override
   public void flush() {
     // Latency-only async pushes; durable truth is the local event feed and object store.
@@ -201,6 +236,13 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       http.close();
     } catch (RuntimeException ignored) {
       // shutting down
+    }
+    if (registryCloseable != null) {
+      try {
+        registryCloseable.close();
+      } catch (Exception ignored) {
+        // shutting down
+      }
     }
   }
 }

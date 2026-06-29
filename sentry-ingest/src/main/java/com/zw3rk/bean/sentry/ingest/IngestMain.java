@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -78,7 +79,20 @@ public final class IngestMain {
       sinks.add(new ChainHubPushSink(chainhubUrl, chainhubToken));
       String coordinatorUrl = props.getProperty("coordinator.url", "").trim();
       if (!coordinatorUrl.isEmpty()) {
-        sinks.add(new PendingDexOrderPushSink(coordinatorUrl, chainhubUrl, chainhubToken));
+        String poolPairsUrl = props.getProperty("dex.minswap.v2.pool.pairs.url", "").trim();
+        if (poolPairsUrl.isEmpty()) {
+          sinks.add(new PendingDexOrderPushSink(coordinatorUrl, chainhubUrl, chainhubToken));
+        } else {
+          CachedMinswapV2PoolPairResolver minswapV2PoolPairResolver =
+              new CachedMinswapV2PoolPairResolver(
+                  poolPairsUrl,
+                  durationMillis(props, "dex.minswap.v2.pool.pairs.refresh.millis", 60_000),
+                  durationMillis(props, "dex.minswap.v2.pool.pairs.stale.millis", 300_000));
+          minswapV2PoolPairResolver.start();
+          sinks.add(
+              new PendingDexOrderPushSink(
+                  coordinatorUrl, chainhubUrl, chainhubToken, minswapV2PoolPairResolver));
+        }
       }
     }
     MetadataSink metadata = new CompositeMetadataSink(sinks.toArray(new MetadataSink[0]));
@@ -115,5 +129,11 @@ public final class IngestMain {
         props.setProperty(name.substring(prefix.length()), System.getProperty(name));
       }
     }
+  }
+
+  private static Duration durationMillis(Properties props, String key, long dflt) {
+    String value = props.getProperty(key);
+    return Duration.ofMillis(
+        value == null || value.isBlank() ? dflt : Long.parseLong(value.trim()));
   }
 }

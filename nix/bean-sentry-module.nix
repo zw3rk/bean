@@ -250,6 +250,22 @@ in
         example = "https://coordinator.kalxas.com";
         description = "Coordinator base URL used by sentry-ingest to fetch raw tx bodies for pending-order detection.";
       };
+      minswapV2PoolPairsUrl = mkOption {
+        type = types.str;
+        default = "";
+        example = "http://127.0.0.1:8080/dex/minswap-v2/pool-pairs";
+        description = "bean-index Minswap V2 pool-pair snapshot endpoint. Empty keeps V2 pending orders visible without decoded pair intent.";
+      };
+      minswapV2PoolPairsRefreshMillis = mkOption {
+        type = types.int;
+        default = 60000;
+        description = "Out-of-band refresh cadence for the sentry-ingest Minswap V2 pool-pair cache.";
+      };
+      minswapV2PoolPairsStaleMillis = mkOption {
+        type = types.int;
+        default = 300000;
+        description = "Maximum age for a successful Minswap V2 pool-pair cache refresh before intent decoding fails closed.";
+      };
     };
 
     enricher = {
@@ -319,6 +335,9 @@ in
             "clickhouse.user" = cfg.ingest.clickhouseUser;
             "chainhub.url" = cfg.ingest.chainhubUrl;
             "coordinator.url" = cfg.ingest.coordinatorUrl;
+            "dex.minswap.v2.pool.pairs.url" = cfg.ingest.minswapV2PoolPairsUrl;
+            "dex.minswap.v2.pool.pairs.refresh.millis" = cfg.ingest.minswapV2PoolPairsRefreshMillis;
+            "dex.minswap.v2.pool.pairs.stale.millis" = cfg.ingest.minswapV2PoolPairsStaleMillis;
           };
           execStartPre =
             if cfg.ingest.authTokenFile == null

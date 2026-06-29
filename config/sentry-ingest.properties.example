@@ -39,3 +39,11 @@ ingest.auth.token =
 # chainhub.url = https://sentry-api.kalxas.com
 # chainhub.token =
 # coordinator.url = https://coordinator.kalxas.com
+
+# Minswap V2 pending-order intent decoding needs trusted LP-asset → pool-pair context. Set this to
+# bean-index's cached snapshot endpoint; sentry-ingest refreshes it out-of-band and never calls this
+# endpoint while handling a pending order. Missing/stale/malformed/duplicate context fails closed:
+# the order is still pushed, but without decoded intent.
+# dex.minswap.v2.pool.pairs.url = http://127.0.0.1:8080/dex/minswap-v2/pool-pairs
+# dex.minswap.v2.pool.pairs.refresh.millis = 60000
+# dex.minswap.v2.pool.pairs.stale.millis = 300000

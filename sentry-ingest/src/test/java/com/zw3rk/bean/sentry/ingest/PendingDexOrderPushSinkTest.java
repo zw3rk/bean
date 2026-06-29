@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -48,6 +49,20 @@ final class PendingDexOrderPushSinkTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final String MINSWAP_V1_ORDER_ADDRESS =
       "addr1zxn9efv2f6w82hagxqtn62ju4m293tqvw0uhmdl64ch8uw6j2c79gy9l76sdg0xwhd7r0c0kna0tycz4y5s6mlenh8pq6s3z70";
+  private static final String MINSWAP_V2_ORDER_ADDRESS =
+      "addr1w8p79rpkcdz8x9d6tft0x0dx5mwuzac2sa4gm8cvkw5hcnqst2ctf";
+  private static final byte[] MINSWAP_V2_AUTHEN_POLICY =
+      HEX.parseHex("f5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c");
+  private static final byte[] MINSWAP_V2_POOL_ID =
+      HEX.parseHex("544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1a");
+  private static final byte[] MINSWAP_V2_OFFER_POLICY =
+      HEX.parseHex("b3ba7e8d2e3fa5246d8389ec69470236b8de44fa1aa0dc42a40cfde0");
+  private static final byte[] MINSWAP_V2_OFFER_NAME = HEX.parseHex("457468657265756d");
+  private static final long MINSWAP_V2_OFFER_AMOUNT = 1_155_755_147_264L;
+  private static final long MINSWAP_V2_MINIMUM_RECEIVE = 94_852_714L;
+  private static final byte[] MINSWAP_V2_INLINE_DATUM =
+      HEX.parseHex(
+          "d8799fd8799f581cbf5388668cee5e24dbfd049ad09817c2e84319f4e560d724669353b1ffd8799fd8799f581cbf5388668cee5e24dbfd049ad09817c2e84319f4e560d724669353b1ffd8799fd8799fd8799f581ce6c3ad32fd94027c79fe3de516503ee17ebc012e08b75ca2eafa683fffffffffd87980d8799fd8799f581cbf5388668cee5e24dbfd049ad09817c2e84319f4e560d724669353b1ffd8799fd8799fd8799f581ce6c3ad32fd94027c79fe3de516503ee17ebc012e08b75ca2eafa683fffffffffd87980d8799f581cf5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c5820544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1affd8799fd87980d8799f1b0000010d18600000ff1a05a7566ad87980ff1a000aae60d87a80ff");
   private static final byte[] TOKEN_POLICY =
       HEX.parseHex("25c5de5f5b28607394d9b7196305a7a06d116b530621b3c63dc9c7d2");
   private static final byte[] TOKEN_NAME = "TOKEN".getBytes(StandardCharsets.UTF_8);
@@ -62,6 +77,8 @@ final class PendingDexOrderPushSinkTest {
   private volatile CountDownLatch hubHit = new CountDownLatch(1);
   private volatile int coordinatorStatus = 200;
   private volatile byte[] coordinatorBody = new byte[] {0x01, 0x02, 0x03}; // malformed tx CBOR
+  private volatile int poolPairsStatus = 200;
+  private volatile String poolPairsBody = minswapV2PoolPairsSnapshot();
 
   private record Recorded(String method, String path, String rawQuery, String auth, String body) {}
 
@@ -79,7 +96,11 @@ final class PendingDexOrderPushSinkTest {
                   exchange.getRequestURI().getRawQuery(),
                   exchange.getRequestHeaders().getFirst("Authorization"),
                   new String(body, StandardCharsets.UTF_8)));
-          if (exchange.getRequestURI().getPath().startsWith("/v1/bodies/")) {
+          if (exchange.getRequestURI().getPath().equals("/dex/minswap-v2/pool-pairs")) {
+            byte[] response = poolPairsBody.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(poolPairsStatus, response.length);
+            exchange.getResponseBody().write(response);
+          } else if (exchange.getRequestURI().getPath().startsWith("/v1/bodies/")) {
             exchange.sendResponseHeaders(coordinatorStatus, coordinatorBody.length);
             exchange.getResponseBody().write(coordinatorBody);
             coordinatorHit.countDown();
@@ -458,6 +479,89 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void cachedMinswapV2PoolPairsResolvePendingOrderIntent() throws InterruptedException {
+    coordinatorBody = minswapV2OrderTransaction();
+    String txId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+    String url = "http://127.0.0.1:" + server.getAddress().getPort();
+    CachedMinswapV2PoolPairResolver resolver =
+        new CachedMinswapV2PoolPairResolver(
+            url + "/dex/minswap-v2/pool-pairs",
+            Duration.ofMinutes(1),
+            Duration.ofMinutes(5));
+    assertTrue(resolver.refreshNow(), "pool-pairs cache refresh");
+
+    try (PendingDexOrderPushSink sink =
+        new PendingDexOrderPushSink(url, url, "stream-token", resolver)) {
+      sink.accept(txBodyEvent("mainnet", txId, "raw/mainnet/tx/" + txId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch happened");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
+    }
+
+    Recorded post =
+        requests.stream()
+            .filter(r -> r.path().equals("/v1/stream/pending-order"))
+            .findFirst()
+            .orElseThrow();
+    assertTrue(post.body().contains("\"dex\":\"MINSWAP_V2\""), post.body());
+    assertTrue(post.body().contains("\"intent\":{"), post.body());
+    assertTrue(
+        post.body().contains("\"pool_id\":\"" + HEX.formatHex(MINSWAP_V2_POOL_ID) + "\""),
+        post.body());
+    assertTrue(
+        post.body()
+            .contains(
+                "\"offer\":{\"asset\":\""
+                    + HEX.formatHex(MINSWAP_V2_OFFER_POLICY)
+                    + "."
+                    + HEX.formatHex(MINSWAP_V2_OFFER_NAME)
+                    + "\",\"amount\":\""
+                    + MINSWAP_V2_OFFER_AMOUNT
+                    + "\"}"),
+        post.body());
+    assertTrue(
+        post.body()
+            .contains(
+                "\"minimum_receive\":{\"asset\":\"lovelace\",\"amount\":\""
+                    + MINSWAP_V2_MINIMUM_RECEIVE
+                    + "\"}"),
+        post.body());
+  }
+
+  @Test
+  void nonCurrentCachedMinswapV2PoolPairLeavesOrderVisibleWithoutIntent()
+      throws InterruptedException {
+    poolPairsBody = minswapV2PoolPairsSnapshot(minswapV2PoolPairJson(), minswapV2PoolPairJson());
+    coordinatorBody = minswapV2OrderTransaction();
+    String txId =
+        HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(coordinatorBody).rawBody()));
+    String url = "http://127.0.0.1:" + server.getAddress().getPort();
+    CachedMinswapV2PoolPairResolver resolver =
+        new CachedMinswapV2PoolPairResolver(
+            url + "/dex/minswap-v2/pool-pairs",
+            Duration.ofMinutes(1),
+            Duration.ofMinutes(5));
+    assertTrue(resolver.refreshNow(), "duplicate pool-pairs snapshot parses as ambiguous");
+
+    try (PendingDexOrderPushSink sink =
+        new PendingDexOrderPushSink(url, url, "stream-token", resolver)) {
+      sink.accept(txBodyEvent("mainnet", txId, "raw/mainnet/tx/" + txId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch happened");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
+    }
+
+    Recorded post =
+        requests.stream()
+            .filter(r -> r.path().equals("/v1/stream/pending-order"))
+            .findFirst()
+            .orElseThrow();
+    assertTrue(post.body().contains("\"dex\":\"MINSWAP_V2\""), post.body());
+    assertFalse(post.body().contains("\"intent\""), post.body());
+  }
+
+  @Test
   void blankRawObjectKeyTriggersNoFetch() throws InterruptedException {
     try (PendingDexOrderPushSink sink = sink()) {
       sink.accept(txBodyEvent(""));
@@ -492,6 +596,27 @@ final class PendingDexOrderPushSinkTest {
             .writeUInt(1)
             .writeArrayHeader(1)
             .writeEncoded(minswapV1OrderOutput())
+            .writeUInt(2)
+            .writeUInt(170_000L)
+            .writeUInt(15)
+            .writeUInt(1)
+            .toByteArray();
+    return standaloneTransaction(rawBody);
+  }
+
+  private static byte[] minswapV2OrderTransaction() {
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x44))
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(minswapV2OrderOutput())
             .writeUInt(2)
             .writeUInt(170_000L)
             .writeUInt(15)
@@ -563,6 +688,26 @@ final class PendingDexOrderPushSinkTest {
         .toByteArray();
   }
 
+  private static byte[] minswapV2OrderOutput() {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeBytes(Bech32.decode(MINSWAP_V2_ORDER_ADDRESS).data())
+        .writeUInt(1)
+        .writeArrayHeader(2)
+        .writeUInt(2_700_000L)
+        .writeMapHeader(1)
+        .writeBytes(MINSWAP_V2_OFFER_POLICY)
+        .writeMapHeader(1)
+        .writeBytes(MINSWAP_V2_OFFER_NAME)
+        .writeUInt(MINSWAP_V2_OFFER_AMOUNT)
+        .writeUInt(2)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeCborInCbor(MINSWAP_V2_INLINE_DATUM)
+        .toByteArray();
+  }
+
   private static byte[] sundaeOrderOutput(SundaeOrderFixture order) {
     return new CborWriter()
         .writeMapHeader(3)
@@ -604,6 +749,33 @@ final class PendingDexOrderPushSinkTest {
                     + SUNDAE_NIGHT_USDM.minimumReceiveAmount()
                     + "\"}"),
         post.body());
+  }
+
+  private static String minswapV2PoolPairsSnapshot(String... pairs) {
+    String[] actual = pairs.length == 0 ? new String[] {minswapV2PoolPairJson()} : pairs;
+    return "{\"tip\":{\"slot\":123,\"hash\":\"aa\"},\"pair_count\":"
+        + actual.length
+        + ",\"pairs\":["
+        + String.join(",", actual)
+        + "]}";
+  }
+
+  private static String minswapV2PoolPairJson() {
+    String lpAsset =
+        HEX.formatHex(MINSWAP_V2_AUTHEN_POLICY) + "." + HEX.formatHex(MINSWAP_V2_POOL_ID);
+    String offerAsset =
+        HEX.formatHex(MINSWAP_V2_OFFER_POLICY) + "." + HEX.formatHex(MINSWAP_V2_OFFER_NAME);
+    return "{\"lp_asset\":\""
+        + lpAsset
+        + "\",\"pool_id\":\""
+        + HEX.formatHex(MINSWAP_V2_POOL_ID)
+        + "\",\"asset_a\":{\"ada\":true},\"asset_b\":{\"policy_id\":\""
+        + HEX.formatHex(MINSWAP_V2_OFFER_POLICY)
+        + "\",\"asset_name\":\""
+        + HEX.formatHex(MINSWAP_V2_OFFER_NAME)
+        + "\",\"asset_id\":\""
+        + offerAsset
+        + "\"}}";
   }
 
   private static byte[] orderDatum(
