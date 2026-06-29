@@ -210,6 +210,17 @@ public final class ImmutableDb implements AutoCloseable {
     return read(tip);
   }
 
+  /**
+   * The block number of the current tip, or empty when the store is empty — a cheap, lock-free read
+   * of the in-memory tip {@code Entry} that does <em>not</em> touch disk (unlike {@link #tip()},
+   * which materialises the block bytes). The {@link ChainDb} async settler reads this on every
+   * cross-store lookup to place the durability frontier, so it must stay allocation- and I/O-free.
+   */
+  public OptionalLong tipNumber() {
+    Entry t = tip; // volatile read — monotone non-decreasing while open (appends only advance it)
+    return t == null ? OptionalLong.empty() : OptionalLong.of(t.blockNo());
+  }
+
   /** Number of blocks stored. */
   public long size() {
     return blockCount;

@@ -92,6 +92,17 @@ final class ImmutableDbTest {
   }
 
   @Test
+  void tipNumberIsACheapNoDiskAccessor(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      assertTrue(db.tipNumber().isEmpty(), "an empty store has no tip number");
+      db.append(0, 100, hash(0), header(0), body(0));
+      assertEquals(OptionalLong.of(0), db.tipNumber());
+      db.append(1, 200, hash(1), header(1), body(1));
+      assertEquals(OptionalLong.of(1), db.tipNumber(), "tip number tracks the last append");
+    }
+  }
+
+  @Test
   void streamsForwardFromAPoint(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       for (int i = 0; i < 4; i++) {
