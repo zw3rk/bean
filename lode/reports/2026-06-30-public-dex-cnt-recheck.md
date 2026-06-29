@@ -34,24 +34,15 @@ fast-forward-only landing gates.
 ## Evidence commands
 
 ```sh
-set -euo pipefail
-
-OUT=lode/reports/public-dex-cnt-recheck-20260629T150700Z
-mkdir -p "$OUT"
-curl -fsS --max-time 30 https://sentry-api.kalxas.com/v1/status > "$OUT/status.json"
-curl -fsS --max-time 30 'https://sentry-api.kalxas.com/v1/dex/coverage?network=mainnet' > "$OUT/dex-coverage.json"
-bash scripts/cip26-public-evidence.sh --network=mainnet --api-base=https://sentry-api.kalxas.com --require-dex-order-detail --timeout=30 2>&1 | tee "$OUT/cip26-public-evidence.txt"
-bash scripts/dex-pair-label-audit.sh --network=mainnet --api-base=https://sentry-api.kalxas.com --require-dex=MINSWAP_V1 --require-dex=MINSWAP_V2 --require-dex=SUNDAESWAP_V3 --timeout=30 --out="$OUT/dex-pair-label-audit.json" 2>&1 | tee "$OUT/dex-pair-label-audit.txt"
-bash scripts/cnt-label-audit.sh --network=mainnet --api-base=https://sentry-api.kalxas.com --timeout=30 --out="$OUT/cnt-label-audit.json" 2>&1 | tee "$OUT/cnt-label-audit.txt"
-
-test -s "$OUT/status.json"
-test -s "$OUT/dex-coverage.json"
-test -s "$OUT/cip26-public-evidence.txt"
-test -s "$OUT/dex-pair-label-audit.txt"
-test -s "$OUT/dex-pair-label-audit.json"
-test -s "$OUT/cnt-label-audit.txt"
-test -s "$OUT/cnt-label-audit.json"
+bash scripts/public-dex-cnt-recheck.sh \
+  --network=mainnet \
+  --api-base=https://sentry-api.kalxas.com \
+  --run-id=20260629T150700Z
 ```
+
+The wrapper uses `set -euo pipefail`, captures the script transcripts through `tee`, and verifies all
+expected artifacts are non-empty. It is intentionally scoped to no-secret public drift evidence; use
+`scripts/dex-cnt-operational-evidence.sh` for operator-run deploy/reload acceptance.
 
 ## Evidence summary
 

@@ -240,7 +240,8 @@ schemas.
 - [x] Current 2026-06-30 public DEX/CNT drift recheck is mirrored in the analytics ledger:
   [Public DEX/CNT route recheck - 2026-06-30](../reports/2026-06-30-public-dex-cnt-recheck.md)
   confirms the same public row set and label/CIP-26 health, and records local hardening so future
-  no-secret drift snippets use `pipefail`, required artifact checks, and script-owned temp cleanup.
+  no-secret drift checks use `scripts/public-dex-cnt-recheck.sh`, `pipefail`, required artifact
+  checks, and script-owned temp cleanup.
 - [x] Current local/operator-input preflight is mirrored in the analytics ledger:
   [CNT/DEX gate preflight - 2026-06-29](../reports/2026-06-29-cnt-dex-gate-preflight.md)
   records that no mainnet off-heap/LSM index, ClickHouse endpoint, Wrangler deploy environment,
