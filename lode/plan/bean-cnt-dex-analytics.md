@@ -59,6 +59,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   DEX requirements, `public-dex-cnt-recheck-test.sh` covers the bug, and the corrected no-secret
   mainnet recheck passes. Public DEX breadth, CNT/CIP-26 reload, mempool, deploy, and linear gates
   remain unchecked.
+- [x] 2026-06-30 post-pending next worker batch is recorded in
+  [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md):
+  four read-only agents rechecked operator/deploy, full-index/real-vector, source-authority, and
+  lode-drift lanes from `9194f3282`. The successor task split is in the todo list, while public
+  coverage, reload, mempool, deploy, source-authority, and linear-landing gates remain unchecked.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.
@@ -2152,6 +2157,15 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   pending/filled stream frames, browser replay, and Minswap V2 decoded pending-intent artifacts.
   This proves the local evidence contract only; deterministic mainnet mempool and live
   pending/filled proof remain unchecked below.
+- [x] Post-pending branch/state audit is current as of `9194f3282`: the branch remains linear
+  (`master...HEAD = 0 107`, merge count `0`), the local machine still lacks the production, full-index,
+  and source-authority inputs needed to close the remaining gates, and the successor worker split is
+  archived in
+  [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md).
+- [x] Next-batch planning after the pending-order evidence bundle is complete: operator/deploy,
+  full-index, source-authority, and lode-drift agents rechecked the backlog; all remaining executable
+  worker lanes are parked below until their named inputs exist, and no public/operator gate is closed
+  by planning alone.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

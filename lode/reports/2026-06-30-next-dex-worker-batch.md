@@ -240,7 +240,7 @@ evidence named below is archived.
     `/srv/bean-index/lsm/mainnet`, and `/srv/bean-index/fg/mainnet-fg.db` are missing.
   - Commands to run with fail-closed `--require-*` gates once the index exists:
     ```sh
-    IDX="${MAINNET_OFF_HEAP_INDEX:?set complete mainnet off-heap/LSM index dir}"
+    IDX="${MAINNET_OFF_HEAP_INDEX:-${MAINNET_LSM_DIR:?set complete mainnet off-heap/LSM index dir}}"
     RUN="$(date -u +%Y%m%dT%H%M%SZ)"
 
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:sundaeV3OrderAudit \
@@ -253,13 +253,13 @@ evidence named below is archived.
       -PmuesliOrderBookAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-muesli-orderbook-fullmatch.json --require-spent-order --require-full-match-redeemer"
 
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:muesliOrderBookAudit \
-      -PmuesliOrderBookAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-muesli-orderbook-cancel.json --require-cancel-redeemer"
+      -PmuesliOrderBookAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-muesli-orderbook-cancel.json --require-spent-order --require-cancel-redeemer"
 
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:geniusYieldOrderBookAudit \
       -PgeniusYieldOrderBookAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-geniusyield-orderbook-fill.json --require-config --require-order-candidate --require-spent-order --require-fill-redeemer"
 
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:geniusYieldOrderBookAudit \
-      -PgeniusYieldOrderBookAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-geniusyield-orderbook-cancel.json --require-cancel-redeemer"
+      -PgeniusYieldOrderBookAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-geniusyield-orderbook-cancel.json --require-config --require-order-candidate --require-spent-order --require-cancel-redeemer"
 
     nix develop --accept-flake-config -c gradle --no-daemon :bean-index:splashSpectrumConsumedOrderAudit \
       -PsplashSpectrumConsumedOrderAuditArgs="--off-heap-index=${IDX} --out=lode/reports/${RUN}-splash-spectrum-consumed-orders.json --require-spent-order --require-consumed-tx --require-before-pool-context --require-after-pool-context"
