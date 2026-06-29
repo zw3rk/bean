@@ -39,6 +39,7 @@ title: "plan/ index"
 - [Configurable history truncation — implementation record](history-truncation.md)
 - [Honest enforcing node — the umbrella plan](honest-enforcing-node.md)
 - [Increment 6 (live pparams via governance) — session handoff & continuation](increment-6-handoff.md)
+- [Koios parity roadmap — bring Kalxas to full Koios API coverage](koios-parity-roadmap.md)
 - [Live performance & diffusion measurement framework (JFR-native)](live-performance-framework.md)
 - [Plan — in-node Mithril snapshot verification (ADR-0013 track 1)](mithril-in-node-verification.md)
 - [Module-boundaries refactor — restore native confinement + consensus separation](module-boundaries-refactor.md)
