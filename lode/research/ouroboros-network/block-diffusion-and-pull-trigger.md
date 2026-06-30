@@ -102,6 +102,58 @@ Tests: `ChainDbTest` (version bump / event wake / idle timeout / close releases 
 `LoggingChainReaderTest` (forwards the event-driven await), `ChainSyncServerTest` (unchanged
 awaitReply→rollForward, now via the await contract).
 
+## "Push on a standing pull" — the exact protocol gate, and why a restart blinds diffusion
+
+The roll-forward is a push the producer can only make **onto a *standing* pull** — never an
+unsolicited send. Pinned in the reference (`ouroboros-network` + `ouroboros-consensus`, 2026-06-30):
+
+- **The protocol is consumer-initiated.** `Protocol/ChainSync/Type.hs:104-105` — *"the consumer
+  always initiates things and the producer replies."* Enforced by the agency types:
+  `StateAgency StIdle = ClientAgency`, `StateAgency (StNext _) = ServerAgency` (`:177-178`). The
+  producer (server) sits in `StIdle` with **no agency** and physically cannot transmit a header until
+  the consumer sends `MsgRequestNext` and hands it the turn (`:112-113`).
+- **The send lives only inside `handleRequestNext`.** `MiniProtocol/ChainSync/Server.hs` — idle wires
+  `recvMsgRequestNext = handleRequestNext` (`:113`); the `SendMsgRollForward` is in `sendNext`
+  (`:151`), reached only from there. No `RequestNext` outstanding ⇒ no roll-forward.
+- **Blocking = park on the chain TVar.** At the head, the server replies `MsgAwaitReply`
+  (`Type.hs:119-120`) and calls `ChainDB.followerInstructionBlocking` (`Server.hs:138`), which STM-
+  `retry`s on the ChainDB chain (`Storage/ChainDB/Impl/Follower.hs:153-157,430-436`; `Util/STM.hs:76-81`).
+  A forge/adopt bumps the TVar → the parked transaction re-runs → `successorBlock` yields the new
+  header → the server pushes `MsgRollForward` to the **already-waiting** consumer. (bean mirrors this
+  with `ChainDb.tipVersion`/`awaitTipChange` — see *How bean announces* above.)
+- **No gossip; forging is just a local write — and we serve EVERY adopted tip, not our forges.**
+  `NodeKernel.hs:724,751` — `forgeBlock` then `ChainDB.addBlockAsync`; **no network send**. A forged
+  block is not special on the serve path — it merely enters the local ChainDB, from which the
+  per-connection Follower serves the whole **selected chain** (`successorBlock` walks it forward,
+  every block, ours or a peer's). Delivery is exclusively those per-inbound-connection ChainSync/
+  BlockFetch Followers (`Network/NodeToNode.hs:739-764,798-813`). **Zero connected followers ⇒ zero
+  diffusion** — the block sits in the local ChainDB until a peer dials, `MsgFindIntersect`s,
+  `MsgRequestNext`s, and pulls it. bean's serve path is identical: `ChainSyncServer` over a
+  `ChainReader` whose `nextHeader(cursor)` walks the adopted chain forward (forges are tracked, not
+  served-specially — the `DiffusionTracker` forge-only scope is a *metric lens*, not a serving limit).
+
+**Consequence — a producer restart blinds diffusion for ~10-20 min.** After a redeploy our downstream
+followers (incl. the fly relay) must re-establish a ChainSync session and re-park at our tip before we
+have anyone to roll a forged header forward to. While none are parked, `DiffusionTracker` samples
+`ready_consumers = 0` at the forge instant (#48) and forges diffuse poorly. Live evidence (preview,
+post-`be2ab68e9` restart 2026-06-30): block **4427762** logged `announce_ms = 2805` (the first follower
+re-parked 2.8 s after the forge, and we pushed to it then) and **4427790** logged a blank announce +
+`n_pulls = 0` (none parked inside the 30 s settle window). Both blocks are fine and on our chain — they
+diffuse to every follower that (re)connects; the metric just records that nobody was parked *at the
+forge instant*. This is the pull model meeting a cold start, **not** a forge/announce defect. (The
+relay's separate `relayTipSlot = -1` is the *origin-intersect* refusal that #33 fixes plus the same
+reconnect window — about *where a consumer can start*, not *what we roll forward*.) Operational lesson:
+a producer redeploy costs a diffusion dead-zone — an argument for off-box / rolling restarts.
+
+**Paper vs implementation.** The Ouroboros **Praos** security proof models the network as an abstract
+**"Delayed Diffuse"** functionality — a diffused message reaches all honest parties within an
+adversarial-but-bounded delay Δ (a broadcast abstraction). cardano-node realizes that Δ-bounded
+diffuse with the strictly **pull-based** ChainSync/BlockFetch above, chosen for the trustless setting:
+a node never accepts unsolicited pushed data, bounding its own inbound exposure (responders run under
+`runPeerWithLimits`, `NodeToNode.hs:756-762`). So "isn't the announce a push?" is *yes* at the paper's
+abstraction, **push-on-a-standing-pull** on the wire. Sources: [Ouroboros Praos](https://link.springer.com/chapter/10.1007/978-3-319-78375-8_3),
+[Ouroboros Network Specification](https://ouroboros-network.cardano.intersectmbo.org/pdfs/network-spec/network-spec.pdf).
+
 ## "More peers / 10 pools" — does it help diffusion?
 
 Largely **no**, and the mechanics above say why:
