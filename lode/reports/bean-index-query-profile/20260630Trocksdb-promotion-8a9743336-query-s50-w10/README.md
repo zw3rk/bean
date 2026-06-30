@@ -1,3 +1,8 @@
+---
+type: Report
+title: "bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10"
+---
+
 # bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
 
 Raw tidy samples:

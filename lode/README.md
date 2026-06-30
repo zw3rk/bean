@@ -205,6 +205,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
 - [reports/2026-06-30-active-dex-worker-batch.md](reports/2026-06-30-active-dex-worker-batch.md) — Active DEX worker batch - 2026-06-30
 - [reports/2026-06-30-bean-index-query-profile.md](reports/2026-06-30-bean-index-query-profile.md) — bean-index LSM vs RocksDB query profile
+- [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-033327ff5-backend-c120.md) — bean-index RocksDB vs LSM profile
+- [reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md](reports/2026-06-30-bean-index-rocksdb-lsm-profile-20260630Trocksdb-promotion-8a9743336-backend-skipcold-c120.md) — bean-index RocksDB vs LSM profile
 - [reports/2026-06-30-gate-preflight-helper.md](reports/2026-06-30-gate-preflight-helper.md) — CNT/DEX gate preflight helper - 2026-06-30
 - [reports/2026-06-30-gate-preflight-refresh-061114.md](reports/2026-06-30-gate-preflight-refresh-061114.md) — CNT/DEX gate preflight refresh - 2026-06-30 06:11 UTC
 - [reports/2026-06-30-local-actionability-and-public-drift.md](reports/2026-06-30-local-actionability-and-public-drift.md) — Local actionability fixes and public drift - 2026-06-30
@@ -231,6 +233,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
 - [reports/2026-06-30-tech-debt-sweep-2610.md](reports/2026-06-30-tech-debt-sweep-2610.md) — 2026-06-30 Rule 7 tech-debt sweep
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
+- [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
+- [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
+- [reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/README.md) — bean-index query profile 20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15
 - [reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md](reports/pending-order-local-20260629T181421Z/production-evidence-checklist.md) — Pending-Order Production Evidence Checklist
 - [reports/preview-lsm-smoke/20260625T202241Z/README.md](reports/preview-lsm-smoke/20260625T202241Z/README.md) — Preview LSM Smoke Report
 - [reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md](reports/preview-lsm-smoke/20260625T202241Z/lsm-after.remote-smoke.README.md) — Preview LSM Smoke Report

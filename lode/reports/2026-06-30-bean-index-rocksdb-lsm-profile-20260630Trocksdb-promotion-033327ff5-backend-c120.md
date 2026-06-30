@@ -1,3 +1,8 @@
+---
+type: Report
+title: "bean-index RocksDB vs LSM profile"
+---
+
 # bean-index RocksDB vs LSM profile
 
 - Run ID: `20260630Trocksdb-promotion-033327ff5-backend-c120`

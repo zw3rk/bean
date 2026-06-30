@@ -9,3 +9,6 @@ title: "reports/bean-index-query-profile/ index"
      Human prose for this directory belongs in README.md, not here. -->
 
 - 📁 [20260629T213932Z-query2/](20260629T213932Z-query2/index.md)
+- 📁 [20260630Treadfix-final/](20260630Treadfix-final/index.md)
+- 📁 [20260630Trocksdb-promotion-8a9743336-query-s50-w10/](20260630Trocksdb-promotion-8a9743336-query-s50-w10/index.md)
+- 📁 [20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/](20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15/index.md)

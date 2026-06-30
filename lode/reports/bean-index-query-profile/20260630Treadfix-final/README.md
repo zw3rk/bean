@@ -1,3 +1,8 @@
+---
+type: Report
+title: "bean-index query profile 20260630Treadfix-final"
+---
+
 # bean-index query profile 20260630Treadfix-final
 
 Raw tidy samples:

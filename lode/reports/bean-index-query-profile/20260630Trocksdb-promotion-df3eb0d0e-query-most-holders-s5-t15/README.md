@@ -1,3 +1,8 @@
+---
+type: Report
+title: "bean-index query profile 20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15"
+---
+
 # bean-index query profile 20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15
 
 Raw tidy samples:
