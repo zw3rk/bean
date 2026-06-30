@@ -284,6 +284,28 @@ value than Steps 2–4. Revisit only if profiling a real fleet shows the read lo
     - **Remaining before rollout:** `--legacy-http` flag + wire the adapter into
       `Servers` (#41); confine the Helidon dep from downstream modules (#42);
       observability/quiet-banner (#43); then the per-server migration (#32).
+  - **Rollout DONE (2026-07-01, #41 + #32).** The transport seam landed and all
+    four HTTP query surfaces are migrated:
+    - **Seam:** transport-neutral `HttpReq`/`HttpReply`/`HttpRoute` +
+      `QueryHttpTransport.create(legacy)` over `HelidonHttpTransport` (default,
+      h2c HTTP/2) and `JdkHttpTransport` (legacy fallback). A shared `QueryParams`
+      parser fixes a real parity gap — Helidon's `query().first()` drops valueless
+      params (`?unspent`), which Kupo keys on by presence; both transports now
+      parse the raw query identically. `QueryHttpTransportTest` runs one route on
+      both transports (16 cases) — the byte-for-byte cross-check basis.
+    - **`--legacy-http`** flows through `Ports.legacyHttp` to Kupo, Ogmios, Rich,
+      UtxoRPC. Each kept its routes/JSON/error-contract verbatim; each has a
+      `respondsIdenticallyOnBothTransports` crosscheck (incl. UtxoRPC's binary
+      `application/proto` bytes). Conformance green on the new default transport.
+    - **WebSocket carve-out:** the Ogmios `nextBlock` firehose
+      (`OgmiosWebSocketServer`, hand-rolled RFC 6455 over a raw `ServerSocket`,
+      one virtual thread per connection) stays as-is. The seam is HTTP
+      request/response; the firehose is a long-lived subscription stream, not a
+      per-request throughput surface, so Helidon WS would add a dependency + a
+      rewrite of working framing for no scaling gain.
+    - **#4 use-after-close** safety is the `IndexLock` write-lock on the index
+      (Step 1), unchanged by the transport swap — the servers never close the
+      shared index, and `close()` only stops the transport.
 - **Step 4 — scale-out.** RocksDB `OpenAsSecondary` + periodic
   `TryCatchUpWithPrimary` → N read-only replica processes over the same on-disk
   DB behind an LB; or replicate the read-only LSM base + ship the small volatile
