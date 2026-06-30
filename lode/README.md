@@ -121,10 +121,12 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/koios-parity-out-of-substrate-increments.md](plan/koios-parity-out-of-substrate-increments.md) — Koios parity — the 6 out-of-substrate endpoint increments
 - [plan/koios-parity-roadmap.md](plan/koios-parity-roadmap.md) — Koios parity roadmap — bring Kalxas to full Koios API coverage
 - [plan/light-relay-build-handoff.md](plan/light-relay-build-handoff.md) — Light bean-relay — build + deploy handoff (#58)
+- [plan/light-relay-roadmap.md](plan/light-relay-roadmap.md) — Light relay — remaining-work roadmap (#58)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/multi-fork-leios-handoff.md](plan/multi-fork-leios-handoff.md) — Handoff: multi-fork ledger (C1–C2) + Leios speculative handles (D0–D5)
+- [plan/multi-network-relay.md](plan/multi-network-relay.md) — Multi-network light relay — scope, design, plan (#58)
 - [plan/n2c-staking-queries.md](plan/n2c-staking-queries.md) — Expose the staking / pool / delegation / reward ledger state over N2C LSQ
 - [plan/n2n-multipeer-diffusion.md](plan/n2n-multipeer-diffusion.md) — N2N multi-peer + block/mempool diffusion — scope, design, plan
 - [plan/ogmios-conformance.md](plan/ogmios-conformance.md) — Ogmios conformance remediation
@@ -135,6 +137,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/peer-governor-rollout.md](plan/peer-governor-rollout.md) — Peer-selection-governor rollout (shadow → flag → flip)
 - [plan/peer-stickiness-by-delivery.md](plan/peer-stickiness-by-delivery.md) — Peer stickiness by delivery speed — keep the fastest-serving peers across churn (#76)
 - [plan/phase-2-enforcement.md](plan/phase-2-enforcement.md) — M5 phase-2 Plutus enforcement — staged plan
+- [plan/relay-follow-dedup.md](plan/relay-follow-dedup.md) — Relay/sentry/node follow-path dedup — tech-debt backlog (#58)
 - [plan/sentry-observatory-ui-polish.md](plan/sentry-observatory-ui-polish.md) — bean-sentry observatory UI polish
 - [plan/sentry-outbound-on-peerselection.md](plan/sentry-outbound-on-peerselection.md) — bean-sentry outbound on the peer-selection framework
 - [plan/staking-ledger-from-genesis.md](plan/staking-ledger-from-genesis.md) — Staking ledger from genesis — to certify recurring RATIFY
@@ -362,6 +365,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/enforcement-flips.md](runbooks/enforcement-flips.md) — Enforce-flip runbook
 - [runbooks/fork-choice-differential.md](runbooks/fork-choice-differential.md) — Fork-choice differential (Stage F2)
 - [runbooks/genesis-sync-fixtures.md](runbooks/genesis-sync-fixtures.md) — Genesis-sync fixtures (M8.0d) — how the gate artifacts are produced
+- [runbooks/light-relay-deploy.md](runbooks/light-relay-deploy.md) — Runbook — deploy the light fan-out relay to x (#58)
 - [runbooks/lsm-utxo-soak.md](runbooks/lsm-utxo-soak.md) — Runbook — off-heap UTxO (`--lsm-utxo`) byte-exact + footprint soak
 - [runbooks/m6-soak-crosscheck.md](runbooks/m6-soak-crosscheck.md) — Runbook — M6 zero-divergence soak (`make soak`)
 - [runbooks/observatory-streaming-deploy.md](runbooks/observatory-streaming-deploy.md) — Observatory streaming deploy
@@ -371,6 +375,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [runbooks/preview-lsm-rollback-driver.md](runbooks/preview-lsm-rollback-driver.md) — Preview LSM rollback driver
 - [runbooks/preview-pool-registry.md](runbooks/preview-pool-registry.md) — Preview pool & wallet registry
 - [runbooks/preview-spo-production.md](runbooks/preview-spo-production.md) — Runbook — register a Preview stake pool → hand off to the forge
+- [runbooks/relay-auth-keygen.md](runbooks/relay-auth-keygen.md) — Runbook — create the relay-auth key + cert (#58)
+- [runbooks/relay-fly-deploy.md](runbooks/relay-fly-deploy.md) — Runbook — deploy the multi-network relay to fly.io (256 MB) (#58)
 - [runbooks/sbc-deployment.md](runbooks/sbc-deployment.md) — Runbook — deploy bean to a single-board computer (Raspberry Pi / RockPi)
 - [runbooks/sentry-mempool-feed.md](runbooks/sentry-mempool-feed.md) — Feed the bean-sentry mempool
 - [runbooks/staking-crosscheck.md](runbooks/staking-crosscheck.md) — N2C staking-query byte-exact cross-check (I6)
