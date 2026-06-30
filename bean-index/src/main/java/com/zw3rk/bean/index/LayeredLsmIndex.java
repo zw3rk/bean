@@ -50,11 +50,27 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
   private final OffHeapIndex base;
   private final int maxRollbackDepth;
   private final IndexPoint baseTip;
-  private InMemoryIndex overlay;
+  // volatile: clearOverlay() reassigns this under the write lock; readers see the swap safely.
+  private volatile InMemoryIndex overlay;
 
   private final Map<OutputRef, Match.Spend> baseSpendTombstones = new HashMap<>();
   private final Map<String, LinkedHashSet<OutputRef>> tombstonesBySpendingTx = new HashMap<>();
   private final ArrayDeque<BlockTombstones> tombstoneLog = new ArrayDeque<>();
+
+  // Concurrency gate (bean-index 100k-scaling step 1): readers share; the ingest writer and close()
+  // are exclusive. Highest-risk backend for a missed read site — overlay/tombstoneLog are plain
+  // collections, so a concurrent unguarded read would tear/CME.
+  private final IndexLock indexLock = new IndexLock();
+
+  @Override
+  public <T> T read(java.util.function.Supplier<T> read) {
+    return indexLock.read(read);
+  }
+
+  @Override
+  public void write(Runnable mutate) {
+    indexLock.write(mutate);
+  }
 
   public LayeredLsmIndex(OffHeapIndex base) {
     this(base, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
@@ -361,7 +377,13 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
 
   @Override
   public void close() throws Exception {
-    base.close();
+    // Take the write lock so close cannot unmap the off-heap base while a read is in flight.
+    indexLock.writeLock().lock();
+    try {
+      base.close();
+    } finally {
+      indexLock.writeLock().unlock();
+    }
   }
 
   private void clearOverlay() {

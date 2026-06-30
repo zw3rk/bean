@@ -84,10 +84,8 @@ final class OgmiosRpc {
     try {
       Map<String, Object> params =
           request.get("params") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
-      String result;
-      synchronized (index) {
-        result = dispatch(method, params);
-      }
+      // Shared read lock for the whole dispatch (tip / utxo / governanceProposals / submit-forward).
+      String result = index.read(() -> dispatch(method, params));
       if (result == null) {
         // a generic JSON-RPC RpcError carries no `method` (H6 — the schema forbids it there).
         return error(null, idValue, -32601, "method not found: " + method);
@@ -146,10 +144,15 @@ final class OgmiosRpc {
   }
 
   String tip() {
-    return index
-        .tip()
-        .map(t -> Json.obj().num("slot", t.slot()).str("id", t.hashHex()).build())
-        .orElse(Json.string("origin"));
+    // Read the tip under the index read lock. This method is called both under the dispatch read
+    // lock (reentrant — fine) and directly by the Ogmios health route + the WebSocket firehose,
+    // which previously read index.tip() with no lock at all (a latent race on the tip field).
+    return index.read(
+        () ->
+            index
+                .tip()
+                .map(t -> Json.obj().num("slot", t.slot()).str("id", t.hashHex()).build())
+                .orElse(Json.string("origin")));
   }
 
   private String utxo(Map<String, Object> params) {

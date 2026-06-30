@@ -70,11 +70,13 @@ public final class UtxoRpcService {
   /** {@code QueryService.ReadUtxos}: the (present) UTxOs for the given refs. */
   public List<Match> readUtxos(List<U5cTxoRef> refs) {
     List<Match> out = new ArrayList<>(refs.size());
-    synchronized (index) {
-      for (U5cTxoRef ref : refs) {
-        index.getMatch(ref.toOutputRef()).ifPresent(out::add);
-      }
-    }
+    index.read(
+        () -> {
+          for (U5cTxoRef ref : refs) {
+            index.getMatch(ref.toOutputRef()).ifPresent(out::add);
+          }
+          return null;
+        });
     return out;
   }
 
@@ -90,22 +92,16 @@ public final class UtxoRpcService {
           "wildcard SearchUtxos requires allowFullScan=true; use an address, asset, or policy"
               + " predicate for low-latency queries");
     }
-    synchronized (index) {
-      return query.query(predicate, MatchFilter.unspent());
-    }
+    return index.read(() -> query.query(predicate, MatchFilter.unspent()));
   }
 
   /** {@code QueryService.ReadData}: the datum (or witness/inline plutus data) for a hash. */
   public Optional<byte[]> readData(byte[] datumHash) {
-    synchronized (index) {
-      return index.datum(datumHash);
-    }
+    return index.read(() -> index.datum(datumHash));
   }
 
   /** {@code SyncService.ReadTip}: the current chain tip the index has reached. */
   public Optional<IndexPoint> readTip() {
-    synchronized (index) {
-      return index.tip();
-    }
+    return index.read(index::tip);
   }
 }

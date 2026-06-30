@@ -24,9 +24,11 @@ import java.util.Objects;
 /**
  * Applies a stream of {@link ChainEvent}s to the index (ADR-0011, Tier&nbsp;0). The single point
  * through which all block sources mutate the index — both the offline {@link ImmutableDbBackfill}
- * and a live chain-sync follower call {@link #ingest}. Every mutation runs under {@code
- * synchronized(index)}, the same monitor the HTTP/gRPC read surfaces hold, so the single-writer
- * index stays consistent under concurrent reads.
+ * and a live chain-sync follower call {@link #ingest}. Every mutation runs under the index write
+ * lock ({@code index.write(...)}, the IndexLock that excludes the concurrent read surfaces), so the
+ * single-writer index stays consistent under concurrent reads. The ingestor's own monitor
+ * ({@code synchronized(this)}) is a separate lifecycle lock guarding {@link #accepting} so {@link
+ * #stopAndDrain} can fence the last accepted event.
  */
 public final class IndexIngestor {
 
@@ -49,14 +51,16 @@ public final class IndexIngestor {
       if (!accepting) {
         return;
       }
-      synchronized (index) {
-        switch (event) {
-          case ChainEvent.RollForward f -> index.apply(f.block());
-          case ChainEvent.RollBackward b -> index.rollbackTo(b.target());
-          case ChainEvent.RollBackwardToOrigin ignored -> index.rollbackToOrigin();
-        }
-      }
-      // Publish after the index lock: a watcher may query the index, which takes the same monitor.
+      // Exclusive write lock (IndexLock): excludes all concurrent readers for the apply/rollback.
+      index.write(
+          () -> {
+            switch (event) {
+              case ChainEvent.RollForward f -> index.apply(f.block());
+              case ChainEvent.RollBackward b -> index.rollbackTo(b.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> index.rollbackToOrigin();
+            }
+          });
+      // Publish after the index write: a watcher may query the index, which takes the read lock.
       // Keep it inside the ingestor lifecycle lock so stopAndDrain observes projection subscribers.
       if (bus != null) {
         bus.publish(event);
@@ -70,13 +74,15 @@ public final class IndexIngestor {
       if (!accepting) {
         return;
       }
-      synchronized (index) {
-        if (index instanceof SettledBackfillIndex settled) {
-          settled.applySettled(block);
-        } else {
-          index.apply(block);
-        }
-      }
+      // Exclusive write lock (IndexLock): the settled backfill apply mutates the index.
+      index.write(
+          () -> {
+            if (index instanceof SettledBackfillIndex settled) {
+              settled.applySettled(block);
+            } else {
+              index.apply(block);
+            }
+          });
       if (bus != null) {
         bus.publish(new ChainEvent.RollForward(block));
       }
@@ -86,11 +92,13 @@ public final class IndexIngestor {
   /** Finish any backend-specific settled-backfill work before serving or live-following. */
   public void finishBackfill() {
     synchronized (this) {
-      synchronized (index) {
-        if (index instanceof SettledBackfillIndex settled) {
-          settled.finishSettledBackfill();
-        }
-      }
+      // Exclusive write lock (IndexLock): finishSettledBackfill mutates the index (warms caches).
+      index.write(
+          () -> {
+            if (index instanceof SettledBackfillIndex settled) {
+              settled.finishSettledBackfill();
+            }
+          });
     }
   }
 

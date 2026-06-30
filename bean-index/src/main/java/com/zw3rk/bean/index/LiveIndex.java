@@ -25,6 +25,15 @@ package com.zw3rk.bean.index;
  */
 public interface LiveIndex extends QueryIndex {
 
+  /**
+   * Run {@code mutate} (an {@code apply}/{@code rollback}) under this index's exclusive write lock,
+   * excluding all concurrent readers (see {@link IndexLock}). Default is a pass-through; the live
+   * backends override it. Called only by {@link com.zw3rk.bean.index.ingest.IndexIngestor}.
+   */
+  default void write(Runnable mutate) {
+    mutate.run();
+  }
+
   /** Fold one block forward. */
   void apply(IngestBlock block);
 

@@ -311,9 +311,8 @@ public final class RichHttpServer implements AutoCloseable {
   }
 
   private <T> T readIndex(Supplier<T> read) {
-    synchronized (index) {
-      return read.get();
-    }
+    // Shared read lock: concurrent with other reads, excluded only by ingest/close (IndexLock).
+    return index.read(read);
   }
 
   /**

@@ -33,6 +33,16 @@ import java.util.OptionalLong;
  */
 public interface QueryIndex {
 
+  /**
+   * Run {@code read} under this index's shared read lock so it runs concurrently with other reads
+   * but never overlaps a writer or {@code close()} (see {@link IndexLock}; bean-index 100k-scaling,
+   * step 1). The default is a pass-through for read-only / single-threaded-test indexes that have no
+   * concurrent writer; the live backends (snapshot / lsm / rocksdb) override it.
+   */
+  default <T> T read(java.util.function.Supplier<T> read) {
+    return read.get();
+  }
+
   Optional<IndexPoint> tip();
 
   int matchCount();

@@ -90,6 +90,21 @@ public final class InMemoryIndex implements LiveIndex {
   private final int maxRollbackDepth;
   private IndexPoint tip; // null == origin (no block applied)
 
+  // Concurrency gate (bean-index 100k-scaling step 1): readers share the read lock and run
+  // concurrently; the single ingest writer and close() take the exclusive write lock. Replaces the
+  // old global synchronized(index) monitor that serialised every read onto one core.
+  private final IndexLock indexLock = new IndexLock();
+
+  @Override
+  public <T> T read(java.util.function.Supplier<T> read) {
+    return indexLock.read(read);
+  }
+
+  @Override
+  public void write(Runnable mutate) {
+    indexLock.write(mutate);
+  }
+
   public InMemoryIndex() {
     this(DEFAULT_MAX_ROLLBACK_DEPTH);
   }
@@ -406,11 +421,15 @@ public final class InMemoryIndex implements LiveIndex {
    * {@code SegmentMatchStore}.)
    */
   public InMemoryIndex snapshot() {
-    synchronized (this) {
-      InMemoryIndex view = new InMemoryIndex(maxRollbackDepth);
-      view.restore(allMatches(), tip, assetSupplies(), assetFirstMints());
-      return view;
-    }
+    // Build the frozen copy under the read lock so it is atomic w.r.t. the ingest writer (which now
+    // holds the write lock, not this object's monitor). Many snapshots may proceed concurrently;
+    // none overlaps an apply/rollback. (Was synchronized(this) when that WAS the writer's monitor.)
+    return read(
+        () -> {
+          InMemoryIndex view = new InMemoryIndex(maxRollbackDepth);
+          view.restore(allMatches(), tip, assetSupplies(), assetFirstMints());
+          return view;
+        });
   }
 
   public Optional<Match> getMatch(OutputRef ref) {

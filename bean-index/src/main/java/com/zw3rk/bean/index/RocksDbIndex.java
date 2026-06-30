@@ -167,6 +167,22 @@ public final class RocksDbIndex
   private volatile LeaderboardCache mostHoldersCache;
   private volatile boolean closed;
 
+  // Concurrency gate (bean-index 100k-scaling step 1): readers share; the ingest writer and close()
+  // are exclusive. RocksDB's native get/iterators are thread-safe, so this lock only needs to keep
+  // close() from freeing column-family handles while a read is in flight (the use-after-close fix);
+  // the leaderboard-cache synchronized(this) below is a separate, still-required lock.
+  private final IndexLock indexLock = new IndexLock();
+
+  @Override
+  public <T> T read(java.util.function.Supplier<T> read) {
+    return indexLock.read(read);
+  }
+
+  @Override
+  public void write(Runnable mutate) {
+    indexLock.write(mutate);
+  }
+
   public static RocksDbIndex open(Path dir) throws IOException {
     return open(dir, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
   }
@@ -1617,14 +1633,22 @@ public final class RocksDbIndex
   }
 
   @Override
-  public synchronized void close() {
-    if (closed) {
-      return;
+  public void close() {
+    // Take the exclusive write lock (not the old synchronized(this)) so close cannot free the
+    // native column-family handles / DB while a read is in flight — readers now hold the read lock,
+    // not this monitor. ensureOpen() keeps any post-close read failing fast instead of segfaulting.
+    indexLock.writeLock().lock();
+    try {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      closeOpenHandles();
+      db.close();
+      closeOptions();
+    } finally {
+      indexLock.writeLock().unlock();
     }
-    closed = true;
-    closeOpenHandles();
-    db.close();
-    closeOptions();
   }
 
   private void ensureOpen() {
