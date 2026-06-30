@@ -155,6 +155,7 @@ for expected in \
   'controlled_topology_ready=true' \
   'cardano_node_ready=true' \
   'cardano_socket_ready=true' \
+  'sentry_collector_r2_ready=false' \
   'sentry_mempool_fleet_ready=false' \
   'mempool_feed_ready=true' \
   'mempool_feed_mode=controlled_node' \
@@ -180,7 +181,7 @@ do
 done
 grep -F 'lane_wingriders_blockers=none' "$positive" >/dev/null
 
-fleet="$TMP/sentry-fleet-evidence"
+fleet="$TMP/sentry-collector-r2-evidence"
 mkdir -p "$fleet"
 fleet_positive="$TMP/fleet-positive.properties"
 env -i \
@@ -188,16 +189,18 @@ env -i \
   HOME="$HOME" \
   CLICKHOUSE_HTTP_URL="http://clickhouse.example:8123/" \
   WORKER_VERSION="0.1.0+test" \
-  SENTRY_MEMPOOL_FLEET_EVIDENCE="$fleet" \
+  SENTRY_COLLECTOR_R2_EVIDENCE="$fleet" \
   MINSWAP_V2_POOL_PAIRS_URL="http://bean-index:8080/dex/minswap-v2/pool-pairs" \
   bash "$SCRIPT" \
     --out="$fleet_positive" \
     --require-lane=mempool \
     --require-lane=minswap-v2-runtime
+grep -F "sentry_collector_r2_evidence=$fleet" "$fleet_positive" >/dev/null
+grep -F 'sentry_collector_r2_ready=true' "$fleet_positive" >/dev/null
 grep -F "sentry_mempool_fleet_evidence=$fleet" "$fleet_positive" >/dev/null
 grep -F 'sentry_mempool_fleet_ready=true' "$fleet_positive" >/dev/null
 grep -F 'mempool_feed_ready=true' "$fleet_positive" >/dev/null
-grep -F 'mempool_feed_mode=sentry_fleet' "$fleet_positive" >/dev/null
+grep -F 'mempool_feed_mode=sentry_collector_r2' "$fleet_positive" >/dev/null
 grep -F 'lane_mempool_ready=true' "$fleet_positive" >/dev/null
 grep -F 'lane_minswap_v2_runtime_ready=true' "$fleet_positive" >/dev/null
 

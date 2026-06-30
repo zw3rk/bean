@@ -4,9 +4,10 @@ Deploy edge capture agents to fly.io and validate the public inbound mempool pat
 
 The current `fly.toml` is **inbound-capable**: it exposes raw TCP ports for preview `3001`, preprod
 `3002`, and mainnet `3000`, advertises the Fly IPs, and uses the `global-dedup` profile so captured
-transaction bodies are uploaded through the coordinator. The reliable mempool feed is still a
-controlled `cardano-node` that dials one of those ports via `localRoots`; organic PeerSharing inbound
-dials are a bonus, not the production proof path.
+transaction bodies are uploaded through the Cloudflare coordinator into R2. The production mempool
+feed is the distributed sentry fleet: peers dial sentry inbound ports and push TxSubmission2 traffic;
+a controlled `cardano-node` that dials one of those ports via `localRoots` is only the deterministic
+single-peer harness.
 
 `flyctl` comes from nix (`make sentry-fly-*`); `fly deploy` builds the `Dockerfile` on fly's remote
 builder, so **no local docker** is needed.
@@ -76,8 +77,9 @@ make sentry-fly-mem    # peak bytes the cgroup has used; ÷ 1048576 = MB. <~230 
   The heartbeat then reports per network: `net[preview:1/10 preprod:2/10 mainnet:3/10]`.
 - **Capture the mempool** (see
   [`lode/runbooks/sentry-mempool-feed.md`](../../lode/runbooks/sentry-mempool-feed.md)): N2N
-  tx-submission is directional — the **dialer pushes** its mempool and the **acceptor receives**. For
-  deterministic mainnet proof, configure a controlled mainnet `cardano-node` with a `localRoots`
-  access point of Fly IPv4 `137.66.56.242`, port `3000`, `advertise: false`, `trustable: true`, and
-  `valency: 1`. The heartbeat should then show `in=1+`, `tx_id_seen`, `tx_body_seen`, and body upload
-  counters increasing.
+  tx-submission is directional — the **dialer pushes** its mempool and the **acceptor receives**.
+  Production evidence should come from the distributed sentry fleet plus Cloudflare collector/R2
+  artifacts. For a deterministic fallback proof, configure a controlled mainnet `cardano-node` with a
+  `localRoots` access point of Fly IPv4 `137.66.56.242`, port `3000`, `advertise: false`,
+  `trustable: true`, and `valency: 1`. The heartbeat should then show `in=1+`, `tx_id_seen`,
+  `tx_body_seen`, and body upload counters increasing.

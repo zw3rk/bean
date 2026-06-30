@@ -19,11 +19,13 @@ different places also catch the fleeting/conflicting txs that never reach a bloc
 
 ## Procedure
 
-1. **Prefer fleet evidence when it exists.** For the production path, archive a dated, redacted sentry
-   fleet evidence bundle and set `SENTRY_MEMPOOL_FLEET_EVIDENCE=<bundle>`. The bundle should prove
-   which sentries were running, their network/region, inbound TxSubmission2 counters, body upload
-   counters, ClickHouse/public-route agreement, and stream/UI artifacts. This satisfies the preflight
-   mempool-feed marker without requiring a local stock node.
+1. **Prefer collector/R2 fleet evidence when it exists.** For the production path, archive a dated,
+   redacted sentry-fleet plus Cloudflare collector/R2 evidence bundle and set
+   `SENTRY_COLLECTOR_R2_EVIDENCE=<bundle>`. Legacy aliases
+   `SENTRY_MEMPOOL_FLEET_EVIDENCE` and `SENTRY_FLEET_MEMPOOL_EVIDENCE` remain accepted. The bundle
+   should prove which sentries were running, their network/region, inbound TxSubmission2 counters,
+   body upload counters, ClickHouse/public-route agreement, R2 body-route availability, and stream/UI
+   artifacts. This satisfies the preflight mempool-feed marker without requiring a local stock node.
 
 2. **Use a controlled node only when you need a deterministic single-peer feed.** Pick the network
    and port. The sentry's inbound ports (per `cloud/sentry-fly/fly.toml`
@@ -84,10 +86,10 @@ Keep this checklist with the dated production evidence report. The local wrapper
 readiness items in its generated `production-evidence-checklist.md`; the items below stay unchecked
 until the production mainnet sentry-fleet or controlled-node run is complete.
 
-- [ ] Deterministic mainnet body-capture proof from the distributed sentry fleet or from a controlled
-  mainnet cardano-node peered to `137.66.56.242:3000` (or the current mainnet sentry endpoint), with
-  timestamped sentry logs showing `in=1+` and `tx_id_seen`, `tx_body_seen`, and body uploads
-  increasing.
+- [ ] Deterministic mainnet body-capture proof from the distributed sentry fleet plus Cloudflare
+  collector/R2 artifacts, or from a controlled mainnet cardano-node peered to `137.66.56.242:3000`
+  (or the current mainnet sentry endpoint), with timestamped sentry logs showing `in=1+` and
+  `tx_id_seen`, `tx_body_seen`, and body uploads increasing.
 - [ ] Captured production body bytes, SHA-256 digests, and UTC timestamps archived for the pending
   order transaction and the later spending transaction.
 - [ ] Production body-route evidence archived for `GET /v1/bodies/mainnet/tx/<tx_id>` with status,

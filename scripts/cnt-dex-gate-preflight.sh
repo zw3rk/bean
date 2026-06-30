@@ -26,9 +26,10 @@ Environment probes:
   CLICKHOUSE_HTTP_URL      ClickHouse HTTP endpoint; alternative to clickhouse-client
   WORKER_VERSION           Concrete deployed Worker version for evidence capture
   CLOUDFLARE_API_TOKEN     Wrangler credential indicator for deploy readiness
-  SENTRY_MEMPOOL_FLEET_EVIDENCE
-                           Redacted production sentry-fleet mempool evidence path
-                           (alias: SENTRY_FLEET_MEMPOOL_EVIDENCE)
+  SENTRY_COLLECTOR_R2_EVIDENCE
+                           Redacted production Cloudflare collector/R2 mempool evidence path
+                           (aliases: SENTRY_MEMPOOL_FLEET_EVIDENCE,
+                           SENTRY_FLEET_MEMPOOL_EVIDENCE)
   CONTROLLED_NODE_TOPOLOGY Sanitized controlled-node topology/proof path
   CARDANO_NODE_SOCKET_PATH Local cardano-node socket indicator
   SPLASH_SOURCE_AUTHORITY_MANIFEST
@@ -174,17 +175,19 @@ command_present cardano-node && cardano_node_ready=1
 cardano_socket_ready=0
 [ -n "${CARDANO_NODE_SOCKET_PATH:-}" ] && [ -S "${CARDANO_NODE_SOCKET_PATH:-}" ] && cardano_socket_ready=1
 
-sentry_mempool_fleet_evidence="${SENTRY_MEMPOOL_FLEET_EVIDENCE:-${SENTRY_FLEET_MEMPOOL_EVIDENCE:-}}"
-sentry_mempool_fleet_ready=0
-if exists_file "$sentry_mempool_fleet_evidence" || exists_dir "$sentry_mempool_fleet_evidence"; then
-  sentry_mempool_fleet_ready=1
+sentry_collector_r2_evidence="${SENTRY_COLLECTOR_R2_EVIDENCE:-${SENTRY_MEMPOOL_FLEET_EVIDENCE:-${SENTRY_FLEET_MEMPOOL_EVIDENCE:-}}}"
+sentry_collector_r2_ready=0
+if exists_file "$sentry_collector_r2_evidence" || exists_dir "$sentry_collector_r2_evidence"; then
+  sentry_collector_r2_ready=1
 fi
+sentry_mempool_fleet_evidence="$sentry_collector_r2_evidence"
+sentry_mempool_fleet_ready="$sentry_collector_r2_ready"
 
 mempool_feed_ready=0
 mempool_feed_mode="none"
-if [ "$sentry_mempool_fleet_ready" = "1" ]; then
+if [ "$sentry_collector_r2_ready" = "1" ]; then
   mempool_feed_ready=1
-  mempool_feed_mode="sentry_fleet"
+  mempool_feed_mode="sentry_collector_r2"
 elif [ "$controlled_topology_ready" = "1" ] \
   && [ "$cardano_node_ready" = "1" ] \
   && [ "$cardano_socket_ready" = "1" ]; then
@@ -355,6 +358,8 @@ controlled_topology=$controlled_topology
 controlled_topology_ready=$(bool "$controlled_topology_ready")
 cardano_node_ready=$(bool "$cardano_node_ready")
 cardano_socket_ready=$(bool "$cardano_socket_ready")
+sentry_collector_r2_evidence=$sentry_collector_r2_evidence
+sentry_collector_r2_ready=$(bool "$sentry_collector_r2_ready")
 sentry_mempool_fleet_evidence=$sentry_mempool_fleet_evidence
 sentry_mempool_fleet_ready=$(bool "$sentry_mempool_fleet_ready")
 mempool_feed_ready=$(bool "$mempool_feed_ready")
