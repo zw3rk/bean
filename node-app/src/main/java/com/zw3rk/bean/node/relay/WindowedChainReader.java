@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.node.follow.FollowSink;
 import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -68,7 +69,7 @@ import java.util.Optional;
  * #block}, which runs <b>outside</b> the lock (it may do network I/O) so it never stalls the
  * follow-loop's {@link #addBlock}.
  */
-public final class WindowedChainReader implements ChainReader, AutoCloseable {
+public final class WindowedChainReader implements ChainReader, FollowSink, AutoCloseable {
 
   /**
    * Fetches a block body on a body-cache miss — the relay's upstream BlockFetch initiator. Returns
