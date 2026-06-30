@@ -63,11 +63,22 @@ public final class KupoHttpServer implements AutoCloseable {
 
   /** Start on {@code port} (0 = ephemeral); returns the bound port. */
   public int start(int port) throws IOException {
-    server = HttpServer.create(new InetSocketAddress(port), 0);
+    return start(port, null);
+  }
+
+  /** Start on {@code bindHost}:{@code port} (0 = ephemeral); returns the bound port. */
+  public int start(int port, String bindHost) throws IOException {
+    server = HttpServer.create(address(port, bindHost), 0);
     server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
     server.createContext("/", this::dispatch);
     server.start();
     return server.getAddress().getPort();
+  }
+
+  private static InetSocketAddress address(int port, String bindHost) {
+    return bindHost == null || bindHost.isBlank()
+        ? new InetSocketAddress(port)
+        : new InetSocketAddress(bindHost, port);
   }
 
   public void setConnected(boolean connected) {

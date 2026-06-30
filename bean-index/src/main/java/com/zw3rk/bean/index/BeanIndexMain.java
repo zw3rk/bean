@@ -31,11 +31,11 @@ import com.zw3rk.bean.index.backend.ProjectionSeed;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.backend.SnapshotBackendFactory;
-import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
-import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoder;
+import com.zw3rk.bean.index.dex.DexTransactionContextTradeDecoders;
 import com.zw3rk.bean.index.http.DexApi;
 import com.zw3rk.bean.index.http.KupoHttpServer;
 import com.zw3rk.bean.index.http.OgmiosServer;
@@ -142,7 +142,8 @@ public final class BeanIndexMain {
                   port(opts, "--ogmios-port", 1337),
                   port(opts, "--ogmios-ws-port", 1338),
                   port(opts, "--utxorpc-port", 50051),
-                  port(opts, "--rich-port", 1443)),
+                  port(opts, "--rich-port", 1443),
+                  opts.getOrDefault("--bind-host", "")),
               projections.handleIndex(),
               projections.ledgerProjection(),
               projections.dexApi(),
@@ -602,7 +603,8 @@ public final class BeanIndexMain {
       int ogmiosPort,
       int ogmiosWsPort,
       int utxorpcPort,
-      int richPort)
+      int richPort,
+      String bindHost)
       implements AutoCloseable {
 
     /** Wire + start all surfaces; ports may be 0 for ephemeral (tests). */
@@ -676,23 +678,34 @@ public final class BeanIndexMain {
           ogmiosWs,
           utxorpc,
           rich,
-          kupo.start(ports.kupo()),
-          ogmios.start(ports.ogmios()),
-          ogmiosWs.start(ports.ogmiosWs()),
-          utxorpc.start(ports.utxorpc()),
-          rich.start(ports.rich()));
+          kupo.start(ports.kupo(), ports.bindHostOrNull()),
+          ogmios.start(ports.ogmios(), ports.bindHostOrNull()),
+          ogmiosWs.start(ports.ogmiosWs(), ports.bindHostOrDefault()),
+          utxorpc.start(ports.utxorpc(), ports.bindHostOrNull()),
+          rich.start(ports.rich(), ports.bindHostOrNull()),
+          ports.bindHostOrDefault());
     }
 
     public String describe() {
-      return "serving Kupo http://127.0.0.1:"
+      return "serving Kupo http://"
+          + bindHost
+          + ":"
           + kupoPort
-          + ", Ogmios JSON-RPC :"
+          + ", Ogmios JSON-RPC http://"
+          + bindHost
+          + ":"
           + ogmiosPort
-          + " (+ WebSocket firehose :"
+          + " (+ WebSocket firehose ws://"
+          + bindHost
+          + ":"
           + ogmiosWsPort
-          + "), UtxoRPC (Connect JSON+proto) :"
+          + "), UtxoRPC (Connect JSON+proto) http://"
+          + bindHost
+          + ":"
           + utxorpcPort
-          + ", rich entity API http://127.0.0.1:"
+          + ", rich entity API http://"
+          + bindHost
+          + ":"
           + richPort;
     }
 
@@ -707,7 +720,19 @@ public final class BeanIndexMain {
   }
 
   /** The five surface ports (0 = ephemeral). */
-  public record Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich) {}
+  public record Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich, String bindHost) {
+    public Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich) {
+      this(kupo, ogmios, ogmiosWs, utxorpc, rich, "");
+    }
+
+    String bindHostOrNull() {
+      return bindHost == null || bindHost.isBlank() ? null : bindHost;
+    }
+
+    String bindHostOrDefault() {
+      return bindHost == null || bindHost.isBlank() ? "127.0.0.1" : bindHost;
+    }
+  }
 
   private static Map<String, String> parse(String[] args) {
     Map<String, String> opts = new HashMap<>();

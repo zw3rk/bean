@@ -73,8 +73,13 @@ public final class OgmiosWebSocketServer implements AutoCloseable {
 
   /** Bind + start accepting; returns the bound port. */
   public int start(int port) throws IOException {
+    return start(port, "127.0.0.1");
+  }
+
+  /** Bind + start accepting; returns the bound port. */
+  public int start(int port, String bindHost) throws IOException {
     serverSocket = new ServerSocket();
-    serverSocket.bind(new InetSocketAddress("127.0.0.1", port));
+    serverSocket.bind(new InetSocketAddress(bindHost, port));
     running = true;
     Thread.ofVirtual().name("ogmios-ws-accept").start(this::acceptLoop);
     return serverSocket.getLocalPort();
