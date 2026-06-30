@@ -79,6 +79,11 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   fallback. `scripts/cnt-dex-gate-preflight.sh` accepts `SENTRY_COLLECTOR_R2_EVIDENCE` as the
   preferred mempool-feed input, with the older sentry-fleet env vars still accepted as aliases; the
   controlled-node/socket path remains an alternative for single-peer proof runs.
+- [x] 2026-06-30 collector/R2 correction rebase checkpoint: `work/cnt-dex-followups` was rebased onto
+  `master` `55439e7c6a72a10c590222c13ea321de04e8fdd5` after the relay follow-session updates;
+  topology is `master...HEAD = 0 152`, merge count `0`. The new master commits were relay/docs-only
+  for this surface and did not touch CNT/DEX exports, Cloudflare API routes, or the sentry
+  collector/R2 body path.
 - [ ] Additional DEX rows beyond the current Minswap V1/V2 + SundaeSwap V3 set remain missing until
   each future protocol decoder is researched, golden-tested, registered, exported, loaded into
   ClickHouse, and shown in `/v1/dex/coverage`.
