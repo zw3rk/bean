@@ -27,9 +27,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.random.RandomGenerator;
 
 /**
@@ -43,18 +44,52 @@ public final class LedgerPeerDiscovery {
 
   private LedgerPeerDiscovery() {}
 
-  /** #129: at most this many relays resolved concurrently (caps simultaneous native-DNS pins). */
-  private static final int DEFAULT_MAX_CONCURRENCY = 8;
-
-  /** #129: a whole resolution round returns within this budget, however many relays are dead. */
-  private static final long DEFAULT_OVERALL_BUDGET_MILLIS = 8_000;
+  /**
+   * TP-2 (#104 follow-up): how many relays resolve concurrently — the size of the DEDICATED resolver
+   * pool below, so it doubles as the concurrency bound (no separate semaphore). Tunable via
+   * {@code -Dbean.dns.resolver.threads} (default 8).
+   */
+  static final int RESOLVER_THREADS =
+      Math.max(1, Integer.getInteger("bean.dns.resolver.threads", 8));
 
   /**
-   * A shared virtual-thread pool for the resolutions. Never closed (process-lifetime): an abandoned
-   * lookup that outlived its deadline finishes in the background (its native getAllByName is
-   * uninterruptible) and is discarded — closing the pool would block on those stragglers.
+   * TP-3: a TIGHT per-lookup wait — a relay that does not resolve this fast is uninteresting (we
+   * oversample a large pool), so we drop it and move on. Tunable via
+   * {@code -Dbean.dns.lookup.timeout.ms} (default 1000, down from the old 5000). The native
+   * {@code getAllByName} is uninterruptible, so this WAIT abandons the result fast but the pool
+   * thread still runs to the OS timeout (TP-4's non-blocking resolver removes that residue).
    */
-  private static final ExecutorService RESOLVE_POOL = Executors.newVirtualThreadPerTaskExecutor();
+  static final long PER_LOOKUP_TIMEOUT_MILLIS =
+      Math.max(1L, Long.getLong("bean.dns.lookup.timeout.ms", 1_000L));
+
+  /** TP-3: the whole resolution round returns within this overall cap (tight; was 8000). */
+  static final long DEFAULT_OVERALL_BUDGET_MILLIS =
+      Math.max(1L, Long.getLong("bean.dns.round.timeout.ms", 3_000L));
+
+  /** Daemon PLATFORM threads named {@code dns-resolver-N} (daemon ⇒ never block JVM exit). */
+  private static final ThreadFactory RESOLVER_THREAD_FACTORY =
+      new ThreadFactory() {
+        private final AtomicInteger seq = new AtomicInteger();
+
+        @Override
+        public Thread newThread(Runnable r) {
+          Thread t = new Thread(r, "dns-resolver-" + seq.incrementAndGet());
+          t.setDaemon(true);
+          return t;
+        }
+      };
+
+  /**
+   * TP-2: the DEDICATED resolver pool — a fixed pool of {@link #RESOLVER_THREADS} PLATFORM threads,
+   * NOT the shared virtual-thread carriers. A native, uninterruptible {@code getAllByName} pins its
+   * carrier; running resolution on the common pool let dead relays starve the forge/network virtual
+   * threads (the #104 carrier explosion). A dedicated platform pool makes that blocking physically
+   * unable to touch the carriers. Never closed (process-lifetime): an abandoned lookup finishes on
+   * its pool thread in the background and is discarded — closing the pool would block on those
+   * stragglers (TP-4 eliminates the straggler entirely).
+   */
+  static final ExecutorService RESOLVE_POOL =
+      Executors.newFixedThreadPool(RESOLVER_THREADS, RESOLVER_THREAD_FACTORY);
 
   /**
    * Sample {@code count} ledger peers (of the given kind) from {@code pools} and resolve them to a
@@ -70,47 +105,42 @@ public final class LedgerPeerDiscovery {
         kind == LedgerPeersKind.BIG
             ? LedgerPeers.selectBig(rng, pools, count)
             : LedgerPeers.selectAll(rng, pools, count);
-    return resolveAll(sampled, resolver, DEFAULT_OVERALL_BUDGET_MILLIS, DEFAULT_MAX_CONCURRENCY);
+    return resolveAll(
+        sampled, resolver, PER_LOOKUP_TIMEOUT_MILLIS, DEFAULT_OVERALL_BUDGET_MILLIS, RESOLVE_POOL);
   }
 
   /**
-   * #129: resolve {@code relays} to a deduplicated address set <b>concurrently</b>, capped at
-   * {@code maxConcurrency} simultaneous lookups and an {@code overallBudgetMillis} deadline for the
-   * whole round. The old serial loop blocked up to N×(per-relay 5s timeout) — ~200s for a 40-relay
-   * round full of dead DNS — and the uninterruptible orphaned native lookups pinned ForkJoinPool
-   * carriers. Running them in parallel caps wall-time at ~one timeout; the concurrency bound stops a
-   * round from spawning N native lookups at once; the deadline guarantees the governor's reconcile
-   * never stalls past the budget (relays still resolving at the deadline simply contribute nothing
-   * this round). Order-preserving over {@code relays} for the addresses that beat the deadline.
+   * TP-2/TP-3: resolve {@code relays} to a deduplicated address set on the dedicated platform-thread
+   * {@code pool} (NOT the shared carriers), bounding each lookup by {@code perLookupMillis} (tight —
+   * a slow relay is dropped) and the whole round by {@code overallBudgetMillis}. The pool's fixed
+   * size is the concurrency bound (no semaphore). The native {@code getAllByName} is uninterruptible,
+   * so a timed-out lookup is ABANDONED (its result discarded) and its pool thread runs on to the OS
+   * timeout in the background. Order-preserving over {@code relays} for the addresses that beat the
+   * deadline. {@code pool} is a parameter so tests can inject a sized/observable executor.
    */
   static Set<PeerAddress> resolveAll(
       List<RelayAccessPoint> relays,
       DnsResolver resolver,
+      long perLookupMillis,
       long overallBudgetMillis,
-      int maxConcurrency) {
+      ExecutorService pool) {
     if (relays.isEmpty()) {
       return Set.of();
     }
-    Semaphore gate = new Semaphore(Math.max(1, maxConcurrency));
     long deadlineNanos = System.nanoTime() + overallBudgetMillis * 1_000_000L;
     List<Future<List<PeerAddress>>> futures = new ArrayList<>(relays.size());
     for (RelayAccessPoint relay : relays) {
-      futures.add(
-          RESOLVE_POOL.submit(
-              () -> {
-                gate.acquire(); // bound simultaneous native lookups
-                try {
-                  return resolver.resolve(relay);
-                } finally {
-                  gate.release();
-                }
-              }));
+      // No semaphore: the fixed pool already bounds concurrency to RESOLVER_THREADS. Each task runs
+      // the blocking native resolve DIRECTLY on its dedicated platform thread — one thread per
+      // lookup (TP-2 collapsed the old throwaway-virtual-thread layer in SystemDnsResolver).
+      futures.add(pool.submit(() -> resolver.resolve(relay)));
     }
     Set<PeerAddress> resolved = new LinkedHashSet<>();
     for (Future<List<PeerAddress>> future : futures) {
-      long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+      long roundRemainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+      long waitMs = Math.max(0, Math.min(perLookupMillis, roundRemainingMs));
       try {
-        resolved.addAll(future.get(Math.max(0, remainingMs), TimeUnit.MILLISECONDS));
+        resolved.addAll(future.get(waitMs, TimeUnit.MILLISECONDS));
       } catch (TimeoutException | ExecutionException slowOrFailed) {
         future.cancel(true); // abandon it — it finishes on its own and is discarded
       } catch (InterruptedException interrupted) {

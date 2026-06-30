@@ -24,17 +24,19 @@ import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * #129: bound the ledger-peer DNS resolution. The old serial loop resolved ~40 sampled relays one at
- * a time, each with a 5s timeout — so a reconcile that drew many dead-DNS relays blocked up to ~200s
- * and the uninterruptible orphaned native lookups pinned ForkJoinPool carriers. {@code resolveAll}
- * resolves CONCURRENTLY under a bounded concurrency (so it never spawns N native lookups at once) and
- * an overall deadline (so a slow batch can't block past the budget). This is the fix the random-
- * sample-defeating DNS cache could not deliver on its own.
+ * TP-2/TP-3 (#104 follow-up): the ledger-peer DNS resolution runs on a DEDICATED platform-thread
+ * pool — never the shared virtual-thread carriers, because a native {@code getAllByName} pins its
+ * carrier and dead relays then starve the forge/network threads. {@code resolveAll} bounds each
+ * lookup by a TIGHT per-lookup wait and the whole round by an overall deadline; the pool's fixed
+ * size is the concurrency bound (no semaphore). These tests pin all four properties.
  */
 final class LedgerPeerResolveAllTest {
 
@@ -64,9 +66,36 @@ final class LedgerPeerResolveAllTest {
     }
   }
 
+  // TP-2: resolution runs on the dedicated dns-resolver-* PLATFORM threads — never virtual / common.
   @Test
   @Timeout(10)
-  void resolvesConcurrentlyBoundedByMaxConcurrency() {
+  void runsOnDedicatedPlatformThreads() {
+    ConcurrentLinkedQueue<String> threads = new ConcurrentLinkedQueue<>();
+    AtomicInteger virtualSeen = new AtomicInteger();
+    DnsResolver capture =
+        relay -> {
+          Thread t = Thread.currentThread();
+          threads.add(t.getName());
+          if (t.isVirtual()) {
+            virtualSeen.incrementAndGet();
+          }
+          return List.of(addr(relay));
+        };
+    Set<PeerAddress> out =
+        LedgerPeerDiscovery.resolveAll(
+            domains(4), capture, 5_000, 5_000, LedgerPeerDiscovery.RESOLVE_POOL);
+
+    assertEquals(4, out.size(), "all resolved on the dedicated pool");
+    assertEquals(0, virtualSeen.get(), "resolution must NOT run on virtual threads (the carrier pin)");
+    assertTrue(
+        !threads.isEmpty() && threads.stream().allMatch(n -> n.startsWith("dns-resolver-")),
+        "ran on dedicated dns-resolver-* threads, was " + threads);
+  }
+
+  // TP-2: the fixed pool size is the concurrency bound (the old semaphore is gone).
+  @Test
+  @Timeout(10)
+  void concurrencyBoundedByPoolSize() {
     AtomicInteger live = new AtomicInteger();
     AtomicInteger peak = new AtomicInteger();
     DnsResolver slow =
@@ -76,34 +105,75 @@ final class LedgerPeerResolveAllTest {
           live.decrementAndGet();
           return List.of(addr(relay));
         };
-    long t0 = System.nanoTime();
-    Set<PeerAddress> out = LedgerPeerDiscovery.resolveAll(domains(12), slow, 5_000, 4);
-    long ms = (System.nanoTime() - t0) / 1_000_000;
+    ExecutorService pool = Executors.newFixedThreadPool(4);
+    try {
+      long t0 = System.nanoTime();
+      Set<PeerAddress> out = LedgerPeerDiscovery.resolveAll(domains(12), slow, 5_000, 5_000, pool);
+      long ms = (System.nanoTime() - t0) / 1_000_000;
 
-    assertEquals(12, out.size(), "all twelve resolved");
-    assertTrue(peak.get() <= 4, "concurrency capped at 4, peaked at " + peak.get());
-    assertTrue(ms < 1_400, "parallel ~ceil(12/4)*150=450ms, not serial 1800ms — was " + ms + "ms");
+      assertEquals(12, out.size(), "all twelve resolved");
+      assertTrue(peak.get() <= 4, "concurrency capped at the pool size 4, peaked at " + peak.get());
+      assertTrue(ms < 1_400, "parallel ~ceil(12/4)*150=450ms, not serial 1800ms — was " + ms + "ms");
+    } finally {
+      pool.shutdownNow();
+    }
   }
 
+  // TP-3: a slow relay is dropped at the TIGHT per-lookup wait, not its full (here 5s) duration.
   @Test
   @Timeout(10)
-  void cutsOffAtTheOverallDeadline() {
-    DnsResolver slow =
+  void perLookupTimeoutDropsTheSlowRelay() {
+    DnsResolver slow5s =
         relay -> {
-          sleep(600);
+          sleep(5_000);
           return List.of(addr(relay));
         };
-    long t0 = System.nanoTime();
-    // deadline 200ms ≪ the 600ms per-relay resolve: must return promptly with whatever finished,
-    // never block the full 600ms.
-    Set<PeerAddress> out = LedgerPeerDiscovery.resolveAll(domains(8), slow, 200, 8);
-    long ms = (System.nanoTime() - t0) / 1_000_000;
-    assertTrue(ms < 500, "returned near the 200ms deadline, not 600ms — was " + ms + "ms");
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      long t0 = System.nanoTime();
+      // per-lookup 250ms (tight) ≪ the 5s resolve; round 5s (loose) — the PER-LOOKUP bound bites.
+      Set<PeerAddress> out = LedgerPeerDiscovery.resolveAll(domains(1), slow5s, 250, 5_000, pool);
+      long ms = (System.nanoTime() - t0) / 1_000_000;
+
+      assertTrue(out.isEmpty(), "the slow relay is dropped");
+      assertTrue(ms < 1_000, "returned ~the 250ms per-lookup wait, not 5000ms — was " + ms + "ms");
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  // TP-3: the overall round deadline caps the whole batch regardless of per-lookup.
+  @Test
+  @Timeout(10)
+  void roundDeadlineCapsTheBatch() {
+    DnsResolver slow =
+        relay -> {
+          sleep(5_000);
+          return List.of(addr(relay));
+        };
+    ExecutorService pool = Executors.newFixedThreadPool(8);
+    try {
+      long t0 = System.nanoTime();
+      // round 300ms is the cap; per-lookup 5s (loose) — the ROUND deadline bites.
+      Set<PeerAddress> out = LedgerPeerDiscovery.resolveAll(domains(8), slow, 5_000, 300, pool);
+      long ms = (System.nanoTime() - t0) / 1_000_000;
+
+      assertTrue(out.isEmpty(), "nothing finished before the deadline");
+      assertTrue(ms < 1_200, "returned near the 300ms round deadline, not 5000ms — was " + ms + "ms");
+    } finally {
+      pool.shutdownNow();
+    }
   }
 
   @Test
   @Timeout(10)
   void emptyInputYieldsEmpty() {
-    assertTrue(LedgerPeerDiscovery.resolveAll(List.of(), r -> List.of(), 1_000, 4).isEmpty());
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      assertTrue(
+          LedgerPeerDiscovery.resolveAll(List.of(), r -> List.of(), 1_000, 1_000, pool).isEmpty());
+    } finally {
+      pool.shutdownNow();
+    }
   }
 }

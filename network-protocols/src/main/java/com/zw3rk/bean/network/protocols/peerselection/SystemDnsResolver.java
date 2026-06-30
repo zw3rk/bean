@@ -22,11 +22,6 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Hashtable;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 import javax.naming.NamingException;
 import javax.naming.directory.Attribute;
 import javax.naming.directory.Attributes;
@@ -45,45 +40,31 @@ import javax.naming.directory.InitialDirContext;
  */
 public final class SystemDnsResolver implements DnsResolver {
 
-  /** Per-lookup deadline — ~ouroboros-network's {@code policyFindPublicRootTimeout} (5 s). */
-  static final int DNS_TIMEOUT_MILLIS = 5_000;
+  /**
+   * TP-3: the SRV/JNDI inner timeout — tight (default 1000 ms, was 5000), tunable via
+   * {@code -Dbean.dns.lookup.timeout.ms} (shared with the ledger-peer per-lookup wait). The A/AAAA
+   * path no longer carries its own timeout — TP-2 collapsed the throwaway-virtual-thread wrapper, so
+   * {@code getAllByName} runs on the caller's dedicated resolver thread, bounded by {@code
+   * LedgerPeerDiscovery}'s {@code future.get}.
+   */
+  static final int DNS_TIMEOUT_MILLIS =
+      (int) Math.max(1L, Long.getLong("bean.dns.lookup.timeout.ms", 1_000L));
 
   /** Cap on the addresses taken from a single name's A/AAAA answer or SRV-target fan-out. */
   static final int MAX_RESOLVED_PER_NAME = 16;
 
   @Override
   public List<PeerAddress> resolve(RelayAccessPoint relay) {
+    // TP-2: the lookup runs DIRECTLY on the calling thread. The caller (LedgerPeerDiscovery) runs
+    // this on a DEDICATED platform thread and bounds it with its own per-lookup future.get, so the
+    // old throwaway-virtual-thread wrapper here is redundant — it only doubled the thread cost and,
+    // because the native getAllByName cannot unmount a virtual thread, pinned a shared carrier.
+    // Best-effort throughout: an unresolvable relay yields an empty list (never throws).
     return switch (relay) {
       case RelayAccessPoint.Address a -> List.of(a.peer());
-      case RelayAccessPoint.Domain d -> withTimeout(() -> resolveHost(d.name(), d.port()));
-      case RelayAccessPoint.SrvDomain s -> withTimeout(() -> resolveSrv(s.name()));
+      case RelayAccessPoint.Domain d -> resolveHost(d.name(), d.port());
+      case RelayAccessPoint.SrvDomain s -> resolveSrv(s.name());
     };
-  }
-
-  static List<PeerAddress> withTimeout(Supplier<List<PeerAddress>> resolution) {
-    return withTimeout(resolution, DNS_TIMEOUT_MILLIS);
-  }
-
-  /**
-   * Run {@code resolution} on a throwaway virtual thread bounded by {@code timeoutMillis}; on
-   * timeout / interrupt / error yield empty (best-effort, as the rest of this resolver does), so a
-   * hung resolver cannot stall the caller (PS-5). The orphaned lookup (blocked in the native
-   * resolver, which cannot be interrupted) is itself bounded by the OS resolver timeout and is
-   * harmless — the caller has already moved on with fewer candidates.
-   */
-  static List<PeerAddress> withTimeout(Supplier<List<PeerAddress>> resolution, int timeoutMillis) {
-    CompletableFuture<List<PeerAddress>> future =
-        CompletableFuture.supplyAsync(resolution, r -> Thread.ofVirtual().start(r));
-    try {
-      return future.get(timeoutMillis, TimeUnit.MILLISECONDS);
-    } catch (TimeoutException | ExecutionException slowOrFailed) {
-      future.cancel(true);
-      return List.of();
-    } catch (InterruptedException interrupted) {
-      future.cancel(true);
-      Thread.currentThread().interrupt();
-      return List.of();
-    }
   }
 
   /**
@@ -119,7 +100,7 @@ public final class SystemDnsResolver implements DnsResolver {
       // wrapper
       // is the outer backstop; these keep the JNDI call from sitting on the OS default).
       env.put("com.sun.jndi.dns.timeout.initial", String.valueOf(DNS_TIMEOUT_MILLIS));
-      env.put("com.sun.jndi.dns.timeout.retries", "2");
+      env.put("com.sun.jndi.dns.timeout.retries", "1"); // TP-3: keep the SRV residue tight
       InitialDirContext ctx = new InitialDirContext(env);
       try {
         Attributes attrs = ctx.getAttributes(name, new String[] {"SRV"});

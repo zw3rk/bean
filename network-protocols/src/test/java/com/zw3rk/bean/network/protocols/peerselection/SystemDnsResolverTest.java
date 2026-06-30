@@ -16,47 +16,41 @@
  */
 package com.zw3rk.bean.network.protocols.peerselection;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
-import java.net.InetAddress;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * PS-5: a DNS lookup must not stall the selection loop. {@link SystemDnsResolver#withTimeout}
- * bounds a resolution and yields an empty result if it overruns, so a slow/unresponsive resolver
- * costs the caller at most the deadline (and just fewer candidates), never an indefinite block.
+ * TP-2: {@link SystemDnsResolver} now resolves DIRECTLY on the calling thread — the throwaway
+ * virtual thread that used to bound each lookup is gone, because the per-lookup timeout moved up to
+ * {@link LedgerPeerDiscovery}, which runs this on a dedicated platform thread under its own
+ * {@code future.get} (the slow-relay-doesn't-stall property is pinned by
+ * {@code LedgerPeerResolveAllTest#perLookupTimeoutDropsTheSlowRelay}). These tests pin this
+ * resolver's own contract: a resolvable name yields its addresses; an unresolvable one yields empty
+ * (best-effort, never throws).
  */
 final class SystemDnsResolverTest {
 
+  private final SystemDnsResolver resolver = new SystemDnsResolver();
+
   @Test
   @Timeout(10)
-  void slowResolutionTimesOutToEmpty() {
-    long startNanos = System.nanoTime();
-    List<PeerAddress> result =
-        SystemDnsResolver.withTimeout(
-            () -> {
-              try {
-                Thread.sleep(2_000); // far longer than the 150 ms deadline below
-              } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-              }
-              return List.of(PeerAddress.of(InetAddress.getLoopbackAddress(), 1));
-            },
-            150);
-    long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
-    assertTrue(result.isEmpty(), "a resolution slower than the deadline yields empty");
-    assertTrue(
-        elapsedMillis < 1_500, "the caller is released at the deadline, not after the sleep");
+  void resolvableDomainYieldsAddresses() {
+    // "localhost" resolves to the loopback address(es) on any host — a network-free positive case.
+    List<PeerAddress> out = resolver.resolve(new RelayAccessPoint.Domain("localhost", 3001));
+    assertFalse(out.isEmpty(), "localhost must resolve to at least the loopback address");
   }
 
   @Test
   @Timeout(10)
-  void fastResolutionReturnsItsResult() {
-    PeerAddress peer = PeerAddress.of(InetAddress.getLoopbackAddress(), 3001);
-    assertEquals(List.of(peer), SystemDnsResolver.withTimeout(() -> List.of(peer), 5_000));
+  void unresolvableDomainYieldsEmptyWithoutThrowing() {
+    // `.invalid` is reserved to never resolve (RFC 6761): best-effort ⇒ empty, never an exception.
+    List<PeerAddress> out =
+        resolver.resolve(new RelayAccessPoint.Domain("no.such.host.invalid", 3001));
+    assertTrue(out.isEmpty(), "an unresolvable relay drops out as an empty result, never throws");
   }
 }
