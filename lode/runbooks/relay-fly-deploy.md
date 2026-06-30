@@ -1,0 +1,122 @@
+---
+type: Runbook
+title: "Runbook — deploy the multi-network relay to a new fly.io app (256 MB) (#58)"
+---
+
+# Runbook — deploy the multi-network relay to fly.io (256 MB) (#58)
+
+Create a **new fly app** and run **one relay per machine serving preview + preprod** (different ports),
+on **256 MB boxes**, deployed the same way as the bean-sentries (`make relay-fly-*` ≈ `make
+sentry-fly-*`). The darwin-2 preview + preprod producers both dial this app (topology i).
+
+> **Prerequisite — the multi-network relay must be built first.** Today's relay is single-network; the
+> multi-network capability (one JVM, N networks, the 4-port model, 256 MB packaging) is
+> [multi-network-relay.md](../plan/multi-network-relay.md) MN1–MN6. This runbook is the deploy once
+> MN5 (256 MB multi-network packaging) lands. **Interim:** you can deploy a single-network relay now
+> with the current `cloud/relay-fly` (512 MB, one network) and split per network into two apps.
+
+> **Owner-gated.** `fly apps create` / IP allocation / `deploy` create billed, public infrastructure —
+> run these yourself (or explicitly authorise). The agent does not run them.
+
+## 0. Prerequisites
+
+- `flyctl` authenticated to your org (`fly auth login`); `nix develop` for the build.
+- Auth credentials: **preview** (`wallet/preview/relay-auth.{skey,cert}`, pool-cold-vkey
+  `271e1e53…` — done) and **preprod** (mint per [relay-auth-keygen.md](relay-auth-keygen.md), AK2).
+
+## 1. Create the app
+
+```sh
+fly apps create bean-relays            # one app, all networks (machines are multi-network)
+```
+
+## 2. Allocate IPs (the stable address the producers + peers reach)
+
+```sh
+fly ips allocate-v6 -a bean-relays     # free
+fly ips allocate-v4 -a bean-relays     # $2/mo — the anycast IPv4 the darwin-2 producers DIAL
+```
+
+The IPv4 is anycast: each darwin-2 producer reaches the **nearest** machine for its network port; that
+machine becomes that network's ingress and the swarm diffuses to the rest.
+
+## 3. Configure `cloud/relay-fly/fly.toml` (after MN5)
+
+Non-secret only — the relay holds **public** material (pool cold vkeys), no fly secrets needed.
+
+```toml
+app = "bean-relays"
+primary_region = "fra"
+[env]
+  RELAY_NETWORKS         = "preview,preprod"
+  PREVIEW_LISTEN         = "3001"   # fan-out (peers fetch)
+  PREVIEW_UPSTREAM_LISTEN= "4001"   # the preview producer dials here
+  PREVIEW_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
+  PREPROD_LISTEN         = "3002"
+  PREPROD_UPSTREAM_LISTEN= "4002"
+  PREPROD_POOL_COLD_VKEY = "<preprod pool cold vkey>"
+  SWARM                  = "true"   # join the diffusion swarm (header-gossip + on-demand bodies)
+  BODY_STORE             = "disk"   # off-heap bodies on /data — keeps the 256 MB heap tiny
+  JVM_XMX                = "160m"   # 256-box tuned (sentry tuning in entrypoint.sh)
+# four raw-TCP services — two fan-out + two upstream-listen:
+[[services]]
+  protocol = "tcp"
+  internal_port = 3001
+  auto_stop_machines = "off"
+  min_machines_running = 1
+  [[services.ports]]
+    port = 3001
+# … repeat [[services]] for 3002, 4001, 4002 …
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+```
+
+## 4. Deploy
+
+```sh
+nix develop -c make relay-fly-deploy   # builds the crypto-free bundle (dist-relay) + fly deploy
+```
+
+## 5. Point the darwin-2 producers at the relay (topology i)
+
+On darwin-2, add `--relay <relay-ipv4>:<upstream-listen> --relay-auth-skey … --relay-auth-cert …` to
+each node:
+
+```sh
+# preview node:
+--relay <relay-ipv4>:4001 \
+  --relay-auth-skey wallet/preview/relay-auth.skey --relay-auth-cert wallet/preview/relay-auth.cert
+# preprod node:
+--relay <relay-ipv4>:4002 \
+  --relay-auth-skey <preprod>/relay-auth.skey --relay-auth-cert <preprod>/relay-auth.cert
+```
+
+Transfer the `relay-auth.skey`/`.cert` to darwin-2 over a secure channel; they stay on the producer.
+
+## 6. Verify
+
+```sh
+nix develop -c make relay-fly-logs     # watch for, per network:
+#   🔗 relay: authenticated producer dialed in (<producer-ip>) — following
+#   📡 relay peer connected: <real peer ip>        (peers fetching on 3001 / 3002)
+nix develop -c make relay-fly-mem      # RSS must stay < 150 (the 256-box kill line) — MN6 gate
+```
+
+An impostor on an upstream-listen port is dropped (`🛑 … failed auth`). Cross-check a peer syncs the
+preview chain on 3001 and the preprod chain on 3002.
+
+## 7. Scale across regions
+
+```sh
+nix develop -c make relay-fly-scale RELAY_REGIONS=fra,ams,lhr,ord,iad,sjc,gru,jnb,bom,sin,nrt,syd
+```
+
+Each new 256 MB machine runs both networks; the per-network swarms mesh them automatically via
+`<FLY_APP_NAME>.internal` (W8). A producer reaches the nearest ingress per network; bodies flow on
+demand through the mesh, so intra-swarm bandwidth stays minimal.
+
+## Rollback
+
+`fly apps destroy bean-relays` (or scale to 0). The producers keep their other relays / direct
+diffusion; nothing on the producer side depends on the fly app being up.
