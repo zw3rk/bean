@@ -1,0 +1,202 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.consensus.GenesisVrfReplay;
+import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.forge.BlockProducer;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.Optional;
+import java.util.function.LongSupplier;
+
+/**
+ * The {@link EpochNonceView} (and producer {@link BlockProducer.FollowEpochNonce}) for the
+ * <b>single-peer from-genesis producer</b> path with <em>no Mithril snapshot</em> — e.g. the
+ * magic-164 Leios testnet (#119).
+ *
+ * <p><b>The bug it fixes.</b> Without a snapshot there is no {@link HeaderMonitor}, so the
+ * from-genesis producer used to forge with the genesis <em>neutral</em> nonce (and {@link
+ * SeedEpochNonceView} fed the same neutral η to the leadership schedule). But the network's real
+ * epoch-N η is the accumulated Praos chain nonce — η₀ (the initial nonce) evolved each epoch from
+ * the blocks' VRF outputs — which is <b>not</b> neutral past epoch 0. A block whose VRF proof is
+ * computed over the wrong η is rejected by the network, so a from-genesis bean could never get a
+ * block <em>adopted</em>. This engine reconstructs the real η from the followed chain.
+ *
+ * <p><b>How.</b> It wraps the proven from-genesis nonce engine {@link GenesisVrfReplay} — seeded at
+ * η₀ and folding each block's VRF output through the exact ouroboros-consensus rule (epoch tick →
+ * contribution fold → candidate freeze, era-aware 3k/f vs 4k/f window) — driven <em>fold-only</em>
+ * ({@link GenesisVrfReplay#advanceTrusted}; the local store's blocks are already validated). It is
+ * both:
+ *
+ * <ul>
+ *   <li>a {@link BlockSink} added to the live follow sink, so the nonce stays current with every
+ *       followed (and self-forged) block; and
+ *   <li>rebuilt on boot from the durable local chain ({@link #rebuild}) — because the durable UTxO
+ *       overlay makes the live follow <em>resume from the tip</em>, so a from-genesis node must
+ *       re-fold the historical VRF contributions the resuming follow would miss (the nonce twin of
+ *       #117's {@link FromGenesisCertStateReplay}).
+ * </ul>
+ *
+ * <p><b>Reorg handling — forward-only, by design.</b> The fold does not unwind on a rollback
+ * (mirroring {@link HeaderMonitor}, the snapshot-path analogue). This is sound for block production
+ * because the η a producer forges with — the <em>current</em> epoch's nonce, and the next epoch's
+ * once frozen — was fixed a randomness-stabilisation window (≥ {@code 4k/f} slots, i.e. far deeper
+ * than any &lt; k-block reorg) before the boundary, so it is immune to tip reorgs. Only the
+ * still-evolving candidate of the live (unfrozen) window could be perturbed by a reorg, and that
+ * value is never forged with nor published. A re-delivered block at or before the last folded slot
+ * is skipped (idempotency), so catch-up→live overlap never double-folds.
+ *
+ * <p>Thread-safe by a single monitor: the follow thread folds ({@link #applyBlock}); the producer
+ * and schedule-emitter threads read η. Low contention (one fold per block, one read per slot).
+ */
+public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
+
+  private final GenesisVrfReplay replay; // the proven η-fold engine, seeded at η₀
+  private final LongSupplier tipSlot; // the live chain-tip absolute slot (< 0 ⇒ no block yet)
+  private long lastFoldedSlot = Long.MIN_VALUE; // idempotency guard (re-delivery)
+  private long foldedBlocks = 0L;
+
+  /**
+   * @param initialNonce η₀ — the chain's initial nonce, {@code Blake2b256(shelley-genesis bytes)}
+   *     ({@code TPraosVrf.initialNonce}); seeds the epoch-0 nonce.
+   * @param epochs the from-genesis epoch schedule ({@code EpochSchedule.fromGenesis}) — also the
+   *     slot↔epoch mapping handed to the underlying replay
+   * @param securityParam k (from the shelley genesis)
+   * @param activeSlotCoeff f (from the shelley genesis) — together with k fixes the {@code 4k/f}
+   *     freeze window
+   * @param tipSlot the live chain-tip absolute slot; a value {@code < 0} means no block yet
+   */
+  public FromGenesisEpochNonce(
+      byte[] initialNonce,
+      EpochSchedule epochs,
+      long securityParam,
+      double activeSlotCoeff,
+      LongSupplier tipSlot) {
+    this.replay = new GenesisVrfReplay(initialNonce, epochs, securityParam, activeSlotCoeff);
+    this.tipSlot = tipSlot;
+  }
+
+  /** The producer's η source view of this engine — {@code forEpoch} with the same contract. */
+  public BlockProducer.FollowEpochNonce followSource() {
+    return this::forEpoch;
+  }
+
+  // ---- BlockSink (stays current with the live follow) -----------------------------------------
+
+  @Override
+  public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    // Idempotency: the follow can re-deliver an already-folded block (catch-up→live overlap, batch
+    // re-fetch). Re-folding would double-count its VRF contribution into the evolving/candidate
+    // nonce. Skip anything at or before the last folded slot — it was folded on first delivery.
+    if (point.slot() <= lastFoldedSlot) {
+      return;
+    }
+    try {
+      replay.advanceTrusted(SegwitBlock.decode(rawBlock));
+      lastFoldedSlot = point.slot();
+      foldedBlocks++;
+    } catch (RuntimeException e) {
+      // A trusted, already-followed block should always decode/fold; a failure here would silently
+      // skew the nonce, so make it loud. Do not advance lastFoldedSlot (the follow may re-deliver).
+      System.err.printf(
+          "⚠ from-genesis η: could not fold block at slot %d into the nonce chain: %s%n",
+          point.slot(), e);
+    }
+  }
+
+  @Override
+  public synchronized void rollbackTo(LedgerPoint point) {
+    // Forward-only by design (see the class doc): the η used for forging is frozen far deeper than
+    // any reorg, so we do not unwind. Keeping lastFoldedSlot makes the re-delivered window
+    // idempotent — exactly the HeaderMonitor (snapshot-path) behaviour.
+  }
+
+  /** A passive observer imposes no resume constraint — the UTxO overlay owns the follow point. */
+  @Override
+  public Optional<LedgerPoint> appliedPoint() {
+    return Optional.empty();
+  }
+
+  /**
+   * Rebuild the nonce chain from the durable local store (oldest → tip), folding every block.
+   *
+   * <p>The from-genesis twin of {@link FromGenesisCertStateReplay#rebuild}: the durable UTxO
+   * overlay makes the live follow resume from the tip, so without this the engine would start at η₀
+   * and only fold the resume tail — yielding a wrong epoch nonce (missing all historical
+   * contributions). A no-op on a true cold boot (empty store): the live follow then folds forward
+   * from origin.
+   *
+   * @return the number of blocks folded
+   */
+  public synchronized long rebuild(ChainDb chainDb) {
+    long total = chainDb.size();
+    if (total == 0) {
+      return 0L;
+    }
+    System.out.printf(
+        "↻ from-genesis: rebuilding the Praos epoch nonce η from the local chain (%d block(s))…%n",
+        total);
+    Optional<StoredBlock> cursor = chainDb.next(null);
+    while (cursor.isPresent()) {
+      StoredBlock b = cursor.get();
+      applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      cursor = chainDb.atNumber(b.blockNo() + 1);
+    }
+    System.out.printf(
+        "✓ from-genesis: epoch nonce η rebuilt from %d block(s) — epoch %d η=%s%n",
+        foldedBlocks, replay.currentEpoch(), describe(forEpoch(replay.currentEpoch())));
+    return foldedBlocks;
+  }
+
+  private static String describe(byte[] eta) {
+    if (eta == null) {
+      return "(unreached)";
+    }
+    return eta.length == 0 ? "neutral" : java.util.HexFormat.of().formatHex(eta);
+  }
+
+  // ---- EpochNonceView (the producer's + emitter's η source) -----------------------------------
+
+  @Override
+  public synchronized long currentEpoch() {
+    // The epoch the fold has reached. On a from-genesis chain the genesis epoch (0) and η₀ are
+    // known
+    // from the start, so this is a real epoch immediately — never Long.MIN_VALUE.
+    return replay.currentEpoch();
+  }
+
+  @Override
+  public synchronized byte[] forEpoch(long epoch) {
+    // Yield η only when the fold has reached the queried epoch (it lags the wall-clock tip by
+    // seconds at a boundary) — else null ⇒ the producer skips the slot rather than forge a stale-η
+    // block, and the emitter waits. Mirrors HeaderMonitorEpochNonceView / LiveEpochNonce.
+    return replay.currentEpoch() == epoch ? replay.epochNonce().value() : null;
+  }
+
+  @Override
+  public synchronized byte[] nextEpochNonce() {
+    return replay.nextEpochNonce().value();
+  }
+
+  @Override
+  public long networkTipSlot() {
+    long slot = tipSlot.getAsLong();
+    return slot < 0 ? Long.MIN_VALUE : slot;
+  }
+}
