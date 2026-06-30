@@ -186,6 +186,35 @@ public final class RelayFollower {
       WindowedChainReader window,
       BooleanSupplier running,
       int hotWindowBlocks) {
+    // Ingress default: the follower is the SOLE writer of this window, so a no-intersection
+    // upstream
+    // means a stale/orphaned window — clear it and re-anchor (see the sharedWindow=false branch).
+    return syncInto(chainSync, blockFetch, window, running, hotWindowBlocks, false);
+  }
+
+  /**
+   * As {@link #syncInto(ChainSyncClient, BlockFetchClient, WindowedChainReader, BooleanSupplier,
+   * int)}, with explicit control of the no-intersection policy on a window that may have
+   * <b>multiple writers</b>.
+   *
+   * @param sharedWindow {@code true} for a <b>swarm</b> follower (#58 W8 / #32) writing into a
+   *     window the ingress (and other swarm peers) also fill. A swarm peer that is merely EMPTY or
+   *     far behind — a freshly-deployed machine that has not backfilled yet — answers our resume
+   *     {@code findIntersect} with {@code IntersectNotFound}; that must <b>never</b> wipe the chain
+   *     another writer already backfilled. So when {@code sharedWindow} and the window is
+   *     non-empty, {@code IntersectNotFound} skips this peer (returns 0, the manager backs off and
+   *     retries) rather than clearing the window. An empty shared window still re-anchors at the
+   *     peer's tip (the legitimate bootstrap of a non-ingress machine from a sibling that has the
+   *     chain), so this only suppresses the <em>destructive</em> clear. {@code false} (the ingress
+   *     sole-upstream follow) keeps the original clear-and-re-anchor behaviour.
+   */
+  static int syncInto(
+      ChainSyncClient chainSync,
+      BlockFetchClient blockFetch,
+      WindowedChainReader window,
+      BooleanSupplier running,
+      int hotWindowBlocks,
+      boolean sharedWindow) {
     // Resume by offering a LADDER of recent points (tip + exponential-offset ancestors), so a small
     // upstream rollback that happened while we were away intersects at a still-shared deeper point
     // —
@@ -201,6 +230,15 @@ public final class RelayFollower {
     }
     ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
     if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
+      // A SWARM follower must not wipe a SHARED window the ingress already backfilled just because
+      // THIS peer (a sibling that has not filled yet, or one far behind) shares no point with us:
+      // skip it and let the manager back off + retry. The destructive re-anchor below is correct
+      // only for the ingress sole-upstream follow (or to bootstrap an EMPTY shared window — there
+      // is nothing to lose). Without this guard, one freshly-deployed empty sibling clears the
+      // whole served window every swarm-reconnect cycle (relayTipSlot=-1 churn).
+      if (sharedWindow && window.headerCount() > 0) {
+        return 0;
+      }
       window.rollbackTo(Point.ORIGIN); // drop a stale/orphaned window; re-anchor forward
       Point upstreamTip = notFound.tip().point();
       if (upstreamTip.isOrigin()) {

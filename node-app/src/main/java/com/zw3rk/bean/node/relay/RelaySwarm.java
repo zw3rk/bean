@@ -135,12 +135,18 @@ final class RelaySwarm implements AutoCloseable {
                   // Hot-window follow (#32): the recent HOT_WINDOW_BLOCKS are BlockFetched in FULL
                   // (so this non-ingress relay HOLDS and re-serves their bodies, not slow on-demand
                   // pulls); the cold tail stays header-only, pulled on demand by SwarmBodyFetcher.
+                  // sharedWindow=true: the window is co-written by the ingress (and other swarm
+                  // peers), so a sibling that has not filled yet must NOT wipe what is already
+                  // there
+                  // — it skips on IntersectNotFound instead of clearing (an empty window still
+                  // bootstraps by re-anchoring at the peer tip).
                   RelayFollower.syncInto(
                       new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC)),
                       new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH)),
                       window,
                       running,
-                      HOT_WINDOW_BLOCKS);
+                      HOT_WINDOW_BLOCKS,
+                      /* sharedWindow= */ true);
                 } catch (RuntimeException dropped) {
                   // connection dropped / handshake refused — fall through to the backoff
                 }
