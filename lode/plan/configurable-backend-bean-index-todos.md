@@ -182,6 +182,18 @@ Tests and docs:
 - [x] Update distribution packaging if RocksDB native libraries are bundled.
 - [x] Verify snapshot and LSM CLI behavior does not regress.
 
+Projection persistence (the reopen `projections=empty/degraded` gap):
+
+- [ ] **Deferred to a dedicated plan** — `RocksDbBackendFactory.open` returns
+      `ProjectionSeed.EMPTY` and there is no RocksDB projection write path, so DEX,
+      handle, and ledger projections do not survive a reopen. Scope, design
+      options, task breakdown, rollback/recovery semantics, tests, and gate
+      additions are in
+      [`configurable-backend-rocksdb-projection-persistence.md`](configurable-backend-rocksdb-projection-persistence.md).
+- [ ] Root-cause the `librocksdbjni` SIGSEGV (`FailIfCfHasTs`, ForkJoinPool
+      workers) seen under concurrent access in the preview RocksDB run (Phase 0 of
+      that plan; may outrank projection work for the readiness gate).
+
 ## Workstream 4: Deployment Module Update
 
 - [x] Search this checkout for `modules/bean-index.nix`.
