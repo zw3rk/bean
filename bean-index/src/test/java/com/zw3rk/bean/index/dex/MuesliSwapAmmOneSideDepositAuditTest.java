@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
@@ -33,6 +34,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -82,6 +84,50 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
     assertTrue(json.contains("\"dex\":\"MUESLISWAP_AMM\""), json);
     assertTrue(json.contains("\"one_side_deposit\":1"), json);
     assertTrue(json.contains("\"malformed_batch_orders\":1"), json);
+    assertTrue(json.contains("\"examples\""), json);
+    assertTrue(json.contains("\"ref\":\"0@" + HEX.formatHex(txId(2)) + "\""), json);
+    assertTrue(json.contains("\"step_class\":\"one_side_deposit\""), json);
+    assertTrue(json.contains("\"datum_hash\":\"" + HEX.formatHex(Fixtures.hash32(2)) + "\""), json);
+    assertTrue(json.contains("\"wrong_addresses\":[{"), json);
+  }
+
+  @Test
+  void examplesAreBoundedAndIncludeSpentRedeemerLocators() {
+    byte[] redeemer = constrRedeemer(3);
+    List<Match> matches = new ArrayList<>();
+    matches.add(
+        batchOrderMatch(10, batchOrderDatumWithStep(2, 2))
+            .withSpend(new Match.Spend(Fixtures.point(30, 0x30), txId(77), 1, redeemer)));
+    for (int i = 0; i < 5; i++) {
+      matches.add(batchOrderMatch(20 + i, batchOrderDatumWithStep(2, 2)));
+    }
+
+    MuesliSwapAmmOneSideDepositAudit.Summary summary =
+        MuesliSwapAmmOneSideDepositAudit.scan(matches);
+
+    assertEquals(6, summary.oneSideDeposits());
+    String json = summary.toJson();
+    assertEquals(5, occurrences(examplesArray(json, "batch_orders"), "\"ref\""));
+    assertEquals(5, occurrences(examplesArray(json, "one_side_deposits"), "\"ref\""));
+    assertEquals(1, occurrences(examplesArray(json, "spent_one_side_deposits"), "\"ref\""));
+
+    String spentOneSide = examplesArray(json, "spent_one_side_deposits");
+    assertTrue(spentOneSide.contains("\"ref\":\"0@" + HEX.formatHex(txId(10)) + "\""), json);
+    assertTrue(spentOneSide.contains("\"datum\":\"inline\""), json);
+    assertTrue(
+        spentOneSide.contains("\"datum_hash\":\"" + HEX.formatHex(Fixtures.hash32(10)) + "\""),
+        json);
+    assertTrue(spentOneSide.contains("\"step_class\":\"one_side_deposit\""), json);
+    assertTrue(
+        spentOneSide.contains("\"spending_tx_id\":\"" + HEX.formatHex(txId(77)) + "\""), json);
+    assertTrue(spentOneSide.contains("\"spend_slot\":30"), json);
+    assertTrue(spentOneSide.contains("\"spend_input_index\":1"), json);
+    assertTrue(spentOneSide.contains("\"redeemer\":\"present\""), json);
+    assertTrue(
+        spentOneSide.contains(
+            "\"redeemer_hash\":\"" + HEX.formatHex(Blake2b.hash256(redeemer)) + "\""),
+        json);
+    assertTrue(spentOneSide.contains("\"redeemer_class\":\"constr_3\""), json);
   }
 
   @Test
@@ -104,6 +150,10 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
     assertTrue(artifact.contains("\"deposit\":1"), artifact);
     assertTrue(artifact.contains("\"one_side_deposit\":1"), artifact);
     assertTrue(artifact.contains("\"malformed_batch_orders\":1"), artifact);
+    assertTrue(artifact.contains("\"examples\""), artifact);
+    assertTrue(artifact.contains("\"batch_orders\":[{"), artifact);
+    assertTrue(artifact.contains("\"unspent_one_side_deposits\":[{"), artifact);
+    assertTrue(artifact.contains("\"datum_hash\""), artifact);
   }
 
   @Test
@@ -142,7 +192,8 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
     assertTrue(ex.getMessage().contains("unknown argument"), ex.getMessage());
   }
 
-  private static void writeAuditFixtureIndex(Path indexDir, boolean includeOneSide) throws Exception {
+  private static void writeAuditFixtureIndex(Path indexDir, boolean includeOneSide)
+      throws Exception {
     try (OffHeapIndex index = new OffHeapIndex(indexDir, 4096, 10)) {
       Transaction tx1 =
           Fixtures.tx(
@@ -155,11 +206,7 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
                       : batchOrderOutput(new byte[] {0x01, 0x02}),
                   batchOrderOutput(new byte[] {0x01, 0x02})));
       Transaction tx2 =
-          new Transaction(
-              txId(0x20),
-              List.of(new Transaction.Input(tx1.txId(), 0)),
-              List.of(),
-              0L);
+          new Transaction(txId(0x20), List.of(new Transaction.Input(tx1.txId(), 0)), List.of(), 0L);
       index.apply(new IngestBlock(Fixtures.point(100, 0x10), 1, List.of(Fixtures.btx(tx1))));
       index.apply(new IngestBlock(Fixtures.point(101, 0x20), 2, List.of(Fixtures.btx(tx2))));
       index.compact();
@@ -205,6 +252,12 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
     return w.toByteArray();
   }
 
+  private static byte[] constrRedeemer(long alternative) {
+    CborWriter w = new CborWriter();
+    writeConstr(w, alternative, 0);
+    return w.toByteArray();
+  }
+
   private static void writeConstr(CborWriter w, long alternative, long fields) {
     if (alternative >= 0 && alternative <= 6) {
       w.writeTag(121 + alternative).writeArrayHeader(fields);
@@ -245,6 +298,36 @@ final class MuesliSwapAmmOneSideDepositAuditTest {
       System.setOut(old);
     }
     return buf.toString(StandardCharsets.UTF_8);
+  }
+
+  private static String examplesArray(String json, String name) {
+    String marker = "\"" + name + "\":[";
+    int start = json.indexOf(marker);
+    assertTrue(start >= 0, json);
+    int arrayStart = start + marker.length() - 1;
+    int depth = 0;
+    for (int i = arrayStart; i < json.length(); i++) {
+      char c = json.charAt(i);
+      if (c == '[') {
+        depth++;
+      } else if (c == ']') {
+        depth--;
+        if (depth == 0) {
+          return json.substring(arrayStart, i + 1);
+        }
+      }
+    }
+    throw new AssertionError("array not closed for " + name + ": " + json);
+  }
+
+  private static int occurrences(String text, String needle) {
+    int count = 0;
+    int at = 0;
+    while ((at = text.indexOf(needle, at)) >= 0) {
+      count++;
+      at += needle.length();
+    }
+    return count;
   }
 
   @FunctionalInterface

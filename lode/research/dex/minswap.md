@@ -52,11 +52,35 @@ mainnet pending-order proof remains gated on deterministic inbound mempool traff
   `[8]expiredSettingOpt Option`. Step types (indices to confirm vs SDK enum): SwapExactIn, StopLoss, OCO, SwapExactOut,
   Deposit, Withdraw, ZapOut, PartialSwap, WithdrawImbalance, SwapMultiRouting, Donation.
 
-Implementation note (2026-06-27): V2 pending-order intent is still not decoded in `bean-index`.
-The contract/SDK exposes `lpAsset`, direction, amount option, and minimum received for
-`SwapExactIn`, but publishing asset-labeled offer/receive amounts requires tying that order to the
-pool asset pair; add live fixtures and a pool-state lookup plan before enabling V2 intent in the
-public overlay.
+Implementation note (2026-06-29): V2 pending-order intent remains fail-closed in the production
+`PendingOrderDetector` because an order datum only carries `lpAsset`, direction, amount option, and
+minimum received; publishing asset-labeled offer/receive amounts requires a trusted pool-pair lookup.
+The fixture slice now pins one live hash-only `SwapExactIn` order and its matching ADA/Ethereum pool
+under `bean-index/src/test/resources/dex/minswap-v2/`. The focused regression
+`MinswapV2PendingOrderContextTest` proves that, with trusted pool-pair context, the same order
+normalizes to `Ethereum -> lovelace`; the order-only detector still emits no decoded intent.
+
+Fixture acquisition command/runbook:
+
+```sh
+ORDER_REF=509723d7596c98804fb41376b3f7a258982276805fd17a4cb09c407aeb287d47#1
+curl -sS -H 'content-type: application/json' \
+  -d "{\"_utxo_refs\":[\"$ORDER_REF\"],\"_extended\":true}" \
+  https://api.koios.rest/api/v1/utxo_info |
+  jq '.[0] | {tx_hash,tx_index,address,value,payment_cred,block_height,block_time,datum_hash,inline_datum,asset_list}'
+
+LP_POLICY=f5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c
+LP_NAME=544188bb0cef476d81426abade5275c24d93e2a6fc33903617edc571baf9bd1a
+POOL_CRED=ea07b733d932129c378af627436e7cbc2ef0bf96e0036bb51b3bde6b
+curl -sS -H 'content-type: application/json' \
+  -d "{\"_asset_list\":[[\"$LP_POLICY\",\"$LP_NAME\"]],\"_extended\":true}" \
+  https://api.koios.rest/api/v1/asset_utxos |
+  jq ".[] | select(.payment_cred==\"$POOL_CRED\") | {tx_hash,tx_index,address,value,payment_cred,block_height,block_time,datum_hash,inline_datum,asset_list}"
+```
+
+Schema cross-check: `minswap/minswap-dex-v2` `lib/amm_dex_v2/types.ak` defines `OrderDatum.lp_asset`,
+`OrderDatum.step`, and `OrderStep.SwapExactIn { a_to_b_direction, swap_amount_option, minimum_receive,
+killable }`; `PoolDatum` defines `asset_a`/`asset_b` for the trusted pair context.
 
 ## Swap shape (both)
 A single batcher tx consumes `1 pool UTxO + N order UTxOs` → `1 new pool UTxO + 1 payout per order + batcher change`.
@@ -69,7 +93,8 @@ ADA/lovelace = empty policy + empty name. In a datum: `Asset = Constr 0 [h'', h'
 entry. So an ADA/X pair has `assetA`/`assetB` = `Constr0[h'',h'']` and the reserve = the lovelace quantity.
 
 ## Confidence flags (verify against a live datum before production enforcement)
-- V2 pool/order Constr **indices** (esp. order step sub-constructors) not printed verbatim — confirm vs the SDK enum / a live datum.
+- V2 `SwapExactIn` order constructor is source/live-fixture confirmed for the pinned order; other
+  order step constructors still need live fixtures before decoding.
 - Address stake-credential variants — match on the **payment script hash** (hashes above), not full bech32.
 - Fee denominators (V1 3/1000, V2 /10000) from docs+SDK; the V2 spec states only the 5–2000 numerator range.
 - Cardanoscan page fetch was 403; V1 pool addr confirmed via its search index.

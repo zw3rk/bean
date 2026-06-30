@@ -306,10 +306,11 @@ applicable.
   pending request/order, negative, and external-comparison vectors are complete and production
   ClickHouse/public `/v1/dex/coverage`, `/v1/dex/pools`, `/v1/dex/pairs`, and `/v1/dex/trades`
   evidence shows WingRiders rows.
-- [ ] MuesliSwap and GeniusYield order-book coverage is still missing. Close only after real matched,
-  cancelled, redeemer, payout, and fill fixtures are captured, protocol decoders emit
-  `dex_orderbook_fill` rows, ClickHouse loads them, Worker/static deploy exposes the rows, and public
-  route/UI evidence proves the fills without counting them as AMM reserve-delta swaps.
+- [ ] MuesliSwap and GeniusYield order-book coverage is still missing. MuesliSwap now has one pinned
+  local V1 `FullMatch` fixture with resolved datums, redeemers, payout credentials, and
+  `dex_orderbook_fill` rows; close public coverage only after cancel/V1.1 or broader matched-fill
+  evidence, protocol backfill/load, Worker/static deploy, and public route/UI evidence prove the
+  fills without counting them as AMM reserve-delta swaps.
 - [ ] MuesliSwap AMM coverage is still missing. Pool and batch-order datum seeds, the first
   unregistered pool-state decoder, two old/new reserve-delta vectors, and real `Withdraw`/`Deposit`
   non-swap vectors are not enough by themselves; `OneSideDeposit` vectors, external comparison,
@@ -599,7 +600,10 @@ applicable.
   `:bean-index:muesliAmmOneSideDepositAudit` with
   `--off-heap-index=$MAINNET_LSM_DIR --require-one-side-deposit` once a real index is available,
   archive the JSON evidence, update the Muesli research/report files, and keep public coverage open
-  until oracle comparison, backfill/load, coverage route, and UI evidence also exist.
+  until oracle comparison, backfill/load, coverage route, and UI evidence also exist. The audit JSON
+  now emits bounded locator examples for candidate refs, datum hashes, parsed step classes, and spent
+  redeemer hash/classes, so a positive mainnet run should return actionable refs instead of counts
+  only.
 - [x] MuesliSwap AMM batch-order local step recognizer is implemented without public coverage:
   `MuesliSwapAmm` recognizes the source-pinned batch-order address in local registries, classifies the
   pinned `Deposit` and `Withdraw` datums, reserves constructor `2` as `OneSideDeposit`, keeps pending
@@ -1936,13 +1940,15 @@ integration gate is actually complete.
   them as non-swap order kinds, and `PendingOrderDetector` covers their real base/enterprise order
   addresses without emitting swap intent.
 - [ ] Complete remaining SundaeSwap V3 golden-vector coverage: ADA/token and token/token swap fixtures
-  are pinned below, but real non-swap pool spends, `Record` order datums, and an external oracle row
-  for differential checking remain missing.
+  are pinned below, and the first real non-swap pool-spend plus gross-output oracle rows are now
+  pinned, but `Record` order datums, remaining non-swap pool-spend variants, and full external
+  fee/payout breakdown rows remain missing.
 - [ ] Complete durable SundaeSwap V3 fixture files under
   `bean-index/src/test/resources/dex/sundae-v3/` instead of embedding more long hex strings in Java
-  tests: remaining gaps are non-swap pool spends, `Record` order datums, and oracle comparison
-  metadata. Real asymmetric pool-state and asymmetric trade fee-side fixtures are now present, and
-  the real `Deposit`/`Withdrawal`/`Donation`/`Strategy` order fixture slice is checked above.
+  tests: remaining gaps are `Record` order datums, fee-withdraw/update/donation/record pool spends,
+  and full oracle fee/payout comparison metadata. Real asymmetric pool-state, asymmetric trade
+  fee-side, gross-output oracle, non-swap order, and deposit/withdrawal pool-spend fixture slices are
+  now checked.
 - [x] Promote the existing live SundaeSwap V3 ADA/ChairmanMeow pool fixture into a durable resource
   file under `bean-index/src/test/resources/dex/sundae-v3/pools/`; the broader fixture todo remains
   open until tx refs, order/scoop, non-swap, redeemer, and oracle rows are captured.
@@ -1959,9 +1965,22 @@ integration gate is actually complete.
 - [x] Pin raw transaction CBOR/redeemer evidence for the SundaeSwap V3 scoop candidates before the
   transaction-context trade decoder consumes them; current durable fixtures cover pool and order datum
   bytes and now also carry full standalone `tx_cbor` plus expected spend redeemer indices.
-- [ ] Obtain an external decoded oracle/comparison row for the SundaeSwap V3 candidates from a
-  primary or approved source; raw on-chain Koios/coordinator data is available, but Cardanoscan API
-  access currently requires credentials and cannot be the only automated source.
+- [x] Pin and test real SundaeSwap V3 non-swap pool-spend fixtures for two `Deposit` candidates
+  (`c3480c4327b97ca48a68c351404a3ced91786db5e04a239aa94e90f642e6d823`,
+  `5adc961e1a9ce19f3fdf2549c2f34d15d6a8f5925e4fc55dfbe7266f2409bfb4`) and one `Withdrawal`
+  candidate (`18db60e7c0627ff8775ec009e2a0643a37a8e12d3d2e673bc3dce4608d1008d6`). The fixtures
+  carry old/new pool datums, consumed non-swap order datums, same-sign reserve deltas, and raw
+  `tx_cbor`; `SundaeSwapV3PoolSpendFixtureTest` proves both the direct and context trade paths emit
+  no swap rows.
+- [x] Pin the first external decoded SundaeSwap V3 oracle comparison row from the official Sundae
+  GraphQL historical data: the ADA/RobertKennedy fixture records order
+  `8eeea4ec79d9a7c8386d42a06f2e4a21b33030d9a5d141d146df136e08084adf#0`, spent tx
+  `8b4803f201b476db32e5a665d390f530f39a6bcb6272c1aebf797d11ced36e20`, slot `130028382`, offer
+  `20205` RobertKennedy, minimum `148573` lovelace, and official decoded received `297168`
+  lovelace.
+- [ ] Obtain fuller external decoded oracle/comparison rows for SundaeSwap V3 that include explicit
+  fee-side, protocol-fee, and payout-output breakdowns. The pinned RobertKennedy oracle row is a
+  gross-output comparison only.
 - [x] Decide whether active `DexDef.decodePool`/`Pools.latestPerPool` must receive the full output and
   address so Sundae pool-state decoding can enforce the pool payment credential, or document why
   pool-NFT-only identification is sufficient for production.
@@ -2167,8 +2186,9 @@ integration gate is actually complete.
   mainnet chain/index data, a paginated dbsync/Koios mirror, or a future live candidate.
 - [x] Add a repeatable local MuesliSwap AMM `OneSideDeposit` audit command over an existing index:
   scan source-pinned batch-order credential matches, count unspent/spent batch orders by parsed step,
-  surface malformed/wrong-address rows separately, write JSON evidence, and keep public MuesliSwap
-  AMM coverage gated until a real `OneSideDeposit` fixture is captured and tested.
+  surface malformed/wrong-address rows separately, write JSON evidence with capped example locators,
+  and keep public MuesliSwap AMM coverage gated until a real `OneSideDeposit` fixture is captured and
+  tested.
 - [x] Implement and test a MuesliSwap AMM pool-state decoder only after at least one real pool datum
   fixture is pinned. Keep it unregistered from `DexRegistry.mainnet()`, ClickHouse export coverage,
   Worker `/v1/dex/coverage`, and observatory copy until real golden vectors, negative tests,
@@ -2385,6 +2405,18 @@ integration gate is actually complete.
   com.zw3rk.bean.index.dex.GeniusYieldConfigDecoderTest --tests
   com.zw3rk.bean.index.dex.GeniusYieldOrderBookFillDecoderTest --tests
   com.zw3rk.bean.index.dex.GeniusYieldOrderBookAuditTest --rerun-tasks`.
+- [x] 2026-06-29 MuesliSwap AMM OneSideDeposit audit-output hardening:
+  `MuesliSwapAmmOneSideDepositAudit` still only searches existing indexes, but its JSON now includes
+  capped examples for batch-order candidates, spent candidates, parsed `Deposit`/`Withdraw`/
+  `OneSideDeposit` classes, split unspent/spent `OneSideDeposit` examples, malformed rows, and
+  wrong-address rows. Each example carries the output ref, tx id/index, created slot, datum
+  kind/hash, spend locator when spent, native-asset presence, and a conservative redeemer
+  presence/hash/class when a redeemer is indexed. This makes the future
+  `--require-one-side-deposit` mainnet LSM run actionable, but does not close the real
+  `OneSideDeposit` fixture, oracle comparison, backfill/load, or public coverage gates. Verification:
+  `nix develop --accept-flake-config -c gradle --no-build-cache :bean-index:test --tests
+  com.zw3rk.bean.index.dex.MuesliSwapAmmOneSideDepositAuditTest`, plus `:bean-index:compileJava`,
+  `make docs-check`, and scoped `git diff --check`.
 - [x] 2026-06-28 MuesliSwap AMM OneSideDeposit audit slice:
   `MuesliSwapAmmOneSideDepositAudit` scans the source-pinned batch-order credential in existing
   indexes, counts parsed `Deposit`/`Withdraw`/`OneSideDeposit` steps by spend status, records
@@ -2512,6 +2544,14 @@ integration gate is actually complete.
   hash-only order datums, and malformed resolved hash datums. Verification: `nix develop
   --accept-flake-config -c gradle :bean-index:test --tests
   com.zw3rk.bean.index.dex.MuesliSwapOrderBookFillDecoderTest --rerun-tasks`.
+- [x] 2026-06-29 MuesliSwap V1 real FullMatch fixture:
+  `fullmatch-v1-cardogeo-c15c.properties` pins Koios transaction
+  `c15cae1ad6b31018e3eb3de4865dea727034cd2cb5c6dd0d740c9e56bcbed04d` in block `6547803` with V1
+  order inputs `5cf2d919...#0` and `ec164d3f...#0`, spend redeemer indexes `1` and `4`, constructor
+  `1` redeemers, resolved order datum bytes, and creator-credential payout evidence.
+  `MuesliSwapOrderBookFillDecoderTest` now decodes and exports the real rows locally while preserving
+  fail-closed payout-credential mismatch coverage. This does not close public order-book coverage or
+  production backfill/load. Verification: focused MuesliSwap order-book Gradle tests.
 - [x] 2026-06-28 inert order-book fill storage/API contract:
   `sentry.dex_orderbook_fill`, `DexOrderBookFill`, the ClickHouse JSONEachRow renderer,
   loader/verification hooks, Worker SQL builder, and `/v1/dex/orderbook/fills` route were added as a

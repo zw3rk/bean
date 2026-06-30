@@ -18,6 +18,7 @@ package com.zw3rk.bean.index.dex;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -31,23 +32,32 @@ import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ScriptEntry;
 import com.zw3rk.bean.index.TxRecord;
+import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
+import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
 /** Local synthetic MuesliSwap legacy order-book fill decoder coverage without public registration. */
 final class MuesliSwapOrderBookFillDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final String REAL_FULL_MATCH_RESOURCE =
+      "/dex/muesliswap/orderbook/fullmatch-v1-cardogeo-c15c.properties";
   private static final MuesliSwapOrderBookFillDecoder DECODER =
       new MuesliSwapOrderBookFillDecoder();
   private static final AssetId MILK = Fixtures.asset(0xA1, "MILK");
@@ -119,8 +129,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
   }
 
   @Test
-  void nativeOfferWithWrongContainedAdaFailsClosed() {
-    for (long coin : List.of(0L, NATIVE_OFFER_MIN_ADA - 1, NATIVE_OFFER_MIN_ADA + 1)) {
+  void nativeOfferWithVariableContainedAdaDecodesAsTokenOnly() {
+    for (long coin : List.of(1L, NATIVE_OFFER_MIN_ADA - 1, NATIVE_OFFER_MIN_ADA + 1)) {
       Scenario s =
           fullMatchScenario(
               Redeemer.FULL_MATCH,
@@ -134,10 +144,30 @@ final class MuesliSwapOrderBookFillDecoderTest {
               new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
               new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
 
-      assertTrue(
-          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
-          "native order offer must carry exact contained ADA: " + coin);
+      List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+
+      assertEquals(2, fills.size(), "native order offer should tolerate variable contained ADA");
+      assertEquals(Optional.of(MILK), fills.getFirst().assetIn());
+      assertEquals(MILK_AMOUNT, fills.getFirst().amountIn());
     }
+  }
+
+  @Test
+  void nativeOfferWithoutContainedAdaFailsClosed() {
+    Scenario s =
+        fullMatchScenario(
+            Redeemer.FULL_MATCH,
+            Redeemer.FULL_MATCH,
+            "v1",
+            ADA_AMOUNT,
+            0,
+            1,
+            NATIVE_PAYOUT_ADA,
+            0,
+            new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
+            new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -180,6 +210,103 @@ final class MuesliSwapOrderBookFillDecoderTest {
     assertTrue(rows.orderBookFills().isEmpty());
     assertFalse(
         DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
+  }
+
+  @Test
+  void decodesRealKoiosV1FullMatchFixture() {
+    Properties p = loadProperties(REAL_FULL_MATCH_RESOURCE);
+    Scenario s = realFullMatchScenario(p);
+    AssetId cardogeo = asset(p, "order_a_request_policy", "order_a_request_name");
+
+    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+
+    assertEquals(2, fills.size());
+    DexOrderBookFill adaOffer = fills.get(0);
+    assertEquals(Dex.MUESLISWAP_ORDERBOOK, adaOffer.dex());
+    assertEquals(required(p, "tx_id"), adaOffer.txId());
+    assertEquals(required(p, "order_a_ref"), adaOffer.orderRef());
+    assertEquals(0, adaOffer.fillIndex());
+    assertEquals("v1", adaOffer.orderVersion());
+    assertEquals("FullMatch", adaOffer.redeemerAction());
+    assertTrue(adaOffer.assetIn().isEmpty());
+    assertEquals(bigInt(p, "order_b_request_quantity"), adaOffer.amountIn());
+    assertEquals(Optional.of(cardogeo), adaOffer.assetOut());
+    assertEquals(bigInt(p, "order_a_request_quantity"), adaOffer.amountOut());
+    assertEquals(bigInt(p, "order_b_request_quantity"), adaOffer.adaVolume().orElseThrow());
+    assertEquals(BigInteger.ZERO, adaOffer.containedFee());
+    assertEquals(payoutAddressHex(p, "order_a"), adaOffer.payoutAddress());
+    assertEquals(required(p, "tx_id") + "#1", adaOffer.payoutRef());
+
+    DexOrderBookFill tokenOffer = fills.get(1);
+    assertEquals(required(p, "order_b_ref"), tokenOffer.orderRef());
+    assertEquals(1, tokenOffer.fillIndex());
+    assertEquals(Optional.of(cardogeo), tokenOffer.assetIn());
+    assertEquals(bigInt(p, "order_b_offer_quantity"), tokenOffer.amountIn());
+    assertTrue(tokenOffer.assetOut().isEmpty());
+    assertEquals(bigInt(p, "order_b_request_quantity"), tokenOffer.amountOut());
+    assertEquals(bigInt(p, "order_b_request_quantity"), tokenOffer.adaVolume().orElseThrow());
+    assertEquals(payoutAddressHex(p, "order_b"), tokenOffer.payoutAddress());
+    assertEquals(required(p, "tx_id") + "#2", tokenOffer.payoutRef());
+    assertEquals(Long.parseLong(required(p, "slot")), tokenOffer.slot());
+    assertEquals(Long.parseLong(required(p, "block_no")), tokenOffer.blockNo());
+
+    assertPayoutCredential(p, "order_a");
+    assertPayoutCredential(p, "order_b");
+    assertRedeemerConstructor(p, "order_a");
+    assertRedeemerConstructor(p, "order_b");
+    assertFalse(
+        DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.MUESLISWAP_ORDERBOOK));
+  }
+
+  @Test
+  void dexCntEnricherCanExportRealKoiosV1FullMatchRows() {
+    Properties p = loadProperties(REAL_FULL_MATCH_RESOURCE);
+    Scenario s = realFullMatchScenario(p);
+    DexCntEnricher enricher =
+        new DexCntEnricher(
+            DexRegistry.empty(),
+            s.index(),
+            DexTransactionContextTradeDecoders.none(),
+            DexTransactionContextOrderBookFillDecoders.muesliSwapOrderBook());
+
+    DexCntEnricher.BlockDexRows rows = enricher.enrich(s.block());
+
+    assertTrue(rows.pools().isEmpty());
+    assertTrue(rows.swaps().isEmpty());
+    assertEquals(2, rows.orderBookFills().size());
+    String first = DexCntEnricher.orderBookFillRow("mainnet", rows.orderBookFills().getFirst());
+    String second = DexCntEnricher.orderBookFillRow("mainnet", rows.orderBookFills().get(1));
+    assertTrue(first.contains("\"tx_id\":\"" + required(p, "tx_id") + "\""), first);
+    assertTrue(first.contains("\"order_ref\":\"" + required(p, "order_a_ref") + "\""), first);
+    assertTrue(first.contains("\"redeemer_action\":\"FullMatch\""), first);
+    assertTrue(first.contains("\"amount_in\":1000000"), first);
+    assertTrue(first.contains("\"amount_out\":10000"), first);
+    assertTrue(second.contains("\"order_ref\":\"" + required(p, "order_b_ref") + "\""), second);
+    assertTrue(second.contains("\"amount_in\":10000"), second);
+    assertTrue(second.contains("\"amount_out\":1000000"), second);
+    assertFalse(first.contains("\"pool_id\""), first);
+  }
+
+  @Test
+  void realFullMatchPayoutCredentialMismatchFailsClosed() {
+    Properties p = loadProperties(REAL_FULL_MATCH_RESOURCE);
+    Scenario s = realFullMatchScenario(p);
+    List<Transaction.Output> outputs = new ArrayList<>(s.tx().outputs());
+    Transaction.Output original = outputs.get(1);
+    outputs.set(
+        1,
+        new Transaction.Output(
+            outputs.getFirst().address(),
+            original.value(),
+            original.serializedSize(),
+            original.valueSize(),
+            original.referenceScript(),
+            original.referenceScriptHash(),
+            original.datum(),
+            original.refScriptSize()));
+    Transaction wrongPayoutTx = new Transaction(s.tx().txId(), s.tx().inputs(), outputs, s.tx().fee());
+
+    assertTrue(DECODER.decode(s.slot(), s.blockNo(), wrongPayoutTx, s.index()).isEmpty());
   }
 
   @Test
@@ -482,6 +609,163 @@ final class MuesliSwapOrderBookFillDecoderTest {
             .isEmpty());
   }
 
+  private static Scenario realFullMatchScenario(Properties p) {
+    OutputRef orderA = ref(required(p, "order_a_ref"));
+    OutputRef orderB = ref(required(p, "order_b_ref"));
+    Transaction tx =
+        new Transaction(
+            hex(p, "tx_id"),
+            inputRefs(required(p, "input_refs")),
+            List.of(output(p, "change"), output(p, "order_a_payout"), output(p, "order_b_payout")),
+            Long.parseLong(required(p, "fee")));
+    byte[] orderAddress = address(p, "order_address");
+    Match orderAMatch =
+        realSpentOrderHashOnly(
+            p,
+            "order_a",
+            orderA,
+            orderAddress,
+            Long.parseLong(required(p, "order_a_coin")),
+            MultiAsset.EMPTY,
+            tx);
+    Match orderBMatch =
+        realSpentOrderHashOnly(
+            p,
+            "order_b",
+            orderB,
+            orderAddress,
+            Long.parseLong(required(p, "order_b_coin")),
+            new MultiAsset(
+                Map.of(
+                    asset(p, "order_b_offer_policy", "order_b_offer_name"),
+                    bigInt(p, "order_b_offer_quantity"))),
+            tx);
+    FixedIndex index =
+        new FixedIndex(
+            Map.of(orderA, orderAMatch, orderB, orderBMatch),
+            Map.of(
+                required(p, "order_a_datum_hash"),
+                hex(p, "order_a_inline_datum"),
+                required(p, "order_b_datum_hash"),
+                hex(p, "order_b_inline_datum")));
+    return new Scenario(
+        Long.parseLong(required(p, "slot")),
+        Long.parseLong(required(p, "block_no")),
+        orderA,
+        orderB,
+        tx,
+        index);
+  }
+
+  private static Match realSpentOrderHashOnly(
+      Properties p,
+      String prefix,
+      OutputRef ref,
+      byte[] address,
+      long coin,
+      MultiAsset assets,
+      Transaction spendingTx) {
+    return Match.created(
+            ref,
+            0,
+            address,
+            coin,
+            assets,
+            Match.DatumRef.ofHash(hex(p, prefix + "_datum_hash")),
+            null,
+            Fixtures.point(Long.parseLong(required(p, prefix + "_created_block_no")), 0xA0))
+        .withSpend(
+            new Match.Spend(
+                new IndexPoint(Long.parseLong(required(p, "slot")), hex(p, "block_hash")),
+                spendingTx.txId(),
+                Long.parseLong(required(p, prefix + "_input_index")),
+                hex(p, prefix + "_redeemer_cbor")));
+  }
+
+  private static List<Transaction.Input> inputRefs(String refs) {
+    return List.of(refs.split(",")).stream()
+        .map(String::trim)
+        .filter(s -> !s.isEmpty())
+        .map(MuesliSwapOrderBookFillDecoderTest::ref)
+        .map(r -> new Transaction.Input(r.txId(), r.index()))
+        .toList();
+  }
+
+  private static Transaction.Output output(Properties p, String prefix) {
+    return new Transaction.Output(
+        address(p, prefix + "_address"),
+        new Transaction.Value(Long.parseLong(required(p, prefix + "_coin")), outputAssets(p, prefix)));
+  }
+
+  private static MultiAsset outputAssets(Properties p, String prefix) {
+    if (Integer.parseInt(required(p, prefix + "_asset_count")) == 0) {
+      return MultiAsset.EMPTY;
+    }
+    return new MultiAsset(
+        Map.of(
+            asset(p, prefix + "_asset_policy", prefix + "_asset_name"),
+            bigInt(p, prefix + "_asset_quantity")));
+  }
+
+  private static void assertPayoutCredential(Properties p, String prefix) {
+    assertEquals(
+        required(p, prefix + "_creator_credential"),
+        CardanoAddress.paymentCredentialHex(address(p, prefix + "_payout_address")).orElseThrow());
+  }
+
+  private static void assertRedeemerConstructor(Properties p, String prefix) {
+    PlutusData.Constr redeemer =
+        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(hex(p, prefix + "_redeemer_cbor")));
+    assertEquals(Long.parseLong(required(p, prefix + "_redeemer_constructor")), redeemer.alternative());
+    assertTrue(redeemer.fields().isEmpty());
+  }
+
+  private static String payoutAddressHex(Properties p, String prefix) {
+    return HEX.formatHex(address(p, prefix + "_payout_address"));
+  }
+
+  private static AssetId asset(Properties p, String policyKey, String nameKey) {
+    return new AssetId(hex(p, policyKey), hex(p, nameKey));
+  }
+
+  private static OutputRef ref(String text) {
+    String[] parts = text.split("#", 2);
+    return new OutputRef(HEX.parseHex(parts[0]), Long.parseLong(parts[1]));
+  }
+
+  private static byte[] address(Properties p, String key) {
+    return Bech32.decode(required(p, key)).data();
+  }
+
+  private static Properties loadProperties(String resource) {
+    Properties p = new Properties();
+    try (InputStream in = MuesliSwapOrderBookFillDecoderTest.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing resource " + resource);
+      }
+      p.load(in);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to read " + resource, e);
+    }
+    return p;
+  }
+
+  private static byte[] hex(Properties p, String key) {
+    return HEX.parseHex(required(p, key));
+  }
+
+  private static String required(Properties p, String key) {
+    String value = p.getProperty(key);
+    if (value == null || value.isBlank()) {
+      throw new IllegalStateException("missing " + key);
+    }
+    return value.trim();
+  }
+
+  private static BigInteger bigInt(Properties p, String key) {
+    return new BigInteger(required(p, key));
+  }
+
   private static Scenario fullMatchScenario() {
     return fullMatchScenario(Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT);
   }
@@ -550,7 +834,10 @@ final class MuesliSwapOrderBookFillDecoderTest {
                 new Transaction.Input(orderB.txId(), orderB.index())),
             List.of(
                 new Transaction.Output(
-                    CREATOR_A, new Transaction.Value(adaPayout.longValueExact(), MultiAsset.EMPTY)),
+                    CREATOR_A,
+                    new Transaction.Value(
+                        adaPayout.add(BigInteger.valueOf(NATIVE_PAYOUT_ADA)).longValueExact(),
+                        MultiAsset.EMPTY)),
                 new Transaction.Output(
                     CREATOR_B,
                     new Transaction.Value(

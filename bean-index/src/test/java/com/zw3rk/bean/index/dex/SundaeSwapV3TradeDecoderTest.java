@@ -117,6 +117,25 @@ final class SundaeSwapV3TradeDecoderTest {
   }
 
   @Test
+  void matchesOfficialHistoricalGrossOutputOracleForAdaRobertKennedyScoop() {
+    DexTrade trade =
+        decode(ADA_ROBERT_KENNEDY, List.of(ADA_ROBERT_KENNEDY.order().inlineDatum()))
+            .orElseThrow();
+    DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
+    ScoopFixture oracle = ADA_ROBERT_KENNEDY.scoop();
+
+    assertEquals(oracle.oraclePoolId().orElseThrow(), trade.poolId());
+    assertEquals(oracle.oracleOrderRef().orElseThrow(), detail.orderRef());
+    assertEquals(oracle.oracleSpentTxId().orElseThrow(), trade.txId());
+    assertEquals(oracle.oracleSlot().orElseThrow(), trade.slot());
+    assertEquals(oracle.oracleOfferAmount().orElseThrow(), detail.grossInputAmount());
+    assertEquals(oracle.oracleMinimumReceiveAmount().orElseThrow(), detail.minimumOutputAmount());
+    assertEquals(oracle.oracleReceivedAmount().orElseThrow(), detail.grossOutputAmount());
+    assertEquals(oracle.oracleReceivedAmount().orElseThrow(), detail.payoutAmount());
+    assertEquals(oracle.oracleReceivedAmount().orElseThrow(), trade.amountOut());
+  }
+
+  @Test
   void rejectsReserveDeltaOnlyTradeWithoutConsumedOrderDatum() {
     assertTrue(decode(NIGHT_USDM, List.of()).isEmpty());
   }
@@ -342,6 +361,13 @@ final class SundaeSwapV3TradeDecoderTest {
         bigInt(p, "expected_delta_b"),
         bigInt(p, "order_offer_amount"),
         bigInt(p, "order_minimum_receive_amount"),
+        optional(p, "oracle_pool_id"),
+        optional(p, "oracle_order_ref"),
+        optional(p, "oracle_spent_tx_id"),
+        optionalLong(p, "oracle_slot"),
+        optionalBigInt(p, "oracle_offer_amount"),
+        optionalBigInt(p, "oracle_minimum_receive_amount"),
+        optionalBigInt(p, "oracle_received_amount"),
         hex(p, "tx_cbor"));
   }
 
@@ -487,6 +513,19 @@ final class SundaeSwapV3TradeDecoderTest {
     return new BigInteger(required(p, key));
   }
 
+  private static Optional<BigInteger> optionalBigInt(Properties p, String key) {
+    return optional(p, key).map(BigInteger::new);
+  }
+
+  private static Optional<Long> optionalLong(Properties p, String key) {
+    return optional(p, key).map(Long::parseLong);
+  }
+
+  private static Optional<String> optional(Properties p, String key) {
+    String value = p.getProperty(key);
+    return value == null || value.isBlank() ? Optional.empty() : Optional.of(value.trim());
+  }
+
   private static String required(Properties p, String key) {
     String value = p.getProperty(key);
     if (value == null || value.isBlank()) {
@@ -543,5 +582,12 @@ final class SundaeSwapV3TradeDecoderTest {
       BigInteger expectedDeltaB,
       BigInteger orderOfferAmount,
       BigInteger orderMinimumReceiveAmount,
+      Optional<String> oraclePoolId,
+      Optional<String> oracleOrderRef,
+      Optional<String> oracleSpentTxId,
+      Optional<Long> oracleSlot,
+      Optional<BigInteger> oracleOfferAmount,
+      Optional<BigInteger> oracleMinimumReceiveAmount,
+      Optional<BigInteger> oracleReceivedAmount,
       byte[] txCbor) {}
 }

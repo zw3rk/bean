@@ -93,9 +93,10 @@ Live identifier audit (2026-06-28, Koios mainnet `address_info`; details in
 
 This proves that the official order-book V1/V1.1 addresses and the official AMM pool/batch-order
 addresses are deployed on mainnet and currently hold UTxOs. The follow-up fixture increments below
-add AMM pool/batch-order datum bytes, old/new AMM pool pairs, and real `Withdraw`/`Deposit`
-non-swap spends. They do not yet provide matched/cancel order-book transactions, order-book
-redeemers, a real AMM `OneSideDeposit`, or an external oracle comparison row.
+add AMM pool/batch-order datum bytes, old/new AMM pool pairs, real `Withdraw`/`Deposit`
+non-swap spends, and one matched V1 order-book `FullMatch`. They do not yet provide cancel
+order-book transactions, V1.1 matched-fill coverage, a real AMM `OneSideDeposit`, or an external
+oracle comparison row.
 
 Fixture seed increment (2026-06-28, Koios mainnet `utxo_info`, `address_info`, and `datum_info`):
 
@@ -156,12 +157,42 @@ This closes the first negative and positive same-sign AMM liquidity movement evi
 Remaining AMM gaps are a real `OneSideDeposit` vector, external oracle/app comparison, production
 backfill/load, and public coverage.
 
+Matched order-book increment (2026-06-29, Koios mainnet `tx_utxos`, `utxo_info`, `datum_info`, and
+`tx_cbor`):
+
+- `bean-index/src/test/resources/dex/muesliswap/orderbook/fullmatch-v1-cardogeo-c15c.properties`
+  pins transaction `c15cae1ad6b31018e3eb3de4865dea727034cd2cb5c6dd0d740c9e56bcbed04d` in block
+  `6547803` as a V1 `FullMatch`.
+- The two order inputs are `5cf2d919...#0` at spend redeemer index `1` and `ec164d3f...#0` at spend
+  redeemer index `4`; both redeemer payloads are constructor `1` (`FullMatch`).
+- Both order datum hashes resolve to bytes. The datums use the source-shaped V1 encoding
+  `OrderDatum { odOrder = Order creator buyCurrency buyToken buyAmount }`: one order requests
+  `10_000` Cardogeo units, the other requests `1_000_000` lovelace.
+- The creator payouts are pinned at outputs `#1` and `#2`. Output `#1` pays the first creator
+  credential with `10_000` Cardogeo plus the required `1_500_000` lovelace; output `#2` pays the
+  second creator credential with `1_000_000 + 1_500_000` lovelace.
+
+This closes the first matched-fill fixture gap for local MuesliSwap V1 order-book decoding. Public
+coverage remains open until cancellation/V1.1 or broader matched-fill evidence, production
+backfill/load, `/v1/dex/orderbook/fills` route evidence, and dashboard/public coverage checks are
+completed.
+
 Bounded `OneSideDeposit` search (2026-06-28, details in
 [MuesliSwap AMM OneSideDeposit bounded search](../../reports/2026-06-28-muesliswap-oneside-search.md)):
 current live batch-order UTxOs and the newest 500 consumed batch-order refs from the newest 1000
 Koios address transactions contained only `Deposit` and `Withdraw` constructors. The real
 `OneSideDeposit` vector remains open and likely needs a local mainnet chain/index scan, a paginated
 dbsync/Koios mirror, or a future live candidate.
+
+Audit-output follow-up (2026-06-29): `MuesliSwapAmmOneSideDepositAudit` still does not provide real
+`OneSideDeposit` evidence by itself, but its JSON is no longer counts-only. It now emits capped
+examples for batch-order candidates, spent candidates, parsed `Deposit`/`Withdraw`/`OneSideDeposit`
+step classes, split unspent/spent `OneSideDeposit` examples, malformed rows, and wrong-address rows.
+Examples carry output refs, tx ids/indexes, created slots, datum kind/hash locators, spend locators
+when spent, and conservative redeemer presence/hash/class fields when a redeemer is indexed. When a
+complete mainnet LSM is available, rerun `:bean-index:muesliAmmOneSideDepositAudit` with
+`--off-heap-index=$MAINNET_LSM_DIR --require-one-side-deposit` and archive the JSON before changing
+coverage status.
 
 ## Datum and model notes
 
@@ -222,8 +253,8 @@ creator/taker semantics.
 V1.1 order validator credentials. A local registry can surface the pinned open-order UTxOs through
 `PendingOrderDetector`, but the recognizer deliberately returns no pending intent, no pools, no swaps,
 and no `dex_orderbook_fill` rows. It remains absent from `DexRegistry.mainnet()` and public
-`/v1/dex/coverage` until matched/cancelled/redeemer/payout/fill fixtures and a transaction-context
-fill decoder exist.
+`/v1/dex/coverage`. The first real V1 `FullMatch` transaction-context decoder fixture is now pinned
+locally, but cancel/V1.1/backfill/load/public evidence still gate public coverage.
 
 AMM batch orders are not swaps by themselves. Treat `Deposit`, `Withdraw`, and `OneSideDeposit` as
 non-swap order intents unless a separate transaction-context decoder proves a swap-like effect. The
@@ -270,7 +301,9 @@ For a proven `FullMatch`, emit order-book fill rows with:
 - `maker_fee = 0` and `taker_fee = 0` until a real fixture proves a protocol-side fee split;
 - `contained_fee = extra ADA/value retained outside the creator payout only when the transaction
   proves it unambiguously; otherwise fail closed rather than guessing`;
-- `payout_address = oCreator`;
+- `payout_address = creator payout output address`, matched against `oCreator` directly when the
+  datum carries a full address or against the payment credential when V1 carries a 28-byte creator
+  credential;
 - `payout_ref = output ref that pays the creator`;
 - `oracle_ref = ''` and `oracle_metadata = ''` for legacy fixed-price rows.
 
@@ -294,9 +327,10 @@ transaction, not blindly sum row-level ADA volume.
 
 ## Golden vectors needed
 
-- Open order UTxOs at V1 and V1.1 validators. Seed samples are pinned; matched/cancel spends and
-  datum bytes for the V1.1 hash-only order remain open.
-- Matched two-order transaction.
+- Open order UTxOs at V1 and V1.1 validators. Seed samples are pinned; cancel spends and datum bytes
+  for the V1.1 hash-only open order remain open.
+- Matched two-order transaction. One V1 `FullMatch` fixture is pinned; V1.1 and broader matched-fill
+  backfill coverage remain open.
 - Cancel transaction.
 - Malformed datum and wrong-address negative fixtures.
 - Mixed V1/V1.1, more/fewer-than-two order inputs, underpaid creator payout, and ambiguous extra-value

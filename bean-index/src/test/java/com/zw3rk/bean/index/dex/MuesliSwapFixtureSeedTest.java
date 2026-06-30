@@ -23,6 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.cnt.Bech32;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import java.io.IOException;
 import java.io.InputStream;
@@ -288,6 +290,32 @@ final class MuesliSwapFixtureSeedTest {
     assertEquals("58524159", required(v11.properties(), "xray_name"));
   }
 
+  @Test
+  void orderBookFullMatchSeedPinsResolvedDatumsRedeemersAndPayouts() {
+    Properties p =
+        loadProperties("/dex/muesliswap/orderbook/fullmatch-v1-cardogeo-c15c.properties");
+
+    assertEquals("mainnet", required(p, "network"));
+    assertEquals("orderbook_v1_fullmatch_fill", required(p, "surface"));
+    assertEquals("6547803", required(p, "block_no"));
+    assertEquals("46302612", required(p, "slot"));
+    assertEquals("v1", required(p, "order_version"));
+    assertEquals("2", required(p, "expected_redeemer_count"));
+    assertEquals("1,4", required(p, "expected_spend_redeemer_indices"));
+    assertEquals("FullMatch", required(p, "expected_redeemer_action"));
+    assertEquals(
+        required(p, "payment_credential"),
+        CardanoAddress.paymentCredentialHex(Bech32.decode(required(p, "order_address")).data())
+            .orElseThrow());
+
+    assertLegacyFullMatchOrder(p, "order_a");
+    assertLegacyFullMatchOrder(p, "order_b");
+    assertEquals(required(p, "order_a_request_policy"), required(p, "order_b_offer_policy"));
+    assertEquals(required(p, "order_a_request_name"), required(p, "order_b_offer_name"));
+    assertEquals(required(p, "order_a_request_quantity"), required(p, "order_b_offer_quantity"));
+    assertEquals("1000000", required(p, "order_b_request_quantity"));
+  }
+
   private static DatumFixture loadDatumFixture(String resource) {
     Properties p = loadProperties(resource);
     String txId = required(p, "tx_id");
@@ -330,6 +358,60 @@ final class MuesliSwapFixtureSeedTest {
       throw new IllegalStateException("failed to read " + resource, e);
     }
     return p;
+  }
+
+  private static void assertLegacyFullMatchOrder(Properties p, String prefix) {
+    byte[] inlineDatum = hex(p, prefix + "_inline_datum");
+    assertArrayEquals(hex(p, prefix + "_datum_hash"), Blake2b.hash256(inlineDatum));
+    assertTrue(required(p, "input_refs").contains(required(p, prefix + "_ref")));
+
+    PlutusData.Constr top =
+        assertInstanceOf(PlutusData.Constr.class, PlutusData.decode(inlineDatum));
+    assertEquals(0, top.alternative());
+    assertEquals(1, top.fields().size());
+    PlutusData.Constr order = assertInstanceOf(PlutusData.Constr.class, top.fields().getFirst());
+    assertEquals(0, order.alternative());
+    assertEquals(4, order.fields().size());
+    assertArrayEquals(
+        hex(p, prefix + "_creator_credential"),
+        assertInstanceOf(PlutusData.DataBytes.class, order.fields().get(0)).bytes());
+    assertDatumBytes(p, prefix + "_request_policy", order.fields().get(1));
+    assertDatumBytes(p, prefix + "_request_name", order.fields().get(2));
+    assertEquals(
+        bigInt(p, prefix + "_request_quantity"),
+        assertInstanceOf(PlutusData.DataInt.class, order.fields().get(3)).value());
+
+    PlutusData.Constr redeemer =
+        assertInstanceOf(
+            PlutusData.Constr.class, PlutusData.decode(hex(p, prefix + "_redeemer_cbor")));
+    assertEquals(Long.parseLong(required(p, prefix + "_redeemer_constructor")), redeemer.alternative());
+    assertTrue(redeemer.fields().isEmpty());
+    assertEquals(
+        required(p, prefix + "_creator_credential"),
+        CardanoAddress.paymentCredentialHex(Bech32.decode(required(p, prefix + "_payout_address")).data())
+            .orElseThrow());
+    if (optionalHex(p, prefix + "_request_policy").isEmpty()) {
+      assertEquals(
+          bigInt(p, prefix + "_request_quantity").add(BigInteger.valueOf(1_500_000L)),
+          bigInt(p, prefix + "_payout_coin"));
+      assertEquals("0", required(p, prefix + "_payout_asset_count"));
+    } else {
+      assertEquals(BigInteger.valueOf(1_500_000L), bigInt(p, prefix + "_payout_coin"));
+      assertEquals(required(p, prefix + "_request_policy"), required(p, prefix + "_payout_asset_policy"));
+      assertEquals(required(p, prefix + "_request_name"), required(p, prefix + "_payout_asset_name"));
+      assertEquals(
+          required(p, prefix + "_request_quantity"), required(p, prefix + "_payout_asset_quantity"));
+    }
+  }
+
+  private static void assertDatumBytes(Properties p, String key, PlutusData data) {
+    byte[] actual = assertInstanceOf(PlutusData.DataBytes.class, data).bytes();
+    Optional<byte[]> expected = optionalHex(p, key);
+    if (expected.isEmpty()) {
+      assertEquals(0, actual.length);
+    } else {
+      assertArrayEquals(expected.orElseThrow(), actual);
+    }
   }
 
   private static byte[] hex(Properties p, String key) {

@@ -131,8 +131,10 @@ contains a live ADA/ChairmanMeow fixture:
 The active `dex` regression now loads the same pool data from the durable fixture file
 [`ada-chairman-meow.properties`](../../../bean-index/src/test/resources/dex/sundae-v3/pools/ada-chairman-meow.properties).
 This began as the pool-state fixture slice. The current `dex` resources also pin real swap order
-datums, scoop transaction contexts, and real non-swap order datums; `Record` orders, non-swap pool
-spends/redeemers, broader stake-address variants, and oracle rows remain open golden-vector work.
+datums, scoop transaction contexts, real non-swap order datums, `Deposit`/`Withdrawal` non-swap
+pool-spend fixtures, and one official historical gross-output oracle row; `Record` orders, remaining
+non-swap pool-spend variants, broader stake-address variants, and fuller oracle breakdown rows remain
+open golden-vector work.
 
 The legacy `defi` fixture comment now correctly identifies `000de140` as label 222. Keep
 the durable `dex` resource above as the source for future decoder work instead of adding
@@ -156,14 +158,27 @@ Concrete candidates now pinned in durable test resources:
   `swap-night-usda-d442.properties`, and `night-usda-9ecf.properties`.
 - Real non-swap order datums are pinned for `Deposit`, `Withdrawal`, `Donation`, and `Strategy`
   under [`orders/`](../../../bean-index/src/test/resources/dex/sundae-v3/orders/).
+- Real non-swap pool spends are pinned under
+  [`pool-spends/`](../../../bean-index/src/test/resources/dex/sundae-v3/pool-spends/) for two
+  `Deposit` txs (`c3480c4327b97ca48a68c351404a3ced91786db5e04a239aa94e90f642e6d823`,
+  `5adc961e1a9ce19f3fdf2549c2f34d15d6a8f5925e4fc55dfbe7266f2409bfb4`) and one `Withdrawal` tx
+  (`18db60e7c0627ff8775ec009e2a0643a37a8e12d3d2e673bc3dce4608d1008d6`). These fixtures carry
+  old/new pool datums, consumed non-swap order datums, raw `tx_cbor`, and same-sign reserve deltas;
+  `SundaeSwapV3PoolSpendFixtureTest` proves they do not emit swaps.
+- The ADA/RobertKennedy asymmetric scoop fixture now carries the official Sundae GraphQL historical
+  gross-output row for order
+  `8eeea4ec79d9a7c8386d42a06f2e4a21b33030d9a5d141d146df136e08084adf#0`: slot `130028382`,
+  offer `20205` RobertKennedy, minimum `148573` lovelace, and decoded received `297168` lovelace.
+  The source row does not include an explicit external fee-side/protocol-fee/payout-output breakdown.
 
 Remaining fixture gaps:
 
 - Real `Record` order datum and any additional stake-address variants not represented by the current
   order fixtures.
-- Non-swap pool spend/redeemer fixtures: fee withdrawal/update, deposit, withdrawal, donation, and
-  record.
-- External decoded oracle/comparison row from a primary or approved source.
+- Non-swap pool spend/redeemer fixtures: fee withdrawal/update, donation, record, and any additional
+  variants not represented by the pinned deposit/withdrawal pool spends.
+- Full external oracle/comparison rows that include fee-side, protocol-fee, and payout-output
+  breakdowns; the currently pinned Sundae GraphQL row is a gross-output comparison only.
 
 ## Active decoder work remaining
 
@@ -205,16 +220,15 @@ Remaining fixture gaps:
 
 ## Golden data still missing
 
-- Directional-fee/gross-output oracle data for a real scoop, including the selected bid-vs-ask fee
-  side, payout output, protocol fee, and external comparison row.
-- Non-swap pool spends: fee withdrawal, fee update, deposit, withdrawal, donation, record.
+- Full directional-fee oracle data for a real scoop, including external selected bid-vs-ask fee side,
+  payout output, and protocol-fee breakdown. The ADA/RobertKennedy fixture pins an official gross
+  received amount but not that full breakdown.
+- Non-swap pool spends: fee withdrawal, fee update, donation, record, and any additional variants
+  beyond the pinned deposit/withdrawal fixtures.
 - Order UTxO datum samples for `Record` and additional stake-address variants. `Swap`, `Deposit`,
   `Withdrawal`, `Donation`, and `Strategy` fixtures are present.
-- External oracle comparison row from a Sundae/Cardano primary source or an already
-  approved repository fixture.
 - Additional negative fixtures where current tests do not already cover the case: malformed spend
-  redeemers, non-swap pool spends, and any future order/pool datum variant discovered during fixture
-  collection.
+  redeemers and any future order/pool datum variant discovered during fixture collection.
 
 ## Sources
 

@@ -20,6 +20,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -43,7 +44,6 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
 
   private static final HexFormat HEX = HexFormat.of();
   private static final String REDEEMER_FULL_MATCH = "FullMatch";
-  private static final long NATIVE_OFFER_CONTAINED_ADA = 1_900_000L;
   private static final long CREATOR_NATIVE_PAYOUT_ADA = 1_500_000L;
   private final MuesliSwapOrderBook def;
 
@@ -64,9 +64,14 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       if (orders.isEmpty()) {
         return List.of();
       }
-      if (orders.size() != 2 || !sameVersion(orders) || !fullMatch(orders) || !reciprocal(orders)) {
+      Optional<List<OrderInput>> resolvedOrders = reciprocalOrders(orders);
+      if (orders.size() != 2
+          || !sameVersion(orders)
+          || !fullMatch(orders)
+          || resolvedOrders.isEmpty()) {
         return List.of();
       }
+      orders = resolvedOrders.get();
       List<Integer> payoutIndexes = new ArrayList<>();
       for (OrderInput order : orders) {
         Optional<Integer> payout = exactPayoutIndex(tx, order);
@@ -129,18 +134,46 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       PlutusData data = PlutusData.decode(inline);
       if (!(data instanceof PlutusData.Constr c)
           || c.alternative() != 0
-          || c.fields().size() != 3
-          || !(c.fields().get(0) instanceof PlutusData.DataBytes creator)
-          || creator.bytes().length == 0
-          || !(c.fields().get(2) instanceof PlutusData.DataInt amount)
-          || amount.value().signum() <= 0) {
+          || c.fields().isEmpty()) {
         return Optional.empty();
       }
-      return assetRef(c.fields().get(1))
-          .map(asset -> new OrderDatum(creator.bytes(), new AssetAmount(asset.asset(), amount.value())));
+      Optional<OrderDatum> flat = flatDatum(c);
+      if (flat.isPresent()) {
+        return flat;
+      }
+      return legacyNestedDatum(c);
     } catch (RuntimeException e) {
       return Optional.empty();
     }
+  }
+
+  private Optional<OrderDatum> flatDatum(PlutusData.Constr c) {
+    if (c.fields().size() != 3
+        || !(c.fields().get(0) instanceof PlutusData.DataBytes creator)
+        || creator.bytes().length == 0
+        || !(c.fields().get(2) instanceof PlutusData.DataInt amount)
+        || amount.value().signum() <= 0) {
+      return Optional.empty();
+    }
+    return assetRef(c.fields().get(1))
+        .map(asset -> new OrderDatum(creator.bytes(), new AssetAmount(asset.asset(), amount.value())));
+  }
+
+  private Optional<OrderDatum> legacyNestedDatum(PlutusData.Constr c) {
+    if (c.fields().size() != 1
+        || !(c.fields().getFirst() instanceof PlutusData.Constr order)
+        || order.alternative() != 0
+        || order.fields().size() != 4
+        || !(order.fields().get(0) instanceof PlutusData.DataBytes creator)
+        || creator.bytes().length == 0
+        || !(order.fields().get(1) instanceof PlutusData.DataBytes policy)
+        || !(order.fields().get(2) instanceof PlutusData.DataBytes name)
+        || !(order.fields().get(3) instanceof PlutusData.DataInt amount)
+        || amount.value().signum() <= 0) {
+      return Optional.empty();
+    }
+    return assetRef(policy.bytes(), name.bytes())
+        .map(asset -> new OrderDatum(creator.bytes(), new AssetAmount(asset.asset(), amount.value())));
   }
 
   private Optional<AssetAmount> offer(Match match) {
@@ -155,7 +188,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     if (nativeOffers.isEmpty() && match.coin() > 0) {
       return Optional.of(new AssetAmount(Optional.empty(), BigInteger.valueOf(match.coin())));
     }
-    if (nativeOffers.size() == 1 && match.coin() == NATIVE_OFFER_CONTAINED_ADA) {
+    if (nativeOffers.size() == 1 && match.coin() > 0) {
       return Optional.of(nativeOffers.getFirst());
     }
     return Optional.empty();
@@ -194,11 +227,17 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     if (policy.bytes().length == 0 && name.bytes().length == 0) {
       return Optional.of(new AssetAmount(Optional.empty(), BigInteger.ZERO));
     }
-    if (policy.bytes().length != 28 || name.bytes().length > 32) {
+    return assetRef(policy.bytes(), name.bytes());
+  }
+
+  private static Optional<AssetAmount> assetRef(byte[] policy, byte[] name) {
+    if (policy.length == 0 && name.length == 0) {
+      return Optional.of(new AssetAmount(Optional.empty(), BigInteger.ZERO));
+    }
+    if (policy.length != 28 || name.length > 32) {
       return Optional.empty();
     }
-    return Optional.of(
-        new AssetAmount(Optional.of(new AssetId(policy.bytes(), name.bytes())), BigInteger.ZERO));
+    return Optional.of(new AssetAmount(Optional.of(new AssetId(policy, name)), BigInteger.ZERO));
   }
 
   private static boolean sameVersion(List<OrderInput> orders) {
@@ -209,20 +248,43 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     return orders.stream().allMatch(o -> o.redeemer() == RedeemerAction.FULL_MATCH);
   }
 
-  private static boolean reciprocal(List<OrderInput> orders) {
+  private static Optional<List<OrderInput>> reciprocalOrders(List<OrderInput> orders) {
+    if (orders.size() != 2) {
+      return Optional.empty();
+    }
     OrderInput a = orders.get(0);
     OrderInput b = orders.get(1);
-    return sameAsset(a.offer().asset(), b.datum().request().asset())
-        && a.offer().amount().equals(b.datum().request().amount())
-        && sameAsset(b.offer().asset(), a.datum().request().asset())
-        && b.offer().amount().equals(a.datum().request().amount());
+    Optional<AssetAmount> aOffer = resolvedOffer(a.offer(), b.datum().request());
+    Optional<AssetAmount> bOffer = resolvedOffer(b.offer(), a.datum().request());
+    if (aOffer.isEmpty() || bOffer.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        List.of(
+            new OrderInput(a.ref(), a.version(), a.datum(), aOffer.get(), a.redeemer()),
+            new OrderInput(b.ref(), b.version(), b.datum(), bOffer.get(), b.redeemer())));
+  }
+
+  private static Optional<AssetAmount> resolvedOffer(AssetAmount rawOffer, AssetAmount peerRequest) {
+    if (!sameAsset(rawOffer.asset(), peerRequest.asset())) {
+      return Optional.empty();
+    }
+    if (rawOffer.asset().isPresent()) {
+      return rawOffer.amount().equals(peerRequest.amount())
+          ? Optional.of(rawOffer)
+          : Optional.empty();
+    }
+    if (rawOffer.amount().compareTo(peerRequest.amount()) < 0) {
+      return Optional.empty();
+    }
+    return Optional.of(new AssetAmount(Optional.empty(), peerRequest.amount()));
   }
 
   private Optional<Integer> exactPayoutIndex(Transaction tx, OrderInput order) {
     List<Integer> matches = new ArrayList<>();
     for (int i = 0; i < tx.outputs().size(); i++) {
       Transaction.Output out = tx.outputs().get(i);
-      if (Arrays.equals(out.address(), order.datum().creator())
+      if (creatorMatches(out.address(), order.datum().creator())
           && exactValue(out.value(), order.datum().request())) {
         matches.add(i);
       }
@@ -230,12 +292,26 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
   }
 
+  private static boolean creatorMatches(byte[] payoutAddress, byte[] creator) {
+    if (Arrays.equals(payoutAddress, creator)) {
+      return true;
+    }
+    if (creator.length == 28) {
+      String creatorHex = HEX.formatHex(creator);
+      return CardanoAddress.paymentCredentialHex(payoutAddress)
+          .map(creatorHex::equals)
+          .orElse(false);
+    }
+    return false;
+  }
+
   private static boolean exactValue(Transaction.Value value, AssetAmount expected) {
     if (!allAssetQuantitiesPositive(value)) {
       return false;
     }
     if (expected.asset().isEmpty()) {
-      return BigInteger.valueOf(value.coin()).equals(expected.amount())
+      return BigInteger.valueOf(value.coin())
+          .equals(expected.amount().add(BigInteger.valueOf(CREATOR_NATIVE_PAYOUT_ADA)))
           && positiveAssets(value).isEmpty();
     }
     if (value.coin() != CREATOR_NATIVE_PAYOUT_ADA) {
@@ -280,7 +356,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
         BigInteger.ZERO,
         BigInteger.ZERO,
         BigInteger.ZERO,
-        HEX.formatHex(order.datum().creator()),
+        HEX.formatHex(tx.outputs().get(payoutIndex).address()),
         txId + "#" + payoutIndex,
         "",
         "",
