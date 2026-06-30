@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.util.Arrays;
@@ -53,7 +54,7 @@ public final class MinswapV2QueryIndexPoolPairResolver implements MinswapV2PoolP
   public List<MinswapV2PoolPair> currentPairs() {
     Map<String, AssetId> candidateLpAssets = new LinkedHashMap<>();
     for (Match match : index.matchesByPolicy(MinswapV2.AUTHEN_POLICY)) {
-      if (!match.isUnspent()) {
+      if (!match.isUnspent() || !isPoolAddress(match)) {
         continue;
       }
       poolLpAsset(match.assets())
@@ -77,6 +78,7 @@ public final class MinswapV2QueryIndexPoolPairResolver implements MinswapV2PoolP
     String poolId = HEX.formatHex(lpAsset.assetName());
     List<Match> candidates =
         index.matchesByAsset(lpAsset).stream()
+            .filter(MinswapV2QueryIndexPoolPairResolver::isPoolAddress)
             .filter(match -> decoder.poolIdOf(match.assets()).filter(poolId::equals).isPresent())
             .toList();
     List<Match> unspent = candidates.stream().filter(Match::isUnspent).toList();
@@ -140,6 +142,12 @@ public final class MinswapV2QueryIndexPoolPairResolver implements MinswapV2PoolP
         && !Arrays.equals(name, MinswapV2.MSP)
         && !Arrays.equals(name, MinswapV2.MSF)
         && !Arrays.equals(name, MinswapV2.MSGS);
+  }
+
+  private static boolean isPoolAddress(Match match) {
+    return CardanoAddress.paymentCredentialHex(match.address())
+        .filter(MinswapV2.POOL_CRED_HEX::equals)
+        .isPresent();
   }
 
   private static Optional<AssetId> poolLpAsset(MultiAsset value) {

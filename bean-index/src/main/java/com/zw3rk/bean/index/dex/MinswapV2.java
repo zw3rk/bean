@@ -43,6 +43,9 @@ public final class MinswapV2 implements DexDef {
   static final byte[] MSF = HexFormat.of().parseHex("4d5346"); // factory
   static final byte[] MSGS = HexFormat.of().parseHex("4d534753"); // global setting
 
+  /** Pool script payment-credential hash (hex). */
+  static final String POOL_CRED_HEX = "ea07b733d932129c378af627436e7cbc2ef0bf96e0036bb51b3bde6b";
+
   /** Order/batcher script payment-credential hash (hex). */
   static final String ORDER_CRED_HEX = "c3e28c36c3447315ba5a56f33da6a6ddc1770a876a8d9f0cb3a97c4c";
 
@@ -79,13 +82,13 @@ public final class MinswapV2 implements DexDef {
       if (Arrays.equals(n, MSP)) {
         hasPoolNft = true;
       } else if (!Arrays.equals(n, MSF) && !Arrays.equals(n, MSGS)) {
+        if (lpName != null) {
+          return Optional.empty();
+        }
         lpName = HexFormat.of().formatHex(n); // the LP token — its name is the pool id
       }
     }
-    if (!hasPoolNft) {
-      return Optional.empty();
-    }
-    return Optional.of(lpName != null ? lpName : HexFormat.of().formatHex(MSP));
+    return hasPoolNft && lpName != null ? Optional.of(lpName) : Optional.empty();
   }
 
   @Override
@@ -126,6 +129,22 @@ public final class MinswapV2 implements DexDef {
     } catch (RuntimeException e) {
       return Optional.empty();
     }
+  }
+
+  @Override
+  public Optional<PoolState> decodePool(
+      MultiAsset value,
+      long coin,
+      byte[] inlineDatum,
+      byte[] address,
+      long slot,
+      long blockNo,
+      String txId) {
+    if (address == null
+        || CardanoAddress.paymentCredentialHex(address).filter(POOL_CRED_HEX::equals).isEmpty()) {
+      return Optional.empty();
+    }
+    return DexDef.super.decodePool(value, coin, inlineDatum, slot, blockNo, txId);
   }
 
   @Override

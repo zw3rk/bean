@@ -189,6 +189,10 @@ schemas.
 - [x] 2026-06-29 Minswap V2 ingest-cache tip guard is mirrored in the analytics ledger: untagged or
   malformed pool-pair snapshots, including non-32-byte tip hashes and LP/pool-id mismatches, now fail
   closed instead of keeping pair context current.
+- [x] 2026-06-30 Minswap V2 pool-context hardening is mirrored in the analytics ledger: pool-looking
+  values now need `MSP` plus one LP asset, address-aware decoding checks the trusted pool credential,
+  and the QueryIndex resolver ignores wrong-credential candidates. Production Minswap V2 pending/filled
+  evidence remains unchecked there.
 - [x] 2026-06-29 local-backlog audit is mirrored in the analytics ledger: after excluding operator,
   full-index, recurring, and external-authority gates, no clean unchecked local implementation item
   remains beyond hardening slices such as the Minswap ingest-cache tip guard.

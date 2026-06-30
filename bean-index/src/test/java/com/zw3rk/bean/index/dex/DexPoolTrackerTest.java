@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -81,7 +82,7 @@ final class DexPoolTrackerTest {
                     BigInteger.valueOf(100))));
     Transaction.Output v2 =
         Fixtures.assetOut(
-            Fixtures.baseAddress(0x08, 0x08),
+            minswapV2PoolAddress(),
             2_000_000L,
             new MultiAsset(
                 Map.of(
@@ -157,17 +158,23 @@ final class DexPoolTrackerTest {
     restored.restore(t.snapshot());
     assertEquals(t.tip(), restored.tip());
     assertEquals(t.poolCount(), restored.poolCount());
-    assertEquals(
-        BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
+    assertEquals(BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
 
     restored.apply(poolBlock(300, 0xC3, 3, 0x30, "p1", 4_000_000L, 1800));
     restored.rollbackTo(baseline);
-    assertEquals(
-        BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
+    assertEquals(BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
     assertThrows(
         IllegalArgumentException.class, () -> restored.rollbackTo(Fixtures.point(100, 0xA1)));
-    assertEquals(
-        BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
+    assertEquals(BigInteger.valueOf(1500), restored.latest(hex("p1")).orElseThrow().reserveB());
+  }
+
+  private static byte[] minswapV2PoolAddress() {
+    byte[] credential = HexFormat.of().parseHex(MinswapV2.POOL_CRED_HEX);
+    byte[] address = new byte[57];
+    address[0] = 0x31;
+    System.arraycopy(credential, 0, address, 1, credential.length);
+    Arrays.fill(address, 29, address.length, (byte) 0x07);
+    return address;
   }
 
   @Test

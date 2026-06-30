@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -70,12 +71,11 @@ final class MinswapV2QueryIndexPoolPairResolverTest {
             poolOutput(other, true),
             poolOutput(LP, true),
             poolOutput(ambiguous, true),
-            poolOutput(ambiguous, true, Fixtures.baseAddress(0x09, 0x09))));
+            poolOutput(ambiguous, true, minswapV2PoolAddress((byte) 0x09))));
 
     List<String> poolIds =
-        new MinswapV2QueryIndexPoolPairResolver(index).currentPairs().stream()
-            .map(MinswapV2PoolPair::poolId)
-            .toList();
+        new MinswapV2QueryIndexPoolPairResolver(index)
+            .currentPairs().stream().map(MinswapV2PoolPair::poolId).toList();
 
     assertEquals(List.of("01020304", "05060708"), poolIds);
   }
@@ -119,11 +119,39 @@ final class MinswapV2QueryIndexPoolPairResolverTest {
             0xA1,
             0x10,
             poolOutput(LP, true),
-            poolOutput(LP, true, Fixtures.baseAddress(0x09, 0x09))));
+            poolOutput(LP, true, minswapV2PoolAddress((byte) 0x09))));
 
     assertEquals(
         MinswapV2PoolPairContext.Status.AMBIGUOUS,
         new MinswapV2QueryIndexPoolPairResolver(index).resolve(LP).status());
+  }
+
+  @Test
+  void returnsMissingForLpAssetOnlyAtWrongPoolCredential() {
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(block(100, 0xA1, 0x10, poolOutput(LP, true, Fixtures.baseAddress(0x09, 0x09))));
+
+    MinswapV2QueryIndexPoolPairResolver resolver = new MinswapV2QueryIndexPoolPairResolver(index);
+
+    assertEquals(MinswapV2PoolPairContext.Status.MISSING, resolver.resolve(LP).status());
+    assertTrue(resolver.currentPairs().isEmpty());
+  }
+
+  @Test
+  void wrongPoolCredentialDoesNotMakeValidPoolAmbiguous() {
+    InMemoryIndex index = new InMemoryIndex();
+    index.apply(
+        block(
+            100,
+            0xA1,
+            0x10,
+            poolOutput(LP, true),
+            poolOutput(LP, true, Fixtures.baseAddress(0x09, 0x09))));
+
+    MinswapV2PoolPairContext context = new MinswapV2QueryIndexPoolPairResolver(index).resolve(LP);
+
+    assertEquals(MinswapV2PoolPairContext.Status.CURRENT_UNAMBIGUOUS, context.status());
+    assertEquals(LP, context.poolPair().orElseThrow().lpAsset());
   }
 
   @Test
@@ -145,7 +173,7 @@ final class MinswapV2QueryIndexPoolPairResolverTest {
   }
 
   private static Transaction.Output poolOutput(AssetId lp, boolean inlineDatum) {
-    return poolOutput(lp, inlineDatum, Fixtures.baseAddress(0x08, 0x08));
+    return poolOutput(lp, inlineDatum, minswapV2PoolAddress());
   }
 
   private static Transaction.Output poolOutput(AssetId lp, boolean inlineDatum, byte[] address) {
@@ -171,5 +199,18 @@ final class MinswapV2QueryIndexPoolPairResolverTest {
 
   private static AssetId lp(String assetNameHex) {
     return new AssetId(MinswapV2.AUTHEN_POLICY, HEX.parseHex(assetNameHex));
+  }
+
+  private static byte[] minswapV2PoolAddress() {
+    return minswapV2PoolAddress((byte) 0x07);
+  }
+
+  private static byte[] minswapV2PoolAddress(byte stakeFill) {
+    byte[] credential = HEX.parseHex(MinswapV2.POOL_CRED_HEX);
+    byte[] address = new byte[57];
+    address[0] = 0x31;
+    System.arraycopy(credential, 0, address, 1, credential.length);
+    Arrays.fill(address, 29, address.length, stakeFill);
+    return address;
   }
 }

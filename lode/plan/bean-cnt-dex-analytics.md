@@ -78,6 +78,12 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   cover the seam. The remaining production gate is to deploy a bundle containing those changes,
   configure `dex.minswap.v2.pool.pairs.url`, prove mainnet cache freshness, and archive real decoded
   pending plus filled/reconciled evidence.
+- [x] 2026-06-30 Minswap V2 pool-context hardening is local-only and archived in
+  [Minswap V2 pool-context hardening](../reports/2026-06-30-minswap-v2-context-hardening.md):
+  V2 pool identity now requires `MSP` plus exactly one LP asset, address-aware decoding rejects
+  non-pool credentials, and the QueryIndex pool-pair resolver filters candidates by the trusted pool
+  credential before declaring current, stale, or ambiguous context. This does not close the production
+  pending-intent evidence gate above.
 - [x] 2026-06-29 linear-history refresh: `work/cnt-dex-followups` was rebased onto local
   `master` with no merge commits; re-check `master...HEAD` immediately before landing.
 - [x] 2026-06-29 linear-history refresh after the DEX guard batch: `work/cnt-dex-followups` was

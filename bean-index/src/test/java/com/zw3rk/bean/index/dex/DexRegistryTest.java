@@ -79,6 +79,36 @@ final class DexRegistryTest {
   }
 
   @Test
+  void minswapV2PoolNftWithoutLpTokenMatchesNoDex() {
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                asset(MinswapV2.AUTHEN_POLICY, MinswapV2.MSP),
+                BigInteger.ONE,
+                asset(TOKEN_POLICY, "TOKEN"),
+                BigInteger.valueOf(1000)));
+
+    assertTrue(registry.poolDexOf(value).isEmpty());
+  }
+
+  @Test
+  void minswapV2PoolWithMultipleLpTokensMatchesNoDex() {
+    MultiAsset value =
+        new MultiAsset(
+            Map.of(
+                asset(MinswapV2.AUTHEN_POLICY, MinswapV2.MSP),
+                BigInteger.ONE,
+                asset(MinswapV2.AUTHEN_POLICY, HexFormat.of().parseHex("aabbccdd")),
+                BigInteger.ONE,
+                asset(MinswapV2.AUTHEN_POLICY, HexFormat.of().parseHex("eeff0011")),
+                BigInteger.ONE,
+                asset(TOKEN_POLICY, "TOKEN"),
+                BigInteger.valueOf(1000)));
+
+    assertTrue(registry.poolDexOf(value).isEmpty());
+  }
+
+  @Test
   void nonPoolValueMatchesNoDex() {
     MultiAsset value = new MultiAsset(Map.of(asset(TOKEN_POLICY, "TOKEN"), BigInteger.valueOf(5)));
     assertTrue(registry.poolDexOf(value).isEmpty());
@@ -139,7 +169,8 @@ final class DexRegistryTest {
 
   @Test
   void mainnetDetectsWingRidersConstantProductPoolAndOrderAfterRegistration() {
-    byte[] lpName = HexFormat.of().parseHex("dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f");
+    byte[] lpName =
+        HexFormat.of().parseHex("dec347c549f618e80d97682b5b4c6985256503bbb3f3955831f5679cdb8de72f");
     MultiAsset value =
         new MultiAsset(
             Map.of(

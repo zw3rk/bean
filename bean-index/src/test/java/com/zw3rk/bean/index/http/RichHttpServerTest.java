@@ -39,6 +39,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -192,7 +193,7 @@ final class RichHttpServerTest {
                     Fixtures.tx(
                         0x52,
                         List.of(),
-                        List.of(minswapV2PoolOutput(lp, Fixtures.baseAddress(0x12, 0x13)))))));
+                        List.of(minswapV2PoolOutput(lp, minswapV2PoolAddress()))))));
     idx.apply(block);
 
     RichHttpServer s = new RichHttpServer(idx);
@@ -379,6 +380,15 @@ final class RichHttpServerTest {
         0,
         null,
         new Transaction.Output.OutputDatum(null, new byte[] {(byte) 0xd8, 0x79, (byte) 0x80}));
+  }
+
+  private static byte[] minswapV2PoolAddress() {
+    byte[] credential = HEX.parseHex("ea07b733d932129c378af627436e7cbc2ef0bf96e0036bb51b3bde6b");
+    byte[] address = new byte[57];
+    address[0] = 0x31;
+    System.arraycopy(credential, 0, address, 1, credential.length);
+    Arrays.fill(address, 29, address.length, (byte) 0x07);
+    return address;
   }
 
   private static String assetId(AssetId asset) {

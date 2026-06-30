@@ -27,6 +27,8 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -92,7 +94,7 @@ final class DexCntEnricherTest {
                     BigInteger.valueOf(100))));
     Transaction.Output v2 =
         Fixtures.assetOut(
-            Fixtures.baseAddress(0x08, 0x08),
+            minswapV2PoolAddress(),
             2_000_000L,
             new MultiAsset(
                 Map.of(
@@ -106,6 +108,15 @@ final class DexCntEnricherTest {
         Fixtures.point(100, 0xA1),
         1,
         List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(v1, v2)))));
+  }
+
+  private static byte[] minswapV2PoolAddress() {
+    byte[] credential = HexFormat.of().parseHex(MinswapV2.POOL_CRED_HEX);
+    byte[] address = new byte[57];
+    address[0] = 0x31;
+    System.arraycopy(credential, 0, address, 1, credential.length);
+    Arrays.fill(address, 29, address.length, (byte) 0x07);
+    return address;
   }
 
   @Test
@@ -164,7 +175,8 @@ final class DexCntEnricherTest {
 
     DexCntEnricher.BlockDexRows rows = enricher.enrich(c.block());
 
-    assertEquals(1, rows.pools().size(), "context path also publishes the registered pool-state row");
+    assertEquals(
+        1, rows.pools().size(), "context path also publishes the registered pool-state row");
     assertEquals(1, rows.swaps().size());
     DexTrade trade = rows.swaps().getFirst();
     assertEquals(Dex.SUNDAESWAP_V3, trade.dex());
@@ -253,7 +265,8 @@ final class DexCntEnricherTest {
       assertEquals(c.order().offerAsset(), trade.assetIn(), c.pool().poolId());
       assertEquals(c.order().minimumReceiveAsset(), trade.assetOut(), c.pool().poolId());
       assertEquals(c.order().offerAmount(), detail.grossInputAmount(), c.pool().poolId());
-      assertEquals(c.order().minimumReceiveAmount(), detail.minimumOutputAmount(), c.pool().poolId());
+      assertEquals(
+          c.order().minimumReceiveAmount(), detail.minimumOutputAmount(), c.pool().poolId());
       assertEquals(expectedFeeSide(c, trade), detail.feeSide(), c.pool().poolId());
 
       String row = DexCntEnricher.swapRow("mainnet", trade);
@@ -360,8 +373,7 @@ final class DexCntEnricherTest {
     assertTrue(swapRow.contains("\"asset_in\":\"lovelace\""), swapRow);
     assertTrue(swapRow.contains("\"amount_in\":" + c.scoop().expectedDeltaReserveA()), swapRow);
     assertTrue(
-        swapRow.contains("\"amount_out\":" + c.scoop().expectedDeltaReserveB().negate()),
-        swapRow);
+        swapRow.contains("\"amount_out\":" + c.scoop().expectedDeltaReserveB().negate()), swapRow);
     assertTrue(swapRow.contains("\"ada_volume\":" + c.scoop().expectedDeltaReserveA()), swapRow);
     assertTrue(swapRow.contains("\"order_ref\":\"\""), swapRow);
   }
@@ -468,7 +480,10 @@ final class DexCntEnricherTest {
         SpectrumLegacyCfmmFixtureSupport.legacyCfmmV1();
 
     assertTrue(
-        new DexCntEnricher(DexRegistry.mainnet()).enrich(fixture.block(0x73, 0x73)).pools().isEmpty(),
+        new DexCntEnricher(DexRegistry.mainnet())
+            .enrich(fixture.block(0x73, 0x73))
+            .pools()
+            .isEmpty(),
         "default mainnet registry does not expose Spectrum legacy coverage");
 
     DexCntEnricher.BlockDexRows rows =

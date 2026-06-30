@@ -200,6 +200,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-29-wingriders-treasury-reward-vectors.md](reports/2026-06-29-wingriders-treasury-reward-vectors.md) — WingRiders treasury and reward vectors
 - [reports/2026-06-30-gate-preflight-helper.md](reports/2026-06-30-gate-preflight-helper.md) — CNT/DEX gate preflight helper - 2026-06-30
 - [reports/2026-06-30-local-actionability-and-public-drift.md](reports/2026-06-30-local-actionability-and-public-drift.md) — Local actionability fixes and public drift - 2026-06-30
+- [reports/2026-06-30-minswap-v2-context-hardening.md](reports/2026-06-30-minswap-v2-context-hardening.md) — Minswap V2 pool-context hardening - 2026-06-30
 - [reports/2026-06-30-next-dex-worker-batch.md](reports/2026-06-30-next-dex-worker-batch.md) — Next DEX worker batch - 2026-06-30
 - [reports/2026-06-30-next-parallel-dex-cnt-batch.md](reports/2026-06-30-next-parallel-dex-cnt-batch.md) — Next parallel DEX/CNT worker batch - 2026-06-30
 - [reports/2026-06-30-parallel-worker-assignments.md](reports/2026-06-30-parallel-worker-assignments.md) — Parallel worker assignments - 2026-06-30
