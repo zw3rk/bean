@@ -2351,15 +2351,21 @@ public final class FullNodeMain {
         // The staking block (pools/stake/initialFunds) was dropped by ShelleyGenesis.parse (a
         // clock/consensus record), so seed σ directly from the genesis JSON we already read.
         GenesisStakeDistribution.seedInto(ls, shelleyGenesisJson);
+        // Reward-bearing from-genesis tick (#109): seed the genesis money pots + reward params so
+        // each epoch boundary credits staking rewards into the new mark (active stake = UTxO +
+        // accrued rewards), making σ byte-exact vs the node. Previously maxSupply=0 ⇒ no-reward
+        // rotation, which under-counted every credential carrying a reward balance and drifted σ
+        // low — below the node's σ, so leader election / forged-block adoption disagreed.
+        ShelleyGenesis sg = shelleyGenesis.get();
+        GenesisStakeDistribution.seedRewards(
+            ls, shelleyGenesisJson, sg.maxLovelaceSupply(), sg.rewardParams());
         System.out.printf(
             "📊 live ledger-state tracker seeded from shelley-genesis at epoch 0 "
-                + "(%d pool(s) with σ>0)%n",
-            ls.poolDistributionForEpoch(0L).map(pd -> pd.pools().size()).orElse(0));
-        // No reward constants on the genesis path (maxSupply 0 ⇒ no-reward rotation), so the
-        // boundary tick rotates snapshots only — the genesis devnet bring-up does not need the
-        // reward update, and seeding the genesis pots/params is a later refinement (matches the
-        // GenesisStakingReplay non-reward default).
-        return new LedgerStateTracker(ls, epochs);
+                + "(%d pool(s) with σ>0, reward-bearing maxSupply=%d)%n",
+            ls.poolDistributionForEpoch(0L).map(pd -> pd.pools().size()).orElse(0),
+            sg.maxLovelaceSupply());
+        return new LedgerStateTracker(
+            ls, epochs, sg.slotCoeffInverse(), sg.epochLength(), sg.maxLovelaceSupply());
       } catch (RuntimeException e) {
         System.err.println("from-genesis ledger-state tracker disabled: " + e);
         return null;

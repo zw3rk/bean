@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.genesis;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.node.mithril.MithrilJson;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
@@ -124,6 +126,25 @@ public final class GenesisStakeDistribution {
         GenesisUtxo.fromShelleyInitialFunds(staking.initialFunds)) {
       ledgerState.seedUtxo(entry.input(), entry.address(), entry.lovelace());
     }
+  }
+
+  /**
+   * Seed the genesis money pots + reward parameters so the from-genesis epoch-boundary tick runs the
+   * <b>real reward update</b> (each credential's active stake = UTxO + accrued rewards), not the
+   * {@code maxSupply==0} no-reward rotation. At genesis treasury and fees are 0 and the reserves hold
+   * everything not yet in circulation: {@code reserves = maxLovelaceSupply − Σ initialFunds} (the
+   * Shelley analogue of {@code GenesisStakingReplayMain}'s {@code maxSupply − byron.totalGenesisLovelace}).
+   * Without this the from-genesis σ omits the reward half, drifting below the node's byte-exact σ.
+   */
+  public static void seedRewards(
+      LedgerState ledgerState,
+      String shelleyGenesisJson,
+      long maxLovelaceSupply,
+      RewardParams rewardParams) {
+    long circulating =
+        parse(shelleyGenesisJson).initialFunds.values().stream().mapToLong(Long::longValue).sum();
+    ledgerState.seedRewardParams(rewardParams);
+    ledgerState.seedPots(new Pots(0L, maxLovelaceSupply - circulating, 0L));
   }
 
   /** The genesis staking inputs assembled from the JSON, ready to build the snapshot. */
