@@ -156,6 +156,11 @@ title: "Next backlog worker batch - 2026-06-30"
 
 - Production DEX/deploy and full-index/source-authority explorers ran `scripts/cnt-dex-gate-preflight.sh`
   read-only and confirmed the same blockers recorded above.
+- 2026-06-30 06:11 UTC continuation preflight:
+  [CNT/DEX gate preflight refresh](2026-06-30-gate-preflight-refresh-061114.md) archived
+  `cnt-dex-gate-preflight-20260630T061114Z/preflight.properties` plus a supplemental
+  `preflight-with-sentry-release.properties`. The supplemental local Minswap V2 package probe is green;
+  all production/index/source/mempool/runtime/deploy/landing lanes still lack external inputs.
 - CNT/CIP-26 explorer reported passing shell tests for `cip26-registry-refresh`, `cip26-cnt-reload`,
   `cnt-label-audit`, `dex-pair-label-audit`, `cip26-public-evidence`, `dex-cnt-operational-evidence`,
   and `public-dex-cnt-recheck`.

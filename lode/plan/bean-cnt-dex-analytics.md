@@ -2375,6 +2375,13 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   passed all 11 requested local helper/Worker checks, including `sentry-api-cf-test` with `tests 264`,
   `pass 240`, `fail 0`, and `skipped 24`. This is local verification only and closes no public
   production acceptance gate.
+- [x] Run the 2026-06-30 06:11 UTC continuation preflight:
+  [CNT/DEX gate preflight refresh](../reports/2026-06-30-gate-preflight-refresh-061114.md) archived
+  `cnt-dex-gate-preflight-20260630T061114Z/preflight.properties` plus supplemental
+  `preflight-with-sentry-release.properties`. The supplemental local Minswap V2 package probe is green;
+  WingRiders, CNT/CIP-26 reload, Worker deploy, mempool/live proof, full-index audits, source
+  authority, Minswap V2 runtime, production package publication/deploy, and final landing remain parked
+  until their named external inputs exist.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
