@@ -548,7 +548,10 @@ native-access-check: ## 🔒 ADR-0008: --enable-native-access confined to the al
 dep-direction-check: ## 🔒 ADR-0009: module deps flow downward; ledger-conway stays native-free
 	$(NIX) bash scripts/check-dependency-direction.sh
 
-verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check ## 🛡  Run all policy gates
+helidon-confined-check: ## 🔒 Helidon web dep stays confined to bean-index (Step 3 transport)
+	$(NIX) bash scripts/check-helidon-confined.sh
+
+verify-rules: license-check commit-check tech-debt-check docs-check native-access-check dep-direction-check helidon-confined-check ## 🛡  Run all policy gates
 	@printf "$(C_B)✓ all governance gates passed$(C_RST)\n"
 
 verify-rejects: ## 🚫 Reject-side corpus — bean rejects what the network rejects (gates every enforce flip; HE-D, lode/plan/honest-enforcing-node.md)

@@ -9,7 +9,13 @@ plugins {
 // metadata sink (both pluggable: local FS / JSONL for MVP, R2 / ClickHouse later). See
 // lode/plan/bean-sentry-infrastructure.md §2.
 dependencies {
-    implementation(project(":bean-index"))
+    // bean-index serves its query surfaces over Helidon; sentry-ingest uses only its dex/cnt
+    // classes (and serves its own ingest HTTP on the JDK HttpServer), so keep the whole io.helidon.*
+    // subtree — rooted at io.helidon.webserver — off this module's classpath. Enforced by
+    // scripts/check-helidon-confined.sh.
+    implementation(project(":bean-index")) {
+        exclude(group = "io.helidon.webserver")
+    }
     implementation(project(":ledger-conway"))
     implementation(project(":sentry-event"))
 }

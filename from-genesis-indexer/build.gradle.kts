@@ -10,7 +10,13 @@ plugins {
 // window + the index). See lode/research/genesis-sync/sync-and-fold-paths.md.
 dependencies {
     implementation(project(":node-app"))
-    implementation(project(":bean-index"))
+    // bean-index serves its query surfaces over Helidon; from-genesis-indexer uses only its
+    // ingest/off-heap-index classes (it folds during sync, never serves HTTP), so keep the whole
+    // io.helidon.* subtree — rooted at io.helidon.webserver — off this module's classpath. Enforced
+    // by scripts/check-helidon-confined.sh.
+    implementation(project(":bean-index")) {
+        exclude(group = "io.helidon.webserver")
+    }
     implementation(project(":storage"))
 
     testImplementation(project(":testkit"))
