@@ -473,6 +473,20 @@ tasks.register<JavaExec>("genesisSyncProbe") {
     }
 }
 
+// Relay fan-out probe: the same check a real peer does — handshake + ChainSync findIntersect against
+// a relay's PUBLIC port — to confirm it serves a recent tip (reuses RelayHealthCheck). Run:
+//   gradle :node-app:relayProbe -PprobeArgs="<host> <port> <magic> [tipSlot tipHashHex]"
+tasks.register<JavaExec>("relayProbe") {
+    group = "verification"
+    description = "Probe a relay's public fan-out (handshake + ChainSync tip)."
+    mainClass.set("com.zw3rk.bean.node.relay.RelayProbeMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("probeArgs")) {
+        args((project.property("probeArgs") as String).split(" "))
+    }
+}
+
 // Witness-verify A/B microbench (#21): libsodium per-verify vs ed25519-dalek batch, on a real
 // witness-dense window. Run:
 //   gradle :node-app:witnessBench -PwitnessArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
