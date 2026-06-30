@@ -106,6 +106,24 @@ final class RocksDbIndexTest {
   }
 
   @Test
+  void rollbackRestoresSameBlockAssetDeltasFromJournal(@TempDir Path dir) throws IOException {
+    IngestBlock block = sameBlockTwoMintsTwoHolders();
+    InMemoryIndex expected = new InMemoryIndex();
+    expected.apply(block);
+    expected.rollbackToOrigin();
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(block);
+      rocks.rollbackToOrigin();
+      assertSameIndex(expected, rocks);
+      assertEquals(BigInteger.ZERO, rocks.assetSupply(BEAN), "same-block supply rollback");
+      assertTrue(
+          AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 10).isEmpty(),
+          "same-block holder-count rollback");
+    }
+  }
+
+  @Test
   void sameBlockCreateThenSpendSeesPendingOutput(@TempDir Path dir) throws IOException {
     IngestBlock block = sameBlockCreateThenSpend();
     InMemoryIndex expected = new InMemoryIndex();

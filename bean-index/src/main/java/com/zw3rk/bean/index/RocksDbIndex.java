@@ -582,8 +582,6 @@ public final class RocksDbIndex
       putRollbackOrderMetadata(batch, newOrder);
       db.write(writeOptions, batch);
     }
-    rebuildSupplyProjection();
-    rebuildHolderProjection();
     tip = undo.previousTip();
     matchCount = newMatchCount;
     setRollbackOrder(newOrder);
