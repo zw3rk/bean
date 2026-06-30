@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -1043,6 +1044,42 @@ public final class FullNodeMain {
         FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker);
       }
 
+      // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
+      // from-genesis PRODUCER used to forge with the genesis NEUTRAL nonce (and the leadership
+      // schedule used the same neutral seed via SeedEpochNonceView). But the network's epoch-N η is
+      // the accumulated Praos chain nonce — η₀ evolved each epoch from the blocks' VRF outputs —
+      // which is not neutral past epoch 0, so a block forged over the wrong η is REJECTED (the last
+      // blocker for ADOPTED magic-164 production). This engine reconstructs the real η by folding
+      // η₀
+      // + the local chain (the proven GenesisVrfReplay fold, fold-only over the trusted store).
+      // Like
+      // #117's CertState replay it must rebuild on boot, because the durable UTxO overlay makes the
+      // live follow resume from the tip (so without the rebuild the nonce would miss all historical
+      // VRF contributions). Built only when PRODUCING from genesis (the rebuild scans the chain).
+      // It
+      // is added to the follow sink below (stays current) and feeds both the producer + the
+      // emitter.
+      FromGenesisEpochNonce fromGenesisEpochNonce = null;
+      if (producerMode && snapshotStateBytes == null && shelleyGenesis.isPresent()) {
+        ShelleyGenesis sg = shelleyGenesis.get();
+        byte[] eta0 = TPraosVrf.initialNonce(Files.readAllBytes(shelleyGenesisFile));
+        fromGenesisEpochNonce =
+            new FromGenesisEpochNonce(
+                eta0,
+                EpochSchedule.fromGenesis(sg.epochLength()),
+                sg.securityParam(),
+                sg.activeSlotsCoeff(),
+                () -> chainDb.tip().map(b -> b.slotNo()).orElse(-1L));
+        System.out.printf(
+            "🎲 from-genesis: deriving the network epoch nonce η from the local chain (η₀=%s…,"
+                + " k=%d, f=%s) — the producer + leadership schedule forge with the real Praos"
+                + " nonce, not the genesis neutral seed (#119)%n",
+            HexFormat.of().formatHex(eta0).substring(0, 16),
+            sg.securityParam(),
+            sg.activeSlotsCoeff());
+        fromGenesisEpochNonce.rebuild(chainDb);
+      }
+
       // Wire the live staking ledger into the N2C query state so GetStakePools /
       // Delegations+Rewards
       // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
@@ -1570,6 +1607,13 @@ public final class FullNodeMain {
               ledgerStateTracker,
               mempool,
               ratifyMonitor);
+      // #119: fan the followed blocks into the from-genesis nonce engine too, so its epoch nonce η
+      // stays current with the chain (a passive observer — empty appliedPoint, so it never
+      // constrains the follow's resume point; idempotent on re-delivery). Both follow topologies
+      // (single- and multi-peer) feed followSink, so the producer's η tracks the adopted chain.
+      if (fromGenesisEpochNonce != null && followSink != null) {
+        followSink = new CompositeBlockSink(List.of(followSink, fromGenesisEpochNonce));
+      }
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
       // Forges
@@ -1648,7 +1692,11 @@ public final class FullNodeMain {
             snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
             mempool,
             enforceValidation,
-            liveEpochNonce, // multi-peer η source; null ⇒ single-peer uses the HeaderMonitor
+            // η override source: on the from-genesis path, the real network nonce folded from the
+            // local chain (#119) — overrides both the neutral single-peer self-seed and the neutral
+            // multi-peer LiveEpochNonce seed; otherwise the multi-peer LiveEpochNonce (null ⇒
+            // single-peer + snapshot uses the HeaderMonitor).
+            fromGenesisEpochNonce != null ? fromGenesisEpochNonce.followSource() : liveEpochNonce,
             // Network-tip source for the caught-up gate: the best tip peers announce (published on
             // liveEpochNonce). Null bridge (single-peer) ⇒ unknown ⇒ the gate stays open
             // (fail-open).
@@ -1694,13 +1742,18 @@ public final class FullNodeMain {
       //   - multi-peer:            LiveEpochNonce (the network η published on each adoption);
       //   - single-peer + snapshot: HeaderMonitorEpochNonceView (the monitor's per-header-folded
       // η);
-      //   - single-peer genesis:    SeedEpochNonceView (the producer's self-maintained seed η — the
-      //                             neutral nonce — on a snapshot-less from-genesis devnet, e.g.
-      //                             magic-164: no snapshot ⇒ no HeaderMonitor, and multi-peer needs
-      //                             a snapshot too, so the genesis seed is the only η bean has).
+      //   - from-genesis (any peers): FromGenesisEpochNonce (#119) — the real network η folded from
+      //                             η₀ + the local chain; checked FIRST so the schedule uses the
+      //                             SAME real Praos nonce the producer now forges with (above), not
+      //                             the neutral genesis seed;
+      //   - single-peer genesis (no producer): SeedEpochNonceView — the neutral genesis seed, kept
+      //                             only as a defensive fallback (superseded by #119 when
+      // producing).
       final boolean fromGenesisSeed = snapshotStateBytes == null && shelleyGenesis.isPresent();
       EpochNonceView nonceView = null;
-      if (liveEpochNonce != null) {
+      if (fromGenesisEpochNonce != null) {
+        nonceView = fromGenesisEpochNonce; // #119: the folded network η, shared with the producer
+      } else if (liveEpochNonce != null) {
         nonceView = liveEpochNonce;
       } else if (headerMonitor != null) {
         nonceView =

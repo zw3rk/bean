@@ -498,10 +498,20 @@ final class ProducerWiring {
             : SnapshotLoader.loadNonces(snapshotStateBytes);
     long seedEpoch = fromGenesis ? 0L : SnapshotLoader.loadEpoch(snapshotStateBytes);
     if (fromGenesis) {
+      // #119: with a network-η override (FromGenesisEpochNonce, folded from η₀ + the local chain)
+      // the producer forges with the REAL Praos nonce — the neutral seedNonces below only seed the
+      // (now-unused) self-maintained fallback. Without an override (legacy all-bean devnet) it
+      // still
+      // self-maintains the neutral nonce. Say which, so the log is honest about the forge η.
       System.out.printf(
-          "⚒️  --producer: from-genesis consensus seed (epoch 0, neutral η, epochLength %d,"
+          "⚒️  --producer: from-genesis consensus seed (epoch 0, η=%s, epochLength %d,"
               + " f %s, stabilityWindow %d) — no snapshot%n",
-          shelleyGenesis.get().epochLength(), forgeActiveSlotCoeff, forgeStabilityWindow);
+          overrideEpochNonce != null
+              ? "NETWORK nonce folded from the local chain (#119)"
+              : "neutral",
+          shelleyGenesis.get().epochLength(),
+          forgeActiveSlotCoeff,
+          forgeStabilityWindow);
       // Genesis bootstrap (multi-bean devnet): break the η chicken-and-egg. On the multi-peer path
       // the producer forges with overrideEpochNonce (the LiveEpochNonce), which MultiPeerFollower
       // fills only on a chain ADOPTION — but at genesis no peer has forged yet, so there is no
