@@ -1,0 +1,7 @@
+metric	lsm	rocksdb	unit	lower_is_better	note
+Disk footprint	28	3.0	GB	1	LSM 28G cold baseline; RocksDB 5.5G compacted to ~3.0G after reopen/load
+Peak RSS (reopen)	26.9	8.75	GB	1	mean of two reopens (LSM 25.9/27.9, RocksDB 9.0/8.5); LSM RSS includes mmap'd pages (partly reclaimable)
+Avg CPU (serving)	468	140	%CPU	1	mean of two serve runs (LSM 461/475, RocksDB 133/147) under the concurrency load test
+Cold build	1201	513	s	1	not apples-to-apples: RocksDB backfills during serving start (no build-only projection mode yet)
+Warm reopen to health	6	7	s	1	second reopen; roughly at parity
+First reopen to health	6	32	s	1	RocksDB cold-cache reopen is slower
