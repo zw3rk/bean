@@ -1,3 +1,8 @@
+---
+type: Plan
+title: "bean-index: the road to 100k req/s"
+---
+
 <!--
 Apache-2.0; Moritz Angermann <moritz@zw3rk.com>, zw3rk pte. ltd.
 Scaling roadmap for the bean-index query server + detailed plan for the
