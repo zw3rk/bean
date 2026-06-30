@@ -82,6 +82,7 @@ C_CY  := \033[36m
         wallet wallet-cli wallet-test soak \
         corpus-export bench-replay bench bench-compare sync-master prune-branches \
         genesis-replay genesis-ratify genesis-ratify-compare genesis-phase2 ed25519-batch-lib forge-graph forge-graph-watch \
+        bean-index-query-profile-graph \
         sentry sentry-ingest sentry-enricher sentry-forktracker sentry-coordinator sentry-dist sentry-release \
         coordinator-cf-test coordinator-cf-dev coordinator-cf-smoke coordinator-cf-secret coordinator-cf-deploy \
         sentry-api-cf-test sentry-api-cf-dev sentry-api-cf-deploy sentry-api-cf-smoke \
@@ -186,6 +187,7 @@ lint: ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)
 	$(NIX) bash scripts/test/sentry-api-cf-deploy-test.sh
 	$(NIX) bash scripts/test/pending-order-local-evidence-test.sh
 	$(NIX) bash scripts/test/bean-index-preview-smoke-test.sh
+	$(NIX) bash scripts/test/bean-index-backend-profile-test.sh
 
 format: ## 🎨 Auto-format Java (google-java-format) + nix
 	$(NIX) bash -c 'fs=$$(git ls-files "*.java"); if [ -n "$$fs" ]; then google-java-format --replace $$fs; else echo "no java files"; fi'
@@ -362,6 +364,17 @@ forge-graph: ## 📈 Plot the forge-metrics CSV (ggplot2 via nix R) → PDF+PNG;
 	 fi; \
 	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/forge-metrics.R "$$C" "$$O"
+
+bean-index-query-profile-graph: ## Plot bean-index query profile TSVs (ggplot2 via nix R) -> PDF+PNG; DIR=<run-dir> OUT=<file.pdf>
+	@D="$(strip $(DIR))"; \
+	 if [ -z "$$D" ]; then D=$$(ls -dt lode/reports/bean-index-query-profile/* 2>/dev/null | head -1); fi; \
+	 test -n "$$D" || { printf "$(C_B)bean-index-query-profile-graph: no profile run found$(C_RST) — pass DIR=<run-dir>\n"; exit 2; }; \
+	 test -f "$$D/query-results.tsv" || { printf "$(C_B)bean-index-query-profile-graph: no query-results.tsv under %s$(C_RST)\n" "$$D"; exit 2; }; \
+	 O="$(strip $(OUT))"; O="$${O:-$$D/bean-index-query-profile.pdf}"; \
+	 mkdir -p "$$(dirname "$$O")"; \
+	 printf "$(C_B)plotting query profile %s -> %s$(C_RST)\n" "$$D" "$$O"; \
+	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr scales ]; }' \
+	   --command Rscript ./scripts/bean-index-query-profile.R "$$D" "$$O"
 
 forge-graph-watch: ## 🔁 Auto-regenerate the forge PDF after every producer forge (pull+Koios+plot); Ctrl-C to stop
 	@bash scripts/forge-graph-watch.sh $(if $(strip $(OUT)),$(strip $(OUT)),)
