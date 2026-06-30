@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * returns it only when the selected chain has reached the queried epoch, else {@code null} ⇒ the
  * producer skips the slot (better a missed slot than a block with a stale η the network rejects).
  */
-public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce {
+public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, EpochNonceView {
 
   // Published together: `nonce` is written before `epoch`, and read after `epoch`, so a reader that
   // sees a given epoch sees the matching nonce (volatile establishes the happens-before). Reads of
