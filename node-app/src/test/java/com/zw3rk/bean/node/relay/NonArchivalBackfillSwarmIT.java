@@ -418,54 +418,40 @@ final class NonArchivalBackfillSwarmIT {
     }
   }
 
-  // ---- case 4: a swarm follower that fell BEHIND must re-anchor (catch up), not stall ----------
+  // ---- case 4: EXTEND-ONLY — an ahead, NON-OVERLAPPING sibling is skipped, never wiped ----------
 
   @Test
   @Timeout(60)
-  void swarmFollowOfAnAheadSiblingReAnchorsToCatchUpInsteadOfStalling() throws Exception {
-    // The behind-follower case (the residual the empty-sibling fix over-corrected): a sibling that
-    // is AHEAD of us and whose window has moved PAST our resume points answers IntersectNotFound
-    // with a tip > ours. A swarm follower that slipped behind MUST re-anchor at the sibling's tip
-    // to catch up — NOT skip-and-stall at its own stale tip (which left iad/nrt/syd frozen ~45k
-    // slots behind in the live deploy).
-    WindowedChainReader follower = backfilledWindow(); // [100..105], tip 105 (our stale chain)
+  void swarmFollowOfAnAheadNonOverlappingSiblingSkipsItWithoutWiping() throws Exception {
+    // EXTEND-ONLY swarm invariant (#33 RCA, supersedes the earlier "catch-up re-anchor"): a sibling
+    // whose window is AHEAD of ours but shares NO resume point with us (its tip drifted past our
+    // checkpoints) answers IntersectNotFound. A swarm follower MUST skip it WITHOUT mutating the
+    // shared window. Re-anchoring to it (rollbackTo(ORIGIN) + follow its tip — the prior
+    // "catch-up")
+    // empties the producer-filled chain, and an empty machine then answers
+    // IntersectNotFound(ORIGIN)
+    // to ITS followers — the synchronized fleet-wide wipe (relayTipSlot=-1 cascade). Catching up
+    // happens by EXTENDING from an OVERLAPPING sibling, never by re-anchoring to a non-overlapping
+    // one. (Against the buggy catch-up code this asserts headerCount==6 where it wiped to 0.)
+    WindowedChainReader follower = backfilledWindow(); // [100..105], tip 105 (producer-filled)
     WindowedChainReader aheadSibling = new WindowedChainReader(1000, 1000);
     for (Blk b : RelayChainFixtures.chainFrom(200, 6, nonGenesisPrev(), 9_000)) {
-      assertTrue(aheadSibling.addBlock(b.stored()), "seed the ahead sibling");
+      assertTrue(aheadSibling.addBlock(b.stored()), "seed the ahead, non-overlapping sibling");
     }
-    assertEquals(205, aheadSibling.tip().blockNo(), "the sibling is AHEAD (tip 205 > our 105)");
+    assertEquals(
+        205,
+        aheadSibling.tip().blockNo(),
+        "the sibling is AHEAD (tip 205 > our 105), no shared point");
 
-    AtomicBoolean running = new AtomicBoolean(true);
     try (RelayServer sibling = new RelayServer(0, MAGIC, aheadSibling)) {
       sibling.start();
-      Thread follow =
-          Thread.ofVirtual()
-              .start(
-                  () -> {
-                    try (Mux mux = Mux.connectTcp("localhost", sibling.port(), 5_000)) {
-                      HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
-                      RelayFollower.syncInto(
-                          new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC)),
-                          new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH)),
-                          follower,
-                          running::get,
-                          RelaySwarm.HOT_WINDOW_BLOCKS,
-                          /* sharedWindow= */ true);
-                    } catch (RuntimeException ended) {
-                      // connection torn down on stop — expected
-                    }
-                  });
-      // The catch-up re-anchor clears the stale [100..105] (rollbackTo ORIGIN) before parking at
-      // the
-      // ahead sibling's tip. The OLD empty-sibling fix skipped an ahead sibling too → the window
-      // stalled at 105 forever, so this await would time out.
-      await(() -> follower.tip().blockNo() != 105, 20_000);
+      // IntersectNotFound ⇒ the swarm follow returns promptly without touching the window.
+      followOnce(sibling.port(), follower, /* sharedWindow= */ true);
       assertEquals(
-          0,
+          6,
           follower.headerCount(),
-          "a behind swarm follower re-anchors at the ahead sibling (catch up), not stalls at 105");
-      running.set(false);
-      follow.interrupt();
+          "the ahead non-overlapping sibling is skipped — the producer-filled window is NOT wiped");
+      assertEquals(105, follower.tip().blockNo(), "the producer tip is intact");
     }
   }
 }

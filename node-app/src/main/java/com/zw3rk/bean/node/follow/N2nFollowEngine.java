@@ -106,27 +106,25 @@ public final class N2nFollowEngine {
     }
     ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
     if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
-      // A SWARM follower writes into a window the ingress (and other peers) also fill, so a peer
-      // that shares no resume point with us is judged by ITS tip vs OURS — never a blind wipe:
-      //  • sibling EMPTY (tip at origin) or BEHIND/equal (tip <= our tip): nothing fresher to offer
-      // —
-      //    skip it (the manager backs off + retries). NEVER wipe a backfilled window for such a
-      // peer
-      //    (the empty-sibling wipe — relayTipSlot=-1 churn every swarm-reconnect cycle).
-      //  • sibling AHEAD (tip > our tip): WE slipped behind its moved-on window — our resume points
-      //    are too old for it — so fall through to re-anchor at its tip and CATCH UP (the clear is
-      //    justified: our chain is the stale one). Without this, a follower that falls behind
-      // stalls
-      //    at a stale tip forever.
-      // (sharedWindow=false is the ingress sole-upstream follow: always clear-and-re-anchor below.)
+      // EXTEND-ONLY swarm invariant (#33 RCA): a swarm follower is NEVER an authority over the
+      // shared, producer-filled window. A sibling that shares no resume point with us — it just
+      // started, was itself wiped, or its tip drifted past our checkpoints — cannot help us THIS
+      // cycle, so SKIP it (return 0) without mutating the window. The producer feed keeps the
+      // chain,
+      // and the sibling is retried next reconcile once one of us has advanced. Re-anchoring here
+      // (rollbackTo(ORIGIN) then follow the sibling's tip — what a prior "catch-up" attempt did)
+      // EMPTIES a producer-filled window; an empty machine then answers IntersectNotFound(ORIGIN)
+      // to
+      // ITS followers, who empty too — a synchronized fleet-wide wipe within one reconcile cycle
+      // (the
+      // relayTipSlot=-1 cascade). Catching up happens by EXTENDING from a sibling that OVERLAPS us
+      // (the IntersectFound path below), never by re-anchoring to one that does not.
       if (sharedWindow && sink.headerCount() > 0) {
-        long siblingTipBlockNo = notFound.tip().point().isOrigin() ? -1L : notFound.tip().blockNo();
-        if (siblingTipBlockNo <= sink.tip().blockNo()) {
-          return 0; // empty/behind sibling — skip, do not wipe our backfilled chain
-        }
-        // else: sibling is AHEAD — fall through to re-anchor at its tip (catch up)
+        return 0;
       }
-      sink.rollbackTo(Point.ORIGIN); // drop a stale/orphaned window; re-anchor forward
+      // Only the producer feed (sharedWindow=false, the sole rollback authority) or an EMPTY shared
+      // window (a fresh non-ingress machine with nothing to lose) re-anchors at the upstream tip.
+      sink.rollbackTo(Point.ORIGIN);
       Point upstreamTip = notFound.tip().point();
       if (upstreamTip.isOrigin()) {
         return 0; // the upstream has no chain to follow yet
@@ -208,9 +206,20 @@ public final class N2nFollowEngine {
         case ChainSyncMessage.RollBackward rollBackward -> {
           batch.clear(); // abandon buffered (not-yet-added) blocks on the old fork
           if (cursorPositioned) {
-            // A live reorg: roll the window back. A target outside the window is a reorg deeper
-            // than
-            // we can serve — reconnect and resync from a known point rather than desync.
+            if (sharedWindow) {
+              // EXTEND-ONLY: a swarm sibling's LIVE reorg (mid-session, after we positioned) is not
+              // authority over the shared window — DROP the peer (return what we added) rather than
+              // follow its rollback. The producer feed holds canonical rollback authority; any
+              // reorg
+              // fra actually adopted is picked up on the NEXT reconnect via the bounded positioning
+              // roll below (re-intersect at the common ancestor, drop only our orphaned suffix,
+              // link
+              // the new fork). Never let a sibling roll the producer-filled window mid-stream.
+              return added;
+            }
+            // The producer feed: a live reorg — roll the window back. A target outside the window
+            // is
+            // a reorg deeper than we can serve — reconnect and resync from a known point.
             boolean rolled = sink.rollbackTo(rollBackward.point());
             if (!rolled && !rollBackward.point().isOrigin()) {
               throw new ProtocolException(
@@ -219,12 +228,14 @@ public final class N2nFollowEngine {
                       + ") — resyncing");
             }
           } else {
-            // The first reply positions our cursor at the intersection. If the ladder intersected
-            // at
-            // a point DEEPER than our tip (a small upstream reorg while we were away), roll the
-            // window back to it so the orphaned suffix is dropped and the new fork links; if it is
-            // our tip (no reorg) or an empty-window re-anchor, rollbackTo is a harmless no-op (a
-            // false return here is fine — it is positioning, not a reorg, so we do NOT throw).
+            // First reply: position the cursor at the intersection — a point WE offered, so it is
+            // IN
+            // our window. Rolling to it is BOUNDED (drop only the orphaned suffix above the common
+            // ancestor, never a wipe), which is how a follower adopts a small reorg; at our tip it
+            // is
+            // a harmless no-op. Safe for the producer feed AND a swarm follower — for a non-empty
+            // tip-forward window the intersection is never ORIGIN, so the shared window is never
+            // emptied here (a false return is fine: positioning, not a reorg, so we do NOT throw).
             sink.rollbackTo(rollBackward.point());
             cursorPositioned = true;
           }
