@@ -46,6 +46,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -132,6 +133,41 @@ final class BeanIndexProjectionAssemblyTest {
     assertFalse(reconcile.isAlive(), "reconcile exits after the fetcher unblocks");
   }
 
+  @Test
+  void rollForwardArchiveUsesOnlyBlockLocalAnchors() {
+    int[] calls = {0};
+    AtomicReference<List<MetadataArchive.AnchorRecord>> batch =
+        new AtomicReference<>(List.of());
+
+    boolean emptyArchived =
+        BeanIndexMain.archiveBlockAnchors(
+            (records, now) -> {
+              calls[0]++;
+              batch.set(records);
+            },
+            new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()),
+            "preview",
+            1L);
+
+    assertFalse(emptyArchived, "no archive run for a block with no anchor records");
+    assertEquals(0, calls[0]);
+
+    boolean anchorArchived =
+        BeanIndexMain.archiveBlockAnchors(
+            (records, now) -> {
+              calls[0]++;
+              batch.set(records);
+            },
+            blockWithPoolAnchor(),
+            "preview",
+            2L);
+
+    assertTrue(anchorArchived, "anchor-bearing blocks are archived");
+    assertEquals(1, calls[0]);
+    assertEquals(1, batch.get().size(), "only the current block's anchor is passed to the job");
+    assertEquals("pool", batch.get().get(0).kind());
+  }
+
   private static void assertTips(
       IndexPoint expected, BeanIndexMain.RuntimeProjections projections) {
     assertEquals(expected, projections.handleIndex().tip().orElseThrow());
@@ -160,19 +196,22 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   private static LedgerProjection projectionWithPoolAnchor() {
+    LedgerProjection projection = new LedgerProjection();
+    projection.apply(blockWithPoolAnchor());
+    return projection;
+  }
+
+  private static IngestBlock blockWithPoolAnchor() {
     byte[] poolId = Fixtures.hash28(0x0B);
     byte[] vrf = Fixtures.hash32(0x0C);
     Cert.PoolRegister.MetadataRef ref =
         new Cert.PoolRegister.MetadataRef(
             "https://pool.example/meta.json", Fixtures.hash32(0x0D));
-    LedgerProjection projection = new LedgerProjection();
-    projection.apply(
-        new IngestBlock(
-            Fixtures.point(100, 0xA1),
-            1,
-            List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref)))))));
-    return projection;
+    return new IngestBlock(
+        Fixtures.point(100, 0xA1),
+        1,
+        List.of(
+            Fixtures.btx(
+                Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref))))));
   }
 }

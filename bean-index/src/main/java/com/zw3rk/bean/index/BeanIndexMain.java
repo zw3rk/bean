@@ -17,12 +17,14 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.anchor.AnchorArchiveJob;
+import com.zw3rk.bean.index.anchor.AnchorFeed;
 import com.zw3rk.bean.index.anchor.AnchorMetadataParser;
 import com.zw3rk.bean.index.anchor.AnchorResolver;
 import com.zw3rk.bean.index.anchor.ClickHouseAnchorSink;
 import com.zw3rk.bean.index.anchor.FsBlobStore;
 import com.zw3rk.bean.index.anchor.JsonlAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
+import com.zw3rk.bean.index.anchor.MetadataArchive;
 import com.zw3rk.bean.index.backend.BackendFactory;
 import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.LsmBackendFactory;
@@ -570,7 +572,7 @@ public final class BeanIndexMain {
               if (liveArchiveJob != null) {
                 try {
                   long now = Instant.now().getEpochSecond();
-                  liveArchiveJob.run(projection, network, now);
+                  archiveBlockAnchors(liveArchiveJob::run, f.block(), network, now);
                   if (reconcileDue.compareAndSet(true, false)) {
                     liveArchiveJob.reconcile(projection, network, now);
                   }
@@ -585,6 +587,21 @@ public final class BeanIndexMain {
             case ChainEvent.RollBackwardToOrigin ignored -> projection.rollbackToOrigin();
           }
         });
+  }
+
+  @FunctionalInterface
+  interface BlockAnchorArchiver {
+    void archive(List<MetadataArchive.AnchorRecord> records, long nowEpochSec);
+  }
+
+  static boolean archiveBlockAnchors(
+      BlockAnchorArchiver archiver, IngestBlock block, String network, long nowEpochSec) {
+    List<MetadataArchive.AnchorRecord> records = AnchorFeed.blockAnchors(block, network);
+    if (records.isEmpty()) {
+      return false;
+    }
+    archiver.archive(records, nowEpochSec);
+    return true;
   }
 
   static Thread startInitialAnchorReconcile(

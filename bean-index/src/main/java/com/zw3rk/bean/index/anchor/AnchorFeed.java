@@ -16,9 +16,13 @@
  */
 package com.zw3rk.bean.index.anchor;
 
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -44,6 +48,86 @@ public final class AnchorFeed {
     return out;
   }
 
+  /** Metadata anchors introduced by the valid transactions in one block. */
+  public static List<MetadataArchive.AnchorRecord> blockAnchors(IngestBlock block, String network) {
+    List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
+    for (ConwayBlockBody.BlockTransaction btx : block.transactions()) {
+      if (!btx.valid()) {
+        continue;
+      }
+      collectTransactionAnchors(out, btx.tx(), network);
+    }
+    return out;
+  }
+
+  private static void collectTransactionAnchors(
+      List<MetadataArchive.AnchorRecord> out, Transaction tx, String network) {
+    for (Cert cert : tx.certificates().certs()) {
+      switch (cert) {
+        case Cert.PoolRegister pr when pr.metadata() != null -> {
+          Cert.PoolRegister.MetadataRef ref = pr.metadata();
+          out.add(
+              new MetadataArchive.AnchorRecord(
+                  network, "pool", HexFormat.of().formatHex(pr.poolId()), ref.url(), ref.hash()));
+        }
+        case Cert.RegDRep r ->
+            r.anchor()
+                .ifPresent(
+                    anchor ->
+                        out.add(
+                            new MetadataArchive.AnchorRecord(
+                                network, "drep", credentialSubject(r.drep()), anchor.url(),
+                                anchor.hash())));
+        default -> {}
+      }
+    }
+    collectGovernanceAnchors(out, tx, network);
+  }
+
+  private static void collectGovernanceAnchors(
+      List<MetadataArchive.AnchorRecord> out, Transaction tx, String network) {
+    String txHex = HexFormat.of().formatHex(tx.txId());
+    List<Governance.ProposalProcedure> proposals = tx.governance().proposals();
+    for (int i = 0; i < proposals.size(); i++) {
+      Governance.ProposalProcedure proposal = proposals.get(i);
+      String subjectId = txHex + "#" + i;
+      proposal
+          .anchor()
+          .ifPresent(
+              anchor ->
+                  out.add(
+                      new MetadataArchive.AnchorRecord(
+                          network, "gov_action", subjectId, anchor.url(), anchor.hash())));
+      if (proposal.action() instanceof Governance.GovAction.NewConstitution nc) {
+        nc.anchor()
+            .ifPresent(
+                anchor ->
+                    out.add(
+                        new MetadataArchive.AnchorRecord(
+                            network, "constitution", subjectId, anchor.url(), anchor.hash())));
+      }
+    }
+    tx.governance()
+        .voteAnchors()
+        .forEach(
+            (voter, byAction) -> {
+              String voterHex = HexFormat.of().formatHex(voter.hash());
+              byAction.forEach(
+                  (gid, anchor) ->
+                      out.add(
+                          new MetadataArchive.AnchorRecord(
+                              network,
+                              "vote",
+                              voterHex
+                                  + "@"
+                                  + HexFormat.of().formatHex(gid.txId())
+                                  + "#"
+                                  + gid.index(),
+                              anchor.url(),
+                              anchor.hash())));
+            });
+  }
+
   /** Every registered DRep's metadata anchor as an archive record for {@code network}. */
   public static List<MetadataArchive.AnchorRecord> drepAnchors(
       LedgerProjection projection, String network) {
@@ -51,13 +135,15 @@ public final class AnchorFeed {
     for (Map.Entry<Credential, Cert.Anchor> e : projection.drepAnchors().entrySet()) {
       Credential cred = e.getKey();
       Cert.Anchor anchor = e.getValue();
-      String subjectId =
-          (cred.isScript() ? "script:" : "key:") + HexFormat.of().formatHex(cred.hash());
       out.add(
           new MetadataArchive.AnchorRecord(
-              network, "drep", subjectId, anchor.url(), anchor.hash()));
+              network, "drep", credentialSubject(cred), anchor.url(), anchor.hash()));
     }
     return out;
+  }
+
+  private static String credentialSubject(Credential cred) {
+    return (cred.isScript() ? "script:" : "key:") + HexFormat.of().formatHex(cred.hash());
   }
 
   /**

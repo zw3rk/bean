@@ -34,8 +34,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * The per-block {@link AnchorArchiveJob} drains the projection's anchors, archives each new one
- * (fetch+verify+store → row), emits it to the sink, and dedups on re-run.
+ * {@link AnchorArchiveJob} archives each new anchor (fetch+verify+store → row), emits it to the
+ * sink, and dedups on re-run. Per-block callers feed block-local anchors; reconcile drains the full
+ * projection snapshot.
  */
 final class AnchorArchiveJobTest {
 
@@ -97,6 +98,34 @@ final class AnchorArchiveJobTest {
     job.run(proj, "preview", 2L);
     assertEquals(1, sink.rows.size(), "dedup — no new archive on re-run");
     assertEquals(1, job.archivedCount());
+  }
+
+  @Test
+  void archivesBlockLocalRecordsWithoutProjectionScan() {
+    byte[] doc = "{\"ticker\":\"BEAN\"}".getBytes(StandardCharsets.UTF_8);
+    byte[] hash = Blake2b.hash256(doc);
+    MetadataArchive.AnchorRecord rec =
+        new MetadataArchive.AnchorRecord(
+            "preview", "pool", "pool1", "https://pool.example/meta.json", hash);
+
+    int[] fetches = {0};
+    CollectingSink sink = new CollectingSink();
+    AnchorArchiveJob job =
+        new AnchorArchiveJob(
+            (url, h) -> {
+              fetches[0]++;
+              return new AnchorResolver.Result(AnchorResolver.Verdict.OK, doc);
+            },
+            new HashMap<String, byte[]>()::put,
+            sink,
+            AnchorMetadataParser.standard());
+
+    job.run(List.of(rec), 1L);
+    job.run(List.of(rec), 2L);
+
+    assertEquals(1, fetches[0], "block-local run dedups by kind|subject|hash");
+    assertEquals(1, sink.rows.size());
+    assertEquals(2, sink.flushes, "each run still flushes the sink");
   }
 
   @Test

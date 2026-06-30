@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.anchor;
 import com.zw3rk.bean.index.LedgerProjection;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -69,7 +70,14 @@ public final class AnchorArchiveJob {
    * Archive every not-yet-seen anchor in {@code projection} (fetch+verify), then flush the sink.
    */
   public synchronized void run(LedgerProjection projection, String network, long nowEpochSec) {
-    for (MetadataArchive.AnchorRecord rec : AnchorFeed.all(projection, network)) {
+    run(AnchorFeed.all(projection, network), nowEpochSec);
+  }
+
+  /**
+   * Archive every not-yet-seen anchor in {@code records} (fetch+verify), then flush the sink.
+   */
+  public synchronized void run(List<MetadataArchive.AnchorRecord> records, long nowEpochSec) {
+    for (MetadataArchive.AnchorRecord rec : records) {
       String k = key(rec);
       if (!rows.containsKey(k)) {
         MetadataArchive.ArchiveRow row = archive.archive(rec, nowEpochSec);
