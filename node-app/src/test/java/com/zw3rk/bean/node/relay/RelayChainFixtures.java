@@ -32,7 +32,7 @@ import java.util.List;
  * the upstream/relay agree on the chain identity. The body is a minimal era-tagged Conway block;
  * the relay never decodes it (it validates nothing) — it round-trips the bytes verbatim.
  */
-final class RelayChainFixtures {
+public final class RelayChainFixtures {
 
   private RelayChainFixtures() {}
 
@@ -47,9 +47,9 @@ final class RelayChainFixtures {
           new byte[] {(byte) 0x80});
 
   /** A block in the fixture chain: its identity + the verbatim bytes the upstream stores/serves. */
-  record Blk(
+  public record Blk(
       long blockNo, long slot, byte[] headerHash, byte[] prevHash, byte[] ns8Header, byte[] body) {
-    Point point() {
+    public Point point() {
       return Point.at(slot, headerHash);
     }
 
@@ -59,7 +59,7 @@ final class RelayChainFixtures {
   }
 
   /** A genesis-rooted chain of {@code count} blocks (block 0 with a null prev_hash). */
-  static List<Blk> chain(int count) {
+  public static List<Blk> chain(int count) {
     return chainFrom(0, count, EMPTY_HASH, 100);
   }
 
@@ -67,7 +67,8 @@ final class RelayChainFixtures {
    * {@code count} blocks starting at {@code firstBlockNo}, the first linking {@code firstPrev} (an
    * empty array ⇒ a genesis successor, null prev_hash), slots starting at {@code firstSlot}.
    */
-  static List<Blk> chainFrom(long firstBlockNo, int count, byte[] firstPrev, long firstSlot) {
+  public static List<Blk> chainFrom(
+      long firstBlockNo, int count, byte[] firstPrev, long firstSlot) {
     List<Blk> out = new ArrayList<>(count);
     byte[] prev = firstPrev;
     for (int i = 0; i < count; i++) {
@@ -82,7 +83,7 @@ final class RelayChainFixtures {
   }
 
   /** Seed {@code chainDb} with the fixture blocks (in order; each links the previous tip). */
-  static void seed(ChainDb chainDb, List<Blk> blocks) {
+  public static void seed(ChainDb chainDb, List<Blk> blocks) {
     for (Blk b : blocks) {
       if (!chainDb.addBlock(b.stored())) {
         throw new IllegalStateException("fixture block " + b.blockNo() + " did not link the tip");

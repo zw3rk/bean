@@ -35,8 +35,29 @@ public final class ChainDbChainReader implements ChainReader {
 
   private final ChainDb chainDb;
 
+  /**
+   * When {@code true}, this reader honestly <em>backfills</em> an origin sync from a non-archival
+   * (snapshot-bootstrapped / front-pruned) store by serving its recent settled chain as the
+   * origin-successor — enabled ONLY on our own authenticated relay-follow link, so our relay can
+   * fill its window with the recent ~k blocks. {@code false} (the default) keeps the
+   * ADR-0020-strict behaviour for every public / untrusted reader: an origin sync is refused unless
+   * we genuinely {@link ChainDb#holdsGenesis() hold genesis}.
+   */
+  private final boolean relayBackfill;
+
   public ChainDbChainReader(ChainDb chainDb) {
+    this(chainDb, false);
+  }
+
+  /**
+   * @param relayBackfill {@code true} only for the reader served over our authenticated
+   *     relay-follow link (so the relay can backfill its window from a non-archival producer); the
+   *     public ChainSync and N2C readers MUST stay {@code false} (ADR-0020-strict). See {@link
+   *     #relayBackfill}.
+   */
+  public ChainDbChainReader(ChainDb chainDb, boolean relayBackfill) {
     this.chainDb = chainDb;
+    this.relayBackfill = relayBackfill;
   }
 
   private static Point pointOf(StoredBlock block) {
@@ -59,18 +80,42 @@ public final class ChainDbChainReader implements ChainReader {
     if (real.isPresent()) {
       return real;
     }
-    // No concrete point matched. The origin is a valid intersection ONLY if we still hold the chain
-    // from block 0; a snapshot-bootstrapped or front-pruned (ADR-0020) store starts above block 0
-    // and cannot honestly serve from genesis — serving its oldest block as the block-after-origin
-    // would hand the peer a broken prevHash chain. Such a store reports not-found, and the peer
-    // syncs the early chain from an archival node / Mithril instead.
-    return points.stream().anyMatch(Point::isOrigin) && chainDb.holdsGenesis()
-        ? Optional.of(Point.ORIGIN)
-        : Optional.empty();
+    if (points.stream().noneMatch(Point::isOrigin)) {
+      return Optional.empty(); // no concrete match and no origin offered — nothing to intersect
+    }
+    // The origin is a valid intersection if we still hold the chain from block 0 — then it is a
+    // genuine genesis successor.
+    if (chainDb.holdsGenesis()) {
+      return Optional.of(Point.ORIGIN);
+    }
+    // Otherwise this is a snapshot-bootstrapped or front-pruned (ADR-0020) store that starts above
+    // block 0. To an UNTRUSTED reader we must report not-found: serving our oldest block as "the
+    // block after origin" would hand it a chain with a broken prevHash link, so it syncs the early
+    // chain from an archival node / Mithril instead. The ONE exception is our own authenticated
+    // relay-follow link ({@code relayBackfill}): there we accept the origin so OUR relay can
+    // backfill its window from our recent settled chain (see {@link #nextHeader}). This never
+    // relaxes ADR-0020 for the public / N2C readers — they are constructed strict.
+    return relayBackfill ? Optional.of(Point.ORIGIN) : Optional.empty();
   }
 
   @Override
   public Optional<ServedHeader> nextHeader(Point cursor) {
+    // Honest backfill for our authenticated relay (relayBackfill) when the peer's cursor is at the
+    // origin but we do NOT hold genesis: serve our settled TIP — or, before anything has settled,
+    // our oldest retained block — as the block-after-origin. The relay then anchors there and
+    // follows the volatile fragment forward, filling its window with the recent ~k blocks WITHOUT
+    // waiting for a new block to forward-fill. Anchoring at the immutable TIP (not its base) keeps
+    // the backfill bounded to the recent suffix, never the whole settled history. A genesis-holding
+    // store falls through to the normal path below (next(null) = block 0). Public / N2C readers are
+    // strict (relayBackfill=false) and never reach this branch — findIntersect refused their
+    // origin.
+    if (cursor.isOrigin() && relayBackfill && !chainDb.holdsGenesis()) {
+      return chainDb
+          .immutable()
+          .tip()
+          .or(() -> chainDb.next(null))
+          .map(b -> new ServedHeader(pointOf(b), b.header()));
+    }
     byte[] afterHash = cursor.isOrigin() ? null : cursor.hash();
     return chainDb.next(afterHash).map(b -> new ServedHeader(pointOf(b), b.header()));
   }

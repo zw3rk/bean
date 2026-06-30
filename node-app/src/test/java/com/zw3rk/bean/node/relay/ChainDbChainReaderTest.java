@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -80,6 +81,44 @@ final class ChainDbChainReaderTest {
       assertTrue(
           reader.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
           "a non-genesis-rooted store must report IntersectNotFound for an origin-only offer");
+    }
+  }
+
+  @Test
+  void backfillReaderServesOurRecentChainFromOriginToTheAuthenticatedRelay(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      // A snapshot-bootstrapped chain rooted at block 10 (block 10 settles, 11/12 volatile).
+      db.addBlock(
+          new ChainDb.Block(10, 1000, hash(10), hash(9), new byte[] {110}, new byte[] {10}));
+      db.addBlock(
+          new ChainDb.Block(11, 1100, hash(11), hash(10), new byte[] {111}, new byte[] {11}));
+      db.addBlock(
+          new ChainDb.Block(12, 1200, hash(12), hash(11), new byte[] {112}, new byte[] {12}));
+      db.awaitSettled(); // block 10 durable in the immutable store; 11/12 stay volatile
+
+      // ADR-0020-strict (every public / N2C reader): an origin-only sync is still refused.
+      assertTrue(
+          new ChainDbChainReader(db).findIntersect(List.of(Point.ORIGIN)).isEmpty(),
+          "the strict reader still refuses origin (ADR-0020 unchanged)");
+
+      // The BACKFILL reader (served only over our authenticated relay link): origin is accepted and
+      // the settled tip (block 10) is the block-after-origin, then the volatile fragment forward.
+      ChainDbChainReader backfill = new ChainDbChainReader(db, true);
+      Optional<Point> origin = backfill.findIntersect(List.of(Point.ORIGIN));
+      assertTrue(origin.isPresent() && origin.get().isOrigin(), "backfill accepts an origin sync");
+
+      Optional<ChainReader.ServedHeader> first = backfill.nextHeader(Point.ORIGIN);
+      assertTrue(first.isPresent(), "backfill serves a block-after-origin");
+      assertArrayEquals(
+          hash(10),
+          first.get().point().hash(),
+          "origin-successor = the settled immutable tip (10)");
+      Optional<ChainReader.ServedHeader> second = backfill.nextHeader(first.get().point());
+      assertTrue(second.isPresent());
+      assertArrayEquals(
+          hash(11),
+          second.get().point().hash(),
+          "then it walks the volatile fragment forward (11)");
     }
   }
 

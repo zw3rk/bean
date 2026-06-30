@@ -176,11 +176,19 @@ public final class FullNodeMain {
    * configured.
    */
   private static void startRelayClients(
-      NodeConfig cfg, NetworkTarget target, ChainDbChainReader reader, Mempool mempool)
+      NodeConfig cfg, NetworkTarget target, ChainDb chainDb, Mempool mempool)
       throws java.io.IOException {
     if (cfg.relays().isEmpty()) {
       return;
     }
+    // The reader served over our AUTHENTICATED relay-follow link backfills: a snapshot-based
+    // producer does not hold genesis, so a strict reader would refuse the relay's origin intersect
+    // and leave the relay's window empty until our next forged block (#33). The backfill reader
+    // honestly serves our recent settled chain as the origin-successor so the relay fills its
+    // window
+    // immediately. This is OUR authenticated link only — the public RelayServer / N2C path keep the
+    // ADR-0020-strict reader.
+    ChainDbChainReader backfillReader = new ChainDbChainReader(chainDb, /* relayBackfill= */ true);
     if (cfg.relayAuthSkey() == null || cfg.relayAuthCert() == null) {
       throw new IllegalArgumentException(
           "--relay requires --relay-auth-skey <file> and --relay-auth-cert <file> (hex from"
@@ -206,7 +214,15 @@ public final class FullNodeMain {
           .start(
               () ->
                   RelayUpstreamClient.serve(
-                      dialHost, port, magic, authSecret, cert, reader, mempool, () -> true, 5_000));
+                      dialHost,
+                      port,
+                      magic,
+                      authSecret,
+                      cert,
+                      backfillReader,
+                      mempool,
+                      () -> true,
+                      5_000));
       System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
     }
   }
@@ -302,8 +318,12 @@ public final class FullNodeMain {
     }
     ChainDbChainReader reader = new ChainDbChainReader(chainDb);
     // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
-    // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link.
-    startRelayClients(cfg, target, reader, mempool);
+    // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link. It
+    // serves a BACKFILL reader (built from chainDb inside) so the relay can fill its window from
+    // our
+    // recent settled chain even though we are snapshot-based (#33); the strict `reader` above stays
+    // the public-serving / N2C reader (ADR-0020).
+    startRelayClients(cfg, target, chainDb, mempool);
     NodeBootstrap.SnapshotBundle snap =
         NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, insecureSnapshot);
     byte[] snapshotStateBytes = snap.stateBytes();
