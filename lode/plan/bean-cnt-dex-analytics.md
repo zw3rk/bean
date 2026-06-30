@@ -59,6 +59,10 @@ title: "bean-cnt-dex-analytics — CNT & DEX analytics from captured chain + mem
   DEX requirements, `public-dex-cnt-recheck-test.sh` covers the bug, and the corrected no-secret
   mainnet recheck passes. Public DEX breadth, CNT/CIP-26 reload, mempool, deploy, and linear gates
   remain unchecked.
+- [x] 2026-06-30 TapTools/Kalxas doc integration after the master rebase is recorded: the historical
+  2026-06-27 public baseline stays intact, current planning docs now name
+  `public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, and `WINGRIDERS_V2` remains
+  implemented-only until its public-row evidence lands.
 - [x] 2026-06-30 post-pending next worker batch is recorded in
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md):
   four read-only agents rechecked operator/deploy, full-index/real-vector, source-authority, and
@@ -4304,7 +4308,8 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   and `git diff --check`.
 - [x] 2026-06-27 public DEX pairs/coverage evidence guard:
   `scripts/cip26-public-evidence.sh` now fetches `/v1/dex/pairs` and `/v1/dex/coverage`, requires the
-  current production coverage set to include `MINSWAP_V1` and `MINSWAP_V2`, rejects raw
+  current public-row production coverage set to include `MINSWAP_V1`, `MINSWAP_V2`, and
+  `SUNDAESWAP_V3`, rejects raw
   `7ccb5f1c63/be18c25cdb` pair labels, and rejects leaked pool-NFT/CIP-67 prefixes such as
   `000de140` and `0014df10` on both pools and pairs routes. The fake API smoke test covers positive
   rows plus no-registry, raw-HOSKY, raw-pools, raw-pairs, CIP-67-pools, CIP-67-pairs, and

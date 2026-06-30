@@ -15,6 +15,10 @@ title: "Kalxas market API public baseline - 2026-06-27"
 
 **Date checked:** 2026-06-27
 
+**Current-state note:** This is a historical baseline. It predates the later SundaeSwap V3
+backfill/load/deploy, after which current public rows include `MINSWAP_V1`, `MINSWAP_V2`, and
+`SUNDAESWAP_V3`.
+
 ## Public route checks
 
 Commands:
@@ -128,6 +132,6 @@ Observed output:
 - The public health route currently does not expose a Worker version or deployment revision. Add a
   public version/status field in the API-product milestone before requiring Worker-version evidence
   for every public route bundle.
-- This baseline proves public Minswap/CNT coverage only. It does not prove public SundaeSwap V3,
-  wallet, NFT, lending, global trade stream, or PnL coverage.
-
+- This baseline proved public Minswap/CNT coverage only at the time. It predates later public
+  SundaeSwap V3 rows and still does not prove wallet, NFT, lending, global trade stream, or PnL
+  coverage.

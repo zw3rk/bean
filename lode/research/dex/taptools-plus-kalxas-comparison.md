@@ -143,7 +143,7 @@ The current Kalxas/cardano-bean evidence used here:
   [DexRegistry.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexRegistry.java),
   [DexTradeTracker.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexTradeTracker.java),
   and [DexCntEnricher.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java).
-- SundaeSwap V3 local research/backfill state:
+- SundaeSwap V3 public/backfill state:
   [sundaeswap.md](sundaeswap.md) and
   [sundae-v3-backfill.md](../../runbooks/sundae-v3-backfill.md).
 - NFT floor prototype:
@@ -178,9 +178,10 @@ bundle in
 | `/v1/dex/ohlc?network=mainnet&pair=<top-pair>&interval=3600` | Returned 27,045 rows for the current top pair. |
 | `/v1/mempool?network=mainnet` | Returned zero rows during this check. |
 
-This evidence distinguishes production/public capability from local code. SundaeSwap V3 exists in
-local research and implementation paths, but it should not be described as public Kalxas coverage
-until the production backfill/load/deploy evidence is complete and `/v1/dex/coverage` names it.
+This 2026-06-27 evidence distinguishes production/public capability from local code, but it predates
+the later SundaeSwap V3 production backfill/load/deploy. Current public rows include `MINSWAP_V1`,
+`MINSWAP_V2`, and `SUNDAESWAP_V3`; `WINGRIDERS_V2` is implemented-only until public-row evidence
+lands.
 
 ## Capability matrix
 
@@ -189,7 +190,7 @@ until the production backfill/load/deploy evidence is complete and `/v1/dex/cove
 | Chain/index substrate | Implied by all analytics. | Strong from-genesis/live index, rollback-aware query layers, off-heap/LSM work, full UTxO/datum/native-asset substrate. | Not the bottleneck. Future work should preserve point-in-time and rollback semantics. |
 | CNT metadata and holders | Token identity, market cap lists, holders, distribution, filters. | Supply, holder count, first mint slot, CIP-25/CIP-68/CIP-26 enrichment, `/v1/cnt/tokens`, `/v1/cnt/token`. | Needs token search, top holders, holder distribution history, seniority, circulating-supply curation, and explicit inclusion thresholds. |
 | Token charts | Price, percent change, real-time chart, volume, pooled ADA, holders, market cap, last 500 trades. | DEX pool state, swaps, volume, OHLC route, observatory DEX panels. | Needs durable price engine, canonical candles, token page, all-DEX trade feed, price confidence, market-cap/FDV/circulating-supply policy. |
-| DEX coverage | Aggregated Cardano DEX trade/liquidity coverage. | Public coverage is Minswap V1/V2. Sundae V3 local work exists but is not public coverage. | Finish Sundae production evidence, then add WingRiders, MuesliSwap, GeniusYield, Splash/Spectrum, VyFinance, and any active high-volume successors after fresh primary-source research. |
+| DEX coverage | Aggregated Cardano DEX trade/liquidity coverage. | Public row coverage is `MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3`. `WINGRIDERS_V2` is implemented/local-ready but not accepted public-row coverage. | Add WingRiders public-row evidence next, then MuesliSwap, GeniusYield, Splash/Spectrum, VyFinance, and any active high-volume successors after fresh primary-source research. |
 | Liquidity | Unified liquidity across integrated DEXs, liquidity distribution, LP holders, farmers, liquidity netflow, LP transactions. | `dex_pool_state` and reserve/TVL-like data exist; no canonical liquidity-event table. | Add `dex_liquidity_event`, LP token holder facts, add/remove/zap classification, pool-level and token-level liquidity histories. |
 | Global trades | Real-time all-token DEX trade feed with large-trade filters. | `/v1/dex/trades` exists for pair-scoped confirmed rows; streaming hub exists; pending order path is partial. | Add all-DEX/global trade endpoint and stream, large-trade filters, confirmed-vs-pending separation, route tests and freshness SLOs. |
 | Top traders / profit leaderboard | Wallet rankings by volume, buy/sell/net volume, realized/unrealized PnL, ROI, average buy/sell. | No product-grade wallet/PnL model. | Build watch-only wallet dimensions, trade attribution, price-at-trade, cost-basis lots, PnL methodology, and confidence bands. |

@@ -13,7 +13,7 @@ title: "Kalxas TapTools-plus comprehensive roadmap"
 
 ## Goal
 
-Move Kalxas from the current CNT/Minswap-centered market-intelligence foundation to a
+Move Kalxas from the current CNT plus Minswap/SundaeSwap public-row market-intelligence foundation to a
 TapTools-plus read-only Cardano market-data product:
 
 - Cover the TapTools-style token, DEX, NFT, wallet-profiler, portfolio, money-flow, hot-wallet,
@@ -122,7 +122,7 @@ Kalxas/codebase sources:
   [Cip25.java](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip25.java),
   [Cip68.java](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip68.java),
   [Cip26Registry.java](../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip26Registry.java).
-- SundaeSwap V3 active work:
+- SundaeSwap V3 public/backfill state:
   [sundaeswap.md](../research/dex/sundaeswap.md) and
   [sundae-v3-backfill.md](../runbooks/sundae-v3-backfill.md).
 - NFT and mempool primitives:
@@ -135,7 +135,7 @@ Kalxas/codebase sources:
 - Wallet boundary:
   [WalletVault.java](../../bean-wallet/src/main/java/com/zw3rk/bean/wallet/vault/WalletVault.java).
 
-## Current public baseline
+## 2026-06-27 Public Baseline (Historical)
 
 Live checks on 2026-06-27:
 
@@ -147,13 +147,18 @@ Live checks on 2026-06-27:
 - Pair-scoped `/v1/dex/trades` and `/v1/dex/ohlc` returned rows for the current top pair.
 - `/v1/mempool?network=mainnet` returned zero rows during the check.
 
+This baseline predates the later SundaeSwap V3 backfill/load/deploy. Current public rows are
+`MINSWAP_V1`, `MINSWAP_V2`, and `SUNDAESWAP_V3`; `WINGRIDERS_V2` is implemented-only until its
+public-row evidence lands.
+
 Every milestone below must distinguish local code, backfilled data, public API, and public UI. A
 feature is not public unless the public route evidence and deployment evidence are attached.
 
 The reproducible command/output baseline for these checks is archived in
 [2026-06-27-kalxas-market-api-baseline.md](../reports/2026-06-27-kalxas-market-api-baseline.md).
-That report also records the current gap that `/v1/health` does not expose a Worker version yet;
-M10 adds that API-product requirement.
+That report also records that `/v1/health` did not expose a Worker version at the time; current
+deployment evidence should use `/v1/status` Worker metadata, and M10 keeps versioned API status as a
+product requirement.
 
 ## Official TapTools inventory disposition
 
@@ -415,7 +420,8 @@ without executing trades.
 
 Implementation steps:
 
-- Finish SundaeSwap V3 production path: directional fees, exact order-level fields, sparse backfill,
+- Keep SundaeSwap V3 reload/evidence gates healthy, then apply the same production path to WingRiders:
+  directional fees, exact order-level fields where applicable, sparse backfill or full export,
   ClickHouse load, Worker route, observatory label, public `/v1/dex/coverage` update, and archived
   route evidence.
 - Prioritize subsequent DEX adapters by current public Cardano volume, but require fresh primary
@@ -971,7 +977,8 @@ The full roadmap is large. The practical order is:
 
 The smallest credible public "TapTools-plus" release is M0-M4 plus parts of M9/M10:
 
-- DEX coverage beyond Minswap, starting with public Sundae V3.
+- DEX coverage beyond the current Minswap V1/V2 plus SundaeSwap V3 public set, starting with
+  WingRiders public-row rollout.
 - Canonical trades, liquidity events, prices, candles, and token market snapshots.
 - Token search and token pages with charts, pools, trades, holders, transfers, returns, and coverage
   status.
@@ -1036,7 +1043,8 @@ for this plan and re-run the capability inventory before each major launch.
 
 1. Land this research and roadmap in lode.
 2. Open an ADR for canonical market facts, provenance, decoder versioning, and finality states.
-3. Finish SundaeSwap V3 public production evidence from the current `bean-cnt-dex-analytics` plan.
+3. Reconcile docs to the current public set `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`; keep WingRiders
+   public-row rollout open in the current `bean-cnt-dex-analytics` plan.
 4. Design and migrate `dex_trade_fact`, `dex_liquidity_event_fact`, and durable candle/price tables.
 5. Build the first token terminal slice around top mainnet CNT assets using public routes and source
    drilldowns.

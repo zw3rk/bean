@@ -67,6 +67,7 @@ title: "reports/ index"
 - [Active DEX worker batch - 2026-06-30](2026-06-30-active-dex-worker-batch.md)
 - [bean-index LSM vs RocksDB query profile](2026-06-30-bean-index-query-profile.md)
 - [CNT/DEX gate preflight helper - 2026-06-30](2026-06-30-gate-preflight-helper.md)
+- [CNT/DEX gate preflight refresh - 2026-06-30 06:11 UTC](2026-06-30-gate-preflight-refresh-061114.md)
 - [Local actionability fixes and public drift - 2026-06-30](2026-06-30-local-actionability-and-public-drift.md)
 - [Local CNT/DEX preflight refresh - 2026-06-30](2026-06-30-local-preflight-refresh.md)
 - [Local verification-only set - 2026-06-30](2026-06-30-local-verification-only.md)
