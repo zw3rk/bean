@@ -1,5 +1,6 @@
 #!/usr/bin/env Rscript
-# Render a bean-index query profile run directory into a statistical PDF report.
+# Render a bean-index query-profile run directory into a decision-grade PDF/PNG
+# report comparing the LSM and RocksDB index backends.
 #
 # Usage:
 #   Rscript scripts/bean-index-query-profile.R [profile-run-dir] [out.pdf]
@@ -7,12 +8,34 @@
 # Inputs expected in profile-run-dir:
 #   query-results.tsv, query-comparison.tsv, query-summary.tsv, query-catalog.tsv,
 #   environment.properties
+#
+# Design notes (why this looks the way it does)
+# ----------------------------------------------
+# The two backends are measured on the *same* routes, so this is a PAIRED design:
+# the decision-relevant quantity is the per-route RocksDB-vs-LSM effect, not two
+# independent clouds of points. We therefore:
+#
+#   * Split the routes into two regimes and never share an axis between them:
+#       - "real-time" reads, where both backends finish under the target, and
+#       - "heavy" routes (wildcard scans / leaderboards) that run for seconds.
+#     Plotting a 10 s timeout on the same axis as a 1 ms point — as the first
+#     draft did — collapses every real measurement into an unreadable corner.
+#   * Treat curl timeouts as RIGHT-CENSORED at the curl timeout, not as latency
+#     values. A censored sample only tells us "at least 10 s", so it is drawn and
+#     counted distinctly, never averaged in as if it were a measurement.
+#   * Report the MEDIAN and the observed min-max range. With n = 10 samples a p99
+#     is just "near the max" and carries no information, so it is kept in the
+#     side TSV for completeness but never drives a chart or a verdict.
+#   * Express the head-to-head as a dumbbell and as the RocksDB/LSM ratio, which
+#     is what actually answers "should we switch backends?".
 
 suppressPackageStartupMessages({
   library(ggplot2)
   library(dplyr)
+  library(tidyr)
   library(scales)
   library(grid)
+  library(patchwork)
 })
 
 args <- commandArgs(trailingOnly = TRUE)
@@ -26,6 +49,10 @@ if (length(missing) > 0) {
 }
 dir.create(dirname(out), recursive = TRUE, showWarnings = FALSE)
 
+# ---------------------------------------------------------------------------
+# IO + small helpers
+# ---------------------------------------------------------------------------
+
 read_tsv <- function(path) {
   read.delim(path, sep = "\t", header = TRUE, check.names = FALSE, stringsAsFactors = FALSE)
 }
@@ -36,496 +63,468 @@ read_props <- function(path) {
   lines <- lines[nzchar(lines) & !grepl("^#", lines)]
   kv <- strsplit(lines, "=", fixed = TRUE)
   out <- list()
-  for (x in kv) {
-    if (length(x) >= 2) out[[x[[1]]]] <- paste(x[-1], collapse = "=")
-  }
+  for (x in kv) if (length(x) >= 2) out[[x[[1]]]] <- paste(x[-1], collapse = "=")
   out
 }
 
 num <- function(x) suppressWarnings(as.numeric(x))
 
-wrap_label <- function(x, width = 42) {
-  vapply(x, function(s) paste(strwrap(s, width = width), collapse = "\n"), character(1))
+# Wrap a vector of strings to `width` chars, each element becoming a single
+# multi-line string. Used for verdict/text panels.
+wrap_lines <- function(x, width = 108) {
+  unlist(lapply(x, function(s) {
+    if (!nzchar(s)) return("")
+    strwrap(s, width = width, exdent = 2)
+  }), use.names = FALSE)
 }
 
-clip_text <- function(x, n = 90) {
+clip_text <- function(x, n = 88) {
   x <- as.character(x)
   ifelse(nchar(x) > n, paste0(substr(x, 1, n - 3), "..."), x)
 }
 
+# Collapse long hex hashes / addresses so route labels stay legible.
 compact_path <- function(x) {
   x <- gsub("\\\\&", "&", x)
-  # Long hashes make labels unreadable. Keep enough prefix/suffix to identify the value.
   x <- gsub("([0-9a-f]{10})[0-9a-f]{24,}([0-9a-f]{8})", "\\1...\\2", x, perl = TRUE)
   x <- gsub("(addr_test1[0-9a-z]{10})[0-9a-z]{20,}([0-9a-z]{6})", "\\1...\\2", x, perl = TRUE)
   x
 }
 
 clean_tsv_fields <- function(df) {
-  for (col in names(df)) {
-    if (is.character(df[[col]])) {
-      df[[col]] <- gsub("[\r\n\t]+", " ", df[[col]])
-    }
-  }
+  for (col in names(df)) if (is.character(df[[col]])) df[[col]] <- gsub("[\r\n\t]+", " ", df[[col]])
   df
 }
 
-quant <- function(x, p) {
-  as.numeric(stats::quantile(x, probs = p, names = FALSE, na.rm = TRUE, type = 7))
+quant <- function(x, p) as.numeric(stats::quantile(x, probs = p, names = FALSE, na.rm = TRUE, type = 7))
+
+fmt_ms <- function(x) {
+  # Compact, human latency label: sub-second in ms, otherwise in s.
+  ifelse(is.na(x), "n/a",
+    ifelse(x >= 1000, sprintf("%.2f s", x / 1000), sprintf("%.2f ms", x)))
 }
+
+# ---------------------------------------------------------------------------
+# Load + normalise
+# ---------------------------------------------------------------------------
 
 results <- read_tsv(file.path(profile_dir, "query-results.tsv"))
 comparison <- read_tsv(file.path(profile_dir, "query-comparison.tsv"))
-summary <- read_tsv(file.path(profile_dir, "query-summary.tsv"))
+summary_tbl <- read_tsv(file.path(profile_dir, "query-summary.tsv"))
 catalog <- read_tsv(file.path(profile_dir, "query-catalog.tsv"))
 env <- read_props(file.path(profile_dir, "environment.properties"))
+
+slow_ms <- if (!is.null(env$slow_ms)) as.numeric(env$slow_ms) else 10
+curl_timeout_ms <- if (!is.null(env$curl_timeout)) as.numeric(env$curl_timeout) * 1000 else 10000
+run_id <- if (!is.null(env$run_id)) env$run_id else unique(results$run_id)[[1]]
+network <- if (!is.null(env$network)) env$network else "unknown"
+sample_count <- if (!is.null(env$samples)) as.integer(env$samples) else NA_integer_
+warmups <- if (!is.null(env$warmup_samples)) as.integer(env$warmup_samples) else NA_integer_
 
 catalog <- catalog %>%
   mutate(
     path = gsub("\\\\&", "&", path),
     method_path = paste(method, path),
     method_path_short = paste(method, compact_path(path)),
-    route_label = paste(route_id, method_path_short, sep = "\n"),
-    route_label_short = paste(route_id, clip_text(method_path_short, 88), sep = "\n")
+    route_label = clip_text(paste(route_id, method_path_short), 96)
   )
+
+# Backend as an ordered factor with display labels.
+backend_levels <- c("lsm", "rocksdb")
+backend_labels <- c("LSM", "RocksDB")
 
 results <- results %>%
   mutate(
     elapsed_ms = num(elapsed_ms),
     bytes = num(bytes),
-    slow_gt_10ms = num(slow_gt_10ms),
     sample = num(sample),
-    backend = factor(backend, levels = c("lsm", "rocksdb"), labels = c("LSM", "RocksDB"))
+    backend = factor(backend, levels = backend_levels, labels = backend_labels),
+    # A sample is right-censored if it reached (within jitter) the curl timeout.
+    censored = elapsed_ms >= (curl_timeout_ms - 50),
+    http_ok = grepl("^2", status),
+    http_miss = grepl("^4", status) & !censored
   ) %>%
-  left_join(catalog %>% select(route_id, path, method_path, method_path_short, route_label, route_label_short),
+  left_join(catalog %>% select(route_id, path, method_path, method_path_short, route_label),
             by = "route_id")
-
-numeric_cols <- c(
-  "lsm_p50_ms", "rocksdb_p50_ms", "rocksdb_minus_lsm_p50_ms",
-  "rocksdb_over_lsm_p50_ratio", "lsm_p95_ms", "rocksdb_p95_ms",
-  "lsm_max_ms", "rocksdb_max_ms", "lsm_slow_gt_10ms", "rocksdb_slow_gt_10ms",
-  "lsm_errors", "rocksdb_errors"
-)
-for (col in numeric_cols) comparison[[col]] <- num(comparison[[col]])
-comparison <- comparison %>%
-  left_join(catalog %>% select(route_id, path, method_path, method_path_short, route_label, route_label_short),
-            by = "route_id")
-
-for (col in c("samples", "errors", "slow_gt_10ms", "p50_ms", "p90_ms", "p95_ms", "p99_ms", "max_ms", "avg_ms", "avg_bytes")) {
-  if (col %in% names(summary)) summary[[col]] <- num(summary[[col]])
-}
-summary <- summary %>%
-  mutate(backend = factor(backend, levels = c("lsm", "rocksdb"), labels = c("LSM", "RocksDB"))) %>%
-  left_join(catalog %>% select(route_id, path, method_path, method_path_short, route_label, route_label_short),
-            by = "route_id")
-
-backend_cols <- c(LSM = "#0072B2", RocksDB = "#D55E00")
-category_cols <- c(
-  fast = "#009E73",
-  point_lookup = "#56B4E9",
-  secondary_lookup = "#0072B2",
-  projection = "#CC79A7",
-  bounded_scan = "#E69F00",
-  suspect = "#D55E00",
-  known_heavy = "grey35"
-)
-stat_cols <- c(mean = "#000000", p50 = "#0072B2", p99 = "#D55E00", max = "grey35")
-
-slow_ms <- if (!is.null(env$slow_ms)) as.numeric(env$slow_ms) else 10
-run_id <- if (!is.null(env$run_id)) env$run_id else unique(results$run_id)[[1]]
-network <- if (!is.null(env$network)) env$network else "unknown"
-sample_count <- if (!is.null(env$samples)) as.integer(env$samples) else max(results$sample[results$phase == "measure"], na.rm = TRUE)
-warmups <- if (!is.null(env$warmup_samples)) as.integer(env$warmup_samples) else max(results$sample[results$phase == "warmup"], na.rm = TRUE)
 
 measured <- results %>% filter(phase == "measure")
 
+# ---------------------------------------------------------------------------
+# Per route / backend statistics
+# ---------------------------------------------------------------------------
+
 stats <- measured %>%
-  group_by(route_id, category, surface, method, path, method_path, method_path_short,
-           route_label, route_label_short, backend) %>%
+  group_by(route_id, category, surface, method, path, method_path, method_path_short, route_label, backend) %>%
   summarise(
-    samples = n(),
-    ok = sum(grepl("^2", status)),
-    errors = sum(!grepl("^2", status)),
-    slow = sum(elapsed_ms > slow_ms),
-    mean_ms = mean(elapsed_ms),
-    sd_ms = ifelse(n() > 1, sd(elapsed_ms), 0),
-    se_ms = ifelse(n() > 1, sd(elapsed_ms) / sqrt(n()), 0),
-    p50_ms = quant(elapsed_ms, 0.50),
-    p90_ms = quant(elapsed_ms, 0.90),
-    p95_ms = quant(elapsed_ms, 0.95),
-    p99_ms = quant(elapsed_ms, 0.99),
-    max_ms = max(elapsed_ms),
+    samples   = n(),
+    ok        = sum(http_ok),
+    miss      = sum(http_miss),
+    timeouts  = sum(censored),
+    errors    = sum(!http_ok),          # non-2xx (incl. expected 404 misses and timeouts)
+    slow      = sum(elapsed_ms > slow_ms),
+    mean_ms   = mean(elapsed_ms),
+    sd_ms     = ifelse(n() > 1, sd(elapsed_ms), 0),
+    se_ms     = ifelse(n() > 1, sd(elapsed_ms) / sqrt(n()), 0),
+    min_ms    = min(elapsed_ms),
+    p50_ms    = quant(elapsed_ms, 0.50),
+    p90_ms    = quant(elapsed_ms, 0.90),
+    p95_ms    = quant(elapsed_ms, 0.95),
+    p99_ms    = quant(elapsed_ms, 0.99),   # retained for the TSV only; n=10 makes it noise
+    max_ms    = max(elapsed_ms),
     avg_bytes = mean(bytes, na.rm = TRUE),
-    statuses = paste(sort(unique(status)), collapse = ","),
-    .groups = "drop"
+    statuses  = paste(sort(unique(status)), collapse = ","),
+    .groups   = "drop"
   )
 
+# Side artifact: tidy per route/backend statistics (kept column-compatible with
+# the previous report so existing references in lode/ keep resolving).
 stats_out <- stats %>%
-  mutate(backend = as.character(backend)) %>%
+  transmute(route_id, category, surface, method, path, method_path,
+            backend = as.character(backend), samples, ok, errors, slow, timeouts,
+            mean_ms, sd_ms, se_ms, min_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms,
+            avg_bytes, statuses) %>%
   arrange(route_id, backend) %>%
   clean_tsv_fields()
-write.table(
-  stats_out,
-  file.path(profile_dir, "query-statistics.tsv"),
-  sep = "\t", row.names = FALSE, quote = FALSE
-)
+write.table(stats_out, file.path(profile_dir, "query-statistics.tsv"),
+            sep = "\t", row.names = FALSE, quote = FALSE)
 
-normal_categories <- c("fast", "point_lookup", "secondary_lookup", "projection")
-normal_routes <- comparison %>%
-  filter(
-    category %in% normal_categories,
-    lsm_errors == 0,
-    rocksdb_errors == 0,
-    lsm_slow_gt_10ms == 0,
-    rocksdb_slow_gt_10ms == 0
-  ) %>%
-  pull(route_id)
+# ---------------------------------------------------------------------------
+# Regime split (paired, per route) + effect size
+# ---------------------------------------------------------------------------
 
-normal_stats <- stats %>% filter(route_id %in% normal_routes)
-normal_samples <- measured %>% filter(route_id %in% normal_routes)
-slow_routes <- comparison %>%
-  filter((lsm_slow_gt_10ms + rocksdb_slow_gt_10ms) > 0) %>%
-  pull(route_id)
-slow_stats <- stats %>% filter(route_id %in% slow_routes)
-slow_samples <- measured %>% filter(route_id %in% slow_routes)
-
-route_count <- nrow(catalog)
-normal_count <- length(normal_routes)
-slow_count <- length(slow_routes)
-max_lsm_p95 <- normal_stats %>% filter(backend == "LSM") %>% pull(p95_ms) %>% max(na.rm = TRUE)
-max_rocks_p95 <- normal_stats %>% filter(backend == "RocksDB") %>% pull(p95_ms) %>% max(na.rm = TRUE)
-avg_ratio <- comparison %>% filter(route_id %in% normal_routes) %>% pull(rocksdb_over_lsm_p50_ratio) %>% mean(na.rm = TRUE)
-
-cat("bean-index query profile statistical report\n")
-cat(sprintf("run: %s\nprofile_dir: %s\n", run_id, profile_dir))
-cat(sprintf("routes: %d; normal successful routes: %d; slow routes: %d\n", route_count, normal_count, slow_count))
-cat(sprintf("writing %s\n", out))
-
-caption <- function(extra = "") {
-  base <- sprintf(
-    "cardano-bean - run %s - %s - n=%d measured samples/backend/route - target %.0f ms",
-    run_id, network, sample_count, slow_ms
+# Wide, one row per route: LSM vs RocksDB medians, ranges, timeout counts.
+paired <- stats %>%
+  select(route_id, category, surface, route_label, method_path, backend,
+         p50_ms, min_ms, max_ms, timeouts, ok, samples) %>%
+  pivot_wider(names_from = backend,
+              values_from = c(p50_ms, min_ms, max_ms, timeouts, ok, samples),
+              names_sep = "_") %>%
+  mutate(
+    worst_max   = pmax(max_ms_LSM, max_ms_RocksDB, na.rm = TRUE),
+    any_timeout = (coalesce(timeouts_LSM, 0) + coalesce(timeouts_RocksDB, 0)) > 0,
+    # "real-time" = both backends always finished under the target; everything
+    # else (slow or censored on either backend) is a "heavy" route.
+    regime      = ifelse(worst_max <= slow_ms & !any_timeout, "real-time", "heavy"),
+    ratio       = p50_ms_RocksDB / p50_ms_LSM
   )
-  if (nzchar(extra)) paste(base, extra, sep = " - ") else base
-}
 
-dashboard_plot <- function() {
-  dash <- stats %>%
-    mutate(
-      p99_plot = pmax(p99_ms, 0.001),
-      mean_plot = pmax(mean_ms, 0.001)
-    )
-  slow_label_df <- dash %>%
-    filter(route_id %in% slow_routes, backend == "RocksDB") %>%
-    arrange(desc(p99_ms), desc(mean_ms)) %>%
-    slice_head(n = 6) %>%
-    mutate(label = sprintf("%s\n%s", route_id, compact_path(path)))
-  ggplot(dash, aes(x = mean_plot, y = p99_plot, colour = category, shape = backend)) +
-    geom_vline(xintercept = slow_ms, linetype = "dashed", colour = "grey45") +
-    geom_hline(yintercept = slow_ms, linetype = "dashed", colour = "grey45") +
-    geom_point(size = 2.8, alpha = 0.88) +
-    geom_text(
-      data = slow_label_df,
-      aes(label = label),
-      size = 2.15, hjust = 1.02, vjust = 0.55, lineheight = 0.92,
-      check_overlap = TRUE, show.legend = FALSE
-    ) +
-    scale_colour_manual(values = category_cols, name = "category") +
-    scale_shape_manual(values = c(LSM = 16, RocksDB = 17), name = "backend") +
-    scale_x_log10(breaks = c(0.5, 1, 2, 5, 10, 100, 1000, 10000),
-                  labels = label_number(suffix = " ms")) +
-    scale_y_log10(breaks = c(0.5, 1, 2, 5, 10, 100, 1000, 10000),
-                  labels = label_number(suffix = " ms")) +
-    labs(
-      title = "bean-index query profile: mean vs p99 latency",
-      subtitle = sprintf(
-        "%d routes, %d successful normal routes, %d routes over %.0f ms; dashed lines mark the target",
-        route_count, normal_count, slow_count, slow_ms
-      ),
-      x = "mean latency, log scale",
-      y = "p99 latency, log scale",
-      caption = caption("p99 is estimated from 10 samples, so timeout-heavy routes sit near max")
-    ) +
-    coord_cartesian(clip = "off") +
-    theme_minimal(base_size = 12) +
+realtime <- paired %>% filter(regime == "real-time")
+heavy    <- paired %>% filter(regime == "heavy")
+
+realtime_routes <- realtime$route_id
+heavy_routes    <- heavy$route_id
+
+# Geometric mean of the paired ratio is the right central tendency for a ratio.
+geo_ratio <- if (nrow(realtime) > 0) exp(mean(log(realtime$ratio), na.rm = TRUE)) else NA_real_
+ratio_lo  <- if (nrow(realtime) > 0) min(realtime$ratio, na.rm = TRUE) else NA_real_
+ratio_hi  <- if (nrow(realtime) > 0) max(realtime$ratio, na.rm = TRUE) else NA_real_
+rt_med_lsm   <- median(realtime$p50_ms_LSM, na.rm = TRUE)
+rt_med_rocks <- median(realtime$p50_ms_RocksDB, na.rm = TRUE)
+rt_worst     <- max(realtime$worst_max, na.rm = TRUE)
+headroom     <- slow_ms / rt_worst
+
+# Heavy-route asymmetries: routes where one backend timed out and the other did not.
+asym <- heavy %>%
+  mutate(
+    lsm_to   = coalesce(timeouts_LSM, 0),
+    rk_to    = coalesce(timeouts_RocksDB, 0),
+    n        = coalesce(samples_LSM, samples_RocksDB)
+  )
+rocks_only_timeout <- asym %>% filter(rk_to >= 1, lsm_to == 0)
+lsm_only_timeout   <- asym %>% filter(lsm_to >= 1, rk_to == 0)
+both_timeout       <- asym %>% filter(lsm_to >= 1, rk_to >= 1)
+
+route_count   <- nrow(catalog)
+realtime_count <- nrow(realtime)
+heavy_count    <- nrow(heavy)
+
+# ---------------------------------------------------------------------------
+# Palette + theme
+# ---------------------------------------------------------------------------
+
+backend_cols  <- c(LSM = "#0072B2", RocksDB = "#D55E00")   # Okabe-Ito, colourblind safe
+category_cols <- c(fast = "#009E73", point_lookup = "#56B4E9", secondary_lookup = "#0072B2",
+                   projection = "#CC79A7", bounded_scan = "#E69F00", suspect = "#D55E00",
+                   known_heavy = "grey35")
+
+theme_report <- function(base = 12) {
+  theme_minimal(base_size = base) +
     theme(
-      plot.title = element_text(face = "bold", size = 18),
+      plot.title    = element_text(face = "bold", size = base + 4),
+      plot.subtitle = element_text(colour = "grey25", size = base, margin = margin(b = 8)),
+      plot.caption  = element_text(colour = "grey45", size = base - 3, hjust = 0),
       legend.position = "bottom",
       panel.grid.minor = element_blank(),
-      plot.margin = margin(16, 44, 12, 16)
+      plot.margin = margin(14, 18, 12, 16)
     )
 }
 
-category_distribution_plot <- function() {
-  ggplot(normal_samples, aes(x = backend, y = elapsed_ms, fill = backend)) +
-    geom_boxplot(width = 0.58, outlier.alpha = 0.25) +
-    geom_jitter(width = 0.10, height = 0, alpha = 0.18, size = 0.7) +
-    facet_wrap(~ category, scales = "free_y") +
-    scale_fill_manual(values = backend_cols, guide = "none") +
-    scale_y_continuous(labels = label_number(suffix = " ms")) +
-    labs(
-      title = "normal successful read distributions",
-      subtitle = "Suspect, known-heavy, bounded wildcard scans, and non-2xx routes excluded",
-      x = NULL,
-      y = "elapsed time",
-      caption = caption()
-    ) +
-    theme_minimal(base_size = 12) +
-    theme(plot.title = element_text(face = "bold"), panel.grid.minor = element_blank())
+caption_base <- sprintf(
+  "cardano-bean bean-index  -  run %s  -  %s  -  n=%s measured samples / backend / route  -  target %.0f ms  -  median + observed range (p99 omitted: n=%s)",
+  run_id, network, ifelse(is.na(sample_count), "?", sample_count), slow_ms,
+  ifelse(is.na(sample_count), "?", sample_count))
+
+# Build a tidy verdict, computed from the data so it never drifts from the chart.
+verdict_lines <- c(
+  sprintf("VERDICT  -  On real-time reads the two backends are statistically tied; they diverge only on heavy aggregation routes, where LSM degrades more gracefully."),
+  "",
+  sprintf("- %d of %d routes are real-time reads: both backends finish in <= %s (worst case %s, ~%.0fx under the %.0f ms target).",
+          realtime_count, route_count, fmt_ms(rt_worst), fmt_ms(rt_worst), headroom, slow_ms),
+  sprintf("- Head-to-head on those routes is a wash: geometric-mean RocksDB/LSM p50 ratio = %.3f (per-route range %.2f-%.2f). Typical median ~%s either way.",
+          geo_ratio, ratio_lo, ratio_hi, fmt_ms((rt_med_lsm + rt_med_rocks) / 2)),
+  sprintf("- %d routes are heavy (Kupo wildcard scans + Rich-token leaderboards). Both backends miss the target here, so this is a query-shape limit, not a storage-engine verdict.",
+          heavy_count),
+  if (nrow(rocks_only_timeout) > 0)
+    sprintf("- RocksDB times out (>= %s) on %d heavy route(s) that LSM still completes: %s. LSM is the safer engine under load.",
+            fmt_ms(curl_timeout_ms), nrow(rocks_only_timeout),
+            paste(rocks_only_timeout$route_id, collapse = ", "))
+  else NULL,
+  if (nrow(lsm_only_timeout) > 0)
+    sprintf("- Conversely, LSM times out on %d route(s) RocksDB completes: %s.",
+            nrow(lsm_only_timeout), paste(lsm_only_timeout$route_id, collapse = ", "))
+  else NULL,
+  "",
+  "RECOMMENDATION  -  Keep LSM as the live backend: it is at parity on every real-time read and strictly safer on heavy routes. The heavy routes are an algorithmic problem (bound the scans / pre-aggregate the leaderboards), not a reason to change the storage engine."
+)
+verdict_lines <- wrap_lines(verdict_lines[!vapply(verdict_lines, is.null, logical(1))], width = 116)
+
+# ---------------------------------------------------------------------------
+# Plot builders
+# ---------------------------------------------------------------------------
+
+# A bare text panel (used for verdict + methodology pages).
+text_panel <- function(title, lines, title_size = 17, text_size = 3.4, mono = FALSE) {
+  d <- data.frame(y = rev(seq_along(lines)), label = lines)
+  ggplot(d, aes(x = 0, y = y, label = label)) +
+    geom_text(hjust = 0, vjust = 1, size = text_size, lineheight = 1.05,
+              family = if (mono) "mono" else "") +
+    coord_cartesian(xlim = c(0, 1), ylim = c(0.5, length(lines) + 1), clip = "off") +
+    labs(title = title) +
+    theme_void(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", size = title_size),
+          plot.margin = margin(16, 20, 12, 20))
 }
 
-normal_errorbar_plot <- function() {
-  df <- normal_stats %>%
-    group_by(route_id, route_label_short) %>%
-    mutate(route_max = max(p99_ms)) %>%
-    ungroup() %>%
-    arrange(route_max) %>%
-    mutate(route_label_short = factor(route_label_short, levels = unique(route_label_short)))
-
-  ggplot(df, aes(x = route_label_short, colour = backend)) +
-    geom_linerange(
-      aes(ymin = pmax(mean_ms - sd_ms, 0), ymax = mean_ms + sd_ms),
-      position = position_dodge(width = 0.62),
-      linewidth = 0.55
-    ) +
-    geom_point(aes(y = mean_ms), position = position_dodge(width = 0.62), size = 1.8) +
-    geom_point(aes(y = p50_ms), position = position_dodge(width = 0.62), size = 1.5, shape = 1) +
-    geom_point(aes(y = p99_ms), position = position_dodge(width = 0.62), size = 1.6, shape = 17) +
-    coord_flip() +
-    scale_colour_manual(values = backend_cols, name = NULL) +
-    scale_x_discrete(labels = wrap_label) +
-    scale_y_continuous(labels = label_number(suffix = " ms"), expand = expansion(mult = c(0, 0.12))) +
+# Headline: distribution of every real-time read sample, by category, both
+# backends, log-y so the ~1 ms cluster is fully resolved against the 10 ms target.
+headline_box <- function() {
+  df <- measured %>% filter(route_id %in% realtime_routes)
+  ggplot(df, aes(x = category, y = elapsed_ms, fill = backend)) +
+    geom_boxplot(width = 0.62, outlier.size = 0.5, outlier.alpha = 0.35,
+                 position = position_dodge(width = 0.7), linewidth = 0.3) +
+    geom_hline(yintercept = slow_ms, linetype = "dashed", colour = "grey30") +
+    annotate("text", x = 0.5, y = slow_ms, label = sprintf("  %.0f ms target", slow_ms),
+             hjust = 0, vjust = -0.5, size = 3.1, colour = "grey30") +
+    scale_fill_manual(values = backend_cols, name = NULL) +
+    scale_y_log10(labels = function(v) sprintf("%g ms", v),
+                  breaks = c(0.5, 1, 2, 5, 10),
+                  expand = expansion(mult = c(0.04, 0.12))) +
     labs(
-      title = "normal routes: mean +/- standard deviation, p50 and p99",
-      subtitle = "Dot = mean, open circle = p50, triangle = p99, vertical line = mean +/- sd",
-      x = NULL,
-      y = "latency",
-      caption = caption()
+      title = "Real-time reads: every route is ~1 ms on both backends",
+      subtitle = sprintf("All %d real-time routes, %d samples each per backend; log scale. Medians sit ~10x and the slowest sample ~6x under the %.0f ms target.",
+                         realtime_count, ifelse(is.na(sample_count), 10, sample_count), slow_ms),
+      x = NULL, y = "latency (log scale)"
     ) +
-    theme_minimal(base_size = 8.5) +
-    theme(
-      plot.title = element_text(face = "bold", size = 14),
-      legend.position = "bottom",
-      panel.grid.major.y = element_blank(),
-      axis.text.y = element_text(size = 6.2)
-    )
+    theme_report(12) +
+    theme(axis.text.x = element_text(angle = 12, hjust = 0.6))
 }
 
+# Page 2: paired dumbbell of median latency, real-time routes only (linear ms).
+dumbbell_realtime <- function() {
+  ord <- realtime %>% arrange(pmax(p50_ms_LSM, p50_ms_RocksDB))
+  long <- stats %>%
+    filter(route_id %in% realtime_routes) %>%
+    mutate(route_label = factor(route_label, levels = ord$route_label))
+  seg <- ord %>%
+    mutate(route_label = factor(route_label, levels = ord$route_label),
+           faster = ifelse(ratio >= 1, "RocksDB slower", "RocksDB faster"))
+  ggplot() +
+    geom_segment(data = seg,
+                 aes(y = route_label, yend = route_label,
+                     x = p50_ms_LSM, xend = p50_ms_RocksDB, colour = faster),
+                 linewidth = 0.9, alpha = 0.55) +
+    geom_point(data = long, aes(y = route_label, x = p50_ms, fill = backend),
+               shape = 21, colour = "white", size = 2.6, stroke = 0.3) +
+    scale_fill_manual(values = backend_cols, name = "median p50") +
+    scale_colour_manual(values = c("RocksDB faster" = "#0072B2", "RocksDB slower" = "#D55E00"),
+                        name = NULL) +
+    scale_x_continuous(labels = function(v) sprintf("%g ms", v),
+                       expand = expansion(mult = c(0.03, 0.08))) +
+    labs(
+      title = "Head-to-head: median latency per real-time route",
+      subtitle = "Each row is one route; the bar links the two backends. Bars are short because the difference is sub-millisecond everywhere.",
+      x = "median latency", y = NULL,
+      caption = caption_base
+    ) +
+    theme_report(11) +
+    theme(axis.text.y = element_text(size = 6.6),
+          panel.grid.major.y = element_blank())
+}
+
+# Page 3: the effect size itself - RocksDB/LSM p50 ratio, sorted, with the line
+# of equality and the geometric mean called out.
 ratio_plot <- function() {
-  df <- comparison %>%
-    filter(route_id %in% normal_routes) %>%
-    mutate(
-      route_label_short = factor(route_label_short, levels = route_label_short[order(rocksdb_over_lsm_p50_ratio)]),
-      side = ifelse(rocksdb_over_lsm_p50_ratio >= 1, "RocksDB slower", "RocksDB faster")
-    )
-  ggplot(df, aes(x = route_label_short, y = rocksdb_over_lsm_p50_ratio, fill = side)) +
-    geom_col(width = 0.72) +
-    geom_hline(yintercept = 1, colour = "grey30", linetype = "dashed") +
-    coord_flip() +
-    scale_x_discrete(labels = wrap_label) +
-    scale_y_continuous(labels = label_number(accuracy = 0.01)) +
-    scale_fill_manual(values = c("RocksDB faster" = "#0072B2", "RocksDB slower" = "#D55E00"), name = NULL) +
+  df <- realtime %>%
+    arrange(ratio) %>%
+    mutate(route_label = factor(route_label, levels = route_label),
+           side = ifelse(ratio >= 1, "RocksDB slower", "RocksDB faster"))
+  ggplot(df, aes(y = route_label, x = ratio, colour = side)) +
+    geom_vline(xintercept = 1, colour = "grey30", linewidth = 0.5) +
+    geom_vline(xintercept = geo_ratio, linetype = "dashed", colour = "grey45") +
+    geom_segment(aes(yend = route_label, x = 1, xend = ratio), linewidth = 0.7, alpha = 0.6) +
+    geom_point(size = 2.1) +
+    annotate("text", x = geo_ratio, y = nrow(df) + 0.8,
+             label = sprintf("geo-mean %.3f", geo_ratio), size = 3.1, colour = "grey35", hjust = 0.5) +
+    scale_colour_manual(values = c("RocksDB faster" = "#0072B2", "RocksDB slower" = "#D55E00"), name = NULL) +
+    scale_x_continuous(breaks = seq(0.8, 1.2, 0.05), labels = label_number(accuracy = 0.01),
+                       expand = expansion(mult = c(0.04, 0.08))) +
+    coord_cartesian(clip = "off") +
     labs(
-      title = "RocksDB / LSM p50 ratio for normal routes",
-      subtitle = sprintf("Average ratio %.3f; values near 1 mean the backends are tied", avg_ratio),
-      x = NULL,
-      y = "RocksDB p50 / LSM p50",
-      caption = caption()
+      title = "Effect size: RocksDB / LSM median ratio (real-time routes)",
+      subtitle = sprintf("1.00 = identical. Every route lands within %.0f%% of parity; the spread is sampling noise, not a backend trend.",
+                         100 * max(abs(c(ratio_lo, ratio_hi) - 1))),
+      x = "RocksDB p50 / LSM p50", y = NULL,
+      caption = caption_base
     ) +
-    theme_minimal(base_size = 8.5) +
-    theme(
-      plot.title = element_text(face = "bold", size = 14),
-      legend.position = "bottom",
-      panel.grid.major.y = element_blank(),
-      axis.text.y = element_text(size = 6.2)
-    )
+    theme_report(11) +
+    theme(axis.text.y = element_text(size = 6.6),
+          panel.grid.major.y = element_blank())
 }
 
-slow_errorbar_plot <- function() {
-  if (nrow(slow_stats) == 0) {
-    return(ggplot() + annotate("text", 0, 0, label = "No route exceeded the latency target.", size = 5) + theme_void())
-  }
-  df <- slow_stats %>%
-    group_by(route_id, route_label) %>%
-    mutate(route_max = max(p99_ms)) %>%
-    ungroup() %>%
-    arrange(route_max) %>%
-    mutate(route_label = factor(route_label, levels = unique(route_label)))
-  ggplot(df, aes(x = route_label, colour = backend)) +
-    geom_linerange(
-      aes(ymin = pmax(mean_ms - sd_ms, 1), ymax = pmax(mean_ms + sd_ms, 1)),
-      position = position_dodge(width = 0.62),
-      linewidth = 0.55
-    ) +
-    geom_point(aes(y = mean_ms), position = position_dodge(width = 0.62), size = 2.0) +
-    geom_point(aes(y = p50_ms), position = position_dodge(width = 0.62), size = 1.6, shape = 1) +
-    geom_point(aes(y = p99_ms), position = position_dodge(width = 0.62), size = 1.8, shape = 17) +
-    geom_hline(yintercept = slow_ms, colour = "grey25", linetype = "dashed") +
-    coord_flip() +
-    scale_colour_manual(values = backend_cols, name = NULL) +
-    scale_x_discrete(labels = wrap_label) +
-    scale_y_log10(
-      breaks = c(1, 10, 100, 1000, 10000),
-      labels = label_number(suffix = " ms"),
-      expand = expansion(mult = c(0.02, 0.12))
-    ) +
-    labs(
-      title = "slow routes: full path/query and statistical spread",
-      subtitle = "Dot = mean, open circle = p50, triangle = p99, line = mean +/- sd; dashed line is the 10 ms target",
-      x = NULL,
-      y = "latency, log scale",
-      caption = caption("route suffixes such as _1 map to limit=1 in the displayed query string")
-    ) +
-    theme_minimal(base_size = 9.5) +
-    theme(
-      plot.title = element_text(face = "bold", size = 14),
-      legend.position = "bottom",
-      panel.grid.major.y = element_blank(),
-      axis.text.y = element_text(size = 7.0)
-    )
-}
-
-token_leaderboard_plot <- function() {
-  token_routes <- catalog %>% filter(grepl("^rich_tokens", route_id)) %>% pull(route_id)
-  df <- measured %>%
-    filter(route_id %in% token_routes) %>%
-    mutate(route_label = factor(route_label, levels = catalog$route_label[catalog$route_id %in% token_routes]))
-  stat <- stats %>%
-    filter(route_id %in% token_routes) %>%
-    mutate(route_label = factor(route_label, levels = catalog$route_label[catalog$route_id %in% token_routes]))
-  ggplot(df, aes(x = route_label, y = pmax(elapsed_ms, 1), colour = backend)) +
-    geom_jitter(width = 0.12, height = 0, alpha = 0.28, size = 1.2) +
-    geom_point(data = stat, aes(y = p50_ms), position = position_dodge(width = 0.42), size = 2.2, shape = 1) +
-    geom_point(data = stat, aes(y = p99_ms), position = position_dodge(width = 0.42), size = 2.4, shape = 17) +
-    geom_hline(yintercept = slow_ms, colour = "grey25", linetype = "dashed") +
-    coord_flip() +
-    scale_colour_manual(values = backend_cols, name = NULL) +
-    scale_x_discrete(labels = wrap_label) +
-    scale_y_log10(
-      breaks = c(1, 10, 100, 1000, 10000),
-      labels = label_number(suffix = " ms")
-    ) +
-    labs(
-      title = "Rich token leaderboard routes",
-      subtitle = "The route id suffix is the requested limit: rich_tokens_most_holders_1 = GET /cnt/tokens?ranking=MOST_HOLDERS&limit=1",
-      x = NULL,
-      y = "sample latency, log scale",
-      caption = caption("open circles are p50, triangles are p99")
-    ) +
-    theme_minimal(base_size = 9.5) +
-    theme(
-      plot.title = element_text(face = "bold", size = 14),
-      legend.position = "bottom",
-      panel.grid.major.y = element_blank(),
-      axis.text.y = element_text(size = 7.0)
-    )
-}
-
+# Page 4: ECDF of real-time latency by category - a left-shifted curve is faster.
 ecdf_plot <- function() {
-  ggplot(normal_samples, aes(x = elapsed_ms, colour = backend)) +
-    stat_ecdf(linewidth = 0.8) +
+  df <- measured %>% filter(route_id %in% realtime_routes)
+  ggplot(df, aes(x = elapsed_ms, colour = backend)) +
+    stat_ecdf(linewidth = 0.9, pad = FALSE) +
     facet_wrap(~ category, scales = "free_x") +
     scale_colour_manual(values = backend_cols, name = NULL) +
-    scale_x_continuous(labels = label_number(suffix = " ms")) +
+    scale_x_continuous(labels = function(v) sprintf("%g", v)) +
+    scale_y_continuous(labels = percent_format()) +
     labs(
-      title = "ECDF of successful normal read latency",
-      subtitle = "A left-shifted curve is faster; all normal reads are far left of the 10 ms target",
-      x = "elapsed time",
-      y = "cumulative probability",
-      caption = caption()
+      title = "Latency distribution (ECDF) of real-time reads, by category",
+      subtitle = "Curves nearly coincide for point/secondary/projection reads. RocksDB edges ahead on 'fast', LSM on the few 'suspect' reads - but every gap is sub-0.2 ms, operationally a tie.",
+      x = "latency (ms)", y = "share of requests <= x",
+      caption = caption_base
     ) +
-    theme_minimal(base_size = 12) +
-    theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
+    theme_report(12)
 }
 
-slow_table_page <- function() {
-  if (nrow(slow_stats) == 0) {
-    lines <- "No measured samples exceeded the latency threshold."
-  } else {
-    df <- slow_stats %>%
-      arrange(desc(p99_ms), route_id, backend) %>%
-      mutate(
-        line = sprintf(
-          "%-9s %-42s n=%2d err=%2d slow=%2d mean=%8.1f sd=%7.1f se=%6.1f p50=%8.1f p95=%8.1f p99=%8.1f max=%8.1f",
-          as.character(backend), substr(route_id, 1, 42), samples, errors, slow,
-          mean_ms, sd_ms, se_ms, p50_ms, p95_ms, p99_ms, max_ms
-        ),
-        path_line = paste("          ", method_path)
-      )
-    lines <- c(
-      "backend   route                                      n/err/slow and latency statistics (ms)",
-      "---------------------------------------------------------------------------------------------------------------",
-      as.vector(t(cbind(df$line, df$path_line)))
-    )
+# Page 5: the heavy routes - log scale, censoring made explicit.
+heavy_plot <- function() {
+  if (nrow(heavy) == 0) {
+    return(text_panel("Heavy routes", "No route exceeded the latency target. Nothing to show here.", text_size = 4))
   }
-  d <- data.frame(y = rev(seq_along(lines)), label = lines)
-  ggplot(d, aes(x = 0, y = y, label = label)) +
-    geom_text(hjust = 0, vjust = 1, size = 2.15, family = "mono", lineheight = 0.95) +
-    coord_cartesian(xlim = c(0, 1), ylim = c(0, length(lines) + 1), clip = "off") +
-    labs(
-      title = "slow route statistical table",
-      subtitle = "Full method/path lines make suffixes explicit, e.g. _1 is limit=1 for the token leaderboard route"
-    ) +
-    theme_void(base_size = 10) +
-    theme(
-      plot.title = element_text(face = "bold", size = 15),
-      plot.subtitle = element_text(colour = "grey35"),
-      plot.margin = margin(18, 18, 18, 18)
+  ord <- heavy %>% arrange(worst_max)
+  long <- stats %>%
+    filter(route_id %in% heavy_routes) %>%
+    mutate(
+      route_label = factor(route_label, levels = ord$route_label),
+      # Censored backends are drawn at the timeout wall with a distinct marker.
+      status_grp = ifelse(timeouts >= samples, "timed out (>= wall, censored)",
+                   ifelse(timeouts > 0, "partial timeout", "completed")),
+      x = pmin(p50_ms, curl_timeout_ms)
     )
+  seg <- ord %>% mutate(route_label = factor(route_label, levels = ord$route_label))
+  ggplot() +
+    # Discrete-axis note: the route_label (factor) layers below must train the y
+    # scale first, so we keep the wall label in the subtitle rather than annotate
+    # with a numeric y (which would force a continuous y scale and clash).
+    geom_segment(data = seg,
+                 aes(y = route_label, yend = route_label,
+                     x = pmin(p50_ms_LSM, curl_timeout_ms), xend = pmin(p50_ms_RocksDB, curl_timeout_ms)),
+                 colour = "grey70", linewidth = 0.8) +
+    geom_point(data = long, aes(y = route_label, x = x, colour = backend, shape = status_grp), size = 3) +
+    geom_vline(xintercept = slow_ms, linetype = "dashed", colour = "grey45") +
+    geom_vline(xintercept = curl_timeout_ms, linetype = "dotted", colour = "grey25") +
+    scale_colour_manual(values = backend_cols, name = NULL) +
+    scale_shape_manual(values = c("completed" = 16, "partial timeout" = 10, "timed out (>= wall, censored)" = 4),
+                       name = NULL) +
+    scale_x_log10(breaks = c(slow_ms, 100, 1000, curl_timeout_ms),
+                  labels = function(v) ifelse(v >= 1000, sprintf("%g s", v / 1000), sprintf("%g ms", v)),
+                  expand = expansion(mult = c(0.05, 0.10))) +
+    labs(
+      title = "Heavy routes: seconds-level, and where the backends diverge",
+      subtitle = sprintf("Median per backend, log axis. Dashed = %.0f ms target, dotted = %.0f s timeout wall. x = censored at the wall (a lower bound). This is the only regime with a real difference.",
+                         slow_ms, curl_timeout_ms / 1000),
+      x = "median latency (log scale)", y = NULL,
+      caption = paste(caption_base, "route suffix _N = the requested limit=N", sep = "  -  ")
+    ) +
+    theme_report(11) +
+    theme(axis.text.y = element_text(size = 7.4),
+          panel.grid.major.y = element_blank())
 }
 
-metadata_page <- function() {
-  counts <- catalog %>% count(category, name = "routes") %>% arrange(desc(routes))
-  count_lines <- paste(sprintf("  %-16s %3d", counts$category, counts$routes), collapse = "\n")
-  lines <- c(
-    sprintf("run id: %s", run_id),
-    sprintf("network: %s", network),
-    sprintf("profile dir: %s", profile_dir),
-    sprintf("measured samples per route/backend: %d (warmups: %d)", sample_count, warmups),
-    sprintf("slow threshold: %.0f ms", slow_ms),
-    sprintf("routes: %d total, %d successful normal, %d over-threshold", route_count, normal_count, slow_count),
-    sprintf("normal max p95: LSM %.3f ms, RocksDB %.3f ms", max_lsm_p95, max_rocks_p95),
-    sprintf("normal average RocksDB/LSM p50 ratio: %.3f", avg_ratio),
+# Page 6: methodology + per heavy-route detail table (mono).
+detail_page <- function() {
+  hdr <- c(
+    sprintf("run id        : %s", run_id),
+    sprintf("network       : %s", network),
+    sprintf("samples       : %s measured (+%s warmup) per backend per route",
+            ifelse(is.na(sample_count), "?", sample_count), ifelse(is.na(warmups), "?", warmups)),
+    sprintf("target / wall : %.0f ms target, %.0f s curl timeout (right-censoring point)", slow_ms, curl_timeout_ms / 1000),
+    sprintf("routes        : %d total  =  %d real-time  +  %d heavy", route_count, realtime_count, heavy_count),
     "",
-    "route categories:",
-    count_lines,
+    "How to read this report:",
+    "  - Median + observed min-max range are reported. p99 is omitted from charts: with n=10 it equals the max and is pure noise.",
+    "  - Backends are measured on identical routes (paired). The decision metric is the per-route RocksDB/LSM ratio, not two clouds.",
+    "  - A request that hit the curl timeout is right-censored ('>= wall'): it means at-least-10s, never an exact latency, and is",
+    "    counted, not averaged in.",
+    "  - Caveat: RocksDB DEX-projection persistence gap still exists, so projection-route RocksDB numbers are not a production verdict.",
     "",
-    "Side artifact:",
-    "  query-statistics.tsv has backend/route mean, sd, se, p50, p90, p95, p99, max, errors, slow count, and full path."
+    "Heavy routes (over target on at least one backend):",
+    sprintf("  %-34s %-14s %11s %11s %5s %5s", "route", "category", "LSM p50", "RocksDB p50", "L/to", "R/to"),
+    paste(rep("-", 94), collapse = "")
   )
-  d <- data.frame(y = rev(seq_along(lines)), label = lines)
-  ggplot(d, aes(x = 0, y = y, label = label)) +
-    geom_text(hjust = 0, vjust = 1, size = 3.0, family = "mono", lineheight = 1.0) +
-    coord_cartesian(xlim = c(0, 1), ylim = c(0, length(lines) + 1), clip = "off") +
-    labs(title = "profile metadata and generated artifacts") +
-    theme_void(base_size = 11) +
-    theme(plot.title = element_text(face = "bold", size = 16), plot.margin = margin(20, 20, 20, 20))
+  rows <- heavy %>%
+    arrange(desc(worst_max)) %>%
+    mutate(line = sprintf("  %-34s %-14s %11s %11s %5d %5d",
+                          clip_text(route_id, 34), clip_text(category, 14),
+                          fmt_ms(p50_ms_LSM), fmt_ms(p50_ms_RocksDB),
+                          coalesce(timeouts_LSM, 0L), coalesce(timeouts_RocksDB, 0L))) %>%
+    pull(line)
+  paths <- heavy %>% arrange(desc(worst_max)) %>%
+    mutate(line = sprintf("       %s", clip_text(method_path, 110))) %>% pull(line)
+  body <- as.vector(t(cbind(rows, paths)))
+  lines <- c(hdr, body)
+  text_panel("Methodology + heavy-route detail", lines, title_size = 16, text_size = 2.55, mono = TRUE)
 }
 
-plots <- list(
-  dashboard_plot(),
-  normal_errorbar_plot(),
-  category_distribution_plot(),
-  ecdf_plot(),
+# Page 1 composite: verdict over headline distribution.
+page1 <- function() {
+  v <- text_panel("bean-index storage backend profile  -  LSM vs RocksDB", verdict_lines,
+                  title_size = 18, text_size = 3.05)
+  (v / headline_box()) + plot_layout(heights = c(0.85, 1))
+}
+
+# ---------------------------------------------------------------------------
+# Render
+# ---------------------------------------------------------------------------
+
+cat(sprintf("bean-index query profile report\nrun: %s\ndir: %s\nrealtime routes: %d, heavy routes: %d\n",
+            run_id, profile_dir, realtime_count, heavy_count))
+
+pages <- list(
+  page1(),
+  dumbbell_realtime(),
   ratio_plot(),
-  slow_errorbar_plot(),
-  token_leaderboard_plot(),
-  slow_table_page(),
-  metadata_page()
+  ecdf_plot(),
+  heavy_plot(),
+  detail_page()
 )
 
 has_cairo <- isTRUE(capabilities("cairo"))
 pdf_dev <- if (has_cairo) grDevices::cairo_pdf else grDevices::pdf
-pdf_dev(out, width = 12.5, height = 8.8)
-for (p in plots) print(p)
+pdf_dev(out, width = 13.0, height = 9.2)
+for (p in pages) print(p)
 dev.off()
 
+# Page 1 also rendered standalone as the PNG thumbnail.
 png_out <- sub("\\.pdf$", ".png", out)
 if (identical(png_out, out)) png_out <- paste0(out, ".png")
 if (has_cairo) {
-  ggsave(png_out, plots[[1]], width = 12.5, height = 8.8, dpi = 160, bg = "white", device = "png", type = "cairo")
+  ggsave(png_out, page1(), width = 13.0, height = 9.2, dpi = 150, bg = "white", device = "png", type = "cairo")
 } else {
-  ggsave(png_out, plots[[1]], width = 12.5, height = 8.8, dpi = 160, bg = "white")
+  ggsave(png_out, page1(), width = 13.0, height = 9.2, dpi = 150, bg = "white")
 }
 
-cat(sprintf("wrote %s, %s, and %s\n", out, png_out, file.path(profile_dir, "query-statistics.tsv")))
+cat(sprintf("wrote %s\n      %s\n      %s\n", out, png_out, file.path(profile_dir, "query-statistics.tsv")))

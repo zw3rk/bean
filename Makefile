@@ -405,7 +405,7 @@ bean-index-query-profile-graph: ## Plot bean-index query profile TSVs (ggplot2 v
 	 O="$(strip $(OUT))"; O="$${O:-$$D/bean-index-query-profile.pdf}"; \
 	 mkdir -p "$$(dirname "$$O")"; \
 	 printf "$(C_B)plotting query profile %s -> %s$(C_RST)\n" "$$D" "$$O"; \
-	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr scales ]; }' \
+	 nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.$${builtins.currentSystem}; in p.rWrapper.override { packages = with p.rPackages; [ ggplot2 dplyr tidyr scales patchwork ]; }' \
 	   --command Rscript ./scripts/bean-index-query-profile.R "$$D" "$$O"
 
 forge-graph-watch: ## 🔁 Auto-regenerate the forge PDF after every producer forge (pull+Koios+plot); Ctrl-C to stop
