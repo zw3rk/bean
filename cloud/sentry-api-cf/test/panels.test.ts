@@ -155,7 +155,9 @@ test("txValidationSummarySql / txValidationRejectsSql read tx_validation_result 
   assert.match(summary, /countIf\(result = 'accept'\) AS accepts/);
   const rejects = txValidationRejectsSql();
   assert.match(rejects, /FROM sentry\.tx_validation_result FINAL/);
+  assert.match(rejects, /SELECT network, tx_id, tip_slot, reject_reason, reject_class, settled/);
   assert.match(rejects, /WHERE result = 'reject' ORDER BY validated_at DESC LIMIT 25/);
+  assert.doesNotMatch(rejects, /LIKE|position|match\(/i);
 });
 
 test("propagationRecentSql finds the latest >=4-sensor block; propagationSensorsSql interpolates hash/t0", () => {

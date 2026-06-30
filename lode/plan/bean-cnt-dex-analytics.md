@@ -2363,6 +2363,10 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   production reload, Worker/static deploy, full-index protocol audits, source-authority, deterministic
   mempool/live proof, and final landing remain unchecked gates until their named inputs and evidence
   exist.
+- [x] Complete the optional local UI/backend regression hardening slice from the next-backlog split:
+  `panel-format.test.ts` pins the static observatory copy/layout/helper wiring for the user-reported
+  UI panels, and `panels.test.ts` pins the deep-validator `reject_class` SQL contract. Focused
+  Worker/static verification passed with `97` tests.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

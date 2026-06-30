@@ -103,6 +103,13 @@ schemas.
   age/body availability, validator copy/alignment, deep-validator copy, and DEX/CNT availability
   messaging. Optional additional static/browser regression hardening is recorded in
   [Next backlog worker batch - 2026-06-30](../reports/2026-06-30-next-backlog-worker-batch.md).
+- [x] 2026-06-30 optional static UI/backend regression hardening is complete: panel-format tests now
+  pin block detail width, validator note/alignment, deep-validator expected-vs-genuine copy, DEX/CNT
+  empty-state wiring, panel headings, and multi-asset alignment; panel SQL tests pin the
+  `reject_class`-based deep-validator contract. Verification:
+  `node --test --experimental-transform-types test/panel-format.test.ts test/panels.test.ts
+  test/worker-cnt-dex-label.test.ts test/worker-body-routes.test.ts test/chain-render.test.ts`
+  passed with `97` tests.
 - [ ] Integrate this work back to `master` with linear history only by fast-forward; no merge commit.
 
 ## User-reported missing-item cross-check

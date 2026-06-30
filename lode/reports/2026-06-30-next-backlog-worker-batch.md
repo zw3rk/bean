@@ -30,13 +30,15 @@ title: "Next backlog worker batch - 2026-06-30"
 
 ## Assignable now
 
-- [ ] Optional static UI/backend regression hardening.
+- [x] Optional static UI/backend regression hardening.
   - Ownership: `cloud/sentry-api-cf/public/index.html`, `cloud/sentry-api-cf/public/panel-format.js`,
     `cloud/sentry-api-cf/test/panel-format.test.ts`, `cloud/sentry-api-cf/test/chain-render.test.ts`,
     `cloud/sentry-api-cf/test/panels.test.ts`, `cloud/sentry-api-cf/test/worker-cnt-dex-label.test.ts`,
     and `cloud/sentry-api-cf/test/worker-body-routes.test.ts`.
-  - Work: pin selectors/text for block detail width, validator note/alignment, deep-validator copy,
-    DEX/CNT empty-state copy, route shape, fail-soft panel bundle, body labels, and label priority.
+  - Completed locally: `panel-format.test.ts` now pins block detail width, multi-asset alignment,
+    quarantined-validator note/alignment selectors, deep-validator expected-vs-genuine copy, DEX/CNT
+    empty-state wiring, and the DEX/CNT panel headings. `panels.test.ts` now pins the
+    `reject_class`-based deep-validator SQL contract and rejects reason-text parsing.
   - Verification:
     ```sh
     cd cloud/sentry-api-cf
@@ -47,6 +49,7 @@ title: "Next backlog worker batch - 2026-06-30"
       test/worker-cnt-dex-label.test.ts \
       test/worker-body-routes.test.ts
     ```
+    Result: `97` tests passed.
 - [ ] No-secret public drift evidence.
   - Work: run current public DEX/CNT, mempool, and source-authority checks while waiting. Treat output as
     drift evidence only, not production acceptance.
@@ -143,9 +146,14 @@ title: "Next backlog worker batch - 2026-06-30"
 - UI explorer reported `109` passing Worker/static tests across panel formatting, panel API behavior,
   CNT/DEX labels, body routes, chain rendering, and stream rendering, plus passing public DEX/CNT and
   mempool recheck shell tests.
+- Main worktree regression hardening rerun after implementation passed `97` focused Worker/static
+  tests across panel formatting, panel SQL/API behavior, CNT/DEX labels, body routes, and chain
+  rendering.
 
 ## Todo impact
 
+- Static UI/backend regression hardening is now complete locally; browser layout smoke remains blocked
+  on browser-runner/tooling approval if desired.
 - Correct stale WingRiders open bullets so treasury/reward vectors are treated as pinned local evidence;
   the remaining gate is production backfill/load/public evidence plus any newly discovered variants.
 - Correct CNT/CIP-26 reload wording: `cip26-cnt-reload.sh` takes `--registry-mirror`; it passes

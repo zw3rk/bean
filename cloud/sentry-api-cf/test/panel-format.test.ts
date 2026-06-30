@@ -82,6 +82,43 @@ test("observatory DEX/CNT rows use shared reserve and label helpers", () => {
   assert.doesNotMatch(html, /t\.label \|\| cntTokenDisplayName\(t\)/);
 });
 
+test("observatory static markup pins the block detail width and validator copy/alignment", () => {
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+
+  assert.match(html, /#blockdetail\s*\{[^}]*width:min\(100%, 980px\);/s);
+  assert.match(html, /#blockdetail \.bd-tx-detail \.value-lines\s*\{[^}]*align-items:flex-end;/s);
+  assert.match(html, /#validation th, #validation td \{ text-align:left; \}/);
+  assert.match(html, /#validation td\.metric \{ font-variant-numeric:tabular-nums; \}/);
+  assert.match(html, /quarantined validator — UTXO-rule verdicts/);
+  assert.match(html, /Block-level UTxO checks from the isolated validator/);
+  assert.match(html, /double-spent and unresolved mark quarantined findings for investigation/);
+  assert.match(html, /<td class="metric tk">\$\{num\(v\.accepted\)\}<\/td>/);
+});
+
+test("observatory deep-validator copy separates expected lag from genuine rejects", () => {
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+
+  assert.match(html, /r\.reject_class === "genuine"/);
+  assert.match(html, /const expected = tvRejects\.length - flagged\.length/);
+  assert.match(html, /Lag\/window rejects are expected; genuine rejects are the rows worth investigating/);
+  assert.match(html, /expected lag\/window rejects \(missing input at this tip, expired, or not-yet-valid\)/);
+  assert.match(html, /0 genuine rejects flagged/);
+  assert.match(html, /not "0 txs would be rejected"/);
+});
+
+test("observatory DEX/CNT availability messages are wired through shared helpers", () => {
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+
+  assert.match(html, /const dexCoverageEl = document\.getElementById\("dexcoverage"\)/);
+  assert.match(html, /dexCoverageEl\.textContent = dexCoverageMessage\(\)/);
+  assert.match(html, /fill\(\s*"dexpools",[\s\S]*?dexEmptyMessage\(n\)\);/);
+  assert.match(html, /fill\("dextrades", "", dexEmptyMessage\(n\)\)/);
+  assert.match(html, /no trade rows yet for \$\{pairLabel\}/);
+  assert.match(html, /fill\(\s*"cnttokens",[\s\S]*?cntEmptyMessage\(n\)\);/);
+  assert.match(html, /DEX pools — reserves &amp; fee \(latest\)/);
+  assert.match(html, /top tokens \(CNT\) — by holders/);
+});
+
 test("pending-order overlay replay replaces filled orders and renders before mempool rows", () => {
   const pending = {
     network: "mainnet",
