@@ -1,0 +1,2 @@
+route_id	category	surface	method	lsm_p50_ms	rocksdb_p50_ms	rocksdb_minus_lsm_p50_ms	rocksdb_over_lsm_p50_ratio	lsm_p95_ms	rocksdb_p95_ms	lsm_max_ms	rocksdb_max_ms	lsm_slow_gt_10ms	rocksdb_slow_gt_10ms	lsm_errors	rocksdb_errors	samples_per_backend
+rich_tokens_most_holders_1	known_heavy	rich	GET	15002.7	1.501	-15001.2	0.0001	15002.8	2.308	15002.8	2.308	5	0	5	0	5/5

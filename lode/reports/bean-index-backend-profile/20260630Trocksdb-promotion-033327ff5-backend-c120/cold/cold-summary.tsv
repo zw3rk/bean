@@ -1,0 +1,2 @@
+phase	backend	result	seconds	max_rss_kb	disk_bytes	disk_human	tip
+cold-operational	rocksdb	0	925	6170996	17436016640	17G	tip=Optional[IndexPoint[slot=115778452, hash=cc262c147c8752d66964d8288b5369be46bb70ef3f446a15a0e6cd9390ffdd74]

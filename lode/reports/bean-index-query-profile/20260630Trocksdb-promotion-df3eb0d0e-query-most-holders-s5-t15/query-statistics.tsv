@@ -1,0 +1,3 @@
+route_id	category	surface	method	path	method_path	backend	samples	ok	errors	slow	timeouts	mean_ms	sd_ms	se_ms	min_ms	p50_ms	p90_ms	p95_ms	p99_ms	max_ms	avg_bytes	statuses
+rich_tokens_most_holders_1	known_heavy	rich	GET	/cnt/tokens?ranking=MOST_HOLDERS&limit=1	GET /cnt/tokens?ranking=MOST_HOLDERS&limit=1	LSM	5	0	5	5	5	15002.5612	0.279876222641173	0.125164451822306	15002.084	15002.673	15002.7542	15002.7796	15002.79992	15002.805	0	0
+rich_tokens_most_holders_1	known_heavy	rich	GET	/cnt/tokens?ranking=MOST_HOLDERS&limit=1	GET /cnt/tokens?ranking=MOST_HOLDERS&limit=1	RocksDB	5	5	0	0	0	1.6106	0.431984143227503	0.19318918189174	1.22	1.501	2.0676	2.1878	2.28396	2.308	219	200

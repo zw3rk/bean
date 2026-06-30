@@ -1,0 +1,4 @@
+label	backend	max_rss_kb	avg_cpu_percent	jfr_bytes	gc_log_bytes
+serve-01-lsm	lsm	15957404	149.53	43262360	694840
+serve-02-rocksdb	rocksdb	4588244	14.65	11340512	17552
+serve-03-rocksdb	rocksdb	4673220	14.85	11303901	17555

@@ -1,0 +1,2 @@
+backend	route_id	category	surface	method	samples	errors	slow_gt_10ms	p50_ms	p90_ms	p95_ms	p99_ms	max_ms	avg_ms	avg_bytes	statuses
+lsm	rich_tokens_most_holders_1	known_heavy	rich	GET	5	5	5	15002.7	15002.8	15002.8	15002.8	15002.8	15002.561	0.0	000:5

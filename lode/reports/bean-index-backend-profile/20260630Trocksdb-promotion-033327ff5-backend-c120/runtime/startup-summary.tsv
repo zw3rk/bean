@@ -1,0 +1,4 @@
+label	backend	phase	health_seconds	backfill_seconds	disk_bytes	disk_human
+serve-01-lsm	lsm	reopen	6		4096	4.0K
+serve-02-rocksdb	rocksdb	reopen	133		3556110336	3.4G
+serve-03-rocksdb	rocksdb	reopen	9		3210809344	3.0G

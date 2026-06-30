@@ -1,0 +1,11 @@
+run_id	backend	sample	phase	route_id	category	surface	method	status	elapsed_ms	bytes	slow_gt_10ms	url
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	lsm	1	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	000	15002.084	0000	1	http://127.0.0.1:2643/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	rocksdb	1	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	200	1.317	219	0	http://127.0.0.1:2843/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	lsm	2	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	000	15002.805	0000	1	http://127.0.0.1:2643/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	rocksdb	2	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	200	1.220	219	0	http://127.0.0.1:2843/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	lsm	3	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	000	15002.673	0000	1	http://127.0.0.1:2643/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	rocksdb	3	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	200	2.308	219	0	http://127.0.0.1:2843/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	lsm	4	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	000	15002.566	0000	1	http://127.0.0.1:2643/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	rocksdb	4	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	200	1.707	219	0	http://127.0.0.1:2843/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	lsm	5	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	000	15002.678	0000	1	http://127.0.0.1:2643/cnt/tokens?ranking=MOST_HOLDERS&limit=1
+20260630Trocksdb-promotion-df3eb0d0e-query-most-holders-s5-t15	rocksdb	5	measure	rich_tokens_most_holders_1	known_heavy	rich	GET	200	1.501	219	0	http://127.0.0.1:2843/cnt/tokens?ranking=MOST_HOLDERS&limit=1

@@ -1,0 +1,59 @@
+route_id	category	surface	method	path	body
+kupo_health	fast	kupo	GET	/health	
+kupo_checkpoints	fast	kupo	GET	/checkpoints	
+kupo_patterns	fast	kupo	GET	/patterns	
+kupo_metrics	suspect	kupo	GET	/metrics	
+kupo_match_output_existing	point_lookup	kupo	GET	/matches/0@f6b63494ca40f8390b9574ce43b4591b0a6ae84cf053e9a5621ce40ca8c9fa8a	
+kupo_match_output_missing	point_lookup	kupo	GET	/matches/0@0000000000000000000000000000000000000000000000000000000000000000	
+kupo_match_asset_existing	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.963ca2dd865571d8e7d6f8fbbf1f56a64217b42a2a04ed3c017f5f6f	
+kupo_match_asset_unspent	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.963ca2dd865571d8e7d6f8fbbf1f56a64217b42a2a04ed3c017f5f6f?unspent	
+kupo_match_asset_spent	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.963ca2dd865571d8e7d6f8fbbf1f56a64217b42a2a04ed3c017f5f6f?spent	
+kupo_match_asset_recent	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.963ca2dd865571d8e7d6f8fbbf1f56a64217b42a2a04ed3c017f5f6f?created_after=115768498	
+kupo_match_asset_recent_desc	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.963ca2dd865571d8e7d6f8fbbf1f56a64217b42a2a04ed3c017f5f6f?created_after=115768498&order=most_recent_first	
+kupo_match_policy_unspent	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.*?unspent	
+kupo_match_policy_spent	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.*?spent	
+kupo_match_policy_recent	secondary_lookup	kupo	GET	/matches/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.*?created_after=115768498	
+kupo_match_address_unspent	secondary_lookup	kupo	GET	/matches/addr_test1wzc765qxu6h5tg25u03tzr33q9au20pfa6qwzkgeeazvgfsfwa6t3?unspent	
+kupo_match_address_spent	secondary_lookup	kupo	GET	/matches/addr_test1wzc765qxu6h5tg25u03tzr33q9au20pfa6qwzkgeeazvgfsfwa6t3?spent	
+kupo_match_address_recent	secondary_lookup	kupo	GET	/matches/addr_test1wzc765qxu6h5tg25u03tzr33q9au20pfa6qwzkgeeazvgfsfwa6t3?created_after=115768498	
+kupo_match_any_recent	bounded_scan	kupo	GET	/matches/*?created_after=115768498	
+kupo_match_any_recent_desc	bounded_scan	kupo	GET	/matches/*?created_after=115768498&order=most_recent_first	
+kupo_match_any_single_slot	bounded_scan	kupo	GET	/matches/*?created_after=115768498&created_before=115769499	
+kupo_match_any_empty_filter	suspect	kupo	GET	/matches/*?created_before=1	
+kupo_metadata_sample	point_lookup	kupo	GET	/metadata/115769498	
+kupo_datum_missing	point_lookup	kupo	GET	/datums/0000000000000000000000000000000000000000000000000000000000000000	
+kupo_datum_existing	point_lookup	kupo	GET	/datums/17c2625af48192d3c3b943d827052f091e6db8f6ca473d5deaac9e3dba5c61db	
+kupo_script_missing	point_lookup	kupo	GET	/scripts/0000000000000000000000000000000000000000000000000000000000000000	
+ogmios_health	fast	ogmios	GET	/health	
+ogmios_tip	fast	ogmios	POST	/	{"jsonrpc":"2.0","method":"queryNetwork/tip","params":{},"id":"query-profile"}
+utxorpc_readtip	fast	utxorpc	POST	/utxorpc.v1alpha.sync.SyncService/ReadTip	{}
+utxorpc_readutxos_existing	point_lookup	utxorpc	POST	/utxorpc.v1alpha.query.QueryService/ReadUtxos	{"keys":[{"hash":"9rY0lMpA+DkLlXTOQ7RZGwpq6EzwU+mlYhzkDKjJ+oo=","index":0}]}
+utxorpc_readutxos_missing	point_lookup	utxorpc	POST	/utxorpc.v1alpha.query.QueryService/ReadUtxos	{"keys":[{"hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","index":0}]}
+utxorpc_search_asset	secondary_lookup	utxorpc	POST	/utxorpc.v1alpha.query.QueryService/SearchUtxos	{"predicate":{"asset":{"policyId":"Fj6GQNtGU+VaXqKtvVe1o8B9UiwLwNiie+px0Q==","name":"ljyi3YZVcdjn1vj7vx9WpkIXtCoqBO08AX9fbw=="}}}
+utxorpc_search_policy	secondary_lookup	utxorpc	POST	/utxorpc.v1alpha.query.QueryService/SearchUtxos	{"predicate":{"policyId":"Fj6GQNtGU+VaXqKtvVe1o8B9UiwLwNiie+px0Q=="}}
+utxorpc_readdata_existing	point_lookup	utxorpc	POST	/utxorpc.v1alpha.query.QueryService/ReadData	{"keys":["F8JiWvSBktPDuUPYJwUvCR5tuPbKRz1d6qyePbpcYds="]}
+rich_tokens_limit0	suspect	rich	GET	/cnt/tokens?limit=0	
+rich_tokens_top_supply_1	suspect	rich	GET	/cnt/tokens?limit=1	
+rich_tokens_top_supply_10	suspect	rich	GET	/cnt/tokens?limit=10	
+rich_tokens_alias_top_supply_10	suspect	rich	GET	/tokens?limit=10	
+rich_tokens_newest_1	suspect	rich	GET	/cnt/tokens?ranking=NEWEST&limit=1	
+rich_tokens_newest_10	suspect	rich	GET	/cnt/tokens?ranking=NEWEST&limit=10	
+rich_tokens_alias_newest_10	suspect	rich	GET	/tokens?ranking=NEWEST&limit=10	
+rich_tokens_most_holders_1	known_heavy	rich	GET	/cnt/tokens?ranking=MOST_HOLDERS&limit=1	
+rich_asset_existing	secondary_lookup	rich	GET	/asset/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1.963ca2dd865571d8e7d6f8fbbf1f56a64217b42a2a04ed3c017f5f6f	
+rich_asset_missing	secondary_lookup	rich	GET	/asset/00000000000000000000000000000000000000000000000000000000	
+rich_policy_existing	secondary_lookup	rich	GET	/policy/163e8640db4653e55a5ea2adbd57b5a3c07d522c0bc0d8a27bea71d1	
+rich_policy_missing	secondary_lookup	rich	GET	/policy/00000000000000000000000000000000000000000000000000000000	
+rich_address_existing	secondary_lookup	rich	GET	/address/addr_test1wzc765qxu6h5tg25u03tzr33q9au20pfa6qwzkgeeazvgfsfwa6t3	
+rich_transaction_existing	point_lookup	rich	GET	/transaction/f6b63494ca40f8390b9574ce43b4591b0a6ae84cf053e9a5621ce40ca8c9fa8a	
+rich_transaction_missing	point_lookup	rich	GET	/transaction/0000000000000000000000000000000000000000000000000000000000000000	
+rich_output_existing	point_lookup	rich	GET	/output/0@f6b63494ca40f8390b9574ce43b4591b0a6ae84cf053e9a5621ce40ca8c9fa8a	
+rich_output_missing	point_lookup	rich	GET	/output/0@0000000000000000000000000000000000000000000000000000000000000000	
+rich_handle_missing	point_lookup	rich	GET	/handle/not-a-real-handle-for-query-profile	
+rich_handle_missing_at_slot	point_lookup	rich	GET	/handle/not-a-real-handle-for-query-profile?at_slot=115769498	
+rich_dex_pools	projection	rich	GET	/dex/pools	
+rich_dex_pool_missing	projection	rich	GET	/dex/pool/not-a-real-pool-for-query-profile	
+rich_dex_pairs	projection	rich	GET	/dex/pairs	
+rich_dex_volume	projection	rich	GET	/dex/volume	
+rich_dex_trades_missing	projection	rich	GET	/dex/trades/not-a-real-pair-for-query-profile	
+rich_dex_ohlc_missing	projection	rich	GET	/dex/ohlc/not-a-real-pair-for-query-profile?interval_slots=3600	
