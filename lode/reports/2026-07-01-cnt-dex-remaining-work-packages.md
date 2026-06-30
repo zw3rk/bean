@@ -15,6 +15,9 @@ Primary references:
 - [Runbook - feed the bean-sentry mempool](../runbooks/sentry-mempool-feed.md) is the durable source
   for the production sentry fleet plus Cloudflare collector/R2 mempool path.
 - [bean-cnt-dex-analytics](../plan/bean-cnt-dex-analytics.md) remains the master todo ledger.
+- [Kalxas TapTools-plus roadmap](../plan/kalxas-taptools-plus-roadmap.md) and
+  [TapTools-plus comparison research](../research/dex/taptools-plus-kalxas-comparison.md) remain the
+  product-scope inputs for which CNT/DEX lanes are only the first data-product slice.
 - [Next DEX worker batch - 2026-06-30](2026-06-30-next-dex-worker-batch.md) has command shapes for
   the earlier split; this report supersedes it for current package order.
 
@@ -44,6 +47,8 @@ Still missing as explicit operator inputs or evidence:
 - A dated `SENTRY_COLLECTOR_R2_EVIDENCE` bundle proving live mainnet tx bodies through the
   sentry -> collector -> coordinator -> R2 -> ClickHouse -> public API path.
 - Source-authority manifests for Splash/Spectrum and VyFinance.
+- A dated TapTools-plus reconciliation artifact that maps the accepted CNT/DEX packages back to the
+  roadmap and comparison research, so TapTools parity gaps are not mistaken for closed CNT/DEX gates.
 
 ## Package 0 - branch and gate preflight
 
@@ -394,7 +399,48 @@ Acceptance:
 - Source manifests are durable and reviewable.
 - No public DEX registration happens before this gate passes.
 
-## Package 9 - final linear landing
+## Package 9 - TapTools-plus roadmap reconciliation
+
+Goal: carry the TapTools research into the CNT/DEX landing record without conflating broad
+TapTools-plus product parity with the narrower CNT/DEX evidence gates.
+
+Start inputs:
+
+- [Kalxas TapTools-plus roadmap](../plan/kalxas-taptools-plus-roadmap.md).
+- [TapTools-plus comparison research](../research/dex/taptools-plus-kalxas-comparison.md).
+- Accepted evidence from Packages 1-8.
+- Current public API status/coverage outputs and route samples.
+
+Steps:
+
+1. Create `lode/reports/taptools-plus-reconciliation-<run-id>/`.
+2. Build a table from the roadmap milestones that separates:
+   - covered by accepted CNT/DEX packages;
+   - implemented locally but not publicly accepted;
+   - still blocked on source authority, full-index vectors, or production deploy evidence;
+   - out of CNT/DEX scope and still owned by later TapTools-plus roadmap milestones.
+3. For DEX/token rows that claim coverage, attach the exact evidence artifact:
+   - public status and coverage JSON;
+   - route samples;
+   - ClickHouse/export promotion evidence;
+   - decoder/source authority report;
+   - UI screenshot or HTML evidence when the roadmap expects a user-facing surface.
+4. Update [bean-cnt-dex-analytics](../plan/bean-cnt-dex-analytics.md) with one checked historical
+   entry for the reconciliation run and leave exactly one unchecked todo for each remaining
+   TapTools-derived gap.
+5. Update [Kalxas TapTools-plus roadmap](../plan/kalxas-taptools-plus-roadmap.md) only for factual
+   state changes backed by artifacts. Do not mark broad TapTools-plus parity complete from CNT/DEX
+   coverage alone.
+
+Acceptance:
+
+- The reconciliation report links every accepted CNT/DEX claim to an artifact.
+- Remaining TapTools-plus gaps are explicit and not duplicated across lode todo surfaces.
+- Current public DEX rows remain stated exactly; `WINGRIDERS_V2`, MuesliSwap, GeniusYield,
+  Splash/Spectrum, and VyFinance are not marked public unless their package gates passed.
+- The roadmap still distinguishes read-only analytics from swaps/trading and wallet-secret handling.
+
+## Package 10 - final linear landing
 
 Goal: land only accepted work and evidence.
 
