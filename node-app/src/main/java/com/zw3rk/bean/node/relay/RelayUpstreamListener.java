@@ -179,12 +179,15 @@ final class RelayUpstreamListener implements AutoCloseable {
                   }
                 });
       }
-      // Follow the producer's chain into the shared window (relay = chain initiator).
+      // Follow the producer's chain into the shared window (relay = chain initiator). The ingress
+      // wants EVERY recent block's body, so hotWindow=MAX_VALUE keeps the original buffer →
+      // BlockFetch → addBlock behaviour (the cold-tail header-only branch is unreachable here).
       RelayFollower.syncInto(
           new ChainSyncClient(liveMux.channel(MiniProtocolId.CHAIN_SYNC)),
           new BlockFetchClient(liveMux.channel(MiniProtocolId.BLOCK_FETCH)),
           window,
-          running);
+          running,
+          Integer.MAX_VALUE);
     } catch (IOException | RuntimeException ended) {
       // connection setup/serve failed or dropped — quiet; the accept loop continues
     } finally {

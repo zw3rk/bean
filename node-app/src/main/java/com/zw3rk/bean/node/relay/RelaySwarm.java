@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
@@ -27,20 +28,32 @@ import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 /**
- * The fly.io diffusion swarm (#58 W8): each relay machine <b>header-only-follows</b> every other
- * machine in the app (discovered by {@link SwarmPeers}) into the <b>shared</b> {@link
- * WindowedChainReader}, so a chain entering at any single ingress (the one machine the producer's
- * anycast IPv4 reached) floods the mesh as cheap headers. Bodies are NOT pushed — they are pulled
- * on demand by the window's {@link SwarmBodyFetcher} only when a downstream peer asks (W8.3,
- * traffic-minimizing). Per-machine connections ride the private 6PN net, so they need no
- * producer-auth.
+ * The fly.io diffusion swarm (#58 W8): each relay machine follows every other machine in the app
+ * (discovered by {@link SwarmPeers}) into the <b>shared</b> {@link WindowedChainReader}, so a chain
+ * entering at any single ingress (the one machine the producer's anycast IPv4 reached) floods the
+ * mesh. Each follower runs a <b>hot-window follow</b> (#32): the recent {@link #HOT_WINDOW_BLOCKS}
+ * blocks are BlockFetched in <b>FULL</b> — so a non-ingress relay <b>holds and re-serves their
+ * bodies</b> immediately (no slow per-consumer on-demand pull) — while the deep cold tail stays
+ * cheap <b>header-only</b> gossip, its bodies pulled on demand by the window's {@link
+ * SwarmBodyFetcher} only when a downstream peer asks. Per-machine connections ride the private 6PN
+ * net, so they need no producer-auth.
  *
  * <p>Membership is dynamic: a manager loop reconciles the followed set with the latest discovery,
  * so a machine added (scale-up / restart) is followed within a poll, and a departed one's follower
- * ends when its connection drops. Reuses {@link RelayFollower#syncHeadersInto} for the header
- * pipeline.
+ * ends when its connection drops. Reuses {@link RelayFollower#syncInto} for the chain pipeline.
  */
 final class RelaySwarm implements AutoCloseable {
+
+  /**
+   * Hot-window depth for the swarm follow (#32): blocks within this many of the upstream tip are
+   * BlockFetched in FULL, so a non-ingress relay HOLDS and re-serves their bodies with no
+   * per-consumer on-demand round-trip; older blocks stay header-only and are pulled lazily by
+   * {@link SwarmBodyFetcher}. Sized to the genuinely-recent chain the network actually fetches —
+   * comfortably covering at-tip serving plus any small (a handful of blocks) reorg — while staying
+   * well below mainnet k=2160 so the deep history remains traffic-minimizing header gossip. (At
+   * Cardano's ~20s/block this is ~3h of recent chain.)
+   */
+  static final int HOT_WINDOW_BLOCKS = 600;
 
   private static final int CONNECT_TIMEOUT_MILLIS = 5_000;
   private static final long RECONNECT_BACKOFF_MILLIS = 3_000;
@@ -119,16 +132,21 @@ final class RelaySwarm implements AutoCloseable {
                   Thread.ofVirtual()
                       .name("swarm-keepalive-" + host)
                       .start(() -> periodicKeepAlive(keepAlive));
-                  // Headers only — no BlockFetch; bodies are pulled on demand by SwarmBodyFetcher.
-                  RelayFollower.syncHeadersInto(
-                      new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC)), window, running);
+                  // Hot-window follow (#32): the recent HOT_WINDOW_BLOCKS are BlockFetched in FULL
+                  // (so this non-ingress relay HOLDS and re-serves their bodies, not slow on-demand
+                  // pulls); the cold tail stays header-only, pulled on demand by SwarmBodyFetcher.
+                  RelayFollower.syncInto(
+                      new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC)),
+                      new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH)),
+                      window,
+                      running,
+                      HOT_WINDOW_BLOCKS);
                 } catch (RuntimeException dropped) {
                   // connection dropped / handshake refused — fall through to the backoff
                 }
                 // ALWAYS back off before reconnecting — not only after an exception. A peer with no
                 // chain yet (e.g. a freshly-deployed swarm before any producer connects) makes
-                // syncHeadersInto RETURN promptly (empty/Done), and reconnecting with no delay
-                // would
+                // syncInto RETURN promptly (empty/Done), and reconnecting with no delay would
                 // busy-loop (CPU + log spam + connection churn). Rate-limit every reconnect.
                 if (!running.getAsBoolean()) {
                   return;

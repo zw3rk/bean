@@ -139,7 +139,10 @@ public final class RelayFollower {
 
         ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
         BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-        syncInto(chainSync, blockFetch, window, running);
+        // The ingress (producer-follow) path fetches EVERY recent block's body: hotWindow=MAX_VALUE
+        // makes the cold-tail header-only branch unreachable (tip - blockNo never reaches MAX), so
+        // this stays byte-for-byte the original buffer → BlockFetch → addBlock behaviour.
+        syncInto(chainSync, blockFetch, window, running, Integer.MAX_VALUE);
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
           return; // graceful shutdown
@@ -162,13 +165,27 @@ public final class RelayFollower {
    * The core pipelined follow over an already-handshaked pair of initiator clients (package-private
    * so a test can drive it against a fake upstream). Fills/advances {@code window} until the
    * upstream says Done, the connection drops (the channel ops throw), or {@code running} goes
-   * false. Returns the number of blocks added this run.
+   * false. Returns the number of blocks/headers added this run.
+   *
+   * <p><b>Hot window (#32).</b> Blocks within {@code hotWindowBlocks} of the upstream tip ({@code
+   * tip - blockNo < hotWindowBlocks}) are fetched in <b>FULL</b> — buffered → ranged BlockFetch →
+   * {@link WindowedChainReader#addBlock} — so the relay <b>holds and re-serves their bodies</b>
+   * with no per-consumer on-demand round-trip. OLDER blocks (the cold tail) are appended
+   * <b>header-only</b> via {@link WindowedChainReader#addHeader}, their bodies pulled lazily on
+   * demand (traffic-min). A swarm (non-ingress) relay passes a finite window so recent diffusion is
+   * body-carrying while the deep history stays cheap header gossip; the ingress (producer-follow)
+   * path passes {@link Integer#MAX_VALUE} to fetch every block's body.
+   *
+   * @param hotWindowBlocks blocks this-many-or-fewer behind the tip are fetched in full; older ones
+   *     are header-only. {@link Integer#MAX_VALUE} ⇒ fetch every block's body (the original ingress
+   *     behaviour, since {@code tip - blockNo} can never reach {@code Integer.MAX_VALUE}).
    */
   static int syncInto(
       ChainSyncClient chainSync,
       BlockFetchClient blockFetch,
       WindowedChainReader window,
-      BooleanSupplier running) {
+      BooleanSupplier running,
+      int hotWindowBlocks) {
     // Resume by offering a LADDER of recent points (tip + exponential-offset ancestors), so a small
     // upstream rollback that happened while we were away intersects at a still-shared deeper point
     // —
@@ -232,10 +249,35 @@ public final class RelayFollower {
           }
           tip = Math.max(tip, rollForward.tip().blockNo());
           received = header.blockNo();
-          batch.add(new BufferedHeader(rollForward.header(), header));
-          if (batch.size() >= FETCH_BATCH_BLOCKS) {
+          if (tip - header.blockNo() >= hotWindowBlocks) {
+            // COLD tail (#32): older than the hot window — append HEADER-ONLY and let a consumer
+            // pull
+            // the body on demand (WindowedChainReader.block → BodyFetcher), minimizing intra-swarm
+            // traffic. Flush any buffered recent blocks FIRST so the window's linked chain stays
+            // contiguous: buffered blocks have a LOWER blockNo than this one, so they must be added
+            // before this header can link. (In a normal in-order catch-up the cold prefix precedes
+            // the hot suffix, so `batch` is already empty and the flush is a no-op; it only bites
+            // if
+            // the upstream tip jumps forward mid-catch-up and reclassifies a just-buffered block.)
             added += flushBatch(window, blockFetch, batch);
             batch.clear();
+            if (window.addHeader(
+                header.blockNo(),
+                header.slot(),
+                header.headerHash(),
+                header.prevHash(),
+                rollForward.header())) {
+              added++;
+            }
+          } else {
+            // HOT window: a recent block — buffer it for a ranged BlockFetch so the relay holds
+            // (and
+            // re-serves) its FULL body without a per-consumer on-demand round-trip.
+            batch.add(new BufferedHeader(rollForward.header(), header));
+            if (batch.size() >= FETCH_BATCH_BLOCKS) {
+              added += flushBatch(window, blockFetch, batch);
+              batch.clear();
+            }
           }
         }
         case ChainSyncMessage.RollBackward rollBackward -> {
@@ -267,96 +309,6 @@ public final class RelayFollower {
           added += flushBatch(window, blockFetch, batch);
           batch.clear();
           return added; // upstream terminated ChainSync cleanly — reconnect
-        }
-        default -> throw new ProtocolException("unexpected ChainSync message: " + update);
-      }
-    }
-    return added;
-  }
-
-  /**
-   * A <b>header-only</b> follow (#58 W8.3, the intra-swarm traffic-minimizing path): the same
-   * pipelined ChainSync as {@link #syncInto}, but each header is added via {@link
-   * WindowedChainReader#addHeader} and it <b>never BlockFetches</b>. Bodies are pulled on demand by
-   * {@link WindowedChainReader#block} (the window's {@code BodyFetcher}) only when a consumer
-   * actually requests one — so a body crosses the expensive 6PN swarm link once, only on real
-   * demand. Returns the number of headers added this run. (Structurally mirrors {@link #syncInto};
-   * the duplication is tracked for the W2.3 {@code N2nFollowClient} extraction.)
-   */
-  static int syncHeadersInto(
-      ChainSyncClient chainSync, WindowedChainReader window, BooleanSupplier running) {
-    List<Point> checkpoints = window.recentCheckpoints(CHECKPOINT_LADDER);
-    if (checkpoints.isEmpty()) {
-      checkpoints = List.of(Point.ORIGIN);
-    }
-    ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
-    if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
-      window.rollbackTo(Point.ORIGIN);
-      Point peerTip = notFound.tip().point();
-      if (peerTip.isOrigin()) {
-        return 0;
-      }
-      intersect = chainSync.findIntersect(List.of(peerTip));
-    }
-    if (!(intersect instanceof ChainSyncMessage.IntersectFound found)) {
-      throw new ProtocolException("swarm peer offered no usable intersection: " + intersect);
-    }
-
-    long received = received(window);
-    long tip = found.tip().blockNo();
-    int inFlight = 0;
-    boolean cursorPositioned = false;
-    int added = 0;
-
-    while (running.getAsBoolean()) {
-      int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH, tip - received));
-      while (inFlight < target) {
-        chainSync.sendRequestNext();
-        inFlight++;
-      }
-      ChainSyncMessage update = chainSync.receiveNext();
-      if (update instanceof ChainSyncMessage.AwaitReply) {
-        continue; // at the tip; nothing buffered (header-only). Load-bearing: NOT counted as a
-        // reply.
-      }
-      inFlight--;
-      switch (update) {
-        case ChainSyncMessage.RollForward rollForward -> {
-          cursorPositioned = true;
-          BlockHeader header = BlockHeader.decode(rollForward.header());
-          if (!header.isConway()) {
-            throw new ProtocolException(
-                "relay cannot window a non-Conway header (era codecs pending): "
-                    + header.era().map(e -> e.displayName()).orElse("unknown era"));
-          }
-          tip = Math.max(tip, rollForward.tip().blockNo());
-          received = header.blockNo();
-          if (window.addHeader(
-              header.blockNo(),
-              header.slot(),
-              header.headerHash(),
-              header.prevHash(),
-              rollForward.header())) {
-            added++;
-          }
-        }
-        case ChainSyncMessage.RollBackward rollBackward -> {
-          if (cursorPositioned) {
-            boolean rolled = window.rollbackTo(rollBackward.point());
-            if (!rolled && !rollBackward.point().isOrigin()) {
-              throw new ProtocolException(
-                  "swarm peer rolled back to a point outside our window ("
-                      + rollBackward.point()
-                      + ") — resyncing");
-            }
-          } else {
-            window.rollbackTo(rollBackward.point());
-            cursorPositioned = true;
-          }
-          received = received(window);
-        }
-        case ChainSyncMessage.Done ignored -> {
-          return added; // peer terminated ChainSync cleanly — reconnect
         }
         default -> throw new ProtocolException("unexpected ChainSync message: " + update);
       }

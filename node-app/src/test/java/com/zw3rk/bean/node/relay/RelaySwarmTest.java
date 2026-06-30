@@ -29,10 +29,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * End-to-end test of the traffic-minimizing swarm (#58 W8.3) with two real machines: an ingress
- * (machine A) holding full blocks, and a swarm follower (machine B) that <b>header-only-follows</b>
- * A and pulls a body <b>on demand</b> from A only when one is requested. Proves: headers gossip
- * across the swarm cheaply, and a body crosses the link once, lazily, byte-for-byte.
+ * End-to-end test of the hot-window swarm (#32) with two real machines: an ingress (machine A)
+ * holding full blocks, and a swarm follower (machine B) that <b>hot-window-follows</b> A. The
+ * recent chain is well within {@link RelaySwarm#HOT_WINDOW_BLOCKS}, so B BlockFetches every block's
+ * FULL body during the follow and <b>holds it for re-serving</b> — no slow per-consumer on-demand
+ * pull. windowB has <b>no</b> on-demand fetcher, so a body it serves can ONLY have come from the
+ * hot-window follow's cache — exactly the property #32 adds over the old header-only swarm. (The
+ * cold-tail header-only + lazy-pull behaviour beyond the hot window is unit-tested by {@code
+ * RelayFollowerTest.syncIntoCarriesRecentBodiesAndKeepsTheColdTailHeaderOnly}.)
  */
 final class RelaySwarmTest {
 
@@ -50,7 +54,7 @@ final class RelaySwarmTest {
 
   @Test
   @Timeout(40)
-  void aSwarmMachineHeaderFollowsAPeerAndPullsBodiesOnDemand() throws Exception {
+  void aSwarmMachineHotWindowFollowsAPeerAndHoldsFullBodiesForRecentBlocks() throws Exception {
     int k = 6;
     List<Blk> chain = RelayChainFixtures.chain(k);
 
@@ -64,24 +68,25 @@ final class RelaySwarmTest {
       relayA.start();
       int aPort = relayA.port();
 
-      // Machine B (swarm follower): discovers A as its only peer, header-only-follows it, and pulls
-      // bodies on demand from A (the SwarmBodyFetcher is B's window's refetch hook).
+      // Machine B (swarm follower): discovers A as its only peer and hot-window-follows it. All k
+      // blocks are within the hot window, so B BlockFetches their FULL bodies during the follow.
+      // windowB has NO on-demand fetcher — so any body it serves must be a held (cached) one.
       SwarmPeers peersB = new SwarmPeers("app.internal", Set.of(), name -> List.of("localhost"));
-      SwarmBodyFetcher fetcherB = new SwarmBodyFetcher(peersB::peers, aPort, MAGIC);
-      WindowedChainReader windowB = new WindowedChainReader(1000, 1000, fetcherB);
+      WindowedChainReader windowB = new WindowedChainReader(1000, 1000); // no refetch hook
       RelaySwarm swarmB = new RelaySwarm(peersB, aPort, MAGIC, windowB, running::get);
       swarmB.start();
 
-      // B header-follows A — the headers arrive (no body is BlockFetched during the follow).
+      // B follows A — the recent chain arrives with bodies (BlockFetched during the follow).
       await(() -> windowB.headerCount() == k, 25_000);
 
-      // On demand, B pulls a body from A; it matches A's body byte-for-byte.
-      Blk mid = chain.get(3);
-      byte[] pulled = windowB.block(mid.point()).orElseThrow();
-      assertArrayEquals(
-          windowA.block(mid.point()).orElseThrow(),
-          pulled,
-          "B pulled the body on demand from peer A, byte-for-byte");
+      // Every recent block's body is HELD by B, byte-for-byte — served from cache, not pulled on
+      // demand (windowB has no fetcher, so an absent body would surface as an empty Optional).
+      for (Blk b : chain) {
+        assertArrayEquals(
+            windowA.block(b.point()).orElseThrow(),
+            windowB.block(b.point()).orElseThrow(),
+            "B holds the recent body (hot-window full fetch), byte-for-byte: block " + b.blockNo());
+      }
 
       running.set(false);
       swarmB.close();

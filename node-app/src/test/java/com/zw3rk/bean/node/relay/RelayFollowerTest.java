@@ -38,7 +38,11 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
@@ -75,13 +79,23 @@ final class RelayFollowerTest {
         new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH)));
   }
 
-  /** Run {@link RelayFollower#syncInto} on a virtual thread; closing {@code conn.mux} stops it. */
+  /**
+   * Run {@link RelayFollower#syncInto} on a virtual thread; closing {@code conn.mux} stops it. Uses
+   * {@code hotWindow = MAX_VALUE} (every block fetched in full) — the producer-follow default.
+   */
   private static Thread runSync(Conn conn, WindowedChainReader window, AtomicBoolean running) {
+    return runSync(conn, window, running, Integer.MAX_VALUE);
+  }
+
+  /** As {@link #runSync(Conn, WindowedChainReader, AtomicBoolean)} with an explicit hot window. */
+  private static Thread runSync(
+      Conn conn, WindowedChainReader window, AtomicBoolean running, int hotWindowBlocks) {
     return Thread.ofVirtual()
         .start(
             () -> {
               try {
-                RelayFollower.syncInto(conn.chainSync(), conn.blockFetch(), window, running::get);
+                RelayFollower.syncInto(
+                    conn.chainSync(), conn.blockFetch(), window, running::get, hotWindowBlocks);
               } catch (RuntimeException stopped) {
                 // the test closed the mux to stop the follower — expected
               }
@@ -145,6 +159,65 @@ final class RelayFollowerTest {
         assertArrayEquals(
             b.body(), window.block(b.point()).orElseThrow(), "byte-exact body " + b.blockNo());
       }
+      stop(running, conn, follower);
+    }
+    upstreamDb.close();
+  }
+
+  // ---- hot window (#32): recent blocks carry full bodies; the cold tail is header-only ----------
+
+  @Test
+  @Timeout(30)
+  void syncIntoCarriesRecentBodiesAndKeepsTheColdTailHeaderOnly(@TempDir Path dir)
+      throws Exception {
+    int total = 10; // blocks 0..9, tip = 9
+    int hot = 3; // blocks within 3 of the tip (7,8,9) are fetched in full; 0..6 are header-only
+    ChainDb upstreamDb = new ChainDb(new ImmutableDb(dir.resolve("up")), 2160);
+    List<Blk> chain = RelayChainFixtures.chain(total);
+    RelayChainFixtures.seed(upstreamDb, chain);
+
+    // A spy upstream-refetch over the fixture bodies: records which points were pulled ON DEMAND,
+    // so
+    // the test can prove the recent bodies were carried by the follow (never pulled), while a
+    // cold-tail body is recoverable ONLY via this on-demand hook.
+    Map<Point, byte[]> bodies = new HashMap<>();
+    for (Blk b : chain) {
+      bodies.put(b.point(), b.body());
+    }
+    List<Point> pulled = new CopyOnWriteArrayList<>();
+    WindowedChainReader.BodyFetcher spy =
+        p -> {
+          pulled.add(p);
+          return Optional.ofNullable(bodies.get(p));
+        };
+
+    try (RelayServer upstream = new RelayServer(0, MAGIC, new ChainDbChainReader(upstreamDb))) {
+      upstream.start();
+      WindowedChainReader window = new WindowedChainReader(100, 100, spy);
+      AtomicBoolean running = new AtomicBoolean(true);
+      Conn conn = connect(upstream.port());
+      Thread follower = runSync(conn, window, running, hot);
+
+      await(() -> window.headerCount() == total, 20_000);
+
+      // RECENT (7,8,9) — carried in FULL by the follow: served from cache, the spy never consulted.
+      for (int i = total - hot; i < total; i++) {
+        Blk b = chain.get(i);
+        assertArrayEquals(
+            b.body(),
+            window.block(b.point()).orElseThrow(),
+            "recent body cached (not pulled): block " + b.blockNo());
+      }
+      assertTrue(pulled.isEmpty(), "recent bodies were carried by the follow — no on-demand fetch");
+
+      // COLD tail (block 0) — header-only: its body is absent from cache and is recovered ONLY by
+      // the on-demand fetcher (proving syncInto appended it via addHeader, not a full BlockFetch).
+      Blk cold = chain.get(0);
+      assertArrayEquals(
+          cold.body(), window.block(cold.point()).orElseThrow(), "cold body recovered on demand");
+      assertTrue(
+          pulled.contains(cold.point()), "the cold-tail body was header-only — pulled on demand");
+
       stop(running, conn, follower);
     }
     upstreamDb.close();
