@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -174,6 +175,43 @@ final class LedgerStateTrackerTest {
         Optional.of(HexFormat.of().formatHex(poolId)),
         t.ledgerState().delegatedPool(Credential.keyHash(staker)),
         "a Dijkstra block's delegation cert must fold into the live CertState, not be skipped");
+  }
+
+  @Test
+  void fromGenesisDijkstraSigmaReflectsFoldedStakeAfterBoundary() {
+    // GATE (#112): the from-genesis Dijkstra σ path end-to-end. A Dijkstra (arm-8) block's funding
+    // output + delegation cert fold into the live state (the #110 fix), and the epoch-boundary
+    // freeze publishes the pool's stake in poolDistributionForEpoch — the σ value leader election
+    // and the header verifier consume. The delegation made in epoch 0 governs epoch 2 (the mark
+    // frozen at the 0→1 boundary; the 2-epoch activation delay).
+    byte[] poolId = filled(28, 0xAA);
+    String poolHex = HexFormat.of().formatHex(poolId);
+    byte[] cred = filled(28, 0x55); // the stake credential embedded in baseAddress(0x55)
+
+    LedgerState ls = new LedgerState();
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    ls.seedSnapshots(empty, empty, empty, 0L); // epoch 0
+    ls.seedPoolVrfKeys(Map.of(poolHex, filled(32, 0x01))); // P has a VRF key ⇒ kept in σ
+    LedgerStateTracker t = new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"));
+
+    byte[] block =
+        dijkstraBlock(
+            100L,
+            filled(32, 0xC0),
+            bodyWithOutput(baseAddress(0x55), 100L), // fund cred C's base address with 100
+            delegationBody(cred, poolId)); // delegate C → P
+    t.applyBlock(new LedgerPoint(100L, filled(32, 0xD0)), block);
+    t.advanceEpochTo(86_400L); // cross into epoch 1 (freezes the mark from epoch 0's final state)
+
+    PoolDistribution pd = t.poolDistributionForEpoch(2L).orElseThrow(); // epoch 2 reads the mark
+    long sigmaNumerator =
+        pd.pools().stream()
+            .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(poolHex))
+            .findFirst()
+            .orElseThrow()
+            .stakeNumerator();
+    assertEquals(
+        100L, sigmaNumerator, "Dijkstra-folded delegated UTxO stake appears in σ after the freeze");
   }
 
   @Test
