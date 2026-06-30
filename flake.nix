@@ -48,6 +48,17 @@
           # build tool and the compile/test toolchain.
           gradle = pkgs.gradle_9;
 
+          # R environment for bean-index profile report rendering.
+          rProfileReports = pkgs.rWrapper.override {
+            packages = with pkgs.rPackages; [
+              dplyr
+              ggplot2
+              patchwork
+              scales
+              tidyr
+            ];
+          };
+
           # --- Cross-build a Raspberry-Pi / RockPi (linux/aarch64) node bundle from
           # ANY host whose nix-daemon can build aarch64-linux (e.g. an Apple-Silicon
           # Mac with the nix-darwin linux-builder). The application jars are
@@ -137,6 +148,7 @@
               pkgs.checkstyle
               pkgs.shellcheck
               pkgs.nixpkgs-fmt
+              rProfileReports
 
               # Fetching network config + ad-hoc CBOR/JSON inspection.
               pkgs.jq
