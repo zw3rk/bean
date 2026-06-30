@@ -370,6 +370,18 @@ final class ProducerWiring {
               }
               return r.shouldForge();
             };
+    // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
+    // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
+    // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending
+    // for 8 cores, the forge thread was descheduled past slot boundaries and silently dropped
+    // leader
+    // slots. The SlotClock + forge-metrics CSV are chain-level (identical for every pool), so
+    // resolve
+    // them ONCE here and share them. forgeSlotClock (built above for the caught-up gate) is the
+    // same
+    // 1s-slot clock from this network's system start, so reuse it as the producer clock too.
+    Path forgeCsv = ProducerService.forgeCsvPath(network);
+    java.util.List<ProducerService.PoolProducer> poolProducers = new java.util.ArrayList<>();
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
@@ -433,30 +445,25 @@ final class ProducerWiring {
                     "⚒️  block %d carried %d tx(s)%n", forged.blockNo(), included.size());
               }
             };
-        ProducerService.start(
-            network,
-            chainDb,
-            keys,
-            EpochSchedule.forNetwork(network),
-            new SlotClock(systemStart.get(), Duration.ofSeconds(1)),
-            HeaderMonitor.SLOTS_PER_KES_PERIOD,
-            HeaderMonitor.MAX_KES_EVOLUTIONS,
-            protocolMajor,
-            SnapshotLoader.loadNonces(snapshotStateBytes),
-            SnapshotLoader.loadEpoch(snapshotStateBytes),
-            HeaderMonitor.randomnessStabilisationWindow(
-                HeaderMonitor.securityParam(target.magic())),
-            HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-            pendingTxs,
-            onForged,
-            sigmaForEpoch,
-            followEpochNonce,
-            mayForge,
-            forgeableGate,
-            forgeSpinToBoundary,
-            forgeSpinPreBoundaryMillis,
-            latency,
-            running);
+        poolProducers.add(
+            ProducerService.buildPoolProducer(
+                chainDb,
+                keys,
+                EpochSchedule.forNetwork(network),
+                forgeSlotClock,
+                HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                HeaderMonitor.MAX_KES_EVOLUTIONS,
+                protocolMajor,
+                SnapshotLoader.loadNonces(snapshotStateBytes),
+                SnapshotLoader.loadEpoch(snapshotStateBytes),
+                HeaderMonitor.randomnessStabilisationWindow(
+                    HeaderMonitor.securityParam(target.magic())),
+                HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                pendingTxs,
+                onForged,
+                sigmaForEpoch,
+                followEpochNonce,
+                forgeableGate));
         System.out.printf(
             "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",
             keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor);
@@ -465,10 +472,25 @@ final class ProducerWiring {
         System.err.println("--producer: pool in " + keysDir + " disabled: " + e);
       }
     }
-    if (started == 0) {
+    if (poolProducers.isEmpty()) {
       System.err.println("--producer disabled: no pools could be started");
-    } else if (started > 1) {
-      System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
+    } else {
+      if (started > 1) {
+        System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
+      }
+      // ONE shared platform thread for every pool (#104) — the consolidation that removes the
+      // 40-thread contention. mayForge/spin/latency/forgeCsv are chain-level, passed once.
+      ProducerService.runConsolidated(
+          poolProducers,
+          network,
+          forgeSlotClock,
+          mayForge,
+          forgeSpinToBoundary,
+          forgeSpinPreBoundaryMillis,
+          latency,
+          forgeCsv,
+          protocolMajor,
+          running);
     }
     startSigmaDriftMonitor(tracker, chainDb, watchedPools, running);
   }

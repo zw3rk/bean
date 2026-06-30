@@ -17,15 +17,95 @@
 package com.zw3rk.bean.node.forge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.EpochSchedule;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 /**
  * #71 spin-to-boundary: how long the producer sleeps before busy-spinning the last stretch to the
- * slot boundary. Pure (no clock), so the policy is unit-testable; the busy-spin itself is wall-clock
- * and validated by the live {@code forge-metrics} wake_ms.
+ * slot boundary. Pure (no clock), so the policy is unit-testable; the busy-spin itself is
+ * wall-clock and validated by the live {@code forge-metrics} wake_ms.
+ *
+ * <p>#104 forge-thread consolidation: the consolidated per-slot step ({@link
+ * ProducerService#produceAll}) must forge <em>every</em> leading pool in one pass — the whole point
+ * of replacing one busy-spinning thread per pool with a single shared one — and honour the
+ * chain-level {@code mayForge} veto once for the whole slot.
  */
 final class ProducerServiceTest {
+
+  private static final Instant START = Instant.parse("2022-10-25T00:00:00Z");
+  private static final Clock CLOCK = Clock.fixed(START, ZoneOffset.UTC);
+
+  /**
+   * A stub pool whose {@link com.zw3rk.bean.node.forge.BlockProducer#produce produce} forges
+   * a placeholder block iff {@code leads}, counting its invocations in {@code produceCalls}. A
+   * non-null {@code followEpochNonce} means {@code produce} never touches the (here unused) Praos
+   * nonces, so the leadership/forge step is exercised without any crypto — the helper is what we
+   * are testing, not the forge itself.
+   */
+  private static ProducerService.PoolProducer stubPool(boolean leads, AtomicInteger produceCalls) {
+    BlockProducer.ForgeFn fn =
+        (wallClock, nonce, sigma, f) -> {
+          produceCalls.incrementAndGet();
+          return leads
+              ? Optional.of(
+                  new ForgeLoop.Forged(
+                      0, 0, new byte[] {1}, new byte[] {2}, new byte[] {3}, new byte[] {4}, null))
+              : Optional.empty();
+        };
+    BlockProducer producer =
+        new BlockProducer(
+            fn,
+            wallClock -> 0L, // slot 0
+            EpochSchedule.forNetwork("preview"),
+            0L, // stabilityWindow — unused (followEpochNonce supplied)
+            Ratio.of(1, 1),
+            null, // seedNonces — unused (followEpochNonce supplied)
+            0L, // seedEpoch
+            epoch -> Ratio.of(1, 1),
+            epoch -> new byte[] {9}); // followEpochNonce ≠ null ⇒ no own-nonce maintenance
+    // loop + onForged are irrelevant to produceAll (only the forged-block emission reads them).
+    return new ProducerService.PoolProducer(producer, null, "stub-pool", new AtomicLong(), null);
+  }
+
+  @Test
+  void consolidatedStepForgesEveryLeadingPool() {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(true, produceCalls),
+            stubPool(false, produceCalls),
+            stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes = ProducerService.produceAll(pools, CLOCK, () -> true);
+
+    long forged = outcomes.stream().filter(o -> o.forged().isPresent()).count();
+    assertEquals(2, forged, "both leading pools forge in the shared step — not just the first");
+    assertEquals(3, produceCalls.get(), "every pool's produce() is consulted exactly once");
+  }
+
+  @Test
+  void consolidatedStepForgesNothingWhenMayForgeVetoes() {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceAll(pools, CLOCK, () -> false);
+
+    assertTrue(outcomes.isEmpty(), "a chain-level mayForge veto skips the whole slot");
+    assertEquals(0, produceCalls.get(), "produce() is never called when the slot is vetoed");
+  }
 
   @Test
   void sleepsUntilThePreBoundaryWindow() {

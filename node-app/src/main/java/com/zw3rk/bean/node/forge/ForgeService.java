@@ -46,6 +46,11 @@ public final class ForgeService {
   private final ForgeLoop loop;
   private final SlotClock slotClock;
   private final Supplier<List<RawTx>> pendingTxs;
+  // #104: whether a detected leap is LOGGED here. The standalone single-pool runner logs its own
+  // leaps (true). The consolidated multi-pool runner drives every pool from ONE shared thread and
+  // logs the leap once at the loop level, so each per-pool service is built with logLeaps=false to
+  // avoid N duplicate lines — but it still COUNTS the leap (skippedSlots), the observable miss.
+  private final boolean logLeaps;
   private long lastSlot = -1; // the most recent slot already handled (forged or skipped)
   // #104: slots the loop LEAPED past without ever evaluating leadership. The runner snapshots
   // wall-clock at the top of each iteration and consumes exactly one slot per tick; if an iteration
@@ -67,9 +72,20 @@ public final class ForgeService {
    * (ordering, eviction); this driver only splices whatever it returns.
    */
   public ForgeService(ForgeLoop loop, SlotClock slotClock, Supplier<List<RawTx>> pendingTxs) {
+    this(loop, slotClock, pendingTxs, true);
+  }
+
+  /**
+   * As above, but with explicit control of leap logging. Pass {@code logLeaps = false} when an
+   * outer runner already logs slot leaps for this thread (the consolidated multi-pool producer logs
+   * once at the loop level); the service still counts the leap into {@link #skippedSlots()}. (#104)
+   */
+  public ForgeService(
+      ForgeLoop loop, SlotClock slotClock, Supplier<List<RawTx>> pendingTxs, boolean logLeaps) {
     this.loop = loop;
     this.slotClock = slotClock;
     this.pendingTxs = pendingTxs;
+    this.logLeaps = logLeaps;
   }
 
   /**
@@ -86,11 +102,13 @@ public final class ForgeService {
     // leader slot is in the gap it is lost with no other trace, so log + count it.
     long leaped = slotsLeaped(lastSlot, slot);
     if (leaped > 0) {
-      skippedSlots += leaped;
-      System.err.printf(
-          "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an uncontested leader"
-              + " slot in this gap is silently lost; #104)%n",
-          lastSlot, slot, leaped, lastSlot + 1, slot - 1);
+      skippedSlots += leaped; // counted regardless of logging — the observable miss signal
+      if (logLeaps) {
+        System.err.printf(
+            "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an uncontested leader"
+                + " slot in this gap is silently lost; #104)%n",
+            lastSlot, slot, leaped, lastSlot + 1, slot - 1);
+      }
     }
     lastSlot = slot;
     return loop.forgeSlot(slot, epochNonce, sigma, f, pendingTxs.get());

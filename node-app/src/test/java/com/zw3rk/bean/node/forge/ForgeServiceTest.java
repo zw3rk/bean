@@ -194,4 +194,20 @@ final class ForgeServiceTest {
     service.tick(at(105), nonce, Ratio.ZERO, Ratio.of(1, 20)); // STALL: leaps 102,103,104
     assertEquals(3, service.skippedSlots(), "the loop leaped 3 slots; the counter surfaces it");
   }
+
+  @Test
+  void countsLeapsEvenWhenLeapLoggingIsOff(@TempDir Path dir) throws IOException {
+    // #104 forge-thread consolidation: a pool's ForgeService is built with logLeaps=false because
+    // the ONE shared runner logs the leap once for the whole thread (else N pools each print the
+    // same line). The skippedSlots counter — the observable miss signal — must still increment: the
+    // leap COUNT is independent of whether THIS service prints the warning.
+    ForgeLoop loop = freshLoop(dir);
+    ForgeService service = new ForgeService(loop, SLOT_CLOCK, List::of, /* logLeaps= */ false);
+    byte[] nonce = bytes(4, 32);
+
+    service.tick(at(100), nonce, Ratio.ZERO, Ratio.of(1, 20)); // first tick: no leap
+    service.tick(at(101), nonce, Ratio.ZERO, Ratio.of(1, 20)); // healthy advance
+    service.tick(at(105), nonce, Ratio.ZERO, Ratio.of(1, 20)); // STALL: leaps 102,103,104
+    assertEquals(3, service.skippedSlots(), "leaps are counted regardless of logLeaps");
+  }
 }
