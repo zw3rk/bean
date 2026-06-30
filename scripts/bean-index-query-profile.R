@@ -237,8 +237,8 @@ ratio_lo  <- if (nrow(realtime) > 0) min(realtime$ratio, na.rm = TRUE) else NA_r
 ratio_hi  <- if (nrow(realtime) > 0) max(realtime$ratio, na.rm = TRUE) else NA_real_
 rt_med_lsm   <- median(realtime$p50_ms_LSM, na.rm = TRUE)
 rt_med_rocks <- median(realtime$p50_ms_RocksDB, na.rm = TRUE)
-rt_worst     <- max(realtime$worst_max, na.rm = TRUE)
-headroom     <- slow_ms / rt_worst
+rt_worst     <- if (nrow(realtime) > 0) max(realtime$worst_max, na.rm = TRUE) else NA_real_
+headroom     <- if (!is.na(rt_worst) && rt_worst > 0) slow_ms / rt_worst else NA_real_
 
 # Heavy-route asymmetries: routes where one backend timed out and the other did not.
 asym <- heavy %>%
@@ -250,6 +250,14 @@ asym <- heavy %>%
 rocks_only_timeout <- asym %>% filter(rk_to >= 1, lsm_to == 0)
 lsm_only_timeout   <- asym %>% filter(lsm_to >= 1, rk_to == 0)
 both_timeout       <- asym %>% filter(lsm_to >= 1, rk_to >= 1)
+rocksdb_clears_heavy <- asym %>%
+  filter((coalesce(timeouts_LSM, 0) > 0 | p50_ms_LSM > slow_ms) &
+         coalesce(timeouts_RocksDB, 0) == 0 &
+         p50_ms_RocksDB <= slow_ms)
+lsm_clears_heavy <- asym %>%
+  filter((coalesce(timeouts_RocksDB, 0) > 0 | p50_ms_RocksDB > slow_ms) &
+         coalesce(timeouts_LSM, 0) == 0 &
+         p50_ms_LSM <= slow_ms)
 
 route_count   <- nrow(catalog)
 realtime_count <- nrow(realtime)
@@ -283,14 +291,31 @@ caption_base <- sprintf(
 
 # Build a tidy verdict, computed from the data so it never drifts from the chart.
 verdict_lines <- c(
-  sprintf("VERDICT  -  On real-time reads the two backends are statistically tied; they diverge only on heavy aggregation routes, where LSM degrades more gracefully."),
+  if (nrow(realtime) > 0)
+    sprintf("VERDICT  -  On real-time reads the two backends are statistically tied; they diverge only on heavy aggregation routes, where LSM degrades more gracefully.")
+  else
+    sprintf("VERDICT  -  This filtered run contains only heavy routes; use it as targeted evidence for timeout/leaderboard behavior, not broad read latency."),
   "",
-  sprintf("- %d of %d routes are real-time reads: both backends finish in <= %s (worst case %s, ~%.0fx under the %.0f ms target).",
-          realtime_count, route_count, fmt_ms(rt_worst), fmt_ms(rt_worst), headroom, slow_ms),
-  sprintf("- Head-to-head on those routes is a wash: geometric-mean RocksDB/LSM p50 ratio = %.3f (per-route range %.2f-%.2f). Typical median ~%s either way.",
-          geo_ratio, ratio_lo, ratio_hi, fmt_ms((rt_med_lsm + rt_med_rocks) / 2)),
-  sprintf("- %d routes are heavy (Kupo wildcard scans + Rich-token leaderboards). Both backends miss the target here, so this is a query-shape limit, not a storage-engine verdict.",
-          heavy_count),
+  if (nrow(realtime) > 0)
+    sprintf("- %d of %d routes are real-time reads: both backends finish in <= %s (worst case %s, ~%.0fx under the %.0f ms target).",
+            realtime_count, route_count, fmt_ms(rt_worst), fmt_ms(rt_worst), headroom, slow_ms)
+  else
+    sprintf("- 0 of %d routes are real-time reads in this filtered dataset.", route_count),
+  if (nrow(realtime) > 0)
+    sprintf("- Head-to-head on those routes is a wash: geometric-mean RocksDB/LSM p50 ratio = %.3f (per-route range %.2f-%.2f). Typical median ~%s either way.",
+            geo_ratio, ratio_lo, ratio_hi, fmt_ms((rt_med_lsm + rt_med_rocks) / 2))
+  else
+    "- No real-time route ratio is computed for this filtered run.",
+  sprintf("- %d routes are heavy (Kupo wildcard scans + Rich-token leaderboards): at least one backend misses the %.0f ms target.",
+          heavy_count, slow_ms),
+  if (nrow(rocksdb_clears_heavy) > 0)
+    sprintf("- RocksDB stays within target on %d heavy route(s) where LSM is slow or timed out: %s.",
+            nrow(rocksdb_clears_heavy), paste(rocksdb_clears_heavy$route_id, collapse = ", "))
+  else NULL,
+  if (nrow(lsm_clears_heavy) > 0)
+    sprintf("- LSM stays within target on %d heavy route(s) where RocksDB is slow or timed out: %s.",
+            nrow(lsm_clears_heavy), paste(lsm_clears_heavy$route_id, collapse = ", "))
+  else NULL,
   if (nrow(rocks_only_timeout) > 0)
     sprintf("- RocksDB times out (>= %s) on %d heavy route(s) that LSM still completes: %s. LSM is the safer engine under load.",
             fmt_ms(curl_timeout_ms), nrow(rocks_only_timeout),
@@ -301,7 +326,12 @@ verdict_lines <- c(
             nrow(lsm_only_timeout), paste(lsm_only_timeout$route_id, collapse = ", "))
   else NULL,
   "",
-  "RECOMMENDATION  -  Keep LSM as the live backend: it is at parity on every real-time read and strictly safer on heavy routes. The heavy routes are an algorithmic problem (bound the scans / pre-aggregate the leaderboards), not a reason to change the storage engine."
+  if (nrow(realtime) > 0 && nrow(rocksdb_clears_heavy) > 0 && nrow(rocks_only_timeout) == 0)
+    "RECOMMENDATION  -  Promote RocksDB for read/query workloads that include token leaderboards: it is at parity on real-time reads and materially better on the measured leaderboard routes. Keep staged rollout and projection-persistence gates until those production-readiness items are signed off."
+  else if (nrow(realtime) == 0 && nrow(rocksdb_clears_heavy) > 0 && nrow(rocks_only_timeout) == 0)
+    "RECOMMENDATION  -  For this filtered heavy route, RocksDB is the viable backend: it completes within target while LSM times out. Use this as targeted evidence for the leaderboard fast path, not as a full-backend verdict."
+  else
+    "RECOMMENDATION  -  Treat heavy routes as query-shape risks and use the per-route evidence above when choosing rollout gates."
 )
 verdict_lines <- wrap_lines(verdict_lines[!vapply(verdict_lines, is.null, logical(1))], width = 116)
 
@@ -326,6 +356,14 @@ text_panel <- function(title, lines, title_size = 17, text_size = 3.4, mono = FA
 # backends, log-y so the ~1 ms cluster is fully resolved against the 10 ms target.
 headline_box <- function() {
   df <- measured %>% filter(route_id %in% realtime_routes)
+  if (nrow(df) == 0) {
+    return(text_panel(
+      "Real-time reads",
+      c("This profile contains no real-time routes after filtering.",
+        "The remaining pages focus on heavy-route behavior."),
+      text_size = 4
+    ))
+  }
   ggplot(df, aes(x = category, y = elapsed_ms, fill = backend)) +
     geom_boxplot(width = 0.62, outlier.size = 0.5, outlier.alpha = 0.35,
                  position = position_dodge(width = 0.7), linewidth = 0.3) +
@@ -348,6 +386,9 @@ headline_box <- function() {
 
 # Page 2: paired dumbbell of median latency, real-time routes only (linear ms).
 dumbbell_realtime <- function() {
+  if (nrow(realtime) == 0) {
+    return(text_panel("Real-time route medians", "No real-time routes are present in this filtered profile.", text_size = 4))
+  }
   ord <- realtime %>% arrange(pmax(p50_ms_LSM, p50_ms_RocksDB))
   long <- stats %>%
     filter(route_id %in% realtime_routes) %>%
@@ -381,6 +422,9 @@ dumbbell_realtime <- function() {
 # Page 3: the effect size itself - RocksDB/LSM p50 ratio, sorted, with the line
 # of equality and the geometric mean called out.
 ratio_plot <- function() {
+  if (nrow(realtime) == 0) {
+    return(text_panel("Real-time route ratio", "No RocksDB/LSM real-time ratio is available for this filtered profile.", text_size = 4))
+  }
   df <- realtime %>%
     arrange(ratio) %>%
     mutate(route_label = factor(route_label, levels = route_label),
@@ -411,6 +455,9 @@ ratio_plot <- function() {
 # Page 4: ECDF of real-time latency by category - a left-shifted curve is faster.
 ecdf_plot <- function() {
   df <- measured %>% filter(route_id %in% realtime_routes)
+  if (nrow(df) == 0) {
+    return(text_panel("Real-time latency distribution", "No real-time samples are present in this filtered profile.", text_size = 4))
+  }
   ggplot(df, aes(x = elapsed_ms, colour = backend)) +
     stat_ecdf(linewidth = 0.9, pad = FALSE) +
     facet_wrap(~ category, scales = "free_x") +
