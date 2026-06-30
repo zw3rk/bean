@@ -16,9 +16,8 @@ title: "Active DEX worker batch - 2026-06-30"
 ## Active assignments
 
 - `Einstein the 4th` (`019f165a-e528-74f2-98c3-6d349aed6484`) owns the bounded SundaeSwap V3
-  pool-spend audit tooling slice. The target gap is a dedicated audit CLI or equivalent indexed query
-  for remaining non-swap pool-spend variant discovery. This worker may edit only the Sundae
-  pool-spend audit/tooling files, focused tests, a Gradle task if needed, and tightly related notes.
+  pool-spend audit tooling slice. That assignment is now complete: the dedicated indexed query for
+  remaining non-swap pool-spend variant discovery exists as `:bean-index:sundaeV3PoolSpendAudit`.
 - `Sagan the 4th` (`019f165a-ff0d-7153-b0e8-f8366903223d`) is read-only and is auditing the parked
   operator/deploy lanes: WingRiders production coverage, CNT/CIP-26 recurring reload, Worker/static
   deploy evidence, deterministic mainnet mempool/live pending proof, Minswap V2 runtime/package, and
@@ -37,9 +36,9 @@ title: "Active DEX worker batch - 2026-06-30"
   checks; acceptance work remains tied to production inputs.
 - `Helmholtz the 5th` reported no additional protocol-discovery implementation worker is available
   without a complete mainnet off-heap/LSM index or source-authority evidence. Existing Gradle audit
-  tasks already cover Sundae order discovery, Splash/Spectrum consumed-order checks, Muesli AMM/order
-  book discovery, and GeniusYield order-book discovery; they remain parked until the index or primary
-  source inputs exist.
+  tasks already cover Sundae order and pool-spend discovery, Splash/Spectrum consumed-order checks,
+  Muesli AMM/order-book discovery, and GeniusYield order-book discovery; they remain parked until the
+  index or primary source inputs exist.
 - The Sundae pool-spend tooling slice was completed locally after the worker was stopped: added
   `SundaeSwapV3PoolSpendAuditMain` and the Gradle task `:bean-index:sundaeV3PoolSpendAudit`. The
   command writes JSON evidence before fail-closed `--require-*` checks and can be used on a complete

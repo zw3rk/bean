@@ -15,8 +15,8 @@ production `dex_swap` data.
 
 ## Preconditions
 
-- Box B has the updated `bean-index` source or bundle containing `SundaeSwapV3PoolAuditMain` with
-  `--out=<file>` and `CntDexExportMain` with
+- Box B has the updated `bean-index` source or bundle containing `SundaeSwapV3PoolAuditMain` and
+  `SundaeSwapV3PoolSpendAuditMain` with `--out=<file>` and `CntDexExportMain` with
   `--dex-only --dex=<DEX> --sundae-v3-fast-backfill`.
 - Box B has the settled stores:
   - `/srv/bean-index/fg/mainnet-lsm-idx`
@@ -86,6 +86,20 @@ jq -e '.dex == "SUNDAESWAP_V3" and (.decoded // 0) > 0 and has("statuses")' \
 Expected artifact: `sundae-v3-pool-audit-${RUN_ID}.json`, retained even if the audit exits non-zero.
 Do not continue while the audit reports unsupported statuses unless the exclusion is recorded in the
 production note.
+
+For residual non-swap pool-spend fixture discovery, run the indexed pool-spend audit before claiming
+new Sundae variant coverage:
+
+```sh
+nix develop --accept-flake-config -c gradle :bean-index:sundaeV3PoolSpendAudit \
+  -PsundaeV3PoolSpendAuditArgs="--off-heap-index=/srv/bean-index/fg/mainnet-lsm-idx --out=${EVIDENCE_DIR}/sundae-v3-pool-spend-audit-${RUN_ID}.json --require-non-swap-order --require-after-pool-context"
+test -s "${EVIDENCE_DIR}/sundae-v3-pool-spend-audit-${RUN_ID}.json"
+jq -e '.dex == "SUNDAESWAP_V3" and (.decoded_spent_pools // 0) > 0' \
+  "${EVIDENCE_DIR}/sundae-v3-pool-spend-audit-${RUN_ID}.json"
+```
+
+Use targeted `--require-order-kind=<kind>` runs for fee-withdraw/update, donation, record, or other
+missing variants, and keep those fixture gaps open until the archived JSON proves the variant exists.
 
 Create the filtered Box B artifact and stop before ClickHouse:
 

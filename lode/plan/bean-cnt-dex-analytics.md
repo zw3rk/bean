@@ -2108,12 +2108,15 @@ handoff-ready worker prompts, not local completion claims. The full batch plan i
   consumed-output filled/reconciled event before closing production decoding.
 - [ ] Full-index protocol-discovery worker prompt remains blocked on a complete mainnet off-heap/LSM
   index or db-sync-equivalent source: run `sundaeV3OrderAudit`, `muesliAmmOneSideDepositAudit`,
-  `muesliOrderBookAudit`, `geniusYieldOrderBookAudit`, and `splashSpectrumConsumedOrderAudit` with
-  fail-closed `--require-*` gates, archive JSON output, and only then assign fixture or decoder
-  follow-up workers. Concrete first commands include `splashSpectrumConsumedOrderAudit` with
-  `--require-spent-order --require-consumed-tx --require-before-pool-context
-  --require-after-pool-context`, and `sundaeV3OrderAudit` with `--require-record-order`. Sundae
-  non-swap pool-spend variant discovery is not yet covered by a dedicated audit command.
+  `sundaeV3PoolSpendAudit`, `muesliOrderBookAudit`, `geniusYieldOrderBookAudit`, and
+  `splashSpectrumConsumedOrderAudit` with fail-closed `--require-*` gates, archive JSON output, and
+  only then assign fixture or decoder follow-up workers. Concrete first commands include
+  `splashSpectrumConsumedOrderAudit` with `--require-spent-order --require-consumed-tx
+  --require-before-pool-context --require-after-pool-context`, `sundaeV3OrderAudit` with
+  `--require-record-order`, and `sundaeV3PoolSpendAudit` with `--require-non-swap-order
+  --require-after-pool-context` plus targeted `--require-order-kind=<kind>` probes. Sundae
+  non-swap pool-spend tooling is available; the remaining blocker is complete-index execution and
+  real fixture evidence for fee-withdraw/update/donation/record variants.
 - [ ] WingRiders production coverage worker prompt remains blocked on Box B/Box A/Cloudflare access:
   guarded export/load, public `WINGRIDERS_V2` coverage, filtered route samples, label audits, and
   dashboard evidence must all pass before `WINGRIDERS_V2` is public coverage.

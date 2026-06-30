@@ -152,6 +152,15 @@ JSON evidence before any fail-closed requirement exits. Example:
 -PsundaeV3OrderAuditArgs="--off-heap-index=<mainnet-lsm-dir>
 --out=lode/reports/<run>.json --require-record-order"`. Use
 `--require-additional-stake-variant` when the run is meant to prove new address-variant coverage.
+For pool-spend variant discovery, `:bean-index:sundaeV3PoolSpendAudit` scans spent decoded pool
+UTxOs, links consumed order inputs and replacement pool outputs through secondary indexes, records
+order kinds and pool-spend redeemer classes, and writes JSON evidence before fail-closed checks.
+Example:
+`nix develop --accept-flake-config -c gradle :bean-index:sundaeV3PoolSpendAudit
+-PsundaeV3PoolSpendAuditArgs="--off-heap-index=<mainnet-lsm-dir>
+--out=lode/reports/<run>-pool-spend.json --require-non-swap-order --require-after-pool-context"`.
+Use targeted `--require-order-kind=<kind>` probes for missing fee-withdraw/update/donation/record
+fixture searches.
 
 Concrete candidates now pinned in durable test resources:
 
@@ -211,7 +220,9 @@ Remaining fixture gaps:
   order fixtures. Use the full-index `sundaeV3OrderAudit` command above before accepting that the
   fixture is unavailable in a local/offline data source.
 - Non-swap pool spend/redeemer fixtures: fee withdrawal/update, donation, record, and any additional
-  variants not represented by the pinned deposit/withdrawal pool spends.
+  variants not represented by the pinned deposit/withdrawal pool spends. Use the full-index
+  `sundaeV3PoolSpendAudit` command above before accepting that a missing variant is unavailable in a
+  local/offline data source.
 - Full external oracle/comparison rows that include fee-side, protocol-fee, and payout-output
   breakdowns; the currently pinned Sundae GraphQL row is a gross-output comparison only.
 
@@ -260,7 +271,8 @@ Remaining fixture gaps:
   received amount and the current-state oracle fixture pins official pool fields, but neither provides
   that full historical fee/payout breakdown.
 - Non-swap pool spends: fee withdrawal, fee update, donation, record, and any additional variants
-  beyond the pinned deposit/withdrawal fixtures.
+  beyond the pinned deposit/withdrawal fixtures; the indexed `sundaeV3PoolSpendAudit` command is the
+  repeatable acquisition path once a complete mainnet index is available.
 - Order UTxO datum samples for `Record` and additional stake-address variants. `Swap`, `Deposit`,
   `Withdrawal`, `Donation`, and `Strategy` fixtures are present.
 - Additional negative fixtures where current tests do not already cover the case: malformed spend

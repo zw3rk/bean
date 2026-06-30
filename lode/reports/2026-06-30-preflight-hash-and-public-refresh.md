@@ -101,8 +101,8 @@ Results:
 - [x] Minswap V2 package preflight now validates the supplied SRI hash against the supplied tarball.
 - [x] Fresh no-secret public DEX/CNT, mempool, and source-authority evidence is archived.
 - [x] Stale todo wording about the package lane being unready is corrected.
-- [x] Full-index command handoff now distinguishes Sundae `Record` order audit coverage from missing
-  non-swap pool-spend variant tooling.
+- [x] Full-index command handoff now distinguishes Sundae `Record` order audit coverage and the later
+  `sundaeV3PoolSpendAudit` tooling coverage from the remaining real fixture/full-index evidence gaps.
 - [ ] Minswap V2 runtime deploy/freshness/live pending evidence remains open.
 - [ ] WingRiders public coverage remains open.
 - [ ] Recurring CNT/CIP-26 reload health remains open.
