@@ -1,0 +1,1 @@
+✓ CNT label audit: network=mainnet tokens=100 detail_rows=25 registry_rows=102 labels=125 shortened_raw_fallbacks=0

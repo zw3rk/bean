@@ -50,9 +50,15 @@ title: "Next backlog worker batch - 2026-06-30"
       test/worker-body-routes.test.ts
     ```
     Result: `97` tests passed.
-- [ ] No-secret public drift evidence.
-  - Work: run current public DEX/CNT, mempool, and source-authority checks while waiting. Treat output as
-    drift evidence only, not production acceptance.
+- [x] No-secret public drift evidence.
+  - Completed 2026-06-30 with run id `20260630T044213Z`; report:
+    [No-secret public drift evidence](2026-06-30-no-secret-public-drift-evidence.md).
+  - Evidence summary: public DEX/CNT, public mempool, and source-authority rechecks all passed as
+    no-secret drift evidence. Current public row DEXes remain `MINSWAP_V1`, `MINSWAP_V2`, and
+    `SUNDAESWAP_V3`; `WINGRIDERS_V2` remains implemented-only. Public mempool is reachable but empty
+    with `row_count=0` and `body_rows=0`. Source-authority snapshots refreshed but did not provide
+    durable deployed-source/hash authority for Splash/Spectrum or VyFinance.
+  - This does not close production coverage, reload, deploy, mempool, or source-authority gates.
   - Commands:
     ```sh
     RUN=$(date -u +%Y%m%dT%H%M%SZ)

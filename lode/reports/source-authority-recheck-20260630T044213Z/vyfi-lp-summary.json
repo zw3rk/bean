@@ -1,0 +1,9 @@
+{
+  "row_count": 307,
+  "unique_pool_validator_utxo_addresses": 307,
+  "unique_order_validator_utxo_addresses": 307,
+  "first_pair": "ADA/USDA",
+  "first_pool_address": "addr1z955fyznplf6hnuf4tgzwkpjqwe8x5yq7n5yrehp3xkypm9ksyd8pn7amnr48geat0yft0uezfunealzy4ghl0cayp4snfzxkj",
+  "first_order_address": "addr1w9wghyyx2kh4uekkvdj2jdfztggfenvt4nh9wnmn5s2gd7ga6tpvc",
+  "first_lp_token": "e4b858e5531da1ce3613750503ab1367fb2982320f107489c98402f6-567946695f4144412f555344415f4c50"
+}

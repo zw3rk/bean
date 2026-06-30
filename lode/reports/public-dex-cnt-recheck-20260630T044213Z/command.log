@@ -1,0 +1,11 @@
+✓ public CNT evidence: network=mainnet rows=100 cip26_rows=80
+✓ public DEX coverage: implemented_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3,WINGRIDERS_V2 public_row_dexes=MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3
+✓ public DEX global trades evidence: rows=5
+✓ public DEX order-detail evidence: rows=3
+✓ public mainnet HOSKY evidence: label=HOSKY ticker=HOSKY supply=1000000000000001 holders=153340
+✓ public mainnet HOSKY detail evidence: label=HOSKY ticker=HOSKY
+✓ public mainnet DEX pools evidence: pair_label=PAW/CHICOIN
+✓ public mainnet DEX pairs evidence: checked 200 aggregate row(s) for raw-label leaks
+✓ DEX pair-label audit: network=mainnet pools=200 pairs=200 volume=100 orderbook_fills=0 trades=5754 labels=30216 shortened_raw_fallbacks=25
+✓ CNT label audit: network=mainnet tokens=100 detail_rows=25 registry_rows=102 labels=125 shortened_raw_fallbacks=0
+✓ public DEX/CNT recheck evidence: network=mainnet out_dir=/Users/angerman/Projects/iohk/cardano-bean-cnt-dex-followups/lode/reports/public-dex-cnt-recheck-20260630T044213Z

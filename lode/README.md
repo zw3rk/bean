@@ -213,6 +213,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-next-backlog-worker-batch.md](reports/2026-06-30-next-backlog-worker-batch.md) — Next backlog worker batch - 2026-06-30
 - [reports/2026-06-30-next-dex-worker-batch.md](reports/2026-06-30-next-dex-worker-batch.md) — Next DEX worker batch - 2026-06-30
 - [reports/2026-06-30-next-parallel-dex-cnt-batch.md](reports/2026-06-30-next-parallel-dex-cnt-batch.md) — Next parallel DEX/CNT worker batch - 2026-06-30
+- [reports/2026-06-30-no-secret-public-drift-evidence.md](reports/2026-06-30-no-secret-public-drift-evidence.md) — No-secret public drift evidence - 2026-06-30
 - [reports/2026-06-30-parallel-worker-assignments.md](reports/2026-06-30-parallel-worker-assignments.md) — Parallel worker assignments - 2026-06-30
 - [reports/2026-06-30-pending-order-local-evidence.md](reports/2026-06-30-pending-order-local-evidence.md) — Pending-order local evidence bundle - 2026-06-30
 - [reports/2026-06-30-post-hardening-parallel-backlog.md](reports/2026-06-30-post-hardening-parallel-backlog.md) — Post-hardening parallel backlog reconciliation - 2026-06-30

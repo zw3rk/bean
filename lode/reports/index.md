@@ -74,6 +74,7 @@ title: "reports/ index"
 - [Next backlog worker batch - 2026-06-30](2026-06-30-next-backlog-worker-batch.md)
 - [Next DEX worker batch - 2026-06-30](2026-06-30-next-dex-worker-batch.md)
 - [Next parallel DEX/CNT worker batch - 2026-06-30](2026-06-30-next-parallel-dex-cnt-batch.md)
+- [No-secret public drift evidence - 2026-06-30](2026-06-30-no-secret-public-drift-evidence.md)
 - [Parallel worker assignments - 2026-06-30](2026-06-30-parallel-worker-assignments.md)
 - [Pending-order local evidence bundle - 2026-06-30](2026-06-30-pending-order-local-evidence.md)
 - [Post-hardening parallel backlog reconciliation - 2026-06-30](2026-06-30-post-hardening-parallel-backlog.md)
