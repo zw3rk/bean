@@ -424,9 +424,9 @@ public final class FullNodeMain {
       // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
       // does),
       // not just the chain tip — a lagging follower must still reject txs already expired in real
-      // time and admit ones whose start slot has passed. Preview/Preprod run 1-second slots from
-      // genesis so a linear SlotClock is exact; mainnet's Byron 20s-slot era breaks that mapping,
-      // so
+      // time and admit ones whose start slot has passed. networkSystemStart yields a 1s SlotClock
+      // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
+      // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
       // there we leave the tip-slot fallback (setWallClockSlot not called).
       Optional<Instant> systemStart = networkSystemStart(target.magic());
       if (systemStart.isPresent()) {
@@ -1698,16 +1698,27 @@ public final class FullNodeMain {
   }
 
   /**
-   * The genesis system start (midnight UTC) for networks whose slots are 1 second from genesis, so
-   * a single linear {@link SlotClock} maps wall-clock time to the absolute slot exactly (TX-4).
-   * Empty for mainnet (its Byron era used 20-second slots, so the linear mapping does not hold) and
-   * any unknown network — those keep the tip-slot fallback for validity-interval admission.
+   * The 1-second {@link SlotClock} anchor (UTC) for the networks bean forges on, chosen so a single
+   * linear 1s segment yields the <em>absolute</em> Praos slot for the current (Shelley-onward) era.
+   *
+   * <p>Preview is Shelley-from-genesis, so its anchor is the genuine genesis (2022-10-25 = slot 0).
+   * Preprod, like mainnet, has a <b>Byron prefix</b> (4 Byron epochs = 86,400 slots at 20s) before
+   * Shelley, so its Shelley transition (2022-06-21) is absolute slot 86,400, not 0. This clock has no
+   * Byron segment, so we anchor it 86,400 seconds (= the 86,400 prefix slots × 1s = exactly one day)
+   * <em>earlier</em>, at 2022-06-20, making {@code slotAt(2022-06-21) == 86,400} and every
+   * Shelley-era wall-clock slot the true absolute slot — matching {@link
+   * com.zw3rk.bean.ledger.conway.SlotTime#forNetwork} (preprod shelleyFirstSlot=86,400) and
+   * {@code EpochSchedule}. (A virtual pre-Shelley anchor, NOT preprod's real genesis 2022-06-01;
+   * valid only for slots ≥ 86,400, which is all the forge/mempool/leadership loops ever evaluate.)
+   * Empty for mainnet (208 Byron epochs — too large to fold into a 1s anchor) and unknown networks,
+   * which keep the tip-slot fallback. See {@code Regression_preprod_byron_slot_offset}.
    */
-  static Optional<Instant> networkSystemStart(long magic) {
+  public static Optional<Instant> networkSystemStart(long magic) {
     return switch ((int) magic) {
       case 1 ->
-          Optional.of(
-              LocalDate.of(2022, 6, 21).atStartOfDay(ZoneOffset.UTC).toInstant()); // Preprod
+          // Preprod: Shelley transition (2022-06-21 = abs slot 86,400) back-dated by the 86,400
+          // Byron-prefix slots (× 1s = 1 day) so the linear 1s clock reports the absolute slot.
+          Optional.of(LocalDate.of(2022, 6, 20).atStartOfDay(ZoneOffset.UTC).toInstant());
       case 2 ->
           Optional.of(
               LocalDate.of(2022, 10, 25).atStartOfDay(ZoneOffset.UTC).toInstant()); // Preview
