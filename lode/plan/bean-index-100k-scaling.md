@@ -143,13 +143,26 @@ backed by a single `ReentrantReadWriteLock` per live index. Wiring:
 Every bug found during implementation/review gets its own +/- and a regression
 test before the fix.
 
-## 1.6 Benchmark
+## 1.6 Benchmark — results
 
-A deterministic multi-thread read-throughput harness (JMH if the toolchain has
-it, else a fixed-work N-thread harness): measure read req/s at 1/2/4/8 threads
-under (a) the old `synchronized(index)` model and (b) the new read-lock model, on
-the in-memory backend (no native dep), to demonstrate the core-scaling unlock.
-Record the numbers back into this doc.
+`ConcurrentReadBenchmark` (in-memory backend, 4000 addresses, 8 lookups per op,
+fixed-window throughput): read throughput under the old `synchronized(index)`
+monitor vs the new `IndexLock` read lock, on an 8-core box.
+
+| threads | old monitor (op/s) | read lock (op/s) | speedup |
+|--------:|-------------------:|-----------------:|--------:|
+| 1 | 612,606 | 598,140 | 0.98× |
+| 2 | 496,489 | 1,210,079 | 2.44× |
+| 4 | 563,203 | 2,066,272 | 3.67× |
+| 8 | 491,170 | 2,467,328 | **5.02×** |
+
+Reading: the old monitor is **flat** (~0.5 M op/s, *degrading* slightly under
+contention) — it serializes every read onto one core. The read lock **scales**
+to ~5× at 8 cores, with negligible single-thread overhead (0.98× at 1 thread).
+Scaling is sub-linear (5× on 8 cores) because `ReentrantReadWriteLock`'s read
+lock still CASes a shared counter — the motivation for the Step-1b StampedLock
+optimistic / RocksDB-MVCC refinement (§1.7), which removes that shared write
+entirely on the read path.
 
 ## 1.7 Refinement (Step 1b, follow-on, not in the prototype)
 
