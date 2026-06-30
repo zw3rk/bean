@@ -55,6 +55,14 @@ final class KupoHttpServerTest {
 
   @BeforeEach
   void setUp() throws IOException {
+    server = new KupoHttpServer(sampleIndex());
+    int port = server.start(0);
+    base = "http://127.0.0.1:" + port;
+    client = HttpClient.newHttpClient();
+  }
+
+  /** The shared fixture index: one block with an ada output, an asset output, a datum/script/metadata. */
+  private InMemoryIndex sampleIndex() {
     InMemoryIndex index = new InMemoryIndex();
     WitnessSet wits =
         new WitnessSet(
@@ -74,11 +82,7 @@ final class KupoHttpServerTest {
                 Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))));
     index.apply(
         new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx, wits, aux, true))));
-
-    server = new KupoHttpServer(index);
-    int port = server.start(0);
-    base = "http://127.0.0.1:" + port;
-    client = HttpClient.newHttpClient();
+    return index;
   }
 
   @AfterEach
@@ -153,5 +157,55 @@ final class KupoHttpServerTest {
     assertEquals(200, r.statusCode());
     assertTrue(r.body().contains("bean_index_matches_total 2"), r.body());
     assertTrue(r.body().contains("bean_index_tip_slot 100"));
+  }
+
+  /**
+   * #32 crosscheck: every Kupo route returns a byte-identical status + body whether served by the
+   * default Helidon transport or the legacy JDK transport ({@code --legacy-http}). Two servers over
+   * the same fixture index are hit on a battery of representative paths and diffed.
+   */
+  @Test
+  void respondsIdenticallyOnBothTransports() throws Exception {
+    KupoHttpServer helidon = new KupoHttpServer(sampleIndex());
+    KupoHttpServer legacy = new KupoHttpServer(sampleIndex());
+    try {
+      int hPort = helidon.start(0, null, false);
+      int jPort = legacy.start(0, null, true);
+      HttpClient c = HttpClient.newHttpClient();
+      List<String> paths =
+          List.of(
+              "/health",
+              "/matches?allow_full_scan=true",
+              "/matches/" + CardanoAddress.toBech32(addrA),
+              "/matches/" + HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName()),
+              "/matches", // 400 wildcard-without-opt-in
+              "/datums/" + HEX.formatHex(Blake2b.hash256(witnessDatum)),
+              "/datums/" + "00".repeat(32), // 404
+              "/scripts/" + HEX.formatHex(script.scriptHash()),
+              "/metadata/100",
+              "/checkpoints",
+              "/patterns",
+              "/metrics",
+              "/unknown"); // 404
+      for (String path : paths) {
+        HttpResponse<String> h = sendGet(c, hPort, path);
+        HttpResponse<String> j = sendGet(c, jPort, path);
+        assertEquals(j.statusCode(), h.statusCode(), "status mismatch for " + path);
+        assertEquals(j.body(), h.body(), "body mismatch for " + path);
+        assertEquals(
+            j.headers().firstValue("content-type").orElse(""),
+            h.headers().firstValue("content-type").orElse(""),
+            "content-type mismatch for " + path);
+      }
+    } finally {
+      helidon.close();
+      legacy.close();
+    }
+  }
+
+  private static HttpResponse<String> sendGet(HttpClient c, int port, String path) throws Exception {
+    return c.send(
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
   }
 }

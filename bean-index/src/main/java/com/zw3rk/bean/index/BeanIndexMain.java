@@ -153,7 +153,8 @@ public final class BeanIndexMain {
                   port(opts, "--ogmios-ws-port", 1338),
                   port(opts, "--utxorpc-port", 50051),
                   port(opts, "--rich-port", 1443),
-                  opts.getOrDefault("--bind-host", "")),
+                  opts.getOrDefault("--bind-host", ""),
+                  opts.containsKey("--legacy-http")),
               projections.handleIndex(),
               projections.ledgerProjection(),
               projections.dexApi(),
@@ -848,7 +849,7 @@ public final class BeanIndexMain {
           ogmiosWs,
           utxorpc,
           rich,
-          kupo.start(ports.kupo(), ports.bindHostOrNull()),
+          kupo.start(ports.kupo(), ports.bindHostOrNull(), ports.legacyHttp()),
           ogmios.start(ports.ogmios(), ports.bindHostOrNull()),
           ogmiosWs.start(ports.ogmiosWs(), ports.bindHostOrDefault()),
           utxorpc.start(ports.utxorpc(), ports.bindHostOrNull()),
@@ -889,8 +890,17 @@ public final class BeanIndexMain {
     }
   }
 
-  /** The five surface ports (0 = ephemeral). */
-  public record Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich, String bindHost) {
+  /**
+   * The five surface ports (0 = ephemeral), the bind host, and the transport selector. {@code
+   * legacyHttp} (set by {@code --legacy-http}) serves the migrated surfaces on the legacy JDK server
+   * instead of the default Helidon transport (Step 3, lode/plan/bean-index-100k-scaling.md).
+   */
+  public record Ports(
+      int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich, String bindHost, boolean legacyHttp) {
+    public Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich, String bindHost) {
+      this(kupo, ogmios, ogmiosWs, utxorpc, rich, bindHost, false);
+    }
+
     public Ports(int kupo, int ogmios, int ogmiosWs, int utxorpc, int rich) {
       this(kupo, ogmios, ogmiosWs, utxorpc, rich, "");
     }

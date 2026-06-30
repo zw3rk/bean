@@ -16,25 +16,20 @@
  */
 package com.zw3rk.bean.index.http;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexQuery;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.MatchFilter;
 import com.zw3rk.bean.index.Pattern;
 import com.zw3rk.bean.index.QueryIndex;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
 
 /**
@@ -46,43 +41,50 @@ import java.util.function.Supplier;
  *
  * <p>The index is single-writer; every handler reads under the index read lock ({@code
  * index.read(...)}), so reads run concurrently and are excluded only while the ingest driver applies
- * a block. Backed by the JDK HTTP server with a virtual-thread executor — no third-party web
- * dependency (ADR-0011 dep policy).
+ * a block. The routing is transport-agnostic ({@link HttpRoute}): served by Helidon (default,
+ * HTTP/1.1 + h2c HTTP/2) or the legacy JDK server ({@code --legacy-http}) via {@link
+ * QueryHttpTransport}. Step 3, lode/plan/bean-index-100k-scaling.md.
  */
 public final class KupoHttpServer implements AutoCloseable {
 
   private static final HexFormat HEX = HexFormat.of();
 
+  /** The Kupo filter/query params {@link #route} reads (probed off {@link HttpReq}). */
+  private static final List<String> KUPO_PARAMS =
+      List.of(
+          "unspent",
+          "spent",
+          "order",
+          "created_after",
+          "created_before",
+          "spent_after",
+          "spent_before",
+          "allow_full_scan");
+
   private final QueryIndex index;
   private final IndexQuery query;
   private volatile boolean connected = true;
-  private HttpServer server;
-  private ExecutorService executor;
+  private QueryHttpTransport transport;
 
   public KupoHttpServer(QueryIndex index) {
     this.index = Objects.requireNonNull(index, "index");
     this.query = new IndexQuery(index);
   }
 
-  /** Start on {@code port} (0 = ephemeral); returns the bound port. */
-  public int start(int port) throws IOException {
+  /** Start on {@code port} (0 = ephemeral) on the default (Helidon) transport; returns the port. */
+  public int start(int port) {
     return start(port, null);
   }
 
-  /** Start on {@code bindHost}:{@code port} (0 = ephemeral); returns the bound port. */
-  public int start(int port, String bindHost) throws IOException {
-    server = HttpServer.create(address(port, bindHost), 0);
-    executor = HttpServerRuntime.newExecutor();
-    server.setExecutor(executor);
-    server.createContext("/", this::dispatch);
-    server.start();
-    return server.getAddress().getPort();
+  /** Start on {@code bindHost}:{@code port} on the default (Helidon) transport. */
+  public int start(int port, String bindHost) {
+    return start(port, bindHost, false);
   }
 
-  private static InetSocketAddress address(int port, String bindHost) {
-    return bindHost == null || bindHost.isBlank()
-        ? new InetSocketAddress(port)
-        : new InetSocketAddress(bindHost, port);
+  /** Start on {@code bindHost}:{@code port}; {@code legacy} selects the JDK fallback transport. */
+  public int start(int port, String bindHost, boolean legacy) {
+    transport = QueryHttpTransport.create(legacy);
+    return transport.start(port, bindHost, this::handle, KupoHttpServer::error);
   }
 
   public void setConnected(boolean connected) {
@@ -91,55 +93,52 @@ public final class KupoHttpServer implements AutoCloseable {
 
   @Override
   public void close() {
-    HttpServerRuntime.close(server, executor);
-    server = null;
-    executor = null;
-  }
-
-  private void dispatch(HttpExchange ex) throws IOException {
-    try {
-      if (!"GET".equals(ex.getRequestMethod())) {
-        respond(ex, 405, Json.obj().str("error", "method not allowed").build());
-        return;
-      }
-      String path = ex.getRequestURI().getPath();
-      Map<String, String> q = queryParams(ex);
-      route(ex, path, q);
-    } catch (IllegalArgumentException bad) {
-      respond(ex, 400, Json.obj().str("error", String.valueOf(bad.getMessage())).build());
-    } catch (RuntimeException err) {
-      respond(ex, 500, Json.obj().str("error", String.valueOf(err.getMessage())).build());
+    if (transport != null) {
+      transport.close();
+      transport = null;
     }
   }
 
-  private void route(HttpExchange ex, String path, Map<String, String> q) throws IOException {
+  /** Route a request to a reply; only GET is served. Bad input throws → mapped to 400 by {@link #error}. */
+  private HttpReply handle(HttpReq req) {
+    if (!"GET".equals(req.method())) {
+      return HttpReply.json(405, Json.obj().str("error", "method not allowed").build());
+    }
+    return route(req.path(), req);
+  }
+
+  /** Uncaught route exception → 400 for bad input, else 500 (preserves the JDK-server contract). */
+  private static HttpReply error(Throwable t) {
+    int status = t instanceof IllegalArgumentException ? 400 : 500;
+    return HttpReply.json(status, Json.obj().str("error", String.valueOf(t.getMessage())).build());
+  }
+
+  private HttpReply route(String path, HttpReq req) {
     if (path.equals("/health")) {
-      respond(ex, 200, readIndex(() -> KupoJson.health(index.tip().orElse(null), connected)));
+      return HttpReply.json(200, readIndex(() -> KupoJson.health(index.tip().orElse(null), connected)));
     } else if (path.equals("/matches")) {
       Pattern pattern = Pattern.any();
+      Map<String, String> q = params(req);
       requireBoundedPattern(pattern, q);
       List<Match> matches = readIndex(() -> query.query(pattern, filterOf(q)));
-      respond(ex, 200, KupoJson.matches(matches));
+      return HttpReply.json(200, KupoJson.matches(matches));
     } else if (path.startsWith("/matches/")) {
       Pattern pattern = KupoPattern.parse(segment(path, "/matches/"));
+      Map<String, String> q = params(req);
       requireBoundedPattern(pattern, q);
       List<Match> matches = readIndex(() -> query.query(pattern, filterOf(q)));
-      respond(ex, 200, KupoJson.matches(matches));
+      return HttpReply.json(200, KupoJson.matches(matches));
     } else if (path.startsWith("/datums/")) {
       Optional<byte[]> d = readIndex(() -> index.datum(HEX.parseHex(segment(path, "/datums/"))));
-      if (d.isPresent()) {
-        respond(ex, 200, KupoJson.datum(d.get()));
-      } else {
-        respond(ex, 404, Json.obj().nul("datum").build());
-      }
+      return d.isPresent()
+          ? HttpReply.json(200, KupoJson.datum(d.get()))
+          : HttpReply.json(404, Json.obj().nul("datum").build());
     } else if (path.startsWith("/scripts/")) {
       Optional<com.zw3rk.bean.index.ScriptEntry> s =
           readIndex(() -> index.script(HEX.parseHex(segment(path, "/scripts/"))));
-      if (s.isPresent()) {
-        respond(ex, 200, KupoJson.script(s.get()));
-      } else {
-        respond(ex, 404, Json.obj().nul("script").build());
-      }
+      return s.isPresent()
+          ? HttpReply.json(200, KupoJson.script(s.get()))
+          : HttpReply.json(404, Json.obj().nul("script").build());
     } else if (path.startsWith("/metadata/")) {
       long slot = Long.parseLong(segment(path, "/metadata/"));
       Json.Arr arr = Json.arr();
@@ -150,7 +149,7 @@ public final class KupoHttpServer implements AutoCloseable {
                 .str("raw_metadata", HEX.formatHex(m.bytes()))
                 .build());
       }
-      respond(ex, 200, arr.build());
+      return HttpReply.json(200, arr.build());
     } else if (path.equals("/checkpoints")) {
       Json.Arr arr = Json.arr();
       readIndex(index::tip)
@@ -158,13 +157,13 @@ public final class KupoHttpServer implements AutoCloseable {
               t ->
                   arr.raw(
                       Json.obj().num("slot_no", t.slot()).str("header_hash", t.hashHex()).build()));
-      respond(ex, 200, arr.build());
+      return HttpReply.json(200, arr.build());
     } else if (path.equals("/patterns")) {
-      respond(ex, 200, Json.arr().str("*").build());
+      return HttpReply.json(200, Json.arr().str("*").build());
     } else if (path.equals("/metrics")) {
-      respondText(ex, 200, metrics());
+      return HttpReply.text(200, "text/plain; version=0.0.4", metrics());
     } else {
-      respond(ex, 404, Json.obj().str("error", "not found").build());
+      return HttpReply.json(404, Json.obj().str("error", "not found").build());
     }
   }
 
@@ -189,13 +188,13 @@ public final class KupoHttpServer implements AutoCloseable {
     return index.read(read);
   }
 
-  private static void respondText(HttpExchange ex, int status, String body) throws IOException {
-    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-    ex.getResponseHeaders().set("Content-Type", "text/plain; version=0.0.4");
-    ex.sendResponseHeaders(status, bytes.length);
-    try (OutputStream os = ex.getResponseBody()) {
-      os.write(bytes);
+  /** The Kupo query params present on the request, as a map (presence-keyed filters need this). */
+  private static Map<String, String> params(HttpReq req) {
+    Map<String, String> map = new HashMap<>();
+    for (String key : KUPO_PARAMS) {
+      req.q(key).ifPresent(v -> map.put(key, v));
     }
+    return map;
   }
 
   /** Build a {@link MatchFilter} from the Kupo query parameters. */
@@ -241,30 +240,6 @@ public final class KupoHttpServer implements AutoCloseable {
 
   private static String segment(String path, String prefix) {
     return URLDecoder.decode(path.substring(prefix.length()), StandardCharsets.UTF_8);
-  }
-
-  private static Map<String, String> queryParams(HttpExchange ex) {
-    Map<String, String> map = new java.util.HashMap<>();
-    String raw = ex.getRequestURI().getRawQuery();
-    if (raw == null || raw.isEmpty()) {
-      return map;
-    }
-    for (String pair : raw.split("&")) {
-      int eq = pair.indexOf('=');
-      String key = URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq), StandardCharsets.UTF_8);
-      String val = eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
-      map.put(key, val);
-    }
-    return map;
-  }
-
-  private static void respond(HttpExchange ex, int status, String body) throws IOException {
-    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-    ex.getResponseHeaders().set("Content-Type", "application/json");
-    ex.sendResponseHeaders(status, bytes.length);
-    try (OutputStream os = ex.getResponseBody()) {
-      os.write(bytes);
-    }
   }
 
   /** Exposed for tests: the matches a pattern+params would return, as JSON. */
