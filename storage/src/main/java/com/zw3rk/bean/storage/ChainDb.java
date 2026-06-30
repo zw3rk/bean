@@ -209,6 +209,17 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * True once {@link #close()} has run. A reader that holds a ChainSync reply open at the tip (see
+   * {@code ChainDbChainReader.awaitNextHeader}) consults this so it bails the instant the store
+   * closes instead of re-entering {@link #awaitTipChange} — which, being closed, returns at once,
+   * turning the wait into a CPU-bound busy-spin that pins a virtual-thread carrier. Mirrors {@code
+   * WindowedChainReader.isClosed()}.
+   */
+  public synchronized boolean isClosed() {
+    return closed;
+  }
+
+  /**
    * Block until {@link #tipVersion()} differs from {@code lastSeenVersion} (the chain grew), the db
    * is closed, or {@code timeout} elapses — event-driven, no polling. Makes no guarantee about
    * which of those woke it; the caller re-checks {@link #nextHeader}. This is the low-latency

@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -74,6 +75,12 @@ final class RelayUpstreamListener implements AutoCloseable {
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain follow only
   private final BooleanSupplier running;
   private volatile boolean accepting = true;
+  // Active producer-dial-in muxes, tracked so close() tears them down deterministically. The follow
+  // parked at the tip and the TxSubmission2 inbound-tx push then observe channel.isOpen()==false
+  // and
+  // exit — instead of the tx push busy-spinning once the tx forwarder is closed but its channel
+  // lingers open.
+  private final Set<Mux> activeMuxes = ConcurrentHashMap.newKeySet();
 
   RelayUpstreamListener(
       int port,
@@ -112,6 +119,9 @@ final class RelayUpstreamListener implements AutoCloseable {
     } catch (IOException ignored) {
       // best-effort
     }
+    // Tear down every live producer connection so its follow + inbound-tx threads exit at once
+    // (only ever on shutdown, so a live producer link is never disturbed). Idempotent with serve().
+    activeMuxes.forEach(Mux::close);
   }
 
   private void acceptLoop() {
@@ -136,6 +146,13 @@ final class RelayUpstreamListener implements AutoCloseable {
               new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
               UPSTREAM_PROTOCOLS);
+      // Register before serving so close() can find this connection; re-check accepting to close
+      // the
+      // race with a concurrent close() (it sets accepting=false then closes every tracked mux).
+      activeMuxes.add(mux);
+      if (!accepting) {
+        return; // close() raced us; the finally unregisters + closes this mux
+      }
       mux.peerLabel("upstream " + socket.getRemoteSocketAddress());
       mux.start();
 
@@ -192,6 +209,7 @@ final class RelayUpstreamListener implements AutoCloseable {
       // connection setup/serve failed or dropped — quiet; the accept loop continues
     } finally {
       if (mux != null) {
+        activeMuxes.remove(mux);
         mux.close();
       }
       try {

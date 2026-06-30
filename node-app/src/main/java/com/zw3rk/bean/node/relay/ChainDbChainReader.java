@@ -168,6 +168,16 @@ public final class ChainDbChainReader implements ChainReader {
         return Optional.empty();
       }
       chainDb.awaitTipChange(version, Duration.ofNanos(remainingNanos));
+      if (chainDb.isClosed()) {
+        // The store closed while we held the reply open. awaitTipChange short-circuits on a closed
+        // store (it returns at once rather than parking), so looping back would busy-spin — pinning
+        // a virtual-thread carrier until the deadline and, accumulated across closed relays,
+        // starving
+        // the scheduler so fresh handshakes never get a carrier. Bail like WindowedChainReader
+        // does;
+        // the responder's `while (channel.isOpen())` loop then ends as its channel is torn down.
+        return Optional.empty();
+      }
     }
   }
 }

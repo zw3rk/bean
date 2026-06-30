@@ -38,6 +38,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.function.BiFunction;
@@ -134,6 +135,12 @@ public final class RelayServer implements AutoCloseable {
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
+  // Active per-connection muxes, tracked so close() can tear them all down deterministically
+  // (MUX-W2 shutdown). A serving connection is registered the moment its mux exists and
+  // unregistered
+  // in serve()'s finally; close() closes whatever is live so every responder parked in receive() or
+  // holding a ChainSync reply open at the tip sees channel.isOpen()==false and exits at once.
+  private final Set<Mux> activeMuxes = ConcurrentHashMap.newKeySet();
   private volatile boolean running = true;
 
   // #131: when set, advertise PeerSharingEnabled in our handshake AND serve the PeerSharing
@@ -359,6 +366,14 @@ public final class RelayServer implements AutoCloseable {
               new StreamBearer(socket.getInputStream(), socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
               Mux.N2N_PROTOCOLS);
+      // Register before serving so close() can find and tear down this connection. The `!running`
+      // re-check closes the race with a concurrent close(): close() sets running=false then closes
+      // every tracked mux, so either it sees ours (and closes it) or we see running==false here
+      // (and the finally closes it) — the connection is never left serving after shutdown.
+      activeMuxes.add(mux);
+      if (!running) {
+        return; // close() raced us; serve()'s finally unregisters + closes this mux
+      }
       mux.peerLabel("in " + socket.getRemoteSocketAddress());
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
@@ -485,6 +500,7 @@ public final class RelayServer implements AutoCloseable {
       }
     } finally {
       if (mux != null) {
+        activeMuxes.remove(mux);
         mux.close();
       }
       closeQuietly(socket);
@@ -576,5 +592,17 @@ public final class RelayServer implements AutoCloseable {
     } catch (IOException ignored) {
       // already closed
     }
+    // MUX-W2 (shutdown): drop every active connection's mux so its responder threads exit promptly
+    // —
+    // a ChainSync server parked at the tip (awaitNextHeader), a BlockFetch/KeepAlive/TxSubmission2
+    // responder parked in receive() — all observe channel.isOpen()==false and end, releasing their
+    // slots. Without this, close() only stopped *new* accepts; an already-serving connection
+    // lingered
+    // until the peer disconnected or the steady-state read timeout fired, and a reader closed
+    // underneath it (a closed ChainDb whose awaitTipChange no longer parks) would busy-spin a
+    // carrier
+    // in the meantime. This only ever runs on shutdown, so a live healthy peer is never affected.
+    // Idempotent with serve()'s own finally close.
+    activeMuxes.forEach(Mux::close);
   }
 }
