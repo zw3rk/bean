@@ -68,7 +68,21 @@ public record NodeConfig(
     // Co-located instances (T1.3 #49): the root dir for this node's db/ + snapshots (--db-dir).
     Path dbDir,
     // M9 (Leios): --leios-produce enables live EB/vote/cert production on a Dijkstra/Leios net.
-    boolean leiosProduce) {
+    boolean leiosProduce,
+    LeiosWire leiosWire) {
+
+  /**
+   * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
+   * plain Dijkstra RBs only) — required for the magic-164 demo prototype, whose mux tears down the
+   * bearer on the real-CIP ids 16/17 it does not implement (it speaks only the 2-protocol demo wire
+   * 18/19). {@code CIP} = the real CIP-0164 ids (16/17/18/19) for a bean↔bean Leios network.
+   * Default {@code CIP} (preserves the devnet); the magic-164 supervisor sets {@code --leios-wire
+   * none}. See lode/research/leios/testnet-wire.md.
+   */
+  public enum LeiosWire {
+    NONE,
+    CIP
+  }
 
   /**
    * #137 forge-veto rollout mode: OFF = the legacy {@code caughtUp}/{@code onBestValidatedChain}
@@ -329,6 +343,7 @@ public record NodeConfig(
     // together with --producer (it has no effect on a non-forging node). Settable via
     // BEAN_LEIOS_PRODUCE.
     boolean leiosProduce = isEnvTrue(System.getenv("BEAN_LEIOS_PRODUCE"));
+    LeiosWire leiosWire = LeiosWire.CIP; // default preserves the bean↔bean devnet; magic-164 → none
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -382,6 +397,7 @@ public record NodeConfig(
         case "--dns-nonblocking" -> System.setProperty("bean.dns.nonblocking", "true");
         case "--db-dir" -> dbDir = Path.of(args[++i]);
         case "--leios-produce" -> leiosProduce = true;
+        case "--leios-wire" -> leiosWire = LeiosWire.valueOf(args[++i].trim().toUpperCase());
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -420,7 +436,8 @@ public record NodeConfig(
         relayAuthSkey,
         relayAuthCert,
         dbDir,
-        leiosProduce);
+        leiosProduce,
+        leiosWire);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
