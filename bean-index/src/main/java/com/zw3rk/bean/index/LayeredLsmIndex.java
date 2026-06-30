@@ -126,7 +126,7 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
 
   @Override
   public int matchCount() {
-    return allMatches().size();
+    return base.matchCount() + overlay.matchCount();
   }
 
   @Override
@@ -235,7 +235,8 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
 
   @Override
   public List<MintEvent> assetMintHistory(AssetId asset) {
-    // Settled (base) events precede volatile (overlay) ones; sort by slot for a stable oldest-first.
+    // Settled (base) events precede volatile (overlay) ones; sort by slot for a stable
+    // oldest-first.
     List<MintEvent> events = new ArrayList<>(base.assetMintHistory(asset));
     events.addAll(overlay.assetMintHistory(asset));
     events.sort(Comparator.comparingLong(MintEvent::slot));
@@ -299,7 +300,8 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
     }
     List<BlockProtoCount> out = new ArrayList<>();
     merged.forEach(
-        (packed, cnt) -> out.add(new BlockProtoCount((int) (packed >> 32), (int) (long) packed, cnt[0])));
+        (packed, cnt) ->
+            out.add(new BlockProtoCount((int) (packed >> 32), (int) (long) packed, cnt[0])));
     return out;
   }
 
@@ -310,7 +312,9 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
   @Override
   public List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
     return mergeDistinct(
-        base.pageDistinctAddresses(after, limit), overlay.pageDistinctAddresses(after, limit), limit);
+        base.pageDistinctAddresses(after, limit),
+        overlay.pageDistinctAddresses(after, limit),
+        limit);
   }
 
   @Override
@@ -409,7 +413,9 @@ public final class LayeredLsmIndex implements LiveIndex, AutoCloseable {
     }
     Match.Spend spend = new Match.Spend(point, spendingTxId, inputIndex, redeemer);
     baseSpendTombstones.put(ref, spend);
-    tombstonesBySpendingTx.computeIfAbsent(HEX.formatHex(spendingTxId), k -> new LinkedHashSet<>()).add(ref);
+    tombstonesBySpendingTx
+        .computeIfAbsent(HEX.formatHex(spendingTxId), k -> new LinkedHashSet<>())
+        .add(ref);
     undo.entries().add(new TombstoneEntry(ref, spend));
   }
 
