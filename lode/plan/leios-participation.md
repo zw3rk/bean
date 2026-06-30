@@ -178,8 +178,21 @@ key material or expects a new cert — **the open question (pin from PR #2074 / 
   **ledger peers** (stake-weighted discovery from on-chain pool *relays*) dial you; **Fait-Accompli**
   committee membership is stake-derived; **VRF** leader election is stake-derived. Caveats: declare
   relays in your reg cert + be publicly reachable; add the bootstrap relay to `localRoots`; CIP-0164
-  §8 puts voters behind relays (IP masking) operationally; and check the **`d`/decentralisation**
-  param — if `d>0`, a registered pool may *vote* (committee is stake-based) but not yet *forge* RBs.
+  §8 puts voters behind relays (IP masking) operationally.
+  > **The `d`/decentralisation param is a NON-issue on Dijkstra (corrected 2026-06-30).** An earlier
+  > draft warned "if `d>0`, a registered pool may vote but not forge RBs" — that is **WRONG for any
+  > Babbage+ chain.** `d` is a *Shelley-era-only* parameter: it is **removed at the Alonzo→Babbage
+  > hard fork** (cardano-ledger `eras/babbage/.../PParams.hs:187` `UpgradePParams (BabbageEra) = ()`,
+  > and the d-getter is pinned off: `:211` `ppDG = to (const minBound)` = `UnitInterval 0` =
+  > full decentralisation; type-gated `ProtVerAtMost era 6`), and is **absent from Conway/Dijkstra
+  > PParams entirely.** Dijkstra runs on **Praos** (ouroboros-consensus `Shelley/HFEras.hs:60`
+  > `StandardDijkstraBlock = ShelleyBlock (Praos StandardCrypto) DijkstraEra`), whose `checkIsLeader`
+  > (`Protocol/Praos.hs:403,411,548-551`) is a **pure VRF-vs-σ test with no overlay schedule and no
+  > `lvD` field** — the `d`-keyed OBFT overlay only ever existed in **TPraos** (Shelley–Alonzo,
+  > `Protocol/TPraos.hs:318,353`). So magic-164 (live RBs are arm-8 **Dijkstra**) lets **every
+  > registered pool forge on VRF leader election**, exactly as the Leios engineers stated; the
+  > Shelley-genesis `decentralisationParam: 1` is **inert** on this chain. Never gate forging on the
+  > genesis `d` post-Babbage — ask which *era* the chain is in.
 - **With the faucet this is reachable on the deployed net now** — fund → register → delegate stake →
   discovered + committee-eligible. No operator provisioning needed.
 

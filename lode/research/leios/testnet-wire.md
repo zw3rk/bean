@@ -275,8 +275,14 @@ These are the only blockers — the wire shape + diffusion are already correct.
 - **Credentials:** the cold/VRF/KES key *files* are network-agnostic — reuse across
   preview/preprod/Leios. With **faucet access** you fund a magic-164 payment+stake address, submit a
   pool-registration cert (deposit from faucet funds), and delegate stake — the standard SPO flow
-  (bean did the analogue on Preview at M4.5). Caveat the **`d`/decentralisation** param: if `d>0`,
-  registered (non-federation) pools may vote but not yet *forge* RBs — check it in the pinned config.
+  (bean did the analogue on Preview at M4.5). **The `d`/decentralisation param does NOT apply here
+  (corrected 2026-06-30):** `d` is a *Shelley-era-only* knob, **removed at the Alonzo→Babbage hard
+  fork** (cardano-ledger `eras/babbage/.../PParams.hs:187,211` — `UpgradePParams (BabbageEra) = ()`,
+  `ppDG = to (const minBound)` = 0; absent in Conway/Dijkstra PParams). Dijkstra runs on **Praos**
+  (`Shelley/HFEras.hs:60`), whose `checkIsLeader` (`Protocol/Praos.hs:403,548-551`) is pure VRF-vs-σ
+  with **no overlay / no `lvD`** — the `d`-keyed OBFT overlay only ever existed in TPraos
+  (Shelley–Alonzo). So magic-164's genesis `decentralisationParam: 1` is **inert**: every registered
+  pool forges RBs on VRF leader election. Do not gate forging on the genesis `d` post-Babbage.
 - **The one genuinely-new credential is the Leios BLS voting key.** The genesis/config carries **no
   committee/vote-key material** and the demo pools have **no BLS file**, so the patched node either
   **derives** the vote key from existing pool key material (ideal — then your existing keys suffice)
