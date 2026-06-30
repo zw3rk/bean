@@ -26,7 +26,11 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.OutputRef;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** The chain-event ingestor: roll-forward / roll-back / roll-back-to-origin (ADR-0011; rules 4/8). */
 final class IndexIngestorTest {
@@ -59,5 +63,59 @@ final class IndexIngestorTest {
     ingestor.ingest(new ChainEvent.RollBackwardToOrigin());
     assertTrue(idx.tip().isEmpty());
     assertEquals(0, idx.matchCount());
+  }
+
+  @Test
+  @Timeout(10)
+  void stopAndDrainWaitsForPublishAndRejectsLaterEvents() throws Exception {
+    InMemoryIndex idx = new InMemoryIndex();
+    ChainEventBus bus = new ChainEventBus();
+    CountDownLatch publishEntered = new CountDownLatch(1);
+    CountDownLatch releasePublish = new CountDownLatch(1);
+    CountDownLatch stopReturned = new CountDownLatch(1);
+    AtomicInteger publishes = new AtomicInteger();
+    bus.subscribe(
+        event -> {
+          publishes.incrementAndGet();
+          publishEntered.countDown();
+          try {
+            releasePublish.await(5, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        });
+    IndexIngestor ingestor = new IndexIngestor(idx, bus);
+
+    Thread ingesting =
+        Thread.ofVirtual()
+            .start(() -> ingestor.ingest(new ChainEvent.RollForward(emptyBlock(100, 0xA1, 1))));
+    assertTrue(publishEntered.await(1, TimeUnit.SECONDS), "publish is in flight");
+
+    Thread stopping =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  ingestor.stopAndDrain();
+                  stopReturned.countDown();
+                });
+    assertFalse(stopReturned.await(100, TimeUnit.MILLISECONDS), "stop waits for publish");
+
+    releasePublish.countDown();
+    ingesting.join();
+    stopping.join();
+
+    assertTrue(stopReturned.await(1, TimeUnit.SECONDS), "stop returned after publish drained");
+    assertEquals(new IndexPoint(100, Fixtures.hash32(0xA1)), idx.tip().orElseThrow());
+
+    ingestor.ingest(new ChainEvent.RollForward(emptyBlock(200, 0xB2, 2)));
+    assertEquals(
+        new IndexPoint(100, Fixtures.hash32(0xA1)),
+        idx.tip().orElseThrow(),
+        "events after stop are ignored");
+    assertEquals(1, publishes.get(), "ignored events are not published to projections");
+  }
+
+  private static IngestBlock emptyBlock(long slot, int hashFill, long blockNo) {
+    return new IngestBlock(Fixtures.point(slot, hashFill), blockNo, List.of());
   }
 }

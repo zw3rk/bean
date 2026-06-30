@@ -30,6 +30,7 @@ public final class IndexIngestor {
 
   private final LiveIndex index;
   private final ChainEventBus bus; // nullable: republishes applied events to reactive consumers
+  private boolean accepting = true;
 
   public IndexIngestor(LiveIndex index) {
     this(index, null);
@@ -42,17 +43,33 @@ public final class IndexIngestor {
 
   /** Apply one chain event (roll forward / roll back / roll back to origin). */
   public void ingest(ChainEvent event) {
-    synchronized (index) {
-      switch (event) {
-        case ChainEvent.RollForward f -> index.apply(f.block());
-        case ChainEvent.RollBackward b -> index.rollbackTo(b.target());
-        case ChainEvent.RollBackwardToOrigin ignored -> index.rollbackToOrigin();
+    synchronized (this) {
+      if (!accepting) {
+        return;
+      }
+      synchronized (index) {
+        switch (event) {
+          case ChainEvent.RollForward f -> index.apply(f.block());
+          case ChainEvent.RollBackward b -> index.rollbackTo(b.target());
+          case ChainEvent.RollBackwardToOrigin ignored -> index.rollbackToOrigin();
+        }
+      }
+      // Publish after the index lock: a watcher may query the index, which takes the same monitor.
+      // Keep it inside the ingestor lifecycle lock so stopAndDrain observes projection subscribers.
+      if (bus != null) {
+        bus.publish(event);
       }
     }
-    // Publish outside the lock: a watcher may query the index, which takes the same monitor.
-    if (bus != null) {
-      bus.publish(event);
-    }
+  }
+
+  /**
+   * Stop accepting new events and wait until any in-flight publish has completed.
+   *
+   * <p>Used during shutdown before persisting side projections: the RocksDB index tip and the
+   * projection bundle must be observed after the same last accepted event.
+   */
+  public synchronized void stopAndDrain() {
+    accepting = false;
   }
 
   public LiveIndex index() {

@@ -159,7 +159,7 @@ public final class BeanIndexMain {
           .addShutdownHook(
               new Thread(
                   () -> {
-                    stopFollow(follow);
+                    stopIngest(follow, ingestor);
                     servers.close();
                     try {
                       persistRuntimeProjections(opts, index, network, projections);
@@ -452,15 +452,20 @@ public final class BeanIndexMain {
             + snapshots.size());
   }
 
-  private static void stopFollow(Thread follow) {
+  private static void stopIngest(Thread follow, IndexIngestor ingestor) {
     if (follow == null) {
+      ingestor.stopAndDrain();
       return;
     }
     follow.interrupt();
+    ingestor.stopAndDrain();
     try {
       follow.join(10_000);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    }
+    if (follow.isAlive()) {
+      System.err.println("[bean-index] WARNING: follow thread still stopping; ingest is drained");
     }
   }
 
