@@ -67,6 +67,7 @@ title: "reports/ index"
 - [bean-index LSM vs RocksDB query profile](2026-06-30-bean-index-query-profile.md)
 - [CNT/DEX gate preflight helper - 2026-06-30](2026-06-30-gate-preflight-helper.md)
 - [Local actionability fixes and public drift - 2026-06-30](2026-06-30-local-actionability-and-public-drift.md)
+- [Local CNT/DEX preflight refresh - 2026-06-30](2026-06-30-local-preflight-refresh.md)
 - [Minswap V2 pool-context hardening - 2026-06-30](2026-06-30-minswap-v2-context-hardening.md)
 - [Next DEX worker batch - 2026-06-30](2026-06-30-next-dex-worker-batch.md)
 - [Next parallel DEX/CNT worker batch - 2026-06-30](2026-06-30-next-parallel-dex-cnt-batch.md)

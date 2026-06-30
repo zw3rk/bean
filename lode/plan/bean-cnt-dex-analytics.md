@@ -2286,6 +2286,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   DEX row set remains `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, sampled CNT/CIP-26 and DEX label audits
   pass, mainnet mempool remains `rows=0`, and Splash/Spectrum plus VyFinance still lack source
   authority sufficient for public registration.
+- [x] Current local preflight refresh is archived:
+  [Local CNT/DEX preflight refresh - 2026-06-30](../reports/2026-06-30-local-preflight-refresh.md)
+  records `cnt-dex-gate-preflight-20260630T010000Z.properties` after the latest rebase. All remaining
+  lane readiness flags are still `false`; only `wrangler_or_npx_ready=true` is locally satisfied, so
+  the operator, full-index, mempool, source-authority, Minswap V2 runtime/package, and landing gates
+  remain unchecked.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered

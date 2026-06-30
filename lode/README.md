@@ -202,6 +202,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-bean-index-query-profile.md](reports/2026-06-30-bean-index-query-profile.md) — bean-index LSM vs RocksDB query profile
 - [reports/2026-06-30-gate-preflight-helper.md](reports/2026-06-30-gate-preflight-helper.md) — CNT/DEX gate preflight helper - 2026-06-30
 - [reports/2026-06-30-local-actionability-and-public-drift.md](reports/2026-06-30-local-actionability-and-public-drift.md) — Local actionability fixes and public drift - 2026-06-30
+- [reports/2026-06-30-local-preflight-refresh.md](reports/2026-06-30-local-preflight-refresh.md) — Local CNT/DEX preflight refresh - 2026-06-30
 - [reports/2026-06-30-minswap-v2-context-hardening.md](reports/2026-06-30-minswap-v2-context-hardening.md) — Minswap V2 pool-context hardening - 2026-06-30
 - [reports/2026-06-30-next-dex-worker-batch.md](reports/2026-06-30-next-dex-worker-batch.md) — Next DEX worker batch - 2026-06-30
 - [reports/2026-06-30-next-parallel-dex-cnt-batch.md](reports/2026-06-30-next-parallel-dex-cnt-batch.md) — Next parallel DEX/CNT worker batch - 2026-06-30
