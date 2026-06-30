@@ -224,6 +224,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-06-30-public-evidence-refresh.md](reports/2026-06-30-public-evidence-refresh.md) — Public evidence refresh - 2026-06-30
 - [reports/2026-06-30-public-mempool-recheck.md](reports/2026-06-30-public-mempool-recheck.md) — Public mempool route recheck
 - [reports/2026-06-30-public-recheck-wrapper-fix.md](reports/2026-06-30-public-recheck-wrapper-fix.md) — Public DEX/CNT recheck wrapper fix
+- [reports/2026-06-30-rocksdb-promotion-fix-review.md](reports/2026-06-30-rocksdb-promotion-fix-review.md) — Review — RocksDB backend promotion & correctness fixes
 - [reports/2026-06-30-source-authority-refresh.md](reports/2026-06-30-source-authority-refresh.md) — DEX source-authority refresh - 2026-06-30
 - [reports/2026-06-30-tech-debt-sweep-2610.md](reports/2026-06-30-tech-debt-sweep-2610.md) — 2026-06-30 Rule 7 tech-debt sweep
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
