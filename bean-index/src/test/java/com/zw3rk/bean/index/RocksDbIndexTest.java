@@ -283,6 +283,18 @@ final class RocksDbIndexTest {
     assertEquals(expected.matchCount(), actual.matchCount(), "matchCount");
     assertEquals(asSet(expected.allMatches()), asSet(actual.allMatches()), "allMatches");
     assertEquals(asSet(expected.mintedAssets()), asSet(actual.mintedAssets()), "mintedAssets");
+    assertEquals(
+        AssetAnalytics.leaderboard(expected, AssetAnalytics.Ranking.TOP_SUPPLY, 10),
+        AssetAnalytics.leaderboard(actual, AssetAnalytics.Ranking.TOP_SUPPLY, 10),
+        "topSupply");
+    assertEquals(
+        AssetAnalytics.leaderboard(expected, AssetAnalytics.Ranking.NEWEST, 10),
+        AssetAnalytics.leaderboard(actual, AssetAnalytics.Ranking.NEWEST, 10),
+        "newest");
+    assertEquals(
+        AssetAnalytics.leaderboard(expected, AssetAnalytics.Ranking.MOST_HOLDERS, 10),
+        AssetAnalytics.leaderboard(actual, AssetAnalytics.Ranking.MOST_HOLDERS, 10),
+        "mostHolders");
 
     Set<OutputRef> refs =
         Set.of(
@@ -499,5 +511,7 @@ final class RocksDbIndexTest {
           "accountUpdates",
           "bySlot",
           "blockProto",
-          "rollbackJournal");
+          "rollbackJournal",
+          "assetAddressQty",
+          "assetHolderCount");
 }

@@ -106,6 +106,11 @@ public final class AssetAnalytics {
       int holderCount,
       OptionalLong firstMintSlot) {}
 
+  /** Optional backend hook for projection-backed leaderboard reads. */
+  public interface LeaderboardSource {
+    List<RankedToken> leaderboard(Ranking ranking, int limit);
+  }
+
   /**
    * The top {@code limit} tokens by {@code ranking}, over the index's minted-asset registry. {@code
    * TOP_SUPPLY}/{@code NEWEST} read the supply/first-mint maps (O(assets·log)), then compute holder
@@ -117,6 +122,13 @@ public final class AssetAnalytics {
     if (limit <= 0) {
       return List.of();
     }
+    if (index instanceof LeaderboardSource source) {
+      return source.leaderboard(ranking, limit);
+    }
+    return computeLeaderboard(index, ranking, limit);
+  }
+
+  static List<RankedToken> computeLeaderboard(QueryIndex index, Ranking ranking, int limit) {
     return switch (ranking) {
       case TOP_SUPPLY ->
           index.mintedAssets().stream()
@@ -166,7 +178,7 @@ public final class AssetAnalytics {
         .toList();
   }
 
-  private static RankedToken rank(QueryIndex index, AssetId asset) {
+  static RankedToken rank(QueryIndex index, AssetId asset) {
     return new RankedToken(
         asset,
         AssetFingerprint.of(asset),

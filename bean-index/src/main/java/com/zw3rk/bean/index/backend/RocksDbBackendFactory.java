@@ -24,9 +24,8 @@ import java.util.Map;
  * Factory for the experimental RocksDB backend.
  *
  * <p>The storage SPI is now shared by snapshot/LSM, so the RocksDB backend can land behind the same
- * runtime path. Until the soak gates in {@code
- * lode/plan/configurable-backend-rocksdb-follow-on.md} are complete, selection remains behind
- * {@code --experimental-rocksdb}.
+ * runtime path. Until the soak gates in {@code lode/plan/configurable-backend-rocksdb-follow-on.md}
+ * are complete, selection remains behind {@code --experimental-rocksdb}.
  */
 public final class RocksDbBackendFactory implements BackendFactory {
 
@@ -41,14 +40,9 @@ public final class RocksDbBackendFactory implements BackendFactory {
       throw new IllegalArgumentException(
           "--backend=rocksdb requires --experimental-rocksdb until production soak is complete");
     }
-    RocksDbIndex index = RocksDbIndex.open(rocksDbDir(opts));
+    RocksDbIndex index = RocksDbIndex.open(rocksDbDir(opts), tuning(opts));
     return new SimpleIndexBackend(
-        index,
-        null,
-        BackendCapabilities.rocksdb(),
-        index.tip(),
-        ProjectionSeed.EMPTY,
-        index);
+        index, null, BackendCapabilities.rocksdb(), index.tip(), ProjectionSeed.EMPTY, index);
   }
 
   private static Path rocksDbDir(Map<String, String> opts) {
@@ -57,5 +51,12 @@ public final class RocksDbBackendFactory implements BackendFactory {
       throw new IllegalArgumentException("--backend=rocksdb requires --rocksdb-dir=<dir>");
     }
     return Path.of(dir);
+  }
+
+  private static RocksDbIndex.Tuning tuning(Map<String, String> opts) {
+    String blockCacheMb = opts.get("--rocksdb-block-cache-mb");
+    return blockCacheMb == null || blockCacheMb.isBlank()
+        ? RocksDbIndex.Tuning.defaults()
+        : RocksDbIndex.Tuning.blockCacheMb(Long.parseLong(blockCacheMb));
   }
 }

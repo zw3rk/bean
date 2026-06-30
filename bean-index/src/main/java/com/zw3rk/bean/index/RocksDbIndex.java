@@ -61,13 +61,20 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.PriorityQueue;
+import org.rocksdb.BlockBasedTableConfig;
+import org.rocksdb.BloomFilter;
+import org.rocksdb.Cache;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.ColumnFamilyOptions;
 import org.rocksdb.DBOptions;
+import org.rocksdb.LRUCache;
+import org.rocksdb.ReadOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.RocksIterator;
+import org.rocksdb.Slice;
 import org.rocksdb.WriteBatch;
 import org.rocksdb.WriteOptions;
 
@@ -75,22 +82,33 @@ import org.rocksdb.WriteOptions;
  * Persistent RocksDB-backed {@link LiveIndex}. It consumes the same {@link IndexMutation} stream as
  * {@link InMemoryIndex} and {@link OffHeapIndex}; only the storage representation differs.
  */
-public final class RocksDbIndex implements LiveIndex, AutoCloseable {
+public final class RocksDbIndex
+    implements LiveIndex, AssetAnalytics.LeaderboardSource, AutoCloseable {
 
-  // 2: + mintHistory CF (asset_history, WS-3); 3: + accountUpdates CF (account_updates, increment C);
-  // 4: + bySlot CF (tx_outs_epoch, increment E); 5: + blockProto CF (epoch_block_protocols, increment D)
+  // 2: + mintHistory CF (asset_history, WS-3); 3: + accountUpdates CF (account_updates, increment
+  // C);
+  // 4: + bySlot CF (tx_outs_epoch, increment E); 5: + blockProto CF (epoch_block_protocols,
+  // increment D)
   public static final int SCHEMA_VERSION = 5;
+  public static final long DEFAULT_BLOCK_CACHE_BYTES = 1024L << 20;
 
   private static final byte[] EMPTY = new byte[0];
   private static final byte[] META_SCHEMA = utf8("schema");
   private static final byte[] META_BACKEND = utf8("backend");
   private static final byte[] META_TIP = utf8("tip");
+  private static final byte[] META_MATCH_COUNT = utf8("matchCount");
+  private static final byte[] META_HOLDER_PROJECTION_VERSION = utf8("holderProjectionVersion");
   private static final byte[] META_MAX_ROLLBACK_DEPTH = utf8("maxRollbackDepth");
   private static final byte[] META_ROLLBACK_ORDER_HEAD = utf8("rollbackOrderHead");
   private static final byte[] META_ROLLBACK_ORDER_NEXT = utf8("rollbackOrderNext");
   private static final byte[] META_ROLLBACK_ORDER_COUNT = utf8("rollbackOrderCount");
   private static final byte[] META_ROLLBACK_ORDER_PREFIX = utf8("rollbackOrder:");
   private static final byte[] BACKEND_NAME = utf8("rocksdb");
+  private static final int BLOOM_BITS_PER_KEY = 10;
+  private static final int TABLE_BLOCK_SIZE = 16 << 10;
+  private static final int DEFAULT_LEADERBOARD_CACHE_LIMIT = 100;
+  private static final int HOLDER_PROJECTION_VERSION = 1;
+  private static final int MIGRATION_BATCH_OPS = 10_000;
 
   private enum Cf {
     META("meta"),
@@ -113,7 +131,9 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     ACCOUNT_UPDATES("accountUpdates"),
     BY_SLOT("bySlot"),
     BLOCK_PROTO("blockProto"),
-    ROLLBACK_JOURNAL("rollbackJournal");
+    ROLLBACK_JOURNAL("rollbackJournal"),
+    ASSET_ADDRESS_QTY("assetAddressQty"),
+    ASSET_HOLDER_COUNT("assetHolderCount");
 
     private final byte[] name;
 
@@ -124,35 +144,81 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
   private final Path dir;
   private final int maxRollbackDepth;
+  private final Tuning tuning;
   private final DBOptions dbOptions;
   private final ColumnFamilyOptions cfOptions;
+  private final Cache blockCache;
+  private final BloomFilter bloomFilter;
+  private final BlockBasedTableConfig tableConfig;
   private final WriteOptions writeOptions;
   private final List<ColumnFamilyHandle> handles;
   private final Map<Cf, ColumnFamilyHandle> cf = new EnumMap<>(Cf.class);
   private final RocksDB db;
   private IndexPoint tip;
+  private long matchCount;
   private long rollbackOrderHead;
   private long rollbackOrderNext;
   private int rollbackOrderCount;
+  private volatile LeaderboardCache topSupplyCache;
+  private volatile LeaderboardCache newestCache;
+  private volatile LeaderboardCache mostHoldersCache;
 
   public static RocksDbIndex open(Path dir) throws IOException {
     return open(dir, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
   }
 
-  public static RocksDbIndex open(Path dir, int maxRollbackDepth) throws IOException {
-    return new RocksDbIndex(dir, maxRollbackDepth);
+  public static RocksDbIndex open(Path dir, Tuning tuning) throws IOException {
+    return open(dir, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, tuning);
   }
 
-  private RocksDbIndex(Path dir, int maxRollbackDepth) throws IOException {
+  public static RocksDbIndex open(Path dir, int maxRollbackDepth) throws IOException {
+    return open(dir, maxRollbackDepth, Tuning.defaults());
+  }
+
+  public static RocksDbIndex open(Path dir, int maxRollbackDepth, Tuning tuning)
+      throws IOException {
+    return new RocksDbIndex(dir, maxRollbackDepth, tuning);
+  }
+
+  private RocksDbIndex(Path dir, int maxRollbackDepth, Tuning tuning) throws IOException {
     if (maxRollbackDepth < 1) {
       throw new IllegalArgumentException("maxRollbackDepth must be >= 1");
     }
     this.dir = dir;
     this.maxRollbackDepth = maxRollbackDepth;
+    this.tuning = Objects.requireNonNull(tuning, "tuning");
     Files.createDirectories(dir);
     RocksDB.loadLibrary();
-    this.dbOptions = new DBOptions().setCreateIfMissing(true).setCreateMissingColumnFamilies(true);
-    this.cfOptions = new ColumnFamilyOptions();
+    this.blockCache = new LRUCache(tuning.blockCacheBytes());
+    this.bloomFilter = new BloomFilter(BLOOM_BITS_PER_KEY, false);
+    this.tableConfig =
+        new BlockBasedTableConfig()
+            .setBlockCache(blockCache)
+            .setBlockSize(TABLE_BLOCK_SIZE)
+            .setCacheIndexAndFilterBlocks(true)
+            .setCacheIndexAndFilterBlocksWithHighPriority(true)
+            .setPinTopLevelIndexAndFilter(true)
+            .setPartitionFilters(true)
+            .setOptimizeFiltersForMemory(true)
+            .setWholeKeyFiltering(true)
+            .setFilterPolicy(bloomFilter)
+            .setFormatVersion(5);
+    this.dbOptions =
+        new DBOptions()
+            .setCreateIfMissing(true)
+            .setCreateMissingColumnFamilies(true)
+            .setIncreaseParallelism(Math.max(2, Runtime.getRuntime().availableProcessors()))
+            .setMaxBackgroundJobs(Math.max(4, Runtime.getRuntime().availableProcessors() / 2))
+            .setBytesPerSync(1L << 20)
+            .setWalBytesPerSync(1L << 20)
+            .setCompactionReadaheadSize(2L << 20);
+    this.cfOptions =
+        new ColumnFamilyOptions()
+            .setTableFormatConfig(tableConfig)
+            .setOptimizeFiltersForHits(true)
+            .setLevelCompactionDynamicLevelBytes(true)
+            .setWriteBufferSize(128L << 20)
+            .setMaxWriteBufferNumber(4);
     this.writeOptions = new WriteOptions();
     this.handles = new ArrayList<>(Cf.values().length + 1);
     RocksDB opened = null;
@@ -173,19 +239,35 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
         opened.close();
       }
       closeOpenHandles();
-      writeOptions.close();
-      cfOptions.close();
-      dbOptions.close();
+      closeOptions();
       throw new IOException("failed to open RocksDB index at " + dir, e);
     } catch (RuntimeException e) {
       if (opened != null) {
         opened.close();
       }
       closeOpenHandles();
-      writeOptions.close();
-      cfOptions.close();
-      dbOptions.close();
+      closeOptions();
       throw e;
+    }
+  }
+
+  /** RocksDB read tuning. The default lifts block cache from RocksDB's tiny implicit cache. */
+  public record Tuning(long blockCacheBytes) {
+    public Tuning {
+      if (blockCacheBytes <= 0) {
+        throw new IllegalArgumentException("blockCacheBytes must be positive");
+      }
+    }
+
+    public static Tuning defaults() {
+      return new Tuning(configuredBlockCacheBytes());
+    }
+
+    public static Tuning blockCacheMb(long megabytes) {
+      if (megabytes <= 0) {
+        throw new IllegalArgumentException("block cache MB must be positive");
+      }
+      return new Tuning(megabytes << 20);
     }
   }
 
@@ -195,14 +277,19 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
       try (WriteBatch batch = new WriteBatch()) {
         batch.put(handle(Cf.META), META_SCHEMA, intBytes(SCHEMA_VERSION));
         batch.put(handle(Cf.META), META_BACKEND, BACKEND_NAME);
+        batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(0L));
+        batch.put(
+            handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
         batch.put(handle(Cf.META), META_MAX_ROLLBACK_DEPTH, intBytes(maxRollbackDepth));
         putRollbackOrderMetadata(batch, 0L, 0L, 0);
         db.write(writeOptions, batch);
       }
       tip = null;
+      matchCount = 0L;
       rollbackOrderHead = 0L;
       rollbackOrderNext = 0L;
       rollbackOrderCount = 0;
+      warmLeaderboardCaches();
       return;
     }
     int version = ByteBuffer.wrap(schema).getInt();
@@ -223,6 +310,37 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
       throw new IllegalStateException("RocksDB rollback journal missing current tip " + tip);
     }
     initializeRollbackOrderMetadata();
+    matchCount = initializeMatchCount();
+    initializeHolderProjection();
+    warmLeaderboardCaches();
+  }
+
+  private long initializeMatchCount() throws RocksDBException {
+    byte[] bytes = get(Cf.META, META_MATCH_COUNT);
+    if (bytes != null) {
+      return decodeMetaLong(bytes, "match count");
+    }
+    long count = countKeys(Cf.MATCHES);
+    try (WriteBatch batch = new WriteBatch()) {
+      batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(count));
+      db.write(writeOptions, batch);
+    }
+    return count;
+  }
+
+  private void initializeHolderProjection() throws RocksDBException {
+    byte[] projection = get(Cf.META, META_HOLDER_PROJECTION_VERSION);
+    boolean needsProjection =
+        projection == null || ByteBuffer.wrap(projection).getInt() != HOLDER_PROJECTION_VERSION;
+    if (!needsProjection) {
+      return;
+    }
+    rebuildHolderProjection();
+    try (WriteBatch batch = new WriteBatch()) {
+      batch.put(
+          handle(Cf.META), META_HOLDER_PROJECTION_VERSION, intBytes(HOLDER_PROJECTION_VERSION));
+      db.write(writeOptions, batch);
+    }
   }
 
   @Override
@@ -235,55 +353,83 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     try {
       BlockUndo undo = new BlockUndo(tip);
       RollbackOrderState newOrder;
+      long newMatchCount = matchCount;
       try (WriteBatch batch = new WriteBatch()) {
         for (IndexMutation mutation : BlockProjector.project(block)) {
-          applyMutation(batch, undo, mutation);
+          newMatchCount += applyMutation(batch, undo, mutation);
         }
         byte[] journalKey = pointKey(block.point());
         batch.put(handle(Cf.ROLLBACK_JOURNAL), journalKey, encodeUndo(undo));
         batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(block.point()));
+        batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(newMatchCount));
         newOrder = appendRollbackOrder(batch, journalKey);
         db.write(writeOptions, batch);
       }
       tip = block.point();
+      matchCount = newMatchCount;
       setRollbackOrder(newOrder);
+      invalidateLeaderboardCache();
     } catch (RocksDBException | IOException e) {
       throw new IllegalStateException("failed to apply block to RocksDB index", e);
     }
   }
 
-  private void applyMutation(WriteBatch batch, BlockUndo undo, IndexMutation mutation)
+  private int applyMutation(WriteBatch batch, BlockUndo undo, IndexMutation mutation)
       throws RocksDBException {
-    switch (mutation) {
-      case IndexMutation.PutTx m ->
-          put(batch, undo, Cf.TX_BY_ID, m.txId(), encodeTxRecord(m.record()));
-      case IndexMutation.PutMetadata m ->
-          put(
-              batch,
-              undo,
-              Cf.METADATA_BY_SLOT,
-              metadataKey(m.slot(), m.entry()),
-              encodeMetadata(m.entry()));
-      case IndexMutation.PutDatum m ->
-          putIfAbsent(batch, undo, Cf.DATUM_BY_HASH, m.hash(), m.datum());
-      case IndexMutation.PutScript m ->
-          putIfAbsent(batch, undo, Cf.SCRIPT_BY_HASH, m.hash(), encodeScript(m.entry()));
-      case IndexMutation.CreateOutput m -> createOutput(batch, undo, m.match());
-      case IndexMutation.SpendOutput m ->
-          spendOutput(
-              batch, undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
-      case IndexMutation.ApplyMint m ->
-          applyMint(batch, undo, m.asset(), m.quantity(), m.slot(), m.txId());
-      case IndexMutation.PutAccountUpdate m ->
-          put(
-              batch,
-              undo,
-              Cf.ACCOUNT_UPDATES,
-              accountUpdateKey(m.stake(), m.slot(), m.txId(), m.type()),
-              encodeAccountUpdate(new AccountUpdate(m.type(), m.slot(), m.txId(), m.target())));
-      case IndexMutation.PutBlockProtocol m ->
-          put(batch, undo, Cf.BLOCK_PROTO, slotKey(m.slot()), IndexCodecs.protoValue(m.major(), m.minor()));
-    }
+    return switch (mutation) {
+      case IndexMutation.PutTx m -> {
+        put(batch, undo, Cf.TX_BY_ID, m.txId(), encodeTxRecord(m.record()));
+        yield 0;
+      }
+      case IndexMutation.PutMetadata m -> {
+        put(
+            batch,
+            undo,
+            Cf.METADATA_BY_SLOT,
+            metadataKey(m.slot(), m.entry()),
+            encodeMetadata(m.entry()));
+        yield 0;
+      }
+      case IndexMutation.PutDatum m -> {
+        putIfAbsent(batch, undo, Cf.DATUM_BY_HASH, m.hash(), m.datum());
+        yield 0;
+      }
+      case IndexMutation.PutScript m -> {
+        putIfAbsent(batch, undo, Cf.SCRIPT_BY_HASH, m.hash(), encodeScript(m.entry()));
+        yield 0;
+      }
+      case IndexMutation.CreateOutput m -> {
+        createOutput(batch, undo, m.match());
+        yield 1;
+      }
+      case IndexMutation.SpendOutput m -> {
+        spendOutput(
+            batch, undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
+        yield 0;
+      }
+      case IndexMutation.ApplyMint m -> {
+        applyMint(batch, undo, m.asset(), m.quantity(), m.slot(), m.txId());
+        yield 0;
+      }
+      case IndexMutation.PutAccountUpdate m -> {
+        put(
+            batch,
+            undo,
+            Cf.ACCOUNT_UPDATES,
+            accountUpdateKey(m.stake(), m.slot(), m.txId(), m.type()),
+            encodeAccountUpdate(new AccountUpdate(m.type(), m.slot(), m.txId(), m.target())));
+        yield 0;
+      }
+      case IndexMutation.PutBlockProtocol m -> {
+        put(
+            batch,
+            undo,
+            Cf.BLOCK_PROTO,
+            slotKey(m.slot()),
+            IndexCodecs.protoValue(m.major(), m.minor()));
+        yield 0;
+      }
+    };
   }
 
   private void createOutput(WriteBatch batch, BlockUndo undo, Match match) throws RocksDBException {
@@ -301,9 +447,13 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     if (stake != null) {
       addSecondary(batch, undo, Cf.BY_STAKE_CRED, variableKey(credKey(stake), rk));
     }
-    for (AssetId asset : match.assets().quantities().keySet()) {
+    for (Map.Entry<AssetId, BigInteger> entry : match.assets().quantities().entrySet()) {
+      AssetId asset = entry.getKey();
       addSecondary(batch, undo, Cf.BY_ASSET, variableKey(assetKey(asset), rk));
       addSecondary(batch, undo, Cf.BY_POLICY, fixedKey(asset.policyId(), rk));
+      if (entry.getValue().signum() > 0) {
+        adjustAssetHolder(batch, undo, asset, match.address(), entry.getValue());
+      }
     }
   }
 
@@ -317,13 +467,20 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
       byte[] redeemer)
       throws RocksDBException {
     byte[] rk = refKey(ref);
-    if (get(Cf.MATCHES, rk) == null || get(Cf.SPENT_AT, rk) != null) {
+    byte[] create = get(Cf.MATCHES, rk);
+    if (create == null || get(Cf.SPENT_AT, rk) != null) {
       return;
     }
     byte[] spend =
         MatchCodec.encodeSpend(new Match.Spend(point, spendingTxId, inputIndex, redeemer));
     putAssumingAbsent(batch, undo, Cf.SPENT_AT, rk, spend);
     addSecondary(batch, undo, Cf.BY_SPENDING_TX, fixedKey(spendingTxId, rk));
+    Match match = MatchCodec.decode(create);
+    for (Map.Entry<AssetId, BigInteger> entry : match.assets().quantities().entrySet()) {
+      if (entry.getValue().signum() > 0) {
+        adjustAssetHolder(batch, undo, entry.getKey(), match.address(), entry.getValue().negate());
+      }
+    }
   }
 
   private void applyMint(
@@ -364,9 +521,54 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     batch.put(handle(c), key, value);
   }
 
+  private void delete(WriteBatch batch, BlockUndo undo, Cf c, byte[] key) throws RocksDBException {
+    undo.add(new UndoOp(c, key, get(c, key)));
+    batch.delete(handle(c), key);
+  }
+
   private void addSecondary(WriteBatch batch, BlockUndo undo, Cf c, byte[] key)
       throws RocksDBException {
     putAssumingAbsent(batch, undo, c, key, EMPTY);
+  }
+
+  private void adjustAssetHolder(
+      WriteBatch batch, BlockUndo undo, AssetId asset, byte[] address, BigInteger delta)
+      throws RocksDBException {
+    if (delta.signum() == 0) {
+      return;
+    }
+    byte[] addressKey = assetAddressKey(asset, address);
+    byte[] beforeBytes = get(Cf.ASSET_ADDRESS_QTY, addressKey);
+    BigInteger before = beforeBytes == null ? BigInteger.ZERO : new BigInteger(beforeBytes);
+    BigInteger after = before.add(delta);
+    if (after.signum() < 0) {
+      throw new IllegalStateException("negative holder quantity for " + asset);
+    }
+    if (after.signum() == 0) {
+      delete(batch, undo, Cf.ASSET_ADDRESS_QTY, addressKey);
+    } else {
+      put(batch, undo, Cf.ASSET_ADDRESS_QTY, addressKey, after.toByteArray());
+    }
+    if (before.signum() <= 0 && after.signum() > 0) {
+      adjustAssetHolderCount(batch, undo, asset, 1);
+    } else if (before.signum() > 0 && after.signum() <= 0) {
+      adjustAssetHolderCount(batch, undo, asset, -1);
+    }
+  }
+
+  private void adjustAssetHolderCount(WriteBatch batch, BlockUndo undo, AssetId asset, long delta)
+      throws RocksDBException {
+    byte[] key = assetKey(asset);
+    long before = assetHolderCount(asset);
+    long after = before + delta;
+    if (after < 0) {
+      throw new IllegalStateException("negative holder count for " + asset);
+    }
+    if (after == 0) {
+      delete(batch, undo, Cf.ASSET_HOLDER_COUNT, key);
+    } else {
+      put(batch, undo, Cf.ASSET_HOLDER_COUNT, key, longBytes(after));
+    }
   }
 
   @Override
@@ -410,24 +612,34 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     }
     BlockUndo undo = decodeUndo(journal);
     RollbackOrderState newOrder = removeRollbackOrderTail();
+    long newMatchCount = matchCount;
     try (WriteBatch batch = new WriteBatch()) {
       List<UndoOp> ops = undo.ops();
       for (int i = ops.size() - 1; i >= 0; i--) {
         UndoOp op = ops.get(i);
         if (op.previousValue() == null) {
           batch.delete(handle(op.cf()), op.key());
+          if (op.cf() == Cf.MATCHES) {
+            newMatchCount--;
+          }
         } else {
           batch.put(handle(op.cf()), op.key(), op.previousValue());
         }
       }
+      if (newMatchCount < 0) {
+        throw new IllegalStateException("RocksDB match count became negative during rollback");
+      }
       batch.delete(handle(Cf.ROLLBACK_JOURNAL), tipKey);
       batch.delete(handle(Cf.META), orderKey);
       batch.put(handle(Cf.META), META_TIP, encodeNullablePoint(undo.previousTip()));
+      batch.put(handle(Cf.META), META_MATCH_COUNT, longBytes(newMatchCount));
       putRollbackOrderMetadata(batch, newOrder);
       db.write(writeOptions, batch);
     }
     tip = undo.previousTip();
+    matchCount = newMatchCount;
     setRollbackOrder(newOrder);
+    invalidateLeaderboardCache();
   }
 
   private void initializeRollbackOrderMetadata() throws RocksDBException, IOException {
@@ -577,7 +789,7 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
   @Override
   public int matchCount() {
-    return scanValues(Cf.MATCHES).size();
+    return Math.toIntExact(matchCount);
   }
 
   @Override
@@ -718,7 +930,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
         }
         int major = IndexCodecs.protoMajor(it.value());
         int minor = IndexCodecs.protoMinor(it.value());
-        counts.computeIfAbsent((((long) major) << 32) | (minor & 0xffffffffL), k -> new long[1])[0]++;
+        counts
+            .computeIfAbsent((((long) major) << 32) | (minor & 0xffffffffL), k -> new long[1])[0]++;
       }
       it.status();
     } catch (RocksDBException e) {
@@ -768,10 +981,20 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     }
   }
 
+  private long assetHolderCount(AssetId asset) {
+    try {
+      byte[] bytes = get(Cf.ASSET_HOLDER_COUNT, assetKey(asset));
+      return bytes == null ? 0L : readLong(bytes, 0);
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to query RocksDB holder count", e);
+    }
+  }
+
   @Override
   public List<AssetId> mintedAssets() {
     List<AssetId> out = new ArrayList<>();
-    try (RocksIterator it = db.newIterator(handle(Cf.ASSET_SUPPLY))) {
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(Cf.ASSET_SUPPLY), options)) {
       for (it.seekToFirst(); it.isValid(); it.next()) {
         out.add(assetIdFromKey(it.key()));
       }
@@ -795,8 +1018,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   /**
    * One sorted page of distinct {@code variableKey([len][orig][rk])} prefixes, &gt; {@code after}.
    * The CF order is length-prefixed, not lexicographic on {@code orig}, so to return the canonical
-   * (lexicographic-on-orig) page this collects the distinct prefixes into a sorted set then takes the
-   * page. <b>Not mainnet-scale</b> (the set holds every distinct key) — RocksDb is the optional
+   * (lexicographic-on-orig) page this collects the distinct prefixes into a sorted set then takes
+   * the page. <b>Not mainnet-scale</b> (the set holds every distinct key) — RocksDb is the optional
    * follow-on backend (ADR-0023); the production OffHeap path streams instead.
    */
   private List<byte[]> pageDistinctVariableKeys(Cf c, byte[] after, int limit) {
@@ -824,7 +1047,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   @Override
   public List<Match> allMatches() {
     List<Match> out = new ArrayList<>();
-    try (RocksIterator it = db.newIterator(handle(Cf.MATCHES))) {
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(Cf.MATCHES), options)) {
       for (it.seekToFirst(); it.isValid(); it.next()) {
         out.add(decodeMatch(it.key(), it.value()));
       }
@@ -834,6 +1058,173 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
     }
     out.sort(MATCH_ORDER);
     return out;
+  }
+
+  @Override
+  public List<AssetAnalytics.RankedToken> leaderboard(AssetAnalytics.Ranking ranking, int limit) {
+    if (limit <= 0) {
+      return List.of();
+    }
+    return switch (ranking) {
+      case TOP_SUPPLY -> leaderboardPrefix(topSupplyLeaderboard(limit), limit);
+      case NEWEST -> leaderboardPrefix(newestLeaderboard(limit), limit);
+      case MOST_HOLDERS -> leaderboardPrefix(mostHoldersLeaderboard(limit), limit);
+    };
+  }
+
+  private List<AssetAnalytics.RankedToken> topSupplyLeaderboard(int limit) {
+    LeaderboardCache cache = topSupplyCache;
+    if (cache != null && cache.capacity() >= limit) {
+      return cache.rows();
+    }
+    synchronized (this) {
+      cache = topSupplyCache;
+      if (cache != null && cache.capacity() >= limit) {
+        return cache.rows();
+      }
+      int capacity = Math.max(limit, DEFAULT_LEADERBOARD_CACHE_LIMIT);
+      List<AssetAnalytics.RankedToken> rows = buildTopSupplyLeaderboard(capacity);
+      topSupplyCache = new LeaderboardCache(capacity, rows);
+      return rows;
+    }
+  }
+
+  private List<AssetAnalytics.RankedToken> newestLeaderboard(int limit) {
+    LeaderboardCache cache = newestCache;
+    if (cache != null && cache.capacity() >= limit) {
+      return cache.rows();
+    }
+    synchronized (this) {
+      cache = newestCache;
+      if (cache != null && cache.capacity() >= limit) {
+        return cache.rows();
+      }
+      int capacity = Math.max(limit, DEFAULT_LEADERBOARD_CACHE_LIMIT);
+      List<AssetAnalytics.RankedToken> rows = buildNewestLeaderboard(capacity);
+      newestCache = new LeaderboardCache(capacity, rows);
+      return rows;
+    }
+  }
+
+  private List<AssetAnalytics.RankedToken> mostHoldersLeaderboard(int limit) {
+    LeaderboardCache cache = mostHoldersCache;
+    if (cache != null && cache.capacity() >= limit) {
+      return cache.rows();
+    }
+    synchronized (this) {
+      cache = mostHoldersCache;
+      if (cache != null && cache.capacity() >= limit) {
+        return cache.rows();
+      }
+      int capacity = Math.max(limit, DEFAULT_LEADERBOARD_CACHE_LIMIT);
+      List<AssetAnalytics.RankedToken> rows = buildMostHoldersLeaderboard(capacity);
+      mostHoldersCache = new LeaderboardCache(capacity, rows);
+      return rows;
+    }
+  }
+
+  private List<AssetAnalytics.RankedToken> buildTopSupplyLeaderboard(int limit) {
+    PriorityQueue<AssetSupply> heap = new PriorityQueue<>(ASSET_SUPPLY_ASC);
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(Cf.ASSET_SUPPLY), options)) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        BigInteger supply = new BigInteger(it.value());
+        if (supply.signum() <= 0) {
+          continue;
+        }
+        heap.add(new AssetSupply(assetIdFromKey(it.key()), supply));
+        if (heap.size() > limit) {
+          heap.poll();
+        }
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to build RocksDB top-supply leaderboard", e);
+    }
+    return heap.stream()
+        .sorted(ASSET_SUPPLY_ASC.reversed())
+        .map(row -> rankedToken(row.asset()))
+        .toList();
+  }
+
+  private List<AssetAnalytics.RankedToken> buildNewestLeaderboard(int limit) {
+    PriorityQueue<AssetMint> heap = new PriorityQueue<>(ASSET_MINT_ASC);
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(Cf.ASSET_FIRST_MINT), options)) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        AssetId asset = assetIdFromKey(it.key());
+        if (assetSupply(asset).signum() <= 0) {
+          continue;
+        }
+        heap.add(new AssetMint(asset, readLong(it.value(), 0)));
+        if (heap.size() > limit) {
+          heap.poll();
+        }
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to build RocksDB newest leaderboard", e);
+    }
+    return heap.stream()
+        .sorted(ASSET_MINT_ASC.reversed())
+        .map(row -> rankedToken(row.asset()))
+        .toList();
+  }
+
+  private List<AssetAnalytics.RankedToken> buildMostHoldersLeaderboard(int limit) {
+    PriorityQueue<AssetHolderCount> heap = new PriorityQueue<>(ASSET_HOLDER_COUNT_ASC);
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(Cf.ASSET_HOLDER_COUNT), options)) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        long holders = readLong(it.value(), 0);
+        if (holders <= 0) {
+          continue;
+        }
+        heap.add(new AssetHolderCount(assetIdFromKey(it.key()), holders));
+        if (heap.size() > limit) {
+          heap.poll();
+        }
+      }
+      it.status();
+    } catch (RocksDBException e) {
+      throw new IllegalStateException("failed to build RocksDB holder-count leaderboard", e);
+    }
+    return heap.stream()
+        .sorted(ASSET_HOLDER_COUNT_ASC.reversed())
+        .map(row -> rankedToken(row.asset()))
+        .toList();
+  }
+
+  private AssetAnalytics.RankedToken rankedToken(AssetId asset) {
+    return new AssetAnalytics.RankedToken(
+        asset,
+        com.zw3rk.bean.index.cnt.AssetFingerprint.of(asset),
+        assetSupply(asset),
+        Math.toIntExact(assetHolderCount(asset)),
+        assetFirstMintSlot(asset));
+  }
+
+  private static List<AssetAnalytics.RankedToken> leaderboardPrefix(
+      List<AssetAnalytics.RankedToken> rows, int limit) {
+    return rows.size() <= limit ? rows : List.copyOf(rows.subList(0, limit));
+  }
+
+  private void invalidateLeaderboardCache() {
+    topSupplyCache = null;
+    newestCache = null;
+    mostHoldersCache = null;
+  }
+
+  private void warmLeaderboardCaches() {
+    if (matchCount == 0) {
+      topSupplyCache = new LeaderboardCache(DEFAULT_LEADERBOARD_CACHE_LIMIT, List.of());
+      newestCache = new LeaderboardCache(DEFAULT_LEADERBOARD_CACHE_LIMIT, List.of());
+      mostHoldersCache = new LeaderboardCache(DEFAULT_LEADERBOARD_CACHE_LIMIT, List.of());
+      return;
+    }
+    topSupplyLeaderboard(DEFAULT_LEADERBOARD_CACHE_LIMIT);
+    newestLeaderboard(DEFAULT_LEADERBOARD_CACHE_LIMIT);
+    mostHoldersLeaderboard(DEFAULT_LEADERBOARD_CACHE_LIMIT);
   }
 
   private List<Match> resolve(List<OutputRef> refs) {
@@ -850,7 +1241,8 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
   private List<OutputRef> scanCompositeRefs(Cf c, byte[] prefix) {
     List<OutputRef> refs = new ArrayList<>();
-    try (RocksIterator it = db.newIterator(handle(c))) {
+    try (BoundedReadOptions options = BoundedReadOptions.forPrefix(prefix, true);
+        RocksIterator it = db.newIterator(handle(c), options.readOptions())) {
       for (it.seek(prefix); it.isValid() && startsWith(it.key(), prefix); it.next()) {
         byte[] key = it.key();
         refs.add(
@@ -870,7 +1262,12 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
   private List<byte[]> scanValues(Cf c, byte[] prefix) {
     List<byte[]> values = new ArrayList<>();
-    try (RocksIterator it = db.newIterator(handle(c))) {
+    try (BoundedReadOptions options =
+            prefix == null ? null : BoundedReadOptions.forPrefix(prefix, true);
+        RocksIterator it =
+            options == null
+                ? db.newIterator(handle(c))
+                : db.newIterator(handle(c), options.readOptions())) {
       if (prefix == null) {
         for (it.seekToFirst(); it.isValid(); it.next()) {
           values.add(it.value());
@@ -885,6 +1282,92 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
       throw new IllegalStateException("failed to scan RocksDB column family " + c, e);
     }
     return values;
+  }
+
+  private long countKeys(Cf c) throws RocksDBException {
+    long count = 0L;
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(c), options)) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        count++;
+      }
+      it.status();
+    }
+    return count;
+  }
+
+  private void rebuildHolderProjection() throws RocksDBException {
+    clearColumnFamily(Cf.ASSET_ADDRESS_QTY);
+    clearColumnFamily(Cf.ASSET_HOLDER_COUNT);
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(Cf.MATCHES), options)) {
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        Match match = decodeMatch(it.key(), it.value());
+        if (!match.isUnspent()) {
+          continue;
+        }
+        for (Map.Entry<AssetId, BigInteger> entry : match.assets().quantities().entrySet()) {
+          if (entry.getValue().signum() > 0) {
+            adjustAssetHolderDirect(entry.getKey(), match.address(), entry.getValue());
+          }
+        }
+      }
+      it.status();
+    }
+  }
+
+  private void clearColumnFamily(Cf c) throws RocksDBException {
+    try (ReadOptions options = new ReadOptions().setFillCache(false);
+        RocksIterator it = db.newIterator(handle(c), options);
+        WriteBatch batch = new WriteBatch()) {
+      int ops = 0;
+      for (it.seekToFirst(); it.isValid(); it.next()) {
+        batch.delete(handle(c), it.key());
+        if (++ops >= MIGRATION_BATCH_OPS) {
+          db.write(writeOptions, batch);
+          batch.clear();
+          ops = 0;
+        }
+      }
+      it.status();
+      if (ops > 0) {
+        db.write(writeOptions, batch);
+      }
+    }
+  }
+
+  private void adjustAssetHolderDirect(AssetId asset, byte[] address, BigInteger delta)
+      throws RocksDBException {
+    byte[] addressKey = assetAddressKey(asset, address);
+    byte[] beforeBytes = get(Cf.ASSET_ADDRESS_QTY, addressKey);
+    BigInteger before = beforeBytes == null ? BigInteger.ZERO : new BigInteger(beforeBytes);
+    BigInteger after = before.add(delta);
+    if (after.signum() < 0) {
+      throw new IllegalStateException("negative holder quantity for " + asset);
+    }
+    if (after.signum() == 0) {
+      db.delete(handle(Cf.ASSET_ADDRESS_QTY), addressKey);
+    } else {
+      db.put(handle(Cf.ASSET_ADDRESS_QTY), addressKey, after.toByteArray());
+    }
+    if (before.signum() <= 0 && after.signum() > 0) {
+      adjustAssetHolderCountDirect(asset, 1);
+    } else if (before.signum() > 0 && after.signum() <= 0) {
+      adjustAssetHolderCountDirect(asset, -1);
+    }
+  }
+
+  private void adjustAssetHolderCountDirect(AssetId asset, long delta) throws RocksDBException {
+    byte[] key = assetKey(asset);
+    long after = assetHolderCount(asset) + delta;
+    if (after < 0) {
+      throw new IllegalStateException("negative holder count for " + asset);
+    }
+    if (after == 0) {
+      db.delete(handle(Cf.ASSET_HOLDER_COUNT), key);
+    } else {
+      db.put(handle(Cf.ASSET_HOLDER_COUNT), key, longBytes(after));
+    }
   }
 
   private byte[] get(Cf c, byte[] key) throws RocksDBException {
@@ -905,7 +1388,10 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
         .array();
   }
 
-  /** Account-update key: length-prefixed credKey ++ slot ++ txId ++ type (type disambiguates RegDeleg). */
+  /**
+   * Account-update key: length-prefixed credKey ++ slot ++ txId ++ type (type disambiguates
+   * RegDeleg).
+   */
   private static byte[] accountUpdateKey(Credential stake, long slot, byte[] txId, byte type) {
     byte[] prefix = variablePrefix(credKey(stake));
     return ByteBuffer.allocate(prefix.length + Long.BYTES + txId.length + 1)
@@ -938,6 +1424,51 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   private static byte[] variableKey(byte[] prefix, byte[] rk) {
     byte[] p = variablePrefix(prefix);
     return fixedKey(p, rk);
+  }
+
+  private static byte[] assetAddressKey(AssetId asset, byte[] address) {
+    return variableKey(assetKey(asset), address);
+  }
+
+  private static byte[] prefixUpperBound(byte[] prefix) {
+    if (prefix == null || prefix.length == 0) {
+      return null;
+    }
+    byte[] upper = prefix.clone();
+    for (int i = upper.length - 1; i >= 0; i--) {
+      int value = upper[i] & 0xff;
+      if (value != 0xff) {
+        upper[i] = (byte) (value + 1);
+        return Arrays.copyOf(upper, i + 1);
+      }
+    }
+    return null;
+  }
+
+  private static long configuredBlockCacheBytes() {
+    String configured =
+        System.getProperty(
+            "bean.index.rocksdb.blockCacheMb", System.getenv("BEAN_INDEX_ROCKSDB_BLOCK_CACHE_MB"));
+    if (configured == null || configured.isBlank()) {
+      return DEFAULT_BLOCK_CACHE_BYTES;
+    }
+    return Tuning.blockCacheMb(Long.parseLong(configured.trim())).blockCacheBytes();
+  }
+
+  private static int compareAssetId(AssetId a, AssetId b) {
+    int policy = compareUnsigned(a.policyId(), b.policyId());
+    return policy != 0 ? policy : compareUnsigned(a.assetName(), b.assetName());
+  }
+
+  private static int compareUnsigned(byte[] a, byte[] b) {
+    int n = Math.min(a.length, b.length);
+    for (int i = 0; i < n; i++) {
+      int cmp = Integer.compare(a[i] & 0xff, b[i] & 0xff);
+      if (cmp != 0) {
+        return cmp;
+      }
+    }
+    return Integer.compare(a.length, b.length);
   }
 
   private static byte[] pointKey(IndexPoint point) {
@@ -1067,9 +1598,15 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
   public void close() {
     closeOpenHandles();
     db.close();
+    closeOptions();
+  }
+
+  private void closeOptions() {
     writeOptions.close();
     cfOptions.close();
     dbOptions.close();
+    bloomFilter.close();
+    blockCache.close();
   }
 
   private void closeOpenHandles() {
@@ -1080,6 +1617,57 @@ public final class RocksDbIndex implements LiveIndex, AutoCloseable {
 
   private static final Comparator<Match> MATCH_ORDER =
       Comparator.comparing(Match::createdAt).thenComparing(Match::ref);
+  private static final Comparator<AssetSupply> ASSET_SUPPLY_ASC =
+      Comparator.comparing(AssetSupply::supply)
+          .thenComparing(AssetSupply::asset, RocksDbIndex::compareAssetId);
+  private static final Comparator<AssetMint> ASSET_MINT_ASC =
+      Comparator.comparingLong(AssetMint::slot)
+          .thenComparing(AssetMint::asset, RocksDbIndex::compareAssetId);
+  private static final Comparator<AssetHolderCount> ASSET_HOLDER_COUNT_ASC =
+      Comparator.comparingLong(AssetHolderCount::holders)
+          .thenComparing(AssetHolderCount::asset, RocksDbIndex::compareAssetId);
+
+  private static final class BoundedReadOptions implements AutoCloseable {
+    private final ReadOptions readOptions;
+    private final Slice upperBound;
+
+    private static BoundedReadOptions forPrefix(byte[] prefix, boolean fillCache) {
+      byte[] upper = prefixUpperBound(prefix);
+      return new BoundedReadOptions(fillCache, upper == null ? null : new Slice(upper));
+    }
+
+    private BoundedReadOptions(boolean fillCache, Slice upperBound) {
+      this.readOptions = new ReadOptions().setFillCache(fillCache);
+      this.upperBound = upperBound;
+      if (upperBound != null) {
+        readOptions.setIterateUpperBound(upperBound);
+      }
+    }
+
+    private ReadOptions readOptions() {
+      return readOptions;
+    }
+
+    @Override
+    public void close() {
+      readOptions.close();
+      if (upperBound != null) {
+        upperBound.close();
+      }
+    }
+  }
+
+  private record LeaderboardCache(int capacity, List<AssetAnalytics.RankedToken> rows) {
+    private LeaderboardCache {
+      rows = List.copyOf(rows);
+    }
+  }
+
+  private record AssetSupply(AssetId asset, BigInteger supply) {}
+
+  private record AssetMint(AssetId asset, long slot) {}
+
+  private record AssetHolderCount(AssetId asset, long holders) {}
 
   private record UndoOp(Cf cf, byte[] key, byte[] previousValue) {
     private UndoOp {

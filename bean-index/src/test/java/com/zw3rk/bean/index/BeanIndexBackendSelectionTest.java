@@ -22,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
-import java.util.HashMap;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -73,7 +73,14 @@ final class BeanIndexBackendSelectionTest {
     RocksDbBackendFactory factory = new RocksDbBackendFactory();
 
     try (IndexBackend backend =
-        factory.open(Map.of("--experimental-rocksdb", "", "--rocksdb-dir", dir.toString()))) {
+        factory.open(
+            Map.of(
+                "--experimental-rocksdb",
+                "",
+                "--rocksdb-dir",
+                dir.toString(),
+                "--rocksdb-block-cache-mb",
+                "64"))) {
       assertEquals("rocksdb", backend.capabilities().name());
       assertEquals(true, backend.capabilities().completeHistory());
       assertEquals(0, backend.liveIndex().matchCount());
