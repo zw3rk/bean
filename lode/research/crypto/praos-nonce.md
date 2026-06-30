@@ -155,3 +155,14 @@ fold decoded via `SegwitBlock.decode`, which does **not** strip the BlockFetch *
 Fixed by decoding via `BlockView` (the proven #117 decoder — strips tag-24, parses the arm-8 ranking
 block) and folding from the Praos header (`GenesisVrfReplay.advanceTrusted(arm, headerCbor)`). All
 blocks now fold; regression `Regression_119_dijkstra_tag24_block_nonce_fold_decode`.
+
+**Live fix #2 (Leios announcing-RB header, #119).** After the tag-24 fix ~9% of magic-164 blocks
+still failed the fold with `Praos header_body must have 10 fields (TPraos has 15)`. Cause: a Leios
+**EB-announcing** ranking block carries the EB announcement in its `header_body` (CIP-0164 — in the
+header, not the body), so `header_body` has **>10 fields**, and the strict `PraosHeader.decode`
+(re-invoked inside `advanceTrusted`) rejected it. The certified VRF output is at field 5 regardless,
+so the fold is unaffected. Fix: fold from `BlockView`'s already-decoded **`BlockHeader`** (the
+lenient positional `readPraosFields` that tolerates the variable Dijkstra header) via
+`GenesisVrfReplay.advanceTrustedPraos(arm, slot, prevHash, vrfOutput)`. A 10-field RB and a 15-field
+announcing RB now fold their field-5 VRF identically; all 122k blocks fold. Regression
+`Regression_119_leios_announcing_rb_header_nonce_fold`.
