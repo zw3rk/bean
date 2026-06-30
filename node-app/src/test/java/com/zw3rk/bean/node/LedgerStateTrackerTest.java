@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -135,6 +136,120 @@ final class LedgerStateTrackerTest {
     assertEquals(
         Optional.of(HexFormat.of().formatHex(poolId)),
         t.ledgerState().delegatedPool(Credential.keyHash(staker)));
+  }
+
+  /**
+   * Build a Dijkstra (Leios) ranking block — HFC block arm 8 — wrapping the given raw tx bodies: a
+   * 10-field Praos {@code header_body} (so {@code issuerPoolId} / {@code decodeDijkstra} parse it)
+   * plus the four Conway body segments and two Leios {@code StrictMaybe} (null) cert segments.
+   */
+  private static byte[] dijkstraBlock(long slot, byte[] issuerVkey, byte[]... txBodies) {
+    byte[] header =
+        new CborWriter()
+            .writeArrayHeader(2) // header = [header_body, body_signature]
+            .writeArrayHeader(10) // header_body (10-field Praos layout, shared with Conway)
+            .writeUInt(1) // 0 block_number
+            .writeUInt(slot) // 1 slot
+            .writeNull() // 2 prev_hash
+            .writeBytes(issuerVkey) // 3 issuer_vkey (issuerPoolId = Blake2b224 of this)
+            .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x33)) // 5 vrf_cert = [output, proof]
+            .writeBytes(filled(80, 0x44))
+            .writeUInt(0) // 6 block_body_size
+            .writeBytes(filled(32, 0x00)) // 7 block_body_hash
+            .writeArrayHeader(4)
+            .writeBytes(filled(32, 0x55))
+            .writeUInt(0) // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
+            .writeUInt(0)
+            .writeBytes(filled(64, 0x66))
+            .writeArrayHeader(2)
+            .writeUInt(9)
+            .writeUInt(0) // 9 protocol_version = [major, minor]
+            .writeBytes(filled(448, 0x77)) // body_signature (kes_signature)
+            .toByteArray();
+    CborWriter txSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (byte[] b : txBodies) {
+      txSeg.writeEncoded(b);
+    }
+    byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(8) // Dijkstra cardanoBlock union arm
+        .writeArrayHeader(7) // header + six segregated-witness body segments
+        .writeEncoded(header)
+        .writeEncoded(txSeg.toByteArray()) // 0 transaction_bodies
+        .writeEncoded(emptyArray) // 1 transaction_witness_sets
+        .writeEncoded(emptyMap) // 2 auxiliary_data_set
+        .writeEncoded(emptyArray) // 3 invalid_transactions
+        .writeNull() // 4 leios_cert (StrictMaybe = null)
+        .writeNull() // 5 peras_cert (StrictMaybe = null)
+        .toByteArray();
+  }
+
+  @Test
+  void foldsCertsFromDijkstraRankingBlock() {
+    // REGRESSION: applyBlock gated on isConway() and silently SKIPPED every Dijkstra (arm-8) block,
+    // so on a from-genesis Dijkstra net (magic-164) no followed pool-reg/delegation cert ever
+    // folded — every pool read back registered=false / σ=0 and the node could never be VRF-elected.
+    // applyBlock must fold Dijkstra ranking blocks (Conway + Dijkstra are both isParsed()).
+    LedgerStateTracker t = new LedgerStateTracker();
+    byte[] staker = filled(28, 0xB1);
+    byte[] poolId = filled(28, 0xAA);
+    byte[] block = dijkstraBlock(100L, filled(32, 0xC0), delegationBody(staker, poolId));
+    t.applyBlock(new LedgerPoint(100L, filled(32, 0xD0)), block);
+    assertEquals(
+        Optional.of(HexFormat.of().formatHex(poolId)),
+        t.ledgerState().delegatedPool(Credential.keyHash(staker)),
+        "a Dijkstra block's delegation cert must fold into the live CertState, not be skipped");
+  }
+
+  /** transaction_body { 0: inputs, 4: certs [ (3, op, vrf, pledge, cost, margin, reward, owners, []) ] }. */
+  private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(0) // inputs
+        .writeUInt(4)
+        .writeArrayHeader(1)
+        .writeArrayHeader(10)
+        .writeUInt(3) // pool_registration
+        .writeBytes(poolId) // operator (pool key hash)
+        .writeBytes(vrf) // vrf key hash
+        .writeUInt(0) // pledge
+        .writeUInt(170_000_000L) // cost
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(1) // margin = 0/1
+        .writeBytes(filled(29, 0xE0)) // reward_account
+        .writeArrayHeader(0) // pool_owners
+        .writeArrayHeader(0) // relays
+        .writeNull() // pool_metadata
+        .toByteArray();
+  }
+
+  @Test
+  void foldsPoolRegistrationFromDijkstraRankingBlock() {
+    // +/- with foldsCertsFromDijkstraRankingBlock: that covered a DELEGATION cert (type 2); this
+    // covers a POOL-REGISTRATION cert (type 3) in a Dijkstra (arm-8) block — the cert that makes a
+    // pool VRF-electable. Both must fold for a from-genesis Dijkstra producer to register its pool.
+    LedgerStateTracker t = new LedgerStateTracker();
+    byte[] poolId = filled(28, 0xAA);
+    byte[] vrf = filled(32, 0x01);
+    byte[] block = dijkstraBlock(100L, filled(32, 0xC0), poolRegBody(poolId, vrf));
+    t.applyBlock(new LedgerPoint(100L, filled(32, 0xD0)), block);
+    assertTrue(
+        t.isPoolRegistered(HexFormat.of().formatHex(poolId)),
+        "a Dijkstra block's pool-registration cert must register the pool (VRF-electable)");
+  }
+
+  @Test
+  void unregisteredPoolReadsFalse() {
+    // Negative: a pool whose registration never folded is not registered (the BEAN1/magic-164 case).
+    assertFalse(
+        new LedgerStateTracker().isPoolRegistered(HexFormat.of().formatHex(filled(28, 0xAA))),
+        "an unregistered pool reads registered=false");
   }
 
   @Test
