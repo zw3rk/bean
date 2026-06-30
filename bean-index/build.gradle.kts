@@ -20,6 +20,11 @@ dependencies {
     // Experimental backend only. The artifact carries its supported native libraries in the jar;
     // keep this dependency module-local so lower ledger/storage modules remain RocksDB-free.
     implementation("org.rocksdb:rocksdbjni:10.10.1")
+    // Step 3 (lode/plan/bean-index-100k-scaling.md): Helidon Nima WebServer — a virtual-thread-native,
+    // blocking, HTTP/1.1 + HTTP/2 server (Apache-2.0). Replaces the JDK com.sun.net.httpserver
+    // (HTTP/1.1, reference-grade) on the query surfaces so 100k req/s is transport-feasible.
+    implementation("io.helidon.webserver:helidon-webserver:4.4.0")
+    implementation("io.helidon.webserver:helidon-webserver-http2:4.4.0")
 
     testImplementation(project(":testkit"))
     // Test-only (like JUnit/jqwik — never on the runtime classpath, so rule 10 holds): validate the

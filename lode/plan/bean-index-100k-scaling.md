@@ -206,14 +206,41 @@ value than Steps 2–4. Revisit only if profiling a real fleet shows the read lo
 
 # Steps 2–5 (summary; expanded when scheduled)
 
-- **Step 2 — incremental leaderboards.** Give `InMemoryIndex`/`LayeredLsmIndex` an
-  incrementally-maintained leaderboard cache (RocksDB already has CF-backed
-  caches); for RocksDB, update the cached top-K from `BlockAssetDeltas` on apply
-  instead of full invalidation + rescan. Removes the per-block full-CF scan under
-  the lock.
-- **Step 3 — transport.** Move HTTP surfaces to an HTTP/2 + keep-alive server;
-  real gRPC/Netty for UtxoRPC (HTTP/2 stream multiplexing + binary framing); set a
-  large accept backlog. Becomes the binding limit once Step 1 lands.
+- **Step 2 — leaderboard rebuild reduction.** *(done, this branch)* The RocksDB
+  backend invalidated all three leaderboard caches on every block, so the first
+  `/tokens` after each block did a full-CF rescan. Now it invalidates **only the
+  cache(s) whose source data the block actually changed** — `TOP_SUPPLY` on a
+  supply mint/burn, `NEWEST` only on a brand-new asset's first-mint, `MOST_HOLDERS`
+  only on a holder-count crossing — derived from the `BlockAssetDeltas` already
+  computed during apply. This is correct (no staleness: a cache is dropped exactly
+  when its data moves; pinned by the existing `assertSameIndex` equivalence) and
+  removes the `NEWEST` rescan from nearly every block (new assets are rare) and the
+  `TOP_SUPPLY`/`MOST_HOLDERS` rescans from ADA-only blocks. Test:
+  `LeaderboardCacheInvalidationTest`. *Follow-ups:* true incremental top-K
+  maintenance (handle the boundary-drop case) to also skip the rescan on
+  token-active blocks; and a leaderboard fast path for `InMemoryIndex`/`LayeredLsmIndex`
+  (which still scan `allMatches()` per `/tokens`).
+- **Step 3 — transport (in progress).** The query surfaces run on the JDK
+  `com.sun.net.httpserver` (HTTP/1.1, reference-grade) — keep-alive works but it is
+  not built for six-figure RPS. **Owner decision (taken): accept a web dependency
+  for HTTP/2.** Chosen server: **Helidon 4.4.0 Níma WebServer** (Apache-2.0) — a
+  *virtual-thread-native, blocking* HTTP/1.1 + HTTP/2 server, so the existing
+  blocking handlers (read under `index.read`, build JSON, write) port with minimal
+  restructuring (vs Netty/Vert.x, which force a reactive rewrite). Footprint: 35
+  `io.helidon.*` jars, **no Netty / grpc-java / protobuf / Jackson**. Build adds it
+  cleanly (mavenCentral, no dependency locking, no nix change).
+  - **UtxoRPC stays Connect-not-gRPC.** The hand-encoded U5C Connect protobuf is
+    served over Helidon's HTTP/2 (multiplexing) — so we get HTTP/2 for UtxoRPC
+    **without** pulling in grpc-java/protoc. (Real gRPC remains a separate option
+    if a client ever requires the gRPC wire framing specifically.)
+  - **Migration shape:** a thin request/response adapter (method · path · query ·
+    `respond(status, contentType, body)`) over Helidon's `ServerRequest`/
+    `ServerResponse`, so each server's route logic is unchanged — only its
+    bootstrap + the `respond` boundary move. Pilot one server (Kupo) end-to-end →
+    verify HTTP/2 negotiation + keep-alive + the existing conformance tests →
+    then roll out Ogmios HTTP, Rich, UtxoRPC (Connect/HTTP-2). The Ogmios
+    WebSocket firehose moves to Helidon's WebSocket support (or stays a raw
+    socket). Keep a flag to fall back to the JDK server during rollout.
 - **Step 4 — scale-out.** RocksDB `OpenAsSecondary` + periodic
   `TryCatchUpWithPrimary` → N read-only replica processes over the same on-disk
   DB behind an LB; or replicate the read-only LSM base + ship the small volatile
