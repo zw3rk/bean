@@ -1,0 +1,193 @@
+<!--
+Apache-2.0; Moritz Angermann <moritz@zw3rk.com>, zw3rk pte. ltd.
+Scaling roadmap for the bean-index query server + detailed plan for the
+concurrent-read change (step 1). Companion prototype: branch
+feat/concurrent-index-reads.
+-->
+
+# bean-index — scaling to 100k req/s
+
+Status: **plan + prototype**. The prototype for Step 1 lives on `feat/concurrent-index-reads`.
+
+## Goal & honest framing
+
+Serve ~**100,000 read req/s smoothly** across the query surfaces (Kupo HTTP,
+Ogmios HTTP+WS, UtxoRPC, Rich). 100k of *real* address/asset queries — each a
+secondary-index scan plus `2N` random point reads — is a **fleet** number, not a
+single-process number. The realistic shape:
+
+- A single node, once the read path is unlocked, lands in the **tens of
+  thousands** req/s (transport- and CPU-bound).
+- **100k smoothly requires both** concurrent reads **and** horizontal read
+  replicas + hot-key caching.
+
+## Current architecture (one-paragraph recap)
+
+All five surfaces are virtual-thread-per-task over the JDK `HttpServer` (the
+Ogmios WS firehose is a hand-rolled raw socket). Every index-backed read runs
+under `synchronized(index)` on a single shared `index` object — the **same
+monitor** held by the single follow-thread writer (`IndexIngestor.ingest`) and by
+`RocksDbIndex.close()`. Projection reads (`/pools`, `/gov/*`, `/dex/*`) are
+already lock-free. Block bytes come from a separate store (`ImmutableDb` / bounded
+in-mem window). Backends: `snapshot`=`InMemoryIndex` (on-heap), `lsm`=off-heap
+base + on-heap overlay, `rocksdb`=native JNI.
+
+## The roadmap (smallest-change-first)
+
+| Step | Change | Removes | Effort |
+|---|---|---|---|
+| **1** | **Concurrent reads** — replace the global read monitor with a read/write lock (readers share; writer + close exclusive) | the one-core serialization cap (~2–10k req/s) → core-scaled reads | **this doc / prototype** |
+| 1b | RocksDB lock-free reads (MVCC snapshot / optimistic) | read-lock CAS contention at high core counts | follow-on |
+| 2 | Incremental leaderboard cache for all backends; stop per-block full-scan rebuilds under the lock | a periodic global stall + `/tokens` tail-latency cliff | small |
+| 3 | Replace JDK `com.sun.net.httpserver` with HTTP/2 + keep-alive; real gRPC/Netty for UtxoRPC; large accept backlog | the transport ceiling (HTTP/1.1, reference-grade) | medium |
+| 4 | Horizontal scale-out — RocksDB **secondary** read replicas (or replicated LSM base) behind an LB; hot-key response cache; writer node separate | single-process ceiling | medium-large |
+| 5 | Trim per-request allocation (reusable key buffers, streamed JSON, primitive coin paths) | GC-driven p99 at target RPS | small-medium |
+
+Step 1 is the prerequisite for everything else: until reads run concurrently,
+adding cores, a faster transport, or replicas does nothing for a single node.
+
+---
+
+# Step 1 — Concurrent reads (detailed plan)
+
+## 1.1 Problem
+
+`KupoHttpServer.readIndex` / `RichHttpServer.readIndex` (and `UtxoRpcService`,
+`OgmiosRpc.handleRequest`) each do `synchronized(index)`; the native `db.get` /
+iterator / HashMap lookup + decode + sort runs **inside** that monitor, and the
+same monitor is the writer's (`IndexIngestor.ingest`, `synchronized(index)`) and
+`close()`'s. Result: **all reads across all surfaces serialize onto one core** —
+throughput ≈ `1 / (mean critical-section time)` regardless of core count.
+
+## 1.2 Per-backend safety analysis (why the monitor exists, and what replaces it)
+
+| Backend | Read thread-safety without a lock | Needs a read lock? |
+|---|---|---|
+| `RocksDbIndex` (native) | `Get`/iterators are natively thread-safe | Only for the **close guard** (don't free handles mid-read). Data needs no lock. |
+| `InMemoryIndex` (plain `HashMap`) | **Unsafe** with a concurrent writer (rehash can corrupt/loop a reader) — documented at `InMemoryIndex.java:56` | Yes — a **shared read lock** that excludes the writer. |
+| `LayeredLsmIndex` (off-heap base + on-heap overlay) | base (mmap) is safe; **overlay** is a `HashMap` reassigned in `clearOverlay` | Yes — same as InMemory; plus make `overlay` `volatile`. |
+| `OffHeapIndex` (read-only mmap) | thread-safe | No (it's the immutable base). |
+
+**Key invariant that makes a single `ReadWriteLock` correct for all backends:**
+multiple concurrent readers of a `HashMap` are safe **iff no writer runs
+concurrently**. A `ReadWriteLock` guarantees exactly that — readers share the read
+lock; the writer (and `close`, and `clearOverlay`) take the exclusive write lock.
+So one uniform lock is correct everywhere and unlocks N-way concurrent reads,
+blocking them only briefly during a block apply (~every 20 s) or close.
+
+## 1.3 Design (prototype mechanism)
+
+Replace the ad-hoc `synchronized(index)` with an explicit read/write discipline
+on the **live index** (the object the servers and ingestor already share):
+
+```java
+// on the read interface (callable by every read surface)
+<T> T read(Supplier<T> read);     // acquires the shared read lock
+// on the write interface (LiveIndex)
+void write(Runnable mutate);      // acquires the exclusive write lock
+```
+
+backed by a single `ReentrantReadWriteLock` per live index. Wiring:
+
+- `readIndex(...)` helpers + `UtxoRpcService` + `OgmiosRpc.handleRequest` →
+  `index.read(() -> …)`.
+- `IndexIngestor.ingest` → `index.write(() -> apply/rollback…)`.
+- **`close()` must take the write lock** (excludes all in-flight readers before
+  freeing) — this is what preserves the **#4 use-after-close SIGSEGV fix** once
+  readers no longer take the old `synchronized(this)` monitor. Keep the
+  `volatile closed` + `ensureOpen()` fast-fail for any post-close read.
+- `LayeredLsmIndex.overlay` → `volatile` (publication safety on the
+  `clearOverlay` swap, which already runs under the write lock via rollback).
+
+**Lock-ordering / reentrancy (must hold):**
+- Reads acquire only the read lock; they never upgrade to a write
+  (`ReentrantReadWriteLock` upgrade = deadlock). The writer's internal reads (undo
+  capture) run while holding the write lock and call raw index methods directly,
+  **not** `read()` — so no read-lock acquisition nests inside the write lock. ✔
+- The RocksDB leaderboard cache uses `synchronized(this)` (DCL build). A reader
+  holds `readLock → monitor(this)`; the writer's `invalidateLeaderboardCache`
+  only nulls volatile fields (no `monitor(this)`), and runs under the write lock
+  which excludes readers — so build and invalidate never overlap, and there is no
+  `monitor→readLock` cycle. ✔
+
+## 1.4 Work packages
+
+- **WP-1 (lock API):** add `read`/`write` + the `ReentrantReadWriteLock` to the
+  live-index interface/impls (or a single `IndexAccess` guard if the exhaustive
+  call-site map shows interface churn is large). Decision recorded after the map.
+- **WP-2 (wire reads):** convert all read sites (`KupoHttpServer:187`,
+  `RichHttpServer:302`, `UtxoRpcService:73/93/100/107`, `OgmiosRpc:88`, and any
+  other found by the map) to `read(...)`.
+- **WP-3 (wire writer):** `IndexIngestor.ingest:45` → `write(...)`; confirm the
+  offline backfill path also routes through it (or runs before servers bind).
+- **WP-4 (close):** `close()` paths take the write lock; keep `ensureOpen`.
+- **WP-5 (overlay):** `LayeredLsmIndex.overlay` volatile.
+- **WP-6 (tests):** §1.5.
+- **WP-7 (benchmark):** §1.6.
+
+## 1.5 Test strategy (TDD, +/- + regression)
+
+- **(+) Concurrent reads overlap.** Two reader threads, each parking inside the
+  read section on a `CountDownLatch`; assert both are inside simultaneously
+  (impossible under the old exclusive monitor) → proves concurrency.
+- **(+) Read correctness / equivalence.** All existing unit + cross-backend
+  equivalence tests still pass under the new lock (behavior preserved).
+- **(−) Writer excludes readers.** While a `write(...)` is held (blocked on a
+  latch), a `read(...)` must not proceed until the write releases.
+- **(regression) Read during close is safe.** A read concurrent with `close()`
+  must either be excluded (write lock) or fail fast (`IllegalStateException` via
+  `ensureOpen`) — never touch freed memory. Guards the #4 SIGSEGV class under the
+  new model. (The reproducing concurrent-close test the #4 review noted was
+  missing is added here.)
+
+Every bug found during implementation/review gets its own +/- and a regression
+test before the fix.
+
+## 1.6 Benchmark
+
+A deterministic multi-thread read-throughput harness (JMH if the toolchain has
+it, else a fixed-work N-thread harness): measure read req/s at 1/2/4/8 threads
+under (a) the old `synchronized(index)` model and (b) the new read-lock model, on
+the in-memory backend (no native dep), to demonstrate the core-scaling unlock.
+Record the numbers back into this doc.
+
+## 1.7 Refinement (Step 1b, follow-on, not in the prototype)
+
+For RocksDB only, replace the shared read lock on the read path with **MVCC
+snapshot reads** (`ReadOptions().setSnapshot(db.getSnapshot())`) or a `StampedLock`
+optimistic read, keeping the write lock only for `close()`. This removes the
+read-lock CAS/cache-line contention at high core counts. **Not** safe for the
+HashMap backends (optimistic reads can observe a torn map), so it stays
+backend-specific — which is why the production design keeps concurrency control as
+a per-backend concern (each backend overrides `read`).
+
+---
+
+# Steps 2–5 (summary; expanded when scheduled)
+
+- **Step 2 — incremental leaderboards.** Give `InMemoryIndex`/`LayeredLsmIndex` an
+  incrementally-maintained leaderboard cache (RocksDB already has CF-backed
+  caches); for RocksDB, update the cached top-K from `BlockAssetDeltas` on apply
+  instead of full invalidation + rescan. Removes the per-block full-CF scan under
+  the lock.
+- **Step 3 — transport.** Move HTTP surfaces to an HTTP/2 + keep-alive server;
+  real gRPC/Netty for UtxoRPC (HTTP/2 stream multiplexing + binary framing); set a
+  large accept backlog. Becomes the binding limit once Step 1 lands.
+- **Step 4 — scale-out.** RocksDB `OpenAsSecondary` + periodic
+  `TryCatchUpWithPrimary` → N read-only replica processes over the same on-disk
+  DB behind an LB; or replicate the read-only LSM base + ship the small volatile
+  overlay. Writer stays a single node. Add a short-TTL hot-key response cache.
+- **Step 5 — allocation.** Reusable key buffers (the `2N` point-read fan-out also
+  wants the secondary value fattened to skip the `getMatch`, or `multiGet`
+  batching), stream JSON to the response instead of building under any lock,
+  primitive `long` coin paths, avoid `BigInteger` for ada-only.
+
+# Risks & invariants
+
+- **Do not regress the #4 close fix** — `close()` must exclude readers (write
+  lock) once they leave the old monitor. Covered by the regression test.
+- **No read→write lock upgrade** anywhere (deadlock).
+- **No unguarded index read** — every read path must go through `read(...)`; the
+  exhaustive call-site map + adversarial review enforce this.
+- **Projection reads stay lock-free** — don't add index locking to `/pools`,
+  `/gov/*`, `/dex/*` (they read the projections, not the index).
