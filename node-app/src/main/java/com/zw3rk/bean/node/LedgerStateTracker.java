@@ -114,9 +114,14 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     BlockView block = BlockView.decode(rawBlock);
-    if (!block.isConway()) {
-      return; // we follow only the Conway tip
+    if (!block.isParsed()) {
+      return; // skip eras bean does not parse; fold Conway AND Dijkstra (the Leios RB era)
     }
+    // Conway and Dijkstra share the Praos header + the first four Conway body segments (Dijkstra
+    // appends two Leios StrictMaybe segments, which ConwayBlockBody.decode ignores by reading by
+    // index). On a from-genesis Dijkstra net (magic-164) the staking-ledger tracker MUST fold these
+    // — skipping non-Conway blocks here left the CertState frozen at the genesis seed, so every
+    // registered pool read back as registered=false / σ=0 and the node could never be VRF-elected.
     // Idempotent per point: ignore a block at or before the point we've already folded.
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
       if (RESUME_DIAG) {
