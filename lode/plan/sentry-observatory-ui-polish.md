@@ -888,6 +888,11 @@ schemas.
   audit results after Minswap V2 pool-context hardening. The UI still needs real public route, stream,
   browser, screenshot, deploy/status, and source-authority evidence before any open production gate
   can close.
+- [x] Latest no-secret public evidence refresh is mirrored in the analytics ledger:
+  [Public evidence refresh - 2026-06-30](../reports/2026-06-30-public-evidence-refresh.md) records
+  fresh public DEX/CNT, mempool, and source-authority artifacts at `20260630T004942Z`. The UI still
+  has no new public DEX breadth, no deterministic mempool rows, no live pending/filled browser proof,
+  and no source-authority closure to accept.
 - [x] Post-pending next-batch planning is mirrored in the analytics ledger:
   [Post-pending DEX worker batch - 2026-06-30](../reports/2026-06-30-post-pending-worker-batch.md)
   records the successor worker split from `965790ebb`. This UI plan only mirrors the request; live

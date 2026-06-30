@@ -1,0 +1,14 @@
+{
+  "row_count": 1217,
+  "family_counts": {
+    "cfmm:v1": 18,
+    "cfmm:v2": 76,
+    "cfmm:v4": 56,
+    "cfmm:v5": 782,
+    "cfmm:v6": 224,
+    "stable:v1": 1,
+    "weighted:v1": 35,
+    "weighted:v2": 25
+  },
+  "credential_counts": {}
+}

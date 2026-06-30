@@ -2280,6 +2280,12 @@ coverage, reload, mempool, deploy, or source-authority gates from planning.
   linear-history refresh, and records read-only explorer results for operator/deploy, full-index,
   deterministic mempool/live pending, and todo-ledger lanes. No public/operator/full-index/mempool/
   source-authority/landing gate was closed by the audit.
+- [x] No-secret public evidence refresh is archived:
+  [Public evidence refresh - 2026-06-30](../reports/2026-06-30-public-evidence-refresh.md) records
+  fresh DEX/CNT, mempool, and source-authority artifacts at `20260630T004942Z`. The current public
+  DEX row set remains `MINSWAP_V1,MINSWAP_V2,SUNDAESWAP_V3`, sampled CNT/CIP-26 and DEX label audits
+  pass, mainnet mempool remains `rows=0`, and Splash/Spectrum plus VyFinance still lack source
+  authority sufficient for public registration.
 - [ ] WingRiders production coverage worker remains parked until Box B mainnet export input, Box A
   ClickHouse, any needed Worker/static deploy credentials, concrete `WORKER_VERSION`, and public
   `--require-dex=WINGRIDERS_V2` evidence are available. Acceptance still requires non-empty filtered
