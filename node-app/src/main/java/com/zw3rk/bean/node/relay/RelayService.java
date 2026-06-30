@@ -16,8 +16,12 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -56,6 +60,10 @@ public final class RelayService implements AutoCloseable {
    *     {@code upstreamPort} are unused); {@code 0} ⇒ the dial mode
    * @param poolColdVKeyHex the pool cold vkey (hex) the relay authenticates a dialing producer
    *     against — required (32 bytes) when {@code upstreamListenPort > 0}, else ignored
+   * @param advertise the PUBLIC {@code host:port} this relay advertises about ITSELF via
+   *     PeerSharing (so public peers gossip it and dial in) — typically the fly anycast IPv4 + this
+   *     network's fan-out port; {@code null}/blank ⇒ PeerSharing self-advertisement OFF
+   *     (willingness 0)
    */
   public record Config(
       long networkMagic,
@@ -72,7 +80,8 @@ public final class RelayService implements AutoCloseable {
       String poolColdVKeyHex,
       // #58 W8: join the fly diffusion swarm — header-follow the app's other machines (via
       // <FLY_APP_NAME>.internal) and pull bodies on demand. Orthogonal to the upstream mode.
-      boolean swarm) {
+      boolean swarm,
+      String advertise) {
 
     /** Dial-mode config (topology (ii): the relay dials the upstream; no upstream listener). */
     public Config(
@@ -99,7 +108,8 @@ public final class RelayService implements AutoCloseable {
           bodyDir,
           0,
           null,
-          false);
+          false,
+          null);
     }
   }
 
@@ -155,6 +165,26 @@ public final class RelayService implements AutoCloseable {
             (base, peer) -> base,
             peer -> System.out.printf("📡 relay peer connected: %s%n", peer),
             peer -> System.out.printf("📴 relay peer disconnected: %s%n", peer));
+    // PeerSharing self-advertisement (#131 pattern): when an advertise address is configured, the
+    // relay advertises PeerSharingEnabled (willingness 1) and serves the responder, returning ITS
+    // OWN public address — typically the fly anycast IPv4 + this network's fan-out port. Peers then
+    // gossip the relay and dial in, so a light relay becomes discoverable (not just reachable).
+    // null/blank ⇒ off (willingness 0), the prior behaviour.
+    String advertise = config.advertise();
+    if (advertise != null && !advertise.isBlank()) {
+      HostPort self = parseAdvertise(advertise.strip());
+      String host = self.host();
+      int port = self.port();
+      relay.servePeerSharing(
+          count -> {
+            try {
+              return List.of(PeerAddress.of(InetAddress.getByName(host), port));
+            } catch (UnknownHostException e) {
+              return List.of();
+            }
+          });
+      System.out.printf("📣 relay: advertising %s via PeerSharing%n", advertise.strip());
+    }
     // Topology (i): when an upstream-listen port is set, the NAT'd producer dials US — bind the
     // accept-and-follow listener (authenticated against the configured pool cold vkey). Else the
     // relay dials the upstream (topology (ii), the WireGuard/tunnel path) via the follow thread.
@@ -213,6 +243,31 @@ public final class RelayService implements AutoCloseable {
   /** The window the relay serves from (for observability/tests). */
   public WindowedChainReader window() {
     return window;
+  }
+
+  /** A parsed {@code host:port} advertise target. */
+  private record HostPort(String host, int port) {}
+
+  /**
+   * Split the advertise {@code host:port} — last-colon split (an IPv4 anycast is the case), with
+   * {@code [ipv6]:port} bracket support. A bare host (no colon, or a bracketed IPv6 without a port)
+   * defaults to the standard N2N port 3001.
+   */
+  private static HostPort parseAdvertise(String spec) {
+    if (spec.startsWith("[")) { // bracketed IPv6: [::1] or [::1]:3001
+      int rb = spec.indexOf(']');
+      if (rb < 0) {
+        throw new IllegalArgumentException("malformed --advertise (missing ']'): " + spec);
+      }
+      String host = spec.substring(1, rb);
+      boolean hasPort = rb + 1 < spec.length() && spec.charAt(rb + 1) == ':';
+      return new HostPort(host, hasPort ? Integer.parseInt(spec.substring(rb + 2)) : 3001);
+    }
+    int colon = spec.lastIndexOf(':'); // last colon → host:port (IPv4 / DNS)
+    if (colon > 0) {
+      return new HostPort(spec.substring(0, colon), Integer.parseInt(spec.substring(colon + 1)));
+    }
+    return new HostPort(spec, 3001); // bare host → default N2N port
   }
 
   /** The inbound-tx conduit, when tx forwarding is enabled. */

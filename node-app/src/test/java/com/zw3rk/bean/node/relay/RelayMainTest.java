@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -309,5 +310,32 @@ final class RelayMainTest {
     assertEquals("/data/b", cfg.bodyDir());
     assertEquals(0, cfg.txBuffer());
     assertEquals(2000, cfg.windowHeaders());
+  }
+
+  // ---- PeerSharing self-advertisement: --advertise / advertise=<host:port> -------------------
+
+  @Test
+  void netAdvertiseKeySetsThePublicAddress() {
+    RelayService.Config cfg =
+        RelayMain.parseNetSpec(
+            "preview:listen=3001,upstream=bean.lan:3001,swarm,advertise=1.2.3.4:3001");
+    assertEquals("1.2.3.4:3001", cfg.advertise(), "the fly anycast IPv4 + fan-out port");
+  }
+
+  @Test
+  void singleNetworkAdvertiseFlagSetsThePublicAddress() {
+    RelayService.Config cfg =
+        RelayMain.parseConfig(new String[] {"--upstream", "h:3001", "--advertise", "host:3001"});
+    assertEquals("host:3001", cfg.advertise());
+  }
+
+  @Test
+  void advertiseDefaultsToNullWhenAbsent() {
+    assertNull(
+        RelayMain.parseConfig(new String[] {"--upstream", "h:3001"}).advertise(),
+        "single-network: no --advertise ⇒ PeerSharing self-advertisement off");
+    assertNull(
+        RelayMain.parseNetSpec("preview:listen=3001,upstream=bean.lan:3001").advertise(),
+        "--net: no advertise= ⇒ PeerSharing self-advertisement off");
   }
 }

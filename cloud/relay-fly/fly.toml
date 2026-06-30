@@ -44,6 +44,10 @@ PREPROD_LISTEN = "3002"            # public fan-out (peers fetch)
 PREPROD_UPSTREAM_LISTEN = "4002"   # the preprod producer dials in here
 PREPROD_POOL_COLD_VKEY = "271e1e538b13987664e30c176fbcdc30e36986197f275085f095277cb3182f03"
 
+# The dedicated anycast IPv4 the relays advertise about THEMSELVES via PeerSharing (entrypoint.sh
+# appends advertise=$PUBLIC_IP:<fan-out> per network), so public peers gossip the relays and dial in.
+PUBLIC_IP = "149.248.207.219"
+
 # 256-box tuned heap (the bean-sentry's 256 JVM tuning lives in entrypoint.sh; this just sets -Xmx).
 JVM_XMX = "160m"
 

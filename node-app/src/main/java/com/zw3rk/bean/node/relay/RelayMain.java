@@ -165,6 +165,8 @@ public final class RelayMain {
     String bodyDir = null; // disk store dir; defaults below when --body-store disk
     boolean swarm =
         false; // #58 W8: join the fly diffusion swarm (header-follow the app's machines)
+    String advertise =
+        null; // the public host:port this relay advertises about itself (PeerSharing)
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -173,6 +175,7 @@ public final class RelayMain {
         case "--upstream-listen" -> upstreamListen = Integer.parseInt(args[++i]);
         case "--pool-cold-vkey" -> poolColdVKeyHex = args[++i];
         case "--swarm" -> swarm = true;
+        case "--advertise" -> advertise = args[++i];
         case "--listen" -> listenPort = Integer.parseInt(args[++i]);
         case "--window-headers" -> windowHeaders = Integer.parseInt(args[++i]);
         case "--body-cache-blocks" -> bodyCacheBlocks = Integer.parseInt(args[++i]);
@@ -228,7 +231,8 @@ public final class RelayMain {
         reconnectBackoffMillis,
         bodyStore,
         bodyDir,
-        swarm);
+        swarm,
+        advertise);
   }
 
   /**
@@ -253,7 +257,8 @@ public final class RelayMain {
       long reconnectBackoffMillis,
       String bodyStore,
       String bodyDir,
-      boolean swarm) {
+      boolean swarm,
+      String advertise) {
     if (!bodyStore.equals("mem") && !bodyStore.equals("disk")) {
       throw new IllegalArgumentException("body-store must be 'mem' or 'disk', got: " + bodyStore);
     }
@@ -278,7 +283,8 @@ public final class RelayMain {
         dir,
         upstreamListenPort,
         coldVKeyHex,
-        swarm);
+        swarm,
+        advertise);
   }
 
   // ---- multi-network mode: --net <network>:<key=value,...> ------------------------------------
@@ -350,11 +356,13 @@ public final class RelayMain {
 
   /**
    * Parse one {@code --net} spec — {@code <network>:listen=<port>,upstream-listen=<port>,
-   * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,window-headers=<n>][,body-store=mem|disk]
-   * [,body-dir=<path>][,tx-buffer=<n>]} — into a {@link RelayService.Config}. {@code listen} is
-   * required; exactly one of {@code upstream-listen} / {@code upstream} is required; {@code
-   * pool-cold-vkey} (64 hex chars) is required iff {@code upstream-listen}; {@code swarm} is a
-   * valueless flag; the rest are optional and default to the single-network defaults.
+   * pool-cold-vkey=<hex>[,upstream=<host:port>][,swarm][,advertise=<host:port>][,window-headers=<n>]
+   * [,body-store=mem|disk][,body-dir=<path>][,tx-buffer=<n>]} — into a {@link RelayService.Config}.
+   * {@code listen} is required; exactly one of {@code upstream-listen} / {@code upstream} is
+   * required; {@code pool-cold-vkey} (64 hex chars) is required iff {@code upstream-listen}; {@code
+   * advertise} is the public {@code host:port} this relay advertises about itself via PeerSharing;
+   * {@code swarm} is a valueless flag; the rest are optional and default to the single-network
+   * defaults.
    */
   static RelayService.Config parseNetSpec(String spec) {
     int colon = spec.indexOf(':'); // network name has no colon (host:port lives in a value)
@@ -370,6 +378,7 @@ public final class RelayMain {
     String upstream = null;
     String poolColdVKeyHex = null;
     boolean swarm = false;
+    String advertise = null; // public host:port this relay advertises about itself (PeerSharing)
     Integer windowHeaders = null;
     int txBuffer = 1024; // matches the single-network default
     String bodyStore = "mem";
@@ -395,6 +404,7 @@ public final class RelayMain {
         case "upstream-listen" -> upstreamListen = Integer.parseInt(value);
         case "upstream" -> upstream = value;
         case "pool-cold-vkey" -> poolColdVKeyHex = value;
+        case "advertise" -> advertise = value;
         case "window-headers" -> windowHeaders = Integer.parseInt(value);
         case "tx-buffer" -> txBuffer = Integer.parseInt(value);
         case "body-store" -> bodyStore = value;
@@ -450,7 +460,8 @@ public final class RelayMain {
         5_000L, // reconnect backoff: the single-network default (not exposed in the --net grammar)
         bodyStore,
         bodyDir,
-        swarm);
+        swarm,
+        advertise);
   }
 
   private record HostPort(String host, int port) {}

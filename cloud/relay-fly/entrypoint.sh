@@ -54,12 +54,20 @@ for net in $RELAY_NETWORKS; do
     exit 1
   fi
 
+  # PeerSharing self-advertisement: when PUBLIC_IP is set, advertise THIS relay on the dedicated
+  # anycast IPv4 + this network's fan-out port (the LISTEN port), so public peers gossip the relay
+  # and dial in. Unset ⇒ no `advertise=` key ⇒ PeerSharing willingness 0 (the prior behaviour).
+  adv=""
+  if [ -n "${PUBLIC_IP:-}" ]; then
+    adv=",advertise=${PUBLIC_IP}:${listen}"
+  fi
+
   # Upstream role: the producer dials IN (upstream-listen, topology i — default) OR we dial it (upstream).
   if [ -n "$ulisten" ]; then
-    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}"
+    spec="${net}:listen=${listen},upstream-listen=${ulisten},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}"
     role="upstream-listen ${ulisten}"
   elif [ -n "$upstream" ]; then
-    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}"
+    spec="${net}:listen=${listen},upstream=${upstream},pool-cold-vkey=${vkey},swarm,body-store=disk,body-dir=/data/${net}${adv}"
     role="upstream ${upstream}"
   else
     printf '✗ neither %s_UPSTREAM_LISTEN nor %s_UPSTREAM is set for %s — the producer must either dial IN\n' "$up" "$up" "$net" >&2
