@@ -127,6 +127,17 @@ final class RichHttpServerTest {
 
     String newest = get("/tokens?ranking=newest&limit=10").body();
     assertTrue(newest.contains(AssetFingerprint.of(bean)), newest);
+
+    String mostHolders = get("/tokens?ranking=most_holders&limit=10").body();
+    assertTrue(mostHolders.contains(AssetFingerprint.of(bean)), mostHolders);
+    assertTrue(mostHolders.contains("\"holder_count\":1"), mostHolders);
+  }
+
+  @Test
+  void cntTokenLeaderboardRejectsNegativeLimit() throws Exception {
+    HttpResponse<String> r = get("/cnt/tokens?limit=-1");
+    assertEquals(400, r.statusCode());
+    assertTrue(r.body().contains("limit must be >= 0"), r.body());
   }
 
   @Test
@@ -155,7 +166,10 @@ final class RichHttpServerTest {
       String pair = trades.pairs().iterator().next();
       String encodedPair = URLEncoder.encode(pair, StandardCharsets.UTF_8);
       assertTrue(getAt(bu, "/dex/trades/" + encodedPair).body().contains("\"ada_volume\":100000"));
-      assertTrue(getAt(bu, "/dex/ohlc/" + encodedPair + "?interval_slots=1000").body().contains("\"trades\":1"));
+      assertTrue(
+          getAt(bu, "/dex/ohlc/" + encodedPair + "?interval_slots=1000")
+              .body()
+              .contains("\"trades\":1"));
     } finally {
       s.close();
     }
@@ -290,8 +304,7 @@ final class RichHttpServerTest {
     MultiAsset value =
         new MultiAsset(
             Map.of(
-                new AssetId(
-                    MINSWAP_V1_POOL_NFT, poolId.getBytes(StandardCharsets.UTF_8)),
+                new AssetId(MINSWAP_V1_POOL_NFT, poolId.getBytes(StandardCharsets.UTF_8)),
                 BigInteger.ONE,
                 min,
                 BigInteger.valueOf(reserve)));

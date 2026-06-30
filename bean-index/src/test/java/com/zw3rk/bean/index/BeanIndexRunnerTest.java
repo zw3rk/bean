@@ -81,7 +81,7 @@ final class BeanIndexRunnerTest {
         BeanIndexMain.Servers.start(
             index(), null, submitter, new BeanIndexMain.Ports(0, 0, 0, 0, 0))) {
       // Kupo /matches serves the ingested output.
-      String kupo = get("http://127.0.0.1:" + servers.kupoPort() + "/matches");
+      String kupo = get("http://127.0.0.1:" + servers.kupoPort() + "/matches?allow_full_scan=true");
       assertTrue(kupo.contains("transaction_id"), kupo);
 
       // Ogmios tip.

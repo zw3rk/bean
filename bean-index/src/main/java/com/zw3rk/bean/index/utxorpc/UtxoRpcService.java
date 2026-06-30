@@ -80,6 +80,16 @@ public final class UtxoRpcService {
 
   /** {@code QueryService.SearchUtxos}: current (unspent) UTxOs matching the predicate. */
   public List<Match> searchUtxos(Pattern predicate) {
+    return searchUtxos(predicate, false);
+  }
+
+  /** {@code QueryService.SearchUtxos}: current (unspent) UTxOs matching the predicate. */
+  public List<Match> searchUtxos(Pattern predicate, boolean allowFullScan) {
+    if (predicate instanceof Pattern.Any && !allowFullScan) {
+      throw new IllegalArgumentException(
+          "wildcard SearchUtxos requires allowFullScan=true; use an address, asset, or policy"
+              + " predicate for low-latency queries");
+    }
     synchronized (index) {
       return query.query(predicate, MatchFilter.unspent());
     }

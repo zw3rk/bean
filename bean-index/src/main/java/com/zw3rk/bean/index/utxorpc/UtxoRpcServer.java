@@ -186,7 +186,9 @@ public final class UtxoRpcServer implements AutoCloseable {
   }
 
   private String searchUtxos(Map<String, Object> req) {
-    return items(service.searchUtxos(predicate(asMap(req.get("predicate")))));
+    return items(
+        service.searchUtxos(
+            predicate(asMap(req.get("predicate"))), Boolean.TRUE.equals(req.get("allowFullScan"))));
   }
 
   private String readData(Map<String, Object> req) {

@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -48,7 +48,9 @@ final class UtxoRpcServerTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
     server = new UtxoRpcServer(index);
     base = "http://127.0.0.1:" + server.start(0);
     client = HttpClient.newHttpClient();
@@ -89,6 +91,21 @@ final class UtxoRpcServerTest {
     String body = "{\"predicate\":{\"address\":\"" + B64.encodeToString(addrA) + "\"}}";
     String r = post("/utxorpc.v1alpha.query.QueryService/SearchUtxos", body).body();
     assertTrue(r.contains("\"coin\":\"1000000\""), r);
+  }
+
+  @Test
+  void searchUtxosRejectsWildcardUnlessExplicitlyAllowed() throws Exception {
+    HttpResponse<String> rejected =
+        post("/utxorpc.v1alpha.query.QueryService/SearchUtxos", "{\"predicate\":{}}");
+    assertEquals(400, rejected.statusCode());
+    assertTrue(rejected.body().contains("allowFullScan=true"), rejected.body());
+
+    HttpResponse<String> allowed =
+        post(
+            "/utxorpc.v1alpha.query.QueryService/SearchUtxos",
+            "{\"predicate\":{},\"allowFullScan\":true}");
+    assertEquals(200, allowed.statusCode());
+    assertTrue(allowed.body().contains("\"coin\":\"1000000\""), allowed.body());
   }
 
   @Test

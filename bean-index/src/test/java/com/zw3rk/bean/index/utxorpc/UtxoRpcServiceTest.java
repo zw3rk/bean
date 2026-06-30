@@ -17,12 +17,13 @@
 package com.zw3rk.bean.index.utxorpc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Pattern;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -40,13 +41,23 @@ final class UtxoRpcServiceTest {
   private UtxoRpcService service() {
     InMemoryIndex index = new InMemoryIndex();
     WitnessSet wits =
-        new WitnessSet(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(witnessDatum), List.of());
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(witnessDatum),
+            List.of());
     var tx =
         Fixtures.tx(
             0x10,
             List.of(),
-            List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))));
-    index.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx, wits, null, true))));
+            List.of(
+                Fixtures.adaOut(addrA, 1_000_000L),
+                Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))));
+    index.apply(
+        new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx, wits, null, true))));
     return new UtxoRpcService(index);
   }
 
@@ -62,6 +73,15 @@ final class UtxoRpcServiceTest {
     assertEquals(1, svc.searchUtxos(new Pattern.Address(addrA)).size());
     assertEquals(1, svc.searchUtxos(new Pattern.Asset(bean.policyId(), bean.assetName())).size());
     assertEquals(1, svc.searchUtxos(new Pattern.Asset(bean.policyId(), null)).size());
+  }
+
+  @Test
+  void searchUtxosRejectsWildcardUnlessExplicitlyAllowed() {
+    UtxoRpcService svc = service();
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, () -> svc.searchUtxos(Pattern.any()));
+    assertTrue(ex.getMessage().contains("allowFullScan=true"), ex.getMessage());
+    assertEquals(2, svc.searchUtxos(Pattern.any(), true).size());
   }
 
   @Test

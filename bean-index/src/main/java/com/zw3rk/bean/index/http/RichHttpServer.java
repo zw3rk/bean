@@ -34,6 +34,7 @@ import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 /**
  * The rich, entity-centric HTTP surface (ADR-0011, Cardanoscan-style presentation) — serves the
@@ -48,6 +49,7 @@ import java.util.concurrent.Executors;
 public final class RichHttpServer implements AutoCloseable {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final int MAX_TOKEN_LIMIT = 100;
 
   private final QueryIndex index;
   private final EntityApi api;
@@ -73,7 +75,11 @@ public final class RichHttpServer implements AutoCloseable {
   }
 
   public RichHttpServer(
-      QueryIndex index, HandleIndex handleIndex, DexApi dexApi, LedgerProjection ledger, int networkId) {
+      QueryIndex index,
+      HandleIndex handleIndex,
+      DexApi dexApi,
+      LedgerProjection ledger,
+      int networkId) {
     this(index, handleIndex, dexApi, ledger, networkId, null);
   }
 
@@ -122,9 +128,7 @@ public final class RichHttpServer implements AutoCloseable {
         return;
       }
       String path = ex.getRequestURI().getPath();
-      synchronized (index) {
-        route(ex, path);
-      }
+      route(ex, path);
     } catch (IllegalArgumentException bad) {
       respond(ex, 400, Json.obj().str("error", String.valueOf(bad.getMessage())).build());
     } catch (RuntimeException err) {
@@ -134,70 +138,98 @@ public final class RichHttpServer implements AutoCloseable {
 
   private void route(HttpExchange ex, String path) throws IOException {
     if (path.startsWith("/address/")) {
-      respond(ex, 200, api.address(addressBytes(segment(path, "/address/"))));
+      respond(ex, 200, readIndex(() -> api.address(addressBytes(segment(path, "/address/")))));
     } else if (path.startsWith("/transaction/")) {
       byte[] txId = HEX.parseHex(segment(path, "/transaction/"));
-      respondOrNotFound(ex, api.transaction(txId), "transaction");
+      respondOrNotFound(ex, readIndex(() -> api.transaction(txId)), "transaction");
     } else if (path.startsWith("/asset/")) {
       String rest = segment(path, "/asset/");
       if (rest.endsWith("/history")) {
-        respond(ex, 200, api.assetHistory(asset(rest.substring(0, rest.length() - "/history".length()))));
+        respond(
+            ex,
+            200,
+            readIndex(
+                () ->
+                    api.assetHistory(
+                        asset(rest.substring(0, rest.length() - "/history".length())))));
       } else {
-        respond(ex, 200, api.asset(asset(rest)));
+        respond(ex, 200, readIndex(() -> api.asset(asset(rest))));
       }
     } else if (path.startsWith("/policy/")) {
       String rest = segment(path, "/policy/");
       if (rest.endsWith("/mints")) {
-        respond(ex, 200, api.policyMints(HEX.parseHex(rest.substring(0, rest.length() - "/mints".length()))));
+        respond(
+            ex,
+            200,
+            readIndex(
+                () ->
+                    api.policyMints(
+                        HEX.parseHex(rest.substring(0, rest.length() - "/mints".length())))));
       } else {
-        respond(ex, 200, api.policy(HEX.parseHex(rest)));
+        respond(ex, 200, readIndex(() -> api.policy(HEX.parseHex(rest))));
       }
     } else if (path.startsWith("/output/")) {
-      respondOrNotFound(ex, api.output(outputRef(segment(path, "/output/"))), "output");
+      respondOrNotFound(
+          ex, readIndex(() -> api.output(outputRef(segment(path, "/output/")))), "output");
     } else if (path.startsWith("/handle/")) {
       String name = segment(path, "/handle/");
       Optional<Long> atSlot = atSlot(ex);
       respondOrNotFound(
-          ex, atSlot.isPresent() ? api.handleAt(name, atSlot.get()) : api.handle(name), "handle");
+          ex,
+          readIndex(() -> atSlot.isPresent() ? api.handleAt(name, atSlot.get()) : api.handle(name)),
+          "handle");
     } else if ("/cnt/tokens".equals(path) || "/tokens".equals(path)) {
-      respond(ex, 200, api.tokens(tokenRanking(ex), intQuery(ex, "limit", 50)));
+      respond(ex, 200, readIndex(() -> api.tokens(tokenRanking(ex), tokenLimit(ex))));
     } else if ("/dex/pools".equals(path)) {
-      respond(ex, 200, requireDex().pools());
+      respond(ex, 200, readIndex(() -> requireDex().pools()));
     } else if (path.startsWith("/dex/pool/")) {
-      respondOrNotFound(ex, requireDex().pool(segment(path, "/dex/pool/")), "pool");
+      respondOrNotFound(
+          ex, readIndex(() -> requireDex().pool(segment(path, "/dex/pool/"))), "pool");
     } else if ("/dex/pairs".equals(path)) {
-      respond(ex, 200, requireDex().pairs());
+      respond(ex, 200, readIndex(() -> requireDex().pairs()));
     } else if ("/dex/volume".equals(path)) {
-      respond(ex, 200, requireDex().volumes());
+      respond(ex, 200, readIndex(() -> requireDex().volumes()));
     } else if (path.startsWith("/dex/trades/")) {
-      respond(ex, 200, requireDex().pairTrades(segment(path, "/dex/trades/")));
+      respond(ex, 200, readIndex(() -> requireDex().pairTrades(segment(path, "/dex/trades/"))));
     } else if (path.startsWith("/dex/ohlc/")) {
       respond(
           ex,
           200,
-          requireDex().ohlc(segment(path, "/dex/ohlc/"), longQuery(ex, "interval_slots", 3_600L)));
+          readIndex(
+              () ->
+                  requireDex()
+                      .ohlc(segment(path, "/dex/ohlc/"), longQuery(ex, "interval_slots", 3_600L))));
     } else if ("/tx/metalabels".equals(path)) {
-      respond(ex, 200, api.txMetalabels());
+      respond(ex, 200, readIndex(api::txMetalabels));
     } else if (path.startsWith("/tx/by-metalabel/")) {
-      respond(ex, 200, api.txByMetalabel(Long.parseLong(segment(path, "/tx/by-metalabel/"))));
+      respond(
+          ex,
+          200,
+          readIndex(() -> api.txByMetalabel(Long.parseLong(segment(path, "/tx/by-metalabel/")))));
     } else if ("/addresses".equals(path)) {
-      Page p = Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
-      respond(ex, 200, api.addressList(p.after(), p.limit()));
+      Page p =
+          Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
+      respond(ex, 200, readIndex(() -> api.addressList(p.after(), p.limit())));
     } else if ("/accounts".equals(path)) {
-      Page p = Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
-      respond(ex, 200, api.accountList(p.after(), p.limit()));
+      Page p =
+          Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
+      respond(ex, 200, readIndex(() -> api.accountList(p.after(), p.limit())));
     } else if (path.startsWith("/account/") && path.endsWith("/updates")) {
       String seg = segment(path, "/account/");
       respond(
           ex,
           200,
-          api.accountUpdates(stakeCred(seg.substring(0, seg.length() - "/updates".length()))));
+          readIndex(
+              () ->
+                  api.accountUpdates(
+                      stakeCred(seg.substring(0, seg.length() - "/updates".length())))));
     } else if (path.startsWith("/epoch/") && path.endsWith("/tx-outs")) {
       long epoch = epochOf(path, "/tx-outs");
-      Page p = Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
-      respond(ex, 200, api.txOutsEpoch(epoch, p.after(), p.limit()));
+      Page p =
+          Page.parse(queryParam(ex, "limit").orElse(null), queryParam(ex, "after").orElse(null));
+      respond(ex, 200, readIndex(() -> api.txOutsEpoch(epoch, p.after(), p.limit())));
     } else if (path.startsWith("/epoch/") && path.endsWith("/block-protocols")) {
-      respond(ex, 200, api.epochBlockProtocols(epochOf(path, "/block-protocols")));
+      respond(ex, 200, readIndex(() -> api.epochBlockProtocols(epochOf(path, "/block-protocols"))));
     } else if ("/pools".equals(path)) {
       respond(ex, 200, requireLedger().pools());
     } else if ("/pools/retired".equals(path)) {
@@ -222,7 +254,9 @@ public final class RichHttpServer implements AutoCloseable {
     }
   }
 
-  /** Sub-route the {@code /gov/dreps/{idHex}[/votes]} family (one hex path param, optional suffix). */
+  /**
+   * Sub-route the {@code /gov/dreps/{idHex}[/votes]} family (one hex path param, optional suffix).
+   */
   private void routeDrep(HttpExchange ex, String rest) throws IOException {
     if (rest.endsWith("/votes")) {
       byte[] id = HEX.parseHex(rest.substring(0, rest.length() - "/votes".length()));
@@ -232,7 +266,10 @@ public final class RichHttpServer implements AutoCloseable {
     }
   }
 
-  /** Sub-route the {@code /pool/{id}[/delegators|/updates]} family (one path param, optional suffix). */
+  /**
+   * Sub-route the {@code /pool/{id}[/delegators|/updates]} family (one path param, optional
+   * suffix).
+   */
   private void routePool(HttpExchange ex, String rest) throws IOException {
     if (rest.endsWith("/delegators")) {
       byte[] id = poolIdBytes(rest.substring(0, rest.length() - "/delegators".length()));
@@ -259,7 +296,15 @@ public final class RichHttpServer implements AutoCloseable {
     return ledgerApi;
   }
 
-  /** A pool-id path segment: CIP-5 bech32 ({@code pool1…}) or raw hex (28-byte operator key hash). */
+  private <T> T readIndex(Supplier<T> read) {
+    synchronized (index) {
+      return read.get();
+    }
+  }
+
+  /**
+   * A pool-id path segment: CIP-5 bech32 ({@code pool1…}) or raw hex (28-byte operator key hash).
+   */
   private static byte[] poolIdBytes(String s) {
     return s.startsWith("pool") ? Bech32.decode(s).data() : HEX.parseHex(s);
   }
@@ -321,6 +366,14 @@ public final class RichHttpServer implements AutoCloseable {
 
   private static int intQuery(HttpExchange ex, String name, int defaultValue) {
     return queryParam(ex, name).map(Integer::parseInt).orElse(defaultValue);
+  }
+
+  private static int tokenLimit(HttpExchange ex) {
+    int limit = intQuery(ex, "limit", 50);
+    if (limit < 0) {
+      throw new IllegalArgumentException("limit must be >= 0");
+    }
+    return Math.min(limit, MAX_TOKEN_LIMIT);
   }
 
   private static long longQuery(HttpExchange ex, String name, long defaultValue) {

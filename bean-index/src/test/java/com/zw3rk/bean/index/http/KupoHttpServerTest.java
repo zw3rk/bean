@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -58,13 +58,22 @@ final class KupoHttpServerTest {
     InMemoryIndex index = new InMemoryIndex();
     WitnessSet wits =
         new WitnessSet(
-            List.of(), List.of(), List.of(), List.of(script), List.of(), List.of(witnessDatum), List.of());
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(script),
+            List.of(),
+            List.of(witnessDatum),
+            List.of());
     var tx =
         Fixtures.tx(
             0x10,
             List.of(),
-            List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))));
-    index.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx, wits, aux, true))));
+            List.of(
+                Fixtures.adaOut(addrA, 1_000_000L),
+                Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))));
+    index.apply(
+        new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx, wits, aux, true))));
 
     server = new KupoHttpServer(index);
     int port = server.start(0);
@@ -79,7 +88,8 @@ final class KupoHttpServerTest {
 
   private HttpResponse<String> get(String path) throws Exception {
     return client.send(
-        HttpRequest.newBuilder(URI.create(base + path)).GET().build(), HttpResponse.BodyHandlers.ofString());
+        HttpRequest.newBuilder(URI.create(base + path)).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
   }
 
   @Test
@@ -92,7 +102,7 @@ final class KupoHttpServerTest {
 
   @Test
   void allMatchesAndByAddress() throws Exception {
-    String all = get("/matches").body();
+    String all = get("/matches?allow_full_scan=true").body();
     assertTrue(all.contains(CardanoAddress.toBech32(addrA)));
     assertTrue(all.contains(CardanoAddress.toBech32(addrB)));
 
@@ -103,10 +113,20 @@ final class KupoHttpServerTest {
   }
 
   @Test
+  void wildcardMatchesRequireExplicitFullScanOptIn() throws Exception {
+    HttpResponse<String> r = get("/matches");
+    assertEquals(400, r.statusCode());
+    assertTrue(r.body().contains("wildcard matches require allow_full_scan=true"), r.body());
+  }
+
+  @Test
   void byAssetPolicy() throws Exception {
-    String byAsset = get("/matches/" + HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName())).body();
+    String byAsset =
+        get("/matches/" + HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName()))
+            .body();
     assertTrue(byAsset.contains(CardanoAddress.toBech32(addrB)), "the asset holder");
-    assertTrue(byAsset.contains(HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName())));
+    assertTrue(
+        byAsset.contains(HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName())));
   }
 
   @Test

@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 /**
  * A Kupo-compatible HTTP read API over the index (ADR-0011) — drop-in for tooling that already
@@ -100,9 +101,7 @@ public final class KupoHttpServer implements AutoCloseable {
       }
       String path = ex.getRequestURI().getPath();
       Map<String, String> q = queryParams(ex);
-      synchronized (index) {
-        route(ex, path, q);
-      }
+      route(ex, path, q);
     } catch (IllegalArgumentException bad) {
       respond(ex, 400, Json.obj().str("error", String.valueOf(bad.getMessage())).build());
     } catch (RuntimeException err) {
@@ -112,14 +111,19 @@ public final class KupoHttpServer implements AutoCloseable {
 
   private void route(HttpExchange ex, String path, Map<String, String> q) throws IOException {
     if (path.equals("/health")) {
-      respond(ex, 200, KupoJson.health(index.tip().orElse(null), connected));
+      respond(ex, 200, readIndex(() -> KupoJson.health(index.tip().orElse(null), connected)));
     } else if (path.equals("/matches")) {
-      respond(ex, 200, KupoJson.matches(query.query(Pattern.any(), filterOf(q))));
+      Pattern pattern = Pattern.any();
+      requireBoundedPattern(pattern, q);
+      List<Match> matches = readIndex(() -> query.query(pattern, filterOf(q)));
+      respond(ex, 200, KupoJson.matches(matches));
     } else if (path.startsWith("/matches/")) {
       Pattern pattern = KupoPattern.parse(segment(path, "/matches/"));
-      respond(ex, 200, KupoJson.matches(query.query(pattern, filterOf(q))));
+      requireBoundedPattern(pattern, q);
+      List<Match> matches = readIndex(() -> query.query(pattern, filterOf(q)));
+      respond(ex, 200, KupoJson.matches(matches));
     } else if (path.startsWith("/datums/")) {
-      Optional<byte[]> d = index.datum(HEX.parseHex(segment(path, "/datums/")));
+      Optional<byte[]> d = readIndex(() -> index.datum(HEX.parseHex(segment(path, "/datums/"))));
       if (d.isPresent()) {
         respond(ex, 200, KupoJson.datum(d.get()));
       } else {
@@ -127,7 +131,7 @@ public final class KupoHttpServer implements AutoCloseable {
       }
     } else if (path.startsWith("/scripts/")) {
       Optional<com.zw3rk.bean.index.ScriptEntry> s =
-          index.script(HEX.parseHex(segment(path, "/scripts/")));
+          readIndex(() -> index.script(HEX.parseHex(segment(path, "/scripts/"))));
       if (s.isPresent()) {
         respond(ex, 200, KupoJson.script(s.get()));
       } else {
@@ -136,7 +140,7 @@ public final class KupoHttpServer implements AutoCloseable {
     } else if (path.startsWith("/metadata/")) {
       long slot = Long.parseLong(segment(path, "/metadata/"));
       Json.Arr arr = Json.arr();
-      for (InMemoryIndex.MetadataEntry m : index.metadata(slot)) {
+      for (InMemoryIndex.MetadataEntry m : readIndex(() -> index.metadata(slot))) {
         arr.raw(
             Json.obj()
                 .str("transaction_id", m.txId())
@@ -146,8 +150,7 @@ public final class KupoHttpServer implements AutoCloseable {
       respond(ex, 200, arr.build());
     } else if (path.equals("/checkpoints")) {
       Json.Arr arr = Json.arr();
-      index
-          .tip()
+      readIndex(index::tip)
           .ifPresent(
               t ->
                   arr.raw(
@@ -164,17 +167,24 @@ public final class KupoHttpServer implements AutoCloseable {
 
   /** Prometheus exposition for {@code GET /metrics}. */
   private String metrics() {
-    long tipSlot = index.tip().map(p -> p.slot()).orElse(-1L);
+    long tipSlot = readIndex(() -> index.tip().map(p -> p.slot()).orElse(-1L));
+    int matches = readIndex(index::matchCount);
     return "# HELP bean_index_matches_total Indexed outputs (matches).\n"
         + "# TYPE bean_index_matches_total gauge\n"
         + "bean_index_matches_total "
-        + index.matchCount()
+        + matches
         + "\n"
         + "# HELP bean_index_tip_slot Current index tip slot (-1 at origin).\n"
         + "# TYPE bean_index_tip_slot gauge\n"
         + "bean_index_tip_slot "
         + tipSlot
         + "\n";
+  }
+
+  private <T> T readIndex(Supplier<T> read) {
+    synchronized (index) {
+      return read.get();
+    }
   }
 
   private static void respondText(HttpExchange ex, int status, String body) throws IOException {
@@ -210,6 +220,15 @@ public final class KupoHttpServer implements AutoCloseable {
       f = f.withSpentBefore(slot(q.get("spent_before")));
     }
     return f;
+  }
+
+  private static void requireBoundedPattern(Pattern pattern, Map<String, String> q) {
+    if (pattern instanceof Pattern.Any
+        && !Boolean.parseBoolean(q.getOrDefault("allow_full_scan", "false"))) {
+      throw new IllegalArgumentException(
+          "wildcard matches require allow_full_scan=true; use an address, asset, policy, or output"
+              + " pattern for low-latency queries");
+    }
   }
 
   /** A Kupo slot bound is {@code slot_no} or {@code slot_no.header_hash}; take the slot. */
@@ -248,8 +267,8 @@ public final class KupoHttpServer implements AutoCloseable {
 
   /** Exposed for tests: the matches a pattern+params would return, as JSON. */
   List<Match> queryMatches(String pattern, Map<String, String> params) {
-    synchronized (index) {
-      return query.query(KupoPattern.parse(pattern), filterOf(params));
-    }
+    Pattern parsed = KupoPattern.parse(pattern);
+    requireBoundedPattern(parsed, params);
+    return readIndex(() -> query.query(parsed, filterOf(params)));
   }
 }
