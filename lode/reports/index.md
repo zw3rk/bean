@@ -69,6 +69,7 @@ title: "reports/ index"
 - [CNT/DEX gate preflight helper - 2026-06-30](2026-06-30-gate-preflight-helper.md)
 - [Local actionability fixes and public drift - 2026-06-30](2026-06-30-local-actionability-and-public-drift.md)
 - [Local CNT/DEX preflight refresh - 2026-06-30](2026-06-30-local-preflight-refresh.md)
+- [Local verification-only set - 2026-06-30](2026-06-30-local-verification-only.md)
 - [Minswap V2 pool-context hardening - 2026-06-30](2026-06-30-minswap-v2-context-hardening.md)
 - [Minswap V2 package preflight and backlog audit - 2026-06-30](2026-06-30-minswap-v2-package-preflight-and-backlog-audit.md)
 - [Next backlog worker batch - 2026-06-30](2026-06-30-next-backlog-worker-batch.md)

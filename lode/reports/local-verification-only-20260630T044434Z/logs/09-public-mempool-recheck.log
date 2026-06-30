@@ -1,0 +1,8 @@
+# command 09 public-mempool-recheck
+# started_at=2026-06-30T04:47:01Z
+# command=nix develop --accept-flake-config -c bash scripts/test/public-mempool-recheck-test.sh
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+public-mempool-recheck-test: ok
+# finished_at=2026-06-30T04:47:05Z
+# exit_code=0
+# status=PASS

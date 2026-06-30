@@ -1,0 +1,8 @@
+# command 03 cip26-cnt-reload
+# started_at=2026-06-30T04:44:49Z
+# command=nix develop --accept-flake-config -c bash scripts/test/cip26-cnt-reload-test.sh
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+✓ cip26-cnt-reload smoke
+# finished_at=2026-06-30T04:44:54Z
+# exit_code=0
+# status=PASS

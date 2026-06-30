@@ -1,0 +1,423 @@
+# command 11 sentry-api-cf-test
+# started_at=2026-06-30T04:47:51Z
+# command=nix develop --accept-flake-config .#coordinator-cf -c make sentry-api-cf-test
+🧭 coordinator-cf  ·  node v24.15.0  ·  wrangler 4.62.0
+nix develop --accept-flake-config .#coordinator-cf -c sh -c 'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/*.test.ts'
+warning: Git tree '/Users/angerman/Projects/iohk/cardano-bean-cnt-dex-followups' is dirty
+🧭 coordinator-cf  ·  node v24.15.0  ·  wrangler 4.62.0
+(node:23303) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ assetNameFromHex decodes printable on-chain asset names (12.02475ms)
+✔ assetNameFromHex trims edge control bytes but rejects embedded controls (1.850916ms)
+✔ assetNameFromHex strips valid CIP-67 labels before display (0.271375ms)
+✔ assetNameFromHex keeps malformed CIP-67-looking names on the raw fallback path (1.221125ms)
+✔ asset labels render lovelace and policy.asset-name ids for DEX rows (0.373167ms)
+✔ CNT labels prefer registry fields, then decoded asset name, then fingerprint (0.206625ms)
+✔ API enrichers add readable labels without dropping raw fields (1.706333ms)
+(node:23304) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ bech32Encode matches BIP-173 reference vectors (4.55675ms)
+✔ encodeAddress: mainnet network nibble → addr1…, testnet → addr_test1… (7.889375ms)
+✔ encodeAddress emits only bech32 charset after the prefix (0.74675ms)
+✔ encodeAddress: Byron (type 8) → hex marker, empty → empty string (0.3205ms)
+✔ assetName strips valid CIP-67 labels before rendering printable names (1.764792ms)
+✔ assetName keeps invalid CIP-67-looking prefixes as hex (0.229041ms)
+(node:23305) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ blake2b-256 known vectors (4.710292ms)
+✔ blake2b-224 known vector (Cardano script/credential hash length) (0.440583ms)
+✔ blake2b-256 handles a multi-block (>128 byte) input (0.561833ms)
+(node:23306) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ decodeBlockContents reads era, body size, tx count, and per-tx in/out/fee (set-tagged inputs) (2.905958ms)
+✔ decodeBlockContents handles a zero-tx block (0.261208ms)
+✔ decodeBlockContents skips unrelated tx_body fields (e.g. key 3 ttl) without losing alignment (0.302125ms)
+✔ decodeBlockContents counts witness native/plutus scripts, datums, redeemers per tx (0.621041ms)
+✔ decodeBlockContents keeps tx↔witness alignment across txs (a script tx + a plain payment) (0.413125ms)
+✔ decodeBlockContents keeps tx in/out/fee even when a witness set is malformed (best-effort) (1.094208ms)
+✔ decodeBlockContents reads INDEFINITE-length transaction_bodies + witness_sets (#62 regression class) (0.6435ms)
+✔ decodeBlockContents decodes real mainnet block 13,593,799 (indefinite tx_bodies) — #62 regression (10.963209ms)
+✔ decodeBlockContents reports per-tx size = tx_body bytes + witness_set bytes (#67) (1.494917ms)
+✔ per-tx sizes sum to a sensible fraction of the real block body (#67 on block 13,593,799) (18.026084ms)
+✔ decodeTxDetail reads input refs, output addr+value, and redeemers (#68) (8.532958ms)
+✔ decodeTxDetail reads redeemer target index + data Constr action (#72) (3.807ms)
+✔ decodeTxDetail computes witness script type/size/blake2b-224 hash (#72c) (1.67675ms)
+✔ decodeTxDetail decodes the actual tokens in an output value (#72) (3.348708ms)
+✔ decodeTxDetail reads the mint field — minted (+) and burned (−) tokens (#72) (0.799958ms)
+✔ decodeTxDetail on real mainnet block 13,593,799 — a script tx's flows + redeemers (#68) (5.836459ms)
+✔ decodeBlockContents throws on truncated input (the caller reports not-decodable) (0.441042ms)
+(node:23307) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ sseFrame: event + id + data, terminated by a blank line (2.216916ms)
+✔ sseFrame: omits the id line when no id is given (0.252917ms)
+✔ sseFrame: id 0 is emitted (not treated as absent) (0.17625ms)
+✔ sseComment: a heartbeat is an SSE comment EventSource ignores (0.16075ms)
+✔ emptyLayout: a valid empty ChainLayout carrying the network (offline init fallback) (1.288542ms)
+✔ changed: a no-op diff broadcasts nothing (0.164791ms)
+✔ changed: an add, a reorg, or a settle each triggers a broadcast (0.152834ms)
+✔ planResume: a fresh client (no Last-Event-ID) gets init (0.417625ms)
+✔ planResume: a client already current replays nothing and skips init (0.373333ms)
+✔ planResume: a client behind but within the ring replays only the missed frames (0.440458ms)
+✔ planResume: a client past the ring (gap) gets reset + init (0.184875ms)
+✔ planResume: empty ring — current client ok; behind client must rebuild (0.169333ms)
+✔ wsMessage: event + data + id as a single-line JSON object (0.171959ms)
+✔ wsMessage: omits the id field when no id is given (unsequenced event) (0.106292ms)
+✔ wsMessage: id 0 is emitted (not treated as absent) (0.110875ms)
+✔ authMatches: an unset token closes the endpoint (every header → false) (0.132625ms)
+✔ authMatches: a missing header → false (0.085709ms)
+✔ authMatches: a mismatched bearer → false (0.143292ms)
+✔ authMatches: the exact `Bearer <token>` → true (0.095625ms)
+✔ isPendingOrderEvent: accepts the minimal pending DEX order payload (0.349ms)
+✔ isPendingOrderEvent: accepts a bounded decoded intent payload (0.302625ms)
+✔ isPendingOrderEvent: rejects malformed pending order payloads (0.422333ms)
+✔ pending_order SSE frame is an unsequenced overlay event, not a chain update (0.113ms)
+✔ push-fold: a block added to the raw set appears (as the tip) in the rebuilt layout (0.648959ms)
+(node:23308) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ buildLayout carries block_body_size → PlacedBlock.bodySize (0 when the row omits it) (19.9315ms)
+✔ depth-1 tip flip: T demoted, T' promoted, T'' added; lanes switch (11.1245ms)
+✔ simple linear spine: A→B→C all lane 0, spine=[A,B,C], tip=C, role spine (0.381458ms)
+✔ empty network: no blocks → empty spine, null tip (0.166666ms)
+✔ depth-k reorg: 2-block losing tail vs 3-block winning branch (5.193167ms)
+✔ flip-back regression: reorg then reorg back — model does not get stuck (1.975792ms)
+✔ dangling parent: prev_hash not in window — no throw, block on spine, minBlockNo reflects it (0.413167ms)
+✔ slot battle: two blocks same slot/blockNo, same parent — both placed, one spine one strand (0.275458ms)
+✔ no-winner undecided: longest chain still picked, competing tip stays 'undecided' (1.460042ms)
+✔ diff with prev null: everything added, nothing demoted/promoted/settled (0.398625ms)
+✔ settled: blocks newly crossing K from the tip are reported once (0.410083ms)
+(node:23309) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ renders an <svg> root for a simple spine (1.940166ms)
+✔ a spine of N blocks yields N nodes all on the centre lane (same y) (0.729917ms)
+✔ a strand block (lane != 0) is rendered at a different y than the spine (0.307583ms)
+✔ a 'loser' block renders with the orphan colour (var(--bad)) (0.34575ms)
+✔ edges are present: a <line> for same-lane, a <path> curve for a strand (0.229ms)
+✔ a dangling parent renders a left-entering stub, not a crash (0.167291ms)
+✔ an EMPTY layout returns without throwing and contains no node (0.303875ms)
+✔ renderChainSvg does not throw on null/undefined layout (0.15625ms)
+✔ a <title> tooltip carries hash/slot/blockNo/sensors (0.270875ms)
+✔ each block <g> carries data-* facts for the click-to-expand detail (0.338292ms)
+✔ the under-block label is the SLANTED block number, inside the <g> so it animates with the node (0.243292ms)
+✔ a pool ticker is drawn ABOVE a block when tickerOf resolves its pool (else nothing) (8.379833ms)
+✔ a block draws a fullness fill (capacity rect + solid fill ∝ bodySize) and reports % in the tooltip (0.327208ms)
+✔ blockX places newest on the right (monotonic in blockNo) (6.741125ms)
+✔ laneY: +1 is above (smaller y), -1 is below (larger y) (0.175541ms)
+✔ colorForRole maps roles to the right CSS vars (0.124ms)
+(node:23312) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ chainBlocksSql targets block_header_seen with the network literal and the right GROUP BY (1.566334ms)
+✔ chainForksSql reads fork_branch roles for the network, bounded (34.170833ms)
+✔ chainForksSql does not read block_hashes (perf regression — that column 18s-timed out mainnet) (0.2645ms)
+✔ settleDepthSql reads the settle_depth value from fork_events (0.190375ms)
+✔ a hyphen/underscore network tag is accepted (magic_164, my-net) (0.20175ms)
+✔ clampMinutes parses, defaults, and clamps to [1, 360] (0.158792ms)
+✔ validateNetwork throws on a SQL-injection payload (0.283208ms)
+✔ validateNetwork throws on an empty string (0.120708ms)
+✔ validateNetwork throws on an over-long (>32 char) tag (0.188ms)
+✔ validateNetwork rejects quotes, spaces, semicolons and uppercase (0.302291ms)
+✔ every builder routes its network through the guard (injection cannot reach SQL) (0.18525ms)
+(node:23313) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ tip-extend: window slides left → survivors move LEFT, new tip enters (2.094833ms)
+✔ reorg track-switch: T (centre→strand) and T′ (strand→centre) SWAP their toY (0.42375ms)
+✔ an unchanged block (same blockNo, same lane, same window) has from == to (0.231041ms)
+✔ enter is set for an added block, exit for a removed one (0.212708ms)
+✔ a null prev (first frame) makes every block an enter (0.219541ms)
+✔ output is deterministic — sorted by hash (1.021792ms)
+✔ to-coordinates match blockX/laneY on the next layout (shared baseline) (0.251291ms)
+✔ isFollowingTip: pinned to the right edge → following (0.135458ms)
+✔ isFollowingTip: within slack of the edge → still following (0.13875ms)
+✔ isFollowingTip: content fits (no scroll) → following (0.234541ms)
+✔ isFollowingTip: slack boundary is inclusive, one px past is not (0.123667ms)
+✔ isFollowingTip: scrolled back beyond slack → NOT following (hold viewport) (0.1ms)
+✔ isFollowingTip: scrolled to the far left → NOT following (0.100958ms)
+✔ dispatchChainStreamMessage forwards pending_order frames to the overlay handler (0.351458ms)
+✔ dispatchChainStreamMessage ignores pongs and malformed frames (0.205917ms)
+(node:23314) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ query uses the default bounded ClickHouse timeout (77.417833ms)
+✔ query accepts a longer timeout for cold large analytical routes (0.633ms)
+(node:23315) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+  Worker-missing Koios endpoints ALREADY served by a bean-index server:
+    /era_summaries             ← n2c-lsq:GetInterpreter  (covered)
+    /genesis                   ← n2c-lsq:GetSystemStart  (partial)
+    /cli_protocol_params       ← n2c-lsq:GetCurrentPParams  (covered)
+    /epoch_params              ← n2c-lsq:GetCurrentPParams  (partial)
+    /epoch_block_protocols     ← rich:/epoch/{e}/block-protocols  (partial)
+    /utxo_info                 ← utxorpc:query.QueryService/ReadUtxos  (covered)
+    /tx_metadata               ← kupo:/metadata/{slot}  (partial)
+    /tx_metalabels             ← rich:/tx/metalabels  (covered)
+    /tx_by_metalabel           ← rich:/tx/by-metalabel/{label}  (covered)
+    /submittx                  ← ogmios:submitTransaction  (covered)
+    /tx_outs_epoch             ← rich:/epoch/{e}/tx-outs  (partial)
+    /tx_utxos                  ← utxorpc:query.QueryService/ReadUtxos  (covered)
+    /address_list              ← rich:/addresses  (partial)
+    /address_info              ← rich:/address/{addr}  (covered)
+    /address_utxos             ← kupo:/matches/{pattern}  (covered)
+    /address_outputs           ← kupo:/matches/{pattern}  (partial)
+    /credential_utxos          ← kupo:/matches/{pattern}  (covered)
+    /address_txs               ← kupo:/matches/{pattern}  (partial)
+    /credential_txs            ← kupo:/matches/{pattern}  (partial)
+    /address_assets            ← kupo:/matches/{pattern}  (covered)
+    /account_list              ← rich:/accounts  (partial)
+    /account_info              ← kupo:/matches/{pattern}  (partial)
+    /account_info_cached       ← kupo:/matches/{pattern}  (partial)
+    /account_utxos             ← kupo:/matches/{pattern}  (covered)
+    /account_txs               ← kupo:/matches/{pattern}  (partial)
+    /account_updates           ← rich:/account/{stake}/updates  (partial)
+    /account_update_history    ← rich:/account/{stake}/updates  (partial)
+    /account_addresses         ← kupo:/matches/{pattern}  (partial)
+    /account_assets            ← kupo:/matches/{pattern}  (covered)
+    /policy_asset_list         ← rich:/policy/{policyId}  (covered)
+    /asset_utxos               ← kupo:/matches/{pattern}  (covered)
+    /asset_history             ← rich:/asset/{policy.name}/history  (covered)
+    /asset_addresses           ← kupo:/matches/{pattern}  (covered)
+    /asset_nft_address         ← kupo:/matches/{pattern}  (covered)
+    /policy_asset_addresses    ← kupo:/matches/{pattern}  (covered)
+    /policy_asset_info         ← rich:/policy/{policyId}  (partial)
+    /policy_asset_mints        ← rich:/policy/{policyId}/mints  (covered)
+    /asset_txs                 ← kupo:/matches/{pattern}  (partial)
+    /pool_info                 ← rich:/pool/{id}  (covered)
+    /pool_delegators           ← rich:/pool/{id}/delegators  (partial)
+    /pool_owner_history        ← rich:/pool/{id}  (partial)
+    /pool_updates              ← rich:/pool/{id}/updates  (partial)
+    /pool_registrations        ← rich:/pools  (partial)
+    /pool_retirements          ← rich:/pools/retired  (covered)
+    /pool_relays               ← rich:/pool/{id}  (partial)
+    /script_redeemers          ← kupo:/matches/{pattern}  (partial)
+    /reference_script_utxos    ← kupo:/matches/{pattern}  (partial)
+    /script_utxos              ← kupo:/matches/{pattern}  (covered)
+    /datum_info                ← kupo:/datums/{hash}  (covered)
+    /drep_list                 ← rich:/gov/dreps  (covered)
+    /drep_info                 ← rich:/gov/dreps/{id}  (covered)
+    /drep_metadata             ← rich:/gov/dreps/{id}  (covered)
+    /drep_updates              ← rich:/gov/dreps/{id}  (partial)
+    /drep_votes                ← rich:/gov/dreps/{id}/votes  (covered)
+    /committee_votes           ← rich:/gov/committee/votes  (partial)
+    /proposal_list             ← rich:/gov/proposals  (covered)
+    /voter_proposal_list       ← rich:/gov/proposals  (partial)
+    /proposal_voting_summary   ← rich:/gov/proposals  (partial)
+    /proposal_votes            ← rich:/gov/proposals  (covered)
+    /vote_list                 ← rich:/gov/votes  (covered)
+    /pool_votes                ← rich:/gov/pool-votes/{id}  (covered)
+    /ogmios                    ← ogmios:queryNetwork/tip  (partial)
+
+  Koios parity — COMBINED stack (Worker ∪ bean-index Kupo/Ogmios/UtxoRPC/Rich)
+  total Koios endpoints      : 102
+  served by Worker alone      : 19
+  served by the whole stack   : 81   (covered 40, partial 41)
+  └─ of which only via bean-index: 62
+  true backlog (feasible, no surface): 0
+  unserved & needs ledger/epoch state: 21 (+ out-of-scope)
+  per-category served/total (stack):
+    Network         4/8
+    Epoch           2/3
+    Block           5/5 ✓
+    Transactions    10/10 ✓
+    Address         8/8 ✓
+    Stake Account   9/13
+    Asset           13/13 ✓
+    Pool            10/16
+    Script          7/7 ✓
+    Governance      12/18
+    Ogmios          1/1 ✓
+✔ every bean-index coverage entry maps a real Koios endpoint to a real server route (23.3595ms)
+✔ bean-index does NOT claim to serve endpoints that need ledger epoch/reward state (15.288167ms)
+✔ a substantial set of Worker-missing endpoints is already served by bean-index servers (1.086833ms)
+✔ combined stack scorecard + regression floors (0.679417ms)
+(node:23316) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+  Koios <-> Kalxas parity scorecard
+  total Koios endpoints : 102
+  covered (full)        : 1
+  partial (shape diff)  : 18
+  served (cov+partial)  : 19
+  missing (from Worker) : 81  (true stack backlog after bean-index: 0)
+  out-of-scope          : 2
+  (Worker-only view; combined Worker∪bean-index scorecard → koios-parity-stack.test.ts)
+  per-category served/total:
+    Network         1/8
+    Epoch           0/3
+    Block           5/5
+    Transactions    3/10
+    Address         0/8
+    Stake Account   0/13
+    Asset           4/13
+    Pool            3/16
+    Script          3/7
+    Governance      0/18
+    Ogmios          0/1
+✔ manifest pins the full Koios v1.4.0 endpoint count (2.787459ms)
+✔ every Koios endpoint appears exactly once (no duplicates) (4.399709ms)
+✔ all 11 Koios categories are represented (1.084625ms)
+✔ every manifest entry is well-formed and internally consistent (0.567291ms)
+✔ [serves] Koios /tip -> Kalxas /v1/chain (182.058666ms)
+✔ [serves] Koios /blocks -> Kalxas /v1/chain (3.403375ms)
+✔ [serves] Koios /block_info -> Kalxas /v1/blocks/<hash> (8.236ms)
+✔ [serves] Koios /block_txs -> Kalxas /v1/blocks/<hash> (2.593041ms)
+✔ [serves] Koios /block_tx_cbor -> Kalxas /v1/block-contents (1.189709ms)
+✔ [serves] Koios /block_tx_info -> Kalxas /v1/block-contents (0.888958ms)
+✔ [serves] Koios /tx_cbor -> Kalxas /v1/block-contents (0.59125ms)
+✔ [serves] Koios /tx_info -> Kalxas /v1/tx-detail (0.557542ms)
+✔ [serves] Koios /tx_status -> Kalxas /v1/tx/<txId> (0.480666ms)
+✔ [serves] Koios /asset_list -> Kalxas /v1/cnt/tokens (0.579209ms)
+✔ [serves] Koios /asset_token_registry -> Kalxas /v1/cnt/token (0.561292ms)
+✔ [serves] Koios /asset_info -> Kalxas /v1/cnt/token (0.546333ms)
+✔ [serves] Koios /asset_summary -> Kalxas /v1/cnt/token (0.350459ms)
+✔ [serves] Koios /pool_list -> Kalxas /v1/pools (0.413458ms)
+✔ [serves] Koios /pool_blocks -> Kalxas /v1/pools (0.307041ms)
+✔ [serves] Koios /pool_metadata -> Kalxas /v1/pools (0.284875ms)
+✔ [serves] Koios /script_info -> Kalxas /v1/scripts (4.310417ms)
+✔ [serves] Koios /native_script_list -> Kalxas /v1/scripts (0.534ms)
+✔ [serves] Koios /plutus_script_list -> Kalxas /v1/scripts (1.926333ms)
+﹣ [unservable] Koios /genesis (0.077416ms) # needs ledger/epoch state not in Kalxas's substrate: Genesis parameters are config, not indexed chain data.
+﹣ [unservable] Koios /totals (0.053833ms) # needs ledger/epoch state not in Kalxas's substrate: Circulating/treasury/reserves/rewards are ledger epoch-boundary accounting the indexer does not retain.
+﹣ [unservable] Koios /param_updates (0.054ms) # needs ledger/epoch state not in Kalxas's substrate: Protocol-parameter update proposals require ledger state tracking not present in the index.
+﹣ [unservable] Koios /reserve_withdrawals (0.049417ms) # needs ledger/epoch state not in Kalxas's substrate: Reserve withdrawals are ledger MIR/reward accounting, not indexed.
+﹣ [unservable] Koios /treasury_withdrawals (0.080209ms) # needs ledger/epoch state not in Kalxas's substrate: Treasury withdrawals are ledger accounting, not indexed.
+﹣ [unservable] Koios /epoch_info (0.07875ms) # needs ledger/epoch state not in Kalxas's substrate: Per-epoch aggregates (fees, output, active stake) are ledger epoch-boundary state.
+﹣ [unservable] Koios /submittx (0.048834ms) # out-of-scope (product boundary): PRODUCT BOUNDARY: Kalxas is read-only market intelligence and must never construct/submit transactions (kalxas-taptools-plus-roadmap.md).
+﹣ [unservable] Koios /account_rewards (0.047291ms) # needs ledger/epoch state not in Kalxas's substrate: Reward history is ledger epoch-boundary reward state the indexer does not retain (use node LSQ).
+﹣ [unservable] Koios /account_reward_history (0.046125ms) # needs ledger/epoch state not in Kalxas's substrate: Non-deprecated successor to account_rewards; same gap.
+﹣ [unservable] Koios /account_history (0.041542ms) # needs ledger/epoch state not in Kalxas's substrate: Active stake per epoch is epoch-boundary snapshot state (not indexed).
+﹣ [unservable] Koios /account_stake_history (0.065416ms) # needs ledger/epoch state not in Kalxas's substrate: Non-deprecated successor to account_history; same gap.
+﹣ [unservable] Koios /pool_stake_snapshot (0.075708ms) # needs ledger/epoch state not in Kalxas's substrate: Mark/Set/Go stake snapshots are epoch-boundary ledger state.
+﹣ [unservable] Koios /pool_delegators_history (0.049416ms) # needs ledger/epoch state not in Kalxas's substrate: Per-epoch delegator history needs epoch snapshots.
+﹣ [unservable] Koios /pool_invalid_delegators (0.048833ms) # needs ledger/epoch state not in Kalxas's substrate: Invalid-delegator computation is ledger epoch-boundary state.
+﹣ [unservable] Koios /pool_history (0.044667ms) # needs ledger/epoch state not in Kalxas's substrate: Per-epoch stake/blocks/reward history is ledger epoch-boundary state.
+﹣ [unservable] Koios /pool_groups (0.041792ms) # needs ledger/epoch state not in Kalxas's substrate: Pool groups are a curated off-chain (mainnet-only) dataset Koios maintains; out of indexer scope.
+﹣ [unservable] Koios /pool_calidus_keys (0.037125ms) # needs ledger/epoch state not in Kalxas's substrate: Calidus (CIP-0088) key registry is a specialised off-chain dataset; not indexed.
+﹣ [unservable] Koios /drep_epoch_summary (0.040833ms) # needs ledger/epoch state not in Kalxas's substrate: DRep voting-power totals per epoch need ledger stake-distribution state.
+﹣ [unservable] Koios /drep_history (0.041ms) # needs ledger/epoch state not in Kalxas's substrate: Deprecated; voting-power history is epoch-boundary stake state.
+﹣ [unservable] Koios /drep_voting_power_history (0.040833ms) # needs ledger/epoch state not in Kalxas's substrate: Per-epoch DRep voting power needs ledger stake distribution.
+﹣ [unservable] Koios /drep_delegators (0.046291ms) # needs ledger/epoch state not in Kalxas's substrate: DRep delegators + their stake need ledger stake state.
+﹣ [unservable] Koios /committee_info (0.040125ms) # needs ledger/epoch state not in Kalxas's substrate: Constitutional committee membership is not tracked by the indexer.
+﹣ [unservable] Koios /pool_voting_power_history (0.040167ms) # needs ledger/epoch state not in Kalxas's substrate: Per-epoch pool voting power needs ledger stake state.
+﹣ [unservable] Koios /ogmios (0.040209ms) # out-of-scope (product boundary): NOT served by this ClickHouse-backed Worker -- but bean-index ALREADY implements an Ogmios JSON-RPC bridge + WebSocket firehose (--ogmios-port/--ogmios-ws-port; bean-index/README.md), so the READ methods (queryLedgerState/queryNetwork) are live on the bean-index node component, just on a different port than sentry-api.kalxas.com. submitTransaction/evaluateTransaction are node write/eval methods outside the read-only market-API surface. 'Out-of-scope' here means 'out of the Worker's REST surface', not 'unavailable in the stack'.
+✔ coverage scorecard + regression floors (0.754541ms)
+(node:23317) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ shortHash uses an ASCII middle elision with configurable head/tail (32.5185ms)
+✔ formatAge renders seconds, minutes, hours, and invalid timestamps (0.289708ms)
+✔ mempool panel helpers distinguish body capture from id-only sightings (114.567083ms)
+✔ pending-order helper renders decoded swap intent with asset labels (1.129541ms)
+✔ observatory pending-order rows prefer stream timestamps over browser receipt time (1.437625ms)
+✔ observatory DEX/CNT rows use shared reserve and label helpers (0.506292ms)
+✔ observatory static markup pins the block detail width and validator copy/alignment (1.590916ms)
+✔ observatory deep-validator copy separates expected lag from genuine rejects (0.565125ms)
+✔ observatory DEX/CNT availability messages are wired through shared helpers (0.712083ms)
+✔ pending-order overlay replay replaces filled orders and renders before mempool rows (10.362292ms)
+✔ DEX order-detail helper renders exact order rows and aggregate fallback (0.37275ms)
+✔ DEX pool fee helper renders symmetric and directional fees (0.245ms)
+✔ DEX reserve helper scales only ADA and labels both reserve sides (0.355792ms)
+✔ formatOutputValueHtml stacks ADA and native assets amount-first (0.568333ms)
+✔ assetDisplayName falls back to shortened policy for unnamed assets (0.120542ms)
+✔ asset label helpers decode DEX/CNT asset names (0.528333ms)
+✔ CNT token panel helpers prefer registry labels and show decimal-adjusted supply with raw supply (0.185375ms)
+✔ DEX/CNT empty states name the production data gate (0.173917ms)
+(node:23318) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ networksSql aggregates per-network event/sensor counts from sentry.events (1.672416ms)
+✔ diffusionSql computes p50/p90/p99 spread quantiles over multi-sensor blocks (last hour) (10.634084ms)
+✔ validationSql reads per-network verdict counters from block_validation_result (1.998083ms)
+✔ poolsSql joins issuer-vkey block counts to sentry.pool_dim (0.375833ms)
+✔ sensorsSql aggregates per-sensor activity from sentry.events (0.455958ms)
+✔ forksSql reads the recent fork feed from sentry.fork_events (0.164916ms)
+✔ forkTreeSql collapses competing branches per (anchor, role) from fork_branch (9.857542ms)
+✔ forkCountSql counts distinct loser branch tips, recent + (when scoped) network-filtered (0.437334ms)
+✔ doubleSpendsSql splits fork-contention vs adversarial over tx_double_spend (3.041125ms)
+✔ mempoolSql returns observed txs that are not yet in captured non-loser blocks (#61) (5.76175ms)
+✔ mempoolObservedSql is the bounded fallback for recent seen tx evidence (0.621208ms)
+✔ mempoolSql routes the network through the injection guard (0.8315ms)
+✔ txValidationSummarySql / txValidationRejectsSql read tx_validation_result FINAL (0.408791ms)
+✔ propagationRecentSql finds the latest >=4-sensor block; propagationSensorsSql interpolates hash/t0 (2.842584ms)
+✔ a network arg scopes every panel to that network (1.751542ms)
+✔ no network arg → the global aggregate (no network filter) (0.12775ms)
+✔ propagationRecentSql avoids the any(network)/WHERE-network collision when scoped (regression) (0.37075ms)
+✔ a malicious network is rejected (injection guard via validateNetwork) (0.252583ms)
+✔ fetchPanels returns only the kept panels (waterfall/forks/fork-tree retired) (90.844833ms)
+✔ fetchPanels is fail-soft when a panel query fails (2.112292ms)
+✔ mempoolRows falls back to recent observed txs when precise filtering fails (0.538417ms)
+✔ dexPoolsSql reads the latest pool state (FINAL) from dex_pool_state (0.187542ms)
+✔ dexPoolsSql scopes by network when given (0.098791ms)
+✔ dexPoolsSql can scope by a validated DEX (0.156ms)
+✔ dexVolumeSql sums 7-day ADA volume + trades per pair (0.14ms)
+✔ dexVolumeSql uses dex_swap when scoped by DEX because the daily MV is pair-only (0.631ms)
+✔ dexPairsSql aggregates latest pool states per pair (1.958625ms)
+✔ dexPairsSql can scope by DEX and expose the filtered protocol (2.095ms)
+✔ dexTradesSql returns recent swaps for a validated pair (0.447041ms)
+✔ dexTradesSql can return global recent swaps without a pair filter (0.102125ms)
+✔ dexTradesSql rejects malformed direct pair inputs (0.151625ms)
+✔ dexTradesSql can scope by DEX (0.077375ms)
+✔ validateDex rejects SQL-bearing and lowercase DEX filters (0.116417ms)
+✔ dexOrderbookFillsSql reads future order-book fills separately from dex_swap (0.167958ms)
+✔ dexOrderbookFillsSql can scope by DEX (0.079083ms)
+✔ dexOhlcSql buckets dex_swap into OHLC candles with a float price (0.12625ms)
+✔ cntTokensSql ranks the token registry by holders then supply (0.12075ms)
+✔ cntTokenSql selects one asset by policy + name (0.13375ms)
+(node:23319) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ replays a pending-order evidence bundle through the public mempool panel renderer (81.873ms)
+✔ evidence replay rejects stream-frame payload drift (18.450125ms)
+✔ evidence replay rejects missing filled frames (4.223458ms)
+(node:23320) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ GET /v1/block-contents fetches the mainnet block body route at the coordinator (43.792791ms)
+✔ GET /v1/tx-detail fetches the mainnet block body route at the coordinator (2.095583ms)
+✔ GET /v1/block-contents maps coordinator 404 to unavailable (1.2825ms)
+✔ GET /v1/tx-detail maps coordinator 404 to unavailable (0.915375ms)
+✔ GET /v1/block-contents rejects bad hash before coordinator fetch (0.99325ms)
+✔ GET /v1/tx-detail rejects bad hash before coordinator fetch (1.073875ms)
+✔ GET /v1/block-contents rejects body-route-incompatible networks before coordinator fetch (0.692208ms)
+✔ GET /v1/tx-detail rejects body-route-incompatible networks before coordinator fetch (0.552333ms)
+(node:23321) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ GET /v1/dex/pools enriches exact PAW/CHICOIN row while preserving raw asset ids (41.641209ms)
+✔ GET /v1/dex/pools strips valid CIP-67 prefixes from pair labels (2.3595ms)
+✔ GET /v1/dex/trades preserves additive Sundae order-detail fields (1.72475ms)
+✔ GET /v1/dex/trades can list recent swaps without a pair filter (1.665042ms)
+✔ GET /v1/dex/volume decodes printable asset names with trailing control bytes (1.180666ms)
+✔ DEX routes accept a dex filter and pass it into ClickHouse SQL (3.516ms)
+✔ DEX routes reject malformed dex filters before querying ClickHouse (0.62925ms)
+✔ GET /v1/dex/trades rejects malformed pair filters before ClickHouse (0.344208ms)
+✔ GET /v1/dex/orderbook/fills labels assets while preserving order-book evidence (0.780209ms)
+✔ GET /v1/dex/orderbook/fills is empty while the optional ClickHouse table is missing (0.931584ms)
+✔ GET /v1/dex/orderbook/fills preserves non-missing ClickHouse failures (0.482458ms)
+✔ GET /v1/dex/orderbook/fills rejects malformed pair filters before ClickHouse (0.504459ms)
+✔ GET /v1/dex/pairs enriches exact PAW/CHICOIN row while preserving raw asset ids (0.712ms)
+✔ GET /v1/dex/pairs strips valid CIP-67 prefixes from pair labels (0.560459ms)
+✔ GET /v1/cnt/tokens keeps the top HOSKY row readable before registry metadata reload (0.669541ms)
+✔ GET /v1/cnt/token prefers registry ticker and decimals once CIP-26 is loaded (0.673292ms)
+✔ GET /v1/cnt/tokens keeps raw supply while registry metadata drives the primary label (0.511708ms)
+(node:23324) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ POST /v1/stream/pending-order is bearer-gated before DO routing (41.145583ms)
+✔ POST /v1/stream/pending-order rejects bad network before DO routing (1.720416ms)
+✔ POST /v1/stream/pending-order rejects malformed JSON before DO routing (5.043875ms)
+✔ POST /v1/stream/pending-order rejects invalid payload before DO routing (1.676833ms)
+✔ POST /v1/stream/pending-order rejects zero coin before DO routing (1.243542ms)
+✔ POST /v1/stream/pending-order rejects zero decoded intent amounts before DO routing (1.111ms)
+✔ POST /v1/stream/pending-order rejects zero minimum receive amounts before DO routing (0.853583ms)
+✔ POST /v1/stream/pending-order rejects unknown DEX labels before DO routing (0.971291ms)
+✔ POST /v1/stream/pending-order rejects body/query network mismatch before DO routing (0.705958ms)
+✔ POST /v1/stream/pending-order routes authorized pushes to the per-network DO (0.930209ms)
+✔ POST /v1/stream/pending-order routes filled payloads with intent and last_seen (0.696209ms)
+✔ GET /v1/mempool exposes observed-unconfirmed rows for public verification (3.3465ms)
+✔ GET /v1/mempool rejects bad network before querying ClickHouse (0.48975ms)
+✔ GET /v1/dex/coverage documents current decoded DEX support without ClickHouse (0.614708ms)
+✔ GET /v1/status exposes public deploy metadata without ClickHouse (0.588791ms)
+✔ GET /v1/status falls back to app version when deploy metadata is unset (0.453625ms)
+ℹ tests 264
+ℹ suites 0
+ℹ pass 240
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 24
+ℹ todo 0
+ℹ duration_ms 1986.323375
+# finished_at=2026-06-30T04:48:05Z
+# exit_code=0
+# status=PASS

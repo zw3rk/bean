@@ -1,0 +1,8 @@
+# command 02 cip26-registry-refresh
+# started_at=2026-06-30T04:44:46Z
+# command=nix develop --accept-flake-config -c bash scripts/test/cip26-registry-refresh-test.sh
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+✓ cip26-registry-refresh smoke
+# finished_at=2026-06-30T04:44:49Z
+# exit_code=0
+# status=PASS

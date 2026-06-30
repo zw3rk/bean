@@ -1,0 +1,8 @@
+# command 01 wingriders-v2-backfill-load
+# started_at=2026-06-30T04:44:34Z
+# command=nix develop --accept-flake-config -c bash scripts/test/wingriders-v2-backfill-load-test.sh
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+OK wingriders-v2-backfill-load smoke
+# finished_at=2026-06-30T04:44:46Z
+# exit_code=0
+# status=PASS

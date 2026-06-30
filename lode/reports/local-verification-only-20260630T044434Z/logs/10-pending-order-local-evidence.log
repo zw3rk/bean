@@ -1,0 +1,8 @@
+# command 10 pending-order-local-evidence
+# started_at=2026-06-30T04:47:05Z
+# command=nix develop --accept-flake-config -c bash scripts/test/pending-order-local-evidence-test.sh
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+✓ pending-order-local-evidence wrapper tests passed
+# finished_at=2026-06-30T04:47:51Z
+# exit_code=0
+# status=PASS

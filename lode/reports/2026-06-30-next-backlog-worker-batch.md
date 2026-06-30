@@ -66,8 +66,17 @@ title: "Next backlog worker batch - 2026-06-30"
     bash scripts/public-mempool-recheck.sh --network=mainnet --api-base=https://sentry-api.kalxas.com --run-id="$RUN"
     bash scripts/source-authority-recheck.sh --run-id="$RUN"
     ```
-- [ ] Local verification-only set.
+- [x] Local verification-only set.
   - Work: keep helper scripts and Worker tests warm without claiming any public gate.
+  - Completed locally: 2026-06-30 run `20260630T044434Z`.
+  - Evidence:
+    [Local verification-only set - 2026-06-30](2026-06-30-local-verification-only.md), with raw logs
+    under [`local-verification-only-20260630T044434Z/`](local-verification-only-20260630T044434Z/).
+  - Evidence summary: all 11 requested commands ran with exit code `0`; command status is 11 pass,
+    0 fail, 0 skipped. `sentry-api-cf-test` reported `tests 264`, `pass 240`, `fail 0`,
+    `skipped 24`.
+  - Scope: local verification only; this does not claim public production acceptance or close public
+    DEX/CNT, mempool, deploy, reload, source-authority, or full-index gates.
   - Commands:
     ```sh
     nix develop --accept-flake-config -c bash scripts/test/wingriders-v2-backfill-load-test.sh

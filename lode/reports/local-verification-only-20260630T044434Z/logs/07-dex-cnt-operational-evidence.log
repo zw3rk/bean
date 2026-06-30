@@ -1,0 +1,8 @@
+# command 07 dex-cnt-operational-evidence
+# started_at=2026-06-30T04:45:31Z
+# command=nix develop --accept-flake-config -c bash scripts/test/dex-cnt-operational-evidence-test.sh
+🫘 cardano-bean  ·  openjdk version "25.0.3" 2026-04-21 LTS  ·  Gradle 9.4.1
+dex-cnt-operational-evidence-test: ok
+# finished_at=2026-06-30T04:46:56Z
+# exit_code=0
+# status=PASS
