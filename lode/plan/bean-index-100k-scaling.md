@@ -306,6 +306,20 @@ value than Steps 2–4. Revisit only if profiling a real fleet shows the read lo
     - **#4 use-after-close** safety is the `IndexLock` write-lock on the index
       (Step 1), unchanged by the transport swap — the servers never close the
       shared index, and `close()` only stops the transport.
+  - **Observability + banner (#43).** Footprint-conscious, consistent with the
+    #42 confinement — we add **no** Helidon observe/access-log feature jars:
+    - **Banner quieted.** Helidon emits an INFO startup banner ("Helidon SE …
+      features:", the bound-socket line) via JUL under `io.helidon`. The adapter's
+      static initializer raises that logger tree to WARNING **once**, only when it
+      has no explicit level (an operator who wants Helidon INFO keeps it), leaving
+      WARNING/SEVERE visible. Test: `helidonBannerIsQuieted`.
+    - **Metrics** stay the existing app-level Prometheus surface (e.g. Kupo's
+      `GET /metrics` index gauges) — transport-independent, already served on
+      either transport. No Helidon metrics feature pulled in.
+    - **Access logs** are the load balancer's job (bean-index sits behind a
+      TLS-terminating LB/caddy, #39), which logs every request. We don't pull
+      Helidon's access-log feature; if in-process access logging is ever needed it
+      can be a thin adapter-level hook (no new dependency).
 - **Step 4 — scale-out.** RocksDB `OpenAsSecondary` + periodic
   `TryCatchUpWithPrimary` → N read-only replica processes over the same on-disk
   DB behind an LB; or replicate the read-only LSM base + ship the small volatile

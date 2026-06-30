@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -348,6 +350,15 @@ class HelidonHttpServerTest {
     } finally {
       server.stop();
     }
+  }
+
+  /** #43: loading the Helidon adapter quiets Helidon's own INFO banner (io.helidon → WARNING). */
+  @Test
+  void helidonBannerIsQuieted() {
+    // Touch the class so its static initializer runs (already loaded by the other tests too).
+    new HelidonHttpServer();
+    Level level = Logger.getLogger("io.helidon").getLevel();
+    assertEquals(Level.WARNING, level, "io.helidon should be raised to WARNING to suppress the banner");
   }
 
   /**

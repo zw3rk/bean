@@ -22,6 +22,8 @@ import io.helidon.webserver.WebServer;
 import io.helidon.webserver.http2.Http2Config;
 import java.time.Duration;
 import java.util.function.Function;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Step 3 transport: a thin adapter over the Helidon Níma WebServer (virtual-thread-native, blocking,
@@ -49,6 +51,25 @@ public final class HelidonHttpServer {
   /** Backstop for an uncaught route exception — a clean JSON 500 (servers should map their own). */
   private static final Function<Throwable, HttpReply> DEFAULT_ERROR_MAPPER =
       t -> HttpReply.json(500, "{\"error\":\"internal server error\"}");
+
+  static {
+    quietHelidonBanner();
+  }
+
+  /**
+   * Raise Helidon's own JUL loggers to WARNING once at class load, so its INFO startup banner
+   * ("Helidon SE … features:", the bound-socket line) doesn't clutter bean-index's concise
+   * {@code [bean-index]} output (#43). This is the one intentional touch of the global JUL
+   * LogManager: it only sets a level when {@code io.helidon} has none explicitly configured (so an
+   * operator who wants Helidon's INFO logs keeps them), and leaves WARNING/SEVERE — real problems —
+   * visible.
+   */
+  private static void quietHelidonBanner() {
+    Logger helidon = Logger.getLogger("io.helidon");
+    if (helidon.getLevel() == null) {
+      helidon.setLevel(Level.WARNING);
+    }
+  }
 
   private volatile WebServer server;
 
