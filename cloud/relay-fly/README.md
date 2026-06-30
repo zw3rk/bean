@@ -1,56 +1,71 @@
-# cardano-bean light relay on fly.io
+# cardano-bean multi-network light relay on fly.io
 
-A datacenter **fan-out relay** for a NAT'd bean producer. It follows ONE upstream (the producer),
-caches a `k + margin` header window + a block-body LRU, and serves chain-sync / block-fetch to many
-public peers from a fast uplink — and forwards inbound peer txs back up to the producer. It runs
-`bin/node-app --relay-mode`, which routes to `RelayMain` **before** any native-crypto load: the relay
-validates nothing, holds no keys/ledger/mempool, and needs **no native libs** (a plain `25-jre` image).
-It is the proper successor to the per-port socat/SSH forwarder. Design:
-`lode/research/networking/light-relay-design.md`; deploy: `lode/runbooks/light-relay-deploy.md`.
+A datacenter **fan-out relay** for NAT'd bean producers. ONE process per machine serves **every network
+in `RELAY_NETWORKS` (preview + preprod …) on its own ports** — each network follows its upstream
+producer, caches a `k + margin` header window + an on-disk block-body store, and serves chain-sync /
+block-fetch to many public peers from a fast uplink (and forwards inbound peer txs back up to the
+producer). It runs `bin/node-app --relay-mode`, which routes to `RelayMain` **before** any
+native-crypto load: the relay validates nothing, holds no keys/ledger/mempool, and needs **no native
+libs** (a plain `25-jre` image). It mirrors how the bean-sentry runs multi-network on a single 256 MB
+box. Design: `lode/plan/multi-network-relay.md`; deploy: `lode/runbooks/relay-fly-deploy.md`.
 
 `flyctl` comes from nix (`make relay-fly-*`, reusing the `sentry-fly` devShell); `fly deploy` builds the
-`Dockerfile` on fly's remote builder, so **no local docker** is needed. One relay app == one network
-(single upstream, single fan-out port): preview → `:3001`, preprod → `:3002`.
+`Dockerfile` on fly's remote builder, so **no local docker** is needed.
 
-## Reaching the upstream producer (pick ONE)
-The producer is NAT'd, so the relay must have a path to it. Set `UPSTREAM` in `fly.toml` accordingly:
+## The 4-port model (per network: fan-out + upstream-listen)
+Each network needs **two** ports with different roles, so preview + preprod ⇒ **four** public services:
 
-- **(i) WireGuard peer fly↔producer.** Bring up a WG link from this machine to the producer and point
-  `UPSTREAM` at the producer's WG IP:port (`10.2.0.4:3001`). The relay dials the producer.
-- **(ii) Producer-dials-relay (ADR-0017 topology (i)).** bean serves N2N **responders on its outbound
-  connection**, so the producer dials THIS relay and the relay follows back over that same connection.
-  `UPSTREAM` then points at wherever the relay can reach bean (e.g. the local endpoint the dial-in
-  terminates at).
+| network | fan-out (peers fetch) | upstream-listen (producer dials in) | `--pool-cold-vkey` |
+|---|---|---|---|
+| preview | `3001` | `4001` | `271e1e53…` (pool1f888 — `wallet/preview`) |
+| preprod | `3002` | `4002` | *(preprod pool — pending AK2)* |
+
+- **fan-out** (`<NET>_LISTEN`) — the public port peers fetch that network's chain on.
+- **upstream-listen** (`<NET>_UPSTREAM_LISTEN`) — the port the NAT'd producer **dials in** on (ADR-0017
+  topology i): bean serves N2N responders on its outbound connection, so the darwin-2 producers dial the
+  relay and it follows back over that same connection. The dial-in is **auth-gated** against
+  `<NET>_POOL_COLD_VKEY` — only **public** pool key material ever touches the relay.
+  - To flip a network to **dial-mode** instead (the relay dials the producer), set
+    `<NET>_UPSTREAM=<host:port>` rather than `<NET>_UPSTREAM_LISTEN`.
+
+`entrypoint.sh` turns each network in `RELAY_NETWORKS` into one
+`--net <net>:listen=…,upstream-listen=…,pool-cold-vkey=…,swarm,body-store=disk,body-dir=/data/<net>` arg.
 
 ## Deploy
 ```bash
-# 1. one-time: pick a globally-unique app name + region, then create the app
-fly apps create bean-relay-preview              # then set the same name in fly.toml ([app])
-#    edit fly.toml: primary_region, NETWORK, LISTEN, and UPSTREAM (replace the placeholder)
+# 1. one-time: create the app (machines are multi-network — one app, all networks)
+fly apps create bean-relays                      # then set the same name in fly.toml ([app])
+#    edit fly.toml: primary_region + the per-network env (PREPROD_POOL_COLD_VKEY is a placeholder — fill it)
 
-# 2. allocate a dedicated (anycast) IP for the public fan-out listener
-nix develop ../..#sentry-fly -c fly ips allocate-v6 -a bean-relay-preview   # free
-nix develop ../..#sentry-fly -c fly ips allocate-v4 -a bean-relay-preview   # $2/mo (if peers need v4)
+# 2. allocate the stable (anycast) IPs the producers + peers reach
+nix develop ../..#sentry-fly -c fly ips allocate-v6 -a bean-relays   # free
+nix develop ../..#sentry-fly -c fly ips allocate-v4 -a bean-relays   # $2/mo (the anycast IPv4 producers DIAL)
 
 # 3. build the crypto-free bundle + image + deploy (from the repo root)
 make relay-fly-deploy
 ```
 
+Full walk-through (create app, allocate IPs, point the darwin-2 producers at `:4001` / `:4002`, scale,
+verify): **`lode/runbooks/relay-fly-deploy.md`**.
+
 ## Validate + operate
 ```bash
-make relay-fly-logs    # expect "🛰  bean light relay …", then "📡 relay peer connected: <REAL-IP>" (not 127.0.0.1)
-make relay-fly-mem     # peak (VmHWM) + current (VmRSS) RSS in kB; ÷1024 = MB — should stay bounded
+make relay-fly-logs    # expect "🛰  bean multi-network light relay …", then per network a
+                       #   "📡 relay peer connected: <REAL-IP>" (peers fetching on 3001 / 3002) and a
+                       #   "🔗 relay: authenticated producer dialed in …" (a producer on 4001 / 4002)
+make relay-fly-mem     # peak (VmHWM) + current (VmRSS) RSS in kB; ÷1024 = MB — must stay < 150 (kill line)
 make relay-fly-status  # the fleet's machines + regions
 make relay-fly-scale   # one relay per region — clones into any MISSING region (RELAY_REGIONS=…)
 ```
 
 ## Memory + disk notes
-- The JVM is tuned for a small VM in `entrypoint.sh` (mirrors the sentry's RCA): SerialGC, explicit
-  `-Xmx` (`JVM_XMX`, default `256m`), aggressive `Min/MaxHeapFreeRatio`, capped metaspace/code-cache,
-  `-Xss512k`, jemalloc preload, `-XX:+ExitOnOutOfMemoryError`. A fly `512mb` microVM exposes ~460 MiB.
-- **Preview/preprod** fit a `512mb` VM with bodies in RAM (the default).
-- **Mainnet** (`k=2160`, a much larger body window) wants either `memory = "1gb"` in `fly.toml`, or
-  `BODY_STORE = "disk"` (+ optional `BODY_DIR`) so block bodies spill to `/data` — the machine's
-  **ephemeral** fs (re-synced on restart, **no paid volume**). Keyed off the `BODY_STORE`/`BODY_DIR`
-  env vars; default OFF.
-- The relay is **disk-free by default**. `/data` is only used when `BODY_STORE=disk`.
+- ONE JVM serves every network, tuned for the 256 MB box in `entrypoint.sh` (mirrors the bean-sentry's
+  RCA): SerialGC, an explicit `-Xmx` (`JVM_XMX`, default `160m`), aggressive `Min/MaxHeapFreeRatio`,
+  capped metaspace/code-cache, `-Xss512k`, jemalloc preload, `MALLOC_ARENA_MAX=1`,
+  `-XX:+ExitOnOutOfMemoryError` (fly RESTARTS — and we SEE — an OOM, never a hang). A fly `256mb`
+  microVM exposes only ~207 MiB and the kernel OOM-kills around ~150 MiB RSS.
+- Bodies are **off-heap on disk** (`body-store=disk`, `body-dir=/data/<net>`) for every network, so the
+  heap is just the per-network header windows + offset indices — a few MB across preview + preprod. The
+  bodies live on `/data`, the machine's **ephemeral** fs (re-synced on restart, **no paid volume**).
+- Two networks on a 256 MB box is the design target (the bean-sentry runs three). If following + serving
+  both networks runs into memory, bump `[[vm]] memory` to `512mb`.

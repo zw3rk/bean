@@ -303,7 +303,7 @@ sentry-fly-scale: ## ✈  One 256MB sentry per region — clones into any MISSIN
 sentry-fly-status: ## ✈  Show the fleet's machines + regions
 	$(NIX_FLY) sh -c 'cd cloud/sentry-fly && fly status'
 
-relay-fly-deploy: ## ✈  Build the relay image + deploy ONE light relay to fly.io (512MB; cloud/relay-fly)
+relay-fly-deploy: ## ✈  Build the relay image + deploy the 256MB multi-network light relay to fly.io (cloud/relay-fly)
 	@grep -q BEAN-UPSTREAM-HOST cloud/relay-fly/fly.toml && { printf "$(C_B)✗ cloud/relay-fly/fly.toml UPSTREAM still has the BEAN-UPSTREAM-HOST placeholder$(C_RST) — set the producer's reachable host:port.\n"; exit 1; } || true
 	$(MAKE) dist-relay
 	$(NIX_FLY) sh -c 'cd cloud/relay-fly && fly deploy'
